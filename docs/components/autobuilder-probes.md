@@ -1,10 +1,9 @@
 # autobuilder-probe-* (build-system probes)
 
 **Layer:** Autobuilder
-**Sizing:** S (~1-2 weeks each, ~12 probes)
-**Status:** Not started
+**Status:** Implementing (~100%); `api_stable = true`. See [`STATUS.toml`](../../autobuilder-probes/STATUS.toml).
 
-This document covers all `autobuilder-probe-*` crates as a group; they share template, interface, and acceptance pattern. Each is its own crate so they can be developed and assigned independently.
+This document covers all `autobuilder-probe-*` crates as a group; they share template, interface, and acceptance pattern. Each is its own crate so they can be developed and assigned independently. It also covers `autobuilder-probes`, the aggregator crate that assembles the canonical probe set (the status line above is the aggregator's; each probe crate carries its own `STATUS.toml`).
 
 ## Purpose
 
@@ -17,7 +16,8 @@ A probe identifies whether its build system applies to a given source tree, clai
 | `autobuilder-probe-autotools` | autoconf / automake (`./configure && make`) |
 | `autobuilder-probe-cmake` | CMake |
 | `autobuilder-probe-meson` | Meson + Ninja |
-| `autobuilder-probe-cargo` | Cargo (Rust) |
+| `autobuilder-probe-cargo` | Cargo (Rust binaries) |
+| `autobuilder-probe-rustcrate` | Rust library crates, compiled with `rustc` directly (see [rust-packaging](../design/rust-packaging.md)) |
 | `autobuilder-probe-go` | Go modules / `go build` |
 | `autobuilder-probe-setuptools` | Python setuptools (`setup.py`) |
 | `autobuilder-probe-pep517` | PEP 517 backend (modern Python) |
@@ -30,38 +30,47 @@ A probe identifies whether its build system applies to a given source tree, clai
 
 ## Position in architecture
 
-- **Depends on:** pkg-format, pkg-build (for BuildPlan type), autobuilder-core (for the Probe trait).
-- **Depended on by:** autobuilder-core dispatches to probes.
+- **Probe crates depend on:** autobuilder-core (the `Probe` trait, `BuildEnv`, `PathPattern`, `ProbePolicy`), pkg-build (`BuildPlan`). `autobuilder-probe-rustcrate` also depends on autobuilder-crate (the single-crate rustc planner).
+- **`autobuilder-probes` depends on:** autobuilder-core and all 14 `autobuilder-probe-*` crates. No external dependencies.
+- **Depended on by:** `autobuilder-probes` is consumed by dispatcher (the worker; `dispatcher::default_probes()` delegates to it) and pkg-cli (`pkg build` offline-repro verifier and provenance checks). Both pass the set to `autobuilder_core::run` / `detect`, which select and run the winner.
 
-## Public API surface (the Probe trait, defined in autobuilder-core)
+The aggregator exists to break a cycle: every probe crate depends on autobuilder-core for the trait, so the code that instantiates them all cannot live in autobuilder-core. Keeping one list shared by producer (dispatcher) and verifier (`pkg build`) is what guarantees both detect with the identical set and pick the same winner on replay.
+
+## Public API surface
+
+`autobuilder-probes` exports one function:
+
+```rust
+pub fn default_probes() -> Vec<Box<dyn autobuilder_core::Probe>>;
+```
+
+It returns all 14 probes (autotools, cmake, meson, cargo, rustcrate, go, setuptools, pep517, perl, npm, yarn, maven, gradle, make). List position is not precedence; precedence comes from the policy `order` key (below).
+
+The `Probe` trait, defined in autobuilder-core:
 
 ```rust
 pub trait Probe: Send + Sync {
     fn name(&self) -> &str;
-
-    /// Does this probe apply to the source tree?
     fn applies(&self, source_tree: &Path) -> bool;
-
-    /// Which files does this probe claim ownership of after build?
-    /// (used for non-overlap checking)
     fn owned_files(&self, source_tree: &Path) -> Vec<PathPattern>;
-
-    /// Build plan for this source tree.
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan;
+    /// Dynamic check command for a probe whose test harness cannot be static config (rustcrate).
+    fn check_command(&self, _source_tree: &Path, _env: &BuildEnv) -> Option<Command> { None }
 }
 ```
 
-Each probe crate exports a `pub fn probe() -> impl Probe`.
+Each probe crate exports `pub fn probe() -> <Name>Probe` (a concrete unit struct implementing `Probe`). The config-driven probes do only detection and ownership in code; `build_plan()` delegates to `ProbePolicy::active().build_plan_for("<name>", ...)`, so the actual configure/build/install argv lives in the policy file. rustcrate builds its rustc argv in code.
 
 ## Key invariants
 
-- `applies()` is precise: if a probe says it applies, its build plan must succeed for that source tree (modulo upstream bugs).
+- Probe names are unique across the set. `detect_applying` rejects a duplicate `name()` with `ProbeDuplicateName` before any `applies()` runs; the aggregator's unit test also asserts it.
+- `applies()` is precise: if a probe says it applies, its build plan must succeed for that source tree (modulo upstream bugs). This is a contract on implementors, not something the pipeline checks.
 - `owned_files()` declares ownership conservatively. Under best-probe-wins only one probe runs, so cross-probe overlap is moot; it is checked (and must not occur) only under `[probes].allow_multiple`, where running several probes against one tree is a deliberate, documented design decision.
-- `build_plan()` produces hermetic-friendly commands: deterministic, no network unless declared, `SOURCE_DATE_EPOCH`-aware.
-- **libdir is read from `BuildEnv`, never hardcoded.** Probes thread
-  `env.libdir` into their `--libdir` / `-DCMAKE_INSTALL_LIBDIR` /
-  equivalent flags (autotools: `--libdir=/usr/{libdir}`, cmake:
-  `-DCMAKE_INSTALL_LIBDIR={libdir}`, meson: `--libdir={libdir}`).
+- `build_plan()` produces hermetic-friendly commands: deterministic, no network unless declared, `SOURCE_DATE_EPOCH`-aware (the policy's `[env.always]` emits `SOURCE_DATE_EPOCH` for every probe).
+- **libdir is read from `BuildEnv`, never hardcoded.** The policy file
+  interpolates `$libdir` (from `env.libdir`) into the libdir flags
+  (autotools: `--libdir=$prefix/$libdir`, cmake:
+  `-DCMAKE_INSTALL_LIBDIR=$libdir`, meson: `--libdir=$libdir`).
   The pipeline populates `env.libdir` from `detect_libdir(sysroot)`
   before invoking probes -- which means the `filesystem` recipe's
   on-disk layout (which of `/usr/lib`, `/usr/lib64` is a real dir)
@@ -75,16 +84,20 @@ Each probe crate exports a `pub fn probe() -> impl Probe`.
 - **End-to-end:** for >=3 of the matching projects, run probe -> build -> emit, verify a sensible manifest comes out.
 - **Reproducibility:** running the probe twice on the same source produces byte-identical build plans.
 
+Today each config-driven probe crate has `tests/applies.rs` and `tests/build_plan.rs` built on synthetic fixture trees (marker files in a tempdir), not a corpus of real upstream projects. rustcrate's tests are unit tests in `src/lib.rs`.
+
 ## Acceptance criteria for MVP (per probe)
 
-- [ ] `applies()` precision/recall >=99% on the corpus.
-- [ ] Build plan is reproducible.
-- [ ] At least 3 end-to-end builds succeed and produce sensible manifests.
-- [ ] Coverage >=90%.
+- [ ] `applies()` precision/recall >=99% on the corpus. (No real-upstream corpus exists; detection is tested against synthetic positive and negative trees.)
+- [x] Build plan is reproducible. (Each probe crate has a determinism test for its plan.)
+- [ ] At least 3 end-to-end builds succeed and produce sensible manifests. (Exercised by the live build farm, not by a per-probe test.)
+- [ ] Coverage >=90%. (Unmeasured: the packaged rustc has no profiler runtime for `cargo llvm-cov`.)
+
+For the aggregator: [x] `default_probes()` returns 14 uniquely-named probes with `make` last (unit test in `autobuilder-probes/src/lib.rs`; the dispatcher's `tests/worker_pipeline.rs` pins the exact set).
 
 ## Probe precedence (best-probe-wins)
 
-When more than one probe's `applies()` is true for a single source tree, exactly one wins and runs; the rest are ignored. The winner is the highest-precedence applying probe, where precedence is a fixed global total order carried by the `order` key in the `ProbePolicy` file (`autobuilder-core/contrib/factory/probes.toml`, the same file `make init` installs to `data/config/probes.toml`):
+When more than one probe's `applies()` is true for a single source tree, exactly one wins and runs; the rest are ignored. The winner is the highest-precedence applying probe, where precedence is a fixed global total order carried by the `order` key in the `ProbePolicy` file (`autobuilder-core/contrib/factory/probes.toml`; tmpfiles seeds it once to `/etc/dispatcher/probes.toml`, which the distro owns thereafter):
 
 ```toml
 order = [
@@ -95,19 +108,21 @@ order = [
 
 Array index is precedence; index 0 is highest. The bias is "prefer the modern, ecosystem-native build system." The rungs that actually fire are `meson > cmake > autotools` (the C/C++ trio), `pep517 > setuptools` and `yarn > npm` (modern beats legacy within an ecosystem), `C trio > perl > make`, and `make` last -- the `Makefile` catch-all backs off to every more-specific marker. Cross-ecosystem ranks (cargo vs meson, go vs cmake, ...) never co-apply in practice and are fixed only for determinism.
 
+`rustcrate` is deliberately absent from `order` (it has no `[probe.rustcrate]` table; it reads only `[env.repro] rustflags_prepend` from the policy). An applying probe missing from `order` ranks below every ranked probe, ties broken by input position. For a `[rust] crate_type = "lib"` recipe the pipeline drops `cargo` from the applying set (`filter_lib_recipe`), so rustcrate builds the library instead of cargo outranking it.
+
 The `perl` rung is placed deliberately. Below the C trio, because a `Makefile.PL` sitting beside a `configure` / `CMakeLists.txt` / `meson.build` is a C project that also builds perl bindings, not a CPAN distribution -- the C build system is the one that owns the tree. Above `make`, because a distribution that happens to ship a `Makefile` of its own must still go through `Makefile.PL`, which is what generates the real one. A distribution needing the opposite answer says `[probes] preferred = "perl"`.
 
-The policy is baked into autobuilder-core (via `include_str!`) so a missing on-disk file never bricks the pipeline; a per-distro `data/config/probes.toml` overrides it through the existing `ProbePolicy::set_active` path, which means a distro can reorder precedence without a recompile. On load, `ProbePolicy::parse` asserts `order` names exactly its own set of `[probe.*]` tables -- an unranked probe table, or an order entry with no matching table, is a hard error. Adding a probe to the policy without ranking it fails loudly rather than silently producing an undefined winner.
+The policy is baked into autobuilder-core (via `include_str!`, exposed as `ProbePolicy::builtin()`) so a missing on-disk file never bricks the pipeline; the dispatcher loads `/etc/dispatcher/probes.toml` at startup and installs it with the set-once `ProbePolicy::set_active`, which means a distro can reorder precedence without a recompile. A malformed `/etc` copy is a hard error, never a silent fallback to the builtin. On load, `ProbePolicy::parse` asserts `order` names exactly its own set of `[probe.*]` tables -- an unranked probe table, or an order entry with no matching table, is a hard error. Adding a probe to the policy without ranking it fails loudly rather than silently producing an undefined winner.
 
 ### Per-recipe overrides
 
 A recipe's `[probes]` table overrides the global default for that one source tree:
 
 - `disabled = ["cmake"]` -- remove a probe from contention; the next-highest applying probe wins. Use when the front-runner is a broken or wrong build system for this package.
-- `preferred = "autotools"` -- force a specific probe to win if it applies. Use when the global precedence picks a green-but-wrong build system, e.g. an autotools-canonical C library that also ships a secondary `CMakeLists.txt`. (The `cmake > autotools` rung is where this override is expected to recur.)
-- `allow_multiple = true` -- opt out of best-probe-wins and run every applying probe. Reserved for packages that genuinely need more than one build system; the execution path is deferred until a real consumer exists. This is the only mode in which the cross-probe `owned_files()` overlap check applies.
+- `preferred = "autotools"` -- force a specific probe to win if it applies; if the named probe does not apply (or was disabled) that is a hard error (`PreferredProbeNotApplying`), not a fall back to precedence. Use when the global precedence picks a green-but-wrong build system, e.g. an autotools-canonical C library that also ships a secondary `CMakeLists.txt`. (The `cmake > autotools` rung is where this override is expected to recur.)
+- `allow_multiple = true` -- opt out of best-probe-wins and run every applying probe, each into its own staging dir. Reserved for packages that genuinely need more than one build system. This is the only mode in which the cross-probe `owned_files()` overlap check runs; it compares patterns as exact strings (no glob intersection), so two probes that both declare `/usr/**` collide.
 
-The **make** probe is the lowest-precedence catch-all: plain top-level `Makefile` with no more-specific marker. Primary customers in the Ur Project dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (rare but real) also match. Because make ranks last, any explicit back-off in its `applies()` is subsumed by precedence (harmless, but redundant once best-probe-wins lands).
+The **make** probe is the lowest-precedence catch-all: plain top-level `Makefile` with no more-specific marker. Primary customers in the Ur Project dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (rare but real) also match. Because make ranks last among the ranked probes, any explicit back-off in its `applies()` is largely subsumed by precedence (harmless, but redundant).
 
 ### Custom makefile (`[build] makefile`)
 
@@ -127,4 +142,4 @@ The same install-phase propagation also applies to a hand-written `[probe_args] 
 
 ## No-probe handling
 
-The dispatcher hard-errors when no probe applies to a recipe's source tree (`"no probe applied to <name> source tree -- pipeline produced 0 artefacts"`). Prior to that change, the runner silently fell through to a "demo synthesis" path that emitted an empty placeholder pkg-meta -- a footgun that masked recipes producing zero files. With the make probe shipped, the no-probe case should be rare; recipes that legitimately need a build mechanism we don't have should add a new probe rather than rely on a fallback.
+The dispatcher worker hard-errors when no probe applies to a recipe's source tree (`"no probe applied to <name> source tree -- pipeline produced 0 artefacts. ..."`). Prior to that change, the runner silently fell through to a "demo synthesis" path that emitted an empty placeholder pkg-meta -- a footgun that masked recipes producing zero files. With the make probe shipped, the no-probe case should be rare; recipes that legitimately need a build mechanism we don't have should add a new probe rather than rely on a fallback.
