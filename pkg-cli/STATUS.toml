@@ -59,9 +59,17 @@ resolve against the current set -- docs/man/pkg/pkg-install.1 does not say
 so yet (maintainer-gated).
 
 Still walking: `search --file` (needs a published file index or the
-repo-search service -- a format decision, not a client fix), the silent
-interp_answerable rebuild at Full, and the silent per-manifest fallback when
-a repo's resolve-index is absent or miscounted.
+repo-search service -- a format decision, not a client fix) and the silent
+interp_answerable rebuild at Full (needs a publish-side gate on absolute
+interp requires outside the bindirs, then a client error).
+
+Same day, later: a remote repo whose resolve-index cannot answer (absent,
+unservable, undecodable, miscounted) no longer falls back to a silent
+per-manifest walk. A Resolve request fetches at most MAX_MANIFEST_WALK (64)
+uncached manifests; past that it fails naming the repo. The robust fix is
+cross-lane: an index format carrying each entry's pkg-meta sha256, so a bad
+index costs only its mismatched entries, and repo-server publishing the old
+format alongside any format bump.
 
 2026-09-23 (`pkg license` gets the reports that need a parse): pkg-format now
 publishes `spdx::Expr`, so --summary, --match, --mismatch and --check landed
