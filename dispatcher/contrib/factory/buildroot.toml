@@ -64,8 +64,10 @@ base = [
 
 # probe_tools -- when a recipe's winning probe is the key, provision the
 # listed build-system tool packages into the sysroot (host semantics:
-# bin/data/lib, never dev). Package names must exist in the floor chain
-# (Seed / a native base). Remove this file to disable detection entirely.
+# bin/data/lib, never dev). Names resolve overlay-first (closure store,
+# stage-dev, consumed repos), then the buildroot. To disable detection,
+# leave every list empty: removing the file does not, tmpfiles re-seeds it,
+# and it would take [floor] with it.
 [probe_tools]
 cmake = ["cmake"]
 meson = ["meson", "ninja"]
