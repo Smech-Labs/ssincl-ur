@@ -196,7 +196,9 @@ impl<'a> App<'a> {
             }
             if self.tab == Tab::Services {
                 match k {
-                    Key::Char('q') | Key::Esc => return Ok(()),
+                    // The dialog's own n/Esc closes it first, so a quit
+                    // keystroke can never double as an answer to it.
+                    Key::Char('q') | Key::Esc if !self.services.armed() => return Ok(()),
                     _ => self.services.key(k, &self.layout),
                 }
                 continue;

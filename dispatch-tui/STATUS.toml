@@ -3,8 +3,27 @@ api_stable = false
 spec = "docs/components/dispatch-tui.md"
 progress_pct = 92
 last_invocation_works = true
-last_updated = "2026-09-22"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (services tab: start, stop, restart; maintainer-asked): `s` starts
+the selected unit at once, `x` and `r` stop and restart it behind a y/n
+dialog. systemctl runs with --no-block (a oneshot's start job lasts as long
+as the job) and --no-ask-password (a password agent on a raw-mode terminal
+scrambles the screen). A unit whose Description= lacks the "Ur Project"
+marker is refused before systemctl is called. As root this is plain
+systemctl; as the dispatch account it goes through polkit, granted by
+contrib/polkit-1/rules.d/50-dispatch-tui.rules: manage-units, verbs
+start/stop/restart, subject.user == "dispatch", on an explicit list of units.
+polkit sees a unit name, not its Description=, so the list is static and
+tests/services_ops.rs fails when it drifts from the "Ur Project" system units
+under */contrib/systemd/system. The root Makefile's install-aux and
+install-manifest now carry a polkit-1/rules.d loop (POLKITDIR, default
+/usr/share/polkit-1/rules.d). Not yet shipped by the package: the
+dispatch-tui recipe needs a post_install line staging the rules file at the
+next release. The rule itself is unverified against a live polkitd (no root
+on the dev host); the path to check is `sudo -u dispatch dispatch-tui`, tab 2,
+`r` on dispatch-web.
+
 2026-09-22 (tokens tab; maintainer-asked during the first packaged deploy,
 build-ur): tab 7 mints a long-lived API token from keys/auth.seed -- the
 credential pasted into dispatch-web's token bar, or handed to a test host --

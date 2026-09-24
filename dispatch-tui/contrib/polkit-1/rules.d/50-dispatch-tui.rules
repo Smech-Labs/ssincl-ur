@@ -1,0 +1,33 @@
+// dispatch-tui's services tab: the dispatch account may start, stop and
+// restart the stack's own units, and nothing else. The list is every system
+// unit whose Description= starts "Ur Project"; dispatch-tui's tests fail
+// when it drifts from the units the workspace ships.
+
+polkit.addRule(function(action, subject) {
+    if (action.id != "org.freedesktop.systemd1.manage-units" ||
+        subject.user != "dispatch") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var units = [
+        "bump-watcher.service",
+        "cve-api.service",
+        "cve-watcher.service",
+        "designer-api.service",
+        "designer-run.service",
+        "dispatch-repo-mirror.service",
+        "dispatch-repo-mirror.timer",
+        "dispatch-web.service",
+        "dispatcher-init.service",
+        "dispatcher.service",
+        "license-api.service",
+        "malware-api.service",
+        "upstream-resolver-api.service",
+        "upstream-watcher.service"
+    ];
+    var verbs = ["start", "stop", "restart"];
+    if (units.indexOf(action.lookup("unit")) >= 0 &&
+        verbs.indexOf(action.lookup("verb")) >= 0) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

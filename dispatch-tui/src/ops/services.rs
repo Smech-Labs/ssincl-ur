@@ -450,3 +450,78 @@ pub fn human_uptime(d: Duration) -> String {
     }
     format!("{secs}s")
 }
+
+/// What the services tab may ask systemd to do to a unit. Exactly the verbs
+/// `contrib/polkit-1/rules.d/50-dispatch-tui.rules` grants the `dispatch`
+/// account; anything wider would work as root and be refused as dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl Verb {
+    pub fn word(self) -> &'static str {
+        match self {
+            Verb::Start => "start",
+            Verb::Stop => "stop",
+            Verb::Restart => "restart",
+        }
+    }
+}
+
+/// The `systemctl` argv for one control request, or a refusal for a unit
+/// that is not this project's.
+///
+/// `--no-block` because a oneshot's start job lasts as long as the job does
+/// -- hours, for a mirror push -- and the console must not freeze for it;
+/// the next survey shows the unit starting or stopping instead.
+/// `--no-ask-password` because the terminal is in raw mode: a password
+/// agent prompting on it would scramble the screen and wait forever.
+pub fn control_args(verb: Verb, unit: &Unit) -> Result<Vec<String>, Error> {
+    if !unit.description.starts_with(MARKER) {
+        return Err(Error::refused(format!(
+            "{} is not an {MARKER} unit; this console controls only its own",
+            unit.id
+        )));
+    }
+    Ok(vec![
+        "--no-ask-password".to_string(),
+        "--no-block".to_string(),
+        verb.word().to_string(),
+        unit.id.clone(),
+    ])
+}
+
+/// Queue a start, stop or restart. As root this is plain systemctl; as the
+/// `dispatch` account it goes through polkit and the rules file above.
+pub fn control(verb: Verb, unit: &Unit) -> Result<(), Error> {
+    let out = Command::new("systemctl")
+        .args(control_args(verb, unit)?)
+        .output()
+        .map_err(|e| Error::io(Path::new("systemctl"), e))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(Error::refused(control_failure(
+        verb,
+        unit,
+        String::from_utf8_lossy(&out.stderr).trim(),
+    )))
+}
+
+/// systemctl's own words, plus the remedy when polkit said no. "Interactive
+/// authentication required" names neither the rules file nor the account
+/// it grants, which is the whole of what the operator needs to know.
+pub fn control_failure(verb: Verb, unit: &Unit, stderr: &str) -> String {
+    let mut msg = format!("{} {}: {stderr}", verb.word(), unit.id);
+    if stderr.contains("authentication required") || stderr.contains("Access denied") {
+        msg.push_str(
+            " -- polkit grants this to root and the dispatch account only \
+             (sudo -u dispatch dispatch-tui), and only with \
+             /usr/share/polkit-1/rules.d/50-dispatch-tui.rules installed",
+        );
+    }
+    msg
+}

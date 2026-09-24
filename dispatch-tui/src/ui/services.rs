@@ -1,18 +1,58 @@
-//! The services tab: unit state and socket reachability.
+//! The services tab: unit state and socket reachability, and start, stop
+//! and restart for the units.
 
-use crate::ops::services::{self, Home, Report, Socket, State, Unit};
+use crate::error::Error;
+use crate::ops::services::{self, Home, Report, Socket, State, Unit, Verb};
 use crate::term::{self, Key};
 
-#[derive(Default)]
+type Survey = fn(&deploy_env::Layout) -> Report;
+type Control = fn(Verb, &Unit) -> Result<(), Error>;
+
 pub struct Services {
     pub report: Report,
     pub cursor: usize,
     loaded: bool,
+    /// A stop or restart waiting on y/n. Start has no dialog: bringing up
+    /// a unit that is down interrupts nothing.
+    confirm: Option<(Verb, Unit)>,
+    /// The last action's result. Shown in place of the health summary until
+    /// the next refresh, because it is the only thing saying what happened.
+    outcome: Option<Result<String, String>>,
+    survey: Survey,
+    control: Control,
+}
+
+impl Default for Services {
+    fn default() -> Services {
+        Services {
+            report: Report::default(),
+            cursor: 0,
+            loaded: false,
+            confirm: None,
+            outcome: None,
+            survey: services::survey,
+            control: services::control,
+        }
+    }
 }
 
 impl Services {
     pub fn new() -> Services {
         Services::default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with(survey: Survey, control: Control) -> Services {
+        Services {
+            survey,
+            control,
+            ..Services::default()
+        }
+    }
+
+    /// A dialog is open, so `q` and Esc answer it rather than quit.
+    pub fn armed(&self) -> bool {
+        self.confirm.is_some()
     }
 
     /// Rows are units then sockets, one list, so up/down walks the whole
@@ -22,7 +62,12 @@ impl Services {
     }
 
     pub fn refresh(&mut self, layout: &deploy_env::Layout) {
-        self.report = services::survey(layout);
+        self.outcome = None;
+        self.reload(layout);
+    }
+
+    fn reload(&mut self, layout: &deploy_env::Layout) {
+        self.report = (self.survey)(layout);
         self.cursor = self.cursor.min(self.len().saturating_sub(1));
         self.loaded = true;
     }
@@ -37,6 +82,23 @@ impl Services {
     }
 
     pub fn key(&mut self, k: Key, layout: &deploy_env::Layout) {
+        if let Some((verb, unit)) = &self.confirm {
+            match k {
+                Key::Char('y') | Key::Char('Y') => {
+                    let (verb, unit) = (*verb, unit.clone());
+                    self.confirm = None;
+                    self.act(verb, &unit, layout);
+                }
+                Key::Char('n') | Key::Char('N') | Key::Esc => {
+                    self.confirm = None;
+                    self.outcome = Some(Ok("cancelled".to_string()));
+                }
+                // Enter is deliberately not a confirm: the key that opens a
+                // dialog must not also answer it.
+                _ => {}
+            }
+            return;
+        }
         match k {
             Key::Up | Key::Char('k') => self.cursor = self.cursor.saturating_sub(1),
             Key::Down | Key::Char('j') => {
@@ -45,14 +107,49 @@ impl Services {
                 }
             }
             Key::Char('g') => self.refresh(layout),
+            Key::Char('s') => self.stage(Verb::Start, layout),
+            Key::Char('x') => self.stage(Verb::Stop, layout),
+            Key::Char('r') => self.stage(Verb::Restart, layout),
             _ => {}
         }
     }
 
+    fn stage(&mut self, verb: Verb, layout: &deploy_env::Layout) {
+        let Some(unit) = self.report.units.get(self.cursor).cloned() else {
+            self.outcome = Some(Err("select a unit; sockets follow their unit".to_string()));
+            return;
+        };
+        match verb {
+            Verb::Start => self.act(verb, &unit, layout),
+            Verb::Stop | Verb::Restart => self.confirm = Some((verb, unit)),
+        }
+    }
+
+    /// The job is queued, not waited on, so success here means systemd
+    /// accepted it; the reloaded row is what shows it taking effect.
+    fn act(&mut self, verb: Verb, unit: &Unit, layout: &deploy_env::Layout) {
+        let result = (self.control)(verb, unit);
+        self.reload(layout);
+        self.outcome = Some(match result {
+            Ok(()) => Ok(format!(
+                "{} queued for {} -- g to refresh as it settles",
+                verb.word(),
+                unit.id
+            )),
+            Err(e) => Err(e.to_string()),
+        });
+    }
+
     pub fn keys(&self, cols: usize) -> String {
+        if self.confirm.is_some() {
+            return super::keybar(&[("y", "confirm"), ("n", "cancel")], cols);
+        }
         super::keybar(
             &[
                 ("up/down", "move"),
+                ("s", "start"),
+                ("x", "stop"),
+                ("r", "restart"),
                 ("g", "refresh"),
                 ("tab", "next tab"),
                 ("q", "quit"),
@@ -62,6 +159,17 @@ impl Services {
     }
 
     pub fn status_line(&self, cols: usize) -> String {
+        match &self.outcome {
+            Some(Ok(m)) => return super::status_text(m, term::GREEN, cols),
+            Some(Err(m)) => {
+                return super::status_text(
+                    m,
+                    format!("{}{}", term::BOLD, term::RED).as_str(),
+                    cols,
+                );
+            }
+            None => {}
+        }
         let r = &self.report;
         if let Some(e) = &r.systemd_error {
             return super::status_text(
@@ -123,7 +231,8 @@ impl Services {
 
         // Two headings and their column rows, the sockets heading, the key
         // line and the status line.
-        let room = ((rows as usize).saturating_sub(14)).max(2);
+        let chrome = if self.confirm.is_some() { 17 } else { 14 };
+        let room = ((rows as usize).saturating_sub(chrome)).max(2);
         let unit_room = room.saturating_sub(self.report.sockets.len()).max(1);
         for (i, u) in self.report.units.iter().enumerate().take(unit_room) {
             s.push_str(&super::row(
@@ -154,6 +263,15 @@ impl Services {
             for l in term::wrap(&detail, w.saturating_sub(term::MARGIN * 2).max(8)) {
                 s.push_str(&term::line(&format!("{}{l}", term::DIM), w));
             }
+        }
+
+        if let Some((verb, unit)) = &self.confirm {
+            s.push_str("\r\n");
+            s.push_str(&term::section("confirm", w, term::ON_WARN));
+            s.push_str(&term::line(
+                &format!("{}{} {}?{}", term::BOLD, verb.word(), unit.id, term::RESET),
+                w,
+            ));
         }
     }
 
@@ -304,5 +422,90 @@ fn state_colour(s: State) -> &'static str {
         // deliberate choice, not a fault.
         State::Exited | State::Inactive | State::Disabled => term::GREY,
         State::Starting | State::Stopping | State::Unknown => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn two_units(_: &deploy_env::Layout) -> Report {
+        Report {
+            units: services::parse_show(
+                "Id=dispatcher.service\nDescription=Ur Project dispatcher\n\
+                 ActiveState=active\nSubState=running\n\n\
+                 Id=dispatch-web.service\nDescription=Ur Project dispatch-web\n\
+                 ActiveState=inactive\nSubState=dead\n",
+            ),
+            ..Report::default()
+        }
+    }
+
+    fn record(verb: Verb, unit: &Unit) -> Result<(), Error> {
+        CALLS.with(|c| c.borrow_mut().push(format!("{} {}", verb.word(), unit.id)));
+        Ok(())
+    }
+
+    fn deny(verb: Verb, unit: &Unit) -> Result<(), Error> {
+        Err(Error::refused(services::control_failure(
+            verb,
+            unit,
+            "Interactive authentication required.",
+        )))
+    }
+
+    fn calls() -> Vec<String> {
+        CALLS.with(|c| c.borrow_mut().drain(..).collect())
+    }
+
+    fn tab(control: Control) -> (Services, deploy_env::Layout) {
+        let layout = deploy_env::Layout::under(std::path::Path::new("/nonexistent"));
+        let mut s = Services::with(two_units, control);
+        s.enter(&layout);
+        calls();
+        (s, layout)
+    }
+
+    #[test]
+    fn start_acts_at_once() {
+        let (mut s, l) = tab(record);
+        s.key(Key::Down, &l);
+        s.key(Key::Char('s'), &l);
+        assert!(!s.armed());
+        assert_eq!(calls(), ["start dispatch-web.service"]);
+        assert!(s.status_line(200).contains("start queued for dispatch-web.service"));
+    }
+
+    #[test]
+    fn stop_and_restart_wait_for_a_yes() {
+        let (mut s, l) = tab(record);
+        s.key(Key::Char('x'), &l);
+        assert!(s.armed());
+        s.key(Key::Enter, &l);
+        assert!(calls().is_empty(), "Enter must not answer the dialog");
+        s.key(Key::Char('n'), &l);
+        assert!(!s.armed());
+        assert!(calls().is_empty());
+
+        s.key(Key::Char('r'), &l);
+        let mut frame = String::new();
+        s.frame(120, 40, &mut frame);
+        assert!(frame.contains("restart dispatcher.service?"), "{frame}");
+        s.key(Key::Char('y'), &l);
+        assert_eq!(calls(), ["restart dispatcher.service"]);
+    }
+
+    #[test]
+    fn a_polkit_refusal_is_shown_until_the_next_refresh() {
+        let (mut s, l) = tab(deny);
+        s.key(Key::Char('s'), &l);
+        assert!(s.status_line(400).contains("50-dispatch-tui.rules"));
+        s.key(Key::Char('g'), &l);
+        assert!(s.status_line(400).contains("healthy"));
     }
 }

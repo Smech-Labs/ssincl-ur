@@ -5,8 +5,9 @@
 //! read out of `systemctl show` output, and a misparse would be reported as
 //! a confident wrong answer about whether a daemon is up.
 
-use dispatch_tui::ops::services::{self, Home, State};
+use dispatch_tui::ops::services::{self, Home, State, Verb};
 use std::os::unix::net::UnixListener;
+use std::path::Path;
 
 const SHOW: &str = "\
 Id=dispatcher.service
@@ -248,4 +249,86 @@ fn a_timer_reads_as_armed_or_disabled() {
         // A timer keeps its suffix, so it never collides with its service.
         assert_eq!(u[0].short(), "t.timer");
     }
+}
+
+fn unit(id: &str, description: &str) -> services::Unit {
+    services::parse_show(&format!("Id={id}\nDescription={description}\n")).remove(0)
+}
+
+#[test]
+fn control_queues_the_job_without_blocking_or_prompting() {
+    let u = unit("dispatcher.service", "Ur Project dispatcher");
+    for (verb, word) in [
+        (Verb::Start, "start"),
+        (Verb::Stop, "stop"),
+        (Verb::Restart, "restart"),
+    ] {
+        assert_eq!(
+            services::control_args(verb, &u).unwrap(),
+            ["--no-ask-password", "--no-block", word, "dispatcher.service"]
+        );
+    }
+}
+
+#[test]
+fn control_refuses_a_unit_that_is_not_this_projects() {
+    let u = unit("sshd.service", "OpenSSH server daemon");
+    let e = services::control_args(Verb::Stop, &u).unwrap_err();
+    assert!(e.to_string().contains("sshd.service"), "{e}");
+}
+
+#[test]
+fn a_polkit_refusal_names_the_account_and_the_rules_file() {
+    let u = unit("dispatcher.service", "Ur Project dispatcher");
+    let msg = services::control_failure(
+        Verb::Restart,
+        &u,
+        "Failed to restart dispatcher.service: Interactive authentication required.",
+    );
+    assert!(msg.contains("dispatch account"), "{msg}");
+    assert!(msg.contains("50-dispatch-tui.rules"), "{msg}");
+
+    let other = services::control_failure(Verb::Start, &u, "Unit dispatcher.service not found.");
+    assert!(!other.contains("polkit"), "{other}");
+}
+
+/// polkit sees a unit name, not its Description=, so the rules file has to
+/// list the units the console discovers by marker. This is the check that
+/// the two agree: a new daemon missing from the rules would show in the tab
+/// and refuse every action taken as dispatch.
+#[test]
+fn the_polkit_rules_list_exactly_the_projects_system_units() {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rules = std::fs::read_to_string(
+        crate_dir.join("contrib/polkit-1/rules.d/50-dispatch-tui.rules"),
+    )
+    .unwrap();
+    let mut granted: Vec<String> = rules
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| s.ends_with(".service") || s.ends_with(".timer"))
+        .map(str::to_string)
+        .collect();
+    granted.sort();
+
+    let mut shipped = Vec::new();
+    for c in std::fs::read_dir(crate_dir.parent().unwrap()).unwrap() {
+        let Ok(units) = std::fs::read_dir(c.unwrap().path().join("contrib/systemd/system")) else {
+            continue;
+        };
+        for f in units.map(Result::unwrap) {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if !(name.ends_with(".service") || name.ends_with(".timer")) {
+                continue;
+            }
+            let body = std::fs::read_to_string(f.path()).unwrap();
+            if body.lines().any(|l| l.starts_with("Description=Ur Project")) {
+                shipped.push(name);
+            }
+        }
+    }
+    shipped.sort();
+    assert!(!shipped.is_empty(), "no units found beside {}", crate_dir.display());
+    assert_eq!(granted, shipped);
 }
