@@ -7,9 +7,10 @@ use crate::Error;
 use crate::role::{Role, RoleName, Root};
 
 /// A trusted floor only holds while the role's keys do. After a root
-/// rotation where this returns true, discard the floor for `role` (for
-/// timestamp, also snapshot) before comparing, or metadata a stolen key
-/// signed at a huge version wedges every client (TUF 5.3.11).
+/// rotation where [`role_keys_changed`] is true, discard floors before
+/// comparing (TUF 5.3.11): timestamp keys -> timestamp and snapshot; snapshot
+/// keys -> snapshot and targets; targets keys -> targets. Otherwise metadata a
+/// stolen key signed at a huge version wedges every client.
 pub fn check_no_rollback<T: Role>(trusted: &T, candidate: &T) -> Result<(), Error> {
     if candidate.version() < trusted.version() {
         return Err(Error::Rollback {
