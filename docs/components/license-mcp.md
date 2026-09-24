@@ -340,7 +340,7 @@ never the request body.
 | `POST /license/v1/scan/abort` | operator | drop a session without persisting |
 | `GET /license/v1/reference/{id}` | viewer | reference text for an SPDX id or expression (percent-encoded); an expression returns every component's body under a `==== <id> ====` banner; ids resolve case-insensitively, `+` as `-or-later`, and through SPDX's `deprecated_` copies |
 | `POST /license/v1/reference/rank` | viewer | the review picker's candidate shortlist for a snippet |
-| `POST /license/v1/unknowns/{id}/opinion` | curator | file an advisory opinion on the unknown's snippet: `{spdx: string or null, confidence, rationale, model}`; the SPDX goes through the booking policy (translate, blacklist, validate); `null` reads "not a license grant" |
+| `POST /license/v1/unknowns/{id}/opinion` | submitter | file an advisory opinion on the unknown's snippet: `{spdx: string or null, confidence, rationale, model}`; the SPDX goes through the booking policy (translate, blacklist, validate); `null` reads "not a license grant" |
 
 The pattern routes are the read+decide subset the human gate needs;
 the richer agent-only curation operations (resolve_unknown,
@@ -517,8 +517,11 @@ proposal.
   language present, in a file the default policy keeps, no
   opinion yet -- and asks `claude -p` in batches: tool-less, no
   session, no MCP servers, no project CLAUDE.md, reply validated
-  against a JSON schema. Each answer is filed through the Curator
-  opinion route with the reader's own token.
+  against a JSON schema. Each answer is filed through the opinion
+  route, which is Submitter-gated: the least role that writes
+  without deciding. The timer runs with its own tokens -- Submitter
+  for license-api, Viewer for designer-api -- so it cannot book,
+  exclude, or resolve anything.
 
 ## Out of scope
 

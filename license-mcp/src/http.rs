@@ -224,8 +224,11 @@ pub fn handle_request(
                 unknown_resolve(st, claims, id, &body_json)
             })
         }
+        // Submitter: filing an advisory reading writes, but decides
+        // nothing -- the least role that can, and a Curator token still
+        // satisfies it.
         ("POST", ["unknowns", id, "opinion"]) => {
-            guarded(state, auth_header, Role::Curator, |claims, st| {
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
                 unknown_opinion(st, claims, id, &body_json)
             })
         }
@@ -986,8 +989,8 @@ fn unknown_resolve(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
 /// File an advisory opinion on an unknown's snippet: `{spdx: string |
 /// null, confidence, rationale, model}`. `spdx: null` reads "not a
 /// license grant". Advisory only -- nothing is booked; the review
-/// surface shows it beside the evidence. Actor is the verified token
-/// sub.
+/// surface shows it beside the evidence. Submitter-gated; actor is the
+/// verified token sub.
 fn unknown_opinion(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
     let spdx = match body.get("spdx") {
         None | Some(Value::Null) => None,
@@ -2209,9 +2212,11 @@ mod tests {
         let body = json!({"spdx": "MIT", "confidence": 0.8, "rationale": "MIT body", "model": "m"}).to_string();
         let viewer = handle_request(&st, "POST", &path, Some(&token(Role::Viewer, "v")), &body);
         assert_eq!(viewer.status, 403);
-        let r = handle_request(&st, "POST", &path, Some(&token(Role::Curator, "opinion-bot")), &body);
+        let op = handle_request(&st, "POST", &path, Some(&token(Role::Operator, "o")), &body);
+        assert_eq!(op.status, 403);
+        let r = handle_request(&st, "POST", &path, Some(&token(Role::Submitter, "license-opinion")), &body);
         assert_eq!(r.status, 200, "{:?}", r.body);
-        assert_eq!(r.body["opinion"]["decided_by"], "opinion-bot");
+        assert_eq!(r.body["opinion"]["decided_by"], "license-opinion");
         let bad = json!({"spdx": 7, "confidence": 0.8, "rationale": "r", "model": "m"}).to_string();
         let bad = handle_request(&st, "POST", &path, Some(&token(Role::Curator, "c")), &bad);
         assert_eq!(bad.status, 400);

@@ -5,7 +5,7 @@
 //! whose Claude login pays for it. It reads designer-api for the
 //! needs_review scans and license-api for their evidence, asks
 //! `claude -p` in batches, and files each answer through license-api's
-//! Curator-gated opinion endpoint. license-api itself never calls a
+//! Submitter-gated opinion endpoint. license-api itself never calls a
 //! model, and nothing an opinion says is booked without a human.
 
 use std::collections::HashSet;

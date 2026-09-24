@@ -4,7 +4,7 @@
 //!
 //! The reader is an operator-side client, not part of license-api:
 //! the server never calls a model. An opinion is advisory and is filed
-//! through the same Curator-gated endpoint a human would use.
+//! through a Submitter-gated endpoint: it writes, but decides nothing.
 
 use std::collections::HashSet;
 
