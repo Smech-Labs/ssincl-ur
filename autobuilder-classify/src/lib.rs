@@ -71,8 +71,8 @@ impl Rule {
         }
     }
 
-    /// Like [`Rule::fixed`], but matching ELF regular files only (a
-    /// regular file carrying a GNU build-id).
+    /// Like [`Rule::fixed`], but matching only paths in the classifier's
+    /// arch-object set (see [`EntryKind::ElfRegular`]).
     pub fn fixed_elf(pattern: &str, name: &str) -> Self {
         Self {
             pattern: Pattern::compile(pattern),
