@@ -11,14 +11,6 @@ pub enum Error {
     #[error("compose-oci: {0} not implemented yet (scaffold)")]
     Unimplemented(&'static str),
 
-    /// The composer was built by [`crate::open`], which carries no
-    /// payload seam. A closure holds manifest references, not payload
-    /// bytes, so extraction needs a repo index and a payload store.
-    #[error(
-        "compose-oci: composer has no payload seam; construct it with open_at(staging_dir, output, layout, repo, store)"
-    )]
-    NoSeam,
-
     /// `PerSlice` needs a stack of already-built slices as its input,
     /// which the flat-closure pipeline does not carry.
     #[error("compose-oci: the {0:?} layout is not implemented; use OciLayout::Merged")]

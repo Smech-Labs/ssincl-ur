@@ -31,7 +31,6 @@ impl Composer for OciComposer<'_, '_> { /* write_files, apply_drops, run_trigger
 pub fn open_at<'r, 's>(staging_dir: &Path, output: &Path, layout: OciLayout,
                        repo: &'r RepoIndex, store: &'s dyn PayloadStore)
     -> Result<OciComposer<'r, 's>, Error>;
-pub fn open(layout: OciLayout) -> OciComposer<'static, 'static>;  // no seam: every pipeline method fails NoSeam
 
 pub struct ImageSpec { architecture, os, env, cmd, labels, ref_name }  // Default: amd64, linux, /bin/bash, "latest"
 pub fn oci_arch(machine: &str) -> &str;        // x86_64 -> amd64, aarch64 -> arm64
@@ -47,7 +46,7 @@ pub mod bundle {
         -> Result<PathBuf, Error>;             // image layout -> runtime bundle (config.json + rootfs/)
 }
 
-pub enum Error { Unimplemented, NoSeam, UnsupportedLayout, Io, Json,
+pub enum Error { Unimplemented, UnsupportedLayout, Io, Json,
                  OutputInsideStaging, NonUtf8Path }
 pub use pkg_install::PayloadStore;
 pub use pkg_resolve::RepoIndex;

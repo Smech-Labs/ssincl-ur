@@ -2,8 +2,14 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-oci.md"
 progress_pct = 80
-last_updated = "2026-09-04"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: removed open(layout), the seam-less constructor kept only
+because the component spec listed it. Nothing called it: pkg-cli uses
+open_at. With it go Error::NoSeam and the Option around the seam, so
+every composer can extract, and the pipeline methods lose their
+per-call seam check.
+
 2026-09-04 (the composed image had no package database). Found by the
 maintainer inside a running container: `pkg list` answered
 "(no packages)" for a system carrying all 31 of them.

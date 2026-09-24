@@ -12,8 +12,8 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::Mutex;
 
-use compose_core::{Composer, TriggerMode, compose};
-use compose_oci::{OciImage, OciLayout, RepoIndex, open, open_at, write_image};
+use compose_core::{TriggerMode, compose};
+use compose_oci::{OciImage, OciLayout, RepoIndex, open_at, write_image};
 use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
@@ -377,17 +377,6 @@ fn per_slice_layout_is_refused_by_name_rather_than_composed_as_merged() {
         ),
         "got {err}"
     );
-}
-
-#[test]
-fn a_composer_with_no_seam_fails_every_pipeline_method() {
-    let mut c = open(OciLayout::Merged);
-    let closure = Closure::default();
-    let msg = c.write_files(&closure).unwrap_err().to_string();
-    assert!(msg.contains("no payload seam"), "got {msg}");
-    assert!(c.apply_drops(&closure).is_err());
-    assert!(c.run_triggers(TriggerMode::Prebake).is_err());
-    assert!(c.finalize().is_err());
 }
 
 #[test]

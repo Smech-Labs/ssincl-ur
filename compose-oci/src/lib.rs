@@ -34,9 +34,7 @@
 //! - The spec's `open(layout)` cannot extract payload bytes: a closure
 //!   carries manifest references, not content. [`open_at`] threads the
 //!   `repo` + [`PayloadStore`] seam that compose-slice and compose-fhs
-//!   already established. `open` remains, as the component spec still
-//!   lists it, returning a composer with no seam whose every pipeline
-//!   method fails with [`Error::NoSeam`]. Nothing in the workspace calls it.
+//!   already established.
 //! - The spec lists `compose-slice` as a dependency, for slice -> layer
 //!   conversion. `Merged` needs nothing from it, so it is not a
 //!   dependency yet; `PerSlice` will reintroduce it.
@@ -96,23 +94,7 @@ pub struct OciComposer<'r, 's> {
     pub spec: ImageSpec,
     staging_dir: PathBuf,
     output: PathBuf,
-    seam: Option<Seam<'r, 's>>,
-}
-
-/// Construct a composer with no payload seam.
-///
-/// Every [`Composer`] method on the result fails with [`Error::NoSeam`].
-/// Callers want [`open_at`]; this remains only because the component
-/// spec still lists it.
-pub fn open(layout: OciLayout) -> OciComposer<'static, 'static> {
-    OciComposer {
-        layout,
-        registry_target: None,
-        spec: ImageSpec::default(),
-        staging_dir: PathBuf::new(),
-        output: PathBuf::new(),
-        seam: None,
-    }
+    seam: Seam<'r, 's>,
 }
 
 /// Construct an OCI composer.
@@ -149,14 +131,12 @@ pub fn open_at<'r, 's>(
         spec: ImageSpec::default(),
         staging_dir: staging_dir.to_path_buf(),
         output: output.to_path_buf(),
-        seam: Some(Seam { repo, store }),
+        seam: Seam { repo, store },
     })
 }
 
 /// Manual because the payload store is a trait object, which carries no
-/// `Debug`. Reporting its presence rather than its contents is all a
-/// caller needs, and it is what distinguishes an `open` composer from an
-/// `open_at` one.
+/// `Debug`.
 impl std::fmt::Debug for OciComposer<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OciComposer")
@@ -165,7 +145,6 @@ impl std::fmt::Debug for OciComposer<'_, '_> {
             .field("spec", &self.spec)
             .field("staging_dir", &self.staging_dir)
             .field("output", &self.output)
-            .field("seam", &self.seam.is_some())
             .finish()
     }
 }
@@ -175,15 +154,11 @@ impl OciComposer<'_, '_> {
     pub fn output_path(&self) -> &Path {
         &self.output
     }
-
-    fn seam(&self) -> Result<&Seam<'_, '_>, Error> {
-        self.seam.as_ref().ok_or(Error::NoSeam)
-    }
 }
 
 impl Composer for OciComposer<'_, '_> {
     fn write_files(&mut self, closure: &Closure) -> Result<(), compose_core::Error> {
-        let seam = self.seam().map_err(Error::into_compose_core)?;
+        let seam = &self.seam;
         compose_core::extract_closure(closure, seam.repo, seam.store, &self.staging_dir)?;
         // Files alone are not packages. Without this the container's own `pkg`
         // sees an empty system: `list` shows nothing and `upgrade` has no
@@ -200,11 +175,10 @@ impl Composer for OciComposer<'_, '_> {
         // fire on exactly those paths -- so there is nothing for this step
         // to do beyond leaving the declarations where the triggers will
         // find them. Same position compose-slice takes.
-        self.seam().map(|_| ()).map_err(Error::into_compose_core)
+        Ok(())
     }
 
     fn run_triggers(&mut self, mode: TriggerMode) -> Result<TriggerResults, compose_core::Error> {
-        self.seam().map_err(Error::into_compose_core)?;
         // OCI is offline; the caller passes Prebake. An Online request has
         // nothing to do against a staged tree.
         if mode != TriggerMode::Prebake {
@@ -218,7 +192,6 @@ impl Composer for OciComposer<'_, '_> {
     }
 
     fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {
-        self.seam().map_err(Error::into_compose_core)?;
         self.build().map_err(Error::into_compose_core)
     }
 }
