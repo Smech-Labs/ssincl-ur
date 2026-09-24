@@ -1,0 +1,209 @@
+.TH PKG\-SBOM 1 "2026-09-23" "Ur Project" "Ur Project Manual"
+.SH NAME
+pkg\-sbom \- emit a software bill of materials for the installed set
+.SH SYNOPSIS
+.B pkg sbom
+.RI [ \-\-format = FORMAT ]
+.RI [ \-\-output = PATH ]
+.RI [ \-\-name = NAME ]
+.SH DESCRIPTION
+Writes what is installed as an SBOM, in the formats an auditor's tooling
+ingests: SPDX 2.3 JSON, CycloneDX 1.6 JSON, or both.
+.PP
+The component list is not discovered. It is the installed set as
+.BR pkg-state (5)
+holds it, and every field in the document traces to a manifest the build
+emitted and the repository signed. Nothing scans the filesystem, which is the
+whole difference between an SBOM the build can stand behind and one
+reconstructed from a finished binary; the document says which it is.
+.PP
+Output goes to standard output by default, because this is a report: pipe it
+into
+.BR jq ,
+into a scanner, or into a file. The companion is
+.BR pkg-compose (1)
+.BR \-\-sbom ,
+which writes the same document beside a composed artifact from the closure
+that produced it.
+.SS What the projection guarantees
+.TP
+.B Identity
+A component is named
+.IB name / subpkg
+and carries the package URL
+.BR pkg:rpm/ur/ \fIname\fB@ \fIversion\fB\- \fIrelease\fB?arch= \fIarch\fB&subpkg= \fIsubpkg\fR.
+A scanner matching
+.IB name @ version
+matches it without knowing that Ur splits a build into subpackages; the
+.B subpkg
+qualifier is what keeps six subpackages of one build from collapsing into one
+component, since each is a distinct artifact with a distinct payload.
+.TP
+.B Hash
+The payload blob's SHA\-256 \-\- the artifact's own hash. Not a digest of a file
+list, and not recomputed from the installed tree.
+.TP
+.B Licence
+The declared expression, verbatim. SPDX
+.B licenseConcluded
+is always
+.BR NOASSERTION :
+concluding a licence is an act of review, and this tool has performed none.
+Every
+.B LicenseRef\-
+is declared in
+.B hasExtractedLicensingInfos
+with
+.B NOASSERTION
+text, because a document that references a ref it never defines is not valid
+SPDX. See
+.BR pkg-license (1)
+for what those refs are.
+.TP
+.B Dependencies
+From the installed capability graph: what requires a soname something else
+provides. SPDX
+.BR DEPENDS_ON ,
+CycloneDX
+.BR dependencies .
+.TP
+.B Unknowns
+Stated rather than omitted. A field with no answer carries an explicit
+.B NOASSERTION
+\-\- an absent field says nothing at all, and the difference matters to whoever
+has to act on the document.
+.SS Reproducibility
+The document identifier derives from a content hash of the component set, not
+from a random UUID, and the timestamp comes from
+.B SOURCE_DATE_EPOCH
+when it is set. The same set therefore renders the same bytes, which is what
+makes a document worth signing, diffing or republishing: a signature over
+something that does not reproduce proves who emitted it, not what it says.
+.PP
+With
+.B SOURCE_DATE_EPOCH
+unset, a report of a live system uses the current time \-\- it is describing
+now \-\- while the composed-artifact sidecar pins the epoch, because it has to
+reproduce alongside the artifact it ships with.
+.SH OPTIONS
+.TP
+.BI \-\-format= FORMAT
+.B spdx
+(the default, and the procurement and regulatory ask) or
+.B cyclonedx
+(what the vulnerability tooling speaks, and where VEX statements will go).
+Repeatable, or comma-separated. Both render from one model, so they cannot
+disagree about what is installed.
+.IP
+Two formats cannot share one stream; pass
+.B \-\-output
+to write both.
+.TP
+.BI \-\-output= PATH
+Write to
+.I PATH
+instead of standard output. With one format the path is taken literally. With
+two it is a base name, and each document takes its own extension
+.RB ( .spdx.json ", " .cdx.json ).
+.TP
+.BI \-\-name= NAME
+What the document calls its subject. There is nothing pkg can read off a
+machine that is not a guess \-\- a hostname moves, a machine-id is not public
+\-\- so this is the operator's to state. The default claims nothing beyond what
+it is.
+.PP
+All global options apply; see
+.BR pkg (1).
+.B \-\-json
+does not change the document: the formats are the schema, and the only thing
+it silences is the list of written paths.
+.SH EXAMPLES
+.SS The installed system, to standard output
+.PP
+.EX
+pkg sbom
+.EE
+.SS Both formats, as a pair of files
+.PP
+.EX
+pkg sbom \-\-format spdx,cyclonedx \-\-output /srv/sbom/host
+.EE
+.SS Every component and its licence
+.PP
+.EX
+pkg sbom | jq \-r '.packages[] | "\e(.name)\et\e(.licenseDeclared)"'
+.EE
+.SS Every package URL, for a scanner that takes a list
+.PP
+.EX
+pkg sbom \-\-format cyclonedx | jq \-r '.components[].purl'
+.EE
+.SS What a composed image contains, without booting it
+.PP
+.EX
+pkg compose \-\-composition desktop.toml \-\-sbom spdx
+jq '.packages | length' desktop.img.spdx.json
+.EE
+.SS Diff two machines by component set
+.PP
+.EX
+pkg sbom \-\-format cyclonedx | jq \-r '.components[].purl' | sort > a
+ssh other pkg sbom \-\-format cyclonedx | jq \-r '.components[].purl' | sort > b
+diff a b
+.EE
+.SS Confirm a document reproduces
+.PP
+.EX
+SOURCE_DATE_EPOCH=1 pkg sbom > a.json
+SOURCE_DATE_EPOCH=1 pkg sbom > b.json
+cmp a.json b.json
+.EE
+.SH EXIT STATUS
+.TP
+.B 0
+The document was written.
+.TP
+.B 1
+Two formats with no
+.BR \-\-output ;
+an unknown format; the state could not be read; a file could not be written.
+.SH FILES
+.TP
+.I /var/lib/pkg/installed/
+The manifests every component is projected from.
+.SH NOTES
+What this document does
+.I not
+yet carry, all of it recorded in
+.IR docs/design/sbom.md :
+.PP
+No per-component pointer back to its build attestation. That pointer is the
+thing standard SBOM formats cannot express and this project can \-\- follow it
+and reproduce the component offline \-\- but it lives in a repository-side
+stub rather than in the manifest, so it is a fetch per component rather than
+a projection. The payload digest is the anchor it would be reached through.
+.PP
+No signature. The bytes reproduce, which is the prerequisite; signing them is
+its own step with its own key.
+.PP
+No upstream supplier.
+.B originator
+is
+.B NOASSERTION
+because a manifest names the Ur package, not the upstream project \-\- the
+same missing field the CVE match key needs, to be solved once.
+.PP
+No per-file detail:
+.B filesAnalyzed
+is false, which is what makes the absent
+.B packageVerificationCode
+correct rather than missing.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-license (1),
+.BR pkg-compose (1),
+.BR pkg-list (1),
+.BR pkg-state (5)
+.PP
+.IR docs/design/sbom.md ,
+.IR docs/design/composition.md

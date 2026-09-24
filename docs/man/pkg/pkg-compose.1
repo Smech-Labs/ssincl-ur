@@ -148,8 +148,34 @@ or
 Default
 .BR merged .
 .TP
+.BI \-\-sbom " FORMAT"
+Also write a software bill of materials beside the artifact:
+.BR spdx ,
+.BR cyclonedx ,
+or both, comma-separated. The document lands at
+.IB <artifact> .spdx.json
+/
+.IB <artifact> .cdx.json
+\-\- the artifact's whole name plus an extension, so the pair stays together
+under a glob.
+.IP
+The component list is the closure that was just resolved, not a scan of the
+produced tree, and the document is written only after the backend has
+produced something. Its timestamp is pinned rather than taken from the clock,
+so it reproduces alongside the artifact. See
+.BR pkg-sbom (1)
+for what the projection guarantees.
+.IP
+Refused with
+.BR \-\-target :
+a device publishes no file, so there is nowhere beside it for a sidecar to go.
+Compose to
+.B \-\-output
+and write the device from that.
+.TP
 .B \-\-dry\-run
-Print the resolved closure; write nothing.
+Print the resolved closure; write nothing. No SBOM either: there is no
+artifact for one to describe.
 .PP
 All global options apply; see
 .BR pkg (1).
@@ -444,6 +470,7 @@ manifest that does not verify against the trusted keys, or a write error.
 .BR pkg (1),
 .BR pkg-bundle (1),
 .BR pkg-install (1),
+.BR pkg-sbom (1),
 .BR pkg-set (1),
 .BR pkg-sign (1),
 .BR pkg-triggers (1),

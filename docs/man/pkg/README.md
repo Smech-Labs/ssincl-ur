@@ -31,6 +31,7 @@ assume.
 | [`pkg-repair.1`](pkg-repair.1) | `repair` |
 | [`pkg-info.1`](pkg-info.1) | `info` |
 | [`pkg-license.1`](pkg-license.1) | `license` |
+| [`pkg-sbom.1`](pkg-sbom.1) | `sbom` |
 | [`pkg-set.1`](pkg-set.1) | `set list`, `set show` |
 | [`pkg-repo.1`](pkg-repo.1) | `repo list/add/remove/enable/disable` |
 | [`pkg-compose.1`](pkg-compose.1) | `compose root/slice/oci/image` |
