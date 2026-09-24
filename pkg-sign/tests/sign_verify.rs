@@ -561,3 +561,16 @@ fn signature_debug_renders_hex() {
     assert!(s.contains("Signature"));
     assert!(s.contains(&sig.to_hex()));
 }
+
+#[test]
+fn a_small_order_key_does_not_verify_a_forged_signature() {
+    // Identity key, R = identity, s = 0: a cofactorless verify accepts
+    // this over any message with no private key involved.
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    let pk = pkg_sign::PublicKey::from_bytes(identity).unwrap();
+    let mut forged = [0u8; 64];
+    forged[0] = 1;
+    let sig = pkg_sign::Signature::from_bytes(forged);
+    assert!(pkg_sign::verify_bytes(&pk, b"any message at all", &sig).is_err());
+}

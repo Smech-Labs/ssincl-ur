@@ -8,7 +8,7 @@
 
 mod error;
 
-use ed25519_dalek::{Signature as DalekSig, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature as DalekSig, Signer, SigningKey, VerifyingKey};
 use pkg_format::Manifest;
 use zeroize::Zeroizing;
 
@@ -153,7 +153,8 @@ pub fn sign_bytes(privkey: &PrivateKey, bytes: &[u8]) -> Signature {
 pub fn verify_bytes(pubkey: &PublicKey, bytes: &[u8], sig: &Signature) -> Result<(), Error> {
     let vk = VerifyingKey::from_bytes(&pubkey.0).map_err(|_| Error::InvalidPublicKey)?;
     let dalek_sig = DalekSig::from_bytes(&sig.0);
-    vk.verify(bytes, &dalek_sig)
+    // Strict: cofactorless verify accepts forgeries for small-order keys.
+    vk.verify_strict(bytes, &dalek_sig)
         .map_err(|_| Error::VerificationFailed)
 }
 
