@@ -390,6 +390,17 @@ input bytes
             skip remaining tiers
     |
     v
+2.5 the same builtin store over the file's leading comment block
+   alone -- a full license text in a source header is diluted below
+   the threshold by the code after it. Only when the file opens with
+   a real comment block shorter than the file, the block grants
+   something, and neither notice reader sees a license in it too (a
+   second notice in the same header).
+       -> if score >= HIGH_CONFIDENCE:
+            per_file[label] = {spdx, source: "askalono_header"}
+            skip remaining tiers
+    |
+    v
 3. askalono::detect against license-mcp's custom Store built
    from the journal's curated + proposed patterns
        -> if score >= HIGH_CONFIDENCE:

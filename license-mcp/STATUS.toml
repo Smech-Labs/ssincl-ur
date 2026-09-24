@@ -4,6 +4,16 @@ spec = "docs/components/license-mcp.md"
 progress_pct = 100
 last_updated = "2026-09-23"
 notes = """
+2026-09-23 (evening): tier 2.5, the builtin store over the file's
+leading comment block when the whole-file match is not Found (source
+askalono_header). Guards: real comment block shorter than the file,
+grant language present, no notice-reader license in the same header.
+A/B on the bundled store: mesa review items 2188 -> 497 (all 1735
+containment->header moves kept the identical answer; 1691 newly
+answered MIT/BSD-3-Clause), 3.24s -> 2.92s; gcc 11009 -> 10917, 20.4s
+-> 21.5s. Not replayed by re-triage: the askalono tiers stay out of it
+by policy, so the existing queue clears only as packages are rescanned.
+
 2026-09-23 (later): advisory opinions. Migration 0010 `opinions`
 (append-only, keyed on snippet text), POST /unknowns/{id}/opinion
 (Submitter -- writes without deciding; booking SPDX policy via the
