@@ -1,3 +1,3 @@
-# Opt-in: needs a curated bump-watcher.toml or a live topology.
-# systemctl enable --now bump-watcher
+# Its layers are dispatch.toml's release-mode registries, so a node whose
+# topology names none runs it to no effect.
 enable bump-watcher.service
