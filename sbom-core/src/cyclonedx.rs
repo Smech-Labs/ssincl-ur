@@ -1,0 +1,187 @@
+//! CycloneDX 1.6, JSON serialization.
+//!
+//! Emitted beside SPDX rather than instead of it: SPDX is the procurement and
+//! regulatory ask, CycloneDX is what the vulnerability tooling speaks, and it
+//! is the format that will carry VEX statements when the CVE pipeline has
+//! verdicts to publish. Both render from one model, so they cannot disagree
+//! about what is installed.
+//!
+//! The `bom-ref` of every component is its PURL, which is unique here by
+//! construction (the `subpkg` qualifier), so the dependency graph references
+//! resolve without a second identifier scheme.
+
+use serde_json::{json, Value};
+
+use crate::Document;
+
+pub fn render(doc: &Document) -> String {
+    let subject_ref = "ur:subject";
+    let components: Vec<Value> = doc
+        .components
+        .iter()
+        .map(|c| {
+            let mut v = json!({
+                "type": "library",
+                "bom-ref": c.purl(),
+                "name": c.token(),
+                "version": c.vr(),
+                "purl": c.purl(),
+                "publisher": "Ur Project",
+                "licenses": [{ "expression": c.license }],
+                "hashes": [{ "alg": "SHA-256", "content": c.payload_sha256 }],
+                "properties": [
+                    { "name": "ur:subpkg", "value": c.subpkg },
+                    { "name": "ur:arch", "value": c.arch },
+                    { "name": "ur:payload-size", "value": c.payload_size.to_string() },
+                ],
+            });
+            let obj = v.as_object_mut().expect("object");
+            if !c.description.is_empty() {
+                obj.insert("description".into(), json!(c.description));
+            }
+            if !c.homepage.is_empty() {
+                obj.insert(
+                    "externalReferences".into(),
+                    json!([{ "type": "website", "url": c.homepage }]),
+                );
+            }
+            v
+        })
+        .collect();
+
+    // The subject depends on everything it contains; each component depends
+    // on what it requires. A `dependencies` entry with an empty `dependsOn`
+    // is the explicit statement that a component has no dependencies, which
+    // is a different claim from saying nothing -- so every component gets a
+    // row.
+    let mut dependencies: Vec<Value> = vec![json!({
+        "ref": subject_ref,
+        "dependsOn": doc.components.iter().map(|c| c.purl()).collect::<Vec<_>>(),
+    })];
+    for c in &doc.components {
+        dependencies.push(json!({
+            "ref": c.purl(),
+            "dependsOn": c
+                .depends_on
+                .iter()
+                .map(|&d| doc.components[d].purl())
+                .collect::<Vec<_>>(),
+        }));
+    }
+
+    let root = json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "serialNumber": format!("urn:uuid:{}", crate::uuid_from_hash(&doc.content_hash())),
+        "version": 1,
+        "metadata": {
+            "timestamp": crate::rfc3339(doc.created),
+            "tools": {
+                "components": [{
+                    "type": "application",
+                    "name": doc.tool.name,
+                    "version": doc.tool.version,
+                }],
+            },
+            "component": {
+                "type": doc.subject.cdx_type(),
+                "bom-ref": subject_ref,
+                "name": doc.name,
+            },
+            "supplier": { "name": "Ur Project" },
+            "properties": [
+                { "name": "ur:generation", "value": doc.generation.describe() },
+                { "name": "ur:subject", "value": doc.subject.kind() },
+                { "name": "ur:content-hash", "value": doc.content_hash() },
+            ],
+        },
+        "components": components,
+        "dependencies": dependencies,
+    });
+    serde_json::to_string_pretty(&root).expect("json")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tests::{component, document};
+    use crate::Subject;
+
+    fn parse(doc: &crate::Document) -> serde_json::Value {
+        serde_json::from_str(&super::render(doc)).expect("valid json")
+    }
+
+    #[test]
+    fn the_envelope_names_the_spec_and_the_subject() {
+        let doc = document(vec![component("a", "bin")]);
+        let v = parse(&doc);
+        assert_eq!(v["bomFormat"], "CycloneDX");
+        assert_eq!(v["specVersion"], "1.6");
+        assert_eq!(v["metadata"]["component"]["type"], "operating-system");
+        assert_eq!(v["metadata"]["component"]["name"], "test");
+        assert_eq!(v["metadata"]["timestamp"], "1970-01-01T00:00:00Z");
+        assert_eq!(v["metadata"]["tools"]["components"][0]["name"], "pkg");
+    }
+
+    #[test]
+    fn a_composed_oci_is_a_container_and_an_image_is_not() {
+        let mut doc = document(vec![component("a", "bin")]);
+        doc.subject = Subject::Composition { kind: "oci".into() };
+        assert_eq!(parse(&doc)["metadata"]["component"]["type"], "container");
+        doc.subject = Subject::Composition { kind: "slice".into() };
+        assert_eq!(parse(&doc)["metadata"]["component"]["type"], "operating-system");
+    }
+
+    #[test]
+    fn the_serial_number_is_derived_from_the_content() {
+        let doc = document(vec![component("a", "bin")]);
+        let s = parse(&doc)["serialNumber"].as_str().unwrap().to_string();
+        assert!(s.starts_with("urn:uuid:"), "{s}");
+        assert_eq!(parse(&doc)["serialNumber"].as_str().unwrap(), s);
+        // A different component set is a different document.
+        let other = document(vec![component("b", "bin")]);
+        assert_ne!(parse(&other)["serialNumber"].as_str().unwrap(), s);
+    }
+
+    #[test]
+    fn a_component_carries_its_purl_as_its_own_reference() {
+        let doc = document(vec![component("openssl", "lib")]);
+        let v = parse(&doc);
+        let c = &v["components"][0];
+        assert_eq!(c["name"], "openssl/lib");
+        assert_eq!(c["version"], "1.0-2");
+        assert_eq!(c["purl"], "pkg:rpm/ur/openssl@1.0-2?arch=x86_64&subpkg=lib");
+        assert_eq!(c["bom-ref"], c["purl"]);
+        assert_eq!(c["licenses"][0]["expression"], "MIT");
+        assert_eq!(c["hashes"][0]["alg"], "SHA-256");
+    }
+
+    #[test]
+    fn every_component_gets_a_dependency_row_even_with_no_edges() {
+        let mut a = component("a", "bin");
+        a.depends_on = vec![1];
+        let mut doc = document(vec![a, component("b", "lib")]);
+        doc.canonicalize();
+        let v = parse(&doc);
+        let deps = v["dependencies"].as_array().unwrap();
+        // The subject plus one row per component.
+        assert_eq!(deps.len(), 3);
+        assert_eq!(deps[0]["ref"], "ur:subject");
+        assert_eq!(deps[0]["dependsOn"].as_array().unwrap().len(), 2);
+        let a_row = deps.iter().find(|d| d["ref"].as_str().unwrap().contains("/a@")).unwrap();
+        assert_eq!(a_row["dependsOn"][0].as_str().unwrap(), doc.components[1].purl());
+        let b_row = deps.iter().find(|d| d["ref"].as_str().unwrap().contains("/b@")).unwrap();
+        // Empty, not absent: "nothing" is a claim, silence is not.
+        assert_eq!(b_row["dependsOn"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn the_generation_context_rides_in_metadata_properties() {
+        let doc = document(vec![component("a", "bin")]);
+        let v = parse(&doc);
+        let props = v["metadata"]["properties"].as_array().unwrap();
+        let g = props.iter().find(|p| p["name"] == "ur:generation").unwrap();
+        assert!(g["value"].as_str().unwrap().contains("projected from the signed pkg-meta"));
+        let h = props.iter().find(|p| p["name"] == "ur:content-hash").unwrap();
+        assert_eq!(h["value"], doc.content_hash());
+    }
+}

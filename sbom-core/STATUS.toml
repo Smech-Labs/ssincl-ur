@@ -1,0 +1,64 @@
+phase = "implementing"
+api_stable = false
+spec = "docs/design/sbom.md"
+progress_pct = 55
+last_updated = "2026-09-23"
+notes = """
+2026-09-23 (first cut): one internal model, two serializers -- SPDX 2.3 JSON
+and CycloneDX 1.6 JSON -- as docs/design/sbom.md specifies. Consumers are
+pkg-cli's `pkg sbom` (the installed system) and `pkg compose --sbom` (the
+composed artifact). Both render the same Document; the formats cannot
+disagree about what is installed.
+
+What is in a component: N-V-R, subpkg, arch, the payload sha256 and size, the
+declared SPDX expression, [meta] description and homepage, and dependency
+edges as indices. The PURL is pkg:rpm/ur/<name>@<ver>-<rel>?arch=&subpkg=,
+the namespace the CVE pipeline already emits, so a scanner matching
+name@version matches without knowing about subpackages; the subpkg qualifier
+is what keeps six subpackages of one build from collapsing into one
+component.
+
+Determinism, as the design doc requires: canonicalize() sorts components and
+carries the edge indices with them, the SPDX documentNamespace and the
+CycloneDX serialNumber derive from a content hash of the component set (not a
+random UUID), and `created` is the caller's value, never the clock. Tested by
+rendering twice and by shuffling the collection order.
+
+Honesty rules that are load-bearing, not cosmetic: an unresolved field is an
+explicit NOASSERTION with a reason rather than an omission (downloadLocation,
+originator, licenseConcluded, copyrightText); licenseConcluded is never filled
+because concluding is a review this tool has not performed; and every
+LicenseRef- a component names is declared in hasExtractedLicensingInfos with
+extractedText NOASSERTION, because a document referencing a ref it never
+defines is not valid SPDX. That case is real -- 13 of 500 rows on a live
+install declare one.
+
+Deliberate gaps, all of them named in docs/design/sbom.md:
+
+- Generation is FromManifests only. Tier 1 (repo-server publishing a signed
+  per-package fragment at publish time) does not exist, so both consumers
+  project from the manifests directly and the document says exactly that
+  rather than claiming build-time authorship.
+- No escalation ExternalRef to the attestation blob under provenance/. It
+  needs the per-package provenance.toml stub, which lives in the repo, not in
+  the manifest -- a repo read per component rather than a projection. The
+  payload digest is the content-addressed anchor it would be reached through.
+- No signing. Tier 2 signing is one signer over canonical bytes with a
+  per-backend envelope; the bytes reproduce now, which is the prerequisite.
+- No upstream supplier. PackageHeader carries the Ur name, not the upstream
+  project (`browser` is Firefox), so originator is NOASSERTION. Same missing
+  field the CVE match key needs; solve it once.
+- No file-level detail: filesAnalyzed is false and there is no
+  packageVerificationCode, which is what makes its absence legal.
+
+No component spec under docs/components/ yet -- that tree is maintainer-gated.
+docs/design/sbom.md is the authority this follows.
+
+Coverage and mutation unmeasured: the packaged rustc has no profiler_builtins
+and cargo-mutants is not installed on this host. 31 tests cover the model, both
+serializers, the reproducibility rules and the NOASSERTION discipline.
+"""
+
+[blockers]
+internal = []
+external = []
