@@ -4,6 +4,14 @@ spec = "docs/components/license-mcp.md"
 progress_pct = 100
 last_updated = "2026-09-23"
 notes = """
+2026-09-24: maintainer decision -- "GNU Lesser GPL ... either version 2
+of the License, or (at your option) any later version" books as
+LGPL-2.0-or-later (it covers 2.1 and 3 whichever was meant); without a
+later-clause the grammar still abstains. Reverses the 2026-08-05
+decline of this form. +3269 files over the stored scan evidence.
+Also: prose documents (.md/.rst/.txt/...) keep their whole head as
+review evidence -- ATTRIBUTION.md had been cut to "# Attribution".
+
 2026-09-23 (evening): tier 2.5, the builtin store over the file's
 leading comment block when the whole-file match is not Found (source
 askalono_header). Guards: real comment block shorter than the file,
