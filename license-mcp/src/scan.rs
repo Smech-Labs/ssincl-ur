@@ -469,6 +469,15 @@ impl LadderInput {
             None => Vec::new(),
         }
     }
+
+    fn contained_topdown(&self, store: &TemplateStore, confidence: f32) -> Vec<(String, f32)> {
+        match &self.0 {
+            Some(prepared) => {
+                autobuilder_license::scan_contained_topdown_prepared(store, prepared, confidence)
+            }
+            None => Vec::new(),
+        }
+    }
 }
 
 /// Run one file through the detection ladder. Returns the
@@ -746,7 +755,18 @@ fn try_contained(
     if !containment_candidate(sub) {
         return None;
     }
-    let contained = input.contained(builtin, crate::HIGH_CONFIDENCE);
+    let mut contained = input.contained(builtin, crate::HIGH_CONFIDENCE);
+    // Elimination starts from the best whole-document candidate; for an
+    // attribution document against the full SPDX store that is often a
+    // near-variant sibling that refines short, and nothing is found.
+    // TopDown reads each license text on its own, at a cost that is
+    // only paid for a file named as a license document.
+    if contained.is_empty()
+        && license_document_name(sub.label)
+        && sub.bytes.len() <= TOPDOWN_MAX_BYTES
+    {
+        contained = input.contained_topdown(builtin, crate::HIGH_CONFIDENCE);
+    }
     if contained.is_empty() {
         return None;
     }
@@ -793,21 +813,27 @@ const CONTAINMENT_SMALL_FILE_BYTES: usize = 8 * 1024;
 /// are tier-3 pattern territory (the curation loop), not
 /// containment territory.
 fn containment_candidate(sub: &Submission<'_>) -> bool {
-    let base = sub
-        .label
-        .rsplit('/')
-        .next()
-        .unwrap_or(sub.label)
-        .to_ascii_lowercase();
+    if !license_document_name(sub.label) && sub.bytes.len() > CONTAINMENT_SMALL_FILE_BYTES {
+        return false;
+    }
+    has_grant_language(sub.bytes)
+}
+
+/// Largest file the TopDown containment fallback reads. Its cost grows
+/// with length against the whole SPDX store (a 3.7 KiB ATTRIBUTION.md is
+/// ~0.75 s); attribution documents are small, and a long README is prose
+/// with at most a pointer to the license.
+const TOPDOWN_MAX_BYTES: usize = 16 * 1024;
+
+/// LICENSE, COPYING, NOTICE, ATTRIBUTION, README, ...: a basename that
+/// says the file is about licensing, at any size.
+fn license_document_name(label: &str) -> bool {
+    let base = label.rsplit('/').next().unwrap_or(label).to_ascii_lowercase();
     const DOC_NAMES: &[&str] = &[
         "license", "licence", "copying", "notice", "copyright", "legal", "readme",
         "attribution",
     ];
-    let doc_shaped = DOC_NAMES.iter().any(|n| base.contains(n));
-    if !doc_shaped && sub.bytes.len() > CONTAINMENT_SMALL_FILE_BYTES {
-        return false;
-    }
-    has_grant_language(sub.bytes)
+    DOC_NAMES.iter().any(|n| base.contains(n))
 }
 
 /// Cheap gate shared by the containment scan and persistence
