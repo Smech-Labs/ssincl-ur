@@ -167,14 +167,32 @@ so it reproduces alongside the artifact. See
 for what the projection guarantees.
 .IP
 Refused with
-.BR \-\-target :
-a device publishes no file, so there is nowhere beside it for a sidecar to go.
+.BR \-\-target ,
+as
+.B \-\-licenses
+is: a device publishes no file, so there is nowhere beside it for a sidecar
+to go.
 Compose to
 .B \-\-output
 and write the device from that.
 .TP
+.B \-\-licenses
+Also write
+.IB <artifact> .licenses.json
+beside the artifact: each package's declared expression, the per-file
+evidence behind it, and how much of the closure could not be identified.
+.IP
+Beside the SBOM rather than inside it. The SBOM states every declared
+expression exactly, in a format an auditor's tooling already reads; bending
+it to also carry per-file scanner evidence would be bending a standard to
+hold something it does not model.
+.IP
+Licence
+.I text
+is not carried. It is inside the artifact, at the paths the report names.
+.TP
 .B \-\-dry\-run
-Print the resolved closure; write nothing. No SBOM either: there is no
+Print the resolved closure; write nothing. No reports either: there is no
 artifact for one to describe.
 .PP
 All global options apply; see

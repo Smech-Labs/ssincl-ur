@@ -48,6 +48,9 @@ So the store is a sibling:
     builds/
       <build-id>/
         <artifact>          the composed output; a file, or a directory for oci
+        <artifact>.spdx.json      SBOM, SPDX 2.3
+        <artifact>.cdx.json       SBOM, CycloneDX 1.6
+        <artifact>.licenses.json  per-package licence report
         image.json          the manifest
         image.json.sig      detached Ed25519 over image.json, hex
     latest -> builds/<build-id>
@@ -117,13 +120,43 @@ daemon holds:
 - **Inputs.** Each `[[repos]]` entry the descriptor named -- name, path or
   URL, and trust key -- and the resolved closure as
   `[{name, subpkg, version, release, digest}]`.
-- **Outputs.** Each file of the artifact with its sha256 and size. For an
-  `oci` layout that is every blob; for a disk image it is one entry.
+- **Outputs.** Each file published in the build directory with its sha256 and
+  size: the artifact -- every blob for an `oci` layout, one entry for a disk
+  image -- and the reports beside it. Not `image.json` or its signature; a
+  manifest cannot list its own hash.
 
 The closure is recorded in full rather than as a fingerprint because the
 manifest has to outlive the repo state it was resolved against. A year later
 the question asked of an image is "did this ship the glibc with that CVE",
 and a hash cannot answer it.
+
+## Reports beside the artifact
+
+An image publishes with a bill of materials and a licence report:
+`<artifact>.spdx.json` (SPDX 2.3), `<artifact>.cdx.json` (CycloneDX 1.6) and
+`<artifact>.licenses.json`. Which of them, if any, is
+`[compose] sbom` / `[compose] licenses` in `dispatch.toml` -- policy about
+what this machine publishes, not about one image, so it is not in a
+descriptor.
+
+They are written by `pkg compose --sbom --licenses` into the staging
+directory and moved into the build directory *before* the tree is hashed, so
+they land in `files` and are covered by the signature over `image.json`. No
+second key, no second signing step, and no unsigned file in a published
+build.
+
+The component list in them is the closure that was composed, not a scan of
+the produced tree. See [`sbom.md`](sbom.md) and `pkg-sbom(1)`.
+
+The licence report deliberately carries no licence *text*. The text is in the
+image, at the paths the report names; the SBOM states every declared
+expression exactly, and a copy of the same bytes beside the image would be a
+third place for them to drift.
+
+The daemon does not link the compose backends, so the `pkg` on disk can be
+older than the flags. It is probed rather than assumed: an old composer costs
+the reports, says so in the job log, and still publishes the image. Losing an
+image over a report would be the wrong trade.
 
 ## Signing
 
