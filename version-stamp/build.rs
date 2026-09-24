@@ -15,7 +15,19 @@ fn main() {
     // byte for byte. The reflog is appended on every commit, checkout, reset
     // and merge, so it is the trigger that actually fires; the other two
     // cover a repo with no reflog.
-    for p in ["../.git/logs/HEAD", "../.git/HEAD", "../.git/packed-refs"] {
+    //
+    // `refs/tags` is the case the reflog misses, and the one that matters
+    // most here: `git tag` does not move HEAD, so it appends nothing. Tagging
+    // 0.0.47 on an already-built tree left every binary stamped
+    // `0.0.46-1-g90f8ab01` because cargo saw no watched input change and
+    // skipped this script. Cargo watches the directory's mtime, which git
+    // bumps when it renames a new loose ref into place.
+    for p in [
+        "../.git/logs/HEAD",
+        "../.git/HEAD",
+        "../.git/packed-refs",
+        "../.git/refs/tags",
+    ] {
         if Path::new(p).exists() {
             println!("cargo:rerun-if-changed={p}");
         }
