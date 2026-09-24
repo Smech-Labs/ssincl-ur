@@ -348,12 +348,10 @@ fn client_walks_a_three_hop_chain_of_clerk_rotations() {
 
 #[test]
 fn a_root_key_rotation_cannot_be_skipped() {
-    // Why metadata/*.root.json is append-only. While the root key holds
-    // steady a client could in principle jump straight to the newest root,
-    // but the moment the root key itself rotates, the intermediate carries
-    // the only signature linking the outgoing key to the incoming one. Lose
-    // that file and every client anchored before the rotation is stranded
-    // behind it for good.
+    // Why metadata/*.root.json is append-only: across a root key rotation
+    // the intermediate carries the only signature linking the outgoing key
+    // to the incoming one. Lose that file and every client anchored before
+    // the rotation is stranded behind it for good.
     let r1 = signer_from_seed(80);
     let r2 = signer_from_seed(81);
     let clerk = signer_from_seed(82);
@@ -389,4 +387,64 @@ fn a_root_key_rotation_cannot_be_skipped() {
         }) => {}
         other => panic!("v1 -> v3 must not verify across a root key change: {other:?}"),
     }
+}
+
+/// v1 and v2 share one steady root key; v2 swaps the clerk and revokes c1.
+fn steady_root_pair() -> (Root, Vec<u8>, Vec<u8>) {
+    let root_key = signer_from_seed(100);
+    let c1 = signer_from_seed(101);
+    let c2 = signer_from_seed(102);
+    let v1 = offline_root_shape(&root_key, &c1);
+    let v1_bytes = root_key.sign_role(v1.clone()).unwrap().to_json_bytes().unwrap();
+    let mut b2 = v1;
+    b2.version = 2;
+    swap_clerk(&mut b2, &c1, &c2);
+    let v2_bytes = root_key.sign_role(b2).unwrap().to_json_bytes().unwrap();
+    let v2 = verify_root(&v2_bytes, None).unwrap();
+    (v2, v1_bytes, v2_bytes)
+}
+
+#[test]
+fn a_replayed_older_root_is_refused() {
+    let (v2, v1_bytes, _) = steady_root_pair();
+    match verify_root(&v1_bytes, Some(&v2)) {
+        Err(Error::RootVersionNotSuccessor { previous: 2, got: 1 }) => {}
+        other => panic!("v1 replayed after v2 must not verify: {other:?}"),
+    }
+}
+
+#[test]
+fn the_same_root_version_is_not_a_successor() {
+    let (v2, _, v2_bytes) = steady_root_pair();
+    match verify_root(&v2_bytes, Some(&v2)) {
+        Err(Error::RootVersionNotSuccessor { previous: 2, got: 2 }) => {}
+        other => panic!("v2 after v2 must not verify: {other:?}"),
+    }
+}
+
+#[test]
+fn a_steady_root_key_still_cannot_skip_a_version() {
+    let root_key = signer_from_seed(110);
+    let clerk = signer_from_seed(111);
+    let v1 = offline_root_shape(&root_key, &clerk);
+    let mut b3 = v1.clone();
+    b3.version = 3;
+    let v3_bytes = root_key.sign_role(b3).unwrap().to_json_bytes().unwrap();
+    match verify_root(&v3_bytes, Some(&v1)) {
+        Err(Error::RootVersionNotSuccessor { previous: 1, got: 3 }) => {}
+        other => panic!("v1 -> v3 must walk through v2: {other:?}"),
+    }
+}
+
+#[test]
+fn a_root_at_u64_max_has_no_successor() {
+    let root_key = signer_from_seed(120);
+    let clerk = signer_from_seed(121);
+    let mut top = offline_root_shape(&root_key, &clerk);
+    top.version = u64::MAX;
+    let bytes = root_key.sign_role(top.clone()).unwrap().to_json_bytes().unwrap();
+    assert!(matches!(
+        verify_root(&bytes, Some(&top)),
+        Err(Error::RootVersionNotSuccessor { .. })
+    ));
 }

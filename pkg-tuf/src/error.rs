@@ -76,6 +76,9 @@ pub enum Error {
     #[error("invalid version: must be >= 1, got {0}")]
     InvalidVersion(u64),
 
+    #[error("root version {got} does not succeed trusted root version {previous}")]
+    RootVersionNotSuccessor { previous: u64, got: u64 },
+
     #[error("role {role} meta is missing required entry {filename}")]
     MissingMetaEntry {
         role: &'static str,

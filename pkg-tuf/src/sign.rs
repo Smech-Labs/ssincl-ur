@@ -146,6 +146,7 @@ pub fn verify_root_self(envelope: &Signed<Root>) -> Result<u32, Error> {
 }
 
 /// Verify a new Root against the previous Root's `root` role (rotation).
+/// Signatures only; [`crate::verify_root`] also enforces version succession.
 pub fn verify_root_rotation(
     previous: &Root,
     new_envelope: &Signed<Root>,

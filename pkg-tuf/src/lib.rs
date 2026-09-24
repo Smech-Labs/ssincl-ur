@@ -61,7 +61,8 @@ pub use target::verify_target;
 
 /// Parse a Root envelope, validate its self-signature, and -- if a previous
 /// Root is provided -- also validate that the new Root is signed by the prior
-/// Root's `root` role keys at threshold (rotation path).
+/// Root's `root` role keys at threshold and is exactly the next version.
+/// Expiry is still the caller's job.
 pub fn verify_root(bytes: &[u8], previous: Option<&Root>) -> Result<Root, Error> {
     let envelope: Signed<Root> = Signed::parse(bytes)?;
     if envelope.signed.version < 1 {
@@ -70,6 +71,14 @@ pub fn verify_root(bytes: &[u8], previous: Option<&Root>) -> Result<Root, Error>
     verify_root_self(&envelope)?;
     if let Some(prev) = previous {
         verify_root_rotation(prev, &envelope)?;
+        // A replayed older root still carries valid signatures from a root
+        // key that never rotated, and would bring back revoked keys.
+        if prev.version.checked_add(1) != Some(envelope.signed.version) {
+            return Err(Error::RootVersionNotSuccessor {
+                previous: prev.version,
+                got: envelope.signed.version,
+            });
+        }
     }
     Ok(envelope.signed)
 }
