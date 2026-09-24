@@ -1,7 +1,7 @@
 //! GPT + ESP disk assembly.
 //!
-//! The pieces the spec disk layout needs, usable on their own while
-//! `DiskImageComposer` is still scaffold: a two-partition GPT (FAT32 ESP +
+//! The pieces `DiskImageComposer` assembles, also usable on their own: a
+//! two-partition GPT (FAT32 ESP +
 //! writable root), each filesystem written *in place* at its partition offset
 //! rather than built separately and copied in. `mke2fs -E offset=`,
 //! `mkfs.fat --offset=` and mtools' `image@@offset` all address a partition

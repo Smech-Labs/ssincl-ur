@@ -23,12 +23,10 @@
 //! outputs live in `/etc` and `/var`; the first-boot regeneration pass that
 //! heals that case is a separate unit, not this crate's job.
 //!
-//! ## Scaffold status
+//! ## Unimplemented
 //!
-//! Partly scaffold. `write_files` / `apply_drops` / `run_triggers` are real,
-//! and `gpt` builds the partitioned image; `finalize` (the spec layout: signed
-//! erofs `/usr` + writable `/etc`,`/var` + UKI) still returns
-//! [`Error::Unimplemented`]. See `STATUS.toml`.
+//! GRUB, BIOS boot of a disk image, and `DiskSize::Smallest` outside the
+//! erofs live path return [`Error::Unimplemented`]. See `STATUS.toml`.
 
 use std::path::{Path, PathBuf};
 
@@ -232,7 +230,7 @@ pub const DEFAULT_DISK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 ///
 /// Staged like the other offline backends: `write_files` extracts the closure
 /// into `staging_dir`, `run_triggers` prebakes against it, and `finalize`
-/// turns the finished tree into the image. Only `finalize` is still scaffold.
+/// turns the finished tree into the image.
 pub struct DiskImageComposer<'r, 's> {
     pub size: DiskSize,
     pub bootloader: Bootloader,
@@ -421,12 +419,6 @@ impl DiskImageComposer<'_, '_> {
         Ok(self.output.clone())
     }
 
-    /// The partition layout this spec resolves to.
-    ///
-    /// `DiskSize::Smallest` is not implemented: sizing an image to its content
-    /// needs a measured staging tree, and guessing would produce an image that
-    /// fails to build at the last step. Rejected explicitly rather than
-    /// silently substituting a default.
     /// Lay out and fill the raw image. Shared by [`Composer::finalize`] and
     /// [`write_image`] so the two cannot drift.
     fn assemble(&self) -> Result<PathBuf, Error> {
@@ -663,6 +655,10 @@ impl DiskImageComposer<'_, '_> {
         Ok(())
     }
 
+    /// The partition layout this spec resolves to.
+    ///
+    /// `DiskSize::Smallest` is refused here: sizing to content needs a
+    /// measured staging tree, and only the erofs live path has one.
     pub fn gpt_layout(&self) -> Result<GptLayout, Error> {
         self.check_reproducible_root()?;
         let total = match self.total_size()? {

@@ -8,11 +8,9 @@ use thiserror::Error;
 /// [`Error::into_compose_core`] when surfacing through the pipeline.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Scaffold marker: the method exists in the trait surface but the
-    /// real implementation has not landed yet. The spec disk layout
-    /// (`DiskImageComposer`: GPT + ESP + erofs /usr) still returns this;
-    /// the Milestone A `WritableRootComposer` path is implemented.
-    #[error("compose-disk: {0} not implemented yet (scaffold)")]
+    /// A requested option the composer does not support yet (GRUB, BIOS
+    /// boot of a disk image, `DiskSize::Smallest` outside the erofs live path).
+    #[error("compose-disk: {0} not implemented yet")]
     Unimplemented(&'static str),
 
     /// `mke2fs` was not found on `PATH`. e2fsprogs provides it; surfaced
