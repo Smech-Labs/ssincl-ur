@@ -210,6 +210,21 @@ fn stage_incompatible_edge_rejected() {
 }
 
 #[test]
+fn stage_incompatible_names_the_build_stage_and_the_deps_range() {
+    // `late` only builds from stage2 on; `tool` spans stage0..stage2 and is
+    // built at stage1, where `late` does not exist yet.
+    let r = registry(vec![
+        recipe_staged("late", &[], &[], Stage::Stage2, Stage::Stage2),
+        recipe_staged("tool", &["late"], &[], Stage::Stage0, Stage::Stage2),
+    ]);
+    let err = order(&r, Stage::Stage1).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "recipe tool is built at stage1 but depends on late, which only builds at stage2..=stage2"
+    );
+}
+
+#[test]
 fn stage_filter_excludes_recipes_outside_range() {
     // `early` is stage0-only; building at native means `early` is not
     // in the order. `late` has no deps on `early`, so this is fine.

@@ -745,9 +745,10 @@ pub fn order(registry: &Registry, stage: Stage) -> Result<BuildOrder, Error> {
             if !included.contains(dep) {
                 return Err(Error::StageIncompatible {
                     recipe: r.name.0.clone(),
-                    recipe_stage: r.stage_min.to_string(),
+                    stage: stage.to_string(),
                     dep: dep.0.clone(),
-                    dep_stage: dep_recipe.stage_max.to_string(),
+                    dep_min: dep_recipe.stage_min.to_string(),
+                    dep_max: dep_recipe.stage_max.to_string(),
                 });
             }
             if dep == &r.name {

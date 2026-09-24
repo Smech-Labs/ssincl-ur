@@ -72,13 +72,14 @@ pub enum Error {
     },
 
     #[error(
-        "recipe {recipe} (stage_min {recipe_stage}) depends on {dep} (stage_max {dep_stage}); stage_max < stage_min on the edge"
+        "recipe {recipe} is built at {stage} but depends on {dep}, which only builds at {dep_min}..={dep_max}"
     )]
     StageIncompatible {
         recipe: String,
-        recipe_stage: String,
+        stage: String,
         dep: String,
-        dep_stage: String,
+        dep_min: String,
+        dep_max: String,
     },
 
     #[error("recipe {recipe}: unknown stage value {value}")]
