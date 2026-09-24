@@ -70,7 +70,7 @@ Sections appear in exactly this order, top to bottom:
 1. [recipe]      identity (name, version, release, license)
 2. [[source]]    where the bytes come from               <- churn
 3. [[patch]]     patch series, in apply order             <- churn
-4. the rest      [build_deps], [stage], [abi], [rust], [deps],
+4. the rest      [build_deps], [stage], [rust], [deps],
                  [probes], [probe_args], [build], [check],
                  [classify], [[permissions]], [package], [env]  -- stable
 ```
@@ -432,15 +432,6 @@ host_only = [
 min = "stage0"
 max = "stage2"
 
-[abi]
-# Operator-declared ABI-rebuild override (autobuilder-rebuild, see
-# abi-rebuild.md). Default false. true forces every downstream
-# consumer to rebuild regardless of soname state -- for non-soname
-# ABI breaks (C++ STL flips, Rust crate-metadata, header-only libs).
-# `reason` is recorded verbatim in the rebuild jobs' audit trail.
-force_rebuild_consumers = true
-reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
-
 [rust]
 # Rust crate build controls (see rust-packaging.md). Only Rust recipes
 # (crate packages and Rust tools) set this. `crate_overrides` pins or
@@ -718,10 +709,6 @@ host_only = [
 [stage]
 min = "stage0"
 max = "stage2"
-
-[abi]
-force_rebuild_consumers = true
-reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
 
 [probe_args]
 autotools = ["--disable-multilib", "--enable-languages=c,c++"]

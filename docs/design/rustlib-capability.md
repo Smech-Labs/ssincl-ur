@@ -82,9 +82,9 @@ no longer provided" -- and all trigger the same rebuild:
   though that crate's own source is unchanged -> its consumers go stale ->
   rebuild, climbing to the final binaries.
 - **rustc epoch.** A rustc upgrade changes the rustc-version input to every
-  hash at once -> the entire graph is stale. Modeled as
-  `[abi] force_rebuild_consumers` on the `rust` recipe; the `rustlib:`
-  graph propagates it leaves-first.
+  hash at once -> the entire graph is stale. Repaired by an epoch re-plan
+  wave through `rust_plan` (see
+  [`rust-packaging.md`, "The rustc epoch"](rust-packaging.md#the-rustc-epoch)).
 
 The reverse-dependency drift scan that catches soname breaks catches these
 identically (see [`abi-rebuild.md`](abi-rebuild.md) and the `bump-watcher`
@@ -115,13 +115,3 @@ sides directly from the resolved crate graph, the way
 `autobuilder-core/src/pipeline.rs` emits `soname:` from `DT_SONAME` /
 `DT_NEEDED`. Provides come from what the engine compiled; requires come
 from the crate's resolved dependency set.
-
-## Relationship to `[abi] force_rebuild_consumers`
-
-`force_rebuild_consumers` (see [`abi-rebuild.md`](abi-rebuild.md)) remains
-the blunt operator override for ABI breaks with no capability signal at
-all. `rustlib:` makes the common Rust cases -- crate bumps and rustc
-epochs -- precise and automatic instead, so the blunt knob is reserved for
-genuine non-capability breaks. A rustc epoch is the one case that still
-uses the knob (on the `rust` recipe), because "every hash changed" has no
-finer signal than "rebuild everything downstream."

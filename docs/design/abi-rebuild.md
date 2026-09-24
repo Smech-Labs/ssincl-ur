@@ -36,9 +36,6 @@ After every successful build that lands in a stage repo:
      (soname removal).
    - `s` had a major-version-bumped sibling in the new set
      (e.g. `libB.so.1` -> `libB.so.2`); the old major is gone.
-   - The recipe carries `force_rebuild_consumers = true` for this
-     build (operator-declared ABI break that doesn't surface as a
-     soname change -- see "non-soname ABI breaks" below).
 3. For each ABI-broken soname `s`, the autobuilder walks the stage
    repo's reverse-dep index and enumerates every package whose
    `Requires[soname]` referenced `s`.
@@ -54,7 +51,7 @@ After every successful build that lands in a stage repo:
 ## What counts as an "ABI break"
 
 The MVP triggers only on the cases above (soname removal, soname
-major bump, recipe-declared force-rebuild). This is the conservative
+major bump). This is the conservative
 fallback: it over-rebuilds but never under-rebuilds.
 
 **Symbol-level analysis is a planned follow-on, not an indefinite
@@ -67,12 +64,6 @@ Its job is to *lower* the rebuild count, not raise it:
   bumped a soname for marketing or convention reasons, but no
   symbols were removed and no signatures changed. Symbol diff
   recognises this and skips the consumer rebuilds entirely.
-- **`force_rebuild_consumers = true` blast radius.** The blunt knob
-  enumerates every consumer of every soname the package exposes.
-  Symbol analysis on the *consumer* side prunes that set to only
-  the consumers that actually reference a changed symbol. For a
-  C++ STL flip, that's still most of them; for an ICU rebuild that
-  only changed obscure collation tables, it can be a small minority.
 - **Soname removal that's actually a rename + compat symbol set.**
   Old soname gone, new soname provides a strict superset of the old
   exported symbols. Some libraries do this on major bumps; symbol
@@ -110,9 +101,10 @@ Some ABI breaks don't change a soname:
   It is **not** repaired the same way: rustlib drift is report-only and
   never auto-seeds rebuilds. See
   [Rust: detect, do not auto-seed](#rust-detect-do-not-auto-seed) below.
-  The rustc epoch stays on the blunt knob: a toolchain upgrade flips every
-  crate hash at once, which has no finer signal than "rebuild everything
-  downstream," so it uses `force_rebuild_consumers` on the `rust` recipe.
+  A rustc toolchain upgrade flips every crate hash at once; it is repaired
+  by an epoch re-plan wave -- every Rust root re-planned through `rust_plan`
+  -- not by a consumer cascade (see
+  [`rust-packaging.md`, "The rustc epoch"](rust-packaging.md#the-rustc-epoch)).
 - Interpreter module trees. A language runtime whose module search path is
   version-scoped -- perl's `@INC`, python's `site-packages` -- strands every
   installed module the moment it bumps, and a pure-script module carries no
@@ -123,22 +115,12 @@ Some ABI breaks don't change a soname:
 - Header-only library bumps (binary size unchanged, but inlined
   contents differ).
 
-For these, the recipe carries:
-
-```toml
-[abi]
-force_rebuild_consumers = true
-reason = "C++ STL ABI flip, see upstream NEWS for 14.0.0"
-```
-
-The autobuilder treats this as if every soname in
-`Provides[soname]` were ABI-broken, and enumerates all consumers.
-`reason` is recorded in the rebuild job's `cause` field for audit.
-
-This knob is intentionally noisy: when set, every downstream package
-gets rebuilt. That's the correct behaviour for these breaks. The
-cost of false positives is wasted CPU; the cost of false negatives is
-shipped breakage.
+There is no recipe-level "rebuild every consumer" override. The cases
+with a capability signal (`rustlib:`, `perlapi:`) are handled through
+that signal. The rest -- a C++ STL flip, a header-only bump -- are rare
+enough that the operator seeds the affected recipes into a closure by
+hand (`redo`), scoped to the packages that actually use the library. A
+blanket knob would have rebuilt the whole stage repo for each of them.
 
 ## Rust: detect, do not auto-seed
 
@@ -231,8 +213,7 @@ had literally no recorded relationship to perl. Live proof: after perl went
 XS `.so` and so had soname edges -- was equally unflagged, because its
 soname edges are to `libexpat`, not to perl.
 
-The `[abi] force_rebuild_consumers` knob above does not reach this case. It
-enumerates consumers from `Provides[soname]`, and the packages that need the
+The soname cascade does not reach this case: the packages that need the
 rebuild are precisely the ones with no soname edge to perl.
 
 ### Derivation

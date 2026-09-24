@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use autobuilder_core::{
-    Abi as CoreAbi, BuildDeps as CoreBuildDeps, RecipeToml as CoreRecipeToml,
+    BuildDeps as CoreBuildDeps, RecipeToml as CoreRecipeToml,
     StageRange as CoreStage, UpstreamTree, parse_recipe,
 };
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ impl From<&str> for RecipeName {
 }
 
 /// autobuilder-deps' view of a parsed `recipe.toml` -- a recipe's
-/// identity card plus the build/stage/abi blocks the DAG needs.
+/// identity card plus the build/stage blocks the DAG needs.
 ///
 /// The unified parser lives in autobuilder-core
 /// ([`autobuilder_core::RecipeToml`]); this struct is the slice
@@ -49,7 +49,6 @@ pub struct RecipeToml {
     pub recipe: RecipeHeader,
     pub build_deps: RecipeBuildDeps,
     pub stage: RecipeStage,
-    pub abi: RecipeAbi,
 }
 
 #[derive(Debug, Clone)]
@@ -80,21 +79,6 @@ pub struct RecipeStage {
     pub max: Option<String>,
 }
 
-/// `[abi]` section. Operator-declared override for ABI-rebuild
-/// propagation, consumed by `autobuilder-rebuild` (spec in
-/// `docs/design/abi-rebuild.md`). Default `force_rebuild_consumers
-/// = false` -- the conservative soname-based trigger handles the
-/// common case. Set `true` for non-soname ABI breaks (C++ STL
-/// flip, Rust crate metadata changes, header-only library
-/// updates) where every consumer must rebuild even though the
-/// soname is unchanged. The `reason` is recorded in the rebuild
-/// job's audit trail.
-#[derive(Debug, Clone, Default)]
-pub struct RecipeAbi {
-    pub force_rebuild_consumers: bool,
-    pub reason: Option<String>,
-}
-
 impl From<CoreRecipeToml> for RecipeToml {
     fn from(r: CoreRecipeToml) -> Self {
         let core_release: u64 = r.recipe.release.into();
@@ -108,7 +92,6 @@ impl From<CoreRecipeToml> for RecipeToml {
             },
             build_deps: RecipeBuildDeps::from(r.build_deps),
             stage: RecipeStage::from(r.stage),
-            abi: RecipeAbi::from(r.abi),
         }
     }
 }
@@ -131,15 +114,6 @@ impl From<CoreStage> for RecipeStage {
     }
 }
 
-impl From<CoreAbi> for RecipeAbi {
-    fn from(a: CoreAbi) -> Self {
-        RecipeAbi {
-            force_rebuild_consumers: a.force_rebuild_consumers,
-            reason: a.reason,
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct RecipeRef {
     pub name: RecipeName,
@@ -151,10 +125,6 @@ pub struct RecipeRef {
     pub build_deps_host_only: Vec<RecipeName>,
     pub stage_min: Stage,
     pub stage_max: Stage,
-    /// `[abi]` block from `recipe.toml`. Default-constructed
-    /// when absent. Consumed by `autobuilder-rebuild` -- see
-    /// `docs/design/abi-rebuild.md`.
-    pub abi: RecipeAbi,
 }
 
 #[derive(Debug)]
@@ -460,7 +430,6 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
                 build_deps_host_only,
                 stage_min,
                 stage_max,
-                abi: recipe_toml.abi,
             },
         );
     }

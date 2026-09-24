@@ -19,25 +19,6 @@
       ],
       "type": "object"
     },
-    "RawAbi": {
-      "additionalProperties": false,
-      "properties": {
-        "force_rebuild_consumers": {
-          "default": false,
-          "description": "Rebuild every consumer when this recipe's ABI changes.",
-          "type": "boolean"
-        },
-        "reason": {
-          "default": null,
-          "description": "Why the ABI break / forced rebuild is needed.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
     "RawBuild": {
       "additionalProperties": false,
       "properties": {
@@ -584,14 +565,6 @@
   },
   "description": "The whole `recipe.toml`. Doc comments on these fields and the structs they reference are the source of the live editor glossary (see `recipe_schema_json`), so keep each a single ASCII line.",
   "properties": {
-    "abi": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/RawAbi"
-        }
-      ],
-      "description": "`[abi]`: ABI-break controls (force consumer rebuilds)."
-    },
     "build": {
       "allOf": [
         {

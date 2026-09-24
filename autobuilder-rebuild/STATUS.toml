@@ -2,8 +2,19 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
 progress_pct = 100
-last_updated = "2026-09-05"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (recipe force-rebuild knob removed, maintainer decision): the
+force_rebuild_consumers argument is gone from diff_abi and propagate, the
+field from AbiDiff, and ReverseDepIndex::all_packages() with it (its only
+use was the force blast). is_abi_break is now !caps_removed.is_empty();
+affected_consumers walks caps_removed only. Nothing set the recipe knob and
+designer always passed false; honoring it would have rebuilt the whole
+stage repo. A rustc epoch is a rust_plan re-plan wave instead
+(docs/design/rust-packaging.md). Force-path tests dropped (diff, index,
+jobs_and_filter, proptest); 41 tests green. Breaking API change for the
+one caller, designer, updated in the same change.
+
 2026-09-05 (simplification pass, quality only): three mechanical
 cleanups. Soname folded into the str_newtype! macro -- the 2026-06-24
 collapse had missed it, leaving the one hand-written exception to the

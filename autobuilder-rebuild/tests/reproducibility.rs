@@ -23,7 +23,6 @@ fn fixture_jobs() -> Vec<RebuildJob> {
         &candidate,
         &RecipeName::from("libB"),
         Some(&previous),
-        false,
         &idx,
         JobId::from("job-libB-2.0"),
         1,
@@ -106,7 +105,6 @@ fn rebuild_jobs_input_ordering_does_not_perturb_output() {
             &candidate,
             &RecipeName::from("libB"),
             Some(&previous),
-            false,
             idx,
             JobId::from("job-x"),
             1,
@@ -139,7 +137,6 @@ fn rebuild_jobs_helper_outputs_sorted_records() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     let mut idx = StubIndex::new();

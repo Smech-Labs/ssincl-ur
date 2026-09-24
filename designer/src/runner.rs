@@ -111,11 +111,6 @@ fn abi_cause(diff: &autobuilder_rebuild::AbiDiff, provider: &str) -> String {
     if diff.caps_removed.len() > 2 {
         parts.push(format!("+{} more", diff.caps_removed.len() - 2));
     }
-    if parts.is_empty() {
-        // is_abi_break also fires on a recipe-declared
-        // force_rebuild_consumers, where nothing was actually dropped.
-        return format!("forced by {provider}");
-    }
     format!("{} from {provider}", parts.join(", "))
 }
 
@@ -1912,7 +1907,7 @@ impl Runner {
         // can't happen here (candidate + previous are the same recipe); treat
         // any error as "no cascade" rather than unwinding the Pass.
         let Ok(diff) =
-            autobuilder_rebuild::diff_abi(previous.as_ref(), &candidate, recipe.clone(), false)
+            autobuilder_rebuild::diff_abi(previous.as_ref(), &candidate, recipe.clone())
         else {
             return Ok(());
         };
@@ -1924,7 +1919,6 @@ impl Runner {
             &candidate,
             &recipe,
             previous.as_ref(),
-            false,
             &index,
             autobuilder_rebuild::JobId::from(parent_job.as_str()),
             1,
@@ -5284,7 +5278,6 @@ recipe_path = "/abs/rust-serde"
                 .iter()
                 .map(|s| autobuilder_rebuild::AbiCap::soname(s))
                 .collect(),
-            force_rebuild_consumers: false,
         }
     }
 
@@ -5316,13 +5309,6 @@ recipe_path = "/abs/rust-serde"
         );
     }
 
-    /// force_rebuild_consumers is an ABI break with nothing removed --
-    /// the cause must still name why the consumer is being rebuilt.
-    #[test]
-    fn abi_cause_without_removals_names_the_forcing_provider() {
-        assert_eq!(abi_cause(&cap_diff(&[], &[]), "nettle"), "forced by nettle");
-    }
-
     #[test]
     fn abi_cause_renders_a_rustlib_vector() {
         let diff = autobuilder_rebuild::AbiDiff {
@@ -5331,7 +5317,6 @@ recipe_path = "/abs/rust-serde"
             new_version: "2".into(),
             caps_removed: vec![autobuilder_rebuild::AbiCap::rustlib("serde", "9f3a1c")],
             caps_added: vec![autobuilder_rebuild::AbiCap::rustlib("serde", "4be201")],
-            force_rebuild_consumers: false,
         };
         assert_eq!(
             abi_cause(&diff, "rust-serde"),

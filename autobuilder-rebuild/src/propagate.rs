@@ -12,23 +12,16 @@ use crate::types::RecipeName;
 ///
 /// `symbols_filter = None` keeps every job (conservative MVP behaviour);
 /// `Some(&filter)` lets the filter drop jobs it can prove are unnecessary.
-#[allow(clippy::too_many_arguments)]
 pub fn propagate(
     candidate: &Manifest,
     parent_recipe: &RecipeName,
     previous: Option<&Manifest>,
-    force_rebuild_consumers: bool,
     index: &dyn ReverseDepIndex,
     parent_job: JobId,
     depth: u32,
     symbols_filter: Option<&dyn AbiSymbolsFilter>,
 ) -> Result<Vec<RebuildJob>, Error> {
-    let diff = diff_abi(
-        previous,
-        candidate,
-        parent_recipe.clone(),
-        force_rebuild_consumers,
-    )?;
+    let diff = diff_abi(previous, candidate, parent_recipe.clone())?;
     if !is_abi_break(&diff) {
         return Ok(Vec::new());
     }

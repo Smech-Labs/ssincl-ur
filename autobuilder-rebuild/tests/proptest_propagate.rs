@@ -165,7 +165,6 @@ proptest! {
             &candidate,
             &RecipeName::from(lib_name.as_str()),
             Some(&previous),
-            false,
             &idx,
             JobId::from("job-x"),
             1,
@@ -189,7 +188,6 @@ proptest! {
             &candidate,
             &RecipeName::from(lib_name.as_str()),
             Some(&previous),
-            false,
             &idx,
             JobId::from("job-x"),
             1,
@@ -206,48 +204,5 @@ proptest! {
         prop_assert_eq!(&names, &sorted);
         let unique: BTreeSet<&&str> = names.iter().collect();
         prop_assert_eq!(unique.len(), names.len());
-    }
-
-    #[test]
-    fn force_rebuild_covers_every_indexed_recipe(
-        (libs, consumers, _pick) in arb_world(),
-    ) {
-        let (lib_name, lib_sonames) = &libs[0];
-        let provides: Vec<&str> =
-            lib_sonames.iter().map(|s| s.as_str()).collect();
-        let previous =
-            mk_manifest(lib_name, "1.0", &provides, &[]);
-        let candidate =
-            mk_manifest(lib_name, "1.1", &provides, &[]); // no change
-
-        let mut idx = StubIndex::new();
-        let mut all_recipes: BTreeSet<String> = BTreeSet::new();
-        for (pkg, recipe, refs) in &consumers {
-            let req: Vec<String> = refs
-                .iter()
-                .map(|(li, si)| libs[*li].1[*si].clone())
-                .collect();
-            let req_refs: Vec<&str> =
-                req.iter().map(|s| s.as_str()).collect();
-            idx.insert(pkg, recipe, &req_refs);
-            all_recipes.insert(recipe.clone());
-        }
-
-        let jobs = propagate(
-            &candidate,
-            &RecipeName::from(lib_name.as_str()),
-            Some(&previous),
-            true, // force-rebuild
-            &idx,
-            JobId::from("job-y"),
-            1,
-            None,
-        )
-        .unwrap();
-
-        let actual: BTreeSet<String> =
-            jobs.iter().map(|j| j.recipe.as_str().to_string()).collect();
-        prop_assert_eq!(&actual, &all_recipes,
-            "force-rebuild should blast every indexed recipe");
     }
 }

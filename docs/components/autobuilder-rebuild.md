@@ -119,20 +119,17 @@ pub struct AbiDiff {
     pub new_version: String,
     pub caps_removed: Vec<AbiCap>,   // the trigger; sorted
     pub caps_added: Vec<AbiCap>,     // audit only; sorted
-    pub force_rebuild_consumers: bool,
 }
 pub fn diff_abi(
     previous: Option<&Manifest>,
     candidate: &Manifest,
     recipe: RecipeName,
-    force_rebuild_consumers: bool,
 ) -> Result<AbiDiff, Error>;
-pub fn is_abi_break(diff: &AbiDiff) -> bool; // !caps_removed.is_empty() || force
+pub fn is_abi_break(diff: &AbiDiff) -> bool; // !caps_removed.is_empty()
 
 pub trait ReverseDepIndex {
     fn consumers_of(&self, cap: &AbiCap) -> Vec<PackageName>;
     fn recipe_of(&self, pkg: &PackageName) -> Option<RecipeName>;
-    fn all_packages(&self) -> Vec<PackageName>;  // force-rebuild blast radius
 }
 pub struct AffectedConsumers {
     pub by_cap: BTreeMap<AbiCap, Vec<PackageName>>,
@@ -160,7 +157,6 @@ pub fn propagate(
     candidate: &Manifest,
     parent_recipe: &RecipeName,
     previous: Option<&Manifest>,
-    force_rebuild_consumers: bool,
     index: &dyn ReverseDepIndex,
     parent_job: JobId,
     depth: u32,
@@ -176,14 +172,13 @@ Differences from the original plan:
   rather than `sonames_added` / `sonames_removed` /
   `sonames_major_bumped`. A major bump shows up as one removed plus
   one added capability; there is no separate major-bump field.
-- `force_rebuild_consumers` is a `bool` argument, not read from a
-  `RecipeRef`. The recipe knob itself lives on
-  `autobuilder-deps::RecipeAbi` (`[abi] force_rebuild_consumers`);
-  the caller passes it through. `designer` currently passes `false`.
+- There is no rebuild-every-consumer override: only a removed
+  capability triggers. A rustc epoch, the one case that would want
+  one, is a `rust_plan` re-plan wave instead (see
+  [`rust-packaging.md`](../design/rust-packaging.md#the-rustc-epoch)).
 - `diff_abi` and `propagate` return `Result`: a previous/candidate
   package-name mismatch is `Error::NameMismatch`.
-- `ReverseDepIndex` is keyed by `AbiCap`, and gained
-  `all_packages()` for the force-rebuild case.
+- `ReverseDepIndex` is keyed by `AbiCap`.
 
 ## Key invariants
 
@@ -195,13 +190,9 @@ Differences from the original plan:
   sorted and deduped, jobs are sorted by recipe name, regardless of
   the order the index returns.
 - **Conservative trigger.** A removed provided capability (any
-  namespace) or `force_rebuild_consumers` is a break; added
-  capabilities never are. First build (`previous = None`) is never a
-  break. Correctness invariant: no false negatives against the
-  index. A symbols filter may only *reduce* the job set.
-- **Force-rebuild blasts the whole index.** With the knob set,
-  every package `all_packages()` returns is affected; `by_cap` is
-  empty.
+  namespace) is a break; added capabilities never are. First build
+  (`previous = None`) is never a break. Correctness invariant: no
+  false negatives against the index. A symbols filter may only *reduce* the job set.
 - **One job per recipe.** Packages collapse to recipes via
   `recipe_of`; a package with no recipe is dropped silently. All
   jobs of one `propagate` call share `cause` and `triggered_by`.
@@ -227,20 +218,20 @@ Differences from the original plan:
   perlapi; hashless rustlib provides skipped.
 - **Integration (`tests/`):**
   - `diff.rs`: first build, unchanged, added-only, removed, major
-    bump (removed + added), force-rebuild, package keys not misread
+    bump (removed + added), package keys not misread
     as sonames, name mismatch, determinism.
   - `index.rs`: empty diff, one soname with three consumers,
     multi-soname collapse, multi-package one-recipe collapse,
-    force-rebuild blast, package with no recipe.
+    package with no recipe.
   - `jobs_and_filter.rs`: sorting and uniqueness, empty case,
     `NoopFilter` identity, `propagate` short-circuit, end-to-end,
-    drop-all filter, force-rebuild propagate, determinism.
+    drop-all filter, determinism.
   - `reproducibility.rs`: byte-identical JSON, round-trip, pinned
     wire shape, input-order independence.
 - **Property (`proptest_propagate.rs`):** random library/consumer
   worlds with one removed soname -- emitted set equals the expected
   set (no false positives, no false negatives), sorted, unique,
-  deterministic; force-rebuild covers every indexed recipe.
+  deterministic.
 - **Deferred:** the synthetic-bootstrap cascade fixture under
   `test-corpus`. The live `designer` wiring (abi_index, cascade and
   promote-gate tests) covers realistic integration instead.
@@ -255,8 +246,6 @@ Differences from the original plan:
       synthetic fixture (`propagate_end_to_end_emits_jobs_for_consumers`
       plus the proptest). The larger synthetic-bootstrap fixture is
       deferred (see above).
-- [x] `force_rebuild_consumers` knob honoured (as an argument; the
-      caller reads the recipe's `[abi]` block).
 - [x] Coverage >=90% (98.3% lines, 98.4% regions via
       `cargo llvm-cov -p autobuilder-rebuild`).
 - [x] Reproducibility: identical inputs -> identical output bytes.

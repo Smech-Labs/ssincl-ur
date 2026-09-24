@@ -50,7 +50,6 @@ pub struct RecipeRef {
     pub build_deps_host_only: Vec<RecipeName>,
     pub stage_min: Stage,
     pub stage_max: Stage,
-    pub abi: RecipeAbi,                  // consumed by autobuilder-rebuild
 }
 
 pub enum Stage { Stage0, Stage1, Stage2, Native }   // totally ordered

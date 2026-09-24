@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use autobuilder_core::{
-    Abi, BuildDeps, BuildSection, ExtraDeps, OverridesToml, PatchSeriesRaw, Probes, RecipeHeader,
+    BuildDeps, BuildSection, ExtraDeps, OverridesToml, PatchSeriesRaw, Probes, RecipeHeader,
     RecipeToml, SourcesToml, StageRange, UpstreamTree,
 };
 use autobuilder_deps::{
@@ -37,7 +37,6 @@ fn stub_tree(name: &str) -> UpstreamTree {
         patches: PatchSeriesRaw::default(),
         build_deps: BuildDeps::default(),
         stage: StageRange::default(),
-        abi: Abi::default(),
         rust: Default::default(),
         deps: ExtraDeps::default(),
         probes: Probes {
@@ -73,7 +72,6 @@ fn recipe(name: &str, needed: &[&str]) -> RecipeRef {
         build_deps_host_only: Vec::new(),
         stage_min: Stage::MIN_DEFAULT,
         stage_max: Stage::MAX_DEFAULT,
-        abi: Default::default(),
     }
 }
 

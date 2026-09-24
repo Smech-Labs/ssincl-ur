@@ -113,12 +113,4 @@ impl ReverseDepIndex for StubIndex {
             .find(|(p, _, _)| p == pkg)
             .map(|(_, r, _)| r.clone())
     }
-
-    fn all_packages(&self) -> Vec<PackageName> {
-        let mut out: BTreeSet<PackageName> = BTreeSet::new();
-        for (pkg, _, _) in &self.packages {
-            out.insert(pkg.clone());
-        }
-        out.into_iter().collect()
-    }
 }

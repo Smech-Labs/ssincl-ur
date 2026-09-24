@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use autobuilder_core::{
-    Abi, BuildDeps, BuildSection, ExtraDeps, OverridesToml, PatchSeriesRaw, Probes, RecipeHeader,
+    BuildDeps, BuildSection, ExtraDeps, OverridesToml, PatchSeriesRaw, Probes, RecipeHeader,
     RecipeToml, SourcesToml, StageRange, UpstreamTree,
 };
 use autobuilder_deps::{
@@ -39,7 +39,6 @@ pub fn stub_tree(root: &str, name: &str) -> UpstreamTree {
         patches: PatchSeriesRaw::default(),
         build_deps: BuildDeps::default(),
         stage: StageRange::default(),
-        abi: Abi::default(),
         rust: Default::default(),
         deps: ExtraDeps::default(),
         probes: Probes {
@@ -67,7 +66,7 @@ pub fn stub_tree(root: &str, name: &str) -> UpstreamTree {
 /// A `RecipeRef` with the DAG-relevant fields set and the rest stubbed.
 /// The struct literal lives here so a new field on `RecipeRef` is a
 /// one-file edit rather than the five-file sweep STATUS.toml records
-/// for `release`, `abi` and `required_in_closure`.
+/// for `release` and `required_in_closure`.
 pub fn recipe_staged(
     name: &str,
     needed: &[&str],
@@ -85,7 +84,6 @@ pub fn recipe_staged(
         build_deps_host_only: host_only.iter().map(|s| (*s).into()).collect(),
         stage_min,
         stage_max,
-        abi: Default::default(),
     }
 }
 

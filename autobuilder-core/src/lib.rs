@@ -50,7 +50,7 @@ pub use pkg_build::{PhaseBoundary, SeccompDenyAction, StripPolicy};
 pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};
 pub use probe_policy::{PolicyError, ProbePolicy};
 pub use recipe::{
-    Abi, BuildDeps, BuildSection, CdylibNaming, CheckSection, ExtraDeps, PatchEntryRaw,
+    BuildDeps, BuildSection, CdylibNaming, CheckSection, ExtraDeps, PatchEntryRaw,
     PatchSeriesRaw, Probes, RecipeHeader, RecipeToml, RustCrateType, StageRange, parse_recipe,
     parse_recipe_text, patch_series_for_apply, recipe_schema_json,
 };

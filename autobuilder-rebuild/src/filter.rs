@@ -18,8 +18,7 @@ use crate::types::RecipeName;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct FilterCtx<'a> {
-    /// The parent build's diff -- which sonames changed and
-    /// whether the recipe declared a force-rebuild.
+    /// The parent build's diff -- which ABI capabilities changed.
     pub diff: &'a AbiDiff,
     /// Recipe of the rebuild candidate (same as the
     /// `RebuildJob`'s `recipe`).

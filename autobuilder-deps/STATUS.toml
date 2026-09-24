@@ -4,6 +4,12 @@ spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 (RecipeAbi removed, maintainer decision): the recipe [abi]
+table is gone from autobuilder-core's parser, so RecipeAbi, RecipeToml.abi,
+RecipeRef.abi and the From<CoreAbi> impl are removed and the re-export
+dropped. A recipe still carrying [abi] now fails the load with the parser's
+unknown-field error. The four abi_* load tests are deleted; 89 tests green.
+
 2026-09-24: from the pre-release review
 (review-reports/2026-09-24/autobuilder-deps/).
 StageIncompatible now names the build stage and the dep's whole range

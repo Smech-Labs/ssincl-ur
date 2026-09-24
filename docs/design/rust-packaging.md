@@ -140,13 +140,14 @@ implementation.
 
 A rustc upgrade changes the rustc-version input to every metadata hash, so
 every crate `.rlib` in the distro is invalidated at once -- a new "epoch."
-This is modeled as `[abi] force_rebuild_consumers = true` on the `rust`
-recipe (see [`recipes.md`](recipes.md) and
-[`abi-rebuild.md`](abi-rebuild.md)); the `rustlib:` reverse-dependency graph
-then propagates the rebuild crate-by-crate, leaves first, up to the final
-binaries. The rebuild is large but mechanical and fully ordered by the
-pinned `Cargo.lock` graph. The cascade-depth cap that guards soname
-rebuilds must tolerate a full-graph epoch rebuild.
+It is repaired by an epoch re-plan wave, not a consumer cascade: every Rust
+root is re-planned through `rust_plan` against the new toolchain, and each
+plan files its whole crate closure, ordered dependencies-first by the pinned
+`Cargo.lock` graph (see [A plan is a diff you read](#a-plan-is-a-diff-you-read)).
+The `rustlib:` drift scan reports every crate the epoch left stale -- the
+signal that the wave is due -- but seeds nothing (see
+[`abi-rebuild.md`, "Rust: detect, do not auto-seed"](abi-rebuild.md#rust-detect-do-not-auto-seed)).
+There is no recipe-level force-rebuild knob on the `rust` recipe.
 
 ## Consumers: the Ur Project Rust tools
 

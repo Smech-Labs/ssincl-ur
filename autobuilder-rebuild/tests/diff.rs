@@ -8,7 +8,7 @@ use autobuilder_rebuild::{
 #[test]
 fn first_build_records_added_sonames_no_break() {
     let candidate = mk_manifest("libB", "1.0", &["libB.so.1"], &[]);
-    let diff = diff_abi(None, &candidate, RecipeName::from("libB"), false).unwrap();
+    let diff = diff_abi(None, &candidate, RecipeName::from("libB")).unwrap();
     assert_eq!(diff.caps_added, vec![AbiCap::soname("libB.so.1")]);
     assert!(diff.caps_removed.is_empty());
     assert_eq!(diff.new_version, "1.0");
@@ -24,7 +24,6 @@ fn unchanged_sonames_no_break() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     assert!(diff.caps_added.is_empty());
@@ -45,7 +44,6 @@ fn added_only_no_break() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     assert_eq!(diff.caps_added, vec![AbiCap::soname("libB-extra.so.1")]);
@@ -62,7 +60,6 @@ fn removed_soname_breaks() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     assert_eq!(diff.caps_removed, vec![AbiCap::soname("libB.so.1")]);
@@ -78,27 +75,10 @@ fn major_bump_records_both_added_and_removed() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     assert_eq!(diff.caps_removed, vec![AbiCap::soname("libB.so.1")]);
     assert_eq!(diff.caps_added, vec![AbiCap::soname("libB.so.2")]);
-    assert!(is_abi_break(&diff));
-}
-
-#[test]
-fn force_rebuild_consumers_triggers_without_soname_change() {
-    let previous = mk_manifest("libB", "1.0", &["libB.so.1"], &[]);
-    let candidate = mk_manifest("libB", "1.1", &["libB.so.1"], &[]);
-    let diff = diff_abi(
-        Some(&previous),
-        &candidate,
-        RecipeName::from("libB"),
-        true,
-    )
-    .unwrap();
-    assert!(diff.caps_removed.is_empty());
-    assert!(diff.force_rebuild_consumers);
     assert!(is_abi_break(&diff));
 }
 
@@ -116,7 +96,6 @@ fn package_keys_are_not_misread_as_sonames() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     assert!(diff.caps_added.is_empty());
@@ -131,7 +110,6 @@ fn name_mismatch_is_an_error() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap_err();
     assert!(matches!(err, Error::NameMismatch { .. }));
@@ -150,14 +128,12 @@ fn diff_is_deterministic() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     let b = diff_abi(
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     assert_eq!(a, b);

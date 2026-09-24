@@ -2,7 +2,7 @@
 //!
 //! `recipes.md` (the authoritative spec) declares one file per recipe
 //! with a strict section order: `[recipe]` -> `[[source]]` ->
-//! `[[patch]]` -> stable tables (`[build_deps]`, `[stage]`, `[abi]`,
+//! `[[patch]]` -> stable tables (`[build_deps]`, `[stage]`, `[rust]`,
 //! `[deps]`, `[probes]`, `[probe_args]`, `[build]`, `[classify]`,
 //! `[env]`). This module owns the parse + validation for the WHOLE
 //! file; downstream consumers project the relevant slice through
@@ -35,7 +35,6 @@ pub struct RecipeToml {
     pub patches: PatchSeriesRaw,
     pub build_deps: BuildDeps,
     pub stage: StageRange,
-    pub abi: Abi,
     pub rust: Rust,
     pub deps: ExtraDeps,
     pub probes: Probes,
@@ -138,12 +137,6 @@ pub struct BuildDeps {
 pub struct StageRange {
     pub min: Option<String>,
     pub max: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Abi {
-    pub force_rebuild_consumers: bool,
-    pub reason: Option<String>,
 }
 
 /// `[rust].crate_type` -- force the rustcrate probe's output shape. `lib`/`bin`
@@ -369,9 +362,6 @@ struct RawRecipeToml {
     /// `[stage]`: bootstrap stage window this recipe may build in.
     #[serde(default)]
     stage: RawStage,
-    /// `[abi]`: ABI-break controls (force consumer rebuilds).
-    #[serde(default)]
-    abi: RawAbi,
     /// `[rust]`: Rust crate build controls (crate_type, features,
     /// default_features, crate_overrides, dep_externs, cdylib).
     #[serde(default)]
@@ -532,17 +522,6 @@ struct RawStage {
     /// Highest bootstrap stage this recipe may build in (stage0/stage1/stage2/native).
     #[serde(default)]
     max: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema, Default)]
-#[serde(deny_unknown_fields)]
-struct RawAbi {
-    /// Rebuild every consumer when this recipe's ABI changes.
-    #[serde(default)]
-    force_rebuild_consumers: bool,
-    /// Why the ABI break / forced rebuild is needed.
-    #[serde(default)]
-    reason: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -998,10 +977,6 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         stage: StageRange {
             min: raw.stage.min,
             max: raw.stage.max,
-        },
-        abi: Abi {
-            force_rebuild_consumers: raw.abi.force_rebuild_consumers,
-            reason: raw.abi.reason,
         },
         rust: Rust {
             crate_overrides: raw
@@ -1927,10 +1902,6 @@ host_only = ["autoconf"]
 [stage]
 min = "stage0"
 max = "stage2"
-
-[abi]
-force_rebuild_consumers = true
-reason = "STL flip"
 "#
             ),
         );
@@ -1939,8 +1910,36 @@ reason = "STL flip"
         assert_eq!(r.build_deps.host_only, vec!["autoconf"]);
         assert_eq!(r.stage.min.as_deref(), Some("stage0"));
         assert_eq!(r.stage.max.as_deref(), Some("stage2"));
-        assert!(r.abi.force_rebuild_consumers);
-        assert_eq!(r.abi.reason.as_deref(), Some("STL flip"));
+    }
+
+    #[test]
+    fn retired_abi_table_rejected() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[abi]
+reason = "retired table"
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(e @ Error::Parse { .. }) => {
+                assert!(e.to_string().contains("unknown field `abi`"), "{e}")
+            }
+            other => panic!("expected Parse error, got {other:?}"),
+        }
     }
 
     #[test]
@@ -3596,7 +3595,6 @@ path = "source"
             "patch",
             "build_deps",
             "stage",
-            "abi",
             "rust",
             "deps",
             "probes",

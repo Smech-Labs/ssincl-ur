@@ -13,7 +13,6 @@ fn libb_diff() -> autobuilder_rebuild::AbiDiff {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap()
 }
@@ -51,7 +50,6 @@ fn rebuild_jobs_emits_nothing_when_affected_empty() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     let idx = StubIndex::new();
@@ -104,7 +102,6 @@ fn propagate_short_circuits_when_no_abi_break() {
         &candidate,
         &RecipeName::from("libB"),
         Some(&previous),
-        false,
         &idx,
         JobId::from("job-x"),
         1,
@@ -127,7 +124,6 @@ fn propagate_end_to_end_emits_jobs_for_consumers() {
         &candidate,
         &RecipeName::from("libB"),
         Some(&previous),
-        false,
         &idx,
         JobId::from("job-libB-2.0"),
         1,
@@ -153,7 +149,6 @@ fn propagate_filter_drops_all_jobs() {
         &candidate,
         &RecipeName::from("libB"),
         Some(&previous),
-        false,
         &idx,
         JobId::from("job-libB-2.0"),
         1,
@@ -161,28 +156,6 @@ fn propagate_filter_drops_all_jobs() {
     )
     .unwrap();
     assert!(jobs.is_empty());
-}
-
-#[test]
-fn propagate_with_force_rebuild_blasts_all_recipes() {
-    let previous = mk_manifest("libB", "1.0", &["libB.so.1"], &[]);
-    let candidate = mk_manifest("libB", "1.1", &["libB.so.1"], &[]);
-    let mut idx = StubIndex::new();
-    idx.insert("A", "A", &["libB.so.1"]);
-    idx.insert("B", "B", &["libZ.so.1"]); // would normally be unaffected
-    let jobs = propagate(
-        &candidate,
-        &RecipeName::from("libB"),
-        Some(&previous),
-        true,
-        &idx,
-        JobId::from("job-libB-1.1"),
-        1,
-        None,
-    )
-    .unwrap();
-    let names: Vec<&str> = jobs.iter().map(|j| j.recipe.as_str()).collect();
-    assert_eq!(names, vec!["A", "B"]);
 }
 
 #[test]
@@ -198,7 +171,6 @@ fn propagate_deterministic_repeat() {
             &candidate,
             &RecipeName::from("libB"),
             Some(&previous),
-            false,
             &idx,
             JobId::from("job-libB-2.0"),
             1,

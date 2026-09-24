@@ -59,13 +59,6 @@ impl ReverseDepIndex for StageRepoIndex {
             .contains_key(pkg.as_str())
             .then(|| RecipeName::from(pkg.as_str()))
     }
-
-    fn all_packages(&self) -> Vec<PackageName> {
-        self.requires
-            .keys()
-            .map(|r| PackageName::from(r.as_str()))
-            .collect()
-    }
 }
 
 /// Synthesize a provides-only [`Manifest`] for `recipe` at its latest
@@ -1325,7 +1318,6 @@ mod tests {
             Some(&prev),
             &latest,
             autobuilder_rebuild::RecipeName::from("rust-sha2"),
-            false,
         )
         .unwrap();
         assert!(autobuilder_rebuild::is_abi_break(&diff));
@@ -1365,23 +1357,7 @@ mod tests {
     fn empty_index_when_no_pkgs_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let idx = StageRepoIndex::load(tmp.path());
-        assert!(idx.all_packages().is_empty());
         assert!(idx.consumers_of(&AbiCap::soname("libcrypt.so.1")).is_empty());
-    }
-
-    #[test]
-    fn all_packages_lists_every_package_with_requires() {
-        let tmp = fixture();
-        let idx = StageRepoIndex::load(tmp.path());
-        let mut got: Vec<String> = idx
-            .all_packages()
-            .iter()
-            .map(|p| p.as_str().to_string())
-            .collect();
-        got.sort();
-        assert!(!got.is_empty(), "a populated index must list packages");
-        assert!(got.contains(&"perl".to_string()), "got {got:?}");
-        assert!(got.contains(&"shadow".to_string()), "got {got:?}");
     }
 
     #[test]

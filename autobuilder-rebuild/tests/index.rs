@@ -12,7 +12,6 @@ fn libb_major_bump_diff() -> autobuilder_rebuild::AbiDiff {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap()
 }
@@ -25,7 +24,6 @@ fn empty_diff_returns_empty_affected() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     let mut idx = StubIndex::new();
@@ -67,7 +65,6 @@ fn consumer_pulled_in_by_multiple_sonames_appears_once() {
         Some(&previous),
         &candidate,
         RecipeName::from("libB"),
-        false,
     )
     .unwrap();
     let mut idx = StubIndex::new();
@@ -92,26 +89,6 @@ fn multiple_packages_one_recipe_collapses_to_one_recipe() {
     assert_eq!(af.all_packages.len(), 2);
     assert_eq!(af.recipes.len(), 1);
     assert!(af.recipes.contains(&RecipeName::from("A")));
-}
-
-#[test]
-fn force_rebuild_blasts_the_full_index() {
-    let previous = mk_manifest("libB", "1.0", &["libB.so.1"], &[]);
-    let candidate = mk_manifest("libB", "1.1", &["libB.so.1"], &[]);
-    let diff = diff_abi(
-        Some(&previous),
-        &candidate,
-        RecipeName::from("libB"),
-        true,
-    )
-    .unwrap();
-    let mut idx = StubIndex::new();
-    idx.insert("A", "A", &["libB.so.1"]);
-    idx.insert("B", "B", &["libZ.so.1"]);
-    let af = affected_consumers(&diff, &idx);
-    assert!(af.by_cap.is_empty()); // force-rebuild is not soname-keyed
-    assert_eq!(af.all_packages.len(), 2);
-    assert_eq!(af.recipes.len(), 2);
 }
 
 #[test]

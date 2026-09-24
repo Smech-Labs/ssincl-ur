@@ -18,15 +18,8 @@ pub struct AbiDiff {
     pub caps_removed: Vec<AbiCap>,
     /// Not itself a trigger (additive changes are ABI-safe).
     pub caps_added: Vec<AbiCap>,
-    /// True when the recipe declared `[abi] force_rebuild_consumers
-    /// = true` for this build. Treated as an "every consumer is
-    /// affected" trigger regardless of capability state.
-    pub force_rebuild_consumers: bool,
 }
 
-/// `force_rebuild_consumers` is the recipe-declared override; it
-/// is recorded on the diff and consulted by [`is_abi_break`].
-///
 /// First-build case: `previous = None`. Result reports every
 /// candidate capability as "added" and an empty removed set. Not an
 /// ABI break (there was nothing to break compatibility with).
@@ -34,7 +27,6 @@ pub fn diff_abi(
     previous: Option<&Manifest>,
     candidate: &Manifest,
     recipe: RecipeName,
-    force_rebuild_consumers: bool,
 ) -> Result<AbiDiff, Error> {
     if let Some(prev) = previous {
         if prev.package.name != candidate.package.name {
@@ -63,7 +55,6 @@ pub fn diff_abi(
         new_version: candidate.package.version.clone(),
         caps_removed,
         caps_added,
-        force_rebuild_consumers,
     })
 }
 
@@ -72,5 +63,5 @@ pub fn diff_abi(
 /// Removing one is, because any consumer of the removed capability
 /// has lost its linker target (soname) or its exact-hash provider (rustlib).
 pub fn is_abi_break(diff: &AbiDiff) -> bool {
-    !diff.caps_removed.is_empty() || diff.force_rebuild_consumers
+    !diff.caps_removed.is_empty()
 }
