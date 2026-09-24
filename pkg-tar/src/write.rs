@@ -159,9 +159,9 @@ fn emit_tar_zst<W: Write>(entries: &[(String, Cow<'_, [u8]>)], out: W) -> Result
         header.set_groupname("").ok();
         header.set_device_major(0).ok();
         header.set_device_minor(0).ok();
-        header.set_path(path)?;
-        header.set_cksum();
-        builder.append(&header, &bytes[..])?;
+        // append_data, not append: it emits a GNU long-name entry for
+        // paths over the 100-byte header field.
+        builder.append_data(&mut header, path, &bytes[..])?;
     }
     let encoder = builder.into_inner()?;
     encoder.finish()?;

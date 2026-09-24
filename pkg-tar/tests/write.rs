@@ -403,3 +403,29 @@ fn data_blobs_paths_use_two_level_shard() {
         entries.keys().collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn pkg_meta_path_over_100_bytes_is_emitted() {
+    let blob = b"long-name-payload".to_vec();
+    let mut m = manifest_for_blob(&blob);
+    m.package.name = "a".repeat(80);
+    m.package.subpkg = "lang/en@boldquot".into();
+    let key = sha256_of(&blob);
+    let mut data_blobs: HashMap<Sha256, Vec<u8>> = HashMap::new();
+    data_blobs.insert(key, blob);
+    let closure = Closure {
+        manifests: vec![m.clone()],
+        data_blobs,
+    };
+    let mut out = Vec::new();
+    write_bundle(&closure, &valid_snapshot(), &mut out).unwrap();
+
+    let entries = read_tar_zst_entries(&out);
+    let meta_path = entries
+        .keys()
+        .find(|p| p.starts_with("pkgs/"))
+        .expect("pkg-meta entry");
+    assert!(meta_path.len() > 100, "{meta_path}");
+    assert!(meta_path.starts_with(&format!("pkgs/{}/", m.package.name)));
+    assert_eq!(entries[meta_path], pkg_format::canonical_bytes(&m));
+}
