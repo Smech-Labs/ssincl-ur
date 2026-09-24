@@ -22,11 +22,18 @@ pub struct TriggerRule {
     pub command: Command,
     pub timeout: Duration,
     pub sandbox: SandboxSpec,
+    pub priority: Priority,              // First runs before every Normal rule
 }
+
+pub enum Priority { First, Normal }      // Normal is the default
 
 pub fn default_ruleset() -> Vec<TriggerRule>;
 
 pub fn affected_rules(rules: &[TriggerRule], changed_paths: &[PathBuf]) -> Vec<&TriggerRule>;
+
+`affected_rules` returns rules ordered by `priority`, and in ruleset order
+within a priority. The only `First` rule is `systemctl daemon-reexec`; see
+[`design/triggers.md`](../design/triggers.md).
 
 pub fn ghost_paths() -> &'static [&'static str];
 ```
@@ -53,6 +60,7 @@ See [`design/triggers.md`](../design/triggers.md) for the full table. Highlights
 - `/usr/lib/dconf/db/**` -> `dconf update /usr/lib/dconf/db`
 - `/usr/share/selinux/packages/*.pp` -> `semodule -i`
 - `/usr/lib/systemd/system/**` -> `systemctl daemon-reload`
+- `/usr/lib/systemd/systemd` -> `systemctl daemon-reexec` (runs first)
 
 Each trigger has a sandbox spec (filesystem allowlist, syscall allowlist, timeout).
 

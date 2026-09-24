@@ -12,12 +12,44 @@
 
 use std::time::Duration;
 
-use crate::rule::{Command, PathPattern, SandboxSpec, TriggerRule};
+use crate::rule::{Command, PathPattern, Priority, SandboxSpec, TriggerRule};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn default_ruleset() -> Vec<TriggerRule> {
     vec![
+        // PID 1's own binary, not its unit files. Since systemd 254 the
+        // manager does not build a service sandbox itself -- it execs
+        // systemd-executor, which is version-locked to the running manager.
+        // An upgrade replaces the executor on disk while PID 1 keeps running
+        // the old, deleted image, and from then on every unit with any
+        // sandboxing directive fails to start.
+        //
+        // It fails in the least diagnosable way there is: exit 127, no
+        // stderr, under a millisecond of CPU -- which reads as a missing
+        // binary while the binary is present, executable and runs fine by
+        // hand. Seen 2026-09-22 on ur-build across ten units including the
+        // build orchestrator, one of them restarted into it 245 times.
+        //
+        // daemon-reload does not cover this: rereading unit files does not
+        // replace the running manager. A systemd upgrade fires both rules,
+        // which is harmless -- a re-exec rereads the units anyway.
+        //
+        // Priority::First, the only rule that has it: every rule that starts
+        // a unit (boot-manager-update) or has PID 1 run anything goes through
+        // the executor, so ahead of the re-exec they hit the same 127. List
+        // order alone did not hold it -- it sat after boot-manager-update.
+        //
+        // Same sandbox shape as daemon-reload: a bus call to PID 1, which is
+        // also why it is online-only (triggers-runner ONLINE_ONLY).
+        first(rule(
+            "systemctl-daemon-reexec",
+            &["/usr/lib/systemd/systemd"],
+            "/usr/bin/systemctl",
+            &["daemon-reexec"],
+            &["/usr/lib/systemd"],
+            &[],
+        )),
         rule(
             "ldconfig",
             &["/usr/lib*/lib*.so*"],
@@ -207,33 +239,6 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/lib/systemd"],
             &[],
         ),
-        // PID 1's own binary, not its unit files. Since systemd 254 the
-        // manager does not build a service sandbox itself -- it execs
-        // systemd-executor, which is version-locked to the running manager.
-        // An upgrade replaces the executor on disk while PID 1 keeps running
-        // the old, deleted image, and from then on every unit with any
-        // sandboxing directive fails to start.
-        //
-        // It fails in the least diagnosable way there is: exit 127, no
-        // stderr, under a millisecond of CPU -- which reads as a missing
-        // binary while the binary is present, executable and runs fine by
-        // hand. Seen 2026-09-22 on ur-build across ten units including the
-        // build orchestrator, one of them restarted into it 245 times.
-        //
-        // daemon-reload does not cover this: rereading unit files does not
-        // replace the running manager. A systemd upgrade fires both rules,
-        // which is harmless -- a re-exec rereads the units anyway.
-        //
-        // Same sandbox shape as daemon-reload: a bus call to PID 1, which is
-        // also why it is online-only (triggers-runner ONLINE_ONLY).
-        rule(
-            "systemctl-daemon-reexec",
-            &["/usr/lib/systemd/systemd"],
-            "/usr/bin/systemctl",
-            &["daemon-reexec"],
-            &["/usr/lib/systemd"],
-            &[],
-        ),
         // Realizes the vendor preset policy (e.g. enable systemd-timesyncd)
         // that daemon-reload does not. enable-only never disables an
         // operator's deliberate enable. Parameterized: one fire naming the
@@ -295,5 +300,13 @@ fn rule(
             read_paths: read_paths.iter().map(|p| p.to_string()).collect(),
             write_paths: write_paths.iter().map(|p| p.to_string()).collect(),
         },
+        priority: Priority::Normal,
+    }
+}
+
+fn first(rule: TriggerRule) -> TriggerRule {
+    TriggerRule {
+        priority: Priority::First,
+        ..rule
     }
 }

@@ -13,6 +13,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 ## Default ruleset (initial)
 
 ```
+/usr/lib/systemd/systemd                  -> systemctl daemon-reexec
 /usr/lib*/lib*.so*                       -> ldconfig
 /usr/lib/modules/*                        -> depmod -a <kver>
 /usr/lib/kernels/**                       -> systemctl start boot-manager-update.service
@@ -30,7 +31,6 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 /usr/share/selinux/packages/*.pp          -> semodule -i
 /usr/lib/systemd/system/**                -> systemctl daemon-reload
 /usr/lib/systemd/system/**                -> systemctl preset --preset-mode=enable-only <units>
-/usr/lib/systemd/systemd                  -> systemctl daemon-reexec
 /usr/share/info/**                        -> install-info / dir
 /var/lib/texmf/**                         -> texhash
 ```
@@ -42,6 +42,8 @@ The `daemon-reexec` entry watches PID 1's own binary, not its unit files, and it
 It fails in the least diagnosable way available. The manager reports the service as exiting **127**, with no stderr and under a millisecond of CPU -- the signature of a missing binary. The binary is present, executable, correctly linked, and runs fine by hand as the service's own user; only the sandboxed path is broken, so the box looks healthy while its services do not start. Observed 2026-09-22 on ur-build across ten units, including the build orchestrator, with a five-minute timer restarting one of them into the same failure 245 times.
 
 `daemon-reload` does not cover it: rereading unit files does not replace the running manager. Only `daemon-reexec` does, which is why this is a separate entry keyed on a different path. A systemd upgrade touches both paths and fires both rules; that is harmless, since a re-exec rereads the unit files anyway.
+
+**It runs before every other trigger**, and that is a property of the rule, not its place in the table: it is the one rule with `Priority::First`, and `affected_rules` orders by priority before ruleset order. Any trigger PID 1 executes for -- `boot-manager-update` starts a unit, `daemon-reload` and `preset` talk to the manager -- goes through the executor, so run ahead of the re-exec it fails with the same bare 127. Table order alone did not hold this: the entry first sat below `boot-manager-update`, and a transaction carrying both a systemd and a kernel upgrade started the boot-manager unit under the stale manager. `First` is reserved for a rule whose not having run breaks the rules after it; it is not a way to order caches against each other.
 
 **Online-only**, for the same reason as `daemon-reload`: it is a bus call to a running manager, and a tree that has never booted has none. The manager of the eventual boot starts from the new binary regardless, so there is nothing for an offline pass to do.
 

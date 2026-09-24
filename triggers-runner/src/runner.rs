@@ -799,6 +799,7 @@ mod tests {
             command: Command::new("/usr/bin/install-info", vec![]),
             timeout: Duration::from_secs(5),
             sandbox: SandboxSpec::default(),
+            priority: Default::default(),
         };
         let inv = ParamInvocation {
             extra_args: vec![ExtraArg::Path(PathBuf::from("/usr/share/info/../../etc/shadow"))],
@@ -898,6 +899,7 @@ mod tests {
             command: Command::new("/usr/bin/true", vec![]),
             timeout: Duration::from_secs(5),
             sandbox: SandboxSpec { read_paths, write_paths },
+            priority: Default::default(),
         }
     }
 
@@ -1168,6 +1170,7 @@ mod tests {
             command: Command::new("/usr/bin/install-info", vec![]),
             timeout: Duration::from_secs(5),
             sandbox: SandboxSpec::default(),
+            priority: Default::default(),
         };
         let inv = ParamInvocation {
             extra_args: vec![
@@ -1199,6 +1202,7 @@ mod tests {
             command: Command::new("/usr/sbin/semodule", vec!["-i".to_string()]),
             timeout: Duration::from_secs(5),
             sandbox: SandboxSpec::default(),
+            priority: Default::default(),
         };
         let inv = ParamInvocation {
             extra_args: vec![
@@ -1236,6 +1240,7 @@ mod tests {
             ),
             timeout: Duration::from_secs(5),
             sandbox: SandboxSpec::default(),
+            priority: Default::default(),
         };
         let inv = ParamInvocation {
             extra_args: Vec::new(),
@@ -1260,6 +1265,7 @@ mod tests {
             ),
             timeout: Duration::from_secs(5),
             sandbox: SandboxSpec::default(),
+            priority: Default::default(),
         };
         let runner = open(RunMode::Online, Path::new("/"));
         let cmd = runner
@@ -1293,6 +1299,7 @@ mod tests {
             ),
             timeout: Duration::from_secs(5),
             sandbox: SandboxSpec::default(),
+            priority: Default::default(),
         };
         let runner = open(RunMode::Prebake, Path::new("/stage"));
         let cmd = runner
@@ -1325,6 +1332,7 @@ mod tests {
             command: Command::new("/usr/bin/tool", vec!["/usr/../../etc/shadow".to_string()]),
             timeout: Duration::from_secs(5),
             sandbox: SandboxSpec::default(),
+            priority: Default::default(),
         };
         let runner = open(RunMode::Prebake, Path::new("/stage"));
         let err = runner

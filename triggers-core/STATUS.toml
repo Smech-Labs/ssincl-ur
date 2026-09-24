@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/triggers-core.md"
 progress_pct = 100
-last_updated = "2026-08-26"
+last_updated = "2026-09-23"
 notes = """
+2026-09-23 (Priority, API addition): TriggerRule gains `priority: Priority`
+{First, Normal}; affected_rules orders by it, stable within a priority. The
+re-exec is the only First rule. It had been listed after boot-manager-update,
+so a transaction upgrading systemd and a kernel together started the boot
+unit under the stale manager and got the bare 127 (ur-thinkpad, 2026-09-22
+on). Listing it first too, but position is not what orders it. Struct
+literals outside this crate need the new field (Default is Normal).
+
 2026-08-26 (boot-manager-update, 19th rule): nothing in the ruleset ever ran
 `boot-manager update`, so a kernel package could deliver a signed image to
 /usr/lib/kernels and no boot menu entry appeared for it -- the only reason the

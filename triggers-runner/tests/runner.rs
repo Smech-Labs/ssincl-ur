@@ -46,6 +46,7 @@ fn rule_for(program: &str, args: &[&str], timeout: Duration) -> TriggerRule {
             read_paths: vec![],
             write_paths: vec![],
         },
+        priority: Default::default(),
     }
 }
 
@@ -351,6 +352,7 @@ fn echo_rule(name: &str, watches: &[&str], static_args: &[&str]) -> TriggerRule 
         ),
         timeout: Duration::from_secs(5),
         sandbox: SandboxSpec::default(),
+        priority: Default::default(),
     }
 }
 

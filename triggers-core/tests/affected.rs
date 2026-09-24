@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule, affected_rules, default_ruleset};
+use triggers_core::{Command, PathPattern, Priority, SandboxSpec, TriggerRule, affected_rules, default_ruleset};
 
 fn rule(name: &str, pat: &str) -> TriggerRule {
     TriggerRule {
@@ -14,6 +14,7 @@ fn rule(name: &str, pat: &str) -> TriggerRule {
         command: Command::new("/bin/true", vec![]),
         timeout: Duration::from_secs(5),
         sandbox: SandboxSpec::default(),
+        priority: Default::default(),
     }
 }
 
@@ -88,6 +89,59 @@ fn output_order_matches_input_ruleset_order() {
     let v = affected_rules(&rules, &changed);
     let names: Vec<&str> = v.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, vec!["a", "b", "c"]);
+}
+
+#[test]
+fn a_first_rule_runs_ahead_of_normal_ones_declared_before_it() {
+    let mut late = rule("late-first", "/w/**");
+    late.priority = Priority::First;
+    let rules = vec![rule("a", "/x/**"), rule("b", "/y/**"), late, rule("c", "/z/**")];
+    let changed = vec![
+        PathBuf::from("/z/1"),
+        PathBuf::from("/y/1"),
+        PathBuf::from("/w/1"),
+        PathBuf::from("/x/1"),
+    ];
+    let v = affected_rules(&rules, &changed);
+    let names: Vec<&str> = v.iter().map(|r| r.name.as_str()).collect();
+    // Within a priority the ruleset order holds.
+    assert_eq!(names, vec!["late-first", "a", "b", "c"]);
+}
+
+#[test]
+fn several_first_rules_keep_their_ruleset_order() {
+    let mut p = rule("p", "/p/**");
+    p.priority = Priority::First;
+    let mut q = rule("q", "/q/**");
+    q.priority = Priority::First;
+    let rules = vec![rule("n", "/n/**"), q, p];
+    let changed = vec![PathBuf::from("/p/1"), PathBuf::from("/q/1"), PathBuf::from("/n/1")];
+    let v = affected_rules(&rules, &changed);
+    let names: Vec<&str> = v.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, vec!["q", "p", "n"]);
+}
+
+/// The ur-thinkpad / ur-build shape: one transaction upgrades systemd, a
+/// kernel and a library. Ahead of the re-exec, `systemctl start
+/// boot-manager-update.service` has the stale PID 1 exec the new executor and
+/// the unit dies with a bare 127.
+#[test]
+fn a_systemd_upgrade_re_execs_pid_one_before_any_other_trigger() {
+    let rules = default_ruleset();
+    let changed = vec![
+        PathBuf::from("/usr/lib/libfoo.so.1"),
+        PathBuf::from("/usr/lib/kernels/7.2.7-3-stable.slice"),
+        PathBuf::from("/usr/lib/sysusers.d/systemd.conf"),
+        PathBuf::from("/usr/lib/systemd/system/systemd-journald.service"),
+        PathBuf::from("/usr/lib/systemd/systemd-executor"),
+        PathBuf::from("/usr/lib/systemd/systemd"),
+    ];
+    let v = affected_rules(&rules, &changed);
+    let names: Vec<&str> = v.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names[0], "systemctl-daemon-reexec", "{names:?}");
+    assert_eq!(names.iter().filter(|n| **n == "systemctl-daemon-reexec").count(), 1);
+    assert!(names.contains(&"boot-manager-update"));
+    assert!(names.contains(&"systemctl-daemon-reload"));
 }
 
 #[test]

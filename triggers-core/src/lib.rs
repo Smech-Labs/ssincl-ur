@@ -19,4 +19,4 @@ mod rule;
 pub use affected::affected_rules;
 pub use default::default_ruleset;
 pub use ghost::ghost_paths;
-pub use rule::{Command, PathPattern, SandboxSpec, TriggerRule};
+pub use rule::{Command, PathPattern, Priority, SandboxSpec, TriggerRule};

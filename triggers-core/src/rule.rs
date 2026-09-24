@@ -16,6 +16,17 @@ pub struct TriggerRule {
     pub command: Command,
     pub timeout: Duration,
     pub sandbox: SandboxSpec,
+    pub priority: Priority,
+}
+
+/// When a rule runs relative to the others a transaction fires. `First` is
+/// for a rule whose failure to run early breaks every rule after it, not for
+/// ordering caches against each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Priority {
+    First,
+    #[default]
+    Normal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

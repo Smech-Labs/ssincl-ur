@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use triggers_core::default_ruleset;
+use triggers_core::{Priority, default_ruleset};
 
 #[test]
 fn ruleset_has_expected_count() {
@@ -45,6 +45,22 @@ fn a_systemd_upgrade_re_execs_pid_one() {
         reload.watch.iter().all(|p| p.as_str() != "/usr/lib/systemd/systemd"),
         "daemon-reload must not claim the binary"
     );
+}
+
+/// The re-exec is a dedicated class, not the head of a list: `First` is what
+/// orders it, and a second `First` rule would have to argue why it too must
+/// run before the manager is replaced.
+#[test]
+fn only_the_re_exec_runs_first() {
+    let r = default_ruleset();
+    let first: Vec<&str> = r
+        .iter()
+        .filter(|x| x.priority == Priority::First)
+        .map(|x| x.name.as_str())
+        .collect();
+    assert_eq!(first, vec!["systemctl-daemon-reexec"]);
+    // Listed first too, so the table reads in the order it runs.
+    assert_eq!(r[0].name, "systemctl-daemon-reexec");
 }
 
 // The two that realize what a package declared, rather than regenerating a

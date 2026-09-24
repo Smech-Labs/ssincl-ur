@@ -50,6 +50,7 @@ fn trigger_rule_matches_path_is_disjunction_over_watches() {
         command: Command::new("/bin/true", vec![]),
         timeout: Duration::from_secs(5),
         sandbox: SandboxSpec::default(),
+        priority: Default::default(),
     };
     assert!(rule.matches_path(&PathBuf::from("/a/x")));
     assert!(rule.matches_path(&PathBuf::from("/b/x")));
@@ -65,6 +66,7 @@ fn trigger_rule_with_no_watches_matches_nothing() {
         command: Command::new("/bin/true", vec![]),
         timeout: Duration::from_secs(5),
         sandbox: SandboxSpec::default(),
+        priority: Default::default(),
     };
     assert!(!rule.matches_path(&PathBuf::from("/anything")));
 }
