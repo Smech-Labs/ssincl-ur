@@ -16,10 +16,9 @@ installed build in grey. /proc/<pid>/exe is readable only as root or the
 unit's user, so as anyone else the column shows the installed build with a
 `?`. Version strings sit in .rodata with no delimiter, so asking the image
 is the only reliable read; a 2 s timeout covers a binary that ignores the
-flag. Four daemons do not answer --version today and show `?`:
-bump-watcher (prints usage), cve-watcher and upstream-watcher ("unknown
-subcommand"), dispatch-repo-mirror ("unknown flag"). Each needs a
-`--version` printing "<name> <version_stamp::VERSION>" in its own lane.
+flag. bump-watcher, cve-watcher, upstream-watcher and dispatch-repo-mirror
+gained --version the same day; a unit still running a build from before
+that shows `?` until it is restarted.
 
 2026-09-24 (services tab: start, stop, restart; maintainer-asked): `s` starts
 the selected unit at once, `x` and `r` stop and restart it behind a y/n
