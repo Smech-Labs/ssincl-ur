@@ -65,8 +65,9 @@ one binary:
   automatically with their own chip colour -- no client change.
   Each row is single-line:
   `[when] [outcome] [chip] [kind] [entity]`. Outcome is a
-  coloured geometric glyph (`●` ok, `■` fail, `◐` running,
-  `○` waiting, `▲` warn) -- audit rows are informational and
+  coloured geometric glyph (U+25CF black circle ok, U+25A0 black
+  square fail, U+25D0 half circle running, U+25CB white circle
+  waiting, U+25B2 black triangle warn) -- audit rows are informational and
   leave it blank. Kind is the verb (`build` / `dispatch` /
   `seed` / `attempt` / `proposal` / `block` / `rule`), with
   a dotted sub-tag where it carries real type info

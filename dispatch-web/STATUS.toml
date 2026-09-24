@@ -1388,7 +1388,7 @@ Landed in three commits:
 (3) Cross-target navigation polish: AttemptView grows
     `parent_id: Option<String>` so attempt chains carry through
     the projection; the attempts table grows a `parent` column
-    rendering a "↑ <short>" chip whose onclick scrolls to and
+    rendering an up-arrow "<short>" chip whose onclick scrolls to and
     flashes the parent row via `data-attempt-id`. Target detail
     meta dl recognises the conventional
     `<...>/recipes/<reg>/recipes/<name>/` shape and surfaces
