@@ -72,3 +72,63 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_payload::open(reader, &manifest).verify_only() over adversarial tar.zst bytes paired with a fixed reference manifest (03-symlink fixture; regular + symlink + symlink). Exercises zstd decode, tar parse, per-file SHA-256 streaming, and path-safety / size-bound rejections."
+
+[[harness]]
+id              = "pkg-format-index-decode"
+crate           = "harnesses/pkg-format-index-decode"
+target          = "decode_index"
+seed_corpus     = "harnesses/pkg-format-index-decode/seed_corpus/decode_index"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_format::index::decode on repo index bytes (sha256 tail, zstd or stored frame, binary manifest list)."
+
+[[harness]]
+id              = "pkg-format-parse-provenance-record"
+crate           = "harnesses/pkg-format-parse-provenance"
+target          = "parse_record"
+seed_corpus     = "harnesses/pkg-format-parse-provenance/seed_corpus/parse_record"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_format::provenance::parse_record on buildroot attestation record bytes (UTF-8 only)."
+
+[[harness]]
+id              = "pkg-format-parse-provenance-stub"
+crate           = "harnesses/pkg-format-parse-provenance"
+target          = "parse_stub"
+seed_corpus     = "harnesses/pkg-format-parse-provenance/seed_corpus/parse_stub"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_format::provenance::parse_stub on provenance.toml stub bytes (UTF-8 only)."
+
+[[harness]]
+id              = "malware-scan-source-bytes"
+crate           = "harnesses/malware-scan-source"
+target          = "scan_source_bytes"
+seed_corpus     = "harnesses/malware-scan-source/seed_corpus/scan_source_bytes"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "autobuilder_malware source detectors over arbitrary upstream file content."
+
+[[harness]]
+id              = "malware-scan-source-path"
+crate           = "harnesses/malware-scan-source"
+target          = "scan_source_path"
+seed_corpus     = "harnesses/malware-scan-source/seed_corpus/scan_source_path"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "autobuilder_malware source detectors over arbitrary upstream file paths."
+
+[[harness]]
+id              = "pkg-tar-read-bundle"
+crate           = "harnesses/pkg-tar-read-bundle"
+target          = "read_bundle"
+seed_corpus     = "harnesses/pkg-tar-read-bundle/seed_corpus/read_bundle"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_tar::read_bundle_with on .pkgtar bytes (zstd, tar, pkg-meta TOML, TUF JSON) under fuzz-sized caps."

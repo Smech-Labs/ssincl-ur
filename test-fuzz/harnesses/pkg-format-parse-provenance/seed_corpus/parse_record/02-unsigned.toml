@@ -1,0 +1,66 @@
+[buildroot]
+kind = "buildroot-attestation"
+schema = 7
+build_id = "01M2VT5SD50K4XAJ3GWQAKBEPQ"
+registry = "_scratch"
+registry_sha = ""
+buildroot_repo = "Buildroot-5.5"
+source_date_epoch = 1530192299
+published = 1789787307
+env_fingerprint = "sha256:2d81be1f65375e82e0a3d63b9232364452108c5276dbf4f1d22aa9ca8c7f3886"
+winning_probe = "make"
+builder = "ur"
+builder_version = "0.0.33"
+probe_policy_sha256 = "d18f0d6e7b587e5625029f2181b9094c2c0694823acab40d967d4973956744c1"
+
+[recipe]
+name = "xxhash"
+version = "0.8.4"
+release = 1
+source_sha256 = "5738270935e7c3d38a79b3adf7c9692566ce7895a25f67de43ad52ab504acd32"
+recipe_bundle_sha256 = "938d26e8b2edbcd17a32993290e521c34f1e41b4737aa41e61db42b0f84b4af6"
+
+[[input]]
+repo = "Buildroot-5.5"
+name = "autoconf"
+subpkg = "bin"
+version = "2.73"
+release = 4
+arch = "noarch"
+payload_sha256 = "5e28f4f0ba3ff212c516b96057b71e5995ba2d529f0546ba7fe832abc77065e3"
+manifest_sha256 = "109a925b2ee10f7811c363f88e764e902e5d2c2af87786ff19e1299d27ef8b7b"
+file_count = 9
+origin = "floor"
+
+[[input]]
+repo = "Buildroot-5.5"
+name = "autoconf"
+subpkg = "data"
+version = "2.73"
+release = 4
+arch = "noarch"
+payload_sha256 = "654efd8f19b42d91daae10bd8b8cf8c4a9de024c51a3ff33cf1d44dce697b290"
+manifest_sha256 = "b81f3a28d8021fd0812f149c5f38a16320cd00595f7baf8b4d017c3146fea12b"
+file_count = 55
+origin = "floor"
+
+[[output]]
+name = "xxhash"
+subpkg = "bin"
+version = "0.8.4"
+release = 1
+arch = "x86_64"
+payload_sha256 = "0e9d86c4a646ae36f7a7149a89de2bf3bbed848dceba52fc65426269404369fa"
+
+[[output]]
+name = "xxhash"
+subpkg = "debug"
+version = "0.8.4"
+release = 1
+arch = "x86_64"
+payload_sha256 = "88c796329906a42652d383f1db1c9d83a9d5f89128c6565d7e1b170b71c7fccb"
+
+[[source]]
+name = "xxhash"
+sha256 = "5738270935e7c3d38a79b3adf7c9692566ce7895a25f67de43ad52ab504acd32"
+spdx = "BSD-2-Clause AND GPL-2.0-or-later"

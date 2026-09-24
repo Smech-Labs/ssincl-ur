@@ -2,8 +2,31 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-fuzz.md"
 progress_pct = 75
-last_updated = "2026-09-01"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: schedule and seed gaps closed; pkg-tar harness added.
+
+  ci/schedule.toml had entries for only the first five harnesses. Added
+  pkg-format-index-decode, pkg-format-parse-provenance (parse_record and
+  parse_stub as two entries) and malware-scan-source (scan_source_bytes
+  and scan_source_path), same 24h/week afl contract as the rest.
+
+  seed_corpus/ added for pkg-format-index-decode (encode/encode_uncompressed
+  of test-corpus happy manifests, empty sets, a truncated frame) and
+  pkg-format-parse-provenance (a real schema-7 record from the dispatcher
+  store trimmed to two inputs/outputs, unsigned and schema-1 variants, a
+  real provenance.toml stub, generated and malformed stubs). Plain files,
+  not symlinks: test-corpus carries no index or provenance vectors.
+
+  harnesses/pkg-tar-read-bundle/ fuzzes pkg_tar::read_bundle_with under
+  fuzz-sized caps (16 MiB/entry, 64 MiB total, window log 23), since the
+  production 8 GiB entry cap would only turn a zstd bomb into a fuzzer
+  OOM. Seeds are write_bundle output (one, two, zero packages) plus a
+  truncated bundle. pkg-tar comes off the blockers list.
+
+  All three pass the bounded cargo test run; cargo-bolero is not
+  installed on this host, so no corpus replay or AFL run was done.
+
 2026-09-01: two harnesses added, closing a gap the pkg-format review
 found -- the crate gained two parsers on the trust surface since the
 existing pkg-format-parse harness was written, and neither was fuzzed.
@@ -211,16 +234,19 @@ MVP checklist (docs/components/test-fuzz.md):
   [x] harness for pkg-sign::Signature::from_hex
   [x] harness for pkg-tuf::Signed::<Root>::parse
   [x] harness for pkg-payload::open
-  [x] CI schedule entries for all five harnesses, engine = afl
+  [x] harness for pkg-format::index::decode
+  [x] harness for pkg-format::provenance::{parse_record, parse_stub}
+  [x] harness for autobuilder-malware source scan
+  [x] harness for pkg-tar::read_bundle
+  [x] CI schedule entries for every harness, engine = afl
   [x] stable-rust harness sources; nightly only via --rustc-bootstrap
       escape hatch on coverage-guided runs
   [x] coverage-guided fuzzing verified end-to-end on a rustup host
   [x] bug-triggering-inputs round-trip workflow documented in README
   [ ] 24h no-crash run under AFL++ on a CI runner
       (clears pkg-format, pkg-sign, pkg-tuf, and pkg-payload MVP fuzz blockers)
-  [ ] harness for pkg-tar::*                         -- blocked: pkg-tar
 """
 
 [blockers]
-internal = ["pkg-tar"]
+internal = []
 external = ["rustup-managed stable + cargo-bolero + cargo-afl + AFL++ on CI runners"]
