@@ -12,14 +12,20 @@ Per-file hashes also enable streaming verification: as the payload is extracted,
 
 ### TUF for repo metadata
 
-The repository as a whole is governed by [The Update Framework](https://theupdateframework.io/) metadata:
+The repository as a whole is governed by [The Update Framework](https://theupdateframework.io/) metadata (`pkg-tuf`):
 
-- **`root.json`** -- the trust anchor. Lists the keys authorized to sign other roles.
-- **`targets.json`** -- signed list of available targets (the published `.pkg-meta` files).
-- **`snapshot.json`** -- freshness metadata; pins target versions at a point in time.
-- **`timestamp.json`** -- short-lived freshness statement; clients reject stale snapshots.
+- **`N.root.json`** -- the trust anchor, one file per version. Lists the keys authorized for each role. A new root is trusted only when the previous root's root keys sign it and it is exactly one version newer, so clients walk the chain one hop at a time from the root they pinned.
+- **`targets.json`** -- a handful of hash-pinned metadata targets: `current.json` (every current `.pkg-meta` hash), `archive.json` (history), the pin files, `sets.json`, `resolve-index`. See [`repo.md`](repo.md).
+- **`snapshot.json`** -- pins the `targets.json` version and hash.
+- **`timestamp.json`** -- pins the snapshot; the short-lived freshness statement.
 
-TUF protects against rollback attacks, freeze attacks, mix-and-match attacks, and key compromises -- well beyond what a flat per-package signing scheme can. It also formalizes key rotation (root keys rotate independently of role keys; role keys rotate by being signed-out of the new root).
+What the client (`pkg-fetch-blob`, `pkg-cli`) enforces:
+
+- **Mix-and-match:** every role is signature-checked against the newest root, and each parent's meta entry binds the child's version and hash.
+- **Rollback:** a persisted per-repo version floor; a set whose versions went backwards is refused.
+- **Freeze:** all four roles are checked against the wall clock. This bites only as far as the producer's TTLs do, and today the producer still stamps every role to expire in 2099. Real TTLs, plus a job that re-signs `timestamp.json` on that cadence, are still to land.
+- **Key compromise:** keys rotate by publishing a new root that the old root key signs. When a rotation replaces a role's keys, the client drops its version floor for that role (TUF 5.3.11 fast-forward recovery), so metadata a stolen key signed at a huge version cannot wedge it.
+- **Ambiguous input:** duplicate JSON keys, non-canonical key encodings and small-order Ed25519 keys are refused; signatures are verified with `verify_strict`.
 
 ## Threshold
 
@@ -27,9 +33,11 @@ BDFL phase: threshold = 1 (the BDFL signs everything). Designed to scale to mult
 
 ## Key custody
 
-- **Root key** lives offline. Hardware token (YubiKey or equivalent) + paper backup in a separate physical location. Brought out only when delegating new role keys or rotating root.
-- **Day-job (target) key** is online, used for routine signing. Rotated every N months as a matter of hygiene; rotation does not require root key intervention if delegated correctly.
-- **Per-machine signing keys** for the build farm are short-lived; expire weekly. Rotated automatically.
+- **Root key** lives offline: generated and used on a machine with no network, kept on two encrypted USB sticks in separate physical locations, with a paper backup. Brought out only to sign a new `N.root.json`, which rotates root or clerk keys. `pkg-sign` reads a plain seed file; there is no hardware-token support.
+- **Clerk key** is online and signs targets, snapshot and timestamp routinely. Rotating it is a root ceremony: the offline root signs a new root that enrolls the replacement and revokes the old key.
+- **Per-stage hot keys** sign stage repos (see [`stage-repo.md`](stage-repo.md)). Short-lived, automatically rotated build-farm keys are the `signing-farm-controller` design and are not built.
+
+**Current state (2026-09-24):** the published repos still use one key for all four roles, held on the build host, at root version 1. Splitting root from clerk, emitting `N.root.json` from the offline machine, and the ceremony itself have not happened yet. Until then a build-host compromise is a root compromise.
 
 ## Reproducibility as recovery
 
@@ -38,16 +46,17 @@ Reproducible builds are the trust *recovery* path. Anyone with the source can re
 ## Verification flow on install
 
 ```
-client fetches root.json (already trusted) ->
-  verifies timestamp.json against root ->
-    verifies snapshot.json against root ->
-      fetches targets.json, verifies against snapshot ->
-        looks up target hash for requested .pkg-meta ->
-          fetches .pkg-meta, verifies signature via target key ->
-            verifies hash matches what targets.json claimed ->
-              fetches .pkg-data referenced by manifest, verifies SHA ->
-                extracts files, verifies each per-file hash ->
-                  commits to install destination
+client holds a pinned root ->
+  walks N+1.root.json, N+2.root.json ... to the newest root ->
+    verifies timestamp.json against that root (expiry, version floor) ->
+      verifies snapshot.json against root, and against timestamp's pin ->
+        verifies targets.json against root, and against snapshot's pin ->
+          fetches current.json, checks it against its targets.json hash ->
+            looks up the requested .pkg-meta's hash in current.json ->
+              fetches .pkg-meta, checks that hash and the manifest signature ->
+                fetches the payload referenced by the manifest, verifies SHA ->
+                  extracts files, verifies each per-file hash ->
+                    commits to install destination
 ```
 
 Every step is cryptographic; no step trusts a server's claim about anything.

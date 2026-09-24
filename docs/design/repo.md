@@ -165,6 +165,14 @@ fallback gives up the saving and never integrity. It is not a merge: once
 carries is not current, and an empty `current.json` means the repo publishes
 nothing rather than "look in the other file".
 
+**Readers are strict about the map.** `current.json` and `archive.json` must
+be exactly `{"schema": 1, "targets": {...}}`: an unknown field, any other
+`schema`, a missing `schema` or a duplicate key anywhere in the map is refused
+rather than read. A change to the format is a new `schema` number. And when
+`targets.json` pins `current.json`, a reader that could not get it gets an
+error, not the fallback, since that repo has no `pkgs/` entries left to fall
+back to.
+
 **Transition (completed).** The writer published to both files for one
 release, so a client deployed before the split kept resolving keys in
 `targets.json` while the new one propagated. That is over: the writer now
@@ -380,7 +388,7 @@ Clients are dumb -- they fetch static files over HTTPS and verify locally. Two p
 1. Fetch `metadata/timestamp.json`, verify against the local trust root; follow `<V>.snapshot.json` -> `<V>.targets.json` (see "Consistent snapshots").
 2. Resolve "current" from the pin files, preferring `pins.json` (release-signed) over `provisional_pins.json` (stage-signed); if neither is present, derive current from `targets.json`. Each pin file is fetched at its hash-named path and hash-checked against its entry in the verified `targets.json` before use.
 3. Following a pin is symmetric: move to the current `N-V-R` whether it is higher or lower than what is installed. A pin resolving below the installed version is a normal move, not refused.
-4. Fetch the resolved `pkg-meta`; verify its hash from `current.json` (falling back to `targets.json` during the transition) + the signature inside the manifest.
+4. Fetch the resolved `pkg-meta`; verify its hash from `current.json` (from `targets.json` only for a repo that predates the split) + the signature inside the manifest.
 5. For each `payload.sha256` referenced, fetch `data/<sha[:2]>/<sha[2:4]>/<sha>` via `pkg-fetch-blob`; the streaming verifier ensures the body hashes to the URL's sha before pkg-payload extracts.
 
 **History-spanning (cold path):** cross-version search, audit, provenance, or install/rollback to a specific *non-current* `N-V-R` additionally fetch `archive.json`, verify it against its pinned hash in `targets.json`, and resolve the wanted key there before step 4.
