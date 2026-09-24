@@ -5,9 +5,8 @@
 //! propagation), but hold no flag strings. Every flag, FHS path, and
 //! environment variable comes from a `probes.toml` policy rendered
 //! here. The built-in reference policy ([`ProbePolicy::builtin`]) is
-//! compiled in from `default_probes.toml`; a per-distro
-//! `data/config/probes.toml` replaces it once threaded through the
-//! pipeline.
+//! compiled in from the factory `probes.toml`; the dispatcher loads
+//! `/etc/dispatcher/probes.toml` over it at startup.
 //!
 //! Spec: `docs/design/probe-config.md`. This module also subsumes the
 //! per-probe plan-env / BuildPlan-construction boilerplate the
@@ -25,7 +24,7 @@ use crate::probe::BuildEnv;
 use crate::recipe::{EnvOps, EnvValue};
 
 /// The reference policy, embedded so probes (and their tests) render
-/// without filesystem access. Also the text `make init` installs.
+/// without filesystem access. Also the text tmpfiles seeds into /etc.
 const DEFAULT_PROBES_TOML: &str = include_str!("../contrib/factory/probes.toml");
 
 /// The per-distro policy a caller installs, once per process. Unset
@@ -266,9 +265,9 @@ pub struct ProbePolicy {
 
 impl ProbePolicy {
     /// The compiled-in reference policy. Parsed once. This is also the
-    /// text `make init` installs to `data/config/probes.toml`, so a
-    /// clone without a per-distro file builds identically to a fresh
-    /// install of the default.
+    /// text tmpfiles seeds to `/etc/dispatcher/probes.toml`, so a
+    /// host without that file builds identically to a fresh install
+    /// of the default.
     pub fn builtin() -> &'static ProbePolicy {
         static BUILTIN: OnceLock<ProbePolicy> = OnceLock::new();
         BUILTIN.get_or_init(|| {
@@ -286,7 +285,7 @@ impl ProbePolicy {
     }
 
     /// Install the per-distro policy, once per process. The caller (the
-    /// dispatcher, at startup) loads `data/config/probes.toml` and sets
+    /// dispatcher, at startup) loads `/etc/dispatcher/probes.toml` and sets
     /// it before any build runs. Set-once: returns `true` if this call
     /// installed it, `false` if one was already set (the first stays in
     /// place), so a daemon that also runs an in-process worker stays

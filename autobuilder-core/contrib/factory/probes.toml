@@ -1,14 +1,14 @@
 # Built-in reference probe build-flag policy.
 #
-# This is the DEFAULT that `make init` installs (inline) to
-# data/config/probes.toml on a fresh clone; it is also compiled into
-# autobuilder-core as ProbePolicy::builtin() so the converted probes
-# and their tests render without reading the filesystem. A per-distro
-# data/config/probes.toml, once threaded through the pipeline, replaces
-# this at build time. See docs/design/probe-config.md.
+# tmpfiles seeds /etc/dispatcher/probes.toml from this file once, and the
+# distro owns that copy thereafter; the dispatcher loads it at startup. The
+# same text is compiled into autobuilder-core as ProbePolicy::builtin(), the
+# fallback when /etc has none. A malformed /etc copy is a hard error, never
+# a silent fall back to this default. See docs/design/probe-config.md.
 #
-# Only the probes converted to the templating engine appear here;
-# others are added as they are converted.
+# rustcrate is absent on purpose: it builds its rustc argv in code, reads
+# only [env.repro] rustflags_prepend from here, and ranks below every probe
+# listed in `order`.
 
 schema_version = 1
 
