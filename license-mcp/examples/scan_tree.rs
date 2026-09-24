@@ -45,12 +45,23 @@ fn main() -> ExitCode {
     let licenses_dir = std::env::var("AUTOBUILDER_LICENSES_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("../autobuilder-license/licenses"));
-    let builtin = match load_builtin_store(&licenses_dir) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("load builtin SPDX store from {licenses_dir:?}: {e}");
-            return ExitCode::FAILURE;
+    // LICENSE_REFERENCE_DIR=<data>/license/reference builds the store
+    // exactly as license-api does (bundled corpus + the reference set,
+    // byte-identical texts dropped); otherwise the templates in
+    // AUTOBUILDER_LICENSES_DIR are loaded as-is.
+    let builtin = match std::env::var("LICENSE_REFERENCE_DIR") {
+        Ok(dir) => {
+            let mut store = license_mcp::builtin_store();
+            store.extend_from_reference_dir(Path::new(&dir));
+            store
         }
+        Err(_) => match load_builtin_store(&licenses_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("load builtin SPDX store from {licenses_dir:?}: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
     };
 
     let (custom, spdx_by_template) = match std::env::var("LICENSE_JOURNAL") {
