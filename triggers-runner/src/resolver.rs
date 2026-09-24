@@ -28,11 +28,11 @@
 //! the runner skips dispatch entirely in that case (no point firing
 //! gtk-update-icon-cache with no theme).
 //!
-//! Paths returned here are *canonical* (FHS absolute, not re-rooted).
-//! The runner translates `ExtraArg::Path` entries under its `root`
-//! before constructing the sandboxed command -- so a prebake invocation
-//! sees `<root>/usr/share/icons/hicolor`, an online one sees the bare
-//! `/usr/share/icons/hicolor`.
+//! Paths returned here are *canonical* (FHS absolute) and are passed to
+//! the program unchanged in both modes: a confined run binds the staged
+//! tree over `/usr`, `/etc` and `/var`, so `/usr/share/icons/hicolor`
+//! already names the staged one. The runner only checks that an
+//! `ExtraArg::Path` lands inside that bound view.
 //!
 //! Derivation is otherwise pure path arithmetic, with one exception:
 //! `gtk-update-icon-cache` has to know whether a candidate directory is
@@ -50,8 +50,8 @@ pub(crate) struct ParamInvocation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExtraArg {
-    /// Canonical absolute path; the runner translates it under `root`
-    /// before passing it to the program.
+    /// Canonical absolute path; the runner checks it lies in the bound
+    /// view and passes it through unchanged.
     Path(PathBuf),
     /// Literal string passed through unchanged. Used where the argument
     /// is a name rather than a location -- a systemd unit name must not
@@ -255,10 +255,10 @@ fn gtk_themes(matched: &[&Path], root: &Path) -> Vec<ParamInvocation> {
 
 /// Does `theme_dir` carry an `index.theme`, as seen from `root`?
 ///
-/// `theme_dir` is canonical, so it is re-rooted the same way the runner
-/// re-roots an `ExtraArg::Path` before dispatch -- otherwise a prebake run
-/// would test the build host's `/usr/share/icons` instead of the tree it
-/// is composing.
+/// `theme_dir` is canonical and this check runs in the parent, outside the
+/// child's bound view, so it is joined under `root` -- otherwise a prebake
+/// run would test the build host's `/usr/share/icons` instead of the tree
+/// it is composing.
 fn has_theme_index(root: &Path, theme_dir: &Path) -> bool {
     let rooted = match theme_dir.strip_prefix("/") {
         Ok(rel) if !rel.as_os_str().is_empty() => root.join(rel),

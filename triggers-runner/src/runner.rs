@@ -107,22 +107,17 @@ use crate::uid::current_user_to_root;
 /// which is the truth about a tree that has never booted.
 const SYSROOT_BINDS: &[&str] = &["usr", "etc", "var", "run"];
 
-/// Rules that only mean anything against a live service manager, and so
-/// are not dispatched in `Prebake`. `systemctl daemon-reload` tells a
-/// running manager to re-read its unit files; a tree that has never
-/// booted has no manager, and the manager of the eventual boot reads
-/// them fresh anyway. Running it offline can only fail. `systemctl start`
-/// needs one just as much, and a composition seeds its own boot menu with
-/// `boot-manager update --offline` before the image is sealed, so there is
-/// nothing for the offline pass to do here either.
 /// Rules that only mean anything against a live service manager or a live
 /// machine, and so are not dispatched in `Prebake`. `systemctl daemon-reload`
 /// tells a running manager to re-read its unit files; a tree that has never
 /// booted has no manager, and the manager of the eventual boot reads them
 /// fresh anyway. `systemd-tmpfiles` lines reference `/dev`, `/run` and device
 /// nodes, which do not mean in a staged tree what they mean on a running
-/// system (see docs/design/triggers.md). `systemd-sysusers` is deliberately
-/// NOT here: prebaking accounts into the image's `/etc/passwd` is the point.
+/// system (see docs/design/triggers.md). A composition seeds its own boot
+/// menu with `boot-manager update --offline` before the image is sealed, so
+/// `boot-manager-update` has nothing to do offline either.
+/// `systemd-sysusers` is deliberately NOT here: prebaking accounts into the
+/// image's `/etc/passwd` is the point.
 const ONLINE_ONLY: &[&str] = &[
     "systemctl-daemon-reload",
     "systemctl-daemon-reexec",
@@ -260,11 +255,11 @@ pub fn open(mode: RunMode, root: &Path) -> Runner {
 }
 
 impl Runner {
-    /// Dispatch each affected rule with its static command. Parameterized
-    /// rules (gtk-update-icon-cache, semodule, install-info,
-    /// systemctl-preset) need per-match arguments that this shorthand does
-    /// not provide -- they fire zero times. For full coverage of the default ruleset, callers
-    /// should use `run_with_changes` and pass the original changed paths.
+    /// `run_with_changes` with no changed paths. A parameterized rule that
+    /// needs a per-match argument (gtk-update-icon-cache, semodule,
+    /// install-info, systemctl-preset, ...) then has nothing to act on and
+    /// yields one `Skipped` result instead of running; pass the changed
+    /// paths to `run_with_changes` to dispatch it.
     pub fn run(&mut self, affected: &[&TriggerRule]) -> Vec<TriggerResult> {
         self.run_with_changes(affected, &[])
     }
