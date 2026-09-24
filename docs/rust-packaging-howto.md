@@ -58,12 +58,19 @@ ripgrep, a CLI we ship.
 
    ```
    rust_plan
-     app_dir     = /abs/path/to/unpacked/tree     # has Cargo.toml + Cargo.lock
+     app_dir     = /abs/path/to/unpacked/tree     # has Cargo.toml + Cargo.lock;
+                                                  # must be under the data root
      closure     = <tool>-<version>-common
      registry    = common
      app_url     = <url>
      app_sha256  = <sha>
    ```
+
+   `app_dir` is resolved inside designer-api's own hardened unit and is
+   fenced to the deployment data root: a path outside it is refused, and
+   `/home` and `/tmp` do not exist for the service. Unpack the source under
+   the data root (for example `/var/lib/dispatcher/state/scratch/rust-plan/`,
+   owned by `dispatch`), plan, then remove it.
 
 3. **Read the `changes` list.** This is the whole point -- see
    [Reading the plan diff](#reading-the-plan-diff). Do not skip to apply
@@ -116,7 +123,7 @@ Same as above with three differences:
 
 ```
 rust_plan
-  app_dir       = /home/sofar/git/ur-project/pkg-cli
+  app_dir       = /var/lib/dispatcher/state/scratch/rust-plan/ur-project-<version>/pkg-cli
   closure       = pkg-<version>-common
   registry      = common
   app_url       = http://localhost:8082/dist/ur-project-<version>.tar.gz
