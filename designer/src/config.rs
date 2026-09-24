@@ -924,7 +924,7 @@ probation_max_inflight   = 1
 [git]
 mode = "auto"
 # committer_name  = "Ur Project designer"
-# committer_email = "designer@ur-build.lan"
+# committer_email = "designer@example.org"
 "#;
 
     fn validate(&self) -> Result<(), Error> {
