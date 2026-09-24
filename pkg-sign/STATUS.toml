@@ -2,8 +2,13 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-sign.md"
 progress_pct = 90
-last_updated = "2026-09-02"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: verify_bytes now uses verify_strict. This closes the open
+MAJOR noted below (TRUST-GO-LIVE-PLAN gap 7). New test: a forged
+identity-key signature is refused. Honest signatures are unaffected; all
+21 local TUF chains re-verified. Test totals: 54.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 39 mutants: 26 caught, 0 missed, 13 unviable. 100% kill rate.
 Same caveat as pkg-strip, and sharper here: the open MAJOR about
