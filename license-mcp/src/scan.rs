@@ -1556,9 +1556,9 @@ PROGRAM=libtool\n";
         // max boundary. The snippet should not include a
         // half-encoded sequence.
         let mut bytes = vec![b'a'; UNKNOWN_SNIPPET_BYTES - 1];
-        // U+00E9 'é' is 2 bytes in UTF-8; placing it so it
+        // U+00E9 is 2 bytes in UTF-8; placing it so it
         // crosses the budget forces truncation.
-        bytes.extend_from_slice("é".as_bytes());
+        bytes.extend_from_slice("\u{e9}".as_bytes());
         bytes.extend(std::iter::repeat_n(b'b', 50));
         let snip = first_utf8_snippet(&bytes, UNKNOWN_SNIPPET_BYTES);
         // The snippet must be valid UTF-8 (the function returns
