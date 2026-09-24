@@ -332,3 +332,94 @@ fn the_polkit_rules_list_exactly_the_projects_system_units() {
     assert!(!shipped.is_empty(), "no units found beside {}", crate_dir.display());
     assert_eq!(granted, shipped);
 }
+
+#[test]
+fn exec_start_yields_the_binary_path() {
+    let u = &services::parse_show(
+        "Id=dispatcher.service\n\
+         ExecStart={ path=/usr/bin/dispatch ; argv[]=/usr/bin/dispatch serve ; ignore_errors=no }\n\n\
+         Id=x.timer\nExecStart=\n",
+    );
+    assert_eq!(u[0].exec_path, "/usr/bin/dispatch");
+    assert_eq!(u[1].exec_path, "");
+}
+
+#[test]
+fn only_a_name_and_one_token_is_a_version() {
+    let v = |out: &str| services::parse_version(out, "dispatch");
+    assert_eq!(v("dispatch 0.0.44-13-ge0850e87\n").as_deref(), Some("0.0.44-13-ge0850e87"));
+    assert_eq!(v("dispatch: unknown flag --version\n"), None);
+    assert_eq!(v("usage: dispatch serve [--foo]\n"), None);
+    assert_eq!(v("dispatch-web 0.0.44\n"), None);
+    assert_eq!(v("dispatch \n"), None);
+    assert_eq!(v(""), None);
+}
+
+fn script(dir: &Path, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join(name);
+    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p.display().to_string()
+}
+
+fn with_exec(exec_path: &str, pid: u32) -> services::Unit {
+    let mut u = services::parse_show("Id=fake.service\nDescription=Ur Project fake\n").remove(0);
+    u.exec_path = exec_path.to_string();
+    u.pid = pid;
+    u
+}
+
+#[test]
+fn a_unit_at_rest_shows_the_installed_build() {
+    let d = tempfile::tempdir().unwrap();
+    let u = with_exec(&script(d.path(), "fake", "echo 'fake 1.2.3'"), 0);
+    let b = services::build_of(&u);
+    assert_eq!(b.installed.as_deref(), Some("1.2.3"));
+    assert_eq!(b.running, None);
+    let u = services::Unit { build: b, ..u };
+    assert_eq!(u.version(), ("1.2.3".to_string(), services::Certainty::Installed));
+}
+
+/// A binary that ignores the flag and starts serving must not hang the tab.
+#[test]
+fn a_binary_that_ignores_the_flag_times_out() {
+    let d = tempfile::tempdir().unwrap();
+    let u = with_exec(&script(d.path(), "fake", "sleep 30"), 0);
+    let t = std::time::Instant::now();
+    assert_eq!(services::build_of(&u).installed, None);
+    assert!(t.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// The deploy case: the file a process started from is gone, and the
+/// process keeps running the old image.
+#[test]
+fn a_deleted_image_is_reported_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    let copy = d.path().join("sleeper");
+    std::fs::copy("/bin/sleep", &copy).unwrap();
+    let mut child = std::process::Command::new(&copy).arg("30").spawn().unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    let b = services::build_of(&with_exec(&copy.display().to_string(), child.id()));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(b.replaced);
+    assert_eq!(b.installed, None);
+}
+
+#[test]
+fn a_different_installed_build_is_a_pending_restart() {
+    let mut u = with_exec("/usr/bin/fake", 42);
+    u.build = services::Build {
+        running: Some("0.0.43".into()),
+        installed: Some("0.0.44".into()),
+        replaced: true,
+    };
+    assert_eq!(u.version(), ("0.0.43".to_string(), services::Certainty::Stale));
+
+    u.build.running = None;
+    assert_eq!(u.version(), ("0.0.44?".to_string(), services::Certainty::Unconfirmed));
+
+    u.build.installed = None;
+    assert_eq!(u.version(), ("?".to_string(), services::Certainty::Unknown));
+}

@@ -5,6 +5,22 @@ progress_pct = 92
 last_invocation_works = true
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 (services tab: running versions; maintainer-asked): a VERSION
+column in tab 2 and in `dispatch-tui services`. The running build is asked
+through /proc/<pid>/exe --version, which executes the process's own image
+even after a deploy replaced or deleted the file it started from; the
+installed build is ExecStart='s binary asked the same way. They differ ->
+yellow, a status-line count "awaiting a restart onto the installed build",
+and a detail line naming both (a `*` in the CLI). A unit at rest shows its
+installed build in grey. /proc/<pid>/exe is readable only as root or the
+unit's user, so as anyone else the column shows the installed build with a
+`?`. Version strings sit in .rodata with no delimiter, so asking the image
+is the only reliable read; a 2 s timeout covers a binary that ignores the
+flag. Four daemons do not answer --version today and show `?`:
+bump-watcher (prints usage), cve-watcher and upstream-watcher ("unknown
+subcommand"), dispatch-repo-mirror ("unknown flag"). Each needs a
+`--version` printing "<name> <version_stamp::VERSION>" in its own lane.
+
 2026-09-24 (services tab: start, stop, restart; maintainer-asked): `s` starts
 the selected unit at once, `x` and `r` stop and restart it behind a y/n
 dialog. systemctl runs with --no-block (a oneshot's start job lasts as long

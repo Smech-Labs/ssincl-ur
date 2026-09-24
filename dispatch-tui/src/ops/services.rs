@@ -10,7 +10,7 @@ use crate::error::Error;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Units are discovered by this `Description=` prefix rather than listed
 /// here. The scripts this tool replaces each carried their own list of unit
@@ -20,7 +20,7 @@ const MARKER: &str = "Ur Project";
 
 const PROPERTIES: &str = "Id,Description,LoadState,ActiveState,SubState,\
                           ActiveEnterTimestampMonotonic,MainPID,NRestarts,Result,\
-                          ConditionResult,Type,UnitFileState";
+                          ConditionResult,Type,UnitFileState,ExecStart";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unit {
@@ -42,6 +42,61 @@ pub struct Unit {
     pub service_type: String,
     /// `enabled`, `disabled`, `static`, ... as the unit file is installed.
     pub file_state: String,
+    /// The binary `ExecStart=` names. Empty for a timer.
+    pub exec_path: String,
+    /// Filled by [`survey`], not by parsing: it runs binaries.
+    pub build: Build,
+}
+
+/// Which build a unit runs, against which build is installed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Build {
+    /// What the running process's own image reports. `None` when nothing
+    /// is running, or its image could not be read -- /proc/<pid>/exe is
+    /// readable only as root or as the unit's user.
+    pub running: Option<String>,
+    /// What the binary on disk reports now.
+    pub installed: Option<String>,
+    /// The running image has been replaced or removed on disk since it
+    /// started. A reinstall of the same build does this too, so on its own
+    /// it is a note, not a pending restart.
+    pub replaced: bool,
+}
+
+/// How much the version column knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Certainty {
+    /// Read from the running image, and matching what is installed.
+    Running,
+    /// Read from the running image, and not what is installed.
+    Stale,
+    /// Nothing running; this is what a start would run.
+    Installed,
+    /// Running, but its image could not be asked; this is only what is
+    /// installed now, so it is shown with a `?`.
+    Unconfirmed,
+    Unknown,
+}
+
+impl Build {
+    /// A newer or older build is installed than the one running: a deploy
+    /// that is waiting on a restart.
+    pub fn stale(&self) -> bool {
+        matches!((&self.running, &self.installed), (Some(r), Some(i)) if r != i)
+    }
+}
+
+impl Unit {
+    /// The one version worth a column, and how far to trust it.
+    pub fn version(&self) -> (String, Certainty) {
+        match (&self.build.running, &self.build.installed) {
+            (Some(r), _) if self.build.stale() => (r.clone(), Certainty::Stale),
+            (Some(r), _) => (r.clone(), Certainty::Running),
+            (None, Some(i)) if self.pid == 0 => (i.clone(), Certainty::Installed),
+            (None, Some(i)) => (format!("{i}?"), Certainty::Unconfirmed),
+            (None, None) => (if self.pid == 0 { "-" } else { "?" }.to_string(), Certainty::Unknown),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +287,11 @@ impl Report {
     pub fn stale(&self) -> usize {
         self.sockets.iter().map(|s| s.stale().len()).sum()
     }
+
+    /// Units running a build other than the one installed.
+    pub fn restart_pending(&self) -> usize {
+        self.units.iter().filter(|u| u.build.stale()).count()
+    }
 }
 
 /// Units and sockets, together.
@@ -241,7 +301,12 @@ impl Report {
 /// answers "can a client reach this right now".
 pub fn survey(layout: &deploy_env::Layout) -> Report {
     let (units, systemd_error) = match units() {
-        Ok(u) => (u, None),
+        Ok(mut u) => {
+            for unit in &mut u {
+                unit.build = build_of(unit);
+            }
+            (u, None)
+        }
         Err(e) => (Vec::new(), Some(e.to_string())),
     };
     let names: Vec<String> = units.iter().map(|u| u.short().to_string()).collect();
@@ -353,7 +418,96 @@ fn build(block: &[(&str, &str)]) -> Option<Unit> {
         condition_met: get("ConditionResult") != "no",
         service_type: get("Type").to_string(),
         file_state: get("UnitFileState").to_string(),
+        exec_path: exec_path(get("ExecStart")).to_string(),
+        build: Build::default(),
     })
+}
+
+/// `{ path=/usr/bin/dispatch ; argv[]=/usr/bin/dispatch serve ; ... }` to
+/// `/usr/bin/dispatch`.
+fn exec_path(exec_start: &str) -> &str {
+    exec_start
+        .split_once("path=")
+        .map(|(_, rest)| rest.split([' ', ';']).next().unwrap_or_default())
+        .unwrap_or_default()
+}
+
+/// The running build and the installed one, each asked with `--version`.
+///
+/// The running one is asked through /proc/<pid>/exe, which executes the
+/// process's own image even after a deploy has replaced or deleted the
+/// file it was started from. Version strings are packed into a binary's
+/// read-only data with no delimiter around them, so asking the image is
+/// the only reliable way to read one back out.
+pub fn build_of(unit: &Unit) -> Build {
+    if unit.exec_path.is_empty() {
+        return Build::default();
+    }
+    let name = Path::new(&unit.exec_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let installed = ask_version(Path::new(&unit.exec_path), &name);
+    if unit.pid == 0 {
+        return Build {
+            installed,
+            ..Build::default()
+        };
+    }
+    let image = PathBuf::from(format!("/proc/{}/exe", unit.pid));
+    let replaced = std::fs::read_link(&image)
+        .map(|t| t.to_string_lossy().ends_with(" (deleted)"))
+        .unwrap_or(false);
+    Build {
+        running: ask_version(&image, &name),
+        installed,
+        replaced,
+    }
+}
+
+/// Long enough for a cold binary on a busy build host, short enough that a
+/// binary which ignores the flag and starts serving cannot hang the tab.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn ask_version(exe: &Path, name: &str) -> Option<String> {
+    let mut child = Command::new(exe)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + VERSION_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_version(&String::from_utf8_lossy(&out.stdout), name)
+}
+
+/// `dispatch 0.0.44-13-ge0850e87` to `0.0.44-13-ge0850e87`, and nothing
+/// for anything else. A binary without the flag prints usage or an
+/// "unknown flag" line instead, and that must not show up as a version.
+pub fn parse_version(stdout: &str, name: &str) -> Option<String> {
+    let line = stdout.lines().next()?.trim();
+    let v = line.strip_prefix(name)?.strip_prefix(' ')?;
+    if v.is_empty() || v.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(v.to_string())
 }
 
 /// Every daemon socket this deployment could have, probed in both homes.

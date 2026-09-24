@@ -2,7 +2,7 @@
 //! and restart for the units.
 
 use crate::error::Error;
-use crate::ops::services::{self, Home, Report, Socket, State, Unit, Verb};
+use crate::ops::services::{self, Certainty, Home, Report, Socket, State, Unit, Verb};
 use crate::term::{self, Key};
 
 type Survey = fn(&deploy_env::Layout) -> Report;
@@ -182,6 +182,7 @@ impl Services {
             return super::status_text("not loaded", term::DIM, cols);
         }
         let (failed, down, stale, latched) = (r.failed(), r.unreachable(), r.stale(), r.latched());
+        let pending = r.restart_pending();
         if failed > 0 || down > 0 {
             return super::status_text(
                 &format!("{failed} unit(s) failed, {down} daemon(s) unreachable"),
@@ -189,10 +190,11 @@ impl Services {
                 cols,
             );
         }
-        if stale > 0 || latched > 0 {
+        if stale > 0 || latched > 0 || pending > 0 {
             return super::status_text(
                 &format!(
                     "{} unit(s) healthy, {} daemon(s) reachable, \
+                     {pending} awaiting a restart onto the installed build, \
                      {stale} orphaned socket file(s), {latched} latched failure(s)",
                     r.units.len(),
                     r.sockets.len()
@@ -224,6 +226,7 @@ impl Services {
                 ("UPTIME", 9),
                 ("PID", 8),
                 ("RESTARTS", 8),
+                ("VERSION", 24),
                 ("DESCRIPTION", 40),
             ]),
             w,
@@ -281,8 +284,14 @@ impl Services {
             Some(d) => services::human_uptime(d),
             None => "-".to_string(),
         };
+        let (version, certainty) = u.version();
+        let version_colour = match certainty {
+            Certainty::Running => "",
+            Certainty::Stale => term::YELLOW,
+            Certainty::Installed | Certainty::Unconfirmed | Certainty::Unknown => term::GREY,
+        };
         format!(
-            "{} {} {} {} {} {}",
+            "{} {} {} {} {} {} {}",
             super::cell(u.short(), 26, "", sel),
             super::cell(
                 st.word(),
@@ -318,6 +327,7 @@ impl Services {
                 },
                 sel,
             ),
+            super::cell(&version, 24, version_colour, sel),
             super::cell(&u.description, 40, term::DIM, sel),
         )
     }
@@ -383,6 +393,9 @@ impl Services {
             if u.restarts > 0 {
                 parts.push(format!("{} restart(s) since boot", u.restarts));
             }
+            if let Some(b) = build_note(u) {
+                parts.push(b);
+            }
             return Some(parts.join("   "));
         }
         let sk = self.report.sockets.get(self.cursor - units)?;
@@ -408,6 +421,34 @@ impl Services {
         }
         Some(parts.join("   "))
     }
+}
+
+/// What the version column cannot say on its own: which build is installed
+/// when it differs, and why a running version is missing.
+fn build_note(u: &Unit) -> Option<String> {
+    let b = &u.build;
+    if b.stale() {
+        return Some(format!(
+            "running {}, {} is now {} -- r to restart onto it",
+            b.running.as_deref().unwrap_or_default(),
+            u.exec_path,
+            b.installed.as_deref().unwrap_or_default()
+        ));
+    }
+    if u.pid != 0 && b.running.is_none() {
+        return Some(format!(
+            "running build unknown: /proc/{}/exe is readable only as root or \
+             the unit's user, and the binary must answer --version",
+            u.pid
+        ));
+    }
+    if b.replaced {
+        return Some(format!(
+            "{} was reinstalled after this process started, at the same version",
+            u.exec_path
+        ));
+    }
+    None
 }
 
 fn state_colour(s: State) -> &'static str {
@@ -498,6 +539,30 @@ mod tests {
         assert!(frame.contains("restart dispatcher.service?"), "{frame}");
         s.key(Key::Char('y'), &l);
         assert_eq!(calls(), ["restart dispatcher.service"]);
+    }
+
+    fn one_stale(_: &deploy_env::Layout) -> Report {
+        let mut r = two_units(&deploy_env::Layout::under(std::path::Path::new("/")));
+        r.units[0].exec_path = "/usr/bin/dispatch".to_string();
+        r.units[0].pid = 7;
+        r.units[0].build = services::Build {
+            running: Some("0.0.43".into()),
+            installed: Some("0.0.44".into()),
+            replaced: true,
+        };
+        r
+    }
+
+    #[test]
+    fn a_build_waiting_on_a_restart_is_named() {
+        let layout = deploy_env::Layout::under(std::path::Path::new("/nonexistent"));
+        let mut s = Services::with(one_stale, record);
+        s.enter(&layout);
+        assert!(s.status_line(400).contains("1 awaiting a restart"));
+        let mut frame = String::new();
+        s.frame(160, 40, &mut frame);
+        assert!(frame.contains("0.0.43"), "{frame}");
+        assert!(frame.contains("/usr/bin/dispatch is now 0.0.44"), "{frame}");
     }
 
     #[test]

@@ -519,12 +519,16 @@ fn services_list(layout: &deploy_env::Layout) -> ExitCode {
         eprintln!("dispatch-tui: {e}");
     }
     println!(
-        "{:<28} {:<9} {:<9} {:<8} {:<8} DESCRIPTION",
-        "UNIT", "STATE", "UPTIME", "PID", "RESTARTS"
+        "{:<28} {:<9} {:<9} {:<8} {:<8} {:<24} DESCRIPTION",
+        "UNIT", "STATE", "UPTIME", "PID", "RESTARTS", "VERSION"
     );
     for u in &r.units {
+        let version = match u.version() {
+            (v, services::Certainty::Stale) => format!("{v}*"),
+            (v, _) => v,
+        };
         println!(
-            "{:<28} {:<9} {:<9} {:<8} {:<8} {}",
+            "{:<28} {:<9} {:<9} {:<8} {:<8} {:<24} {}",
             u.short(),
             u.state().word(),
             u.uptime(r.host_uptime_s)
@@ -536,6 +540,7 @@ fn services_list(layout: &deploy_env::Layout) -> ExitCode {
                 u.pid.to_string()
             },
             u.restarts,
+            version,
             u.description
         );
     }
@@ -561,6 +566,15 @@ fn services_list(layout: &deploy_env::Layout) -> ExitCode {
         for e in s.stale() {
             println!("{:<28} {:<9} {} (orphan)", "", "", e.path.display());
         }
+    }
+    for u in r.units.iter().filter(|u| u.build.stale()) {
+        eprintln!(
+            "\nnote: {} runs {} (*); {} is now {}. Restart it to pick that up.",
+            u.short(),
+            u.build.running.as_deref().unwrap_or_default(),
+            u.exec_path,
+            u.build.installed.as_deref().unwrap_or_default()
+        );
     }
     let (failed, down, stale) = (r.failed(), r.unreachable(), r.stale());
     for u in r.units.iter().filter(|u| u.latched_failure()) {
