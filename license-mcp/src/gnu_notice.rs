@@ -116,6 +116,17 @@ fn decide(norm: &str, scan: &GnuScan) -> Option<String> {
         return None;
     }
     let mut grants = scan.grants.clone();
+    // A one-line summary ("Licensed under the GNU GPL Version 2") above
+    // the full notice ("either version 2 ... or any later version")
+    // reads as X-only beside X-or-later. The bare version in the summary
+    // is shorthand, not an "only"; the full notice states the terms.
+    if let [a, b] = grants.as_slice() {
+        let base = |g: &str| g.strip_suffix("-only").or_else(|| g.strip_suffix("-or-later")).map(String::from);
+        if a != b && base(a).is_some() && base(a) == base(b) {
+            let later = if a.ends_with("-or-later") { a.clone() } else { b.clone() };
+            grants = vec![later];
+        }
+    }
     match grants.len() {
         // A dual cue around one GNU grant means the other half is a
         // license this grammar does not read.
@@ -179,6 +190,7 @@ const FAMILIES: &[(&str, Family)] = &[
 /// the text carries dual phrasing.
 const GRANT_PREFIXES: &[&str] = &[
     "terms of the ",
+    "terms and conditions of the ",
     "terms of either the ",
     "under either the ",
     "licensed under the ",
@@ -843,6 +855,43 @@ Foundation; either version 3 of the License, or (at y";
 Recorder is free software: you can redistribute it and/or modify it under the terms of \
 the GNU Lesser General Public License as published by the Free Software Foundation, \
 either version 2 of the License, or (at your option) any later version.";
+        assert_eq!(detect_gnu_notice(text), None);
+    }
+
+    /// gnome-control-center: a one-line summary over the full notice.
+    #[test]
+    fn a_bare_version_summary_defers_to_the_full_notice() {
+        let text = b"/* Licensed under the GNU General Public License Version 2
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */";
+        assert_eq!(detect_gnu_notice(text).as_deref(), Some("GPL-2.0-or-later"));
+        // Different versions are still two grants, not a summary.
+        let two = b"Licensed under the GNU GPL Version 3. This program is free software; \
+you can redistribute it under the terms of the GNU General Public License as published \
+by the Free Software Foundation; either version 2 of the License, or (at your option) \
+any later version.";
+        assert_eq!(detect_gnu_notice(two), None);
+    }
+
+    /// gnome-shell's St: "under the terms and conditions of the GNU ...".
+    #[test]
+    fn terms_and_conditions_is_grant_phrasing() {
+        let text = b"This program is free software; you can redistribute it and/or modify it \
+under the terms and conditions of the GNU Lesser General Public License, version 2.1, as \
+published by the Free Software Foundation.";
+        assert_eq!(detect_gnu_notice(text).as_deref(), Some("LGPL-2.1-only"));
+    }
+
+    /// There is no GPL 2.1; which license was meant is a human question.
+    #[test]
+    fn a_gpl_2_1_notice_abstains() {
+        let text = b"it under the terms of the GNU General Public License as published by \
+the Free Software Foundation; either version 2.1 of the License, or (at your option) any \
+later version.";
         assert_eq!(detect_gnu_notice(text), None);
     }
 }
