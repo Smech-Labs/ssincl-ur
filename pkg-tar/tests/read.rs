@@ -234,28 +234,49 @@ fn extract_leaves_no_tmp_files_behind_on_success() {
     assert!(stragglers.is_empty(), "tmp stragglers: {stragglers:?}");
 }
 
+// Writes each entry's path straight into the header name field so a
+// `..` component survives; tar::Header::set_path refuses one.
+fn build_tar_zst_raw_paths(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let encoder = zstd::stream::write::Encoder::new(&mut out, 0).unwrap();
+        let mut builder = tar::Builder::new(encoder);
+        for (path, bytes) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(0o644);
+            header.set_size(bytes.len() as u64);
+            header.set_mtime(0);
+            let name = &mut header.as_old_mut().name;
+            assert!(path.len() < name.len());
+            name[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_cksum();
+            builder.append(&header, *bytes).unwrap();
+        }
+        let encoder = builder.into_inner().unwrap();
+        encoder.finish().unwrap();
+    }
+    out
+}
+
 #[test]
 fn extract_rejects_manifest_name_traversal() {
-    // A hostile bundle stores a pkg-meta at an innocuous tar path but
-    // its manifest content declares name="..". read_bundle does not
-    // cross-check the tar path against the manifest, so extract_to_repo
-    // rebuilds the destination from the manifest field and must refuse
-    // rather than let dest.join(rel) escape into the parent directory.
+    // The pkg-meta sits at the tar path its own manifest derives, so
+    // read_bundle's path check passes; extract_to_repo must still
+    // refuse to let dest.join(rel) escape into the parent directory.
     let snap = valid_snapshot();
     let blob = b"hostile-payload".to_vec();
     let mut m = manifest_for_blob("hello", &blob);
     m.package.name = "..".into();
     let meta_bytes = pkg_format::canonical_bytes(&m);
-    let innocuous = "pkgs/hello/bin/1.0.0/1/x86_64/pkg-meta";
-    let tar_bytes = build_tar_zst(&[
-        (innocuous, &meta_bytes),
+    let meta_path = manifest_path(&m);
+    let tar_bytes = build_tar_zst_raw_paths(&[
+        (meta_path.as_str(), &meta_bytes),
         (blob_path(&sha256_of(&blob)).as_str(), &blob),
         ("metadata/targets.json", &snap.targets),
         ("metadata/snapshot.json", &snap.snapshot),
         ("metadata/timestamp.json", &snap.timestamp),
     ]);
-    // read_bundle accepts it (the traversal lives in manifest content,
-    // not the tar entry path).
     let mut reader = read_bundle(Cursor::new(&tar_bytes)).unwrap();
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("dest");
@@ -269,6 +290,55 @@ fn extract_rejects_manifest_name_traversal() {
     // at must not exist.
     let escaped = tmp.path().join("bin");
     assert!(!escaped.exists(), "extraction escaped dest to {escaped:?}");
+}
+
+#[test]
+fn pkg_meta_at_foreign_tar_path_rejected() {
+    let snap = valid_snapshot();
+    let blob = b"hostile-payload".to_vec();
+    let mut m = manifest_for_blob("hello", &blob);
+    m.package.name = "..".into();
+    let meta_bytes = pkg_format::canonical_bytes(&m);
+    let innocuous = "pkgs/hello/bin/1.0.0/1/x86_64/pkg-meta";
+    let tar_bytes = build_tar_zst(&[
+        (innocuous, &meta_bytes),
+        (blob_path(&sha256_of(&blob)).as_str(), &blob),
+        ("metadata/targets.json", &snap.targets),
+        ("metadata/snapshot.json", &snap.snapshot),
+        ("metadata/timestamp.json", &snap.timestamp),
+    ]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::ManifestPathMismatch { path, expected }) => {
+            assert_eq!(path, innocuous);
+            assert_eq!(expected, manifest_path(&m));
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn same_nvra_at_two_tar_paths_rejected() {
+    let snap = valid_snapshot();
+    let blob = b"hello".to_vec();
+    let m = manifest_for_blob("hello", &blob);
+    let meta_bytes = pkg_format::canonical_bytes(&m);
+    let canonical = manifest_path(&m);
+    let decoy = "pkgs/other/bin/1.0.0/1/x86_64/pkg-meta";
+    let tar_bytes = build_tar_zst(&[
+        (canonical.as_str(), &meta_bytes),
+        (decoy, &meta_bytes),
+        (blob_path(&sha256_of(&blob)).as_str(), &blob),
+        ("metadata/targets.json", &snap.targets),
+        ("metadata/snapshot.json", &snap.snapshot),
+        ("metadata/timestamp.json", &snap.timestamp),
+    ]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::ManifestPathMismatch { path, expected }) => {
+            assert_eq!(path, decoy);
+            assert_eq!(expected, canonical);
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
 }
 
 fn walkdir(root: &std::path::Path) -> Vec<std::path::PathBuf> {

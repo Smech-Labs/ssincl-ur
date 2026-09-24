@@ -115,7 +115,8 @@ impl Default for ReadOptions {
 ///  - tar entry paths match a known prefix
 ///    (`pkgs/.../pkg-meta`, `data/<XX>/<XX>/<sha>`,
 ///    `metadata/{targets,snapshot,timestamp}.json`); no duplicates
-///  - each `pkg-meta` parses as a pkg-format `Manifest`
+///  - each `pkg-meta` parses as a pkg-format `Manifest` and sits at
+///    the tar path derived from that manifest's NVRA
 ///  - each TUF role envelope parses as the expected `Signed<T>`
 ///  - each blob's SHA-256 matches the hash claimed by its tar path
 ///  - each manifest's `[payload].sha256` resolves to a blob carried in
@@ -236,7 +237,14 @@ pub fn read_bundle_with<R: Read>(
 
     let mut manifests: Vec<Manifest> = Vec::with_capacity(manifest_bytes.len());
     for (path, bytes) in manifest_bytes {
-        let m = pkg_format::parse(&bytes).map_err(|e| Error::ManifestParse { path, source: e })?;
+        let m = pkg_format::parse(&bytes).map_err(|e| Error::ManifestParse {
+            path: path.clone(),
+            source: e,
+        })?;
+        let expected = manifest_key(&m);
+        if expected != path {
+            return Err(Error::ManifestPathMismatch { path, expected });
+        }
         manifests.push(m);
     }
 

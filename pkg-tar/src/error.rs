@@ -85,6 +85,12 @@ pub enum Error {
         source: pkg_format::Error,
     },
 
+    /// A `pkg-meta` entry's tar path is not the canonical key derived
+    /// from the manifest it carries. Without this, two tar paths with
+    /// the same NVRA would both verify and collide on extract.
+    #[error("pkg-meta at {path} declares a manifest whose key is {expected}")]
+    ManifestPathMismatch { path: String, expected: String },
+
     /// A `data/...` entry's path does not match the canonical
     /// `data/<sha[:2]>/<sha[2:4]>/<sha>` shard layout. The reader
     /// rejects rather than guessing the intended hash.

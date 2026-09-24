@@ -2,8 +2,24 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
 progress_pct = 80
-last_updated = "2026-09-05"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: both deferred items from the 2026-09-05 pass are fixed.
+
+  - write_bundle emits pkgs/ keys over 100 bytes. emit_tar_zst goes
+    through builder.append_data, which writes a GNU long-name entry
+    when the path does not fit the header. Short paths produce the
+    same bytes as before. Test: pkg_meta_path_over_100_bytes_is_emitted.
+  - read_bundle refuses a pkg-meta whose tar path is not
+    manifest_key of the manifest it carries (new
+    Error::ManifestPathMismatch). Two tar paths holding one NVRA can
+    no longer both verify and collide on extract. Tests:
+    pkg_meta_at_foreign_tar_path_rejected,
+    same_nvra_at_two_tar_paths_rejected. extract_rejects_manifest_name_traversal
+    now puts the `..` manifest at its own key (raw header bytes), so
+    reject_unsafe_rel stays covered. All 9 .pkgtar bundles under
+    ~/.cache on the build host still read cleanly.
+
 2026-09-05 (simplify pass): quality-only sweep over the committed
 source; no diff to review, so the criteria were applied to the crate
 as it stands. Four commits, 66 tests green before and after, public
