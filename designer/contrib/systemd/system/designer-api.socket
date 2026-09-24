@@ -7,8 +7,8 @@ PartOf=designer-api.service
 # Its own runtime directory rather than the shared /run/dispatcher.
 # A client UID needs +x on the directory holding the socket, and
 # /run/dispatcher is 0750 dispatch:dispatch. Widening it would mean
-# keeping RuntimeDirectoryMode in step across four units in three
-# crates, where the last service to start wins the chmod -- one restart
+# keeping RuntimeDirectoryMode in step across every unit in the stack,
+# where the last service to start wins the chmod -- one restart
 # of a peer would silently take the boundary away. This directory has
 # one owner.
 RuntimeDirectory=designer-api
