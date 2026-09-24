@@ -598,7 +598,7 @@
           "$ref": "#/definitions/RawBuild"
         }
       ],
-      "description": "`[build]`: build knobs (serial, timeout, hardening, makefile)."
+      "description": "`[build]`: build knobs (serial, timeout_secs, hardening, makefile, subdir, seccomp, license_scan_exclude, post_install)."
     },
     "build_deps": {
       "allOf": [
@@ -694,7 +694,7 @@
           "$ref": "#/definitions/RawRust"
         }
       ],
-      "description": "`[rust]`: Rust crate build controls (crate_overrides)."
+      "description": "`[rust]`: Rust crate build controls (crate_type, features, default_features, crate_overrides, dep_externs, cdylib)."
     },
     "source": {
       "description": "`[[source]]`: fetch sources; remote (url+sha256) or in-tree (path).",

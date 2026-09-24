@@ -372,7 +372,8 @@ struct RawRecipeToml {
     /// `[abi]`: ABI-break controls (force consumer rebuilds).
     #[serde(default)]
     abi: RawAbi,
-    /// `[rust]`: Rust crate build controls (crate_overrides).
+    /// `[rust]`: Rust crate build controls (crate_type, features,
+    /// default_features, crate_overrides, dep_externs, cdylib).
     #[serde(default)]
     rust: RawRust,
     /// `[deps]`: manual runtime dependency overrides.
@@ -384,7 +385,8 @@ struct RawRecipeToml {
     /// `[probe_args]`: per-probe extra configure arguments.
     #[serde(default)]
     probe_args: BTreeMap<String, Vec<String>>,
-    /// `[build]`: build knobs (serial, timeout, hardening, makefile).
+    /// `[build]`: build knobs (serial, timeout_secs, hardening, makefile, subdir,
+    /// seccomp, license_scan_exclude, post_install).
     #[serde(default)]
     build: RawBuild,
     /// `[check]`: post-build test-suite configuration.
