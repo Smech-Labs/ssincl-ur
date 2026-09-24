@@ -53,6 +53,7 @@ they report back:
 
 ```
 sudo usermod -aG designer-client <account>     # then log out and back in
+mkdir -p ~/.config/ur                          # run as <account>
 sudo -u dispatch dispatch token-mint --role submitter --sub <account> \
   > ~/.config/ur/designer-token                # run as <account>
 chmod 600 ~/.config/ur/designer-token
