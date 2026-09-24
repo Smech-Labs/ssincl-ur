@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
-last_updated = "2026-09-02"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: scan_contained_topdown_prepared -- askalono's TopDown
+containment for attribution documents, beside the Elimination one (they
+share contained_with). Elimination stops when its first, whole-document
+candidate refines short, which against the full ~800-text reference
+store happens for a file of several MIT texts (X11-swapped wins the
+first pass at 0.47). license-mcp calls it only for license-document
+names of at most 16 KiB after Elimination finds nothing. 45 lib tests.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 175 mutants: 143 caught, 17 missed, 14 unviable, 1 timeout. 89.4%
 kill rate, and ZERO survivors in the 2026-09-01 filename-detection
