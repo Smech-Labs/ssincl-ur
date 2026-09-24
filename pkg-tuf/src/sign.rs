@@ -70,9 +70,8 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
         return Err(Error::ZeroThreshold(role_name.as_str()));
     }
     let mut allowed: BTreeMap<&str, PublicKey> = BTreeMap::new();
-    let mut keyid_seen: BTreeSet<&str> = BTreeSet::new();
     for kid in &entry.keyids {
-        if !keyid_seen.insert(kid.as_str()) {
+        if allowed.contains_key(kid.as_str()) {
             return Err(Error::DuplicateKeyid {
                 role: role_name.as_str(),
                 keyid: kid.clone(),
@@ -84,9 +83,8 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
                 keyid: kid.clone(),
             });
         };
-        // TUF spec 5.7: a keyid *is* the digest of the key it names. Without
-        // re-deriving it here, two labels can alias one physical key and a
-        // single private key satisfies a threshold meant for N signers.
+        // TUF 5.7: a keyid is the digest of the key it names; otherwise two
+        // labels could alias one key.
         let derived = keyid_for(key)?;
         if derived != *kid {
             return Err(Error::KeyidMismatch {
