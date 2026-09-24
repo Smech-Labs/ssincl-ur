@@ -124,7 +124,14 @@ fn duplicate_set_name_across_files_errors() {
     write_set(td.path(), "one.toml", "[set]\nname = \"dup\"\nmembers = [\"gcc\"]\n");
     write_set(td.path(), "two.toml", "[set]\nname = \"dup\"\nmembers = [\"make\"]\n");
     let reg = load(td.path()).unwrap();
-    assert!(matches!(load_sets(&reg), Err(Error::SetFile { .. })));
+    match load_sets(&reg) {
+        Err(Error::DuplicateSetName { name, first, second }) => {
+            assert_eq!(name, "dup");
+            assert!(first.ends_with("one.toml"), "{first}");
+            assert!(second.ends_with("two.toml"), "{second}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

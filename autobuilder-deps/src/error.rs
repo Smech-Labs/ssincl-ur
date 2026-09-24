@@ -113,6 +113,13 @@ pub enum Error {
     #[error("set reference cycle: {detail}")]
     SetCycle { detail: String },
 
+    #[error("set {name} is defined by both {first} and {second}")]
+    DuplicateSetName {
+        name: String,
+        first: String,
+        second: String,
+    },
+
     #[error("set name {name} collides with a recipe name in the registry")]
     SetNameCollision { name: String },
 

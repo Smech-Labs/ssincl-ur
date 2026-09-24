@@ -517,7 +517,7 @@ pub fn load_sets(registry: &Registry) -> Result<LoadedSets, Error> {
     paths.sort(); // deterministic load order -> deterministic sets.json
 
     let mut defs: Vec<pkg_set::SetDef> = Vec::new();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut seen: BTreeMap<String, &std::path::PathBuf> = BTreeMap::new();
     for p in &paths {
         let text = std::fs::read_to_string(p).map_err(|e| Error::Read {
             path: p.display().to_string(),
@@ -527,10 +527,11 @@ pub fn load_sets(registry: &Registry) -> Result<LoadedSets, Error> {
             path: p.display().to_string(),
             source,
         })?;
-        if !seen.insert(def.name.clone()) {
-            return Err(Error::SetFile {
-                path: p.display().to_string(),
-                source: pkg_set::Error::NameCollision(def.name.clone()),
+        if let Some(first) = seen.insert(def.name.clone(), p) {
+            return Err(Error::DuplicateSetName {
+                name: def.name,
+                first: first.display().to_string(),
+                second: p.display().to_string(),
             });
         }
         defs.push(def);
