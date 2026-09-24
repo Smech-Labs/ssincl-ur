@@ -1557,6 +1557,13 @@ impl Enumeration<'_> {
     }
 }
 
+/// The most manifests a resolve request fetches one by one when the repo's
+/// resolve-index cannot answer. A few is a warm cache catching up; past this
+/// it is the per-manifest walk the index exists to replace -- about 1.8 GETs
+/// a second against the public repo, hours for Common -- and a broken index
+/// is refused instead.
+const MAX_MANIFEST_WALK: usize = 64;
+
 /// Build a remote repo's current-set index, reading each `pkg-meta` from the
 /// content-addressed target cache and fetching only what is missing.
 ///
@@ -1624,11 +1631,13 @@ fn index_cached(
     }
 
     // One target instead of one per manifest, when the repo publishes it.
-    // Only for the current set: the index describes what targets.json names,
-    // so it can never answer for the superseded builds history is asking about.
-    if let Enumeration::Current(view, _) = enumeration {
-        if let Some(idx) = published_resolve_index(client, view, label, facet, &lookup, &tokens)? {
-            return Ok(idx);
+    // The index carries no file lists beyond what resolution reads, so it
+    // cannot answer a Full request -- see pkg_format::index::retains_file.
+    let mut index_unusable = None;
+    if let (Enumeration::Current(view, _), repo::Facet::Resolve) = (&enumeration, facet) {
+        match published_resolve_index(client, view, label, &lookup, &tokens)? {
+            Ok(idx) => return Ok(idx),
+            Err(why) => index_unusable = Some(why),
         }
     }
 
@@ -1657,6 +1666,23 @@ fn index_cached(
     }
 
     let dir = cache::targets_dir();
+    if let Some(why) = index_unusable {
+        let uncached = wanted
+            .iter()
+            .filter(|k| cached_target(&enumeration, k, &dir).is_none())
+            .count();
+        if uncached > MAX_MANIFEST_WALK {
+            return Err(Error::Resolve(format!(
+                "repo {label} {why}; answering without it means fetching {uncached} \
+                 manifest(s) one by one, which is refused. Republish the repo -- \
+                 every roll rewrites the index -- or disable it in repos.d."
+            )));
+        }
+        verbose::log(
+            1,
+            format!("resolve-index {label}: {why}; reading {uncached} manifest(s) instead"),
+        );
+    }
     let mut tally = verbose::Tally::default();
 
     let t = std::time::Instant::now();
@@ -1740,9 +1766,9 @@ fn index_cached(
 ///
 /// This is the entire point of the artifact: a cold client goes from one GET
 /// per current manifest -- 19,329 of them against Common, 114 MiB -- to one
-/// GET of 2.84 MiB. `None` means fall back to the per-manifest walk, which is
-/// the right answer for a repo that predates the index, one whose index this
-/// build cannot decode, and any request for file lists.
+/// GET of 2.84 MiB. The inner `Err` says why the index cannot answer; the
+/// caller decides whether the per-manifest walk left is small enough to take
+/// (see [`MAX_MANIFEST_WALK`]).
 ///
 /// NOT A TRUST SHORTCUT. The index is a hash-pinned target inside the
 /// freshly-refreshed, signature-verified `targets.json`, fetched and checked
@@ -1750,56 +1776,38 @@ fn index_cached(
 /// verification. It IS a source change -- the manifests now come from an
 /// artifact the publisher derived rather than from the pkg-meta files
 /// themselves -- which is why the entry count is checked against the pointer
-/// and a mismatch falls back rather than being accepted.
+/// and a mismatch is not accepted.
 fn published_resolve_index(
     client: &pkg_fetch_blob::TufClient,
     view: &pkg_fetch_blob::TufView,
     label: &str,
-    facet: repo::Facet,
     lookup: &index_cache::Lookup,
     tokens: &[String],
-) -> Result<Option<pkg_resolve::RepoIndex>, Error> {
-    // The index carries no file lists beyond what resolution reads, so it
-    // cannot answer a Full request -- see pkg_format::index::retains_file.
-    if facet != repo::Facet::Resolve {
-        return Ok(None);
-    }
+) -> Result<Result<pkg_resolve::RepoIndex, String>, Error> {
     let Some(target) = view.target(repo_server_resolve_index_key()) else {
-        return Ok(None);
+        return Ok(Err("publishes no resolve-index".into()));
     };
     let t = std::time::Instant::now();
     let bytes = match target_bytes_cached(client, repo_server_resolve_index_key(), target) {
         Ok(b) => b,
         // A repo that advertises an index but cannot serve it is a repo
         // problem, not a reason to fail a command the manifests can answer.
-        Err(e) => {
-            verbose::log(
-                1,
-                format!("resolve-index {label}: {e}; reading manifests instead"),
-            );
-            return Ok(None);
-        }
+        Err(e) => return Ok(Err(format!("advertises a resolve-index it cannot serve ({e})"))),
     };
     let Some(manifests) = pkg_format::index::decode(&bytes) else {
-        verbose::log(
-            1,
-            format!("resolve-index {label}: not readable by this build; reading manifests instead"),
-        );
-        return Ok(None);
+        return Ok(Err(
+            "publishes a resolve-index this build cannot read (a newer format?)".into(),
+        ));
     };
     // The pointer says how many current manifests there are. An index that
     // does not cover them describes a different set than targets.json does,
     // and the manifests are the source of truth.
     if manifests.len() != tokens.len() {
-        verbose::log(
-            1,
-            format!(
-                "resolve-index {label}: covers {} of {} current manifest(s); reading manifests instead",
-                manifests.len(),
-                tokens.len()
-            ),
-        );
-        return Ok(None);
+        return Ok(Err(format!(
+            "publishes a resolve-index covering {} of {} current manifest(s)",
+            manifests.len(),
+            tokens.len()
+        )));
     }
     verbose::log(
         1,
@@ -1817,7 +1825,7 @@ fn published_resolve_index(
     for m in manifests {
         idx.insert(m);
     }
-    Ok(Some(idx))
+    Ok(Ok(idx))
 }
 
 fn repo_server_resolve_index_key() -> &'static str {
@@ -1881,14 +1889,7 @@ fn ensure_cached(
     let mut fetched = 0usize;
     let mut steps = progress::steps(format!("metadata {label}"), keys.len());
     for key in keys {
-        let sha = enumeration
-            .target(key)
-            .and_then(|t| t.hashes.get("sha256"))
-            .and_then(|sha| {
-                repo_layout::data_path(dir, sha)
-                    .ok()
-                    .map(|p| (sha.clone(), p))
-            });
+        let sha = target_cache_path(enumeration, key, dir);
         if let Some((sha, path)) = &sha {
             // metadata() rather than is_file(): the same stat answers both
             // "is it here" and "is it close enough to expiry to touch".
@@ -1925,6 +1926,29 @@ fn ensure_cached(
         steps.tick();
     }
     Ok((out, fetched))
+}
+
+/// Where `key`'s verified bytes live in the target cache, and the sha256 the
+/// enumeration pins them at. `None` when the target carries no sha256.
+fn target_cache_path(
+    enumeration: &Enumeration<'_>,
+    key: &str,
+    dir: &std::path::Path,
+) -> Option<(String, std::path::PathBuf)> {
+    let sha = enumeration.target(key)?.hashes.get("sha256")?;
+    let path = repo_layout::data_path(dir, sha).ok()?;
+    Some((sha.clone(), path))
+}
+
+/// [`target_cache_path`], only if the bytes are already there.
+fn cached_target(
+    enumeration: &Enumeration<'_>,
+    key: &str,
+    dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    target_cache_path(enumeration, key, dir)
+        .map(|(_, p)| p)
+        .filter(|p| p.is_file())
 }
 
 /// Write `bytes` to its content-addressed path via a temporary in the same

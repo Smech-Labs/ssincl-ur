@@ -658,10 +658,10 @@ fn cached_indexes(cache_home: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The path every repo takes until it rolls, and the fallback for any repo
-/// whose index is unusable: fetch and parse the manifests, but only the ones
-/// that moved. A roll re-pins every manifest in `targets.json`, so "what
-/// moved" has to come from the per-manifest hashes, not from the pointer.
+/// The walk a Full request takes, since the index carries no file lists:
+/// fetch and parse the manifests, but only the ones that moved. A roll
+/// re-pins every manifest, so "what moved" has to come from the
+/// per-manifest hashes, not from the pointer.
 #[test]
 fn a_roll_over_the_manifest_path_reads_only_the_new_manifest() {
     let _g = env_lock();
@@ -670,7 +670,7 @@ fn a_roll_over_the_manifest_path_reads_only_the_new_manifest() {
     f.cold_cache("reuse");
     f.server.take_hits();
 
-    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("cold index");
+    let idx = repo_index_for(&f.ctx(), Facet::Full).expect("cold index");
     assert_eq!(names_of(&idx), f.names);
     assert_eq!(
         pkg_meta_gets(&f.server.take_hits()).len(),
@@ -683,7 +683,7 @@ fn a_roll_over_the_manifest_path_reads_only_the_new_manifest() {
     f.next_command();
     f.server.take_hits();
 
-    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index after the roll");
+    let idx = repo_index_for(&f.ctx(), Facet::Full).expect("index after the roll");
     assert!(
         names_of(&idx).contains(&"zzz".to_string()),
         "the package published by the roll is missing from the index"
@@ -719,7 +719,7 @@ fn an_index_with_a_skipped_manifest_is_cached_with_the_skip_recorded() {
     let cache_home = f.tmp.path().join("cache-gap");
     let _ = std::fs::remove_dir_all(&cache_home);
     set_cache_home(&cache_home);
-    repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
+    repo_index_for(&f.ctx(), Facet::Full).expect("index");
     let key = f
         .server
         .take_hits()
@@ -733,7 +733,7 @@ fn an_index_with_a_skipped_manifest_is_cached_with_the_skip_recorded() {
     set_cache_home(&cache_home);
     f.next_command();
 
-    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index with a gap");
+    let idx = repo_index_for(&f.ctx(), Facet::Full).expect("index with a gap");
     assert_eq!(
         idx.manifests().count(),
         f.names.len() - 1,
@@ -748,7 +748,7 @@ fn an_index_with_a_skipped_manifest_is_cached_with_the_skip_recorded() {
     // And the hit is the same index, without re-reading anything.
     f.next_command();
     f.server.take_hits();
-    let again = repo_index_for(&f.ctx(), Facet::Resolve).expect("index from the cache");
+    let again = repo_index_for(&f.ctx(), Facet::Full).expect("index from the cache");
     assert_eq!(names_of(&again), names_of(&idx));
     assert!(
         pkg_meta_gets(&f.server.take_hits()).is_empty(),
@@ -1033,14 +1033,14 @@ fn a_history_build_fetches_only_the_named_packages() {
 fn the_index_is_the_same_whether_current_json_is_pinned_or_not() {
     let _g = env_lock();
     let f = big_fixture();
-    // Otherwise the published one-target index answers first and the
-    // enumeration never decides anything.
+    // Full, because a Resolve request would take the published one-target
+    // index and the enumeration would never decide anything.
     f.unpin_index();
 
     let cache_home = f.tmp.path().join("cache-with-current");
     let _ = std::fs::remove_dir_all(&cache_home);
     set_cache_home(&cache_home);
-    let with = repo_index_for(&f.ctx(), Facet::Resolve).expect("index via current.json");
+    let with = repo_index_for(&f.ctx(), Facet::Full).expect("index via current.json");
     assert_eq!(names_of(&with), f.names);
 
     // Turn it into a pre-split repo: the entries go back into targets.json and
@@ -1061,7 +1061,7 @@ fn the_index_is_the_same_whether_current_json_is_pinned_or_not() {
     let cache_home = f.tmp.path().join("cache-without-current");
     let _ = std::fs::remove_dir_all(&cache_home);
     set_cache_home(&cache_home);
-    let without = repo_index_for(&f.ctx(), Facet::Resolve).expect("index via targets.json");
+    let without = repo_index_for(&f.ctx(), Facet::Full).expect("index via targets.json");
     assert_eq!(
         names_of(&without),
         names_of(&with),
@@ -1152,5 +1152,54 @@ fn stage_update_on_an_empty_system_fetches_no_manifests() {
     assert!(
         pkg_meta_gets(&hits).is_empty(),
         "nothing installed, nothing to plan, yet manifests were fetched: {hits:?}"
+    );
+}
+
+/// A cold client facing a repo whose index cannot answer is refused, naming
+/// the repo and why, rather than walking every manifest one GET at a time.
+#[test]
+fn a_broken_index_on_a_big_repo_is_refused_rather_than_walked() {
+    let _g = env_lock();
+    let breaks: [(&str, fn(&Fixture)); 2] = [
+        ("unpinned", |f| f.unpin_index()),
+        ("undecodable", |f| f.republish_index(b"not an index")),
+    ];
+    for (tag, break_it) in breaks {
+        let f = big_fixture();
+        break_it(&f);
+        f.cold_cache(&format!("refuse-{tag}"));
+        f.next_command();
+        f.server.take_hits();
+
+        let e = repo_index_for(&f.ctx(), Facet::Resolve)
+            .expect_err(&format!("{tag}: a whole-repo walk was taken"))
+            .to_string();
+        assert!(e.contains(&f.server.base_url), "{tag}: repo not named: {e}");
+        assert!(e.contains("refused"), "{tag}: {e}");
+        assert!(
+            pkg_meta_gets(&f.server.take_hits()).is_empty(),
+            "{tag}: manifests were fetched before refusing"
+        );
+    }
+}
+
+/// The bound is on GETs, not on the set: a client whose target cache already
+/// holds the manifests answers from it when the index breaks.
+#[test]
+fn a_warm_target_cache_rides_out_a_broken_index() {
+    let _g = env_lock();
+    let f = big_fixture();
+    f.cold_cache("warm-broken");
+    repo_index_for(&f.ctx(), Facet::Full).expect("warm the target cache");
+
+    f.republish_index(b"not an index");
+    f.next_command();
+    f.server.take_hits();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("answered from the cache");
+    assert_eq!(names_of(&idx), f.names);
+    assert!(
+        pkg_meta_gets(&f.server.take_hits()).is_empty(),
+        "a warm cache still went to the network"
     );
 }
