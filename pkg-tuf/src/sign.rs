@@ -69,7 +69,7 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
     if entry.threshold == 0 {
         return Err(Error::ZeroThreshold(role_name.as_str()));
     }
-    let mut allowed: BTreeMap<&str, [u8; 32]> = BTreeMap::new();
+    let mut allowed: BTreeMap<&str, PublicKey> = BTreeMap::new();
     let mut keyid_seen: BTreeSet<&str> = BTreeSet::new();
     for kid in &entry.keyids {
         if !keyid_seen.insert(kid.as_str()) {
@@ -110,20 +110,17 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
     let mut counted: BTreeSet<[u8; 32]> = BTreeSet::new();
 
     for sig in &envelope.signatures {
-        let Some(&key_bytes) = allowed.get(sig.keyid.as_str()) else {
+        let Some(pubkey) = allowed.get(sig.keyid.as_str()) else {
             continue;
         };
-        if counted.contains(&key_bytes) {
+        if counted.contains(pubkey.as_bytes()) {
             continue;
         }
-        let Ok(pubkey) = PublicKey::from_bytes(key_bytes) else {
-            continue;
-        };
         let Ok(sig_bytes) = Signature::from_hex(&sig.sig) else {
             continue;
         };
-        if pkg_sign::verify_bytes(&pubkey, &bytes, &sig_bytes).is_ok() {
-            counted.insert(key_bytes);
+        if pkg_sign::verify_bytes(pubkey, &bytes, &sig_bytes).is_ok() {
+            counted.insert(*pubkey.as_bytes());
         }
     }
 

@@ -92,8 +92,44 @@ fn check_ed25519_rejects_mixed_case_hex() {
 }
 
 #[test]
-fn check_ed25519_returns_the_decoded_key() {
+fn check_ed25519_returns_the_validated_key() {
     let hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
-    let bytes = Key::ed25519(hex.to_string()).check_ed25519().unwrap();
-    assert_eq!(hex::encode(bytes), hex);
+    let key = Key::ed25519(hex.to_string()).check_ed25519().unwrap();
+    assert_eq!(hex::encode(key.as_bytes()), hex);
+}
+
+/// Every encoding of a small-order point, sign bit clear and set, including
+/// the non-canonical y + p forms of y = 0 and y = 1.
+const SMALL_ORDER: [&str; 14] = [
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0000000000000000000000000000000000000000000000000000000000000080",
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "0100000000000000000000000000000000000000000000000000000000000080",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+];
+
+#[test]
+fn check_ed25519_rejects_every_small_order_encoding() {
+    for hex in SMALL_ORDER {
+        let err = Key::ed25519(hex.to_string()).check_ed25519().unwrap_err();
+        assert!(matches!(err, Error::InvalidKeyEncoding(_)), "{hex}: {err:?}");
+    }
+}
+
+#[test]
+fn check_ed25519_rejects_bytes_that_are_not_a_curve_point() {
+    // y = 2 has no x on the curve.
+    let hex = "0200000000000000000000000000000000000000000000000000000000000000";
+    assert!(pkg_sign::PublicKey::from_bytes(<[u8; 32]>::try_from(hex::decode(hex).unwrap()).unwrap()).is_err());
+    let err = Key::ed25519(hex.to_string()).check_ed25519().unwrap_err();
+    assert!(matches!(err, Error::InvalidKeyEncoding(_)), "{err:?}");
 }

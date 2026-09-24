@@ -332,3 +332,25 @@ fn a_malformed_key_beside_valid_ones_fails_the_role() {
     let err = verify_role::<Targets>(&root, &env).unwrap_err();
     assert!(matches!(err, Error::UnsupportedKeyType(_)), "{err:?}");
 }
+
+#[test]
+fn a_small_order_key_cannot_carry_a_forged_signature() {
+    // Under a cofactorless verify the identity key accepts R = identity,
+    // s = 0 over any message. Nobody holds a private key for it.
+    let s1 = signer_from_seed(94);
+    let identity = Key::ed25519(format!("01{}", "00".repeat(31)));
+    let kid = keyid_for(&identity).unwrap();
+    let mut root = root_with_role(&s1, RoleName::Targets, &[&s1], 1);
+    root.keys.insert(kid.clone(), identity);
+    root.roles.get_mut("targets").unwrap().keyids = vec![kid.clone()];
+    let env = Signed {
+        signed: sample_targets(),
+        signatures: vec![Sig {
+            keyid: kid,
+            sig: format!("01{}", "00".repeat(63)),
+        }],
+    };
+
+    let err = verify_role::<Targets>(&root, &env).unwrap_err();
+    assert!(matches!(err, Error::InvalidKeyEncoding(_)), "{err:?}");
+}
