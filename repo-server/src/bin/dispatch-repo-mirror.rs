@@ -28,7 +28,8 @@ use repo_server::mirror::{check_push_order, repo_identity, Mirror, MirrorConfig,
 
 const USAGE: &str = "usage: dispatch-repo-mirror --config FILE [--force] [--dry-run]\n       \
                      dispatch-repo-mirror [--force] [--dry-run] [--rsh CMD] [--retention SECS] \
-                     [--streams N] [--state-dir DIR] [--quiet] <dest-base> <repo-root>=<dest-rel> ...";
+                     [--streams N] [--state-dir DIR] [--quiet] <dest-base> <repo-root>=<dest-rel> ...\n       \
+                     dispatch-repo-mirror --version";
 
 fn main() -> ExitCode {
     match run() {
@@ -75,6 +76,10 @@ fn run() -> Result<(), String> {
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
+                return Ok(());
+            }
+            "-V" | "--version" => {
+                println!("dispatch-repo-mirror {}", version_stamp::VERSION);
                 return Ok(());
             }
             s if s.starts_with('-') => return Err(format!("unknown flag {s}\n{USAGE}")),

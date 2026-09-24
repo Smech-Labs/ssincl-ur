@@ -2,8 +2,13 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 79
-last_updated = "2026-09-21"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (--version; maintainer-asked, a cross-lane edit from dispatch-tui):
+`dispatch-repo-mirror --version | -V` prints "dispatch-repo-mirror <version>"; repo-server now depends on version-stamp (a workspace crate with no dependencies). dispatch-tui's services tab reads a daemon's running build by
+executing /proc/<pid>/exe --version and expects exactly "<name> <version>";
+tests/version_flag.rs pins that shape.
+
 2026-09-21 (current.json, producer slice): targets.json is 4,254,156 bytes
 against Sandcastle/Common and the update hot path reads 4 of its 20,143
 entries -- the other 20,139 are pkgs/**/pkg-meta hashes a pin resolution never
