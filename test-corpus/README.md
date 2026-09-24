@@ -119,10 +119,10 @@ workspace root:
 cargo test -p pkg-format  --test corpus
 cargo test -p pkg-tuf     --test corpus
 cargo test -p pkg-payload --test corpus
+cargo test -p pkg-sign    --test corpus
 ```
 
-`pkg-sign` has no corpus harness yet: `signatures/` is not exercised by any
-test. `pubkeys/` and `signature-hex/` are exercised only as fuzz seeds.
+`pubkeys/` and `signature-hex/` are exercised only as fuzz seeds.
 
 Continuous fuzzing seeds itself from `manifests/{happy,malformed}/`,
 `pubkeys/{happy,malformed}/`, and `signature-hex/{happy,malformed}/` via

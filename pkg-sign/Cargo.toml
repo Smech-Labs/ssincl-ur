@@ -20,3 +20,4 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # For the `verify_dir` example only: payload sha-256 cross-check.
 sha2 = { workspace = true }
+toml = { workspace = true }
