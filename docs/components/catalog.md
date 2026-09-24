@@ -1,8 +1,7 @@
 # catalog
 
 **Layer:** Orchestration
-**Sizing:** S (~1-2 weeks)
-**Status:** Not started
+**Status:** MVP (~95%); `api_stable = true`. See [`STATUS.toml`](../../catalog/STATUS.toml).
 
 ## Purpose
 
@@ -21,9 +20,9 @@ Kept as a separate crate (rather than a `mod catalog` inside
 `dispatcher`) because:
 
 - Multiple consumers. The orchestrator reads catalogs at startup; the
-  CLI's `pkg catalog validate` subcommand uses the same parser; a future
-  catalog-signing tool reuses the read-then-verify path; CI on the
-  catalog repo runs validation as a gate.
+  CLI (a `pkg catalog validate` subcommand), a catalog-signing tool
+  and CI on the catalog repo are all meant to reuse the same
+  read-then-verify path. Today only `dispatch-web` links it.
 - Test surface is small and isolated. Inputs are bytes-on-disk + an
   owner key; outputs are a typed value or a typed error. No network,
   no spawning, no environment.
@@ -34,135 +33,86 @@ Kept as a separate crate (rather than a `mod catalog` inside
 
 ## Position in architecture
 
-- **Depends on:** pkg-sign (Ed25519 verification), pkg-tuf (parsing
-  trust roots into `Root` values), pkg-format (manifest name semantics
-  for cross-references).
-- **Depended on by:** dispatcher, pkg-cli, future catalog
-  tooling (sign / promote / lint).
+- **Depends on:** pkg-sign (Ed25519 signature and key encoding),
+  pkg-tuf (`verify_root` and the `Root` type). Externals: serde,
+  serde_json, toml, thiserror, sha2, hex. pkg-format is not a
+  dependency; names are opaque newtype strings.
+- **Depended on by:** dispatch-web (`GET /local/catalog`, loads and
+  projects the catalog into a view). dispatcher and pkg-cli do not
+  link it today; future catalog tooling (sign / promote / lint) is
+  expected to.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-pub struct Catalog {
-    pub schema:       u32,
-    pub name:         String,
-    pub revision:     u64,
-    pub generated_at: String,             // ISO 8601 UTC; opaque to validation
-    pub arches:       Vec<Arch>,
-    pub owner_key:    KeyFingerprint,
-
-    pub stage_repos:        BTreeMap<RepoName, StageRepoDecl>,
-    pub release_repos:      BTreeMap<RepoName, ReleaseRepoDecl>,
-    pub recipe_registries:  BTreeMap<RegistryName, RecipeRegistryDecl>,
-    pub image_registries:   BTreeMap<RegistryName, ImageRegistryDecl>,
-    pub signing:            SigningDecl,
-}
-
-pub struct StageRepoDecl {
-    pub name:           RepoName,
-    pub tuf_root:       TrustRoot,
-    pub retention_runs: u32,
-    pub retention_days: u32,
-}
-
-pub struct ReleaseRepoDecl {
-    pub name:     RepoName,
-    pub url:      String,
-    pub tuf_root: TrustRoot,
-}
-
-pub struct RecipeRegistryDecl {
-    pub name:         RegistryName,
-    pub git_url:      String,
-    pub git_ref:      String,
-    pub shape:        RegistryShape,      // Local | Federated
-    pub publishes_to: RepoName,           // resolved against stage_repos
-    pub consumes:     Vec<RepoSnapshotRef>, // NOT YET IMPLEMENTED -- see note below
-    pub stage_max:    Stage,
-}
-
-pub struct ImageRegistryDecl {
-    pub name:     RegistryName,
-    pub git_url:  String,
-    pub git_ref:  String,
-    pub shape:    RegistryShape,
-    pub consumes: RepoSnapshotRef,        // resolved against stage_repos/release_repos
-}
-
-// GAP: `RecipeRegistryDecl.consumes` is specified in design/catalog.md
-// (an ordered registry->repo list with shadow semantics) but not yet
-// parsed or validated by this crate -- only `ImageRegistryDecl.consumes`
-// (a single ref) exists today. This is the catalog's own registry->repo
-// federation shadow stack; it is unrelated to build-input layering, which
-// now walks the repo-to-repo floor chain (transitive `buildroot_repo`
-// edges) and no longer runs through the retired `registry-graph` consume
-// graph. Closing this gap means adding the field here, populating it in
-// the raw->decl build, and checking every ref resolves. Until then the
-// catalog does not drive cross-registry resolution.
-
-pub struct TrustRoot {
-    pub path:      PathBuf,               // relative to catalog root
-    pub sha256:    String,
-    pub root_json: pkg_tuf::Root,         // parsed via pkg-tuf
-}
-
-pub struct SigningDecl {
-    pub farm_url: String,
-}
-
-/// Load and fully validate a catalog from a local checkout.
-///
-/// Verifies the detached signature against `owner_key`, cross-checks
-/// every trust root sha, validates every reference, and rejects
-/// mixed-shape, duplicate-name, and schema-mismatch.
-///
-/// The caller (orchestrator binary, CLI) is responsible for:
-/// - fetching the catalog repo to disk
-/// - supplying the `owner_key` it expects (compiled-in for the
-///   orchestrator; flag-supplied for CLI dry-runs)
-/// - supplying `expected_schema` so it can refuse a catalog newer or
-///   older than it knows how to consume.
 pub fn load(
     root:            &Path,
     owner_key:       &pkg_sign::PublicKey,
     expected_schema: u32,
 ) -> Result<Catalog, Error>;
 
+// All Decl structs derive Clone, Debug, PartialEq, Eq (no Serialize).
+pub struct Catalog {
+    pub schema: u32, pub name: String, pub revision: u64,
+    pub generated_at: String,             // opaque to validation
+    pub arches: Vec<Arch>,
+    pub owner_key: KeyFingerprint,
+    pub stage_repos:       BTreeMap<RepoName, StageRepoDecl>,
+    pub release_repos:     BTreeMap<RepoName, ReleaseRepoDecl>,
+    pub recipe_registries: BTreeMap<RegistryName, RecipeRegistryDecl>,
+    pub image_registries:  BTreeMap<RegistryName, ImageRegistryDecl>,
+    pub signing: SigningDecl,
+}
+
+pub struct StageRepoDecl   { name: RepoName, tuf_root: TrustRoot,
+                             retention_runs: u32 /* default 10 */,
+                             retention_days: u32 /* default 30 */ }
+pub struct ReleaseRepoDecl { name: RepoName, url: String, tuf_root: TrustRoot }
+pub struct RecipeRegistryDecl { name: RegistryName, git_url: String, git_ref: String,
+                                shape: RegistryShape, publishes_to: RepoName,
+                                stage_max: Stage }
+pub struct ImageRegistryDecl  { name: RegistryName, git_url: String, git_ref: String,
+                                shape: RegistryShape, consumes: RepoSnapshotRef }
+pub struct TrustRoot  { path: PathBuf, sha256: String, root_json: pkg_tuf::Root }
+pub struct SigningDecl { farm_url: String }
+
 pub enum Error {
-    // I/O / format
-    Io(io::Error),
-    Toml(toml::de::Error),
-
-    // Trust / signature
-    SignatureMissing,
-    SignatureUntrusted,
-    SignatureInvalid,
-    OwnerFingerprintMismatch { declared: KeyFingerprint, expected: KeyFingerprint },
-
-    // Schema
+    Io(io::Error), Toml(toml::de::Error),
+    SignatureMissing, SignatureUntrusted, SignatureInvalid(String),
+    OwnerFingerprintMismatch { declared, expected: KeyFingerprint },
     SchemaMismatch { expected: u32, found: u32 },
-
-    // Trust roots
     TrustRootMissing(PathBuf),
-    TrustRootHashMismatch { path: PathBuf, expected: String, found: String },
-    TrustRootInvalid { path: PathBuf, reason: String },
-
-    // Cross-references
-    DanglingPublishesTo { registry: RegistryName, target: RepoName },
-    DanglingConsumes    { registry: RegistryName, target: RepoSnapshotRef },
-    InvalidConsumesSnapshot { registry: RegistryName, target: RepoSnapshotRef },
-    DuplicateName       { kind: &'static str, name: String },
+    TrustRootHashMismatch { path, expected, found },
+    TrustRootInvalid { path: PathBuf, reason: String },   // pkg_tuf error text
+    TrustRootOutsideTrustDir(PathBuf),
+    DuplicateTrustRootPath { path, sha_a, sha_b },
+    DanglingPublishesTo { registry, target: RepoName },
+    DanglingConsumes { registry, target: RepoSnapshotRef },
+    InvalidConsumesSnapshot { registry, target: RepoSnapshotRef },
+    DuplicateName { kind: &'static str, name: String },
     DuplicatePublishTarget { repo: RepoName, registries: Vec<RegistryName> },
-
-    // Field validation
-    ArchUnsupported(Arch),
-    MixedRegistryShape(RegistryName),
+    ArchUnsupported(Arch),   // reserved; unreachable while Arch = {X86_64}
 }
 ```
 
-`KeyFingerprint`, `Arch`, `RepoName`, `RegistryName`, `Stage`,
-`RepoSnapshotRef`, and `RegistryShape` are small newtype-wrapped
-strings/enums; nothing in this crate is parametric over them.
+Small types: `KeyFingerprint` (`ed25519:<64 hex>`, lowercased;
+`parse`, `from_pubkey`), `Arch` (`X86_64`), `Stage` (`Stage0`,
+`Stage1`, `Stage2`, `Native`), `RegistryShape` (`Local`,
+`Federated`), `RepoName` / `RegistryName` (opaque strings), and
+`RepoSnapshotRef` (verbatim `[stage:]<repo>@<id>` with `repo_name`,
+`snapshot_id`, `snapshot_id_valid`). Each has `as_str` and `Display`.
+
+Not implemented:
+
+- `RecipeRegistryDecl.consumes` -- the ordered registry->repo shadow
+  list in [`catalog.md`](../design/catalog.md) is neither parsed nor
+  validated; only `ImageRegistryDecl.consumes` (a single ref) exists.
+  This is unrelated to build-input layering, which walks the
+  repo-to-repo floor chain (`buildroot_repo` edges). Until it lands
+  the catalog does not drive cross-registry resolution.
+- `MixedRegistryShape` -- removed. Checking a declared shape against
+  the registry's own `registry.toml` needs to read the registry,
+  which is out of this crate's scope; `autobuilder-deps` owns it.
 
 ## Key invariants
 
@@ -171,10 +121,17 @@ strings/enums; nothing in this crate is parametric over them.
   returns a typed `Error` and no partial `Catalog` value is exposed.
 - **Pure.** No network I/O, no subprocess, no environment reads. Inputs
   are the catalog directory + the caller-supplied `owner_key` +
-  `expected_schema`.
+  `expected_schema`. The only files read are `catalog.toml`,
+  `catalog.toml.sig` and trust roots that canonicalize to a path
+  under `<root>/trust`.
+- **Signature before parse.** The detached signature is verified over
+  the raw `catalog.toml` bytes before TOML parsing. Load order is:
+  read, signature, TOML (value-shape errors for arch / stage / shape /
+  fingerprint surface here as `Toml`), trust roots, schema, owner
+  fingerprint, cross-references.
 - **Deterministic.** Same on-disk inputs + same `owner_key` + same
-  `expected_schema` produce the same `Catalog` (or the same `Error`)
-  byte-identically.
+  `expected_schema` produce equal `Catalog` values (or the same
+  `Error`). Maps are `BTreeMap`, so iteration order is stable.
 - **Trust-anchor isolation.** The owner key is supplied by the caller.
   The crate does not hold a compiled-in fingerprint or hardcoded
   default. That keeps the binary-side "which key do we trust" decision
@@ -186,7 +143,7 @@ strings/enums; nothing in this crate is parametric over them.
   decisions.
 - **No transitive validation.** This crate does NOT git-fetch the
   registries the catalog names, does NOT verify the snapshot in
-  `consumes` actually exists in a stage/release repo, does NOT contact
+  `consumes` actually exists (only its shape is checked) in a stage/release repo, does NOT contact
   the signing farm. Those are downstream concerns.
 
 ## Validation rules implemented
@@ -199,11 +156,18 @@ Per [`catalog.md`](../design/catalog.md) section "Validation rules":
   `owner_key`.
 - Every `name` is unique within its kind.
 - Every `publishes_to` resolves to a declared `[[stage_repo]].name`.
-- Every `consumes` resolves to a declared `[[stage_repo]]` or
-  `[[release_repo]]` with a valid snapshot identifier.
-- Every `tuf_root_path` exists under `trust/`, resolves to a file
+- Every `[[image_registry]].consumes` contains `@`, resolves (after
+  stripping a `stage:` prefix) to a declared `[[stage_repo]]` or
+  `[[release_repo]]`, and has a non-empty snapshot id of
+  `[A-Za-z0-9._-]` only.
+- A `tuf_root_path` declared by two repos must carry the same sha256
+  (identical pins are a legitimate shared anchor; differing pins are
+  `DuplicateTrustRootPath`).
+- Every `tuf_root_path` is lexically `trust/<normal components>` (no
+  `..`, not absolute), exists, resolves to a file
   inside `trust/` after symlinks (a lexical check is not sufficient),
-  and its sha256 matches `tuf_root_sha256`.
+  and its sha256 matches `tuf_root_sha256` (case-insensitive on the
+  declared side).
 - Every trust root verifies as a TUF root via `pkg_tuf::verify_root`:
   a `Signed<Root>` envelope whose `_type` is `root`, whose
   `spec_version` is supported, whose `version` is `>= 1`, and which
@@ -213,12 +177,15 @@ Per [`catalog.md`](../design/catalog.md) section "Validation rules":
   covers what those bytes say -- and neither substitutes for the
   other.
 - Every `arches` value is in a compiled-in supported set (currently
-  always `["x86_64"]`; aarch64 deferred).
+  only `x86_64`; aarch64 deferred). An unknown arch is a `Toml` error
+  at parse time, not `ArchUnsupported`. An empty list is accepted.
+- `stage_max` is one of `stage0|stage1|stage2|native`; `shape` is
+  `local|federated`; the owner fingerprint is `ed25519:<64 hex>`.
+  Violations surface as `Toml` errors.
 - No two `[[recipe_registry]]` entries share `publishes_to`.
-- Each `[[recipe_registry]]` and `[[image_registry]]` has the
-  fields appropriate to its declared `shape` (local: `path` not
-  expected here since the registry lives off-host; federated:
-  `git_url` + `ref`). Mixed-shape declarations are rejected.
+- Every `[[recipe_registry]]` and `[[image_registry]]` requires
+  `git_url` and `ref` whatever its `shape`. There is no per-shape
+  field set and no mixed-shape check (see "Not implemented").
 
 Rollback protection (refuse `revision` lower than last-seen) is NOT
 implemented in this crate -- it requires per-host state and belongs
@@ -256,14 +223,24 @@ enforce it.
 
 ## Acceptance criteria for MVP
 
-- [ ] `load()` returns either a fully-validated `Catalog` or a typed
+- [x] `load()` returns either a fully-validated `Catalog` or a typed
       `Error`; never a partial value.
-- [ ] Every documented error mode is reachable from at least one test.
-- [ ] No network, sandbox, or subprocess I/O (verified by an integration
-      test that runs `load()` in a network-disabled environment).
-- [ ] Coverage >=90%.
-- [ ] Reproducibility: identical input -> identical output bytes after
-      serde round-trip.
+- [x] Every documented error mode is reachable from at least one test,
+      except the reserved `ArchUnsupported`. 79 tests across 7 files;
+      `tests/public_surface.rs` pins every exported item.
+- [ ] No network, sandbox, or subprocess I/O verified by an integration
+      test in a network-disabled environment. The code does none, but
+      no such test exists.
+- [x] Coverage >=90%: 96.3% lines, 94.8% regions
+      (`cargo llvm-cov -p catalog`, 2026-09-24).
+- [ ] Reproducibility after serde round-trip: not possible as written,
+      the Decl types do not derive `Serialize`. What is tested instead:
+      loading twice yields equal values, and a whitespace-only rewrite
+      of `catalog.toml` (re-signed) yields an equal `Catalog`.
+
+Not done from the test requirements above: property tests, and a
+shared fixture catalog under `test-corpus` (fixtures are built in
+`catalog/tests/common`).
 
 ## Out of scope
 
