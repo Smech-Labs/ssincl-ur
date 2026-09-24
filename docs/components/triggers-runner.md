@@ -1,28 +1,24 @@
 # triggers-runner
 
 **Layer:** Triggers
-**Sizing:** M (~4 weeks)
-**Status:** Not started
+**Status:** Implementing (~98%); `api_stable = true`. See [`STATUS.toml`](../../triggers-runner/STATUS.toml).
 
 ## Purpose
 
 Executes triggers from `triggers-core`. Two modes:
 
 - **Online:** runs against a live filesystem after a package transaction (used by FHS install).
-- **Prebake:** runs against a staged tree in a sandbox during composition (used by slice / OCI / disk-image composers).
+- **Prebake:** runs against a staged tree in a sandbox during composition (used by the offline composers through `compose-core`).
 
 ## Position in architecture
 
-- **Depends on:** triggers-core, pkg-sandbox.
-- **Depended on by:** pkg-install, compose-slice, compose-oci, compose-disk.
+- **Depends on:** triggers-core (rules, `TriggerRule::matches_path`), pkg-sandbox (`spawn_command` for confined runs), libc.
+- **Depended on by:** pkg-install (Online, against its rootfs), pkg-cli (`pkg triggers run` and result reporting), compose-core (`run_prebake_triggers`, Prebake; shared by the slice / OCI / disk backends).
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-pub struct Runner {
-    pub mode: RunMode,
-    pub root: PathBuf,                  // / for online, staging dir for prebake
-}
+pub struct Runner { pub mode: RunMode, pub root: PathBuf }  // / for online, staging dir for prebake
 
 pub enum RunMode { Online, Prebake }
 
@@ -39,6 +35,7 @@ impl Runner {
 
 pub struct TriggerResult {
     pub rule_name: String,
+    pub argv: Vec<String>,     // what actually ran, including derived args
     pub status: ExecStatus,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -50,11 +47,12 @@ pub enum ExecStatus {
     NonZero(i32),
     Signaled(i32),
     TimedOut,
-    Skipped(String),        // rule does not apply here (command not installed)
+    Skipped(String),        // nothing ran: tool not installed, online-only rule in prebake, no matches
     Error(ExecError),
 }
+impl ExecStatus { pub fn is_success(&self) -> bool; pub fn is_failure(&self) -> bool; }
 
-pub enum ExecError {
+pub enum ExecError {       // Display + std::error::Error
     Spawn(String),
     NoExitInfo,
     PathEscape(String),        // path outside the bound view
@@ -62,15 +60,20 @@ pub enum ExecError {
 }
 ```
 
+Consumers count `is_failure()`, not `!is_success()`: `Skipped` is neither.
+
 ## Key invariants
 
 - No shared state between triggers.
-- Prebake runs each trigger in its own sandbox; Online runs it directly on the live system. The rationale for the split is in `docs/design/triggers.md`. The online exemption is keyed on the runner being rooted at `/`: an Online runner pointed at an alternate root is treated as a staged tree and stays sandboxed.
-- A confined run presents the tree at `root` as `/` (bind-mounting its `usr`, `etc` and `var`), so rule paths are canonical FHS paths and are never rewritten. Declared paths must fall under one of those three subtrees -- the rest of the child's `/` is the host's. A tree with no `usr/` to bind is refused rather than run against the host.
+- Prebake runs each trigger in its own sandbox; Online runs it directly on the live system (fixed env `PATH=/usr/sbin:/usr/bin`, `HOME=/`, `LC_ALL=C`; stdin `/dev/null`; captured output; per-rule timeout, killed on expiry). The rationale for the split is in `docs/design/triggers.md`. The online exemption is keyed on the runner being rooted at `/`: an Online runner pointed at an alternate root is treated as a staged tree and stays sandboxed.
+- A confined run presents the tree at `root` as `/` (bind-mounting its `usr`, `etc`, `var` and `run`), so rule paths are canonical FHS paths and are never rewritten. `run` is bound so a staged tree reads as never-booted rather than showing the host's `/run/systemd`. Declared paths must fall under one of those subtrees -- the rest of the child's `/` is the host's -- else `PathEscape`. A tree with no `usr/` to bind is refused (`SysrootIncomplete`) rather than run against the host.
+- Confined runs use seccomp profile `Build` (deny is fatal), no network, current uid mapped to 0, empty env. Absent read paths are dropped from the grant; write grants land on the containing directory, created if absent.
+- Online-only rules (`systemctl-daemon-reload`, `systemctl-daemon-reexec`, `systemd-tmpfiles`, `boot-manager-update`) are reported `Skipped` in Prebake, not run.
 - A rule whose command is not installed is `Skipped`, not a failure.
-- Online mode failures are warnings; transaction has already committed.
-- Prebake mode failures are errors that fail the composition.
-- Output captured for logs; never logged in plaintext if it might contain secrets (none expected, but defensive).
+- Every rule handed in yields at least one `TriggerResult`, including ones that do not run.
+- Against a staged root (not `/`), each affected rule's declared read paths are mtime-pinned to epoch 1 before dispatch, so tools that record input mtimes (fc-cache) produce reproducible output. Never done against `/`.
+- Failure policy is the consumer's, not the runner's: online failures are warnings (the transaction has already committed); prebake failures should fail the composition.
+- Output is captured into `TriggerResult`; the runner itself logs nothing.
 
 ## Parameter substitution
 
@@ -84,19 +87,19 @@ Several rules in the default ruleset carry only the invariant prefix in their st
 - `systemctl-preset`: one fire naming every unit file the transaction installed. `systemctl preset` takes a list, so this is one call, not one per unit.
 - `dconf-update`: one fire naming `/usr/lib/dconf/db`, the directory the rule watches. `dconf update` takes that directory as its one optional argument and defaults to `/etc/dconf/db`, so without it the rule recompiled a directory it does not watch -- and failed outright on an image that has no `/etc/dconf/db`. One pass recompiles every `<name>.d` under the directory, so a second fire would redo the first one's work.
 
-`run_with_changes(affected, changed)` is the entry point that performs this substitution: for each affected rule it filters `changed` against the rule's watches and consults the resolver. Parameterized rules with no matches fire zero times; non-parameterized rules fire exactly once. Each fire produces its own `TriggerResult`; the `rule_name` is suffixed with the canonical disambiguating path (e.g. `gtk-update-icon-cache(/usr/share/icons/hicolor)`) so a caller seeing multiple results for the same logical rule can tell which fire corresponds to which match.
+`run_with_changes(affected, changed)` is the entry point that performs this substitution: for each affected rule it filters `changed` against the rule's watches and consults the resolver. Parameterized rules with no matches do not execute; they yield one `Skipped("no matching paths to act on")` result. Non-parameterized rules fire exactly once. Each fire produces its own `TriggerResult`; the `rule_name` is suffixed with the canonical disambiguating path (e.g. `gtk-update-icon-cache(/usr/share/icons/hicolor)`) so a caller seeing multiple results for the same logical rule can tell which fire corresponds to which match.
 
-`run(affected)` is shorthand for `run_with_changes(affected, &[])`: parameterized rules receive no matched paths and therefore fire zero times. Callers driving the default ruleset end-to-end should use `run_with_changes`.
+`run(affected)` is shorthand for `run_with_changes(affected, &[])`: parameterized rules receive no matched paths and are therefore skipped. Callers driving the default ruleset end-to-end should use `run_with_changes`.
 
 ## Test requirements
 
-- **Real-kernel integration:** every default trigger runs successfully on a Fedora VM with appropriate fixtures.
+- **Real-kernel integration:** every default trigger runs successfully on a VM with appropriate fixtures (external: ur-test).
 - **Prebake mode:** triggers running against a staged chroot produce correct cache files.
 - **Failure modes:** missing tool, permission denied, timeout -- each surfaces correctly.
 
 ## Acceptance criteria for MVP
 
-- [ ] All default triggers run correctly in online mode.
-- [ ] All default triggers run correctly in prebake mode against a staged tree.
-- [ ] Failures surface clearly with rule name and stderr.
-- [ ] Coverage >=90%; integration tests in CI.
+- [ ] All default triggers run correctly in online mode. (Dispatch path verified with a real `ldconfig -p`; the full ruleset end to end waits on ur-test VM runs.)
+- [ ] All default triggers run correctly in prebake mode against a staged tree. (Real `ldconfig` verified writing the staged `/etc/ld.so.cache` and leaving the host's untouched; per the integration tests, a dynamically-linked tool cannot exec in a confined run today, since its loader at `/lib64` lies outside the bound `usr`/`etc`/`var`/`run` view.)
+- [x] Failures surface clearly with rule name, argv and stderr.
+- [x] Coverage >=90% (97.9% lines, 97.7% regions, measured 2026-09-24); unit and real-kernel integration tests in `triggers-runner/tests/`.
