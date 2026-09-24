@@ -1,9 +1,4 @@
-//! Key ID derivation.
-//!
-//! Per TUF, a keyid is the SHA-256 of the canonical-JSON encoding of the Key
-//! object (`{keytype, scheme, keyval}`), hex-encoded. Same key produces the
-//! same id everywhere, which is what lets `roles[name].keyids` cross-reference
-//! `keys` without baking ordering into the format.
+//! A keyid is the hex SHA-256 of the key's canonical JSON (TUF).
 
 use sha2::Digest;
 

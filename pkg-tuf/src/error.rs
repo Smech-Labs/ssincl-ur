@@ -37,7 +37,7 @@ pub enum Error {
         role: &'static str,
         got: u32,
         threshold: u32,
-        /// One "<keyid prefix>: <reason>" per signature that did not count.
+        /// One `"<keyid prefix>: <reason>"` per signature that did not count.
         rejected: Vec<String>,
     },
 

@@ -1,22 +1,6 @@
-//! Which `pkg-meta` targets a repo calls current.
-//!
-//! `targets.json` used to answer this directly, by carrying one entry per
-//! current `N-V-R`. That put the whole distribution on the update hot path --
-//! 20,139 of Common's 20,143 entries, 4.25 MiB, none of which a client
-//! resolving a pin ever reads -- so the map moved out into `current.json`, a
-//! single hash-pinned target, exactly as `archive.json` did for history. See
-//! `docs/design/repo.md`, "`current.json`".
-//!
-//! Every reader of the current set has to ask the same question through the
-//! same rule, or they disagree about what the repo published. The rule is one
-//! line: `current.json` when the repo pins one, else the `pkgs/` entries in
-//! `targets.json`. The fallback is what a repo whose producer predates the
-//! split still answers with, and what every repo answers with during the
-//! transition, when the entries are written to both.
-//!
-//! Pure on purpose. This crate does no file IO, and a caller reaching the
-//! bytes over HTTP does not read them the way one reading a directory does --
-//! so the caller fetches, and this decides.
+//! Which `pkg-meta` targets a repo calls current: `current.json` when
+//! `targets.json` pins one, else the `pkgs/` entries of a repo from before the
+//! split. See `docs/design/repo.md`, "`current.json`".
 
 use std::collections::BTreeMap;
 

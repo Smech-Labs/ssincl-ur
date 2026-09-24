@@ -1,23 +1,5 @@
-//! Canonical JSON serialization for TUF signing.
-//!
-//! Per the TUF spec, the bytes that get signed for a metadata role are the
-//! canonical-JSON encoding of the `signed` object. Canonical JSON:
-//!
-//! - Object keys are sorted lexicographically by code point.
-//! - No insignificant whitespace.
-//! - Strings escape only `\"` and `\\`; all other UTF-8 passes through.
-//! - Numbers are integers only; floats are rejected.
-//! - UTF-8 output.
-//!
-//! We canonicalize via `serde_json::Value` and walk the tree explicitly.
-//! Key order is enforced by sorting at encode time inside `write_value`
-//! rather than relying on `serde_json::Map`'s underlying type: cargo
-//! feature unification is global, and any crate anywhere in the
-//! workspace graph that turns on `serde_json/preserve_order` would
-//! flip `Map<String, Value>` to `IndexMap` and silently break the
-//! canonical-key-order requirement. Explicit sorting makes the encoder
-//! robust against that feature graph regardless of who downstream
-//! pulls what in.
+//! Canonical JSON for TUF signing: keys sorted by code point, no whitespace,
+//! integers only, strings escaping only `\"` and `\\`.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -59,15 +41,8 @@ fn write_value(out: &mut Vec<u8>, v: &Value) -> Result<(), Error> {
             out.push(b']');
         }
         Value::Object(map) => {
-            // Sort keys explicitly here rather than relying on
-            // serde_json::Map's underlying type being BTreeMap. Cargo
-            // feature unification is global: any crate anywhere in
-            // the workspace graph that turns on
-            // serde_json/preserve_order flips Map<String, Value> to
-            // IndexMap (insertion-ordered), which would silently
-            // produce non-canonical bytes here. Sorting in the
-            // encoder makes the output robust regardless of which
-            // feature graph is active downstream.
+            // Sorted here: serde_json/preserve_order anywhere in the build
+            // graph would make Map insertion-ordered.
             let mut entries: Vec<(&String, &Value)> = map.iter().collect();
             entries.sort_by(|a, b| a.0.cmp(b.0));
             out.push(b'{');

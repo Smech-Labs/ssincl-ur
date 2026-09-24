@@ -1,9 +1,4 @@
-//! TUF role data structures.
-//!
-//! Four roles, each carrying its own metadata and a fixed `_type` discriminator
-//! per the TUF spec. The on-disk format is JSON; this module defines the typed
-//! representation that `parse` deserializes into and that `canonical_json`
-//! serializes back out for signing.
+//! TUF role bodies, as parsed from JSON and re-encoded for signing.
 
 use std::collections::BTreeMap;
 
@@ -147,17 +142,13 @@ impl Root {
     }
 }
 
-// No `Eq`: `custom` is an opaque `serde_json::Value`, which is not `Eq`
-// (it can hold floats). Nothing keys a map on `TargetFile`/`Targets` or
-// requires an `Eq` bound, so `PartialEq` is sufficient.
+// No `Eq`: `custom` is a `serde_json::Value`, which can hold floats.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TargetFile {
     pub length: u64,
     #[serde(deserialize_with = "crate::de::unique_btreemap")]
     pub hashes: BTreeMap<String, String>,
-    /// TUF-spec opaque per-target metadata. Omitted from the signed
-    /// bytes when absent, so targets that carry no custom serialize
-    /// byte-identically to before this field existed.
+    /// Opaque per-target metadata; omitted from the signed bytes when absent.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub custom: Option<serde_json::Value>,
 }

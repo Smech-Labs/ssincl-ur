@@ -1,22 +1,7 @@
-//! Chain verification for `root -> timestamp -> snapshot -> targets`.
-//!
-//! The trust anchor is `root` (passed in already-trusted). Each subsequent
-//! role is parsed from raw bytes, signature-verified against `root`'s
-//! per-role keys and threshold, and then cross-checked against the parent
-//! role's meta entry for that filename:
-//!
-//! - `timestamp.meta["snapshot.json"]` must agree with `snapshot.version`
-//!   (and length/hashes when those are present in the meta entry).
-//! - `snapshot.meta["targets.json"]` must agree with `targets.version`
-//!   (and length/hashes when those are present in the meta entry).
-//!
-//! These bindings are what defeat mix-and-match: an attacker who substitutes
-//! a different signed snapshot or targets file fails the version (or hash)
-//! check even though the substitute is itself a valid signed object.
-//!
-//! Freshness (expiry against wall-clock) and rollback resistance against a
-//! previously-trusted state are out of scope for this function -- they live
-//! in separate, caller-driven checks.
+//! Verifies `root -> timestamp -> snapshot -> targets`. Each parent's meta
+//! entry must bind the child's version, and its length and hashes when given;
+//! that binding is what defeats mix-and-match. Expiry and rollback are the
+//! caller's checks.
 
 use std::collections::BTreeMap;
 

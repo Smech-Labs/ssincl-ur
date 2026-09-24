@@ -1,11 +1,6 @@
-//! Signed envelope: a `signed` body plus a list of detached signatures.
-//!
-//! Per TUF, every metadata file is shaped as
-//! `{ "signed": <role>, "signatures": [{"keyid": ..., "sig": ...}, ...] }`.
-//! The signed bytes are the canonical-JSON encoding of `signed` alone, so the
-//! envelope can carry any number of signatures without changing what each one
-//! covers -- this is what makes threshold-N additive: signers can be appended
-//! after the fact without re-emitting the body.
+//! A `signed` body plus detached signatures. Each signature covers the
+//! canonical JSON of `signed` alone, so signers can be appended without
+//! re-emitting the body.
 
 use serde::{Deserialize, Serialize};
 

@@ -1,7 +1,4 @@
-//! Shared hash helpers for chain meta-binding and target-blob verification.
-//!
-//! The set of supported algorithms is intentionally small: today only SHA-256.
-//! New algorithms get added here, not duplicated across call sites.
+//! The one place hash algorithms are implemented; only SHA-256 today.
 
 use std::collections::BTreeMap;
 

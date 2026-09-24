@@ -1,15 +1,5 @@
-//! Freshness checks for TUF roles.
-//!
-//! TUF spec mandates `expires` in the strict RFC 3339 / ISO 8601 form
-//! `YYYY-MM-DDTHH:MM:SSZ` (UTC, no fractional seconds, no offset). We parse
-//! that exact shape into a `SystemTime` so the comparison against the caller's
-//! "now" instant is just an integer compare.
-//!
-//! The wall-clock is intentionally an explicit input: this module never reads
-//! `SystemTime::now()` itself. Callers pass `SystemTime::now()` in production
-//! and a fixed instant in tests. That keeps freshness checks reproducible and
-//! lets us test the boundary cases ("exactly at expiry", "one second past")
-//! without sleeping.
+//! Parses the strict `YYYY-MM-DDTHH:MM:SSZ` form TUF mandates. The caller
+//! passes `now`, so expiry boundaries are testable without sleeping.
 
 use std::time::{Duration, SystemTime};
 

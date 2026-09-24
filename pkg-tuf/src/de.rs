@@ -1,20 +1,7 @@
-//! Deserialization helpers for TUF role maps.
-//!
-//! `serde_json` by default silently accepts duplicate keys in a JSON
-//! object and resolves them by taking the last value -- a classic TUF
-//! "ambiguous parse" attack vector. A malicious producer can ship
-//! `{"targets": {good}, "targets": {bad}}` where different parsers (or
-//! even the same parser at different times) may resolve the duplicate
-//! differently. Every `BTreeMap<String, _>` field exposed on a role
-//! body is keyed by attacker-controlled strings, so each needs the
-//! same defense.
-//!
-//! `unique_btreemap` and `unique_btreemap_opt` are
-//! `#[serde(deserialize_with = ...)]` shims that walk the JSON map via
-//! a custom visitor and refuse to insert the same key twice. The
-//! refusal surfaces as `Error::Json` with a `"duplicate key: ..."`
-//! message; the canonical signing bytes never reach the duplicate
-//! semantics in the first place.
+//! `serde_json` keeps the last of duplicate keys, so two parsers could read one
+//! document differently. These shims refuse duplicates in every role map keyed
+//! by attacker-controlled strings. `TargetFile.custom` is an opaque `Value`
+//! and is not checked.
 
 use std::collections::BTreeMap;
 use std::fmt;
