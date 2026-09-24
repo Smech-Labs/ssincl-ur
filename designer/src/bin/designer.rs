@@ -2915,21 +2915,27 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
             (0usize, 0usize, 0usize, 0usize);
         for row in &rows {
             let name = &row.recipe_name;
-            let recipe_dir = registry_root.join("recipes").join(name);
-            let recipe_toml = recipe_dir.join("recipe.toml");
-            let current_sha = if recipe_toml.is_file() {
-                designer::promote::source_sha_set(&recipe_toml).ok()
-            } else {
-                None
+            let recipe_dir = match designer::license_scan::recipe_dir_for_sources(
+                &journal,
+                &registry_root,
+                name,
+                &row.source_sha256s,
+            ) {
+                Ok(Some(dir)) => dir,
+                Ok(None) => {
+                    skipped += 1;
+                    println!(
+                        "  {name:<24} skipped (no canonical or candidate recipe has \
+                         these sources any more; a newer version is scanned on its own)"
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    failed += 1;
+                    println!("  {name:<24} lookup ERROR: {e}");
+                    continue;
+                }
             };
-            if current_sha.as_deref() != Some(row.source_sha256s.as_str()) {
-                skipped += 1;
-                println!(
-                    "  {name:<24} skipped (sources changed since this scan; \
-                     the normal gap path re-scans the new sha-set)"
-                );
-                continue;
-            }
             match client.scan_recipe_sources(&recipe_dir, &dirs.work) {
                 Ok(outcome) => {
                     let (status, review_reason) =

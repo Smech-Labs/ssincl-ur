@@ -929,6 +929,22 @@ impl Journal {
         Ok(rows)
     }
 
+    /// Every target named `name`, in any state and closure, newest
+    /// first. The license rescan looks through their candidate recipes
+    /// for the one whose sources a verdict was recorded against.
+    pub fn list_targets_by_name(&self, name: &str) -> Result<Vec<Target>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
+                    blocked_on, recipe_path, created_at, updated_at, origin, cause, plan_id \
+             FROM targets WHERE name = ?1 \
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![name], row_to_target)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Find the lowest-topo-rank pending target in this closure.
     /// The design loop picks the next leaf to attempt here.
     pub fn next_pending_target(&self, closure_id: &ClosureId) -> Result<Option<Target>, Error> {

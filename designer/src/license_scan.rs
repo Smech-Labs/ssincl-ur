@@ -91,6 +91,37 @@ pub fn verdict(outcome: &ScanRunOutcome) -> (LicenseScanStatus, Option<String>) 
     }
 }
 
+/// The recipe directory whose `[[source]]` sha-set is exactly
+/// `sha_set`: the canonical copy under `registry_root` first, then the
+/// candidate recipe of any target of that name. A needs_review verdict
+/// is usually a candidate's -- the pre-build gate scans a closure's
+/// candidate long before it reaches the registry -- so looking only at
+/// the canonical tree skips every open review item for a new version.
+/// None when no recipe on disk has those sources any more.
+pub fn recipe_dir_for_sources(
+    journal: &Journal,
+    registry_root: &Path,
+    name: &str,
+    sha_set: &str,
+) -> Result<Option<PathBuf>, Error> {
+    let matches = |dir: &Path| {
+        let toml = dir.join("recipe.toml");
+        toml.is_file() && source_sha_set(&toml).ok().as_deref() == Some(sha_set)
+    };
+    let canonical = registry_root.join("recipes").join(name);
+    if matches(&canonical) {
+        return Ok(Some(canonical));
+    }
+    for t in journal.list_targets_by_name(name)? {
+        if let Some(p) = t.recipe_path.map(PathBuf::from) {
+            if matches(&p) {
+                return Ok(Some(p));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// One recipe's place in a backfill pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackfillOutcome {
@@ -801,6 +832,52 @@ mod tests {
             recipe_path: None,
         })
         .unwrap()
+    }
+
+    fn recipe_with_source(dir: &Path, sha: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!(
+                "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n\
+                 [[source]]\nurl = \"https://e.invalid/x.tgz\"\nsha256 = \"{sha}\"\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_verdict_is_traced_to_the_canonical_or_candidate_recipe_with_its_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let root = tmp.path().join("canon");
+        let (old, new) = ("a".repeat(64), "b".repeat(64));
+        recipe_with_source(&root.join("recipes").join("mesa"), &old);
+        let cand = tmp.path().join("cand/mesa");
+        recipe_with_source(&cand, &new);
+        let closure = j
+            .insert_closure(&NewClosure { name: "c".into(), spec_path: String::new() })
+            .unwrap();
+        j.insert_target(&NewTarget {
+            closure_id: closure,
+            name: "mesa".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: Some(cand.display().to_string()),
+        })
+        .unwrap();
+
+        let sha = |dir: &Path| source_sha_set(&dir.join("recipe.toml")).unwrap();
+        let canon_sha = sha(&root.join("recipes/mesa"));
+        let cand_sha = sha(&cand);
+        assert_ne!(canon_sha, cand_sha);
+        assert_eq!(
+            recipe_dir_for_sources(&j, &root, "mesa", &canon_sha).unwrap(),
+            Some(root.join("recipes/mesa"))
+        );
+        assert_eq!(recipe_dir_for_sources(&j, &root, "mesa", &cand_sha).unwrap(), Some(cand));
+        assert_eq!(recipe_dir_for_sources(&j, &root, "mesa", &"c".repeat(64)).unwrap(), None);
+        assert_eq!(recipe_dir_for_sources(&j, &root, "other", &cand_sha).unwrap(), None);
     }
 
     #[test]
