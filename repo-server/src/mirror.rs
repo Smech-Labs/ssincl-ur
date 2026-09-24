@@ -458,6 +458,13 @@ impl Mirror {
             };
             let root = pkg_tuf::verify_root(&bytes, trusted.as_ref())
                 .map_err(|e| MirrorError::Chain(format!("{name}: {e}")))?;
+            // verify_root checks succession only from hop 2 on.
+            if root.version != n {
+                return Err(MirrorError::Chain(format!(
+                    "{name} declares version {}",
+                    root.version
+                )));
+            }
             trusted = Some(root);
             roots.push((name, bytes));
         }

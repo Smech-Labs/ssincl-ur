@@ -343,6 +343,23 @@ fn a_repo_without_write_once_names_is_refused() {
 }
 
 #[test]
+fn a_root_file_declaring_another_version_is_refused() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    let path = f.src.join("metadata/1.root.json");
+    let mut root = pkg_tuf::Signed::<pkg_tuf::Root>::parse(&read(&path)).unwrap().signed;
+    root.version = 5;
+    std::fs::write(&path, f.signer.sign_role(root).unwrap().to_json_bytes().unwrap()).unwrap();
+
+    let err = f.mirror.run(false).unwrap_err();
+    assert!(
+        matches!(&err, MirrorError::Chain(m) if m.contains("1.root.json declares version 5")),
+        "{err}"
+    );
+    assert!(!f.dst.join("metadata/timestamp.json").exists());
+}
+
+#[test]
 fn a_dry_run_writes_nothing() {
     let f = fixture();
     publish(&f.repo, &f.signer, "zlib", "1.3");
