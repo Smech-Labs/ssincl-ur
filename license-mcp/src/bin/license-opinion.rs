@@ -107,15 +107,14 @@ fn run(o: &Opts) -> Result<(), String> {
     )?;
     let license = connect(&o.socket, o.token_file.as_ref(), "license-token", "/license/v1/corpus_stats")?;
 
-    let scans = designer.call(&Call {
+    let all = designer.call(&Call {
         method: "GET",
-        path: "/designer/v1/license-scans?status=needs_review".into(),
+        path: "/designer/v1/license-scans".into(),
         body: None,
     })?;
     let mut seen = HashSet::new();
     let mut items: Vec<Item> = Vec::new();
-    for s in scans["license_scans"].as_array().into_iter().flatten() {
-        let Some(scan_id) = s["scan_id"].as_str() else { continue };
+    for (recipe, scan_id) in opinion::current_review_scans(&all) {
         let detail = match license.call(&Call {
             method: "GET",
             path: format!("/license/v1/scans/{scan_id}"),
@@ -123,7 +122,7 @@ fn run(o: &Opts) -> Result<(), String> {
         }) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("license-opinion: scan {scan_id} ({}): {e}", s["recipe"]);
+                eprintln!("license-opinion: scan {scan_id} ({recipe}): {e}");
                 continue;
             }
         };

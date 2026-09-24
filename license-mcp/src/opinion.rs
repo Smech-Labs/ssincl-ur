@@ -87,6 +87,34 @@ pub fn collect_items(scan: &Value, seen: &mut HashSet<String>) -> Vec<Item> {
     out
 }
 
+/// The needs_review scans worth reading, from designer's full
+/// `license-scans` list: each recipe's newest scan only, and only when
+/// that one is needs_review. An older verdict on sources a newer scan
+/// has replaced will never be promoted; reading it is money spent on a
+/// version nobody ships. Returns (recipe, scan_id), newest first.
+pub fn current_review_scans(all: &Value) -> Vec<(String, String)> {
+    let rows: Vec<&Value> = all["license_scans"].as_array().into_iter().flatten().collect();
+    let mut newest: std::collections::HashMap<&str, &Value> = std::collections::HashMap::new();
+    for r in &rows {
+        let name = r["recipe"].as_str().unwrap_or("");
+        let at = r["attached_at"].as_str().unwrap_or("");
+        match newest.get(name) {
+            Some(n) if n["attached_at"].as_str().unwrap_or("") >= at => {}
+            _ => {
+                newest.insert(name, r);
+            }
+        }
+    }
+    let mut out: Vec<(&str, &Value)> = newest
+        .into_iter()
+        .filter(|(_, r)| r["status"] == "needs_review")
+        .collect();
+    out.sort_by(|a, b| b.1["attached_at"].as_str().cmp(&a.1["attached_at"].as_str()));
+    out.into_iter()
+        .filter_map(|(name, r)| Some((name.to_string(), r["scan_id"].as_str()?.to_string())))
+        .collect()
+}
+
 /// The reader's standing instructions.
 pub const SYSTEM_PROMPT: &str = "\
 You review license evidence for a Linux distribution's compliance \
@@ -257,6 +285,22 @@ mod tests {
             { "id": "U7", "label": "p/w.c", "occurrences": 1, "resolved_at": null, "opinion": null,
               "snippet": "/* This file is in the public domain. */" }
         ]})
+    }
+
+    #[test]
+    fn only_a_recipes_newest_scan_is_read() {
+        let all = json!({ "license_scans": [
+            { "recipe": "mesa", "scan_id": "S1", "status": "needs_review", "attached_at": "2026-07-29" },
+            { "recipe": "mesa", "scan_id": "S2", "status": "auto", "attached_at": "2026-09-01" },
+            { "recipe": "gvfs", "scan_id": "S3", "status": "needs_review", "attached_at": "2026-09-11" },
+            { "recipe": "gvfs", "scan_id": "S4", "status": "needs_review", "attached_at": "2026-08-01" },
+            { "recipe": "zlib", "scan_id": "S5", "status": "resolved", "attached_at": "2026-09-20" },
+            { "recipe": "figlet", "scan_id": "S6", "status": "needs_review", "attached_at": "2026-08-30" }
+        ]});
+        assert_eq!(
+            current_review_scans(&all),
+            [("gvfs".to_string(), "S3".to_string()), ("figlet".to_string(), "S6".to_string())]
+        );
     }
 
     #[test]
