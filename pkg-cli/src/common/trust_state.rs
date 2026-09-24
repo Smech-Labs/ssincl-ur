@@ -87,17 +87,34 @@ pub fn load(url: &str, root_path: &Path) -> Option<TrustedVersions> {
 /// commands can overlap, the later one having started before the repo rolled;
 /// taking the max means the loser of that race cannot lower the floor.
 ///
+/// Except across a root rotation: a client that followed one compared against
+/// `floor`, the held floor with any role whose keys the rotation replaced
+/// reset (TUF 5.3.11), and that is what gets raised. Taking the max against
+/// the old floor would put a stolen key's fast-forwarded versions straight
+/// back. A report made under an older root than the one on disk is stale and
+/// dropped for the same reason.
+///
 /// Best-effort by construction: see the module note.
-pub fn record(url: &str, root_path: &Path, seen: TrustedVersions) {
+pub fn record(
+    url: &str,
+    root_path: &Path,
+    seen: TrustedVersions,
+    floor: Option<TrustedVersions>,
+) {
     let Some(path) = path(url, root_path) else {
         return;
     };
     let held = load(url, root_path).unwrap_or_default();
+    let base = match seen.root.cmp(&held.root) {
+        std::cmp::Ordering::Less => return,
+        std::cmp::Ordering::Equal => held,
+        std::cmp::Ordering::Greater => floor.unwrap_or(held),
+    };
     let merged = TrustedVersions {
-        root: held.root.max(seen.root),
-        timestamp: held.timestamp.max(seen.timestamp),
-        snapshot: held.snapshot.max(seen.snapshot),
-        targets: held.targets.max(seen.targets),
+        root: base.root.max(seen.root),
+        timestamp: base.timestamp.max(seen.timestamp),
+        snapshot: base.snapshot.max(seen.snapshot),
+        targets: base.targets.max(seen.targets),
     };
     if merged == held && path.exists() {
         return;
@@ -157,7 +174,7 @@ mod tests {
         set_root(tmp.path());
         let anchor = Path::new("/etc/pkg/trust/Base.root.json");
         assert_eq!(load("http://repo.example/Base", anchor), None);
-        record("http://repo.example/Base", anchor, versions(1, 42, 42, 40));
+        record("http://repo.example/Base", anchor, versions(1, 42, 42, 40), None);
         assert_eq!(
             load("http://repo.example/Base", anchor),
             Some(versions(1, 42, 42, 40))
@@ -174,8 +191,7 @@ mod tests {
         record(
             "http://repo.example/Base",
             Path::new("/a.json"),
-            versions(1, 9, 9, 9),
-        );
+            versions(1, 9, 9, 9), None);
         assert_eq!(load("http://repo.example/Base", Path::new("/b.json")), None);
     }
 
@@ -187,8 +203,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
         let anchor = Path::new("/anchor.json");
-        record("u", anchor, versions(1, 42, 42, 40));
-        record("u", anchor, versions(1, 43, 0, 0));
+        record("u", anchor, versions(1, 42, 42, 40), None);
+        record("u", anchor, versions(1, 43, 0, 0), None);
         assert_eq!(load("u", anchor), Some(versions(1, 43, 42, 40)));
     }
 
@@ -200,8 +216,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
         let anchor = Path::new("/anchor.json");
-        record("u", anchor, versions(1, 50, 50, 50));
-        record("u", anchor, versions(1, 49, 49, 49));
+        record("u", anchor, versions(1, 50, 50, 50), None);
+        record("u", anchor, versions(1, 49, 49, 49), None);
         assert_eq!(load("u", anchor), Some(versions(1, 50, 50, 50)));
     }
 
@@ -213,7 +229,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
         let anchor = Path::new("/anchor.json");
-        record("u", anchor, versions(1, 7, 7, 7));
+        record("u", anchor, versions(1, 7, 7, 7), None);
         std::fs::write(path("u", anchor).unwrap(), b"{not json").unwrap();
         assert_eq!(load("u", anchor), None);
     }
@@ -228,7 +244,33 @@ mod tests {
         let not_a_dir = tmp.path().join("file");
         std::fs::write(&not_a_dir, b"").unwrap();
         set_root(&not_a_dir);
-        record("u", Path::new("/anchor.json"), versions(1, 1, 1, 1));
+        record("u", Path::new("/anchor.json"), versions(1, 1, 1, 1), None);
         assert_eq!(load("u", Path::new("/anchor.json")), None);
+    }
+
+    // A clerk rotation reset the timestamp and snapshot floors a stolen key
+    // had raised. The record must keep the reset, not max it away.
+    #[test]
+    fn a_rotation_rebases_the_floor_instead_of_raising_it() {
+        let _g = guard();
+        let tmp = tempfile::tempdir().unwrap();
+        set_root(tmp.path());
+        let anchor = Path::new("/anchor.json");
+        record("u", anchor, versions(1, 1_000_000, 1_000_000, 40), None);
+        record("u", anchor, versions(2, 12, 12, 41), Some(versions(1, 0, 0, 40)));
+        assert_eq!(load("u", anchor), Some(versions(2, 12, 12, 41)));
+    }
+
+    // A command still on the pre-rotation root finishing last must not
+    // restore the floors the rotation dropped.
+    #[test]
+    fn a_report_under_an_older_root_is_dropped() {
+        let _g = guard();
+        let tmp = tempfile::tempdir().unwrap();
+        set_root(tmp.path());
+        let anchor = Path::new("/anchor.json");
+        record("u", anchor, versions(2, 12, 12, 41), None);
+        record("u", anchor, versions(1, 1_000_000, 1_000_000, 40), None);
+        assert_eq!(load("u", anchor), Some(versions(2, 12, 12, 41)));
     }
 }

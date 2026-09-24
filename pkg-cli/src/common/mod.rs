@@ -1184,7 +1184,7 @@ pub fn record_trusted_versions() {
         if seen == pkg_fetch_blob::TrustedVersions::default() {
             continue;
         }
-        trust_state::record(url, root_path, seen);
+        trust_state::record(url, root_path, seen, client.effective_floor());
     }
 }
 
