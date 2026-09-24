@@ -18,14 +18,14 @@
 //! verify_root(&[u8], previous: Option<&Root>) -> Result<Root, Error>
 //! verify_chain(&Root, ts: &[u8], ss: &[u8], tg: &[u8]) -> Result<Verified, Error>
 //! validate_snapshot(tg: &[u8], ss: &[u8], ts: &[u8]) -> Result<(), Error>
+//! verify_target(&TargetFile, blob: &[u8]) -> Result<(), Error>
+//! check_not_expired(&T, now) / check_no_rollback(&T, &T) / role_keys_changed
+//! current_set(&Targets, Option<&[u8]>) / parse_target_map(&[u8])
 //! ```
 //!
-//! Freshness (expiry against wall-clock) and rollback resistance against a
-//! previously-trusted state are exposed as separate, narrower primitives in
-//! `expiry` and `rollback` rather than baked into `verify_chain`. The chain
-//! check answers "are these four bytes a self-consistent signed set?"; the
-//! freshness and rollback checks answer "given trusted state plus a clock,
-//! is this set the right one to act on?". Composition is the caller's job.
+//! Expiry and rollback are separate from `verify_chain`: the chain answers
+//! whether four files are a self-consistent signed set, and the caller,
+//! holding trusted state and a clock, decides whether to act on it.
 
 pub mod canonical_json;
 mod chain;

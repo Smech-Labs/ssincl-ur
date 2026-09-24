@@ -4,24 +4,36 @@ spec = "docs/components/pkg-tuf.md"
 progress_pct = 96
 last_updated = "2026-09-24"
 notes = """
-2026-09-24: the three MAJORs from the pre-release review
-(review-reports/2026-09-24/pkg-tuf/SECURITY.md S1-S3).
-S1: a keyid alias via hex case (the same key as "ab.." and "AB..", each
-with a correctly derived keyid) counted one signature twice.
-check_ed25519 now requires lowercase hex and returns the key bytes, and
-verify_role counts signers by key bytes. A role that declares a
-malformed key now fails hard instead of skipping that key.
-S2: verify_root(bytes, Some(prev)) now requires version == prev + 1
-(RootVersionNotSuccessor). A replayed older root no longer re-verifies.
-S3: role_keys_changed(old, new, role) says when a root rotation must
-discard a trusted rollback floor (TUF 5.3.11).
+2026-09-24: all 20 items from the pre-release review
+(review-reports/2026-09-24/pkg-tuf/), except F3, which is docs-lane.
+Security: S1 hex-case keyid alias; S2 root version succession
+(RootVersionNotSuccessor); S3 role_keys_changed for TUF 5.3.11 floor
+resets; S4 small-order and off-curve keys refused in check_ed25519
+(which now returns the validated pkg_sign::PublicKey); S5
+CurrentMapMissing when targets pins a current.json nobody supplied;
+S6 de.rs doc names TargetFile.custom as unchecked.
+Behavior tightenings, deliberate: a role declaring a malformed key
+fails hard; parse_target_map refuses duplicate keys, unknown fields and
+any schema but 1. Nothing on ur-build or the public repo trips either.
+ThresholdNotMet now carries `rejected` (why each signature did not
+count). NotUtf8 and InvalidSignatureEncoding are gone.
+T6 found timestamp_signature_failure_stops_the_chain never corrupted a
+signature (it renamed "keyid"); fixed.
 Handoffs to other lanes, not done here:
-pkg-fetch-blob and pkg-cli must reset their floors using
-role_keys_changed, before the root/clerk split goes live.
-repo-server mirror.rs and dispatch-tui verify.rs/retract.rs must check
-that 1.root.json declares version 1, because hop 1 has no previous root.
-pkg-sign still uses non-strict Ed25519 verify.
-Crate total: 167 tests.
+- pkg-fetch-blob, pkg-cli: reset rollback floors with role_keys_changed
+  before the root/clerk split goes live.
+- repo-server mirror.rs, dispatch-tui verify.rs/retract.rs: check that
+  1.root.json declares version 1 (hop 1 has no previous root).
+- pkg-sign: verify_strict (TRUST go-live gap 7).
+- test-fuzz: parse-only harnesses for Signed<Timestamp|Snapshot|Targets>
+  and parse_target_map.
+- docs: docs/components/pkg-tuf.md still describes the planned API (F3);
+  docs/design/repo.md should say readers refuse an unknown target-map
+  schema.
+- dispatch-tui: tests/services_ops.rs a_deleted_image_is_reported_replaced
+  failed once under a parallel workspace test run (spawn of a
+  just-copied binary) and passed 6 of 6 alone. It looks like ETXTBSY.
+Coverage 98.4% of lines (de.rs 91.9%). Crate total: 188 tests.
 
 2026-09-04: enroll_key + revoke -- the write half of the rotation
 ceremony (TRUST-GO-LIVE-PLAN.md). `enroll_key` authorizes a public key
