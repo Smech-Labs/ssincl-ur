@@ -16471,25 +16471,25 @@
             )
           : h("span", { class: `search-repo-tag ${repoIdClass(hit.repo)}` }, hit.repo)
         : null;
-      if (g.kind === "package") {
-        // Package rows are folded server-side to one per N-V-R; the pinned
-        // one (in its repo's current targets.json) leads each package.
-        const subs = hit.subpkgs || [];
-        return h(
-          "li",
-          { class: hit.pinned ? "search-hit search-pinned" : "search-hit" },
-          h("span", { class: "search-text" }, pkgEl),
-          hit.pinned ? h("span", { class: "search-pin-tag", title: "current pinned version in this repo" }, "pinned") : null,
-          subs.length
-            ? h("span", { class: "search-subpkgs fg-mute", title: subs.join(" ") }, `${subs.length} subpkg${subs.length === 1 ? "" : "s"}`)
-            : null,
-          repoEl,
-        );
-      }
-      return h("li", { class: "search-hit" }, atomEl, h("span", { class: "search-pkg" }, pkgEl), repoEl);
+      // Rows are folded server-side to one per N-V-R (and atom); the pinned
+      // one (in its repo's current targets.json) leads each package.
+      const subs = hit.subpkgs || [];
+      const pinEl = hit.pinned
+        ? h("span", { class: "search-pin-tag", title: "current pinned version in this repo" }, "pinned")
+        : null;
+      const subsEl = subs.length
+        ? h("span", { class: "search-subpkgs fg-mute", title: subs.join(" ") }, `${subs.length} subpkg${subs.length === 1 ? "" : "s"}`)
+        : null;
+      const liClass = hit.pinned ? "search-hit search-pinned" : "search-hit";
+      return g.kind === "package"
+        ? h("li", { class: liClass }, h("span", { class: "search-text" }, pkgEl), pinEl, subsEl, repoEl)
+        : h("li", { class: liClass }, atomEl, h("span", { class: "search-pkg" }, pkgEl), pinEl, subsEl, repoEl);
     }
 
     const facets = data.facets || [];
+    // A capped facet folded only the best-ranked slice of its matches, so its
+    // count is a floor.
+    const facetCountText = (f) => `${f.count}${f.capped ? "+" : ""}`;
 
     if (!kind) {
       // All-kinds: the per-facet count chips as a quick index, then a short
@@ -16514,14 +16514,16 @@
             { class: "search-facet", href: searchHash({ q, kind: f.kind, repo, offset: 0 }) },
             f.label,
             " ",
-            h("span", { class: "search-facet-count fg-mute" }, `(${f.count})`),
+            h("span", { class: "search-facet-count fg-mute" }, `(${facetCountText(f)})`),
           ),
         );
       }
       slot.appendChild(summary);
 
       for (const g of data.groups) {
-        const total = (facets.find((f) => f.kind === g.kind) || {}).count || g.hits.length;
+        const gf = facets.find((f) => f.kind === g.kind) || {};
+        const total = gf.count || g.hits.length;
+        const totalText = gf.count ? facetCountText(gf) : String(total);
         const facetHref = searchHash({ q, kind: g.kind, repo, offset: 0 });
         const sec = h("div", { class: "search-group" });
         sec.appendChild(
@@ -16530,7 +16532,7 @@
             null,
             h("a", { href: facetHref }, g.label),
             " ",
-            h("span", { class: "fg-mute" }, `(${total})`),
+            h("span", { class: "fg-mute" }, `(${totalText})`),
           ),
         );
         const list = h("ul", { class: "search-hits" });
@@ -16543,7 +16545,7 @@
             h(
               "p",
               { class: "search-seeall" },
-              h("a", { href: facetHref }, `see all ${total} ${g.label.toLowerCase()} ->`),
+              h("a", { href: facetHref }, `see all ${totalText} ${g.label.toLowerCase()} ->`),
             ),
           );
         }
@@ -16565,7 +16567,7 @@
         "p",
         { class: "search-meta fg-mute" },
         h("a", { href: searchHash({ q, kind: "", repo, offset: 0 }) }, "all types"),
-        ` / ${scopedLabel}: ${data.total === 0 ? "no hits" : `showing ${from}-${to} of ${data.total}`} -- ${freshness}`,
+        ` / ${scopedLabel}: ${data.total === 0 ? "no hits" : `showing ${from}-${to} of ${data.total}${(facets.find((f) => f.kind === kind) || {}).capped ? "+" : ""}`} -- ${freshness}`,
       ),
     );
 
@@ -16582,7 +16584,7 @@
             },
             f.label,
             " ",
-            h("span", { class: "search-facet-count fg-mute" }, `(${f.count})`),
+            h("span", { class: "search-facet-count fg-mute" }, `(${facetCountText(f)})`),
           ),
         );
       }

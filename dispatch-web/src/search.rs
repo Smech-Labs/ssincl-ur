@@ -57,8 +57,12 @@ pub struct FacetCount {
     pub kind: String,
     /// Human label for the facet.
     pub label: String,
-    /// Uncapped total hits of this kind for the query.
+    /// Rows this facet lists: documents folded per N-V-R, owner-name-only
+    /// matches dropped.
     pub count: u64,
+    /// The kind matched more than `FOLD_CAP` documents, so `count` is a floor.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -111,10 +115,10 @@ const MAX_LIMIT: usize = 500;
 /// enough to surface the most-relevant of each type at a glance without one
 /// large facet burying the rest.
 const PREVIEW_PER_KIND: usize = 5;
-/// Ceiling on raw package documents folded per query. Each N-V-R carries one
-/// document per subpackage per arch, so a bare-prefix query can match
-/// thousands; past this the collapsed list is truncated rather than slow.
-const PACKAGE_FOLD_CAP: usize = 50_000;
+/// Ceiling on raw documents folded per kind per query. A bare-prefix query
+/// can match millions of file rows; past this the best-ranked slice is folded
+/// and the facet is flagged `capped` rather than the request going slow.
+const FOLD_CAP: usize = 20_000;
 
 /// The interactive box is search-as-you-type: a bare term should partial-match
 /// (`harfb` -> `harfbuzz`), so unless the user already typed a trailing `*` we
@@ -168,8 +172,8 @@ pub fn load_search_view(
     let conn = repo_search::open_read_only(db_path)
         .map_err(|e| SearchError::Backend(format!("open {}: {e}", db_path.display())))?;
 
-    // Facet totals: one GROUP BY over the whole match set, uncapped, always
-    // for every kind (the scoped `kind` filter is deliberately not passed).
+    // Raw per-kind document counts, which tell us which kinds to fetch and
+    // whether the fetch below hit its cap.
     let facet_q = Query {
         text: match_text.clone(),
         kinds: Vec::new(),
@@ -177,103 +181,69 @@ pub fn load_search_view(
         limit,
         offset: 0,
     };
-    let facet_counts = match repo_search::count_by_kind(&conn, &facet_q) {
+    let raw_counts = match repo_search::count_by_kind(&conn, &facet_q) {
         Ok(c) => c,
         Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
         Err(e) => return Err(SearchError::Backend(e.to_string())),
     };
-    // Package documents are one per subpackage per arch; the facet shows
-    // N-V-R rows, so fold them once and count what the page will list.
-    let packages = if facet_counts.iter().any(|(k, _)| *k == Kind::Package) {
+
+    // A published document exists once per subpackage per arch, so every
+    // kind is folded to what the page lists before it is counted or paged.
+    let mut pins = PinCache::default();
+    let mut facets: Vec<FacetCount> = Vec::new();
+    let mut folded: Vec<(Kind, Vec<HitView>)> = Vec::new();
+    for (k, key, label) in KINDS {
+        let Some(raw) = raw_counts.iter().find(|(rk, _)| rk == k).map(|(_, n)| *n) else {
+            continue;
+        };
         let q = Query {
             text: match_text.clone(),
-            kinds: vec![Kind::Package],
+            kinds: vec![*k],
             repo: repo.map(str::to_string),
-            limit: PACKAGE_FOLD_CAP,
+            limit: FOLD_CAP,
             offset: 0,
         };
-        match repo_search::search(&conn, &q) {
-            Ok(h) => fold_packages(&h, query),
+        let hits = match repo_search::search(&conn, &q) {
+            Ok(h) => h,
             Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
             Err(e) => return Err(SearchError::Backend(e.to_string())),
+        };
+        let rows = fold_hits(*k, &hits, &match_text, query, &mut pins);
+        if rows.is_empty() {
+            continue;
         }
-    } else {
-        Vec::new()
-    };
-    let facets: Vec<FacetCount> = KINDS
-        .iter()
-        .filter_map(|(k, key, label)| {
-            facet_counts.iter().find(|(fk, _)| fk == k).map(|(_, n)| FacetCount {
-                kind: key.to_string(),
-                label: label.to_string(),
-                count: if *k == Kind::Package { packages.len() as u64 } else { *n },
-            })
-        })
-        .collect();
+        facets.push(FacetCount {
+            kind: key.to_string(),
+            label: label.to_string(),
+            count: rows.len() as u64,
+            capped: raw as usize > FOLD_CAP,
+        });
+        folded.push((*k, rows));
+    }
 
     let (groups, total) = match scoped_kind {
         None => {
-            // Summary: a short, per-facet relevance preview of every non-empty
-            // kind (one scoped LIMIT PREVIEW_PER_KIND query each, so no single
-            // facet buries the others). The uncapped totals live in `facets`;
-            // the UI links each group to its paged page for the full set.
-            let mut groups = Vec::new();
-            for f in &facets {
-                let k = Kind::from_str(&f.kind).map_err(|_| SearchError::BadKind(f.kind.clone()))?;
-                if k == Kind::Package {
-                    groups.push(KindGroup {
-                        kind: f.kind.clone(),
-                        label: f.label.clone(),
-                        hits: packages.iter().take(PREVIEW_PER_KIND).cloned().collect(),
-                    });
-                    continue;
-                }
-                let q = Query {
-                    text: match_text.clone(),
-                    kinds: vec![k],
-                    repo: repo.map(str::to_string),
-                    limit: PREVIEW_PER_KIND,
-                    offset: 0,
-                };
-                let hits = match repo_search::search(&conn, &q) {
-                    Ok(h) => h,
-                    Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
-                    Err(e) => return Err(SearchError::Backend(e.to_string())),
-                };
-                let group_hits: Vec<HitView> = hits.iter().map(to_hit_view).collect();
-                if !group_hits.is_empty() {
-                    groups.push(KindGroup {
-                        kind: f.kind.clone(),
-                        label: f.label.clone(),
-                        hits: group_hits,
-                    });
-                }
-            }
+            // Summary: a short preview of every non-empty kind so no single
+            // facet buries the others; the UI links each to its paged page.
+            let groups = folded
+                .iter()
+                .zip(&facets)
+                .map(|((_, rows), f)| KindGroup {
+                    kind: f.kind.clone(),
+                    label: f.label.clone(),
+                    hits: rows.iter().take(PREVIEW_PER_KIND).cloned().collect(),
+                })
+                .collect();
             (groups, facets.iter().map(|f| f.count as usize).sum())
         }
         Some(k) => {
-            let group_hits: Vec<HitView> = if k == Kind::Package {
-                packages.iter().skip(offset).take(limit).cloned().collect()
-            } else {
-                let q = Query {
-                    text: match_text.clone(),
-                    kinds: vec![k],
-                    repo: repo.map(str::to_string),
-                    limit,
-                    offset,
-                };
-                match repo_search::search(&conn, &q) {
-                    Ok(h) => h.iter().map(to_hit_view).collect(),
-                    Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
-                    Err(e) => return Err(SearchError::Backend(e.to_string())),
-                }
-            };
             let (key, label) = KINDS
                 .iter()
                 .find(|(kk, _, _)| kk == &k)
                 .map(|(_, key, label)| (*key, *label))
                 .unwrap_or((k.as_str(), k.as_str()));
-            let total = facets.iter().find(|f| f.kind == key).map_or(0, |f| f.count as usize);
+            let rows = folded.iter().find(|(fk, _)| *fk == k).map(|(_, r)| r.as_slice()).unwrap_or(&[]);
+            let group_hits: Vec<HitView> = rows.iter().skip(offset).take(limit).cloned().collect();
             let groups = if group_hits.is_empty() {
                 Vec::new()
             } else {
@@ -283,7 +253,7 @@ pub fn load_search_view(
                     hits: group_hits,
                 }]
             };
-            (groups, total)
+            (groups, rows.len())
         }
     };
 
@@ -360,22 +330,47 @@ fn to_hit_view(h: &Hit) -> HitView {
     }
 }
 
-/// Fold package documents to one row per (repo, name, version, release),
+/// Fold documents to one row per (repo, name, version, release, atom),
 /// listing the subpackages it covers. Order: a package named exactly the
 /// query first, then by name; within a package the pinned N-V-R leads and
 /// the rest follow newest first.
-fn fold_packages(hits: &[Hit], query: &str) -> Vec<HitView> {
-    type Nvr = (String, String, String, String);
-    let mut rows: BTreeMap<Nvr, (HitView, BTreeSet<String>)> = BTreeMap::new();
-    let mut pins = PinCache::default();
+///
+/// `package` is a searchable column, so an atom kind also matches every
+/// document its owner carries -- accountsservice's own requires under a
+/// "requires accountsservice" query. Those rows are dropped: an atom facet
+/// answers what matches the atom.
+fn fold_hits(
+    kind: Kind,
+    hits: &[Hit],
+    match_text: &str,
+    query: &str,
+    pins: &mut PinCache,
+) -> Vec<HitView> {
+    let atom = !matches!(kind, Kind::Package | Kind::RecipeName);
+    type Row = (String, String, String, String, String, Option<String>, String);
+    let mut rows: BTreeMap<Row, (HitView, BTreeSet<String>)> = BTreeMap::new();
     for h in hits {
-        let key = (h.repo.clone(), h.package.clone(), h.version.clone(), h.release.clone());
+        if atom && !atom_matches(match_text, &h.text) {
+            continue;
+        }
+        let target = pkgs_target_of(&h.source_key);
+        // A recipe document has no N-V-R tree to fold; keep it per source.
+        let owner = if target.is_some() { String::new() } else { h.source_key.clone() };
+        let key = (
+            h.repo.clone(),
+            h.package.clone(),
+            h.version.clone(),
+            h.release.clone(),
+            owner,
+            h.namespace.clone(),
+            if atom { h.text.clone() } else { String::new() },
+        );
         let entry = rows.entry(key).or_insert_with(|| {
             let mut v = to_hit_view(h);
             v.pinned = pins.is_pinned(&h.source_key);
             (v, BTreeSet::new())
         });
-        if let Some(t) = pkgs_target_of(&h.source_key) {
+        if let Some(t) = target {
             entry.1.insert(t.subpkg);
         }
     }
@@ -401,8 +396,32 @@ fn fold_packages(hits: &[Hit], query: &str) -> Vec<HitView> {
                 )
             })
             .then_with(|| a.repo.cmp(&b.repo))
+            .then_with(|| a.namespace.cmp(&b.namespace))
+            .then_with(|| a.text.cmp(&b.text))
     });
     out
+}
+
+/// Whether the atom text alone satisfies the query, tokenized the way the
+/// index does (every non-alphanumeric is a separator, case folded), with a
+/// trailing `*` making the last token a prefix.
+fn atom_matches(match_text: &str, text: &str) -> bool {
+    let prefix = match_text.trim_end().ends_with('*');
+    let split = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let want = split(match_text);
+    let have = split(text);
+    want.iter().enumerate().all(|(i, w)| {
+        if prefix && i == want.len() - 1 {
+            have.iter().any(|t| t.starts_with(w.as_str()))
+        } else {
+            have.iter().any(|t| t == w)
+        }
+    })
 }
 
 /// Split a published pkg-meta source key into its stage root and the
@@ -477,6 +496,17 @@ mod tests {
     /// package (file + provides) and one recipe (source url). Returns the
     /// tempdir (kept alive) and the index path.
     fn write_pkg_meta(stage_root: &Path, name: &str, sub: &str, version: &str, release: u32) {
+        write_pkg_meta_requiring(stage_root, name, sub, version, release, "");
+    }
+
+    fn write_pkg_meta_requiring(
+        stage_root: &Path,
+        name: &str,
+        sub: &str,
+        version: &str,
+        release: u32,
+        requires: &str,
+    ) {
         let pkg_dir = stage_root.join(format!("pkgs/{name}/{sub}/{version}/{release}/x86_64"));
         std::fs::create_dir_all(&pkg_dir).unwrap();
         std::fs::write(
@@ -485,7 +515,7 @@ mod tests {
                 "[package]\nname = \"{name}\"\nsubpkg = \"{sub}\"\nversion = \"{version}\"\n\
                  release = {release}\narch = \"x86_64\"\n\n\
                  [payload]\nsha256 = \"{SHA}\"\nsize = 1\nalgorithm = \"tar.zst\"\n\n\
-                 [deps.requires]\n\n[deps.provides]\n[deps.provides.soname]\n\
+                 [deps.requires]\n{requires}\n[deps.provides]\n[deps.provides.soname]\n\
                  \"libz.so.1\" = {{}}\n\n[deps.conflicts]\n\n\
                  [multi-installable]\nenabled = false\n\n\
                  [drops.sysusers]\n\n[drops.tmpfiles]\n\n[drops.preset]\n\n\
@@ -534,10 +564,11 @@ mod tests {
     fn all_kinds_summary_previews_every_nonempty_facet() {
         let (_d, db) = fixture();
         let v = load_search_view(&db, "zlib", None, None, None, None).unwrap();
-        // package + file + provides + recipe source url all carry "zlib".
         assert!(facet(&v, "package").is_some());
-        assert!(facet(&v, "file").is_some());
         assert!(facet(&v, "source_url").is_some());
+        // /usr/lib64/libz.so.1 carries no "zlib" token; the index matches it
+        // only through its owner's name, which an atom facet drops.
+        assert!(facet(&v, "file").is_none());
         // every non-empty facet gets a preview group, capped per kind.
         assert_eq!(v.groups.len(), v.facets.len());
         for g in &v.groups {
@@ -702,5 +733,55 @@ mod tests {
         let page = load_search_view(&db_path, "zlib", Some("package"), None, Some(2), Some(1)).unwrap();
         let hits = &group(&page, "package").unwrap().hits;
         assert_eq!((hits[0].release.as_str(), hits[1].version.as_str()), ("2", "1.2"));
+    }
+
+    #[test]
+    fn requires_facet_folds_consumers_and_drops_the_owners_own_requires() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage_root = dir.path().join("repo/stage0");
+        let req = "[deps.requires.package]\n\"accountsservice/bin\" = \"\"\n";
+        for r in [1, 2] {
+            for sub in ["bin", "lang/de", "lang/fr"] {
+                write_pkg_meta_requiring(&stage_root, "gnome-control-center", sub, "48.7", r, req);
+            }
+        }
+        let own = "[deps.requires.soname]\n\"libc.so.6\" = {}\n";
+        write_pkg_meta_requiring(&stage_root, "accountsservice", "bin", "23.13.9", 1, own);
+        std::fs::create_dir_all(stage_root.join("metadata")).unwrap();
+        std::fs::write(
+            stage_root.join("metadata/targets.json"),
+            r#"{"signed":{"targets":{"pkgs/gnome-control-center/bin/48.7/1/x86_64/pkg-meta":{}}}}"#,
+        )
+        .unwrap();
+        let db_path = dir.path().join("search.sqlite");
+        let db = repo_search::open_or_init(&db_path).unwrap();
+        repo_search::reconcile(&db, "stage0", &stage_root).unwrap();
+
+        let v = load_search_view(&db_path, "accountsservice", Some("requires"), None, None, None)
+            .unwrap();
+        assert_eq!(facet(&v, "requires").unwrap().count, 2);
+        let hits = &group(&v, "requires").unwrap().hits;
+        let rows: Vec<(&str, &str, bool, &str)> = hits
+            .iter()
+            .map(|h| (h.package.as_str(), h.release.as_str(), h.pinned, h.text.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("gnome-control-center", "1", true, "accountsservice/bin"),
+                ("gnome-control-center", "2", false, "accountsservice/bin"),
+            ]
+        );
+        assert_eq!(hits[0].subpkgs, vec!["bin", "lang/de", "lang/fr"]);
+    }
+
+    #[test]
+    fn atom_matches_tokenizes_like_the_index() {
+        assert!(atom_matches("accountsservice*", "accountsservice/bin"));
+        assert!(atom_matches("libz.so.1", "/usr/lib64/libz.so.1"));
+        assert!(atom_matches("acc*", "accountsservice/bin"));
+        assert!(!atom_matches("acc", "accountsservice/bin"));
+        assert!(!atom_matches("zlib*", "/usr/lib64/libz.so.1"));
+        assert!(!atom_matches("accountsservice*", "libc.so.6"));
     }
 }
