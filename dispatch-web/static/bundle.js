@@ -18477,6 +18477,13 @@
           fields: [
             { key: "name", label: "name", placeholder: "extras", required: true },
             {
+              key: "description",
+              label: "description",
+              placeholder: "what these recipes are for",
+              hint: () => "written to [registry].description in the new registry.toml.",
+              required: true,
+            },
+            {
               key: "local_path",
               label: "local path",
               required: true,
@@ -18506,6 +18513,7 @@
             name: v.name.trim(),
             git_url: v.git_url.trim(),
             local_path: v.local_path.trim(),
+            description: v.description.trim(),
           });
           topoSelected = "r:" + v.name.trim();
         });
