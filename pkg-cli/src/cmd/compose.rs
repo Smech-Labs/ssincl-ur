@@ -177,6 +177,12 @@ fn pins(
     super::offline::verify_manifests(&manifests, &trusted)?;
     let repos = ctx.configured.iter().map(|r| r.name.clone()).collect();
     let pins = PinsFile::from_installed(sanitize(name), repos, &manifests);
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|source| Error::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
     std::fs::write(&output, pins.to_toml()?).map_err(|source| Error::Io {
         path: output.clone(),
         source,

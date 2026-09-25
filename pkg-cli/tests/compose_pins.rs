@@ -105,3 +105,13 @@ fn a_dry_run_prints_the_plan_and_writes_nothing() {
     assert_eq!(plan["install"][0]["digest"].as_str(), Some(manifest.payload.sha256.as_str()));
     assert!(!tmp.path().join("baremetal.pins.toml").exists());
 }
+
+#[test]
+fn an_output_in_a_directory_that_does_not_exist_yet_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (desc, _, key) = fixture(tmp.path(), false);
+    let out_path = tmp.path().join("out/sub/baremetal.pins.toml");
+    let out = compose(tmp.path(), &desc, &key, &[&format!("--output={}", out_path.display())]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out_path.is_file());
+}
