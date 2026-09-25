@@ -55,32 +55,8 @@ pub enum Error {
     #[error("registry recipe {name} listed twice in registry.toml")]
     RecipeDuplicate { name: String },
 
-    #[error("recipe {recipe} build_dep references unknown recipe {dep}")]
-    UnknownDep { recipe: String, dep: String },
-
     #[error("recipe {name} not in registry")]
     RecipeUnknown { name: String },
-
-    #[error("build_deps cycle: {chain}")]
-    Cycle { chain: String },
-
-    #[error("recipe {recipe}: stage_max {max} < stage_min {min}")]
-    StageInversion {
-        recipe: String,
-        min: String,
-        max: String,
-    },
-
-    #[error(
-        "recipe {recipe} is built at {stage} but depends on {dep}, which only builds at {dep_min}..={dep_max}"
-    )]
-    StageIncompatible {
-        recipe: String,
-        stage: String,
-        dep: String,
-        dep_min: String,
-        dep_max: String,
-    },
 
     #[error("recipe {recipe}: unknown stage value {value}")]
     StageUnknown { recipe: String, value: String },

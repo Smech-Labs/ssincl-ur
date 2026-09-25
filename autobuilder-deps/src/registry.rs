@@ -206,22 +206,6 @@ pub struct RegistryRecipeEntry {
     pub sha256: Option<String>,
 }
 
-/// Topologically ordered partition of the registry's recipes. Recipes
-/// within `layers[i]` have no inter-recipe build dependency and can be
-/// dispatched in parallel. Names within a single layer are sorted.
-///
-/// `Serialize` / `Deserialize` are derived so the runner can persist
-/// a `BuildOrder` and downstream tooling (a `--graph` dry-run, a
-/// signing-farm scheduler ledger) can round-trip it. With sorted
-/// layers and a `serde(transparent)` `RecipeName`, identical input
-/// produces byte-identical TOML output -- this underpins the
-/// reproducibility-of-orchestration invariant in
-/// docs/components/autobuilder-deps.md.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BuildOrder {
-    pub layers: Vec<Vec<RecipeName>>,
-}
-
 /// Reference to a manifest in the produced stage repo. The runner
 /// passes one back through `ClosureResolver`; `autobuilder-deps`
 /// holds these opaquely.
@@ -597,8 +581,7 @@ fn direct_deps(r: &RecipeRef) -> impl Iterator<Item = &RecipeName> {
 /// "Which recipes reach `required`" is one property of the whole graph,
 /// so this is a single reverse-reachability pass out from `required`
 /// rather than a forward walk per recipe. Deps naming a recipe not in
-/// the registry contribute no edge -- they surface as `UnknownDep` when
-/// [`order`] runs, which is the right layer for that error.
+/// the registry contribute no edge; they are not this check's concern.
 fn check_required_in_closure(
     recipes: &BTreeMap<RecipeName, RecipeRef>,
     required: &str,
@@ -664,151 +647,6 @@ fn parse_stage(value: Option<&str>, default: Stage, recipe: &str) -> Result<Stag
     }
 }
 
-/// Build the build-time DAG over the registry's recipes and partition
-/// it into parallel layers. Edges come from both `build_deps_needed`
-/// and `build_deps_host_only` (they differ in Requires emission, not
-/// in build ordering).
-///
-/// The `stage` parameter is the bootstrap-chain stage being built. A
-/// recipe participates iff `stage_min <= stage <= stage_max`. An
-/// included recipe whose dep is excluded by stage surfaces as
-/// `StageIncompatible`; an entirely unknown dep surfaces as
-/// `UnknownDep`. Cycles surface as `Cycle` with a node-chain.
-///
-/// Names within a single layer are sorted; identical input produces a
-/// byte-identical `BuildOrder` (BTreeMap iteration is the only source
-/// of order).
-pub fn order(registry: &Registry, stage: Stage) -> Result<BuildOrder, Error> {
-    let mut included: BTreeSet<RecipeName> = BTreeSet::new();
-    for r in registry.recipes.values() {
-        if r.stage_max < r.stage_min {
-            return Err(Error::StageInversion {
-                recipe: r.name.0.clone(),
-                min: r.stage_min.to_string(),
-                max: r.stage_max.to_string(),
-            });
-        }
-        if stage >= r.stage_min && stage <= r.stage_max {
-            included.insert(r.name.clone());
-        }
-    }
-
-    let mut indegree: BTreeMap<RecipeName, usize> =
-        included.iter().map(|n| (n.clone(), 0usize)).collect();
-    let mut adj: BTreeMap<RecipeName, BTreeSet<RecipeName>> = included
-        .iter()
-        .map(|n| (n.clone(), BTreeSet::new()))
-        .collect();
-
-    for r in registry.recipes.values() {
-        if !included.contains(&r.name) {
-            continue;
-        }
-        for dep in direct_deps(r) {
-            let dep_recipe = registry
-                .recipes
-                .get(dep)
-                .ok_or_else(|| Error::UnknownDep {
-                    recipe: r.name.0.clone(),
-                    dep: dep.0.clone(),
-                })?;
-            if !included.contains(dep) {
-                return Err(Error::StageIncompatible {
-                    recipe: r.name.0.clone(),
-                    stage: stage.to_string(),
-                    dep: dep.0.clone(),
-                    dep_min: dep_recipe.stage_min.to_string(),
-                    dep_max: dep_recipe.stage_max.to_string(),
-                });
-            }
-            if dep == &r.name {
-                return Err(Error::Cycle {
-                    chain: format!("{} -> {}", r.name.0, r.name.0),
-                });
-            }
-            // insert() is the dedup: a dep named in both needed and
-            // host_only bumps the indegree once.
-            if adj
-                .get_mut(dep)
-                .expect("dep included")
-                .insert(r.name.clone())
-            {
-                *indegree.get_mut(&r.name).expect("recipe included") += 1;
-            }
-        }
-    }
-
-    let mut layers: Vec<Vec<RecipeName>> = Vec::new();
-    let mut remaining = indegree;
-    while !remaining.is_empty() {
-        let frontier: Vec<RecipeName> = remaining
-            .iter()
-            .filter(|(_, d)| **d == 0)
-            .map(|(n, _)| n.clone())
-            .collect();
-        if frontier.is_empty() {
-            let chain = find_cycle(&adj, &remaining);
-            return Err(Error::Cycle { chain });
-        }
-        for n in &frontier {
-            for next in adj.get(n).into_iter().flatten() {
-                if let Some(d) = remaining.get_mut(next) {
-                    *d -= 1;
-                }
-            }
-            remaining.remove(n);
-        }
-        layers.push(frontier);
-    }
-
-    Ok(BuildOrder { layers })
-}
-
-fn find_cycle(
-    adj: &BTreeMap<RecipeName, BTreeSet<RecipeName>>,
-    remaining: &BTreeMap<RecipeName, usize>,
-) -> String {
-    // `adj[n]` is "things that depend on n" (the direction Kahn's
-    // decrement walks). A cycle is reachable by following the OPPOSITE
-    // direction -- a node's dependencies -- because every remaining
-    // node has indegree > 0 (it depends on something), so dependency
-    // walks never dead-end inside `remaining`; they must revisit a node
-    // within |remaining| hops. Walking `adj` instead would dead-end at
-    // any remaining "leaf consumer" (depended-on by nothing) and
-    // return a non-cyclic singleton chain.
-    let mut deps_of: BTreeMap<RecipeName, BTreeSet<RecipeName>> = BTreeMap::new();
-    for (src, dependents) in adj {
-        for dst in dependents {
-            deps_of.entry(dst.clone()).or_default().insert(src.clone());
-        }
-    }
-
-    let start = remaining
-        .keys()
-        .next()
-        .cloned()
-        .expect("non-empty remaining");
-    let mut chain: Vec<RecipeName> = Vec::new();
-    let mut seen: BTreeMap<RecipeName, usize> = BTreeMap::new();
-    let mut cur = start;
-    loop {
-        if let Some(&idx) = seen.get(&cur) {
-            let mut cycle: Vec<String> = chain[idx..].iter().map(|n| n.0.clone()).collect();
-            cycle.push(cur.0.clone());
-            return cycle.join(" -> ");
-        }
-        seen.insert(cur.clone(), chain.len());
-        chain.push(cur.clone());
-        let next = deps_of
-            .get(&cur)
-            .and_then(|s| s.iter().find(|n| remaining.contains_key(n)).cloned());
-        match next {
-            Some(n) => cur = n,
-            None => return chain.iter().map(|n| n.0.clone()).collect::<Vec<_>>().join(" -> "),
-        }
-    }
-}
-
 /// Expand a single recipe's `[build_deps]` into the full transitive
 /// set of manifests the runner must install in the sandbox rootfs
 /// before invoking `autobuilder-core`.
@@ -862,12 +700,10 @@ pub fn closure(
 /// This is the closed-subset invariant from
 /// `docs/design/bootstrap-rebuild.md`: "the rebuild of every recipe in
 /// the subset must be possible using only artifacts produced by recipes
-/// in the subset (plus the seed for stage1)". [`order`] already proves
-/// the *declared* build-dep graph is closed -- an undeclared recipe name
-/// surfaces as [`Error::UnknownDep`]. This proves the *resolved* closure
-/// is closed: it catches a declared build-dep whose transitive runtime
-/// dependency, dragged into the sandbox by the resolver, is produced
-/// only by the seed and by no registry recipe.
+/// in the subset (plus the seed for stage1)". The check runs over the
+/// *resolved* closure, so it catches both a declared build-dep no
+/// registry recipe produces and a transitive runtime dependency, dragged
+/// into the sandbox by the resolver, that only the seed produces.
 ///
 /// A manifest is registry-produced iff some recipe's name equals the
 /// manifest's `name` field. Subpackages share their source recipe's name

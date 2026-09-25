@@ -590,47 +590,6 @@ name = "empty"
 }
 
 #[test]
-fn loaded_registry_feeds_order() {
-    use autobuilder_deps::order;
-
-    let td = TempDir::new().unwrap();
-    let root = td.path();
-    write_registry(
-        root,
-        r#"
-[registry]
-name = "tiny-bootstrap"
-
-[[recipe]]
-path = "recipes/m4"
-
-[[recipe]]
-path = "recipes/make"
-"#,
-    );
-    write_recipe(root, "m4", "1.4.21", SHA_A, "");
-    write_recipe(
-        root,
-        "make",
-        "4.4.1",
-        SHA_B,
-        r#"
-[build_deps]
-needed = ["m4"]
-"#,
-    );
-
-    let r = load(root).unwrap();
-    let ord = order(&r, Stage::Native).unwrap();
-    let layers: Vec<Vec<String>> = ord
-        .layers
-        .iter()
-        .map(|l| l.iter().map(|n| n.as_str().to_string()).collect())
-        .collect();
-    assert_eq!(layers, vec![vec!["m4".to_string()], vec!["make".to_string()]]);
-}
-
-#[test]
 fn required_in_closure_absent_skips_assertion() {
     // Back-compat: registries without the field load fine even
     // when no recipe declares any deps.

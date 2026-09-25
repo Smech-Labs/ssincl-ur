@@ -53,7 +53,7 @@ fn fully_registry_produced_closure_is_closed() {
 fn seed_only_manifest_escapes() {
     // foo's declared dep m4 is a registry recipe, but m4's resolved
     // closure drags in `libseed`, which no recipe produces. That is the
-    // exact leak order()'s UnknownDep cannot see.
+    // exact leak a check of the declared dep names alone cannot see.
     let r = registry(vec![recipe("foo", &["m4"], &[]), recipe("m4", &[], &[])]);
     let resolver = StubResolver::new(vec![(
         "m4",

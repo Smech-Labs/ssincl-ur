@@ -4,6 +4,26 @@ spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 (order()/BuildOrder removed, maintainer-approved): the
+whole-registry build path is gone, and with it this crate's ordering
+API. Removed pub items: fn order, struct BuildOrder, and the Error
+variants only order() raised -- Cycle, UnknownDep, StageInversion,
+StageIncompatible. This is a deliberate breaking removal under
+api_stable = true (flag kept: the remaining surface -- load,
+load_sets, read_recipe_toml, closure, check_closed and their types --
+is unchanged). The only production caller was the dispatcher's
+recipe-less registry dispatch (dispatch-cli rebuild-world), removed in
+the same change; it also could not order a real registry (rust's
+host_only self-edge is a cycle to order()). Consequences: load() never
+checked a dep name against the registry and still does not, so an
+undeclared build-dep surfaces only through check_closed()/the resolver;
+stage_max < stage_min on a recipe is no longer an error anywhere.
+Deleted tests/order.rs, tests/proptest_order.rs, tests/reproducibility.rs
+(all BuildOrder), load.rs loaded_registry_feeds_order and smoke.rs
+build_order_equality_is_by_layers; proptest dev-dep dropped (Cargo.lock
+loses that one edge). 66 tests green. Closes the FIX-1 open item below
+(host_only cycle in order()). Coverage not re-measured.
+
 2026-09-24 (RecipeAbi removed, maintainer decision): the recipe [abi]
 table is gone from autobuilder-core's parser, so RecipeAbi, RecipeToml.abi,
 RecipeRef.abi and the From<CoreAbi> impl are removed and the re-export

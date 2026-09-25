@@ -1,10 +1,10 @@
 //! Surface smoke: public types link, value-equality contracts hold.
-//! Real DAG / closure / load behavior is exercised in `tests/order.rs`,
-//! `tests/closure.rs`, and `tests/load.rs`.
+//! Real closure / load behavior is exercised in `tests/closure.rs`,
+//! `tests/closed.rs`, and `tests/load.rs`.
 
 use std::str::FromStr;
 
-use autobuilder_deps::{BuildOrder, Error, ManifestRef, RecipeName, Stage};
+use autobuilder_deps::{Error, ManifestRef, RecipeName, Stage};
 
 #[test]
 fn stage_round_trips_via_string() {
@@ -43,13 +43,6 @@ fn recipe_name_round_trips() {
 fn recipe_name_from_owned_string() {
     let n: RecipeName = String::from("gcc").into();
     assert_eq!(n.as_str(), "gcc");
-}
-
-#[test]
-fn build_order_equality_is_by_layers() {
-    let a = BuildOrder { layers: vec![vec!["m4".into()], vec!["make".into()]] };
-    let b = BuildOrder { layers: vec![vec!["m4".into()], vec!["make".into()]] };
-    assert_eq!(a, b);
 }
 
 #[test]

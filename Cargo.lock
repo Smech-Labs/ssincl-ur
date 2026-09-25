@@ -299,7 +299,6 @@ dependencies = [
  "autobuilder-core",
  "autobuilder-patch",
  "pkg-set",
- "proptest",
  "serde",
  "tempfile",
  "thiserror 2.0.18",
