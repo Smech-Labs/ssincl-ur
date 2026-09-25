@@ -25,6 +25,11 @@ pub trait Seeder {
         closure: &str,
         cause: &str,
     ) -> Result<RedoReceipt, String>;
+    /// The designer state of a seeded target. `None` means unknown, and an
+    /// unknown seed is never reported stuck.
+    fn target_state(&self, _target_id: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
 }
 
 impl Seeder for Designer {
@@ -40,6 +45,48 @@ impl Seeder for Designer {
     ) -> Result<RedoReceipt, String> {
         Designer::redo(self, recipe, registry, closure, cause)
     }
+    fn target_state(&self, target_id: &str) -> Result<Option<String>, String> {
+        Designer::target_state(self, target_id).map(Some)
+    }
+}
+
+/// How long a seeded rebuild may sit before a pass asks designer whether it
+/// is stuck. Shorter than a large build, so a slow one is not flagged.
+const STUCK_AFTER_SECS: i64 = 6 * 3600;
+
+/// A note for a seeded rebuild that can no longer land: its target is
+/// blocked or abandoned while the drift it was filed for persists. The dedup
+/// record keeps the pass from re-seeding it, which is right for an abandon
+/// (an operator repaired it elsewhere) and for a block (a second redo would
+/// land on the same blocked target) -- but without this the drift went quiet:
+/// gdm and gnome-control-center sat blocked in common-bumps for a day and a
+/// half behind "2 skipped" while pkg upgrade failed on every GNOME install.
+fn stuck_note(
+    seeder: &dyn Seeder,
+    db: &Db,
+    consumer: &str,
+    closure: &str,
+    now: i64,
+) -> Result<Option<String>, String> {
+    let Some((target_id, seeded_at)) = db.latest_seed(consumer, closure)? else {
+        return Ok(None);
+    };
+    if now - seeded_at < STUCK_AFTER_SECS {
+        return Ok(None);
+    }
+    // A designer outage is not evidence of a stuck seed; the next pass asks again.
+    let Ok(Some(state)) = seeder.target_state(&target_id) else {
+        return Ok(None);
+    };
+    if !matches!(state.as_str(), "blocked" | "abandoned") {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "STUCK: {consumer} is still stale, and the rebuild seeded {}h ago into {closure} \
+         (target {target_id}) is {state}; it will not be re-seeded. Unblock or retry that \
+         target, or rebuild {consumer} in another closure.",
+        (now - seeded_at) / 3600,
+    )))
 }
 
 /// The ABI vector a seeded rebuild is filed under, in the shape the
@@ -151,6 +198,9 @@ pub struct Summary {
     pub report_only: usize,
     pub seeded: usize,
     pub skipped: usize,
+    /// Skipped consumers whose seeded rebuild is blocked or abandoned; each
+    /// has a `STUCK:` note.
+    pub stuck: usize,
     pub notes: Vec<String>,
 }
 
@@ -206,6 +256,11 @@ impl Reconciler {
 
         let mut ensured: HashSet<usize> = HashSet::new();
         let mut redone: HashSet<&str> = HashSet::new();
+        let mut checked: HashSet<&str> = HashSet::new();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         for d in &stale {
             let provider = d.bumped_provider.as_deref().unwrap_or("");
             let provider_nvr = d.provider_nvr.as_deref().unwrap_or("");
@@ -220,6 +275,12 @@ impl Reconciler {
             let layer = &self.layers[li];
             if db.already_seeded(&d.recipe, provider, provider_nvr, &layer.closure)? {
                 summary.skipped += 1;
+                if checked.insert(d.recipe.as_str()) {
+                    if let Some(note) = stuck_note(seeder, db, &d.recipe, &layer.closure, now)? {
+                        summary.stuck += 1;
+                        summary.notes.push(note);
+                    }
+                }
                 continue;
             }
             if dry_run {
@@ -287,12 +348,13 @@ impl Reconciler {
         loop {
             match self.reconcile_once(seeder, db, dry_run) {
                 Ok(s) => eprintln!(
-                    "bump-watcher: {} winners, {} stale, {} report-only, {} seeded, {} skipped{}{}",
+                    "bump-watcher: {} winners, {} stale, {} report-only, {} seeded, {} skipped, {} stuck{}{}",
                     s.winners,
                     s.stale,
                     s.report_only,
                     s.seeded,
                     s.skipped,
+                    s.stuck,
                     if dry_run { " (dry-run)" } else { "" },
                     s.notes
                         .iter()
@@ -318,6 +380,8 @@ mod tests {
         redos: RefCell<Vec<String>>,
         causes: RefCell<Vec<String>>,
         closures: RefCell<Vec<String>>,
+        states: RefCell<BTreeMap<String, String>>,
+        inspected: RefCell<Vec<String>>,
     }
     impl StubSeeder {
         fn new() -> Self {
@@ -325,6 +389,8 @@ mod tests {
                 redos: RefCell::new(Vec::new()),
                 causes: RefCell::new(Vec::new()),
                 closures: RefCell::new(Vec::new()),
+                states: RefCell::new(BTreeMap::new()),
+                inspected: RefCell::new(Vec::new()),
             }
         }
     }
@@ -347,6 +413,10 @@ mod tests {
                 release_bumped_to: Some(99),
                 reopened: false,
             })
+        }
+        fn target_state(&self, target_id: &str) -> Result<Option<String>, String> {
+            self.inspected.borrow_mut().push(target_id.to_string());
+            Ok(self.states.borrow().get(target_id).cloned())
         }
     }
 
@@ -754,6 +824,45 @@ mod tests {
         // The provider is a `base` recipe and the consumer a `common` one; the
         // consumer is redone into ITS layer's closure, not the provider's.
         assert_eq!(*seeder.closures.borrow(), vec!["abi-rebuilds-common"]);
+    }
+
+    #[test]
+    fn a_seed_left_blocked_past_the_grace_window_is_reported_stuck() {
+        let (_r, _p, recon) = fixture();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        assert_eq!(recon.reconcile_once(&seeder, &db, false).unwrap().seeded, 1);
+        seeder.states.borrow_mut().insert("T-gnutls".into(), "blocked".into());
+
+        // Fresh seed: skipped without asking designer.
+        let s = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!((s.skipped, s.stuck), (1, 0));
+        assert!(seeder.inspected.borrow().is_empty(), "no lookup inside the grace window");
+
+        db.backdate("gnutls", STUCK_AFTER_SECS + 3600);
+        let s = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!((s.seeded, s.skipped, s.stuck), (0, 1, 1), "reported, never re-seeded");
+        let note = s.notes.iter().find(|n| n.starts_with("STUCK:")).expect("a STUCK note");
+        assert!(note.contains("gnutls") && note.contains("T-gnutls") && note.contains("blocked"), "{note}");
+        assert_eq!(*seeder.redos.borrow(), vec!["gnutls"]);
+    }
+
+    #[test]
+    fn an_old_seed_still_moving_or_of_unknown_state_is_not_stuck() {
+        let (_r, _p, recon) = fixture();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        recon.reconcile_once(&seeder, &db, false).unwrap();
+        db.backdate("gnutls", STUCK_AFTER_SECS + 3600);
+
+        // Unknown (designer could not answer).
+        assert_eq!(recon.reconcile_once(&seeder, &db, false).unwrap().stuck, 0);
+        for state in ["building", "proposed", "promoted"] {
+            seeder.states.borrow_mut().insert("T-gnutls".into(), state.into());
+            assert_eq!(recon.reconcile_once(&seeder, &db, false).unwrap().stuck, 0, "{state}");
+        }
+        seeder.states.borrow_mut().insert("T-gnutls".into(), "abandoned".into());
+        assert_eq!(recon.reconcile_once(&seeder, &db, false).unwrap().stuck, 1);
     }
 
     #[test]

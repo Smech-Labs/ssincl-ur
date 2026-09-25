@@ -73,6 +73,15 @@ impl Designer {
         }
     }
 
+    /// The designer state of a seeded target (`blocked`, `promoted`, ...).
+    pub fn target_state(&self, target_id: &str) -> Result<String, String> {
+        let v = self.call("target_inspect", json!({ "id": target_id }))?;
+        v.get("state")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("target_inspect {target_id}: no state in reply"))
+    }
+
     /// Release-bump rebuild of `recipe` (cloned from `registry`) into
     /// `closure`. The closure must already exist (see [`Self::ensure_closure`]).
     /// `cause` is the ABI vector that stranded this consumer -- it reaches the

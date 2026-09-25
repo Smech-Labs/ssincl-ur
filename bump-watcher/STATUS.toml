@@ -2,8 +2,15 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/bump-watcher.md"
 progress_pct = 90
-last_updated = "2026-09-24"
+last_updated = "2026-09-25"
 notes = """
+2026-09-25 (stuck seeds surface): a skipped consumer whose seeded rebuild is
+older than STUCK_AFTER_SECS (6h) and blocked or abandoned in designer now gets
+a `STUCK:` note and counts in the summary line's new `stuck` field. Still never
+re-seeded. gdm and gnome-control-center sat blocked in common-bumps for ~36h
+behind "2 skipped" after accountsservice dropped libaccountsservice.so.0; the
+block itself was a designer peer-pin defect (fixed in designer 993e4e07).
+
 2026-09-24 (--version; maintainer-asked, a cross-lane edit from dispatch-tui):
 `bump-watcher version | --version | -V` prints "bump-watcher <version>". dispatch-tui's services tab reads a daemon's running build by
 executing /proc/<pid>/exe --version and expects exactly "<name> <version>";

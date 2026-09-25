@@ -124,6 +124,30 @@ impl Db {
             })
     }
 
+    /// The newest seeded target for `consumer` in `closure` and when it was
+    /// seeded (unix seconds). A signature that piggybacked on an earlier redo
+    /// in the same pass records no target of its own, so this reads the
+    /// consumer's latest real one.
+    pub fn latest_seed(&self, consumer: &str, closure: &str) -> Result<Option<(String, i64)>, String> {
+        self.conn
+            .query_row(
+                "SELECT target_id, seeded_at FROM seeded
+                  WHERE consumer=?1 AND closure=?2 AND target_id != ''
+                  ORDER BY seeded_at DESC LIMIT 1",
+                (consumer, closure),
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("latest_seed: {e}"))
+    }
+
+    #[cfg(test)]
+    pub fn backdate(&self, consumer: &str, secs: i64) {
+        self.conn
+            .execute("UPDATE seeded SET seeded_at = seeded_at - ?2 WHERE consumer=?1", (consumer, secs))
+            .unwrap();
+    }
+
     /// Record a seeded rebuild. Idempotent on the (consumer, provider,
     /// provider-nvr, closure) key -- a duplicate signature is ignored.
     pub fn record(&self, rec: &SeedRecord<'_>) -> Result<(), String> {
