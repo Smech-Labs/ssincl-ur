@@ -390,6 +390,33 @@ pub fn rustlib_provides_of(manifests: &[Manifest]) -> BTreeMap<String, String> {
 /// still providing it.
 pub type RustlibScan = (Vec<RustlibLink>, BTreeMap<(String, String), BTreeSet<String>>);
 
+/// Per soname in `sonames`: the recipes whose winning build requires it, and
+/// the recipes whose winning build still provides it, across `roots`. The
+/// "who would I strand?" query for a dropped soname. One walk answers both,
+/// and callers only pay it when a candidate actually drops something.
+pub type SonameLinks = (BTreeMap<String, BTreeSet<String>>, BTreeMap<String, BTreeSet<String>>);
+
+pub fn soname_links(roots: &[PathBuf], sonames: &BTreeSet<String>) -> SonameLinks {
+    let mut consumers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut providers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for root in roots {
+        walk_root_heads(root, |recipe, _path, head| {
+            let deps = &head.manifest.deps;
+            for cap in deps.requires.keys() {
+                if cap.namespace.as_str() == "soname" && sonames.contains(&cap.name) {
+                    consumers.entry(cap.name.clone()).or_default().insert(recipe.to_string());
+                }
+            }
+            for cap in deps.provides.keys() {
+                if cap.namespace.as_str() == "soname" && sonames.contains(&cap.name) {
+                    providers.entry(cap.name.clone()).or_default().insert(recipe.to_string());
+                }
+            }
+        });
+    }
+    (consumers, providers)
+}
+
 /// One `rustlib` link in a stage repo: `consumer` was compiled against
 /// `crate_name` at metadata hash `token`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

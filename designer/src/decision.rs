@@ -492,6 +492,9 @@ struct ApproveContext {
     /// record it, so a recovery sweep knows which repository to read.
     registry: String,
     stage_roots: Vec<PathBuf>,
+    /// Stage repos layered over this registry's; see
+    /// [`crate::promote::AbiGate::upper_roots`].
+    upper_roots: Vec<PathBuf>,
     /// The topology fetch failed, so `stage_roots` lost its floor chain.
     /// Carried to the gate so an unmet require blames the dispatcher, not
     /// the candidate. See [`crate::promote::AbiGate::topology_unavailable`].
@@ -529,6 +532,7 @@ impl ApproveContext {
         crate::promote::AbiGate {
             data_dirs: ctx.data_dirs,
             stage_roots: &self.stage_roots,
+            upper_roots: &self.upper_roots,
             topology_unavailable: self.topology_unavailable,
             malware_journal_dir: ctx.malware_journal_dir.as_deref(),
             malware_enabled: self.malware_enabled,
@@ -794,10 +798,17 @@ fn approve_context(
         ctx.scratch_stage_repo_root.as_deref(),
         ctx.topology.as_ref(),
     );
+    let upper_roots = closure_upper_roots(
+        &ctx.registry_set,
+        Some(&registry_name),
+        ctx.scratch_stage_repo_root.as_deref(),
+        ctx.topology.as_ref(),
+    );
     Ok(ApproveContext {
         root,
         registry: registry_name.clone(),
         stage_roots,
+        upper_roots,
         topology_unavailable: ctx.topology.is_none(),
         malware_enabled: malware_enabled_for_registry(ctx.topology.as_ref(), &registry_name),
     })
