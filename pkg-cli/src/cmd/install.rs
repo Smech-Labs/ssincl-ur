@@ -73,7 +73,7 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     confirm::gate(ctx, confirm::Op::Install, args.force, confirm::plan_has_changes(&plan))?;
     // The store hands back a reader and no size; what the progress line knows
     // about how many payloads and how big they are, it knows from here.
-    crate::common::progress::expect_fetches(&plan.fetches);
+    super::stage_update::expect_unstaged(ctx, &plan.fetches);
     let p = verbose::phase("apply");
     let result = engine
         .apply_with(

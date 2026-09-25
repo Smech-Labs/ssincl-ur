@@ -170,6 +170,29 @@ pub(crate) fn staged_path(dir: &std::path::Path, sha256: &str) -> Option<std::pa
     repo_layout::data_path(dir, sha256).ok()
 }
 
+/// Whether a payload is already on disk, and so read from there rather than
+/// fetched.
+pub(crate) fn is_staged(dir: &std::path::Path, sha256: &str) -> bool {
+    staged_path(dir, sha256).is_some_and(|p| p.is_file())
+}
+
+/// Register with the progress line only the fetches that will cross the
+/// network. A staged blob is read off disk without a meter, so counting it
+/// leaves the counter stuck short of its total at the end of the transfer.
+pub(crate) fn expect_unstaged(ctx: &Ctx, fetches: &[pkg_install::FetchSpec]) {
+    if !progress::enabled() {
+        return;
+    }
+    let dir = cache::blobs_dir(&ctx.state_root);
+    progress::expect_fetches(
+        &fetches
+            .iter()
+            .filter(|f| !is_staged(&dir, &f.data_sha256))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+}
+
 /// Whether a staged blob can be trusted to stand in for a fetch.
 ///
 /// Presence alone is not enough. A staged file that is damaged -- truncated by

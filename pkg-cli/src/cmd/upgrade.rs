@@ -161,10 +161,7 @@ fn prefetch_payloads<'a>(
     let missing: Vec<(String, u64)> = plan
         .fetches
         .iter()
-        .filter(|f| {
-            super::stage_update::staged_path(&dir, &f.data_sha256)
-                .is_none_or(|p| !p.is_file())
-        })
+        .filter(|f| !super::stage_update::is_staged(&dir, &f.data_sha256))
         .map(|f| (f.data_sha256.clone(), f.data_size))
         .collect();
     if missing.is_empty() {
@@ -290,7 +287,7 @@ pub(crate) fn apply_goals(
     }
     use crate::common::confirm;
     confirm::gate(ctx, confirm::Op::Upgrade, force, confirm::plan_has_changes(&plan))?;
-    crate::common::progress::expect_fetches(&plan.fetches);
+    super::stage_update::expect_unstaged(ctx, &plan.fetches);
     // Pull the payloads concurrently before extraction, rather than letting
     // apply pull each one as it reaches it. Serialized behind extraction, a
     // measured upgrade spent 175s of 207s downloading and 104s of that on a
