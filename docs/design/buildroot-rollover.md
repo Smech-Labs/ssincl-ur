@@ -145,7 +145,7 @@ compares one pair at a time.
 Goal: converge each round in order.
 
 - [ ] Converge each round bottom-up; the event-driven `converge_loop` cascades
-      as each layer finishes, or drive it explicitly:
+      as each build finishes, or drive it explicitly:
 
 ```
 dispatch-cli converge --registry <the buildroot leg for Buildroot-2.M>

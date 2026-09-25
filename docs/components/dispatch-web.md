@@ -25,9 +25,9 @@ one binary:
 - **Static SPA host.** Ships a pre-built single-page app (vanilla
   TypeScript, no framework) that renders the read-only dashboard:
   activity feed (cross-source event stream, the default landing
-  view at `#/`), builds list, build detail with per-layer status
-  grid (each build is one dispatcher invocation -- a `run_id`
-  on the wire -- and composes N jobs across layers), job detail
+  view at `#/`), builds list, build detail with a jobs table
+  (each build is one dispatcher invocation -- a `run_id` on the
+  wire -- and the jobs it ran), job detail
   with live event stream + live log tail, registries list,
   per-registry recipes list, recipe detail (verbatim TOML),
   audit tail, catalog (local), designer (local), packages (local,
@@ -282,7 +282,7 @@ The SPA itself lives under `dispatch-web/spa/`:
 |                          | with typed responses mirroring                |
 |                          | `autobuilder-api`'s JSON shapes.              |
 | `spa/src/views/builds.ts`  | Builds list view.                           |
-| `spa/src/views/build.ts`   | Build detail (per-layer grid of jobs).      |
+| `spa/src/views/build.ts`   | Build detail (jobs table).                  |
 | `spa/src/views/job.ts`   | Job detail with live event + log tail.        |
 | `spa/src/views/registries.ts` | Registries list view.                    |
 | `spa/index.html`         | Shell HTML; loads bundle.                     |

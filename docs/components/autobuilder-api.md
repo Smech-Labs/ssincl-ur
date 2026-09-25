@@ -102,7 +102,6 @@ pub struct Job {
     pub id: JobId,
     pub run_id: RunId,
     pub recipe: RecipeName,
-    pub layer: u32,
     pub state: JobState,
     pub started_at: Option<String>,    // RFC3339
     pub finished_at: Option<String>,
@@ -111,8 +110,6 @@ pub struct Job {
 }
 
 pub struct RunSummary {
-    pub layers_total: u32,
-    pub layers_done: u32,
     pub recipes_total: u32,
     pub recipes_ok: u32,
     pub recipes_fail: u32,
@@ -142,12 +139,6 @@ pub struct RegistrySummary {
     pub stage_repo: StageRepoName,
     pub recipes_total: u32,
     pub git_sha: Option<String>,
-}
-
-pub struct RegistryOrder {
-    pub registry: RegistryName,
-    pub git_sha: Option<String>,
-    pub layers: Vec<Vec<RecipeName>>,
 }
 
 pub struct StageRepoIndex {
@@ -216,7 +207,6 @@ pub fn job(id: &JobId) -> String;
 pub fn job_log(id: &JobId) -> String;
 pub fn job_events(id: &JobId) -> String;
 pub fn registries() -> String;
-pub fn registry_order(name: &RegistryName) -> String;
 pub fn registry_refresh(name: &RegistryName) -> String;
 pub fn stage_repo_index(name: &StageRepoName) -> String;
 pub fn stage_repo_runs(name: &StageRepoName) -> String;

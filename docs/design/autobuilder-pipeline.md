@@ -22,7 +22,7 @@ protocol.
   See [`bootstrap-rebuild.md`](bootstrap-rebuild.md) for stage definitions
   and the fixed-point check semantics.
 - Drive routine package rebuilds the same way (registry push -> closure
-  recompute -> layered dispatch -> publish).
+  recompute -> per-recipe dispatch -> publish).
 - Be operable from a console, a terminal session, and a browser, with the
   same auth model across all three.
 - Make reproducibility a build-pass requirement, not a separate audit.
@@ -71,9 +71,8 @@ pass -- rather than a precomputed layering. A manual dispatch likewise
 names exactly one recipe.
 
 Parallelism across runs is bounded by `max_parallel_builds` (config,
-default = `num_cpus / 2`). The executor still walks a run's jobs layer
-by layer with a barrier between layers, but every run the scheduler
-mints today has a single layer.
+default = `num_cpus / 2`). Within a run the executor starts jobs one at
+a time in recipe order; every run the scheduler mints today has one job.
 
 ## Worker subprocess model
 
@@ -101,11 +100,11 @@ without losing in-flight build progress.
 
 ## Stage repo handoff
 
-After each layer completes, the daemon publishes every successful build's
-outputs to the stage repo (see [`stage-repo.md`](stage-repo.md)) before unblocking the
-next layer. Publication is atomic at the layer level: either every output
-in a layer is visible to downstream consumers, or none is. This guarantees
-that downstream layers never see a partially-published layer.
+A successful build's worker publishes its outputs to the stage repo (see
+[`stage-repo.md`](stage-repo.md)). Each publish is atomic: either every
+output in it is visible to downstream consumers, or none is, so a consumer
+never sees a partially-published build. Convergence dispatches a consumer
+only once its build-deps are published.
 
 The stage repo is the source of truth for the orchestrator: it does not
 keep an in-memory cache of "built artifacts". Re-asking the stage repo is
@@ -221,15 +220,13 @@ for machine-to-machine (CLI, workers, CI hooks).
 
 Per-dispatch flag: `mode = "bootstrap" | "release"`.
 
-- **Bootstrap mode.** Recipe build failure does not halt the layer. Other
-  recipes in the same layer continue; recipes in downstream layers that
-  transitively depend on the failed recipe are marked
-  `skipped (blocked)`. At end of run, the report enumerates failures and
-  skips. Designed for fix-everything-at-once rebuilds where you want full
+- **Bootstrap mode.** A job failure does not halt the run; the run's
+  other jobs continue. At end of run, the report enumerates failures.
+  Designed for fix-everything-at-once rebuilds where you want full
   damage assessment.
-- **Release mode.** First failure in a layer aborts the run. No layer is
-  published. Designed for curated releases where a partial result is
-  worse than no result.
+- **Release mode.** The first failure aborts the run: every job not yet
+  started is marked Skipped. Designed for curated releases where a
+  partial result is worse than no result.
 
 The mode is recorded on each job and visible in the API.
 
@@ -246,7 +243,7 @@ separate `dispatch-cli`): list jobs, tail logs, submit dispatch,
 manage tokens (if admin). First UI to land; dogfoods the API.
 
 **TUI** (separate crate, `dispatch-tui`, using `ratatui`): live
-dashboard with current layer state, in-flight jobs, log tail panel.
+dashboard with current run state, in-flight jobs, log tail panel.
 Second to land; the operator-during-bring-up experience.
 
 **Web** (separate crate, `dispatch-web`, axum + a static SPA):
@@ -269,7 +266,6 @@ SQLite (via `rusqlite` or `sqlx`), one file under
 | -------------- | ---------------------------------------------------------- |
 | `runs`         | one row per build run (trigger, registry git sha, mode)    |
 | `jobs`         | one row per recipe build within a run (state, timings)     |
-| `layer_state`  | per-run-per-layer aggregate (pending/running/done/failed)  |
 | `log_pointers` | (job_id, log_file_path, byte_offset, last_seen)            |
 | `tokens`       | (token_id, role, scope, exp) -- mirror of issued tokens    |
 | `audit`        | append-only audit log                                      |

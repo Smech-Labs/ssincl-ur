@@ -848,13 +848,14 @@ Given a registry, the runner produces a build set by:
    `[[source]]`. Mismatch is a hard error.
 2. **Build the DAG.** Edges come from `[build_deps]` (both `needed`
    and `host_only`). Cycles are an error.
-3. **Topo-sort** into parallel layers. Recipes in the same layer have
-   no inter-recipe build dependency and can build in parallel.
-4. **Per-layer:** invoke `autobuilder-core` once per recipe. Inputs:
-   the recipe tree, the seed sysroot (for stage0) or the layer-prior
-   manifests + payloads. Output: signed `.pkg-meta` + `.pkg-data`.
-5. **Publish** layer outputs to the stage repo before starting the
-   next layer.
+3. **Dispatch** each recipe whose build-deps are all built as its own
+   one-job run (convergence; see [`rebuilds.md`](rebuilds.md)). There
+   is no precomputed build order.
+4. **Per recipe:** invoke `autobuilder-core`. Inputs: the recipe tree,
+   the seed sysroot (for stage0) or the published manifests + payloads
+   of its deps. Output: signed `.pkg-meta` + `.pkg-data`.
+5. **Publish** the outputs to the stage repo; the next convergence pass
+   picks up the consumers this made buildable.
 
 For a scratch build, steps 2-3 collapse: the build set is one recipe.
 Step 1's pin cross-check is skipped (no registry). Step 4 resolves

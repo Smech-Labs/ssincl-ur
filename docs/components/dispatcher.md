@@ -18,7 +18,7 @@ What's shipped (in-tree, end-to-end-tested):
 - **StageRepoPublisher** -- `FilesystemPublisher` (content-addressed `data/`, name-addressed `pkgs/`, atomic per-file tmp+rename, optional TUF roll-forward signing targets/snapshot/timestamp + self-bootstrapped `1.root.json` when a signer is configured).
 - **TokenVerifier** -- `PasetoTokenVerifier` v4 public + role hierarchy + scope glob.
 - **SigningService** -- `HotSigningService` (in-memory Ed25519 keys per role; production swap target documented).
-- **LayerExecutor** -- walks runs through layers, mode-specific failure semantics (release abort vs bootstrap continue), publishes `StateChange` events to the in-process `EventBus`.
+- **RunExecutor** -- runs a run's jobs in recipe order, mode-specific failure semantics (release abort vs bootstrap continue), publishes `StateChange` events to the in-process `EventBus`.
 - **HTTP+SSE API** -- `axum` 0.8 over `tokio::net::UnixListener` at `config.socket_path`. Every endpoint from `design/autobuilder-pipeline.md` wired and tested (`GET/POST /jobs`, `GET /jobs/{id}`, `DELETE /jobs/{id}`, `GET /jobs/{id}/events` (replay + live tail via broadcast), `GET /jobs/{id}/log` (replay; `?live=true` opt-in for file-poll live tail), `GET /registries`, `GET /registries/{name}/recipes` (Viewer; lists each recipe directory under the registry's local_path), `GET /registries/{name}/recipes/{recipe}` (Viewer; verbatim recipe.toml plus a `patches` list derived from its `[[patch]]` array and a `files` list for every other file under the recipe directory), `POST /registries/{name}/refresh`, `GET /compositions` (Viewer; the descriptor scan, each entry carrying its last published build and its drift state), `GET /compositions/{name}` (Viewer; identity plus the verbatim `composition.toml` and the build history), `POST /compositions/{name}/compose` (Operator; queue a compose run, ignoring the hold-off -- a human asking is not the sweep guessing -- and audited like any privileged action), `GET /audit` (Viewer-readable in v0; see note below)).
 - **Audit log** -- `audit_append` called on every successful privileged action (dispatch / cancel / registry-refresh) with stable per-token fingerprint.
 - **Worker pipeline (demo)** -- subprocess reads config + state, synthesises a deterministic payload + minimal pkg-meta TOML, hands to publisher. Real builds replace `synthesize_artifact`.
@@ -127,7 +127,7 @@ post-MVP refactor decision.
 |              | `Catalog` value, expose lookups by name, react to refresh   |
 |              | (re-fetch + re-validate; refuse to apply on validation      |
 |              | failure).                                                   |
-| `state`      | SQLite-backed state store: runs, jobs, layer_state,         |
+| `state`      | SQLite-backed state store: runs, jobs,                      |
 |              | log_pointers, tokens, audit, signatures. Job rows carry a   |
 |              | discriminant (build vs compose).                            |
 | `scheduler`  | Mint a run per dispatch: a registry dispatch names exactly  |
@@ -449,8 +449,8 @@ shapes.
   or the daemon's own background sweep is operator-local (no token, no
   request context) and is logged to stderr rather than the audit
   table.
-- **Per-layer publish atomicity.** A layer either publishes all its
-  successful artefacts (TUF timestamp.json swap) or none.
+- **Per-publish atomicity.** A publish call either lands all its
+  artefacts (TUF timestamp.json swap) or none.
 - **Scratch publishes are per-attempt and never touch a canonical
   stage repo.** A scratch dispatch is identified by
   `Run.recipe_path.is_some()` (sentinel `Run.registry == "_scratch"`).
@@ -593,9 +593,10 @@ re-classified.
             is a member, persist the Run + its one Job in SQLite
     |
     v
-[per-layer loop]
-    spawn a worker subprocess per job in this layer (one today)
-        each worker:
+[executor]  for each job in the run (one today), in recipe order, once a
+            build slot is free (max_parallel_builds, across all runs):
+    spawn a worker subprocess
+        the worker:
             fetch inputs (recipe.toml `[[source]]` + tarballs verified by sha256)
             materialise buildroot: floor (wholesale seed or curated
               [floor].base) + direct needed/host_only/probe-tool deps,
@@ -623,9 +624,8 @@ re-classified.
                   target StageRepoName = "scratch:<job-id>"
                   -> writes pkgs/, data/ only; no metadata/
             exit 0 on success
-    wait for all workers in layer to exit
-    publisher.publish_layer(...)        # atomic per-layer
-    record artefacts in canonical stage repo TUF (canonical only)
+    wait for the worker to exit; in release mode the first failure
+      marks every remaining job Skipped
     loop
     |
     v
@@ -772,7 +772,7 @@ limits and views: [`image-testing.md`](../design/image-testing.md).
       [`design/autobuilder-pipeline.md`](../design/autobuilder-pipeline.md)
       implemented and tested.
 - [x] Schedule a run end-to-end against a synthetic registry;
-      stage repo receives the per-layer publish. (Demo-pipeline
+      stage repo receives the publish. (Demo-pipeline
       artifact for now; real builds when the worker pipeline
       lands.)
 - [ ] Bootstrap-rebuild round (stage1 then stage2) with fixed-point

@@ -312,7 +312,7 @@ which is the output), not recipe-side metadata. Recipes never declare "I
 am for round 2".
 
 Bootstrap mode (`mode = "bootstrap"`) means failures within a round do
-not halt the layer (per
+not halt the run (per
 [`autobuilder-pipeline.md#failure-semantics`](autobuilder-pipeline.md#failure-semantics)).
 The triple-double check itself is post-dispatch and binary: any
 divergence across the last three rounds means the wave has not converged.

@@ -81,7 +81,7 @@ subprocess, and output destination.
 | Order computed on | recipe `[build_deps]` edges           | additive-slice base edges only        |
 | Worker dispatch   | `autobuilder-core` per recipe         | `compose-*` per image (one per kind)  |
 | Output            | `pkg-meta` + `pkg-data` to stage repo | terminal artifact in output dir       |
-| Atomicity unit    | per-layer TUF roll-forward            | per-image finalize_and_sign           |
+| Atomicity unit    | per-publish TUF roll-forward          | per-image finalize_and_sign           |
 | Reproducibility   | gate (two builds byte-compared)       | per-backend (same closure -> bytes)   |
 
 The two pipelines are deliberately decoupled. A build run produces
@@ -161,7 +161,7 @@ endpoint but not the keys themselves.
    whose build-deps are built, one run per recipe.
 7. Each build: sources fetch + sandbox + autobuilder-core + repro gate
    + signature request to signing farm.
-8. Per-layer atomic publish to the stage repo (TUF roll-forward).
+8. Per-build atomic publish to the stage repo (TUF roll-forward).
 9. Promotion (manual in v0) re-signs the artifacts with the release
    key and lands them in the release repo.
 10. The release repo's repo_snapshot rolls forward; image registries

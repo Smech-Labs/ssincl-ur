@@ -70,7 +70,7 @@ The steady-state view, once the distro is self-hosting. One recipe registry feed
   |  +------------------------------------------------+  |
   |  reproducibility gate: N-times byte-identical        |
   +----------------------------+-------------------------+
-                               | atomic per-layer publish
+                               | atomic per-build publish
                                v
         +--------------------------------------------+
         | STAGE REPO "native" (release candidate)    |
@@ -228,7 +228,7 @@ repo.example.com/
 
 Two-level shard prefix prevents flat-dir blowup. `data/` deduplicates payload across releases that re-include the same bytes. Mirrors are `rsync`. CDN caching: `Cache-Control: immutable` on `pkgs/` and `data/`, short TTL only on `metadata/`.
 
-The same on-disk shape is reused for **stage repos** (see [`design/stage-repo.md`](design/stage-repo.md)): the in-flight artifact store the autobuilder pipeline publishes to between layers. Stage repos differ from the release repo in trust root (per-stage hot key, not the release root), retention (bounded), and v0 exposure (local FS only). Promotion of artifacts from stage to release is a re-sign over the same bytes, not a translate.
+The same on-disk shape is reused for **stage repos** (see [`design/stage-repo.md`](design/stage-repo.md)): the in-flight artifact store the autobuilder pipeline publishes to between builds. Stage repos differ from the release repo in trust root (per-stage hot key, not the release root), retention (bounded), and v0 exposure (local FS only). Promotion of artifacts from stage to release is a re-sign over the same bytes, not a translate.
 
 ## Source code layout
 

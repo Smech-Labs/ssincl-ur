@@ -1,9 +1,9 @@
 # Stage repo
 
 A **stage repo** is the in-flight artifact store between the autobuilder
-pipeline and downstream consumers (the next build layer, `pkg-install`,
-`compose-*`). Each completed layer publishes atomically to a stage repo;
-each downstream layer fetches from one.
+pipeline and downstream consumers (dependent builds, `pkg-install`,
+`compose-*`). Each successful build publishes atomically to a stage repo;
+each downstream consumer fetches from one.
 
 Where [`repo.md`](repo.md) specifies the **release** repository (the
 CDN-fronted, long-retention, release-key-signed target of `pkg install`),
@@ -16,8 +16,8 @@ are inherited from `pkg-tuf`.
 
 ## Goals
 
-- Atomic per-layer publish from the orchestrator: either every artifact
-  in a layer is visible, or none is.
+- Atomic publish from the orchestrator: either every artifact in a
+  publish is visible, or none is.
 - Same on-disk shape as the release repo so promotion is a re-sign, not
   a translate.
 - Local-FS in v0, cleanly extensible to S3-shaped backends and HTTP
@@ -28,7 +28,7 @@ are inherited from `pkg-tuf`.
 ## Non-goals (v0)
 
 - Off-host consumption. v0 stage repos live on the orchestrator host's
-  filesystem; downstream consumers (subsequent build layers, local
+  filesystem; downstream consumers (dependent builds, local
   `compose-*` runs) read from the same FS. HTTP exposure deferred.
 - Mirror network. The release repo gets `rsync` mirrors; the stage repo
   is local-only in v0.
@@ -53,9 +53,9 @@ are inherited from `pkg-tuf`.
 | TUF trust root  | per-stage hot key                 | offline release root          |
 | Signing target  | per-stage hot key (rotated)       | release target key            |
 | Retention       | bounded (last N runs / M weeks)   | indefinite (with GC of unreferenced data) |
-| Atomicity unit  | layer publish                     | release publish               |
+| Atomicity unit  | build publish                     | release publish               |
 | Writers         | orchestrator (`dispatch` daemon)  | promotion tool + signing service |
-| Readers         | next-layer worker, local `compose-*`, promotion tool | clients via CDN/mirror |
+| Readers         | dependent-build worker, local `compose-*`, promotion tool | clients via CDN/mirror |
 | Exposure (v0)   | local FS only                     | HTTPS via CDN                 |
 
 Layout-compatible means a promotion is in principle just:
@@ -115,8 +115,8 @@ notes:
 Additions over the release-repo layout:
 
 - **`runs/<run-id>/`** -- one directory per orchestrator run, holding the
-  signed provenance record (which registry git sha, which layers ran,
-  which jobs succeeded, which artifact hashes were produced). Not
+  signed provenance record (which registry git sha, which jobs ran,
+  which succeeded, which artifact hashes were produced). Not
   consumed during build; consumed by audit, reporting, and the API.
 
 The `runs/` directory does not exist in the release repo. Provenance
@@ -141,9 +141,9 @@ Multiple stage repos can coexist on one orchestrator host. Each has:
 The orchestrator's per-registry config declares which stage repo(s) to
 publish to.
 
-## Atomic per-layer publish
+## Atomic publish
 
-Publish sequence for a single layer:
+Publish sequence for a single publish call (`publish_layer`):
 
 ```
 1. Write data blobs:
@@ -189,7 +189,7 @@ Publish sequence for a single layer:
      consumers verifying via TUF do not see the new artifacts, and a
      consumer still reading the previous roll finds every file it pins.
 
-An empty layer (no new artifacts) with a changed pin map is a valid
+An empty publish (no new artifacts) with a changed pin map is a valid
 publish: the **registry-pin-change reconcile**. Steps 1-2 are no-ops;
 step 3 re-points the current `targets.json` and rewrites
 `provisional_pins.json` from the supplied map; step 4 commits. This is
@@ -272,7 +272,7 @@ when it is re-rolled.
   in practice a revert is a `-release` bump with reverted content); a name
   the registry dropped; and an N-V-R retracted out of the archive from
   under the pointer. The dispatcher re-emits on those triggers and calls
-  the empty-layer reconcile above -- a level-triggered reconcile over
+  the empty-publish reconcile above -- a level-triggered reconcile over
   `(registry membership AND archive)`, the same shape as the bump-watcher
   ABI reconciler. It never advances a name, because only a publish can.
 
@@ -343,16 +343,14 @@ git_sha       = "..."
 stage_min     = "native"
 stage_max     = "native"
 
-[[layers]]
-index         = 0
-recipes_total = 12
-recipes_ok    = 12
+[summary]
+recipes_total = 1
+recipes_ok    = 1
 recipes_fail  = 0
 recipes_skip  = 0
 
 [[jobs]]
 recipe        = "m4"
-layer         = 0
 result        = "ok"
 duration_s    = 47
 artifacts     = [
@@ -444,8 +442,8 @@ Failure modes during publish:
   GC as unreferenced.
 - **Crash after `pkg-meta` rename, before TUF roll-forward.** Artifacts
   exist on disk but `targets.json` does not list them. Consumers
-  verifying through TUF cannot see them; the layer is effectively not
-  published. Next orchestrator boot detects the inconsistency
+  verifying through TUF cannot see them; the publish is effectively
+  not visible. Next orchestrator boot detects the inconsistency
   (manifests present that targets.json does not enumerate) and either
   rolls TUF forward or refuses to start until an operator resolves it
   (config-controlled).
