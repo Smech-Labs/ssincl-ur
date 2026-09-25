@@ -7,6 +7,7 @@
 //! public API (`open_read_only` + `search` + `stats`) rather than touching
 //! the schema. See `docs/components/repo-search.md`.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use repo_search::{Hit, Kind, Query};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Read-side handle threaded into the server. `db_path` is the absolute path
 /// to `<data-dir>/state/search.sqlite`. `None` when dispatch-web was launched
@@ -69,7 +70,7 @@ pub struct KindGroup {
     pub hits: Vec<HitView>,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct HitView {
     pub package: String,
     pub version: String,
@@ -81,6 +82,11 @@ pub struct HitView {
     pub text: String,
     /// Back-link: the pkg-meta or recipe.toml path the document came from.
     pub source_key: String,
+    /// Package facet only: every subpackage folded into this N-V-R row.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subpkgs: Vec<String>,
+    /// Package facet only: this N-V-R is in its repo's current targets.json.
+    pub pinned: bool,
 }
 
 /// Kind display order + (wire key, human label) for the faceted UI.
@@ -105,6 +111,10 @@ const MAX_LIMIT: usize = 500;
 /// enough to surface the most-relevant of each type at a glance without one
 /// large facet burying the rest.
 const PREVIEW_PER_KIND: usize = 5;
+/// Ceiling on raw package documents folded per query. Each N-V-R carries one
+/// document per subpackage per arch, so a bare-prefix query can match
+/// thousands; past this the collapsed list is truncated rather than slow.
+const PACKAGE_FOLD_CAP: usize = 50_000;
 
 /// The interactive box is search-as-you-type: a bare term should partial-match
 /// (`harfb` -> `harfbuzz`), so unless the user already typed a trailing `*` we
@@ -172,13 +182,31 @@ pub fn load_search_view(
         Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
         Err(e) => return Err(SearchError::Backend(e.to_string())),
     };
+    // Package documents are one per subpackage per arch; the facet shows
+    // N-V-R rows, so fold them once and count what the page will list.
+    let packages = if facet_counts.iter().any(|(k, _)| *k == Kind::Package) {
+        let q = Query {
+            text: match_text.clone(),
+            kinds: vec![Kind::Package],
+            repo: repo.map(str::to_string),
+            limit: PACKAGE_FOLD_CAP,
+            offset: 0,
+        };
+        match repo_search::search(&conn, &q) {
+            Ok(h) => fold_packages(&h, query),
+            Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
+            Err(e) => return Err(SearchError::Backend(e.to_string())),
+        }
+    } else {
+        Vec::new()
+    };
     let facets: Vec<FacetCount> = KINDS
         .iter()
         .filter_map(|(k, key, label)| {
             facet_counts.iter().find(|(fk, _)| fk == k).map(|(_, n)| FacetCount {
                 kind: key.to_string(),
                 label: label.to_string(),
-                count: *n,
+                count: if *k == Kind::Package { packages.len() as u64 } else { *n },
             })
         })
         .collect();
@@ -192,6 +220,14 @@ pub fn load_search_view(
             let mut groups = Vec::new();
             for f in &facets {
                 let k = Kind::from_str(&f.kind).map_err(|_| SearchError::BadKind(f.kind.clone()))?;
+                if k == Kind::Package {
+                    groups.push(KindGroup {
+                        kind: f.kind.clone(),
+                        label: f.label.clone(),
+                        hits: packages.iter().take(PREVIEW_PER_KIND).cloned().collect(),
+                    });
+                    continue;
+                }
                 let q = Query {
                     text: match_text.clone(),
                     kinds: vec![k],
@@ -216,17 +252,21 @@ pub fn load_search_view(
             (groups, facets.iter().map(|f| f.count as usize).sum())
         }
         Some(k) => {
-            let q = Query {
-                text: match_text.clone(),
-                kinds: vec![k],
-                repo: repo.map(str::to_string),
-                limit,
-                offset,
-            };
-            let hits = match repo_search::search(&conn, &q) {
-                Ok(h) => h,
-                Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
-                Err(e) => return Err(SearchError::Backend(e.to_string())),
+            let group_hits: Vec<HitView> = if k == Kind::Package {
+                packages.iter().skip(offset).take(limit).cloned().collect()
+            } else {
+                let q = Query {
+                    text: match_text.clone(),
+                    kinds: vec![k],
+                    repo: repo.map(str::to_string),
+                    limit,
+                    offset,
+                };
+                match repo_search::search(&conn, &q) {
+                    Ok(h) => h.iter().map(to_hit_view).collect(),
+                    Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
+                    Err(e) => return Err(SearchError::Backend(e.to_string())),
+                }
             };
             let (key, label) = KINDS
                 .iter()
@@ -234,7 +274,6 @@ pub fn load_search_view(
                 .map(|(_, key, label)| (*key, *label))
                 .unwrap_or((k.as_str(), k.as_str()));
             let total = facets.iter().find(|f| f.kind == key).map_or(0, |f| f.count as usize);
-            let group_hits: Vec<HitView> = hits.iter().map(to_hit_view).collect();
             let groups = if group_hits.is_empty() {
                 Vec::new()
             } else {
@@ -316,7 +355,116 @@ fn to_hit_view(h: &Hit) -> HitView {
         namespace: h.namespace.clone(),
         text: h.text.clone(),
         source_key: h.source_key.clone(),
+        subpkgs: Vec::new(),
+        pinned: false,
     }
+}
+
+/// Fold package documents to one row per (repo, name, version, release),
+/// listing the subpackages it covers. Order: a package named exactly the
+/// query first, then by name; within a package the pinned N-V-R leads and
+/// the rest follow newest first.
+fn fold_packages(hits: &[Hit], query: &str) -> Vec<HitView> {
+    type Nvr = (String, String, String, String);
+    let mut rows: BTreeMap<Nvr, (HitView, BTreeSet<String>)> = BTreeMap::new();
+    let mut pins = PinCache::default();
+    for h in hits {
+        let key = (h.repo.clone(), h.package.clone(), h.version.clone(), h.release.clone());
+        let entry = rows.entry(key).or_insert_with(|| {
+            let mut v = to_hit_view(h);
+            v.pinned = pins.is_pinned(&h.source_key);
+            (v, BTreeSet::new())
+        });
+        if let Some(t) = pkgs_target_of(&h.source_key) {
+            entry.1.insert(t.subpkg);
+        }
+    }
+    let exact = query.trim().trim_end_matches('*').to_lowercase();
+    let mut out: Vec<HitView> = rows
+        .into_values()
+        .map(|(mut v, subs)| {
+            v.subpkgs = subs.into_iter().collect();
+            v
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        (a.package.to_lowercase() != exact)
+            .cmp(&(b.package.to_lowercase() != exact))
+            .then_with(|| a.package.cmp(&b.package))
+            .then_with(|| b.pinned.cmp(&a.pinned))
+            .then_with(|| {
+                pkg_resolve::cmp_nvr(
+                    &b.version,
+                    pkg_resolve::parse_release(&b.release),
+                    &a.version,
+                    pkg_resolve::parse_release(&a.release),
+                )
+            })
+            .then_with(|| a.repo.cmp(&b.repo))
+    });
+    out
+}
+
+/// Split a published pkg-meta source key into its stage root and the
+/// `pkgs/...` target key under it.
+fn split_source_key(source_key: &str) -> Option<(&str, &str)> {
+    let i = source_key.rfind("/pkgs/")?;
+    Some((&source_key[..i], &source_key[i + 1..]))
+}
+
+fn pkgs_target_of(source_key: &str) -> Option<repo_layout::PkgsTarget> {
+    repo_layout::parse_pkgs_target_key(split_source_key(source_key)?.1)
+}
+
+#[derive(Deserialize)]
+struct PinTargets {
+    signed: PinSigned,
+}
+
+#[derive(Deserialize)]
+struct PinSigned {
+    #[serde(default)]
+    targets: HashMap<String, serde::de::IgnoredAny>,
+}
+
+/// Per-request cache of each stage root's pinned (name, version, release)
+/// set, read from `<root>/metadata/targets.json` -- which carries only the
+/// current pinned targets; history lives in archive.json. An unreadable
+/// targets.json pins nothing.
+#[derive(Default)]
+struct PinCache {
+    roots: HashMap<String, HashSet<(String, String, String)>>,
+}
+
+impl PinCache {
+    fn is_pinned(&mut self, source_key: &str) -> bool {
+        let Some((root, key)) = split_source_key(source_key) else {
+            return false;
+        };
+        let Some(t) = repo_layout::parse_pkgs_target_key(key) else {
+            return false;
+        };
+        let set = self
+            .roots
+            .entry(root.to_string())
+            .or_insert_with(|| read_pins(Path::new(root)));
+        set.contains(&(t.name, t.version, t.release))
+    }
+}
+
+fn read_pins(root: &Path) -> HashSet<(String, String, String)> {
+    let Ok(bytes) = std::fs::read(root.join("metadata/targets.json")) else {
+        return HashSet::new();
+    };
+    let Ok(file) = serde_json::from_slice::<PinTargets>(&bytes) else {
+        return HashSet::new();
+    };
+    file.signed
+        .targets
+        .keys()
+        .filter_map(|k| repo_layout::parse_pkgs_target_key(k))
+        .map(|t| (t.name, t.version, t.release))
+        .collect()
 }
 
 #[cfg(test)]
@@ -328,16 +476,14 @@ mod tests {
     /// Build a search.sqlite under `state/` of a fresh tempdir, indexing one
     /// package (file + provides) and one recipe (source url). Returns the
     /// tempdir (kept alive) and the index path.
-    fn fixture() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let stage_root = dir.path().join("repo/stage0");
-        let pkg_dir = stage_root.join("pkgs/zlib/main/1.3/1/x86_64");
+    fn write_pkg_meta(stage_root: &Path, name: &str, sub: &str, version: &str, release: u32) {
+        let pkg_dir = stage_root.join(format!("pkgs/{name}/{sub}/{version}/{release}/x86_64"));
         std::fs::create_dir_all(&pkg_dir).unwrap();
         std::fs::write(
             pkg_dir.join("pkg-meta"),
             format!(
-                "[package]\nname = \"zlib\"\nsubpkg = \"main\"\nversion = \"1.3\"\n\
-                 release = 1\narch = \"x86_64\"\n\n\
+                "[package]\nname = \"{name}\"\nsubpkg = \"{sub}\"\nversion = \"{version}\"\n\
+                 release = {release}\narch = \"x86_64\"\n\n\
                  [payload]\nsha256 = \"{SHA}\"\nsize = 1\nalgorithm = \"tar.zst\"\n\n\
                  [deps.requires]\n\n[deps.provides]\n[deps.provides.soname]\n\
                  \"libz.so.1\" = {{}}\n\n[deps.conflicts]\n\n\
@@ -352,6 +498,12 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let stage_root = dir.path().join("repo/stage0");
+        write_pkg_meta(&stage_root, "zlib", "main", "1.3", 1);
         let recipe_dir = dir.path().join("recipes/local/recipes/zlib");
         std::fs::create_dir_all(&recipe_dir).unwrap();
         std::fs::write(
@@ -503,5 +655,52 @@ mod tests {
             load_search_view(Path::new("/no/such/search.sqlite"), "zlib", None, None, None, None),
             Err(SearchError::Backend(_))
         ));
+    }
+
+    #[test]
+    fn package_facet_folds_subpackages_and_leads_with_the_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage_root = dir.path().join("repo/stage0");
+        for (v, r) in [("1.2", 9), ("1.3", 1), ("1.3", 2)] {
+            for sub in ["lib", "data", "lang/de"] {
+                write_pkg_meta(&stage_root, "zlib", sub, v, r);
+            }
+        }
+        write_pkg_meta(&stage_root, "zlib-ng", "lib", "2.0", 1);
+        std::fs::create_dir_all(stage_root.join("metadata")).unwrap();
+        std::fs::write(
+            stage_root.join("metadata/targets.json"),
+            r#"{"signed":{"targets":{"pkgs/zlib/lib/1.3/1/x86_64/pkg-meta":{}}}}"#,
+        )
+        .unwrap();
+        let db_path = dir.path().join("search.sqlite");
+        let db = repo_search::open_or_init(&db_path).unwrap();
+        repo_search::reconcile(&db, "stage0", &stage_root).unwrap();
+
+        let v = load_search_view(&db_path, "zlib", Some("package"), None, None, None).unwrap();
+        assert_eq!(facet(&v, "package").unwrap().count, 4);
+        assert_eq!(v.total, 4);
+        let rows: Vec<(&str, &str, &str, bool)> = group(&v, "package")
+            .unwrap()
+            .hits
+            .iter()
+            .map(|h| (h.package.as_str(), h.version.as_str(), h.release.as_str(), h.pinned))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("zlib", "1.3", "1", true),
+                ("zlib", "1.3", "2", false),
+                ("zlib", "1.2", "9", false),
+                ("zlib-ng", "2.0", "1", false),
+            ]
+        );
+        assert_eq!(group(&v, "package").unwrap().hits[0].subpkgs, vec!["data", "lang/de", "lib"]);
+
+        let summary = load_search_view(&db_path, "zlib", None, None, None, None).unwrap();
+        assert_eq!(group(&summary, "package").unwrap().hits[0].release, "1");
+        let page = load_search_view(&db_path, "zlib", Some("package"), None, Some(2), Some(1)).unwrap();
+        let hits = &group(&page, "package").unwrap().hits;
+        assert_eq!((hits[0].release.as_str(), hits[1].version.as_str()), ("2", "1.2"));
     }
 }

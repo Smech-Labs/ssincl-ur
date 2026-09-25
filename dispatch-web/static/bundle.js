@@ -16471,9 +16471,22 @@
             )
           : h("span", { class: `search-repo-tag ${repoIdClass(hit.repo)}` }, hit.repo)
         : null;
-      return g.kind === "package"
-        ? h("li", { class: "search-hit" }, h("span", { class: "search-text" }, pkgEl), repoEl)
-        : h("li", { class: "search-hit" }, atomEl, h("span", { class: "search-pkg" }, pkgEl), repoEl);
+      if (g.kind === "package") {
+        // Package rows are folded server-side to one per N-V-R; the pinned
+        // one (in its repo's current targets.json) leads each package.
+        const subs = hit.subpkgs || [];
+        return h(
+          "li",
+          { class: hit.pinned ? "search-hit search-pinned" : "search-hit" },
+          h("span", { class: "search-text" }, pkgEl),
+          hit.pinned ? h("span", { class: "search-pin-tag", title: "current pinned version in this repo" }, "pinned") : null,
+          subs.length
+            ? h("span", { class: "search-subpkgs fg-mute", title: subs.join(" ") }, `${subs.length} subpkg${subs.length === 1 ? "" : "s"}`)
+            : null,
+          repoEl,
+        );
+      }
+      return h("li", { class: "search-hit" }, atomEl, h("span", { class: "search-pkg" }, pkgEl), repoEl);
     }
 
     const facets = data.facets || [];

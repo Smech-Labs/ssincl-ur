@@ -2663,6 +2663,16 @@ button.chip mark.booked-term { font-size: inherit; }
 .search-hit .search-repo-tag { font-size: 0.85em; }
 .search-hit .search-recipe-reg { flex: 0 0 auto; font-size: 0.9em; }
 .search-hit .search-recipe-vr { flex: 0 0 auto; font-family: var(--mono); font-size: 0.9em; }
+.search-hit .search-subpkgs { flex: 0 0 auto; font-size: 0.85em; cursor: help; }
+.search-hit .search-pin-tag {
+  flex: 0 0 auto;
+  font-size: 0.8em;
+  color: var(--ok);
+  border: 1px solid var(--ok);
+  border-radius: 3px;
+  padding: 0 0.35em;
+}
+.search-hit.search-pinned .search-text { font-weight: 600; }
 
 .search-facets {
   display: flex;
