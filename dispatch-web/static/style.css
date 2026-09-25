@@ -641,7 +641,7 @@ table.trust-roles,
 table.catalog-list,
 table.build-failures-table,
 table.license-patterns,
-table.layer-jobs,
+table.build-jobs-table,
 table.malware-scans,
 table.malware-rules,
 table.runs {
@@ -1035,9 +1035,9 @@ table.meta td { border-bottom: none; }
 /* Build-detail header: same shape as table.meta. */
 .build-meta { margin-bottom: 0.8em; }
 
-/* Build-detail failures call-out. Sits above the layer grid so
+/* Build-detail failures call-out. Sits above the jobs table so
    the operator sees the actionable rows without scanning every
-   layer for the red brick. */
+   job for the red brick. */
 .build-failures {
   background: var(--bg-panel);
   border: 1px solid var(--fail);
@@ -1052,25 +1052,19 @@ table.build-failures-table td.log-path {
   width: 100%;
 }
 
-/* Job ULID tail inside the layer grid -- truncates to 8 chars,
+/* Job ULID tail inside the jobs table -- truncates to 8 chars,
    muted, so the prominent label stays the n-v-r. */
 .job .job-id { margin-left: 0.4em; font-size: 0.85em; }
 
-/* Build-detail layer grid: one panel per layer, jobs listed as
-   a full-width table so each row reads consistently with the
-   builds list and the failures call-out above. The earlier
-   flex-wrap pill layout was great for dense overview, terrible
-   when a layer had one job and the pill became a 14em sliver
-   in the corner with a clipped tail. */
-.layers { display: flex; flex-direction: column; gap: 0.8em; }
-.layer {
+/* Build-detail jobs table: one panel, full-width so each row reads
+   consistently with the builds list and the failures call-out. */
+.build-jobs {
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 0.6em 0.8em;
 }
-.layer h2 { margin-top: 0; }
-table.layer-jobs td.sha { width: 100%; color: var(--fg-mute); }
+.build-jobs h2 { margin-top: 0; }
 
 /* Upstreams view (upstream-watcher health + coverage) */
 /* Fixed layout (the global default) so the wide watched table -- name,

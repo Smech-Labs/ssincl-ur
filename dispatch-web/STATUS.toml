@@ -3,8 +3,14 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-09-14"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (run/job build layers removed, maintainer-approved): the build
+detail page's per-layer grid is one jobs table (renderBuildJobs, CSS
+.build-jobs / table.build-jobs-table); the failures call-out, job detail
+meta table and activity-feed tooltip no longer show a layer. bundle.js is
+baked into the binary: needs a rebuild + restart to go live.
+
 2026-09-14 (image tests fold into the images page): the three image test
 views -- #/image-tests, the build matrix and the run page -- are gone, with
 their nav entry and CSS. They duplicated ur-test's own report page, which

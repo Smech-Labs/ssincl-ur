@@ -2389,7 +2389,7 @@
               cls: compose ? "id-build-compose" : "id-build",
             }
           : null,
-        tooltip: `job ${j.id} -- state ${j.state} -- build ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
+        tooltip: `job ${j.id} -- state ${j.state} -- build ${j.run_id || "?"}`,
       });
     }
   }
@@ -2967,7 +2967,7 @@
   }
 
   // A build = a single dispatcher invocation (a run_id in the
-  // wire shape). Builds compose jobs across layers. The internal
+  // wire shape) and the jobs it ran. The internal
   // field names stay run_id / byRun to mirror /api/v1/jobs; only
   // the user-facing terminology and URLs use "build".
   // run-id -> Run record (registry / stage_repo / recipe_path) from
@@ -3330,7 +3330,7 @@
     );
   }
 
-  // -- View: build detail (per-layer grid of jobs) -------------------
+  // -- View: build detail (jobs table) --------------------------------
 
   // Run.registry sentinel for scratch dispatches -- matches the
   // dispatcher's scheduler_local.rs constant. Detection key for
@@ -3398,7 +3398,7 @@
       // recipe_path via the dispatch-web /local/recipe-nvr
       // helper. Mutates the recipeMap so the same fallback
       // chain (jobNvrLabel) covers header, failures, and the
-      // layer grid uniformly.
+      // jobs table uniformly.
       if (run && run.recipe_path && jobs.some((j) => jobNvrParts(j, recipeMap) == null)) {
         await augmentRecipeMapFromRecipePath(run.recipe_path, recipeMap);
       }
@@ -3408,7 +3408,7 @@
       if (failed.length > 0) {
         slot.appendChild(renderBuildFailures(failed, recipeMap));
       }
-      slot.appendChild(renderLayerGrid(jobs, recipeMap));
+      slot.appendChild(renderBuildJobs(jobs, recipeMap));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -3445,7 +3445,7 @@
   // stage_repo + trigger, the scratch recipe_path when present,
   // and the n-v-r list of attempted packages. Per-job
   // started/finished are still not populated by the dispatcher
-  // (existing FIXME) -- when they land, the layer grid is the
+  // (existing FIXME) -- when they land, the jobs table is the
   // natural consumer.
   function renderBuildHeader(buildId, jobs, recipeMap, run, closure) {
     const states = {
@@ -3618,7 +3618,7 @@
     return Math.floor((end - start) / 1000);
   }
 
-  // Failed-job call-out. The layer grid still shows every job
+  // Failed-job call-out. The jobs table still shows every job
   // including failures, but a build with a few hundred jobs and
   // one red brick buries the actionable detail. This block
   // hoists the failures with their full n-v-r, job link, and
@@ -3635,7 +3635,6 @@
         h("thead", null,
           h("tr", null,
             h("th", null, "package"),
-            h("th", null, "layer"),
             h("th", null, "state"),
             h("th", null, "job"),
             h("th", null, "log"),
@@ -3647,7 +3646,6 @@
               h("td", null,
                 jobSubjectCell(j, recipeMap, `#/jobs/${j.id}`),
               ),
-              h("td", null, String(j.layer)),
               h("td", { class: stateClass(j.state) }, j.state),
               h("td", null,
                 h("a", { class: "id-job", href: `#/jobs/${j.id}` }, j.id),
@@ -3662,59 +3660,45 @@
     );
   }
 
-  function renderLayerGrid(jobs, recipeMap) {
+  function renderBuildJobs(jobs, recipeMap) {
     if (jobs.length === 0) {
       return h("p", { class: "empty" }, "no jobs in this build");
     }
-    const layers = new Map();
-    for (const j of jobs) {
-      const k = j.layer;
-      if (!layers.has(k)) layers.set(k, []);
-      layers.get(k).push(j);
-    }
-    const keys = Array.from(layers.keys()).sort((a, b) => a - b);
+    const items = jobs.slice().sort((a, b) =>
+      jobNvrLabel(a, recipeMap).localeCompare(jobNvrLabel(b, recipeMap)),
+    );
     return h(
       "div",
-      { class: "layers" },
-      keys.map((k) => {
-        const items = layers.get(k);
-        items.sort((a, b) =>
-          jobNvrLabel(a, recipeMap).localeCompare(jobNvrLabel(b, recipeMap)),
-        );
-        return h(
-          "div",
-          { class: "layer" },
-          h("h2", null, `layer ${k} (${items.length} job${items.length === 1 ? "" : "s"})`),
-          h(
-            "table",
-            { class: "layer-jobs" },
-            h("thead", null,
-              h("tr", null,
-                h("th", null, "package"),
-                h("th", null, "state"),
-                h("th", null, "duration"),
-                h("th", null, "job"),
+      { class: "build-jobs" },
+      h("h2", null, `jobs (${items.length})`),
+      h(
+        "table",
+        { class: "build-jobs-table" },
+        h("thead", null,
+          h("tr", null,
+            h("th", null, "package"),
+            h("th", null, "state"),
+            h("th", null, "duration"),
+            h("th", null, "job"),
+          ),
+        ),
+        h("tbody", null,
+          items.map((j) =>
+            h("tr", { class: stateClass(j.state) },
+              h("td", null,
+                jobSubjectCell(j, recipeMap, `#/jobs/${j.id}`),
               ),
-            ),
-            h("tbody", null,
-              items.map((j) =>
-                h("tr", { class: stateClass(j.state) },
-                  h("td", null,
-                    jobSubjectCell(j, recipeMap, `#/jobs/${j.id}`),
-                  ),
-                  h("td", { class: stateClass(j.state) }, j.state),
-                  h("td", null,
-                    j.duration_s != null ? fmtDuration(j.duration_s) : "--",
-                  ),
-                  h("td", { title: j.id },
-                    h("a", { class: "id-job", href: `#/jobs/${j.id}` }, j.id),
-                  ),
-                ),
+              h("td", { class: stateClass(j.state) }, j.state),
+              h("td", null,
+                j.duration_s != null ? fmtDuration(j.duration_s) : "--",
+              ),
+              h("td", { title: j.id },
+                h("a", { class: "id-job", href: `#/jobs/${j.id}` }, j.id),
               ),
             ),
           ),
-        );
-      }),
+        ),
+      ),
     );
   }
 
@@ -4087,7 +4071,6 @@
           "build",
           h("a", { class: buildIdClass(run), href: `#/builds/${j.run_id}` }, j.run_id),
         ),
-        metaRow("layer", String(j.layer)),
         metaRow("state", h("span", { class: stateClass(j.state) }, j.state)),
         metaRow("started", j.started_at || "--"),
         metaRow("finished", j.finished_at || "--"),
