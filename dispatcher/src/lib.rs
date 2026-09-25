@@ -125,7 +125,7 @@ pub use state::{
     AuditEntry, BackoffRow, ComposeAttempt, CompositionBuild, JobFilter, RunRecord, StateStore,
 };
 pub use state_sqlite::SqliteStateStore;
-pub use executor::LayerExecutor;
+pub use executor::RunExecutor;
 pub use worker::{NoopWorkerHarness, WorkerExit, WorkerHandle, WorkerHarness};
 pub use worker_compose::{
     compose_descriptor, composer_version, remove_tree, resolve_closure, run_compose_job,

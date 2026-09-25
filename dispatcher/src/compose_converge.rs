@@ -474,8 +474,6 @@ mod tests {
                 started_at: finished.to_string(),
                 finished_at: Some(finished.to_string()),
                 summary: RunSummary {
-                    layers_total: 1,
-                    layers_done: 1,
                     recipes_total: 1,
                     recipes_ok: 0,
                     recipes_fail: 1,
@@ -489,7 +487,6 @@ mod tests {
                 run_id,
                 recipe: autobuilder_api::RecipeName::from("container-base"),
                 kind: JobKind::Compose,
-                layer: 0,
                 state: autobuilder_api::JobState::Pending,
                 started_at: Some(finished.to_string()),
                 finished_at: None,

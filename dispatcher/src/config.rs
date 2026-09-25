@@ -61,7 +61,7 @@ pub struct Config {
     #[serde(skip)]
     pub cache_dir: PathBuf,
     /// Maximum number of concurrent worker subprocesses across all
-    /// in-flight layers.
+    /// in-flight runs.
     #[serde(default = "default_max_parallel_builds")]
     pub max_parallel_builds: usize,
     /// Hex-encoded PASETO v4 public verification key. The matching

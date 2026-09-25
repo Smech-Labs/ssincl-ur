@@ -233,7 +233,6 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         run_id: "r".into(),
         recipe: "m4".into(),
         kind: JobKind::Build,
-        layer: 0,
         state: JobState::Running,
         started_at: Some("t".into()),
         finished_at: Some("t".into()),
@@ -251,8 +250,6 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
     m.insert(s("Job"), Shape::Object(keys(&job)));
 
     let summary = RunSummary {
-        layers_total: 1,
-        layers_done: 1,
         recipes_total: 1,
         recipes_ok: 1,
         recipes_fail: 0,

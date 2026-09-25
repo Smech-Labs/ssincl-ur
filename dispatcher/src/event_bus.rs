@@ -1,6 +1,6 @@
 //! In-process pub/sub for job events.
 //!
-//! Wraps a [`tokio::sync::broadcast::Sender`] so the [`LayerExecutor`]
+//! Wraps a [`tokio::sync::broadcast::Sender`] so the [`RunExecutor`]
 //! can publish state-change events that any subscriber (the SSE
 //! handler, future live-tail tooling) receives as they happen.
 //! Persisted events are still authoritative -- the bus is a fanout
@@ -27,7 +27,7 @@
 //! reconnecting with `?after=<last-cursor>` recovers from any gap
 //! via the replay path.
 //!
-//! [`LayerExecutor`]: crate::executor::LayerExecutor
+//! [`RunExecutor`]: crate::executor::RunExecutor
 
 use std::sync::Arc;
 
@@ -95,7 +95,7 @@ impl Default for EventBus {
 }
 
 /// Shared handle type for the bus. Aliased so the various places
-/// that hold it (AppState, Daemon, LayerExecutor) all agree on the
+/// that hold it (AppState, Daemon, RunExecutor) all agree on the
 /// type.
 pub type EventBusHandle = Arc<EventBus>;
 

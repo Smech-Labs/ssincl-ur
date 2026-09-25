@@ -49,7 +49,7 @@ use crate::Error;
 use crate::clock::now_rfc3339;
 use crate::auth::{AuthorizationDecision, TokenVerifier};
 use crate::config::{ConvergeConfig, RegistryConfig, StageRepoConfig, StageRepoKind};
-use crate::executor::LayerExecutor;
+use crate::executor::RunExecutor;
 use crate::scheduler::{DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
 
@@ -62,7 +62,7 @@ pub struct AppState {
     pub store: Arc<dyn StateStore>,
     pub scheduler: Arc<dyn Scheduler>,
     pub verifier: Arc<dyn TokenVerifier>,
-    pub executor: Arc<LayerExecutor>,
+    pub executor: Arc<RunExecutor>,
     /// The live registry/repo topology, hot-swappable via the layout
     /// API. Read through [`AppState::topology`]; the convergence planner
     /// and every read handler observe swaps without a restart.
@@ -400,7 +400,7 @@ async fn list_jobs(
 }
 
 /// Keep the `limit` newest jobs by id (ULIDs, so id order is creation
-/// order) while preserving the store's (layer, recipe, id) response
+/// order) while preserving the store's (recipe, id) response
 /// ordering for the survivors -- a whole-vec sort by id would change
 /// that contract; a threshold cut does not.
 fn truncate_to_newest(jobs: &mut Vec<Job>, limit: usize) {

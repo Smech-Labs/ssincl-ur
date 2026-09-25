@@ -17,9 +17,10 @@ use axum::{
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt as _;
 use dispatcher::{
-    AppState, BuildMode, Job, JobEvent, JobId, JobKind, JobState, JobSubmitRequest, LayerExecutor,
+    AppState, BuildMode, Job, JobEvent, JobId, JobKind, JobState, JobSubmitRequest,
     LayoutControl, LocalScheduler, NoopWorkerHarness, PasetoTokenVerifier, RecipeDetail, RecipeName,
-    RecipeSummary, RegistryConfig, RegistryName, RegistrySummary, Role, Run, RunId, RunSummary,
+    RecipeSummary, RegistryConfig, RegistryName, RegistrySummary, Role, Run, RunExecutor, RunId,
+    RunSummary,
     Scope, SourceDiffCache, SourceDiffFile, SourceDiffStat, SqliteStateStore, StageRepoConfig,
     StageRepoName, StateStore, TOKEN_AUDIENCE, TokenClaims, Topology, Trigger, routes,
 };
@@ -216,7 +217,7 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -322,8 +323,6 @@ fn seed_jobs(fx: &Fixture, n: usize) {
         started_at: "2026-06-06T00:00:00Z".into(),
         finished_at: None,
         summary: RunSummary {
-            layers_total: 1,
-            layers_done: 0,
             recipes_total: 5,
             recipes_ok: 0,
             recipes_fail: 0,
@@ -340,7 +339,6 @@ fn seed_jobs(fx: &Fixture, n: usize) {
             run_id: RunId::from("01J6RUN"),
             recipe: RecipeName::from(format!("recipe{i:03}").as_str()),
             kind: JobKind::Build,
-            layer: 0,
             state: JobState::Succeeded,
             started_at: None,
             finished_at: None,
@@ -401,8 +399,6 @@ fn seed_checked_job(fx: &Fixture, recipe: &str, version: &str, release: u64, pas
         started_at: "2026-06-06T00:00:00Z".into(),
         finished_at: None,
         summary: RunSummary {
-            layers_total: 1,
-            layers_done: 0,
             recipes_total: 1,
             recipes_ok: 0,
             recipes_fail: 0,
@@ -417,7 +413,6 @@ fn seed_checked_job(fx: &Fixture, recipe: &str, version: &str, release: u64, pas
         run_id: RunId::from("01J6RUN"),
         recipe: RecipeName::from(recipe),
         kind: JobKind::Build,
-        layer: 0,
         state: JobState::Succeeded,
         started_at: None,
         finished_at: None,
@@ -635,7 +630,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -742,7 +737,7 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -898,7 +893,7 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -1060,8 +1055,6 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
             started_at: "2026-07-21T00:00:00Z".into(),
             finished_at: None,
             summary: RunSummary {
-                layers_total: 1,
-                layers_done: 0,
                 recipes_total: 1,
                 recipes_ok: 0,
                 recipes_fail: 0,
@@ -1076,7 +1069,6 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
             run_id: RunId::from("01RUNBASE"),
             recipe: RecipeName::from("attr"),
             kind: JobKind::Build,
-            layer: 0,
             state: JobState::Running,
             started_at: Some("2026-07-21T00:00:01Z".into()),
             finished_at: None,
@@ -1093,7 +1085,7 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -1194,7 +1186,7 @@ async fn patch_repo_persists_to_the_worker_facing_config_file() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -1264,7 +1256,7 @@ async fn reload_trust_installs_and_revokes_a_key_without_ever_persisting_it() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -1379,7 +1371,7 @@ async fn create_registry_standalone_then_realize_it() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -1510,7 +1502,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -1611,7 +1603,7 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -1822,7 +1814,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -1906,7 +1898,7 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -2004,7 +1996,7 @@ async fn converge_status_flags_an_unrealized_registry_rather_than_erroring() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -2086,7 +2078,7 @@ async fn converge_status_reports_built_buildable_blocked() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -2197,7 +2189,7 @@ async fn converge_realizes_two_repos_independently() {
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -2405,8 +2397,6 @@ async fn get_run_returns_recipe_path_for_scratch_dispatch() {
         started_at: "2026-05-20T10:00:00Z".into(),
         finished_at: None,
         summary: RunSummary {
-            layers_total: 1,
-            layers_done: 0,
             recipes_total: 1,
             recipes_ok: 0,
             recipes_fail: 0,
@@ -2459,8 +2449,6 @@ async fn list_runs_returns_all_runs_across_repos() {
         started_at: format!("2026-05-20T10:00:0{id}Z"),
         finished_at: None,
         summary: RunSummary {
-            layers_total: 1,
-            layers_done: 0,
             recipes_total: 1,
             recipes_ok: 0,
             recipes_fail: 0,
@@ -2608,7 +2596,7 @@ unpack_to = "."
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
+    let executor = Arc::new(RunExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
@@ -2936,8 +2924,6 @@ fn make_job_with_events(state: &SqliteStateStore, recipe: &str, events: &[JobEve
         started_at: "2026-05-16T00:00:00Z".into(),
         finished_at: None,
         summary: RunSummary {
-            layers_total: 1,
-            layers_done: 0,
             recipes_total: 1,
             recipes_ok: 0,
             recipes_fail: 0,
@@ -2951,7 +2937,6 @@ fn make_job_with_events(state: &SqliteStateStore, recipe: &str, events: &[JobEve
         run_id: run.id.clone(),
         recipe: recipe.into(),
         kind: JobKind::Build,
-        layer: 0,
         state: JobState::Running,
         started_at: None,
         finished_at: None,
@@ -3699,8 +3684,6 @@ async fn slots_reports_capacity_and_running_pending_counts() {
         started_at: "2026-05-16T00:00:00Z".into(),
         finished_at: None,
         summary: RunSummary {
-            layers_total: 1,
-            layers_done: 0,
             recipes_total: 3,
             recipes_ok: 0,
             recipes_fail: 0,
@@ -3714,7 +3697,6 @@ async fn slots_reports_capacity_and_running_pending_counts() {
         run_id: run.id.clone(),
         recipe: RecipeName::from("m4"),
         kind: JobKind::Build,
-        layer: 0,
         state,
         started_at: None,
         finished_at: None,
@@ -4322,7 +4304,7 @@ async fn composing_drives_the_executor_and_does_not_leave_the_job_pending() {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(jobs.len(), 1, "one job, no layers");
+        assert_eq!(jobs.len(), 1, "one job");
         if jobs[0].state != JobState::Pending {
             left_pending = true;
             break;
@@ -4585,8 +4567,6 @@ async fn image_test_report_must_name_a_published_build_and_its_files() {
             started_at: "2026-09-12T00:00:00Z".into(),
             finished_at: Some("2026-09-12T00:10:00Z".into()),
             summary: RunSummary {
-                layers_total: 1,
-                layers_done: 1,
                 recipes_total: 1,
                 recipes_ok: 1,
                 recipes_fail: 0,
@@ -4601,7 +4581,6 @@ async fn image_test_report_must_name_a_published_build_and_its_files() {
             run_id: "r-reaped".into(),
             recipe: "generic-cloud".into(),
             kind: JobKind::Compose,
-            layer: 0,
             state: JobState::Succeeded,
             started_at: Some("2026-09-12T00:00:00Z".into()),
             finished_at: Some("2026-09-12T00:10:00Z".into()),

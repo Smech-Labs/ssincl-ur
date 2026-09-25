@@ -79,7 +79,7 @@ fn arb_artifact() -> impl Strategy<Value = ArtifactRef> {
 
 fn arb_job() -> impl Strategy<Value = Job> {
     let ident =
-        (any::<String>(), any::<String>(), any::<String>(), arb_job_kind(), any::<u32>(), arb_job_state());
+        (any::<String>(), any::<String>(), any::<String>(), arb_job_kind(), arb_job_state());
     let timing = (
         proptest::option::of(any::<String>()),
         proptest::option::of(any::<String>()),
@@ -94,7 +94,7 @@ fn arb_job() -> impl Strategy<Value = Job> {
     );
     (ident, timing, tail).prop_map(
         |(
-            (id, run_id, recipe, kind, layer, state),
+            (id, run_id, recipe, kind, state),
             (started_at, finished_at, duration_s, artifacts),
             (log_path, failure_kind, version, release),
         )| Job {
@@ -102,7 +102,6 @@ fn arb_job() -> impl Strategy<Value = Job> {
             run_id: run_id.into(),
             recipe: recipe.into(),
             kind,
-            layer,
             state,
             started_at,
             finished_at,
@@ -123,14 +122,10 @@ fn arb_run_summary() -> impl Strategy<Value = RunSummary> {
         any::<u32>(),
         any::<u32>(),
         any::<u32>(),
-        any::<u32>(),
-        any::<u32>(),
     )
         .prop_map(
-            |(layers_total, layers_done, recipes_total, recipes_ok, recipes_fail, recipes_skip)| {
+            |(recipes_total, recipes_ok, recipes_fail, recipes_skip)| {
                 RunSummary {
-                    layers_total,
-                    layers_done,
                     recipes_total,
                     recipes_ok,
                     recipes_fail,

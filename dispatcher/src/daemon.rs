@@ -14,7 +14,7 @@ use crate::config::{ConvergeConfig, GcConfig, RegistryConfig, StageRepoConfig, W
 use crate::scheduler::{DispatchKind, DispatchRequest};
 use crate::state::JobFilter;
 use crate::event_bus::{EventBus, EventMessage};
-use crate::executor::LayerExecutor;
+use crate::executor::RunExecutor;
 use crate::scheduler_local::LocalScheduler;
 use crate::state_sqlite::SqliteStateStore;
 use crate::worker::{NoopWorkerHarness, WorkerHarness};
@@ -22,7 +22,7 @@ use crate::worker_subprocess::SubprocessWorkerHarness;
 use crate::{Config, Error, Scheduler, StateStore, TokenVerifier};
 
 /// Top-level daemon handle. Owns every component the API server
-/// dispatches against: state store, scheduler, token verifier, layer
+/// dispatches against: state store, scheduler, token verifier, run
 /// executor, and the worker harness wired into the executor.
 ///
 /// Status: serves the HTTP+JSON API against the live state path,
@@ -54,7 +54,7 @@ impl Daemon {
     /// SQLite state store under `config.state_dir` (the directory is
     /// expected to exist), the PASETO verifier from the config's hex
     /// key, a [`LocalScheduler`] over the configured registries, and
-    /// a [`LayerExecutor`] wired to either a [`NoopWorkerHarness`] or
+    /// a [`RunExecutor`] wired to either a [`NoopWorkerHarness`] or
     /// a [`SubprocessWorkerHarness`] depending on
     /// [`Config::worker_mode`].
     ///
@@ -202,7 +202,7 @@ impl Daemon {
         let run_record_sink: Arc<dyn crate::publisher::StageRepoPublisher> =
             Arc::new(crate::publisher_fs::LiveRunRecordSink::new(topology.clone()));
         let executor = Arc::new(
-            LayerExecutor::new(store.clone(), harness, bus.clone(), config.max_parallel_builds)
+            RunExecutor::new(store.clone(), harness, bus.clone(), config.max_parallel_builds)
                 .with_eager_gc(&config.work_root(), &config.gc)
                 .with_run_record_sink(run_record_sink),
         );
@@ -737,8 +737,8 @@ fn now_utc() -> time::OffsetDateTime {
 /// event from the [`EventBus`]. Building a dependency makes its
 /// consumers buildable, so an event-triggered pass picks them up
 /// immediately rather than waiting up to a full interval. A burst of
-/// completions (a whole layer finishing) is coalesced by a short
-/// debounce so the layer yields one pass, not one per recipe.
+/// completions is coalesced by a short debounce so it yields one pass,
+/// not one per recipe.
 async fn converge_loop(app: AppState) {
     let period = std::time::Duration::from_secs(app.converge.interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
@@ -1005,7 +1005,7 @@ fn needs_republish(event: &autobuilder_api::JobEvent) -> bool {
 }
 
 /// Debounce window for event-triggered convergence: long enough that a
-/// layer of jobs finishing within it coalesces into one pass, short
+/// burst of jobs finishing within it coalesces into one pass, short
 /// enough that an unblocked consumer is picked up promptly.
 const CONVERGE_EVENT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -1731,8 +1731,6 @@ mod tests {
             started_at: "2026-05-24T00:00:00Z".into(),
             finished_at: finished.then(|| "2026-05-24T01:00:00Z".into()),
             summary: RunSummary {
-                layers_total: 1,
-                layers_done: 0,
                 recipes_total: 1,
                 recipes_ok: 0,
                 recipes_fail: 0,
@@ -1749,7 +1747,6 @@ mod tests {
             run_id: RunId::from(run),
             recipe: RecipeName::from("gcc"),
             kind: JobKind::Build,
-            layer: 0,
             state: JobState::Pending,
             started_at: None,
             finished_at: None,

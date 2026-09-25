@@ -6906,7 +6906,7 @@ host_only = []
                 "registry_sha": "",
                 "stage_repo": "stage-dev",
                 "started_at": "2026-05-17T00:00:00Z",
-                "summary": {{"layers_total":1,"layers_done":0,"recipes_total":1,"recipes_ok":0,"recipes_fail":0,"recipes_skip":0}},
+                "summary": {{"recipes_total":1,"recipes_ok":0,"recipes_fail":0,"recipes_skip":0}},
                 "recipe_path": "/abs"
             }}"#
         );

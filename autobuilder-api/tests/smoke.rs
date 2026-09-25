@@ -265,7 +265,6 @@ fn dtos_round_trip() {
         run_id: "01J6RUN".into(),
         recipe: "gcc".into(),
         kind: JobKind::Build,
-        layer: 7,
         state: JobState::Succeeded,
         started_at: Some("2026-05-15T12:00:00Z".into()),
         finished_at: Some("2026-05-15T12:30:00Z".into()),
@@ -290,8 +289,6 @@ fn dtos_round_trip() {
         started_at: "2026-05-15T12:00:00Z".into(),
         finished_at: None,
         summary: RunSummary {
-            layers_total: 12,
-            layers_done: 3,
             recipes_total: 198,
             recipes_ok: 30,
             recipes_fail: 0,
@@ -480,7 +477,6 @@ fn job_round_trips_with_all_optional_fields_populated() {
         run_id: "01J6RUN".into(),
         recipe: "gcc".into(),
         kind: JobKind::Build,
-        layer: 7,
         state: JobState::Failed,
         started_at: Some("2026-05-15T12:00:00Z".into()),
         finished_at: Some("2026-05-15T12:30:00Z".into()),
@@ -542,8 +538,6 @@ fn run_round_trips_with_scratch_recipe_path() {
         started_at: "2026-05-15T12:00:00Z".into(),
         finished_at: Some("2026-05-15T12:05:00Z".into()),
         summary: RunSummary {
-            layers_total: 1,
-            layers_done: 1,
             recipes_total: 1,
             recipes_ok: 1,
             recipes_fail: 0,
@@ -697,4 +691,21 @@ fn source_diff_dtos_round_trip() {
     assert!(!s.contains("\"diff\""), "diff omitted when None: {s}");
     assert!(s.contains("\"note\":\"binary\""), "{s}");
     roundtrip(&capped);
+}
+
+#[test]
+fn legacy_layer_fields_are_ignored_on_deserialize() {
+    let job: Job = serde_json::from_str(
+        r#"{"id":"j","run_id":"r","recipe":"m4","layer":0,"state":"succeeded","artifacts":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(job.recipe.as_str(), "m4");
+    assert!(!serde_json::to_string(&job).unwrap().contains("layer"));
+
+    let summary: RunSummary = serde_json::from_str(
+        r#"{"layers_total":1,"layers_done":1,"recipes_total":1,"recipes_ok":1,"recipes_fail":0,"recipes_skip":0}"#,
+    )
+    .unwrap();
+    assert_eq!(summary.recipes_ok, 1);
+    assert!(!serde_json::to_string(&summary).unwrap().contains("layer"));
 }

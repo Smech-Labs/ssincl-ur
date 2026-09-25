@@ -115,7 +115,7 @@ pub enum JobFailureKind {
 
 /// Dispatch mode for an orchestrator run.
 ///
-/// - `Bootstrap`: per-recipe failures do not halt the layer; report at end.
+/// - `Bootstrap`: per-recipe failures do not halt the run; report at end.
 /// - `Release`: first failure aborts the run; nothing is published.
 ///
 /// See `docs/design/autobuilder-pipeline.md#failure-semantics`.
@@ -158,7 +158,6 @@ pub struct Job {
     pub recipe: RecipeName,
     #[serde(default)]
     pub kind: JobKind,
-    pub layer: u32,
     pub state: JobState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
@@ -237,8 +236,6 @@ pub struct AuditEntry {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RunSummary {
-    pub layers_total: u32,
-    pub layers_done: u32,
     pub recipes_total: u32,
     pub recipes_ok: u32,
     pub recipes_fail: u32,

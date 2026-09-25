@@ -327,6 +327,11 @@ const MIGRATIONS: &[&str] = &[
     // did; 'on-demand' leaves payloads to the builds that install them. See
     // docs/design/deployment-layout.md.
     "ALTER TABLE topology_repos ADD COLUMN payloads TEXT NOT NULL DEFAULT 'mirror';",
+    // v22: run/job build layers removed; every run was one job in layer 0.
+    // NOT NULL with no default, so the columns cannot just go unwritten.
+    "ALTER TABLE runs DROP COLUMN layers_total;
+     ALTER TABLE runs DROP COLUMN layers_done;
+     ALTER TABLE jobs DROP COLUMN layer;",
 ];
 
 impl SqliteStateStore {
@@ -520,8 +525,6 @@ fn row_to_run(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let stage_repo: String = row.get("stage_repo")?;
     let started_at: String = row.get("started_at")?;
     let finished_at: Option<String> = row.get("finished_at")?;
-    let layers_total: u32 = row.get("layers_total")?;
-    let layers_done: u32 = row.get("layers_done")?;
     let recipes_total: u32 = row.get("recipes_total")?;
     let recipes_ok: u32 = row.get("recipes_ok")?;
     let recipes_fail: u32 = row.get("recipes_fail")?;
@@ -543,8 +546,6 @@ fn row_to_run(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
             started_at,
             finished_at,
             summary: RunSummary {
-                layers_total,
-                layers_done,
                 recipes_total,
                 recipes_ok,
                 recipes_fail,
@@ -559,7 +560,6 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
     let id: String = row.get("id")?;
     let run_id: String = row.get("run_id")?;
     let recipe: String = row.get("recipe")?;
-    let layer: u32 = row.get("layer")?;
     let state_str: String = row.get("state")?;
     let started_at: Option<String> = row.get("started_at")?;
     let finished_at: Option<String> = row.get("finished_at")?;
@@ -613,7 +613,6 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
             run_id: RunId(run_id),
             recipe: RecipeName(recipe),
             kind,
-            layer,
             state,
             started_at,
             finished_at,
@@ -709,9 +708,9 @@ impl StateStore for SqliteStateStore {
         let trigger_payload = serde_json::to_string(&run.trigger)?;
         conn.execute(
             "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
-                stage_repo, started_at, finished_at, layers_total, layers_done, recipes_total,
-                recipes_ok, recipes_fail, recipes_skip, recipe_path, kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                stage_repo, started_at, finished_at, recipes_total, recipes_ok, recipes_fail,
+                recipes_skip, recipe_path, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 run.id.as_str(),
                 trigger_kind_str(&run.trigger),
@@ -722,8 +721,6 @@ impl StateStore for SqliteStateStore {
                 run.stage_repo.as_str(),
                 run.started_at,
                 run.finished_at,
-                run.summary.layers_total,
-                run.summary.layers_done,
                 run.summary.recipes_total,
                 run.summary.recipes_ok,
                 run.summary.recipes_fail,
@@ -804,14 +801,13 @@ impl StateStore for SqliteStateStore {
         let conn = self.lock_conn()?;
         let artifacts_json = serde_json::to_string(&job.artifacts)?;
         conn.execute(
-            "INSERT INTO jobs (id, run_id, recipe, layer, state, started_at, finished_at,
+            "INSERT INTO jobs (id, run_id, recipe, state, started_at, finished_at,
                 duration_s, artifacts, version, release, kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 job.id.as_str(),
                 job.run_id.as_str(),
                 job.recipe.as_str(),
-                job.layer,
                 job_state_str(job.state),
                 job.started_at,
                 job.finished_at,
@@ -1020,7 +1016,7 @@ impl StateStore for SqliteStateStore {
             sql.push_str(" WHERE ");
             sql.push_str(&clauses.join(" AND "));
         }
-        sql.push_str(" ORDER BY layer ASC, recipe ASC, id ASC");
+        sql.push_str(" ORDER BY recipe ASC, id ASC");
 
         let mut stmt = conn.prepare(&sql)?;
 
@@ -1214,11 +1210,9 @@ impl StateStore for SqliteStateStore {
     fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error> {
         let conn = self.lock_conn()?;
         let n = conn.execute(
-            "UPDATE runs SET layers_total = ?1, layers_done = ?2, recipes_total = ?3,
-                recipes_ok = ?4, recipes_fail = ?5, recipes_skip = ?6 WHERE id = ?7",
+            "UPDATE runs SET recipes_total = ?1, recipes_ok = ?2, recipes_fail = ?3,
+                recipes_skip = ?4 WHERE id = ?5",
             params![
-                summary.layers_total,
-                summary.layers_done,
                 summary.recipes_total,
                 summary.recipes_ok,
                 summary.recipes_fail,
@@ -2004,6 +1998,57 @@ mod tests {
         assert_eq!(store.schema_version().unwrap() as usize, MIGRATIONS.len());
     }
 
+    #[test]
+    fn v22_drops_layer_columns_and_keeps_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let conn = Connection::open(dir.path().join("orchestrator.db")).unwrap();
+            SqliteStateStore::apply_pragmas(&conn).unwrap();
+            for sql in &MIGRATIONS[..21] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch("PRAGMA user_version = 21;").unwrap();
+            conn.execute(
+                "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
+                    stage_repo, started_at, layers_total, layers_done, recipes_total, recipes_ok,
+                    recipes_fail, recipes_skip)
+                 VALUES ('r21', 'manual', '{\"kind\":\"manual\",\"operator\":\"op\"}', 'release',
+                    'native', '', 'native', '2026-01-01T00:00:00Z', 1, 1, 1, 1, 0, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO jobs (id, run_id, recipe, layer, state, artifacts, version, release)
+                 VALUES ('j21', 'r21', 'zlib', 0, 'succeeded', '[]', '1.3', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = SqliteStateStore::open(dir.path()).expect("migrate");
+        assert_eq!(store.schema_version().unwrap(), 22);
+        let run = store.get_run(&RunId::from("r21")).unwrap().unwrap();
+        assert_eq!(run.summary.recipes_ok, 1);
+        let job = store.get_job(&JobId::from("j21")).unwrap().unwrap();
+        assert_eq!(job.state, JobState::Succeeded);
+        let conn = store.lock_conn().unwrap();
+        let cols: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('runs') WHERE name LIKE 'layer%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cols, 0);
+        let cols: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('jobs') WHERE name = 'layer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cols, 0);
+    }
+
     fn seed_job(store: &SqliteStateStore, run_id: &str, job_id: &str, recipe: &str) {
         let run = Run {
             id: RunId(run_id.to_string()),
@@ -2016,8 +2061,6 @@ mod tests {
             started_at: "2026-06-02T00:00:00Z".to_string(),
             finished_at: None,
             summary: RunSummary {
-                layers_total: 1,
-                layers_done: 0,
                 recipes_total: 1,
                 recipes_ok: 0,
                 recipes_fail: 0,
@@ -2031,7 +2074,6 @@ mod tests {
             run_id: RunId(run_id.to_string()),
             recipe: RecipeName::from(recipe),
             kind: JobKind::Build,
-            layer: 0,
             state: JobState::Pending,
             started_at: None,
             finished_at: None,
@@ -2193,8 +2235,6 @@ mod tests {
             started_at: "2026-06-02T00:00:00Z".to_string(),
             finished_at: None,
             summary: RunSummary {
-                layers_total: 1,
-                layers_done: 0,
                 recipes_total: 1,
                 recipes_ok: 0,
                 recipes_fail: 0,
@@ -2219,7 +2259,6 @@ mod tests {
             run_id: RunId(run_id.to_string()),
             recipe: RecipeName::from(recipe),
             kind: JobKind::Build,
-            layer: 0,
             state: JobState::Succeeded,
             started_at: None,
             finished_at: None,
@@ -2377,20 +2416,20 @@ mod v19_tests {
         let conn = store.lock_conn().unwrap();
 
         // Deliberately raw, and deliberately omitting `kind`: this is the
-        // shape every pre-v19 INSERT had, and the only way to reproduce it
+        // shape every pre-v19 INSERT had (less the v22-dropped layer
+        // columns), and the only way to reproduce it
         // once create_run/create_job always name the column.
         conn.execute(
             "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
-                stage_repo, started_at, layers_total, layers_done, recipes_total, recipes_ok,
-                recipes_fail, recipes_skip)
+                stage_repo, started_at, recipes_total, recipes_ok, recipes_fail, recipes_skip)
              VALUES ('r-old', 'manual', '{\"kind\":\"manual\",\"operator\":\"op\"}', 'release',
-                'native', 'deadbeef', 'native', '2026-01-01T00:00:00Z', 1, 0, 1, 0, 0, 0)",
+                'native', 'deadbeef', 'native', '2026-01-01T00:00:00Z', 1, 0, 0, 0)",
             [],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO jobs (id, run_id, recipe, layer, state, artifacts, version, release)
-             VALUES ('j-old', 'r-old', 'zlib', 0, 'pending', '[]', '1.3', 1)",
+            "INSERT INTO jobs (id, run_id, recipe, state, artifacts, version, release)
+             VALUES ('j-old', 'r-old', 'zlib', 'pending', '[]', '1.3', 1)",
             [],
         )
         .unwrap();
@@ -2418,16 +2457,15 @@ mod v19_tests {
         let conn = store.lock_conn().unwrap();
         conn.execute(
             "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
-                stage_repo, started_at, layers_total, layers_done, recipes_total, recipes_ok,
-                recipes_fail, recipes_skip)
+                stage_repo, started_at, recipes_total, recipes_ok, recipes_fail, recipes_skip)
              VALUES ('r', 'manual', '{\"kind\":\"manual\",\"operator\":\"op\"}', 'release',
-                'native', '', 'native', '2026-01-01T00:00:00Z', 1, 0, 1, 0, 0, 0)",
+                'native', '', 'native', '2026-01-01T00:00:00Z', 1, 0, 0, 0)",
             [],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO jobs (id, run_id, recipe, layer, state, artifacts, version, release, kind)
-             VALUES ('j', 'r', 'zlib', 0, 'pending', '[]', '1.3', 1, 'teleport')",
+            "INSERT INTO jobs (id, run_id, recipe, state, artifacts, version, release, kind)
+             VALUES ('j', 'r', 'zlib', 'pending', '[]', '1.3', 1, 'teleport')",
             [],
         )
         .unwrap();

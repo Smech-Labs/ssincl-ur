@@ -1,4 +1,4 @@
-//! Integration tests for [`LayerExecutor`]: seed a layered run into the
+//! Integration tests for [`RunExecutor`]: seed a multi-job run into the
 //! state store, then run it through the executor against a scripted
 //! worker stub. Verify state-machine transitions, summary counters,
 //! mode-specific failure semantics, and event log shape.
@@ -9,19 +9,19 @@ use std::sync::{Arc, Mutex};
 
 use dispatcher::{
     ArtifactRef, BuildMode, Error, EventBus, FilesystemPublisher, GcConfig, Job, JobFilter, JobId,
-    JobKind, JobState, LayerExecutor, NoopWorkerHarness, RegistryName, Run, RunId, RunSummary,
+    JobKind, JobState, NoopWorkerHarness, RegistryName, Run, RunExecutor, RunId, RunSummary,
     SqliteStateStore, StageRepoName, StageRepoPublisher, StateStore, Trigger, WorkerExit,
     WorkerHandle, WorkerHarness,
 };
 
-/// Helper: build a LayerExecutor with a fresh EventBus. Tests don't
+/// Helper: build a RunExecutor with a fresh EventBus. Tests don't
 /// need to assert on bus behavior here (see tests/event_bus.rs);
 /// they just need a bus to exist so the executor's constructor is
 /// satisfied.
-fn make_exec(state: Arc<dyn StateStore>, harness: Arc<dyn WorkerHarness>) -> LayerExecutor {
+fn make_exec(state: Arc<dyn StateStore>, harness: Arc<dyn WorkerHarness>) -> RunExecutor {
     // Effectively unbounded: these tests assert state-machine and
     // summary behavior, not the concurrency cap.
-    LayerExecutor::new(state, harness, Arc::new(EventBus::default()), usize::MAX)
+    RunExecutor::new(state, harness, Arc::new(EventBus::default()), usize::MAX)
 }
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -53,6 +53,7 @@ struct ScriptedWorker {
     state: Arc<SqliteStateStore>,
     outcomes: Mutex<HashMap<String, WorkerExit>>,
     publish_first: Mutex<std::collections::HashSet<String>>,
+    order: Mutex<Vec<String>>,
 }
 
 impl ScriptedWorker {
@@ -61,6 +62,7 @@ impl ScriptedWorker {
             state,
             outcomes: Mutex::new(HashMap::new()),
             publish_first: Mutex::new(std::collections::HashSet::new()),
+            order: Mutex::new(Vec::new()),
         }
     }
 
@@ -99,6 +101,7 @@ impl WorkerHarness for ScriptedWorker {
     }
     fn wait(&self, handle: WorkerHandle) -> Result<WorkerExit, Error> {
         let recipe = self.lookup_recipe(&handle.job_id)?;
+        self.order.lock().unwrap().push(recipe.clone());
         if self.publish_first.lock().unwrap().contains(&recipe) {
             let artifact = ArtifactRef {
                 name: recipe.clone(),
@@ -125,17 +128,17 @@ impl WorkerHarness for ScriptedWorker {
     }
 }
 
-/// Seed a four-job, three-layer run straight into the store: m4 in
-/// layer 0, make and perl in layer 1, bash in layer 2. The scheduler
-/// only mints one-job runs, but the executor walks any run layer by
-/// layer, so its layer semantics are exercised on a hand-built run.
+/// Seed a four-job run straight into the store, inserted out of recipe
+/// order. The scheduler only mints one-job runs, but the executor runs
+/// any run's jobs in recipe order, so its multi-job failure semantics are
+/// exercised on a hand-built run.
 fn dispatch(fx: &Fixture, mode: BuildMode) -> dispatcher::RunId {
     let run_id = RunId::from(ulid::Ulid::new().to_string().as_str());
     let jobs = [
-        ("m4", "1.4.21", 0),
-        ("make", "4.4.1", 1),
-        ("perl", "5.38.0", 1),
-        ("bash", "5.2", 2),
+        ("zlib", "1.3.1"),
+        ("perl", "5.38.0"),
+        ("make", "4.4.1"),
+        ("m4", "1.4.21"),
     ];
     fx.state
         .create_run(&Run {
@@ -149,8 +152,6 @@ fn dispatch(fx: &Fixture, mode: BuildMode) -> dispatcher::RunId {
             started_at: "2026-06-03T00:00:00Z".into(),
             finished_at: None,
             summary: RunSummary {
-                layers_total: 3,
-                layers_done: 0,
                 recipes_total: jobs.len() as u32,
                 recipes_ok: 0,
                 recipes_fail: 0,
@@ -159,14 +160,13 @@ fn dispatch(fx: &Fixture, mode: BuildMode) -> dispatcher::RunId {
             recipe_path: None,
         })
         .unwrap();
-    for (recipe, version, layer) in jobs {
+    for (recipe, version) in jobs {
         fx.state
             .create_job(&Job {
                 id: JobId::from(ulid::Ulid::new().to_string().as_str()),
                 run_id: run_id.clone(),
                 recipe: recipe.into(),
                 kind: JobKind::Build,
-                layer,
                 state: JobState::Pending,
                 started_at: None,
                 finished_at: None,
@@ -195,7 +195,6 @@ fn executor_happy_path_marks_all_succeeded() {
 
     let run = fx.state.get_run(&run_id).unwrap().unwrap();
     assert!(run.finished_at.is_some(), "finished_at must be set");
-    assert_eq!(run.summary.layers_done, 3);
     assert_eq!(run.summary.recipes_ok, 4);
     assert_eq!(run.summary.recipes_fail, 0);
     assert_eq!(run.summary.recipes_skip, 0);
@@ -245,7 +244,7 @@ fn eager_gc_reaps_succeeded_but_keeps_failed_work_dirs() {
         fs::write(d.join("marker"), b"x").unwrap();
     }
 
-    let exec = LayerExecutor::new(
+    let exec = RunExecutor::new(
         fx.state.clone() as Arc<dyn StateStore>,
         worker as Arc<dyn WorkerHarness>,
         Arc::new(EventBus::default()),
@@ -304,7 +303,7 @@ fn run_sweep_reaps_terminal_dirs_against_live_store() {
                 fx.state.update_job_state(&job.id, JobState::Failed).unwrap();
             }
             "perl" => { /* leave Pending */ }
-            "bash" => {
+            "zlib" => {
                 fx.state.update_job_state(&job.id, JobState::Running).unwrap();
             }
             _ => {}
@@ -338,7 +337,7 @@ fn run_sweep_reaps_terminal_dirs_against_live_store() {
     assert!(!work.join(id_of("m4")).exists(), "succeeded m4 must be reaped");
     assert!(work.join(id_of("make")).exists(), "recent failed make must survive");
     assert!(work.join(id_of("perl")).exists(), "pending perl must survive");
-    assert!(work.join(id_of("bash")).exists(), "running bash must survive");
+    assert!(work.join(id_of("zlib")).exists(), "running zlib must survive");
     assert_eq!(report.work_dirs_removed, 1);
     // m4's log shares its job's recent finished_at (well within 5d) -> kept.
     assert!(logs.join(format!("{}.log", id_of("m4"))).exists());
@@ -363,7 +362,7 @@ fn eager_gc_disabled_leaves_work_dirs_intact() {
     }
 
     let disabled = GcConfig { enabled: false, ..GcConfig::default() };
-    let exec = LayerExecutor::new(
+    let exec = RunExecutor::new(
         fx.state.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         Arc::new(EventBus::default()),
@@ -394,7 +393,7 @@ fn release_mode_first_failure_aborts_run() {
     let run = fx.state.get_run(&run_id).unwrap().unwrap();
     assert!(run.finished_at.is_some());
     assert_eq!(run.summary.recipes_fail, 1);
-    // m4 fails; make + perl + bash all Skipped.
+    // m4 fails; make + perl + zlib all Skipped.
     assert_eq!(run.summary.recipes_skip, 3);
     assert_eq!(run.summary.recipes_ok, 0);
 
@@ -410,7 +409,7 @@ fn release_mode_first_failure_aborts_run() {
     assert_eq!(by_recipe.get("m4"), Some(&JobState::Failed));
     assert_eq!(by_recipe.get("make"), Some(&JobState::Skipped));
     assert_eq!(by_recipe.get("perl"), Some(&JobState::Skipped));
-    assert_eq!(by_recipe.get("bash"), Some(&JobState::Skipped));
+    assert_eq!(by_recipe.get("zlib"), Some(&JobState::Skipped));
 }
 
 #[test]
@@ -447,7 +446,7 @@ fn bootstrap_mode_failure_does_not_halt_other_recipes() {
     assert_eq!(by_recipe.get("m4"), Some(&JobState::Failed));
     assert_eq!(by_recipe.get("make"), Some(&JobState::Succeeded));
     assert_eq!(by_recipe.get("perl"), Some(&JobState::Succeeded));
-    assert_eq!(by_recipe.get("bash"), Some(&JobState::Succeeded));
+    assert_eq!(by_recipe.get("zlib"), Some(&JobState::Succeeded));
 }
 
 #[test]
@@ -521,13 +520,13 @@ fn killed_worker_after_publish_marks_job_succeeded() {
 }
 
 #[test]
-fn release_mode_failure_in_layer_zero_skips_everything_downstream() {
+fn release_mode_first_failure_skips_every_later_job() {
     let fx = build_fixture();
     let run_id = dispatch(&fx, BuildMode::Release);
 
     let worker = Arc::new(ScriptedWorker::new(fx.state.clone()));
-    // Two failures, both in different layers. Only the first matters
-    // for the aborted-after counter; the second never executes.
+    // Two failures. Only the first matters for the aborted-after
+    // counter; the second never executes.
     worker.set("m4", WorkerExit::Failed { exit_code: 2 });
     worker.set("perl", WorkerExit::Failed { exit_code: 3 });
 
@@ -558,18 +557,18 @@ fn release_mode_failure_in_layer_zero_skips_everything_downstream() {
 }
 
 #[test]
-fn execute_run_increments_layers_done_per_layer() {
+fn execute_run_runs_jobs_in_recipe_order() {
     let fx = build_fixture();
     let run_id = dispatch(&fx, BuildMode::Bootstrap);
+    let worker = Arc::new(ScriptedWorker::new(fx.state.clone()));
     let exec = make_exec(
         fx.state.clone() as Arc<dyn StateStore>,
-        Arc::new(NoopWorkerHarness),
+        worker.clone() as Arc<dyn WorkerHarness>,
     );
     exec.execute_run(&run_id).expect("execute");
+    assert_eq!(*worker.order.lock().unwrap(), ["m4", "make", "perl", "zlib"]);
     let run = fx.state.get_run(&run_id).unwrap().unwrap();
-    // 3 layers (m4=0, make+perl=1, bash=2).
-    assert_eq!(run.summary.layers_done, 3);
-    assert_eq!(run.summary.layers_total, 3);
+    assert_eq!(run.summary.recipes_ok, 4);
 }
 
 #[test]
@@ -631,7 +630,7 @@ fn executor_skips_jobs_cancelled_before_execute() {
     assert_eq!(by_recipe.get("m4"), Some(&JobState::Cancelled));
     assert_eq!(by_recipe.get("make"), Some(&JobState::Succeeded));
     assert_eq!(by_recipe.get("perl"), Some(&JobState::Succeeded));
-    assert_eq!(by_recipe.get("bash"), Some(&JobState::Succeeded));
+    assert_eq!(by_recipe.get("zlib"), Some(&JobState::Succeeded));
 
     // m4's StateChange event log shows the Pending -> Cancelled
     // transition only (no spurious Pending -> Running emitted by
@@ -726,7 +725,7 @@ fn executor_caps_concurrent_workers_across_runs() {
     let run_ids: Vec<_> = (0..4).map(|_| dispatch(&fx, BuildMode::Release)).collect();
 
     let harness = Arc::new(ConcurrencyHarness::new());
-    let exec = Arc::new(LayerExecutor::new(
+    let exec = Arc::new(RunExecutor::new(
         fx.state.clone() as Arc<dyn StateStore>,
         harness.clone(),
         Arc::new(EventBus::default()),
@@ -811,8 +810,6 @@ fn executor_skips_run_record_for_scratch_run() {
         started_at: "2026-06-03T00:00:00Z".into(),
         finished_at: None,
         summary: RunSummary {
-            layers_total: 1,
-            layers_done: 0,
             recipes_total: 1,
             recipes_ok: 0,
             recipes_fail: 0,
@@ -826,7 +823,6 @@ fn executor_skips_run_record_for_scratch_run() {
         run_id: run_id.clone(),
         recipe: "scratchpkg".into(),
         kind: JobKind::Build,
-        layer: 0,
         state: JobState::Pending,
         started_at: None,
         finished_at: None,

@@ -621,7 +621,7 @@ components:
 
     Job:
       type: object
-      required: [id, run_id, recipe, layer, state]
+      required: [id, run_id, recipe, state]
       properties:
         id: { $ref: '#/components/schemas/JobId' }
         run_id: { $ref: '#/components/schemas/RunId' }
@@ -632,7 +632,6 @@ components:
             The unit of work's name: a recipe when kind is build, the
             composition's directory name when kind is compose.
         kind: { $ref: '#/components/schemas/JobKind' }
-        layer: { type: integer, format: int32, minimum: 0 }
         state: { $ref: '#/components/schemas/JobState' }
         started_at: { type: string, format: date-time, nullable: true }
         finished_at: { type: string, format: date-time, nullable: true }
@@ -685,10 +684,8 @@ components:
 
     RunSummary:
       type: object
-      required: [layers_total, layers_done, recipes_total, recipes_ok, recipes_fail, recipes_skip]
+      required: [recipes_total, recipes_ok, recipes_fail, recipes_skip]
       properties:
-        layers_total:  { type: integer, format: int32, minimum: 0 }
-        layers_done:   { type: integer, format: int32, minimum: 0 }
         recipes_total: { type: integer, format: int32, minimum: 0 }
         recipes_ok:    { type: integer, format: int32, minimum: 0 }
         recipes_fail:  { type: integer, format: int32, minimum: 0 }

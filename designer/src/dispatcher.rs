@@ -476,7 +476,6 @@ mod tests {
         "stage_repo": "stage-dev",
         "started_at": "2026-05-17T00:00:00Z",
         "summary": {
-            "layers_total": 1, "layers_done": 0,
             "recipes_total": 1, "recipes_ok": 0,
             "recipes_fail": 0, "recipes_skip": 0
         },
@@ -489,7 +488,6 @@ mod tests {
                 "id": "01KJB000000000000000000000",
                 "run_id": "01KAB000000000000000000000",
                 "recipe": "m4",
-                "layer": 0,
                 "state": "{state}",
                 "artifacts": []
             }}"#

@@ -4,6 +4,24 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 (run/job build layers removed, maintainer-approved): layers only
+ever meant something for whole-registry dispatch, removed earlier today;
+every run since has been one job in layer 0. LayerExecutor is now
+RunExecutor: it runs a run's jobs in (recipe, id) order and writes the
+summary once at the end -- exactly what a one-layer run did before, so no
+behaviour change for real runs. Schema v22 drops runs.layers_total,
+runs.layers_done and jobs.layer (ALTER TABLE ... DROP COLUMN, the same
+pattern v13/v15 used); the columns were NOT NULL without a default, so they
+could not simply go unwritten. The live ur-build DB (v21, ~30.9k runs, all
+layers_total=1, all jobs layer 0) migrates on the next daemon start with no
+manual step; a pre-v22 binary then refuses the DB as newer (the existing
+downgrade guard). list_jobs orders by (recipe, id). tests/executor.rs seeds
+its four-job run out of recipe order and asserts execution order instead
+of the layer barrier; state_sqlite gains v22_drops_layer_columns_and_keeps_rows.
+Old runs/<id>/manifest.toml run records still carrying layer keys parse
+(no deny_unknown_fields). publish_layer keeps its name: it is the
+repo-server publish batch, not a run layer.
+
 2026-09-24 (whole-registry dispatch removed, maintainer-approved): a
 registry dispatch now always names one recipe. DispatchKind::Registry's
 `recipe` is a required RecipeName (was Option); POST /api/v1/jobs with

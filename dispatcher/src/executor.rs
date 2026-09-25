@@ -1,33 +1,22 @@
-//! Per-layer run executor.
+//! Run executor.
 //!
-//! [`LayerExecutor`] walks a previously-dispatched [`Run`] through its
-//! layers. For each layer, it transitions every Pending job in that
-//! layer to Running, hands it to a [`WorkerHarness`], waits for the
-//! worker, transitions to Succeeded / Failed / Cancelled based on the
-//! exit, emits a [`JobEvent::StateChange`] per transition, and
-//! updates the Run's summary counters. When every layer is done (or
-//! the run is aborted in release mode), `finished_at` is stamped.
+//! [`RunExecutor`] walks a previously-dispatched [`Run`]'s jobs in
+//! order. It transitions each Pending job to Running, hands it to a
+//! [`WorkerHarness`], waits for the worker, transitions to Succeeded /
+//! Failed / Cancelled based on the exit, emits a
+//! [`JobEvent::StateChange`] per transition, and updates the Run's
+//! summary counters. When every job is done (or the run is aborted in
+//! release mode), `finished_at` is stamped.
 //!
 //! Failure semantics follow `docs/design/autobuilder-pipeline.md`:
 //!
 //! - [`BuildMode::Release`]: the first failure aborts the run. Every
-//!   subsequent Pending job (including jobs later in the same layer
-//!   and every job in every later layer) is marked Skipped.
+//!   subsequent Pending job is marked Skipped.
 //! - [`BuildMode::Bootstrap`]: per-recipe failures do not halt the
-//!   layer or the run. Every job runs; failures are recorded.
+//!   run. Every job runs; failures are recorded.
 //!
-//! Scope of the v0 implementation:
-//!
-//! - Sequential within a layer (one worker at a time). Parallel
-//!   intra-layer dispatch lands when the worker harness grows real
-//!   subprocess management.
-//! - Bootstrap mode does not yet mark downstream-blocked jobs as
-//!   Skipped. We don't carry per-job dep edges at this layer; the
-//!   layer index alone is not enough to identify the transitive
-//!   blocked set. Documented in STATUS.toml as a follow-up.
-//! - No SSE event broadcast. Events are persisted via
-//!   [`StateStore::append_event`] for future SSE replay; the runtime
-//!   broadcast channel arrives with the API server.
+//! Jobs within a run execute sequentially (one worker at a time);
+//! concurrency across runs is capped by the shared build gate.
 
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -94,8 +83,8 @@ impl Drop for BuildPermit<'_> {
     }
 }
 
-/// Walks dispatched runs through their layers.
-pub struct LayerExecutor {
+/// Walks dispatched runs through their jobs.
+pub struct RunExecutor {
     state: Arc<dyn StateStore>,
     harness: Arc<dyn WorkerHarness>,
     bus: Arc<EventBus>,
@@ -116,20 +105,20 @@ pub struct LayerExecutor {
     run_record_sink: Option<Arc<dyn StageRepoPublisher>>,
 }
 
-impl std::fmt::Debug for LayerExecutor {
+impl std::fmt::Debug for RunExecutor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LayerExecutor").finish_non_exhaustive()
+        f.debug_struct("RunExecutor").finish_non_exhaustive()
     }
 }
 
-impl LayerExecutor {
+impl RunExecutor {
     pub fn new(
         state: Arc<dyn StateStore>,
         harness: Arc<dyn WorkerHarness>,
         bus: Arc<EventBus>,
         max_parallel_builds: usize,
     ) -> Self {
-        LayerExecutor {
+        RunExecutor {
             state,
             harness,
             bus,
@@ -182,17 +171,16 @@ impl LayerExecutor {
             run_id: Some(run_id.clone()),
             ..Default::default()
         })?;
-        // list_jobs orders by (layer ASC, recipe ASC, id ASC) so this
-        // is already in execution order, but re-sort defensively in
-        // case a backend ever changes that contract.
+        // list_jobs orders by (recipe ASC, id ASC) so this is already in
+        // execution order, but re-sort defensively in case a backend ever
+        // changes that contract.
         jobs.sort_by(|a, b| {
-            a.layer
-                .cmp(&b.layer)
-                .then_with(|| a.recipe.as_str().cmp(b.recipe.as_str()))
+            a.recipe
+                .as_str()
+                .cmp(b.recipe.as_str())
                 .then_with(|| a.id.as_str().cmp(b.id.as_str()))
         });
 
-        let max_layer = jobs.iter().map(|j| j.layer).max().unwrap_or(0);
         // Scratch-class runs (bare scratch dispatches and designer
         // closure members) are operator-initiated and exist to be
         // reviewed; their work trees are kept for the periodic sweep's
@@ -202,108 +190,105 @@ impl LayerExecutor {
         let mut summary = run.summary;
         let mut aborted = false;
 
-        for layer in 0..=max_layer {
-            for job in jobs.iter().filter(|j| j.layer == layer) {
-                if aborted {
-                    if self.transition(&job.id, JobState::Pending, JobState::Skipped)? {
-                        summary.recipes_skip += 1;
-                    }
-                    continue;
+        for job in &jobs {
+            if aborted {
+                if self.transition(&job.id, JobState::Pending, JobState::Skipped)? {
+                    summary.recipes_skip += 1;
                 }
+                continue;
+            }
 
-                // Cap concurrent workers across all in-flight runs:
-                // block until a build slot is free before claiming the
-                // job, so a job only enters Running once a worker can
-                // actually start. The permit is released when it drops
-                // at the end of this iteration (or on early return).
-                let _permit = self.gate.acquire();
+            // Cap concurrent workers across all in-flight runs:
+            // block until a build slot is free before claiming the
+            // job, so a job only enters Running once a worker can
+            // actually start. The permit is released when it drops
+            // at the end of this iteration (or on early return).
+            let _permit = self.gate.acquire();
 
-                // Pending -> Running. Refused transitions mean the job
-                // was cancelled out-of-band (e.g., via DELETE /jobs/
-                // {id} between dispatch and execute). Skip silently;
-                // counters were already updated by the cancellation
-                // path.
-                if !self.transition(&job.id, JobState::Pending, JobState::Running)? {
-                    continue;
-                }
+            // Pending -> Running. Refused transitions mean the job
+            // was cancelled out-of-band (e.g., via DELETE /jobs/
+            // {id} between dispatch and execute). Skip silently;
+            // counters were already updated by the cancellation
+            // path.
+            if !self.transition(&job.id, JobState::Pending, JobState::Running)? {
+                continue;
+            }
 
-                let handle = self.harness.spawn(&job.id)?;
-                let exit = self.harness.wait(handle)?;
+            let handle = self.harness.spawn(&job.id)?;
+            let exit = self.harness.wait(handle)?;
 
-                let new_state = match &exit {
-                    WorkerExit::Ok => JobState::Succeeded,
-                    WorkerExit::Failed { .. } => JobState::Failed,
-                    // A kill AFTER the artifact published must not void a
-                    // committed build. The worker records artifacts before the
-                    // advisory (non-fatal) check phase, so their presence means
-                    // the publish succeeded and the kill only interrupted the
-                    // check -- an out-of-band cancel, a converger reset, a
-                    // restart, the check timeout. That lands Succeeded. Only a
-                    // kill BEFORE publish (early cancel, crash mid-build) is
-                    // Cancelled.
-                    WorkerExit::Killed { .. } => {
-                        if self.published_before_kill(&job.id) {
-                            eprintln!(
-                                "converge: job {} killed during advisory check after publish; \
-                                 landing Succeeded (see logs/{}.log)",
-                                job.id.as_str(),
-                                job.id.as_str(),
-                            );
-                            JobState::Succeeded
-                        } else {
-                            JobState::Cancelled
-                        }
-                    }
-                };
-                self.transition(&job.id, JobState::Running, new_state)?;
-
-                if matches!(new_state, JobState::Succeeded) && !scratch_run {
-                    if let Some(root) = &self.gc_work_root {
-                        match crate::gc::reap_work_dir_now(root, job.id.as_str()) {
-                            Ok(bytes) => eprintln!(
-                                "gc: reaped succeeded work dir {} ({})",
-                                job.id.as_str(),
-                                crate::gc::fmt_bytes(bytes)
-                            ),
-                            Err(e) => eprintln!(
-                                "gc: failed to reap work dir {}: {e}",
-                                job.id.as_str()
-                            ),
-                        }
-                    }
-                }
-
-                match new_state {
-                    JobState::Succeeded => summary.recipes_ok += 1,
-                    JobState::Failed => {
-                        summary.recipes_fail += 1;
-                        // Bubble the failure to the daemon's stderr (-> service
-                        // journal). Without this a build failure is silent
-                        // outside the per-job log file: the operator sees
-                        // nothing in `journalctl` and convergence keeps the
-                        // recipe "buildable". Name the recipe, job, exit code,
-                        // and point at the log that carries the detail.
-                        let code = match &exit {
-                            WorkerExit::Failed { exit_code } => *exit_code,
-                            _ => -1,
-                        };
+            let new_state = match &exit {
+                WorkerExit::Ok => JobState::Succeeded,
+                WorkerExit::Failed { .. } => JobState::Failed,
+                // A kill AFTER the artifact published must not void a
+                // committed build. The worker records artifacts before the
+                // advisory (non-fatal) check phase, so their presence means
+                // the publish succeeded and the kill only interrupted the
+                // check -- an out-of-band cancel, a converger reset, a
+                // restart, the check timeout. That lands Succeeded. Only a
+                // kill BEFORE publish (early cancel, crash mid-build) is
+                // Cancelled.
+                WorkerExit::Killed { .. } => {
+                    if self.published_before_kill(&job.id) {
                         eprintln!(
-                            "converge: build FAILED: recipe {} job {} (exit {code}); see logs/{}.log",
-                            job.recipe.as_str(),
+                            "converge: job {} killed during advisory check after publish; \
+                             landing Succeeded (see logs/{}.log)",
                             job.id.as_str(),
-                            job.id.as_str()
+                            job.id.as_str(),
                         );
-                        if run.mode == BuildMode::Release {
-                            aborted = true;
-                        }
+                        JobState::Succeeded
+                    } else {
+                        JobState::Cancelled
                     }
-                    JobState::Cancelled => summary.recipes_skip += 1,
-                    _ => {}
+                }
+            };
+            self.transition(&job.id, JobState::Running, new_state)?;
+
+            if matches!(new_state, JobState::Succeeded) && !scratch_run {
+                if let Some(root) = &self.gc_work_root {
+                    match crate::gc::reap_work_dir_now(root, job.id.as_str()) {
+                        Ok(bytes) => eprintln!(
+                            "gc: reaped succeeded work dir {} ({})",
+                            job.id.as_str(),
+                            crate::gc::fmt_bytes(bytes)
+                        ),
+                        Err(e) => eprintln!(
+                            "gc: failed to reap work dir {}: {e}",
+                            job.id.as_str()
+                        ),
+                    }
                 }
             }
-            summary.layers_done = layer + 1;
-            self.state.update_run_summary(run_id, &summary)?;
+
+            match new_state {
+                JobState::Succeeded => summary.recipes_ok += 1,
+                JobState::Failed => {
+                    summary.recipes_fail += 1;
+                    // Bubble the failure to the daemon's stderr (-> service
+                    // journal). Without this a build failure is silent
+                    // outside the per-job log file: the operator sees
+                    // nothing in `journalctl` and convergence keeps the
+                    // recipe "buildable". Name the recipe, job, exit code,
+                    // and point at the log that carries the detail.
+                    let code = match &exit {
+                        WorkerExit::Failed { exit_code } => *exit_code,
+                        _ => -1,
+                    };
+                    eprintln!(
+                        "converge: build FAILED: recipe {} job {} (exit {code}); see logs/{}.log",
+                        job.recipe.as_str(),
+                        job.id.as_str(),
+                        job.id.as_str()
+                    );
+                    if run.mode == BuildMode::Release {
+                        aborted = true;
+                    }
+                }
+                JobState::Cancelled => summary.recipes_skip += 1,
+                _ => {}
+            }
         }
+        self.state.update_run_summary(run_id, &summary)?;
 
         self.state
             .set_run_finished_at(run_id, &now_rfc3339())?;
@@ -453,8 +438,6 @@ mod tests {
             started_at: String::new(),
             finished_at: None,
             summary: RunSummary {
-                layers_total: 0,
-                layers_done: 0,
                 recipes_total: 0,
                 recipes_ok: 0,
                 recipes_fail: 0,
@@ -466,13 +449,13 @@ mod tests {
 
     #[test]
     fn debug_names_the_executor() {
-        let exec = LayerExecutor::new(
+        let exec = RunExecutor::new(
             Arc::new(crate::SqliteStateStore::open_in_memory().unwrap()),
             Arc::new(crate::worker::NoopWorkerHarness),
             Arc::new(EventBus::new(16)),
             1,
         );
-        assert!(format!("{exec:?}").contains("LayerExecutor"));
+        assert!(format!("{exec:?}").contains("RunExecutor"));
     }
 
     #[test]

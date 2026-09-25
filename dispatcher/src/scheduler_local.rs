@@ -38,7 +38,7 @@ pub struct LocalScheduler {
     /// layout API adds is dispatchable at once, not after a restart.
     topology: SharedTopology,
     state: Arc<dyn StateStore>,
-    /// Shared with the [`LayerExecutor`] so `cancel_run` can interrupt
+    /// Shared with the [`RunExecutor`] so `cancel_run` can interrupt
     /// the in-flight worker of a `Running` job. `None` (the default,
     /// and what most tests construct) means cancellation only drains
     /// `Pending` jobs -- there is no harness to signal a running build.
@@ -85,7 +85,7 @@ impl LocalScheduler {
         self
     }
 
-    /// Wire the worker harness shared with the [`LayerExecutor`] so
+    /// Wire the worker harness shared with the [`RunExecutor`] so
     /// `cancel_run` can SIGKILL a `Running` job's in-flight worker. The
     /// daemon calls this; tests that don't exercise running-job
     /// cancellation can skip it.
@@ -195,8 +195,6 @@ impl LocalScheduler {
             started_at: now_rfc3339(),
             finished_at: None,
             summary: RunSummary {
-                layers_total: 1,
-                layers_done: 0,
                 recipes_total: 1,
                 recipes_ok: 0,
                 recipes_fail: 0,
@@ -212,7 +210,6 @@ impl LocalScheduler {
             run_id: run_id.clone(),
             recipe,
             kind: JobKind::Build,
-            layer: 0,
             state: JobState::Pending,
             started_at: None,
             finished_at: None,
@@ -307,8 +304,6 @@ impl LocalScheduler {
             started_at: now_rfc3339(),
             finished_at: None,
             summary: RunSummary {
-                layers_total: 1,
-                layers_done: 0,
                 recipes_total: 1,
                 recipes_ok: 0,
                 recipes_fail: 0,
@@ -327,7 +322,6 @@ impl LocalScheduler {
             run_id: run_id.clone(),
             recipe: recipe_name,
             kind: JobKind::Build,
-            layer: 0,
             state: JobState::Pending,
             started_at: None,
             finished_at: None,
@@ -348,9 +342,8 @@ impl LocalScheduler {
 impl LocalScheduler {
     /// Persist a compose run and its single job.
     ///
-    /// One job, no layers: a descriptor directory has no inter-composition
-    /// edges, so there is nothing a layer index could mean. The descriptor
-    /// is scanned and validated here rather than left to the worker, so an
+    /// One job: a descriptor directory has no inter-composition edges to
+    /// order. The descriptor is scanned and validated here rather than left to the worker, so an
     /// operator's `POST .../compose` on a typo'd name gets a 404 instead of
     /// a job that fails four seconds later in a log.
     fn dispatch_composition(
@@ -404,8 +397,6 @@ impl LocalScheduler {
             started_at: now_rfc3339(),
             finished_at: None,
             summary: RunSummary {
-                layers_total: 1,
-                layers_done: 0,
                 recipes_total: 1,
                 recipes_ok: 0,
                 recipes_fail: 0,
@@ -422,7 +413,6 @@ impl LocalScheduler {
             // for its recipe: both are "what this job is for".
             recipe: RecipeName::from(found.dir_name.as_str()),
             kind: JobKind::Compose,
-            layer: 0,
             state: JobState::Pending,
             started_at: None,
             finished_at: None,
@@ -627,11 +617,9 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        // One job, no layers: a descriptor directory has no
-        // inter-composition edges for a layer index to mean anything about.
+        // One job: a descriptor directory has no inter-composition edges.
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].kind, JobKind::Compose);
-        assert_eq!(jobs[0].layer, 0);
         assert_eq!(jobs[0].recipe.as_str(), "container-base");
         // Not an N-V-R, and must not pretend to be one, or convergence's
         // recipe-shaped backoff could match a compose job.

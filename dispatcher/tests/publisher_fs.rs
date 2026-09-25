@@ -328,8 +328,6 @@ fn write_run_record_persists_toml_under_runs() {
             started_at: "2026-05-16T00:00:00Z".into(),
             finished_at: Some("2026-05-16T00:30:00Z".into()),
             summary: RunSummary {
-                layers_total: 1,
-                layers_done: 1,
                 recipes_total: 1,
                 recipes_ok: 1,
                 recipes_fail: 0,
@@ -342,7 +340,6 @@ fn write_run_record_persists_toml_under_runs() {
             run_id: RunId::from("01J6RUN"),
             recipe: dispatcher::RecipeName::from("m4"),
             kind: JobKind::Build,
-            layer: 0,
             state: JobState::Succeeded,
             started_at: Some("t1".into()),
             finished_at: Some("t2".into()),
@@ -364,7 +361,8 @@ fn write_run_record_persists_toml_under_runs() {
     // Sanity-check a few load-bearing fields appear.
     assert!(text.contains("id = \"01J6RUN\""), "{text}");
     assert!(text.contains("registry_sha = \"deadbeef\""), "{text}");
-    assert!(text.contains("layers_done = 1"), "{text}");
+    assert!(text.contains("recipes_ok = 1"), "{text}");
+    assert!(!text.contains("layer"), "{text}");
 }
 
 #[test]
@@ -383,8 +381,6 @@ fn write_run_record_unknown_stage_repo_errors() {
             started_at: "t".into(),
             finished_at: None,
             summary: RunSummary {
-                layers_total: 0,
-                layers_done: 0,
                 recipes_total: 0,
                 recipes_ok: 0,
                 recipes_fail: 0,
@@ -1487,8 +1483,6 @@ fn the_live_sink_records_runs_for_a_repo_added_after_startup() {
             started_at: "2026-09-23T00:00:00Z".into(),
             finished_at: None,
             summary: RunSummary {
-                layers_total: 0,
-                layers_done: 0,
                 recipes_total: 0,
                 recipes_ok: 0,
                 recipes_fail: 0,

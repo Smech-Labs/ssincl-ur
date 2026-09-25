@@ -178,7 +178,7 @@ fn dispatch_single_recipe_persists_one_pending_job() {
     };
     let run_id = fx.scheduler.dispatch_run(req).expect("dispatch");
 
-    // Run shape: exactly one recipe, one layer, no closure walk.
+    // Run shape: exactly one recipe, no closure walk.
     let run = fx.state.get_run(&run_id).unwrap().expect("run present");
     assert_eq!(run.registry, RegistryName::from("test"));
     assert_eq!(run.mode, BuildMode::Release);
@@ -186,7 +186,6 @@ fn dispatch_single_recipe_persists_one_pending_job() {
     assert!(!run.started_at.is_empty());
     assert!(run.finished_at.is_none());
     assert_eq!(run.summary.recipes_total, 1);
-    assert_eq!(run.summary.layers_total, 1);
     assert_eq!(run.summary.recipes_ok, 0);
     assert_eq!(run.summary.recipes_fail, 0);
     assert_eq!(run.summary.recipes_skip, 0);
@@ -202,7 +201,6 @@ fn dispatch_single_recipe_persists_one_pending_job() {
     assert_eq!(jobs.len(), 1);
     let job = &jobs[0];
     assert_eq!(job.recipe.as_str(), "m4");
-    assert_eq!(job.layer, 0);
     assert_eq!(job.state, JobState::Pending);
     assert!(job.artifacts.is_empty());
 }

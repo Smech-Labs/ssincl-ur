@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use dispatcher::{
     BuildMode, DispatchKind, DispatchRequest, EventBus, EventMessage, JobEvent, JobFilter, JobState,
-    LayerExecutor, LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, RunId, Scheduler,
+    LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, RunExecutor, RunId, Scheduler,
     StageRepoConfig, StageRepoKind, SqliteStateStore, StateStore, Trigger,
 };
 
@@ -231,7 +231,7 @@ async fn execute_runs(store: &Arc<SqliteStateStore>, bus: &Arc<EventBus>, runs: 
     let exec_state = store.clone() as Arc<dyn StateStore>;
     let exec_bus = bus.clone();
     tokio::task::spawn_blocking(move || {
-        let exec = LayerExecutor::new(exec_state, Arc::new(NoopWorkerHarness), exec_bus, usize::MAX);
+        let exec = RunExecutor::new(exec_state, Arc::new(NoopWorkerHarness), exec_bus, usize::MAX);
         for run in &runs {
             exec.execute_run(run).unwrap();
         }

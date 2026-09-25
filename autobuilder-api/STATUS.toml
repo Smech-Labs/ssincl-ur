@@ -2,8 +2,18 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-api.md"
 progress_pct = 95
-last_updated = "2026-09-13"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (run/job build layers removed, maintainer-approved): Job.layer
+and RunSummary.layers_total/layers_done are gone from types.rs and
+openapi.yaml; the drift fixtures and proptest strategies follow. Neither
+struct denies unknown fields, so older JSON/TOML carrying the keys still
+deserializes (smoke: legacy_layer_fields_are_ignored_on_deserialize).
+Wire break for consumers that require the fields: deploy dispatcher,
+designer, dispatch-web and dispatch-cli together. Also dropped the stale
+RegistryOrder / registry_order entries from the component doc (the code
+lost them earlier today).
+
 2026-09-13 (image test results): Role gains `tester`, and the image-test
 wire types land with their openapi.yaml paths and schemas
 (docs/design/image-testing.md): ImageTestReport and its parts, the ingest

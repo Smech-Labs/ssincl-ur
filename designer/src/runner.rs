@@ -3652,7 +3652,7 @@ mod tests {
                 "registry_sha": "",
                 "stage_repo": "stage-dev",
                 "started_at": "2026-05-17T00:00:00Z",
-                "summary": {{"layers_total":1,"layers_done":0,"recipes_total":1,"recipes_ok":0,"recipes_fail":0,"recipes_skip":0}},
+                "summary": {{"recipes_total":1,"recipes_ok":0,"recipes_fail":0,"recipes_skip":0}},
                 "recipe_path": "/abs"
             }}"#
         )
@@ -3663,7 +3663,6 @@ mod tests {
                 "id": "01KJB000000000000000000000",
                 "run_id": "01KAB000000000000000000000",
                 "recipe": "m4",
-                "layer": 0,
                 "state": "{state}",
                 "artifacts": []
             }}]"#
@@ -3675,7 +3674,6 @@ mod tests {
                 "id": "01KJB000000000000000000000",
                 "run_id": "01KAB000000000000000000000",
                 "recipe": "m4",
-                "layer": 0,
                 "state": "{state}",
                 "artifacts": []
             }}"#
@@ -3695,7 +3693,6 @@ mod tests {
                 "id": "01KJB000000000000000000000",
                 "run_id": "01KAB000000000000000000000",
                 "recipe": "m4",
-                "layer": 0,
                 "state": "{state}",
                 "artifacts": [
                     {{
@@ -5729,7 +5726,6 @@ recipe_path = "/abs/rust-serde"
             "id": "01KJB000000000000000000000",
             "run_id": "01KAB000000000000000000000",
             "recipe": "m4",
-            "layer": 0,
             "state": "succeeded",
             "artifacts": [],
             "log_path": "/var/log/dispatcher/01KJB000000000000000000000.log"
@@ -7836,7 +7832,6 @@ recipe_path = "{}"
             run_id: RunId::from("01R"),
             recipe: RecipeName::from("foo"),
             kind: JobKind::Build,
-            layer: 0,
             state,
             started_at: None,
             finished_at: None,
@@ -8834,7 +8829,7 @@ ar cru libbz2.a blocksort.o huffman.o
     }
     fn job_json(job_id: &str, run_id: &str, state: &str) -> String {
         format!(
-            r#"{{"id":"{job_id}","run_id":"{run_id}","recipe":"m4","layer":0,"state":"{state}","artifacts":[]}}"#
+            r#"{{"id":"{job_id}","run_id":"{run_id}","recipe":"m4","state":"{state}","artifacts":[]}}"#
         )
     }
 
@@ -9360,7 +9355,7 @@ host_only = []
         .unwrap();
         let job_with_log = format!(
             r#"{{"id":"01KJB000000000000000000000","run_id":"01KAB000000000000000000000",
-                  "recipe":"m4","layer":0,"state":"succeeded","artifacts":[],
+                  "recipe":"m4","state":"succeeded","artifacts":[],
                   "log_path":"{}"}}"#,
             log_path.display(),
         );
@@ -9420,7 +9415,7 @@ host_only = []
         .unwrap();
         let job_with_log = format!(
             r#"{{"id":"01KJB000000000000000000000","run_id":"01KAB000000000000000000000",
-                  "recipe":"m4","layer":0,"state":"succeeded","artifacts":[],
+                  "recipe":"m4","state":"succeeded","artifacts":[],
                   "log_path":"{}"}}"#,
             log_path.display(),
         );
@@ -9470,7 +9465,7 @@ recipe_path  = "/abs/path/to/filesystem-recipe"
         .unwrap();
         let job_with_log = format!(
             r#"{{"id":"01KJB000000000000000000000","run_id":"01KAB000000000000000000000",
-                  "recipe":"filesystem","layer":0,"state":"succeeded","artifacts":[],
+                  "recipe":"filesystem","state":"succeeded","artifacts":[],
                   "log_path":"{}"}}"#,
             log_path.display(),
         );

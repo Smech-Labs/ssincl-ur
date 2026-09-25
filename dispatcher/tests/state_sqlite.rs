@@ -35,8 +35,6 @@ fn sample_run(id: &str) -> Run {
         started_at: "2026-05-16T00:00:00Z".into(),
         finished_at: None,
         summary: RunSummary {
-            layers_total: 3,
-            layers_done: 0,
             recipes_total: 5,
             recipes_ok: 0,
             recipes_fail: 0,
@@ -46,13 +44,12 @@ fn sample_run(id: &str) -> Run {
     }
 }
 
-fn sample_job(id: &str, run_id: &str, recipe: &str, layer: u32, state: JobState) -> Job {
+fn sample_job(id: &str, run_id: &str, recipe: &str, state: JobState) -> Job {
     Job {
         id: JobId::from(id),
         run_id: RunId::from(run_id),
         recipe: recipe.into(),
         kind: JobKind::Build,
-        layer,
         state,
         started_at: None,
         finished_at: None,
@@ -207,7 +204,7 @@ fn create_job_and_round_trip() {
         arch: "x86_64".into(),
         sha256: "f".repeat(64),
     };
-    let mut job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Succeeded);
+    let mut job = sample_job("01J6JOB", "01J6RUN", "m4", JobState::Succeeded);
     job.artifacts.push(aref);
     job.started_at = Some("2026-05-16T00:01:00Z".into());
     job.finished_at = Some("2026-05-16T00:02:00Z".into());
@@ -221,7 +218,7 @@ fn create_job_and_round_trip() {
 #[test]
 fn create_job_without_parent_run_fails_via_fk() {
     let store = open_in_mem();
-    let job = sample_job("01J6ORPHAN", "01J6NOPE", "m4", 0, JobState::Pending);
+    let job = sample_job("01J6ORPHAN", "01J6NOPE", "m4", JobState::Pending);
     let err = store.create_job(&job).expect_err("FK violation");
     assert!(matches!(err, Error::Sqlite(_)), "got: {err}");
 }
@@ -231,7 +228,7 @@ fn update_job_state_persists() {
     let store = open_in_mem();
     let run = sample_run("01J6RUN");
     store.create_run(&run).unwrap();
-    let job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Pending);
+    let job = sample_job("01J6JOB", "01J6RUN", "m4", JobState::Pending);
     store.create_job(&job).unwrap();
 
     store
@@ -259,7 +256,7 @@ fn update_job_state_stamps_started_at_on_running_transition() {
     let store = open_in_mem();
     let run = sample_run("01J6RUN");
     store.create_run(&run).unwrap();
-    let job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Pending);
+    let job = sample_job("01J6JOB", "01J6RUN", "m4", JobState::Pending);
     store.create_job(&job).unwrap();
 
     let got = store.get_job(&job.id).unwrap().unwrap();
@@ -285,7 +282,7 @@ fn update_job_state_stamps_finished_at_and_duration_on_terminal_transition() {
     let store = open_in_mem();
     let run = sample_run("01J6RUN");
     store.create_run(&run).unwrap();
-    let job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Pending);
+    let job = sample_job("01J6JOB", "01J6RUN", "m4", JobState::Pending);
     store.create_job(&job).unwrap();
 
     store
@@ -320,7 +317,7 @@ fn update_job_state_running_re_entry_does_not_overwrite_started_at() {
     let store = open_in_mem();
     let run = sample_run("01J6RUN");
     store.create_run(&run).unwrap();
-    let job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Pending);
+    let job = sample_job("01J6JOB", "01J6RUN", "m4", JobState::Pending);
     store.create_job(&job).unwrap();
 
     store
@@ -350,7 +347,7 @@ fn update_job_state_terminal_without_running_leaves_duration_null() {
     let store = open_in_mem();
     let run = sample_run("01J6RUN");
     store.create_run(&run).unwrap();
-    let job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Pending);
+    let job = sample_job("01J6JOB", "01J6RUN", "m4", JobState::Pending);
     store.create_job(&job).unwrap();
 
     store
@@ -387,7 +384,7 @@ fn list_jobs_returns_all_when_filter_empty() {
     store.create_run(&run).unwrap();
     for i in 0..3u32 {
         let id = format!("J{i}");
-        let job = sample_job(&id, "01J6RUN", &format!("r{i}"), i, JobState::Pending);
+        let job = sample_job(&id, "01J6RUN", &format!("r{i}"), JobState::Pending);
         store.create_job(&job).unwrap();
     }
     let all = store.list_jobs(&JobFilter::default()).unwrap();
@@ -404,13 +401,13 @@ fn list_jobs_filters_by_run_id() {
     store.create_run(&run1).unwrap();
     store.create_run(&run2).unwrap();
     store
-        .create_job(&sample_job("J1", "R1", "a", 0, JobState::Pending))
+        .create_job(&sample_job("J1", "R1", "a", JobState::Pending))
         .unwrap();
     store
-        .create_job(&sample_job("J2", "R1", "b", 0, JobState::Pending))
+        .create_job(&sample_job("J2", "R1", "b", JobState::Pending))
         .unwrap();
     store
-        .create_job(&sample_job("J3", "R2", "c", 0, JobState::Pending))
+        .create_job(&sample_job("J3", "R2", "c", JobState::Pending))
         .unwrap();
 
     let filter = JobFilter {
@@ -428,16 +425,16 @@ fn list_jobs_filters_by_state() {
     let run = sample_run("R1");
     store.create_run(&run).unwrap();
     store
-        .create_job(&sample_job("A", "R1", "a", 0, JobState::Pending))
+        .create_job(&sample_job("A", "R1", "a", JobState::Pending))
         .unwrap();
     store
-        .create_job(&sample_job("B", "R1", "b", 0, JobState::Running))
+        .create_job(&sample_job("B", "R1", "b", JobState::Running))
         .unwrap();
     store
-        .create_job(&sample_job("C", "R1", "c", 0, JobState::Succeeded))
+        .create_job(&sample_job("C", "R1", "c", JobState::Succeeded))
         .unwrap();
     store
-        .create_job(&sample_job("D", "R1", "d", 0, JobState::Failed))
+        .create_job(&sample_job("D", "R1", "d", JobState::Failed))
         .unwrap();
 
     let f = JobFilter {
@@ -459,10 +456,10 @@ fn list_jobs_filters_by_registry_via_join() {
     store.create_run(&native).unwrap();
     store.create_run(&boot).unwrap();
     store
-        .create_job(&sample_job("J1", "R-NAT", "a", 0, JobState::Pending))
+        .create_job(&sample_job("J1", "R-NAT", "a", JobState::Pending))
         .unwrap();
     store
-        .create_job(&sample_job("J2", "R-BOOT", "b", 0, JobState::Pending))
+        .create_job(&sample_job("J2", "R-BOOT", "b", JobState::Pending))
         .unwrap();
 
     let f = JobFilter {
@@ -490,7 +487,7 @@ fn list_jobs_combines_filters() {
         ("J3", "R-BOOT", JobState::Succeeded),
     ] {
         store
-            .create_job(&sample_job(id, run, "r", 0, state))
+            .create_job(&sample_job(id, run, "r", state))
             .unwrap();
     }
 
@@ -505,24 +502,19 @@ fn list_jobs_combines_filters() {
 }
 
 #[test]
-fn list_jobs_orders_by_layer_then_recipe() {
+fn list_jobs_orders_by_recipe_then_id() {
     let store = open_in_mem();
     let run = sample_run("R1");
     store.create_run(&run).unwrap();
-    store
-        .create_job(&sample_job("J3", "R1", "b", 1, JobState::Pending))
-        .unwrap();
-    store
-        .create_job(&sample_job("J2", "R1", "a", 1, JobState::Pending))
-        .unwrap();
-    store
-        .create_job(&sample_job("J1", "R1", "z", 0, JobState::Pending))
-        .unwrap();
+    for (id, recipe) in [("J3", "b"), ("J4", "a"), ("J1", "z"), ("J2", "a")] {
+        store
+            .create_job(&sample_job(id, "R1", recipe, JobState::Pending))
+            .unwrap();
+    }
 
     let got = store.list_jobs(&JobFilter::default()).unwrap();
     let ids: Vec<&str> = got.iter().map(|j| j.id.as_str()).collect();
-    // Expected order: layer 0 first ("J1" / recipe "z"), then layer 1 by recipe ("J2"=a, "J3"=b).
-    assert_eq!(ids, vec!["J1", "J2", "J3"]);
+    assert_eq!(ids, vec!["J2", "J4", "J3", "J1"]);
 }
 
 #[test]
@@ -560,7 +552,7 @@ fn append_event_round_trips_every_variant() {
     let store = open_in_mem();
     let run = sample_run("R1");
     store.create_run(&run).unwrap();
-    let job = sample_job("J1", "R1", "m4", 0, JobState::Running);
+    let job = sample_job("J1", "R1", "m4", JobState::Running);
     store.create_job(&job).unwrap();
 
     let aref = ArtifactRef {
@@ -665,10 +657,10 @@ fn fk_cascade_deletes_jobs_with_run() {
     let run = sample_run("R1");
     store.create_run(&run).unwrap();
     store
-        .create_job(&sample_job("J1", "R1", "a", 0, JobState::Pending))
+        .create_job(&sample_job("J1", "R1", "a", JobState::Pending))
         .unwrap();
     store
-        .create_job(&sample_job("J2", "R1", "b", 0, JobState::Pending))
+        .create_job(&sample_job("J2", "R1", "b", JobState::Pending))
         .unwrap();
     assert_eq!(store.list_jobs(&JobFilter::default()).unwrap().len(), 2);
 
@@ -696,8 +688,6 @@ fn update_run_summary_persists_all_six_counters() {
     store.create_run(&run).unwrap();
 
     let new_summary = RunSummary {
-        layers_total: 5,
-        layers_done: 3,
         recipes_total: 20,
         recipes_ok: 12,
         recipes_fail: 1,
@@ -714,8 +704,6 @@ fn update_run_summary_persists_all_six_counters() {
 fn update_run_summary_unknown_run_errors() {
     let store = open_in_mem();
     let s = RunSummary {
-        layers_total: 1,
-        layers_done: 0,
         recipes_total: 1,
         recipes_ok: 0,
         recipes_fail: 0,
@@ -762,7 +750,7 @@ fn list_events_returns_persisted_in_id_order() {
     let store = open_in_mem();
     let run = sample_run("R1");
     store.create_run(&run).unwrap();
-    let job = sample_job("J1", "R1", "m4", 0, JobState::Running);
+    let job = sample_job("J1", "R1", "m4", JobState::Running);
     store.create_job(&job).unwrap();
 
     for n in 0..5 {
@@ -792,7 +780,7 @@ fn list_events_filters_by_after_cursor() {
     let store = open_in_mem();
     let run = sample_run("R1");
     store.create_run(&run).unwrap();
-    let job = sample_job("J1", "R1", "m4", 0, JobState::Running);
+    let job = sample_job("J1", "R1", "m4", JobState::Running);
     store.create_job(&job).unwrap();
     for n in 0..3 {
         store
@@ -812,7 +800,7 @@ fn list_events_respects_limit() {
     let store = open_in_mem();
     let run = sample_run("R1");
     store.create_run(&run).unwrap();
-    let job = sample_job("J1", "R1", "m4", 0, JobState::Running);
+    let job = sample_job("J1", "R1", "m4", JobState::Running);
     store.create_job(&job).unwrap();
     for n in 0..10 {
         store
@@ -830,8 +818,8 @@ fn list_events_filters_by_job_id() {
     let store = open_in_mem();
     let run = sample_run("R1");
     store.create_run(&run).unwrap();
-    let j1 = sample_job("J1", "R1", "a", 0, JobState::Running);
-    let j2 = sample_job("J2", "R1", "b", 0, JobState::Running);
+    let j1 = sample_job("J1", "R1", "a", JobState::Running);
+    let j2 = sample_job("J2", "R1", "b", JobState::Running);
     store.create_job(&j1).unwrap();
     store.create_job(&j2).unwrap();
     store.append_event(&j1.id, &diagnostic_event("t", "for-j1")).unwrap();
@@ -862,7 +850,7 @@ fn make_job_in_state(store: &SqliteStateStore, job_id: &str, state: JobState) {
     // Idempotent: create once, ignore SQLite conflict on re-creation
     // (tests are independent so this is the simplest pattern).
     let _ = store.create_run(&run);
-    let job = sample_job(job_id, "R-SM", "m4", 0, JobState::Pending);
+    let job = sample_job(job_id, "R-SM", "m4", JobState::Pending);
     store.create_job(&job).unwrap();
     if state != JobState::Pending {
         let _ = store.update_job_state(&JobId::from(job_id), state).unwrap();
@@ -1040,7 +1028,7 @@ fn a_compose_run_and_job_round_trip_their_kind() {
     run.stage_repo = StageRepoName::from("_images");
     store.create_run(&run).expect("create run");
 
-    let mut job = sample_job("01J6CJOB", "01J6COMPOSE", "container-base", 0, JobState::Pending);
+    let mut job = sample_job("01J6CJOB", "01J6COMPOSE", "container-base", JobState::Pending);
     job.kind = JobKind::Compose;
     store.create_job(&job).expect("create job");
 
@@ -1065,9 +1053,9 @@ fn build_and_compose_jobs_do_not_bleed_into_each_other() {
     store.create_run(&sample_run("01J6MIXED")).expect("create run");
 
     store
-        .create_job(&sample_job("01J6B", "01J6MIXED", "zlib", 0, JobState::Pending))
+        .create_job(&sample_job("01J6B", "01J6MIXED", "zlib", JobState::Pending))
         .expect("build job");
-    let mut compose = sample_job("01J6C", "01J6MIXED", "container-base", 0, JobState::Pending);
+    let mut compose = sample_job("01J6C", "01J6MIXED", "container-base", JobState::Pending);
     compose.kind = JobKind::Compose;
     store.create_job(&compose).expect("compose job");
 
