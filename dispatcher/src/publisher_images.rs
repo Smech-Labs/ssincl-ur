@@ -957,6 +957,24 @@ mod tests {
     }
 
     #[test]
+    fn a_pins_composition_publishes_its_pins_file_as_the_artifact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("baremetal", Kind::Pins);
+        let a = staged(tmp.path(), "baremetal.pins.toml", b"schema = 1\n");
+
+        let out = pubr
+            .publish(req(&c, "j-1", a, "2026-09-06T01:00:00Z"), &signer())
+            .unwrap();
+
+        assert!(out.build_dir.join("baremetal.pins.toml").is_file());
+        let m = pubr.read_manifest("baremetal", "j-1").unwrap();
+        assert_eq!(m.kind, "pins");
+        assert_eq!(m.artifact, "baremetal.pins.toml");
+        assert_eq!(pubr.latest_build("baremetal").as_deref(), Some("j-1"));
+    }
+
+    #[test]
     fn the_closure_fingerprint_ignores_order_but_not_content() {
         let mut reordered = closure();
         reordered.reverse();
