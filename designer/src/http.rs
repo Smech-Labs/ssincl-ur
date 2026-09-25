@@ -2643,8 +2643,6 @@ const SPDX_COMMON: &[&str] = &[
     "X11",
 ];
 
-const STAGES_COMPLETE: &[&str] = &["stage0", "stage1", "stage2", "native"];
-
 /// The `[section]` / `[[section]]` whose body contains 1-based `line`,
 /// found by scanning upward for the nearest header. Cheap line scan --
 /// no full TOML parse, so it works on the in-progress (possibly
@@ -2685,8 +2683,8 @@ fn recipe_name_items(state: &ApiState) -> Vec<Value> {
 }
 
 /// POST /designer/v1/recipes/complete -- context-aware completions for
-/// the editor: SPDX ids in `license_hint`, stage names in `[stage]`,
-/// canonical recipe names in `[build_deps]`. Context is derived from the
+/// the editor: SPDX ids in `license_hint` and canonical recipe names
+/// in `[build_deps]`. Context is derived from the
 /// cursor line + nearest section header on the posted buffer.
 fn recipes_complete(state: &ApiState, body: &Value) -> HttpResponse {
     let toml = match req_str(body, "toml") {
@@ -2702,11 +2700,6 @@ fn recipes_complete(state: &ApiState, body: &Value) -> HttpResponse {
         SPDX_COMMON
             .iter()
             .map(|s| json!({ "label": s, "detail": "SPDX", "kind": "constant" }))
-            .collect()
-    } else if section.as_deref() == Some("stage") && (cur.contains("min") || cur.contains("max")) {
-        STAGES_COMPLETE
-            .iter()
-            .map(|s| json!({ "label": s, "detail": "stage", "kind": "constant" }))
             .collect()
     } else if section.as_deref() == Some("build_deps") {
         recipe_name_items(state)
@@ -4066,15 +4059,6 @@ mod tests {
     }
 
     #[test]
-    fn recipes_lint_flags_unknown_stage() {
-        let st = state_with(Some("dev"));
-        let recipe = format!("{MIN_RECIPE}\n[stage]\nmin = \"bogus\"\nmax = \"native\"\n");
-        let r = post(&st, "/designer/v1/recipes/lint", Role::Viewer, &json!({ "toml": recipe }).to_string());
-        assert_eq!(r.status, 200, "{:?}", r.body);
-        assert!(codes(&r.body).contains(&"stage-unknown".to_string()), "{:?}", r.body);
-    }
-
-    #[test]
     fn recipes_lint_reports_parse_error_without_running_semantic_checks() {
         let st = state_with(Some("dev"));
         let r = post(&st, "/designer/v1/recipes/lint", Role::Viewer, &json!({ "toml": "[recipe" }).to_string());
@@ -4768,19 +4752,6 @@ mod tests {
         let labels = complete_labels(&r.body);
         assert!(labels.contains(&"MIT".to_string()), "{labels:?}");
         assert!(labels.contains(&"Apache-2.0".to_string()), "{labels:?}");
-    }
-
-    #[test]
-    fn complete_offers_stages_in_stage_section() {
-        let st = state_with_canonical("dev");
-        let toml = "[stage]\nmin = \"\"\n";
-        let r = post(
-            &st,
-            "/designer/v1/recipes/complete",
-            Role::Viewer,
-            &json!({ "toml": toml, "line": 2 }).to_string(),
-        );
-        assert!(complete_labels(&r.body).contains(&"stage0".to_string()), "{:?}", r.body);
     }
 
     #[test]

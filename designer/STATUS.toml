@@ -4,6 +4,14 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 (recipe [stage] pin removed, maintainer-approved): lint
+L3 stage-unknown and L4 stage-order are retired (numbers not reused),
+"stage" leaves recipe_fmt SECTION_ORDER, the editor completion no
+longer offers stage names, and the promote required-closure guard no
+longer exempts [stage] max = "stage0" recipes (matches autobuilder-deps).
+Help text for `designer fmt` and the recipe_lint MCP description drop
+"mis-ordered [stage] pins". 1258 tests green.
+
 2026-09-24 (run/job build layers removed, maintainer-approved): test
 fixtures in dispatcher.rs, runner.rs and mcp.rs no longer carry `layer` /
 `layers_total` / `layers_done`; designer never read them.

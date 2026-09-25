@@ -347,10 +347,10 @@ usage:
                                                       --check writes nothing and exits non-zero if
                                                       any recipe would change (prints a diff).
                                                       Both modes also run the semantic + cross-file
-                                                      lint (missing/orphan patch blobs, unknown or
-                                                      mis-ordered [stage] pins, version/url drift,
-                                                      TODO placeholders, upstream-key.asc hygiene);
-                                                      a lint ERROR fails the run, a WARNING does not.
+                                                      lint (missing/orphan patch blobs, version/url
+                                                      drift, TODO placeholders, upstream-key.asc
+                                                      hygiene); a lint ERROR fails the run, a
+                                                      WARNING does not.
     designer lint <path>...                           alias for `designer fmt --check`: report
                                                       recipes that deviate from canonical form or
                                                       trip a semantic lint check, and exit non-zero

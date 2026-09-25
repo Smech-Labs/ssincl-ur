@@ -12,8 +12,7 @@
 //! Three severities (errors block, warnings advise, infos note):
 //!   L1  patch-missing    ERROR  -- [[patch]].file has no blob in patches/
 //!   L2  patch-orphan     WARN   -- a patches/ blob no [[patch]] references
-//!   L3  stage-unknown    ERROR  -- [stage].min/max not stage0..native
-//!   L4  stage-order      ERROR  -- [stage].min ranks above [stage].max
+//!   L3, L4                    -- retired with the [stage] table
 //!   L5  version-drift    WARN   -- [recipe].version not in any source url
 //!   L6  placeholder      WARN   -- a source still carries a "TODO" url/sha256
 //!   L7  key-armor        WARN   -- upstream-key.asc is not a PGP pubkey block
@@ -123,8 +122,6 @@ impl fmt::Display for Diagnostic {
     }
 }
 
-const STAGES: &[&str] = &["stage0", "stage1", "stage2", "native"];
-
 /// Run every semantic + cross-file check against the recipe in `dir`
 /// (which must contain a `recipe.toml`). Returns the findings in a
 /// stable order; an empty vec means clean. A parse or read failure of
@@ -143,7 +140,6 @@ pub fn lint_recipe_dir(dir: &Path) -> Result<Vec<Diagnostic>, Error> {
 
     let mut out = Vec::new();
     check_patches(dir, &doc, &mut out);
-    check_stage(&doc, &mut out);
     check_version_drift(&doc, &mut out);
     check_placeholders(&doc, &mut out);
     check_upstream_key(dir, &doc, &mut out);
@@ -238,45 +234,6 @@ fn check_patches(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) {
             out.push(Diagnostic::warn(
                 "patch-orphan",
                 format!("patches/{name} is not referenced by any [[patch]]"),
-            ));
-        }
-    }
-}
-
-/// L3 / L4: `[stage].min` / `max` must be one of the known stage
-/// names, and min must not rank above max.
-fn check_stage(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
-    let Some(stage) = doc.get("stage") else { return };
-    let rank = |key: &str| -> Option<Result<usize, ()>> {
-        str_field(stage, key).map(|v| STAGES.iter().position(|s| *s == v).ok_or(()))
-    };
-
-    let mut bad = false;
-    for key in ["min", "max"] {
-        if let Some(Err(())) = rank(key) {
-            bad = true;
-            let v = str_field(stage, key).unwrap_or("");
-            out.push(Diagnostic::error(
-                "stage-unknown",
-                format!(
-                    "[stage].{key} = {v:?} is not a known stage (expected one of {})",
-                    STAGES.join(", ")
-                ),
-            ));
-        }
-    }
-    if bad {
-        return;
-    }
-    if let (Some(Ok(mn)), Some(Ok(mx))) = (rank("min"), rank("max")) {
-        if mn > mx {
-            out.push(Diagnostic::error(
-                "stage-order",
-                format!(
-                    "[stage].min = {:?} ranks above max = {:?}",
-                    str_field(stage, "min").unwrap_or(""),
-                    str_field(stage, "max").unwrap_or("")
-                ),
             ));
         }
     }
@@ -783,40 +740,6 @@ mod tests {
         assert_eq!(codes(&diags), vec!["patch-orphan"]);
         assert_eq!(diags[0].severity, Severity::Warn);
         assert!(diags[0].message.contains("0002-orphan.patch"));
-    }
-
-    #[test]
-    fn stage_unknown_value_is_error() {
-        let dir = tempfile::tempdir().unwrap();
-        write_recipe(
-            dir.path(),
-            &format!("{HEADER}\n[[source]]\npath = \"source\"\n\n[stage]\nmin = \"satge1\"\nmax = \"native\"\n"),
-        );
-        let diags = lint_recipe_dir(dir.path()).unwrap();
-        assert_eq!(codes(&diags), vec!["stage-unknown"]);
-        assert!(diags[0].is_error());
-    }
-
-    #[test]
-    fn stage_min_above_max_is_error() {
-        let dir = tempfile::tempdir().unwrap();
-        write_recipe(
-            dir.path(),
-            &format!("{HEADER}\n[[source]]\npath = \"source\"\n\n[stage]\nmin = \"stage2\"\nmax = \"stage0\"\n"),
-        );
-        let diags = lint_recipe_dir(dir.path()).unwrap();
-        assert_eq!(codes(&diags), vec!["stage-order"]);
-    }
-
-    #[test]
-    fn stage_valid_range_is_clean() {
-        let dir = tempfile::tempdir().unwrap();
-        write_recipe(
-            dir.path(),
-            &format!("{HEADER}\n[[source]]\npath = \"source\"\n\n[stage]\nmin = \"stage0\"\nmax = \"stage2\"\n"),
-        );
-        let diags = lint_recipe_dir(dir.path()).unwrap();
-        assert!(diags.is_empty(), "{diags:?}");
     }
 
     #[test]

@@ -360,8 +360,7 @@ pub fn write_stub(dirs: &DataDirs, recipe: &StubRecipe<'_>) -> Result<PathBuf, E
     // stub must be promote-eligible without manual editing: the
     // promote gate refuses a recipe whose closure doesn't reach
     // `filesystem`, otherwise the manifest fabricates the FHS
-    // skeleton dirs and conflicts at compose time. Stage0 recipes
-    // override this; everything else needs filesystem.
+    // skeleton dirs and conflicts at compose time.
     let mut build_deps = toml::value::Table::new();
     build_deps.insert(
         "needed".to_string(),

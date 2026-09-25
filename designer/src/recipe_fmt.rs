@@ -26,7 +26,6 @@ const SECTION_ORDER: &[&str] = &[
     "source",
     "patch",
     "build_deps",
-    "stage",
     "rust",
     "deps",
     "probes",

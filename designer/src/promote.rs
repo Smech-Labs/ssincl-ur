@@ -481,7 +481,7 @@ pub fn check_promotion_gates(
     // skips it rather than blocking an in-flight proposal. See
     // docs/design/abi-rebuild.md and migration 0018.
     refuse_on_content_drift(&attempt, &candidate_dir)?;
-    // Build-side guard: a non-stage0 recipe with no build_deps would
+    // Build-side guard: a recipe with no build_deps would
     // build against the host and fabricate FHS directories the
     // registry's baseline recipe owns, then collide at compose. The
     // registry-load assertion (autobuilder-deps `required_in_closure`)
@@ -2363,10 +2363,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Refuse to promote a non-stage0 recipe that declares no build_deps.
+/// Refuse to promote a recipe that declares no build_deps.
 ///
 /// The registry header names a baseline recipe (`required_in_closure`,
-/// e.g. `filesystem`) every non-stage0 recipe must reach in its
+/// e.g. `filesystem`) every recipe must reach in its
 /// build_deps closure. A `needed = []` stub reaches nothing, builds
 /// against the host, and ships pkg-meta that fabricates FHS dirs the
 /// baseline owns -- the failure `autobuilder-deps` asserts at
@@ -2394,15 +2394,6 @@ fn check_required_closure_guard(candidate_dir: &Path, canonical_root: &Path) -> 
     if recipe_name == Some(required.as_str()) {
         return Ok(());
     }
-    // stage0 recipes build against the seed sysroot, not the registry
-    // closure -- exempt, matching the registry-load assertion.
-    let stage_max = doc
-        .get("stage")
-        .and_then(|s| s.get("max"))
-        .and_then(|v| v.as_str());
-    if stage_max == Some("stage0") {
-        return Ok(());
-    }
     let needed_len = doc
         .get("build_deps")
         .and_then(|b| b.get("needed"))
@@ -2413,8 +2404,8 @@ fn check_required_closure_guard(candidate_dir: &Path, canonical_root: &Path) -> 
         return Err(Error::ConfigInvalid {
             field: "recipe.build_deps.needed",
             reason: format!(
-                "promote: recipe declares no [build_deps].needed; a non-stage0 recipe must \
-                 depend (transitively) on '{required}' so it builds in a hermetic sysroot and \
+                "promote: recipe declares no [build_deps].needed; a recipe must depend \
+                 (transitively) on '{required}' so it builds in a hermetic sysroot and \
                  does not fabricate FHS directories '{required}' owns. Fill in its real \
                  build_deps before promoting."
             ),
@@ -2522,16 +2513,6 @@ mod tests {
         let tmp = guard_fixture(
             REG_WITH_REQUIRED,
             "[recipe]\nname=\"m4\"\nversion=\"1.0\"\nrelease=1\n[build_deps]\nneeded=[\"gcc\"]\n",
-        );
-        assert!(check_required_closure_guard(&tmp.path().join("cand"), tmp.path()).is_ok());
-    }
-
-    #[test]
-    fn guard_exempts_stage0_recipes() {
-        let tmp = guard_fixture(
-            REG_WITH_REQUIRED,
-            "[recipe]\nname=\"bzip2\"\nversion=\"1.0\"\nrelease=1\n\
-             [stage]\nmax=\"stage0\"\n[build_deps]\nneeded=[]\n",
         );
         assert!(check_required_closure_guard(&tmp.path().join("cand"), tmp.path()).is_ok());
     }
