@@ -14,7 +14,7 @@ local bootstrap registry they sit under `recipes/`.
 
 [`recipes.md`](recipes.md) is authoritative for the entire
 `recipe.toml` format -- identity, `[[source]]`, `[[patch]]`,
-`[build_deps]`, `[stage]`, and the override tables -- and for the
+`[build_deps]`, and the override tables -- and for the
 registry shape. This document is authoritative for what those fields
 *mean to the pipeline*: how sources are fetched, how probes consume
 the tree, how patches stage, and how manifests are emitted. Sources
@@ -397,7 +397,7 @@ asserted at registry load, it guarantees `filesystem` is in the *build*
 closure so the skeleton dirs exist in the sysroot during build and
 staging. Its runtime counterpart is no longer a directory-ownership
 derivation but the DT_NEEDED generator above; the promotion guard
-(designer / dispatch review) still refuses a non-stage-0 recipe whose
+(designer / dispatch review) still refuses a recipe whose
 `build_deps` don't reach `required_in_closure`, with the registry-load
 assertion as backstop.
 

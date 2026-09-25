@@ -465,15 +465,14 @@ What changes once the first generation (`Buildroot-1.5`) is blessed and
 never seen the Ur Project requires *some* trusted byte-stream. Pinning it to a
 small, audited, deterministic RPM-conversion is the minimum-trust answer.
 
-## Distro rounds vs the recipe pin vs intra-package multi-stage
+## Distro rounds vs intra-package multi-stage
 
-Three distinct concepts brush up against the word "stage". Do not confuse
+Distinct concepts brush up against the word "stage". Do not confuse
 them:
 
 | Concept                | What it is                                           |
 | ---------------------- | ---------------------------------------------------- |
 | Distro rounds (here)   | Whole-distro buildroot rounds: `Seed`, `Buildroot-N.M`, `base` -- orchestration |
-| Recipe `[stage]` pin   | A per-recipe `stage0`/`stage1`/`stage2`/`native` pin gating which step of the chain a toolchain-core recipe joins (`glossary.md`) -- unchanged by the rename |
 | GCC's stage1/2/3       | Internal to one recipe -- gcc compiles itself three times during its own build (xgcc, gcc-against-newlibc, gcc-against-glibc) |
 | Cargo's bootstrap      | Internal to the Rust recipe -- rustc rebuilds itself with each new compiler in a chain |
 
@@ -499,8 +498,9 @@ pipeline's POV -- the same in every round.
   attestation.
 - **Recipes declaring per-round variants.** Recipes are round-agnostic.
   Round selection is orchestration; the recipe sees a buildroot, not a
-  round number. (The `[stage]` pin is a separate, coarser concept --
-  which chain step a recipe joins, not which round produced it.)
+  round number. There is no per-recipe bootstrap pin either: the
+  former `[stage]` table (`stage0`..`native`) was removed, and distro
+  rounds are the only bootstrap-ordering mechanism.
 - **Conflating distro rounds with intra-package multi-stage builds.**
   Whether GCC bootstraps itself three times during its own build is
   orthogonal to whether the distro is at a fixed point. The pipeline

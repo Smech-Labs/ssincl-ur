@@ -161,7 +161,7 @@ See [`design/recipes.md`](design/recipes.md) for the format. `recipe.toml` carri
 - `[recipe]` -- identity (name, version, release, license_hint).
 - `[[source]]` -- N sources, each remote (`{name, url, sha256, unpack_to?}`) or in-tree (`{name, path, unpack_to?}`).
 - `[[patch]]` -- unified diffs (under `patches/`) with declared stage (`pre-probe` / `build` / `post-build`).
-- the stable tables -- `[build_deps]`, `[stage]`, and per-probe / classify / build / env overrides.
+- the stable tables -- `[build_deps]` and per-probe / classify / build / env overrides.
 
 Pipeline: fetch -> verify -> unpack -> **probe (always autodiscover; one probe wins)** -> build -> classify outputs into subpackages -> emit signed manifests.
 

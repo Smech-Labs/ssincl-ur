@@ -8,8 +8,8 @@ bootstrap closure, a stage1 rebuild, a stable channel).
 Two design rules drive the shape of this doc:
 
 1. **A recipe answers "what am I" on its own.** Everything the build
-   needs -- identity, sources, patches, build deps, stage pin,
-   overrides -- lives in a single `recipe.toml` in the recipe
+   needs -- identity, sources, patches, build deps, overrides --
+   lives in a single `recipe.toml` in the recipe
    directory. A recipe can be built without any registry context: a
    designer drops a recipe tree anywhere on disk and the dispatcher
    builds it directly.
@@ -20,7 +20,7 @@ Two design rules drive the shape of this doc:
    *optional* for dev/scratch registries (so iteration is cheap).
 
 This doc is authoritative for the entire `recipe.toml` format --
-identity, sources, patches, deps, stage, and overrides. The
+identity, sources, patches, deps, and overrides. The
 autobuilder's runtime semantics (fetch, probes, classify, the Lua
 escape hatch) live in [`autobuilder.md`](autobuilder.md); that doc
 describes *what the fields mean to the pipeline*, this one describes
@@ -35,7 +35,7 @@ A recipe is one TOML file plus a small set of sidecar blobs:
 ```
 <recipe-dir>/
 +-- recipe.toml          # the entire recipe: identity + sources +
-|                        #   patches + deps + stage + overrides
+|                        #   patches + deps + overrides
 +-- patches/             # patch blobs referenced by [[patch]] (optional)
 |   +-- 0001-fix.patch
 |   +-- 0002-portability.patch
@@ -70,8 +70,8 @@ Sections appear in exactly this order, top to bottom:
 1. [recipe]      identity (name, version, release, license)
 2. [[source]]    where the bytes come from               <- churn
 3. [[patch]]     patch series, in apply order             <- churn
-4. the rest      [build_deps], [stage], [rust], [deps],
-                 [probes], [probe_args], [build], [check],
+4. the rest      [build_deps], [rust], [deps], [probes],
+                 [probe_args], [build], [check],
                  [classify], [[permissions]], [package], [env]  -- stable
 ```
 
@@ -176,8 +176,8 @@ host_only = []
 ### Lint checks
 
 F1-F6 fix how a recipe is *written*; a recipe can be byte-canonical
-and still be *wrong* -- name a patch file that isn't there, pin a
-mis-spelled stage, carry a `TODO` the generator left behind. The lint
+and still be *wrong* -- name a patch file that isn't there, bump the
+version but not the url, carry a `TODO` the generator left behind. The lint
 layer catches those. It is a separate pass from the formatter: its
 findings are diagnostics, not rewrites (nothing here is auto-fixable),
 and several checks read the recipe *directory* (the `patches/` blobs,
@@ -214,10 +214,11 @@ free-form.
 - **L2 -- patch-orphan (warning).** A `patches/*.patch` blob that no
   `[[patch]]` references -- a patch removed from the series but left
   on disk, or one added but never wired in.
-- **L3 -- stage-unknown (error).** `[stage].min` / `max` must be one
-  of `stage0`, `stage1`, `stage2`, `native`. The loader takes these as
-  free-form strings, so `satge1` would silently mis-pin.
-- **L4 -- stage-order (error).** `min` must not rank above `max`.
+- **L3, L4** -- retired with the per-recipe `[stage]` table. The
+  bootstrap is ordered by distro rounds
+  ([`bootstrap-rebuild.md`](bootstrap-rebuild.md)), and a recipe that
+  still carries `[stage]` fails the parse as an unknown field. The
+  numbers are not reused.
 - **L5 -- version-drift (warning).** `[recipe].version` should appear
   in at least one remote source `url`. The classic half-done bump:
   the version field changed, the tarball url did not (or vice versa).
@@ -422,15 +423,6 @@ host_only = [
     "automake",
     "libtool",
 ]
-
-[stage]
-# Optional pin into the bootstrap chain. Most recipes leave this
-# unset. Only the toolchain core (binutils, gcc, glibc, libstdc++)
-# needs it, to close the fixed-point proof (stage1 == stage2).
-# Allowed, increasing: stage0, stage1, stage2, native.
-# Defaults: min = "stage0", max = "native".
-min = "stage0"
-max = "stage2"
 
 [rust]
 # Rust crate build controls (see rust-packaging.md). Only Rust recipes
@@ -703,10 +695,6 @@ host_only = [
     "libtool",
 ]
 
-[stage]
-min = "stage0"
-max = "stage2"
-
 [probe_args]
 autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 
@@ -921,10 +909,6 @@ no `[[patch]]`, no overrides, an empty or near-empty `[build_deps]`.
   package names; the runner translates names -> manifests -> sandbox
   rootfs. A recipe must not need to know where another recipe's tree
   lives on disk.
-- **Stage pins on non-toolchain recipes.** The stage system exists to
-  close the toolchain fixed point. Pinning a leaf application to a
-  stage is almost always wrong; the answer is probably a build-deps
-  fix.
 - **A registry that lists recipes by glob.** Explicit `[[recipe]]`
   entries keep inclusion explicit and surface half-finished recipes
   at registry-validation time.

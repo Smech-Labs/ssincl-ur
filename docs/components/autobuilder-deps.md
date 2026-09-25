@@ -55,11 +55,7 @@ pub struct RecipeRef {
     pub tree: UpstreamTree,              // from autobuilder-core
     pub build_deps_needed: Vec<RecipeName>,
     pub build_deps_host_only: Vec<RecipeName>,
-    pub stage_min: Stage,
-    pub stage_max: Stage,
 }
-
-pub enum Stage { Stage0, Stage1, Stage2, Native }   // totally ordered
 
 /// Load a registry: read registry.toml, parse each recipe's
 /// `recipe.toml`, cross-check `[[recipe]]` version/sha256 pins when
@@ -79,7 +75,7 @@ pub fn load_sets(registry: &Registry) -> Result<LoadedSets, Error>;
 pub fn closure(registry: &Registry, recipe: &RecipeName, resolver: &dyn ClosureResolver)
     -> Result<Vec<ManifestRef>, Error>;
 
-/// Every non-stage0 recipe's closure is producible from within the
+/// Every recipe's closure is producible from within the
 /// registry; violations are listed as ClosureEscape.
 pub fn check_closed(registry: &Registry, resolver: &dyn ClosureResolver) -> Result<(), Error>;
 ```
@@ -92,14 +88,13 @@ skip the resolver entirely.
 ## Key invariants
 
 - **Closure enforcement, registry-driven.** When the registry
-  declares `required_in_closure = "<name>"`, every non-bootstrap
-  recipe must have `<name>` reachable through its transitive
+  declares `required_in_closure = "<name>"`, every other recipe
+  must have `<name>` reachable through its transitive
   build_deps closure. The mechanism reads the name from the
   registry; it is not hardcoded in Rust source. A different distro
   with a different bootstrap shape declares a different name. This
-  catches a non-bootstrap recipe with `needed = []` (or with deps
-  that don't transitively reach the required recipe) at registry
-  load -- not when its pkg-meta later collides at compose time.
+  catches a recipe with `needed = []` (or with deps that don't
+  transitively reach the required recipe) at registry load -- not when its pkg-meta later collides at compose time.
 - **No build-step knowledge.** The crate never invokes autobuilder-
   core, never spawns sandboxes, never reads tarballs. It reads TOML
   and computes a graph.
@@ -109,11 +104,10 @@ skip the resolver entirely.
 - **Unit:**
   - Cross-check failures (registry pin != recipe.toml version /
     primary `[[source]].sha256`).
-  - Stage bound parsing (unknown `[stage]` value is an error).
   - `required_in_closure` enforcement: absent-field back-compat,
     satisfied via direct / transitive / host_only deps, missing
     with offender list (sorted, multi-offender case), named-recipe
-    self-exclusion, stage0 exemption, named-recipe-not-in-registry
+    self-exclusion, named-recipe-not-in-registry
     error.
   - `check_closed()`: a resolved build-closure manifest that no
     registry recipe produces is a `ClosureEscape`.

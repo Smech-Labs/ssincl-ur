@@ -340,8 +340,6 @@ operator      = "..."                       # token subject if manual; else "sys
 name          = "native"
 git_url       = "..."
 git_sha       = "..."
-stage_min     = "native"
-stage_max     = "native"
 
 [summary]
 recipes_total = 1

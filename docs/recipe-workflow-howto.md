@@ -189,9 +189,8 @@ ASCII only.
 
 Run `recipe_lint(path: "<candidate-dir>")` (mirrors `designer lint`).
 Passing a **directory** runs the full pass: format (F1-F6) plus the
-semantic + cross-file checks -- missing/orphan patch blobs, unknown or
-mis-ordered `[stage]`, version/url drift, TODO placeholders,
-`upstream-key.asc` hygiene, missing homepage/description, and
+semantic + cross-file checks -- missing/orphan patch blobs,
+version/url drift, TODO placeholders, `upstream-key.asc` hygiene, missing homepage/description, and
 description-content provenance. **Errors gate** (a lint error blocks
 promotion outright); warnings advise; infos note. Drive every candidate
 to `lint_clean` before you resume the closure. Passing inline `text`

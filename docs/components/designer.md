@@ -987,7 +987,7 @@ or from designer-mcp) drives the full promotion ceremony when a
 canonical registry is configured (see [Registry
 routing](#registry-routing)).
 Three gates run first, each refusing the promotion outright:
-the required-closure guard (a non-stage0 recipe with empty
+the required-closure guard (a recipe with empty
 `[build_deps].needed` never lands), the lint gate (any
 error-severity `recipe_lint` diagnostic on the candidate), and
 the **license scan gate**: the journal must hold a
