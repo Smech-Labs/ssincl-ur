@@ -130,12 +130,12 @@ post-MVP refactor decision.
 | `state`      | SQLite-backed state store: runs, jobs, layer_state,         |
 |              | log_pointers, tokens, audit, signatures. Job rows carry a   |
 |              | discriminant (build vs compose).                            |
-| `scheduler`  | Consume `BuildOrder` (from `autobuilder-deps`); dispatch    |
-|              | layer-by-layer; supervise per-layer barriers; write run     |
-|              | records. Also dispatches compose jobs, which carry no       |
-|              | order (a descriptor directory has no inter-composition      |
-|              | edges) and so are one job per run. Build and compose runs   |
-|              | are first-class peers.                                      |
+| `scheduler`  | Mint a run per dispatch: a registry dispatch names exactly  |
+|              | one recipe (convergence and `dispatch-cli rebuild`; there   |
+|              | is no whole-registry dispatch, and the API refuses a        |
+|              | registry dispatch without `recipe` with 400); write run     |
+|              | records. Also dispatches scratch and compose jobs, one job  |
+|              | per run. Build and compose runs are first-class peers.      |
 | `compositions` | Scan `<state_dir>/compositions/*/composition.toml`.       |
 |              | Identity-only parse (name, description, type, arch,        |
 |              | version, and `[disk].format` because it names the          |
@@ -371,7 +371,7 @@ pub trait Scheduler: Send + Sync {
 
 pub struct DispatchRequest {
     pub registry: RegistryName,
-    pub recipe: Option<RecipeName>,    // None = full closure
+    pub recipe: RecipeName,            // required; no whole-registry dispatch
     pub mode: BuildMode,
     pub trigger: Trigger,
 }
@@ -589,12 +589,12 @@ re-classified.
 [trigger]   registry push / scheduled / manual API request
     |
     v
-[scheduler] resolve registry git sha, call autobuilder-deps::order,
-            persist Run + per-recipe Jobs in SQLite
+[scheduler] load the registry (autobuilder-deps::load), check the recipe
+            is a member, persist the Run + its one Job in SQLite
     |
     v
 [per-layer loop]
-    spawn N worker subprocesses (one per recipe in this layer)
+    spawn a worker subprocess per job in this layer (one today)
         each worker:
             fetch inputs (recipe.toml `[[source]]` + tarballs verified by sha256)
             materialise buildroot: floor (wholesale seed or curated

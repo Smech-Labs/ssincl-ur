@@ -5,25 +5,32 @@
 
 ## Purpose
 
-Given a [recipe registry](../design/recipes.md), produce a topologically
-ordered, parallel-layer-grouped build plan. Pure DAG over recipe
-metadata; no I/O on tarballs, no probes, no builds.
+Load and validate a [recipe registry](../design/recipes.md) and answer
+build-time closure questions over its declared build deps. Pure graph
+work over recipe metadata; no I/O on tarballs, no probes, no builds.
 
-This is the component that turns "here are N recipes" into "here is
-the order they must be built in, with each parallel layer named." The
-runner (the `dispatch` daemon / a batch driver) consumes the output
-and dispatches per-recipe builds to `autobuilder-core` accordingly.
+This is the component that turns "here is a registry directory" into
+a validated `Registry` value: every recipe parsed, pins cross-checked,
+`required_in_closure` enforced, package sets checked. The runner (the
+`dispatch` daemon) consumes it to plan convergence, validate a
+single-recipe dispatch, and assert the registry is closed.
+
+It does not order a registry for building. Convergence decides what is
+buildable from current stage-repo state each pass, and relaxes
+`host_only` edges for self-hosting toolchains, so a whole-registry
+topological order has no consumer; the ordering API that produced one
+(`order()`) was removed on 2026-09-24.
 
 Kept as a separate crate (rather than a `mod deps` inside
 `autobuilder-core`) because:
 
-- The runner needs the DAG without ever invoking the build pipeline
-  (e.g., to plan capacity, render a dependency graph, or dry-run a
-  registry). Folding it into `autobuilder-core` would force the
-  runner to pull in pkg-build, pkg-sandbox, all probes, etc., for
-  what is fundamentally a graph computation.
+- The runner needs registry-level validation and closure checks
+  without ever invoking the build pipeline. Folding this into
+  `autobuilder-core` would force the runner to pull in pkg-build,
+  pkg-sandbox, all probes, etc., for what is fundamentally a graph
+  computation.
 - Test surface is much smaller. Inputs are TOML strings; outputs are
-  vectors of recipe names. No filesystem, no sandbox, no probes.
+  validated values and manifest lists. No sandbox, no probes.
 
 ## Position in architecture
 
@@ -68,12 +75,6 @@ pub fn read_recipe_toml(recipe_dir: &Path) -> Result<RecipeToml, Error>;
 /// recipe here builds is a warning, not an error.
 pub fn load_sets(registry: &Registry) -> Result<LoadedSets, Error>;
 
-/// Parallel build layers for `stage`. Errors: cycle, unknown dep,
-/// stage_max < stage_min on a recipe, and a dep excluded at `stage`
-/// (StageIncompatible names the stage and the dep's range).
-pub fn order(registry: &Registry, stage: Stage) -> Result<BuildOrder, Error>;
-pub struct BuildOrder { pub layers: Vec<Vec<RecipeName>> }
-
 /// Transitive build-time closure of one recipe, through a resolver.
 pub fn closure(registry: &Registry, recipe: &RecipeName, resolver: &dyn ClosureResolver)
     -> Result<Vec<ManifestRef>, Error>;
@@ -90,22 +91,6 @@ skip the resolver entirely.
 
 ## Key invariants
 
-- **DAG-shape only in `order()`.** It errors on any cycle, including
-  one made only of `host_only` edges. The relaxation
-  [`dependency-kinds.md`](../design/dependency-kinds.md) describes for
-  self-hosting toolchains (rust `host_only` on rust) lives in the
-  dispatcher's convergence path, which never calls `order()`. Only the
-  manual full-registry dispatch does, so a registry with such a cycle
-  cannot be ordered that way.
-- **Deterministic layering.** Same registry input -> identical
-  `BuildOrder.layers` byte-for-byte (recipe names sorted within each
-  layer). Reproducibility of build orchestration is as load-bearing as
-  reproducibility of build outputs.
-- **Edges from both `needed` and `host_only`.** In `order()` they differ
-  in Requires emission, not in ordering.
-- **Stage compatibility.** Every dep of a recipe built at stage S must
-  itself build at S (`stage_min <= S <= stage_max`). A violation is a
-  clear error, not a silent reordering.
 - **Closure enforcement, registry-driven.** When the registry
   declares `required_in_closure = "<name>"`, every non-bootstrap
   recipe must have `<name>` reachable through its transitive
@@ -122,44 +107,33 @@ skip the resolver entirely.
 ## Test requirements
 
 - **Unit:**
-  - Topological sort: linear chains, diamonds, multi-source DAGs.
-  - Cycle detection (recipe A needs B needs A).
   - Cross-check failures (registry pin != recipe.toml version /
     primary `[[source]].sha256`).
-  - Stage compatibility errors.
-  - Deterministic layer ordering.
+  - Stage bound parsing (unknown `[stage]` value is an error).
   - `required_in_closure` enforcement: absent-field back-compat,
     satisfied via direct / transitive / host_only deps, missing
     with offender list (sorted, multi-offender case), named-recipe
     self-exclusion, stage0 exemption, named-recipe-not-in-registry
     error.
+  - `check_closed()`: a resolved build-closure manifest that no
+    registry recipe produces is a `ClosureEscape`.
 - **Integration:**
-  - Load a fixture registry from `test-corpus` (a 10-recipe synthetic
-    bootstrap) and assert the produced `BuildOrder` matches a golden.
+  - Load fixture registries from temp directories.
   - Closure expansion against a stub `ClosureResolver`.
-- **Property:**
-  - Random DAG generation; assert layering is correct (every recipe
-    in layer N has all its deps in layers < N) and acyclic-equivalent
-    to the input.
 
 ## Acceptance criteria for MVP
 
 - [x] `load()` round-trips a registry tree without loss.
-- [x] `order()` produces deterministic layers and rejects cycles.
 - [x] `closure()` is correct against a stub resolver.
-- [x] Stage compatibility checked.
 - [x] `required_in_closure` enforced when set; absent-field
       back-compat preserved.
-- [x] Coverage >=90% (96.4% lines, 2026-09-24).
-- [x] Reproducibility: identical input -> identical output bytes
-      (`tests/reproducibility.rs`).
-- [ ] A golden `BuildOrder` for a `test-corpus` fixture registry. The
-      order tests build their registries in memory instead.
+- [x] Coverage >=90% (96.4% lines, 2026-09-24, measured before the
+      `order()` removal).
 
 ## Out of scope
 
-- **Build dispatch.** The runner owns that; `autobuilder-deps` only
-  emits the order.
+- **Build dispatch and build ordering.** The runner owns both;
+  `autobuilder-deps` only loads, validates, and answers closure queries.
 - **Manifest resolution.** That's `pkg-resolve`'s job, surfaced
   through the `ClosureResolver` trait.
 - **Recipe authoring helpers.** A skeleton-generator that creates a

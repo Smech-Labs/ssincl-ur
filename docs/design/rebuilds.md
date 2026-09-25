@@ -1,6 +1,6 @@
 # Rebuild and redesign workflows
 
-Three operator workflows for re-running already-handled packages:
+Two operator workflows for re-running already-handled packages:
 
 1. **Redesign a recipe** -- re-run designer over an existing recipe to
    pick up newer rules. Output is a fresh candidate for human review;
@@ -8,8 +8,11 @@ Three operator workflows for re-running already-handled packages:
 2. **Rebuild a package** -- push an existing recipe back through the
    autobuilder to pick up newer probes (lib/lib64 fixes, filesystem
    autodep, dep extraction). Recipe content is unchanged.
-3. **World rebuild** -- rebuild every recipe in the registry,
-   topologically ordered, failure-contained.
+
+There is no whole-registry rebuild verb. Rebuilding a registry is a
+`release` bump across its recipes, which [convergence](#convergence-registry---stage-repo)
+then builds in dependency order (see the floor-change paragraph under
+[the built-state check](#the-primitive-built-state-check)).
 
 These are operator-driven. There is no recipe rule-version stamping;
 the operator decides when a redesign or rebuild is worth doing. The
@@ -49,28 +52,17 @@ and [`design/abi-rebuild.md`](abi-rebuild.md)). No `--deps` flag is
 needed or wanted -- the operator who has to remember to ask is the
 operator who forgets.
 
-### `dispatch-cli rebuild-world --registry REG`
-
-Rebuild every recipe in the registry. Topologically ordered along the
-existing dependency graph; failure of a single recipe blocks its
-consumers but not unrelated subgraphs.
-
-The "smart" variant -- skipping recipes whose inputs and rules
-haven't changed, resuming from a previous partial run, prioritising
-shallow subgraphs first -- is deferred. The first slice is the dumb
-form: walk the full graph in topo order, run every recipe, surface
-failures. Smarter scheduling is a later iteration on top of that.
-
 ## Binary layout
 
 - `designer redo` is a subcommand on the existing `designer` binary.
-- `dispatch-cli rebuild` and `dispatch-cli rebuild-world` are
-  subcommands on the existing `dispatch-cli` binary (the thin HTTP
-  client over the dispatcher's UDS API; do **not** add CLI
-  subcommands to the `dispatch` daemon binary). Wire shape and
-  server-side handling are identical to the matching `dispatch-cli
-  submit --registry NAME [--recipe NAME]` invocations; the distinct
-  verbs exist so the operator-visible grammar matches the workflow.
+- `dispatch-cli rebuild` is a subcommand on the existing `dispatch-cli`
+  binary (the thin HTTP client over the dispatcher's UDS API; do
+  **not** add CLI subcommands to the `dispatch` daemon binary). Wire
+  shape and server-side handling are identical to `dispatch-cli submit
+  --registry NAME --recipe NAME`; the distinct verb exists so the
+  operator-visible grammar matches the workflow. A registry dispatch
+  always names one recipe: the API refuses one without `recipe` with
+  400.
 - `dispatch-cli converge --registry NAME` is likewise a `dispatch-cli`
   subcommand (one planner pass on demand). The autonomous driver is a
   background task inside the `dispatch` daemon, enabled by default and
@@ -79,16 +71,13 @@ failures. Smarter scheduling is a later iteration on top of that.
 
 ## Convergence (registry -> stage repo)
 
-`rebuild`, `rebuild-world`, and `designer redo` are all operator
-verbs: a human asks for a build. Convergence is the autonomous
-counterpart. The dispatcher continuously drives a stage repo toward
-its registry: every recipe the registry names should have a build at
-its current N-V-R present in the stage repo, and convergence fills
-whatever is missing.
+`rebuild` and `designer redo` are operator verbs: a human asks for a
+build. Convergence is the autonomous counterpart. The dispatcher
+continuously drives a stage repo toward its registry: every recipe the
+registry names should have a build at its current N-V-R present in the
+stage repo, and convergence fills whatever is missing.
 
-This is the "smart `rebuild-world`" deferred above, made autonomous.
-Where `rebuild-world` force-builds every recipe in topo order,
-convergence builds only what is missing and buildable, idempotently,
+Convergence builds only what is missing and buildable, idempotently,
 on a timer -- so a freshly promoted recipe (e.g. a designer proposal
 the operator just approved) gets built without anyone issuing a
 `rebuild`, and a registry that gained several recipes out of
@@ -125,8 +114,8 @@ is declared by a recipe at exactly that release.
 
 A pass over registry REG:
 
-1. Load the registry and compute the dependency DAG
-   (`autobuilder-deps::load` + `order`), same as `rebuild-world`.
+1. Load the registry (`autobuilder-deps::load`) and read each recipe's
+   declared build-deps.
 2. Partition recipes by the built-state check into built / not-built.
 3. A not-built recipe is *buildable now* when every one of its
    build-deps (needed + host-only) is built. Dispatch the buildable
@@ -284,9 +273,6 @@ the other's trigger.
 - **A `--deps` flag on rebuild.** The cascade is already automatic;
   surfacing it as a flag invites the bug where someone forgets to set
   it and gets a half-rebuilt graph.
-- **Treating `rebuild-world` as a special pipeline.** It's
-  `dispatch rebuild` in a loop over the topological order. Sharing
-  the per-package path means a fix to one fixes the other.
 - **Auto-promoting `designer redo` output.** The whole point of redo
   is that the new ruleset may have shifted; the diff against the
   existing curated recipe is exactly the thing the operator needs to
@@ -295,17 +281,14 @@ the other's trigger.
 
 ## Open items
 
-- Resumability of `rebuild-world` -- crash mid-run today restarts
-  from the top. Acceptable for the first slice; revisit when world
-  rebuilds become long enough to matter.
 - UI surface in `dispatch-web` -- a convergence health badge + the
   `suppressed` set rendered with a per-recipe "Rebuild" action (and
-  "Redesign" / "Rebuild world"). The data surface
+  "Redesign"). The data surface
   (`convergence_status.suppressed`, see [Failure
   backoff](#failure-backoff)) lands first; the buttons are wired on
   top of it.
-- Input-hash staleness for the *built-state check*, shared with the
-  `rebuild-world` "smart variant" -- rebuild on changed inputs/rules,
-  not just absent N-V-R. Distinct from the backoff's dependency-closure
-  fingerprint (which gates *retry of a failure*, not *re-build of a
-  success*); the two could share the hashing primitive later.
+- Input-hash staleness for the *built-state check* -- rebuild on
+  changed inputs/rules, not just absent N-V-R. Distinct from the
+  backoff's dependency-closure fingerprint (which gates *retry of a
+  failure*, not *re-build of a success*); the two could share the
+  hashing primitive later.

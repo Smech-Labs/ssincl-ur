@@ -54,31 +54,26 @@ A build run is triggered by exactly one of:
    stage1 -> stage2 with a fixed-point check), daily curated-set rebuild,
    etc. Configured per-registry.
 3. **Manual dispatch.** Operator (via CLI/TUI/web) submits a job: "build
-   recipe X (and its closure)" or "redo this layer".
+   recipe X".
 
 All three paths converge on the same internal job-creation API; the only
 difference is provenance (recorded in the audit log).
 
 ## DAG dispatch
 
-Given a `BuildOrder { layers: Vec<Vec<RecipeName>> }` from
-`autobuilder-deps::order()`:
+There is no whole-registry build order. Convergence (see
+[`rebuilds.md`](rebuilds.md#convergence-registry---stage-repo)) plans
+each pass from current registry and stage-repo state: a recipe is
+buildable once every build-dep is built, and each buildable recipe is
+dispatched as its own one-job run. The cascade through the graph is
+emergent -- building a recipe makes its consumers buildable on the next
+pass -- rather than a precomputed layering. A manual dispatch likewise
+names exactly one recipe.
 
-```
-for layer in build_order.layers {
-    for recipe in layer {                  # parallel within a layer
-        spawn build_subprocess(recipe);
-    }
-    wait_all();                            # barrier between layers
-    publish_layer_to_stage_repo(layer);    # downstream layers fetch from here
-}
-```
-
-Parallelism within a layer is bounded by `max_parallel_builds` (config,
-default = `num_cpus / 2`). The barrier between layers is unconditional in
-v0; a future optimisation can start a recipe in layer N+1 as soon as all
-its specific deps in layer N complete, but this complicates the failure
-semantics and is deferred.
+Parallelism across runs is bounded by `max_parallel_builds` (config,
+default = `num_cpus / 2`). The executor still walks a run's jobs layer
+by layer with a barrier between layers, but every run the scheduler
+mints today has a single layer.
 
 ## Worker subprocess model
 
@@ -173,7 +168,6 @@ GET    /api/v1/jobs/{id}/events           # SSE stream of event records
 POST   /api/v1/jobs                       # submit manual dispatch
 DELETE /api/v1/jobs/{id}                  # cancel
 GET    /api/v1/registries                 # list known registries
-GET    /api/v1/registries/{name}/order    # current BuildOrder
 POST   /api/v1/registries/{name}/refresh  # rescan a registry
 GET    /api/v1/stage-repo/{name}/index    # stage repo index
 GET    /api/v1/audit                      # audit log (admin only)

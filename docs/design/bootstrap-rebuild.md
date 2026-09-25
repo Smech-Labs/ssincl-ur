@@ -197,8 +197,8 @@ the Rust toolchain (rustc + cargo), `git`, OpenSSL, and the Ur Project
 toolchain itself (`pkg-*`, `compose-*`, `autobuilder-*`, etc.).
 
 ~120 packages (the subset closed at 119). The exact list lives in the
-`buildroot` recipe registry -- `autobuilder-deps::order(buildroot, ...)`
-yields the build order. (`base`, the full distro built on top, is a
+`buildroot` recipe registry; convergence builds it in dependency order
+as each recipe's build-deps land. (`base`, the full distro built on top, is a
 separate, non-closed registry.)
 
 The buildroot subset is **closed**: the rebuild of every recipe in the

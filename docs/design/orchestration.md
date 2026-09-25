@@ -157,8 +157,8 @@ endpoint but not the keys themselves.
 4. Human-gated promotion lands the bump in the canonical recipe tree
    and updates the registry (version + sha256).
 5. Registry CI notifies the daemon via the API (registry push).
-6. Daemon calls autobuilder-deps::order, layers the affected closure,
-   dispatches per-recipe builds.
+6. Daemon convergence sees the new N-V-R and dispatches each recipe
+   whose build-deps are built, one run per recipe.
 7. Each build: sources fetch + sandbox + autobuilder-core + repro gate
    + signature request to signing farm.
 8. Per-layer atomic publish to the stage repo (TUF roll-forward).

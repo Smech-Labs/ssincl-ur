@@ -133,7 +133,7 @@ pub struct Run {
 
 pub struct JobSubmitRequest {
     pub registry: RegistryName,
-    pub recipe: Option<RecipeName>,    // None = full closure
+    pub recipe: Option<RecipeName>,    // required for registry dispatch (400 without)
     pub mode: BuildMode,
 }
 
