@@ -106,9 +106,7 @@ pub struct FloorRescue {
 /// *host-only* (tool) dep is either built or satisfiable from the
 /// stage0 seed (see [`host_dep_satisfied`]). A build dep absent from
 /// `recipes` reads as not-built, keeping its consumer blocked rather
-/// than dispatching a recipe whose inputs can't exist (a loaded
-/// `Registry` has already validated dep presence via
-/// `autobuilder_deps::order`, so this is just defensive).
+/// than dispatching a recipe whose inputs can't exist.
 ///
 /// The needed/host-only asymmetry is what breaks bootstrap cycles. A
 /// `needed` dep is linked into the artifact, so it must be the

@@ -9,8 +9,7 @@ use crate::Error;
 
 /// Request submitted to the scheduler to start a new run.
 ///
-/// Two shapes; see the `DispatchKind` variants for invariants on
-/// which fields must be `Some` together.
+/// See the `DispatchKind` variants for the fields each kind requires.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DispatchRequest {
     pub kind: DispatchKind,
@@ -32,15 +31,13 @@ pub struct DispatchRequest {
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum DispatchKind {
-    /// Walk a registry's recipes (whole-registry or rooted at one
-    /// recipe via `recipe = Some(...)`). The run publishes to
+    /// Build one `recipe` of `registry`. The run publishes to
     /// `stage_repo` when set, else the registry's primary realizing repo.
     /// Convergence sets it explicitly when a registry is realized by
     /// more than one repo, so each leg's build lands in its own repo.
     Registry {
         registry: RegistryName,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        recipe: Option<RecipeName>,
+        recipe: RecipeName,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stage_repo: Option<StageRepoName>,
     },
@@ -72,10 +69,9 @@ pub enum DispatchKind {
     Composition { composition: String },
 }
 
-/// Scheduler trait. The concrete implementation consumes
-/// [`autobuilder_deps::BuildOrder`], persists a [`Run`] and per-recipe
-/// [`Job`] rows, walks layers, and spawns worker subprocesses for
-/// each.
+/// Scheduler trait. The concrete implementation persists a [`Run`] and
+/// its [`Job`] row; the layer executor picks the job up and spawns its
+/// worker.
 ///
 /// Live implementation: `LocalScheduler` (`scheduler_local`).
 pub trait Scheduler: Send + Sync {

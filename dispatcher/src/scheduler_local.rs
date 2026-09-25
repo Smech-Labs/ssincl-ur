@@ -1,30 +1,18 @@
 //! Single-machine, in-process [`Scheduler`] implementation.
 //!
-//! `LocalScheduler` is the runner's default scheduler. It walks a
-//! recipe registry through [`autobuilder_deps::load`] +
-//! [`autobuilder_deps::order`], persists a [`Run`] plus one
-//! `Pending`-state [`Job`] per recipe into a [`StateStore`], and
-//! returns the new [`RunId`].
+//! `LocalScheduler` is the runner's default scheduler. Every dispatch
+//! persists a one-job [`Run`] into a [`StateStore`] and returns the new
+//! [`RunId`]: a registry dispatch names exactly one recipe (checked
+//! against [`autobuilder_deps::load`]), a scratch dispatch reads its
+//! recipe from a directory, a composition dispatch names a descriptor.
+//! There is no whole-registry walk; convergence decides what to build
+//! and dispatches one recipe at a time.
 //!
-//! Scope of the current implementation (the "skeleton"):
-//!
-//! - Full-registry dispatch only. A request with `recipe = Some(...)`
-//!   for a single-recipe closure dispatch returns
-//!   [`Error::NotImplemented`]; that path needs a closure helper in
-//!   `autobuilder-deps` that we have not authored yet.
-//! - No per-layer fanout, no worker spawn, no SSE event emission.
-//!   Those land in subsequent implementing-phase chunks.
-//! - `cancel_run` is stubbed; cancellation requires the worker
-//!   harness to exist first.
+//! - `cancel_run` drains `Pending` jobs and, with a harness wired,
+//!   interrupts a `Running` job's worker.
 //! - The Run's `registry_sha` is recorded as the empty string. Future
 //!   work threads the registry's `git_sha` through here once a
 //!   "registry pinned at commit X" notion lives in autobuilder-deps.
-//! - The DAG is always computed against [`Stage::Native`]; bootstrap-
-//!   stage selection lands when the stage repo config grows a stage
-//!   marker.
-//!
-//! These gaps are documented in STATUS.toml. The trait surface
-//! [`Scheduler`] does not change as they fill in.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,7 +22,7 @@ use autobuilder_api::{
     Job, JobEvent, JobId, JobKind, JobState, RecipeName, RegistryName, Run, RunId, RunSummary,
     StageRepoName,
 };
-use autobuilder_deps::{Stage, load as load_registry, order as compute_order};
+use autobuilder_deps::load as load_registry;
 
 use crate::Error;
 use crate::clock::now_rfc3339;
@@ -158,76 +146,6 @@ impl LocalScheduler {
 }
 
 impl LocalScheduler {
-    fn dispatch_registry(
-        &self,
-        registry: RegistryName,
-        recipe: Option<RecipeName>,
-        stage_repo: Option<StageRepoName>,
-        mode: BuildMode,
-        trigger: Trigger,
-    ) -> Result<RunId, Error> {
-        if let Some(name) = recipe {
-            return self.dispatch_single_recipe(registry, name, stage_repo, mode, trigger);
-        }
-
-        let cfg = self.lookup_registry(&registry)?;
-        let parsed = load_registry(&cfg.local_path)?;
-        let order = compute_order(&parsed, Stage::Native)?;
-        let stage_repo = self.resolve_target_repo(stage_repo, registry.as_str())?;
-
-        let run_id = mint_run_id();
-        let recipes_total: usize = order.layers.iter().map(|l| l.len()).sum();
-        let layers_total = order.layers.len();
-
-        let run = Run {
-            id: run_id.clone(),
-            trigger,
-            mode,
-            kind: JobKind::Build,
-            registry: registry.clone(),
-            registry_sha: String::new(),
-            stage_repo,
-            started_at: now_rfc3339(),
-            finished_at: None,
-            summary: RunSummary {
-                layers_total: layers_total as u32,
-                layers_done: 0,
-                recipes_total: recipes_total as u32,
-                recipes_ok: 0,
-                recipes_fail: 0,
-                recipes_skip: 0,
-            },
-            recipe_path: None,
-        };
-        self.state.create_run(&run)?;
-
-        for (layer_idx, layer) in order.layers.iter().enumerate() {
-            for recipe_name in layer {
-                let nvr = parsed.recipes.get(recipe_name);
-                let job = Job {
-                    id: mint_job_id(),
-                    run_id: run_id.clone(),
-                    recipe: RecipeName::from(recipe_name.as_str()),
-                    kind: JobKind::Build,
-                    layer: layer_idx as u32,
-                    state: JobState::Pending,
-                    started_at: None,
-                    finished_at: None,
-                    duration_s: None,
-                    artifacts: Vec::new(),
-                    log_path: None,
-                    failure_kind: None,
-                    version: nvr.map(|r| r.version.clone()).unwrap_or_default(),
-                    release: nvr.map(|r| r.release).unwrap_or(0),
-                    check: None,
-                };
-                self.state.create_job(&job)?;
-            }
-        }
-
-        Ok(run_id)
-    }
-
     /// Single-recipe registry dispatch: mint a Run with exactly one
     /// Job for `recipe` in `registry`. No DAG walk, no closure
     /// expansion.
@@ -545,7 +463,7 @@ impl Scheduler for LocalScheduler {
                 registry,
                 recipe,
                 stage_repo,
-            } => self.dispatch_registry(registry, recipe, stage_repo, mode, trigger),
+            } => self.dispatch_single_recipe(registry, recipe, stage_repo, mode, trigger),
             DispatchKind::Scratch {
                 recipe_path,
                 stage_repo,

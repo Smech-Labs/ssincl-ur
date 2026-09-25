@@ -1,7 +1,7 @@
 //! Integration tests for [`LocalScheduler`]: build a fixture recipe
 //! registry on a tempdir, dispatch a run against a SQLite store, and
-//! verify the persisted [`Run`] + [`Job`] rows match the registry's
-//! [`autobuilder_deps::BuildOrder`].
+//! verify the persisted [`Run`] + [`Job`] rows: one job per registry
+//! dispatch, for the named recipe.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,16 +40,8 @@ fn write(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
 }
 
-/// Write a registry of the shape:
-///
-/// ```text
-///   m4   (no deps)             layer 0
-///   make (needs m4)            layer 1
-///   perl (needs m4)            layer 1
-///   bash (needs m4, perl)      layer 2
-/// ```
-///
-/// Total 4 recipes across 3 layers.
+/// Write a four-recipe registry: m4 (no deps), make and perl (need m4),
+/// bash (needs m4 and perl).
 fn write_fixture_registry(root: &Path) {
     write(
         &root.join("registry.toml"),
@@ -149,60 +141,6 @@ fn build_fixture() -> Fixture {
 }
 
 #[test]
-fn dispatch_full_registry_persists_run_and_jobs() {
-    let fx = build_fixture();
-    let req = DispatchRequest {
-        attestations: Vec::new(),
-        kind: DispatchKind::Registry {
-            registry: RegistryName::from("test"),
-            recipe: None,
-            stage_repo: None,
-        },
-        mode: BuildMode::Release,
-        trigger: Trigger::Manual {
-            operator: "sofar".into(),
-        },
-    };
-    let run_id = fx.scheduler.dispatch_run(req).expect("dispatch");
-
-    let run = fx.state.get_run(&run_id).unwrap().expect("run present");
-    assert_eq!(run.registry, RegistryName::from("test"));
-    assert_eq!(run.mode, BuildMode::Release);
-    assert_eq!(run.stage_repo, StageRepoName::from("test-stage"));
-    assert!(!run.started_at.is_empty(), "started_at must be set");
-    assert!(run.finished_at.is_none());
-
-    assert_eq!(run.summary.recipes_total, 4);
-    assert_eq!(run.summary.layers_total, 3);
-    assert_eq!(run.summary.layers_done, 0);
-    assert_eq!(run.summary.recipes_ok, 0);
-    assert_eq!(run.summary.recipes_fail, 0);
-    assert_eq!(run.summary.recipes_skip, 0);
-
-    let jobs = fx
-        .state
-        .list_jobs(&JobFilter {
-            run_id: Some(run_id.clone()),
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(jobs.len(), 4);
-    assert!(jobs.iter().all(|j| j.state == JobState::Pending));
-    assert!(jobs.iter().all(|j| j.run_id == run_id));
-    assert!(jobs.iter().all(|j| j.artifacts.is_empty()));
-
-    // Verify layer assignment: m4 in layer 0, make+perl in layer 1, bash in layer 2.
-    let by_recipe: std::collections::BTreeMap<&str, u32> = jobs
-        .iter()
-        .map(|j| (j.recipe.as_str(), j.layer))
-        .collect();
-    assert_eq!(by_recipe.get("m4"), Some(&0));
-    assert_eq!(by_recipe.get("make"), Some(&1));
-    assert_eq!(by_recipe.get("perl"), Some(&1));
-    assert_eq!(by_recipe.get("bash"), Some(&2));
-}
-
-#[test]
 fn dispatch_registry_stage_repo_override_targets_named_repo() {
     // A registry realized by more than one repo: convergence names the
     // target explicitly so the run publishes into that leg, not the
@@ -212,7 +150,7 @@ fn dispatch_registry_stage_repo_override_targets_named_repo() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
-            recipe: None,
+            recipe: RecipeName::from("m4"),
             stage_repo: Some(StageRepoName::from("test-leg-2")),
         },
         mode: BuildMode::Release,
@@ -221,41 +159,6 @@ fn dispatch_registry_stage_repo_override_targets_named_repo() {
     let run_id = fx.scheduler.dispatch_run(req).expect("dispatch");
     let run = fx.state.get_run(&run_id).unwrap().expect("run present");
     assert_eq!(run.stage_repo, StageRepoName::from("test-leg-2"));
-
-    // Single-recipe dispatch honours the override too.
-    let req = DispatchRequest {
-        attestations: Vec::new(),
-        kind: DispatchKind::Registry {
-            registry: RegistryName::from("test"),
-            recipe: Some(RecipeName::from("m4")),
-            stage_repo: Some(StageRepoName::from("test-leg-2")),
-        },
-        mode: BuildMode::Release,
-        trigger: Trigger::Scheduled,
-    };
-    let run_id = fx.scheduler.dispatch_run(req).expect("dispatch");
-    let run = fx.state.get_run(&run_id).unwrap().expect("run present");
-    assert_eq!(run.stage_repo, StageRepoName::from("test-leg-2"));
-}
-
-#[test]
-fn dispatch_unknown_registry_errors() {
-    let fx = build_fixture();
-    let req = DispatchRequest {
-        attestations: Vec::new(),
-        kind: DispatchKind::Registry {
-            registry: RegistryName::from("not-there"),
-            recipe: None,
-            stage_repo: None,
-        },
-        mode: BuildMode::Release,
-        trigger: Trigger::Scheduled,
-    };
-    let err = fx.scheduler.dispatch_run(req).expect_err("unknown registry");
-    assert!(
-        matches!(&err, Error::RegistryUnknown(name) if name == "not-there"),
-        "got: {err:?}"
-    );
 }
 
 #[test]
@@ -265,7 +168,7 @@ fn dispatch_single_recipe_persists_one_pending_job() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
-            recipe: Some(RecipeName::from("m4")),
+            recipe: RecipeName::from("m4"),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -311,7 +214,7 @@ fn dispatch_single_recipe_unknown_recipe_errors_config_invalid() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
-            recipe: Some(RecipeName::from("not-a-real-recipe")),
+            recipe: RecipeName::from("not-a-real-recipe"),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -333,7 +236,7 @@ fn dispatch_single_recipe_unknown_registry_errors() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("not-there"),
-            recipe: Some(RecipeName::from("m4")),
+            recipe: RecipeName::from("m4"),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -353,7 +256,7 @@ fn cancel_run_marks_pending_jobs_cancelled() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
-            recipe: None,
+            recipe: RecipeName::from("m4"),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -369,7 +272,7 @@ fn cancel_run_marks_pending_jobs_cancelled() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(jobs.len(), 4);
+    assert_eq!(jobs.len(), 1);
     for job in &jobs {
         assert_eq!(
             job.state,
@@ -381,7 +284,7 @@ fn cancel_run_marks_pending_jobs_cancelled() {
     }
     let run = fx.state.get_run(&run_id).unwrap().unwrap();
     assert!(run.finished_at.is_some(), "finished_at must be set");
-    assert_eq!(run.summary.recipes_skip, 4);
+    assert_eq!(run.summary.recipes_skip, 1);
 }
 
 #[test]
@@ -401,7 +304,7 @@ fn cancel_run_already_finished_is_conflict() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
-            recipe: None,
+            recipe: RecipeName::from("m4"),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -424,7 +327,7 @@ fn cancel_run_emits_state_change_events() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
-            recipe: None,
+            recipe: RecipeName::from("m4"),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -481,9 +384,9 @@ impl WorkerHarness for RecordingHarness {
     }
 }
 
-// Dispatch a run, flip its layer-0 job to Running, then build a fresh
+// Dispatch a run, flip its job to Running, then build a fresh
 // scheduler over the same state wired to `harness` and cancel. Returns
-// (run_id, the layer-0 job id, the rest) for assertions.
+// (run_id, that job id) for assertions.
 fn dispatch_then_running(
     fx: &Fixture,
     harness: Arc<RecordingHarness>,
@@ -492,7 +395,7 @@ fn dispatch_then_running(
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
-            recipe: None,
+            recipe: RecipeName::from("m4"),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -503,7 +406,7 @@ fn dispatch_then_running(
         .state
         .list_jobs(&JobFilter { run_id: Some(run_id.clone()), ..Default::default() })
         .unwrap();
-    let running = jobs.iter().find(|j| j.layer == 0).expect("a layer-0 job").id.clone();
+    let running = jobs[0].id.clone();
     assert!(fx.state.update_job_state(&running, JobState::Running).unwrap());
 
     let registries = vec![RegistryConfig {
@@ -531,14 +434,7 @@ fn cancel_run_signals_live_worker_and_leaves_transition_to_executor() {
     // in production, observes WorkerExit::Killed). So it is still Running.
     let job = fx.state.get_job(&running).unwrap().unwrap();
     assert_eq!(job.state, JobState::Running, "live-worker job is left for the executor");
-    // Every other (Pending) job was cancelled, and the run finished.
-    let jobs = fx
-        .state
-        .list_jobs(&JobFilter { run_id: Some(run_id.clone()), ..Default::default() })
-        .unwrap();
-    for j in jobs.iter().filter(|j| j.id != running) {
-        assert_eq!(j.state, JobState::Cancelled, "pending job {} cancelled", j.recipe.as_str());
-    }
+    // The run still finished; the executor settles the job.
     assert!(fx.state.get_run(&run_id).unwrap().unwrap().finished_at.is_some());
 }
 
@@ -577,7 +473,7 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("ghost"),
-            recipe: None,
+            recipe: RecipeName::from("m4"),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -603,7 +499,7 @@ fn dispatch_round_trips_each_trigger_variant() {
             attestations: Vec::new(),
             kind: DispatchKind::Registry {
                 registry: RegistryName::from("test"),
-                recipe: None,
+                recipe: RecipeName::from("m4"),
                 stage_repo: None,
             },
             mode: BuildMode::Release,
@@ -623,7 +519,7 @@ fn dispatch_round_trips_both_modes() {
             attestations: Vec::new(),
             kind: DispatchKind::Registry {
                 registry: RegistryName::from("test"),
-                recipe: None,
+                recipe: RecipeName::from("m4"),
                 stage_repo: None,
             },
             mode,
@@ -642,7 +538,7 @@ fn two_dispatches_get_distinct_run_ids() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
-            recipe: None,
+            recipe: RecipeName::from("m4"),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -652,7 +548,7 @@ fn two_dispatches_get_distinct_run_ids() {
     let b = fx.scheduler.dispatch_run(req()).unwrap();
     assert_ne!(a, b);
 
-    // Both runs should be present and both should have 4 jobs each.
+    // Both runs should be present and both should have their one job.
     let jobs_a = fx
         .state
         .list_jobs(&JobFilter {
@@ -667,6 +563,6 @@ fn two_dispatches_get_distinct_run_ids() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(jobs_a.len(), 4);
-    assert_eq!(jobs_b.len(), 4);
+    assert_eq!(jobs_a.len(), 1);
+    assert_eq!(jobs_b.len(), 1);
 }

@@ -1064,7 +1064,7 @@ pub(crate) async fn converge_once(
         let req = DispatchRequest {
             kind: DispatchKind::Registry {
                 registry: registry.clone(),
-                recipe: Some(recipe.clone()),
+                recipe: recipe.clone(),
                 stage_repo: Some(stage_repo.clone()),
             },
             mode,

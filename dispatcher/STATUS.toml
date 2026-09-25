@@ -2,8 +2,39 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-23"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (whole-registry dispatch removed, maintainer-approved): a
+registry dispatch now always names one recipe. DispatchKind::Registry's
+`recipe` is a required RecipeName (was Option); POST /api/v1/jobs with
+`registry` set and no `recipe` is refused 400 "registry dispatch requires
+`recipe`" before any scheduling or audit. JobSubmitRequest's wire shape is
+unchanged (recipe stays optional on the wire because scratch dispatch
+must omit it). The recipe-less branch of LocalScheduler::dispatch_registry
+-- autobuilder_deps::order plus a layered Run of one Job per recipe -- is
+gone; dispatch_run calls dispatch_single_recipe directly, unchanged.
+Convergence always dispatched with a recipe and is untouched. The journal
+shows no recipe-less run in 60 days, and order() refused real registries
+anyway (rust's host_only self-edge).
+
+Kept, because shared: Run.summary.layers_total/layers_done, Job.layer and
+LayerExecutor's layer walk -- single-recipe, scratch and compose runs all
+go through them with one layer. Nothing mints a multi-layer run any more,
+so the executor's layer barrier is exercised only by tests/executor.rs,
+which now seeds its four-job, three-layer run straight into the store.
+tests/scheduler.rs lost dispatch_full_registry_persists_run_and_jobs and a
+duplicate unknown-registry test; the cancel tests now run over a one-job
+run. event_bus.rs dispatches m4 and make as two runs. api.rs gains
+submit_job_registry_without_recipe_returns_400.
+
+Out of lane, not changed (surfaced for the maintainer): autobuilder-api
+still documents `recipe: None` as "dispatch the registry's full closure"
+(src/types.rs JobSubmitRequest, openapi.yaml description) and still
+declares GET /api/v1/registries/{name}/order + RegistryOrder +
+paths::registry_order, which this daemon never served. designer's
+DispatcherClient::submit_registry takes recipe: Option<&str> and has no
+caller; a None now gets the 400.
+
 2026-09-23 (an image publishes with its bill of materials): every compose job
 now asks `pkg compose` for `--sbom spdx,cyclonedx --licenses`, and the three
 reports it writes beside the artifact are published into the build directory

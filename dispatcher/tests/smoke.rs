@@ -34,7 +34,7 @@ fn a_registry_added_to_the_live_layout_dispatches_without_a_restart() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: "base".into(),
-            recipe: None,
+            recipe: "m4".into(),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -48,7 +48,22 @@ fn a_registry_added_to_the_live_layout_dispatches_without_a_restart() {
     // What the layout API's apply_topology does on a registry create.
     let recipes = dir.path().join("recipes/base");
     std::fs::create_dir_all(&recipes).unwrap();
-    std::fs::write(recipes.join("registry.toml"), "[registry]\nname = \"base\"\n").unwrap();
+    std::fs::write(
+        recipes.join("registry.toml"),
+        "[registry]\nname = \"base\"\n\n[[recipe]]\npath = \"recipes/m4\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(recipes.join("recipes/m4")).unwrap();
+    std::fs::write(
+        recipes.join("recipes/m4/recipe.toml"),
+        format!(
+            "[recipe]\nname = \"m4\"\nversion = \"1.4.21\"\nrelease = 1\n\
+             license_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\n\
+             url = \"https://example.invalid/m4.tar.gz\"\nsha256 = \"{}\"\nunpack_to = \".\"\n",
+            "a".repeat(64)
+        ),
+    )
+    .unwrap();
     {
         let mut topo = app.topology.write().unwrap();
         topo.registries.push(RegistryConfig {
@@ -125,7 +140,7 @@ fn dispatch_request_round_trips_via_json() {
         attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: "native".into(),
-            recipe: Some("m4".into()),
+            recipe: "m4".into(),
             stage_repo: None,
         },
         mode: BuildMode::Release,
@@ -415,7 +430,7 @@ fn stubs_satisfy_traits() {
             attestations: Vec::new(),
             kind: DispatchKind::Registry {
                 registry: "x".into(),
-                recipe: None,
+                recipe: "x".into(),
                 stage_repo: None,
             },
             mode: BuildMode::Release,

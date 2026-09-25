@@ -513,7 +513,7 @@ async fn submit_job_with_viewer_returns_403() {
     let (name, value) = auth_header(Role::Viewer);
     let req = JobSubmitRequest {
         registry: Some(RegistryName::from("test")),
-        recipe: None,
+        recipe: Some("m4".into()),
         recipe_path: None,
         stage_repo: None,
         closure_store: None,
@@ -537,7 +537,7 @@ async fn submit_job_with_operator_creates_run_and_returns_202() {
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
         registry: Some(RegistryName::from("test")),
-        recipe: None,
+        recipe: Some("m4".into()),
         recipe_path: None,
         stage_repo: None,
         closure_store: None,
@@ -555,7 +555,7 @@ async fn submit_job_with_operator_creates_run_and_returns_202() {
     assert_eq!(status, StatusCode::ACCEPTED, "body: {}", String::from_utf8_lossy(&body));
     let run: Run = serde_json::from_slice(&body).unwrap();
     assert_eq!(run.registry, RegistryName::from("test"));
-    assert_eq!(run.summary.recipes_total, 2);
+    assert_eq!(run.summary.recipes_total, 1);
     // The run was just created; finished_at may or may not be set
     // depending on how quickly the spawn_blocking task ran. Verify
     // the persisted state matches the response shape.
@@ -569,7 +569,7 @@ async fn submit_job_with_unknown_registry_returns_404() {
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
         registry: Some(RegistryName::from("ghost")),
-        recipe: None,
+        recipe: Some("m4".into()),
         recipe_path: None,
         stage_repo: None,
         closure_store: None,
@@ -585,6 +585,33 @@ async fn submit_job_with_unknown_registry_returns_404() {
         .unwrap();
     let (status, _) = send(fx.router, req_http).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn submit_job_registry_without_recipe_returns_400() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Operator);
+    let req = JobSubmitRequest {
+        registry: Some(RegistryName::from("test")),
+        recipe: None,
+        recipe_path: None,
+        stage_repo: None,
+        closure_store: None,
+        mode: BuildMode::Release,
+        attestations: Vec::new(),
+    };
+    let req_http = Request::builder()
+        .method("POST")
+        .uri("/api/v1/jobs")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&req).unwrap()))
+        .unwrap();
+    let (status, body) = send(fx.router, req_http).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains("registry dispatch requires `recipe`"), "body: {body}");
+    assert!(fx.state.list_runs(&StageRepoName::from("test-stage")).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -2259,10 +2286,8 @@ async fn converge_realizes_two_repos_independently() {
 
 #[tokio::test]
 async fn submit_job_with_single_recipe_accepts_and_persists_one_job() {
-    // LocalScheduler::dispatch_registry now handles
-    // `recipe: Some(name)` by minting a single-job run (no
-    // NotImplemented). The API returns 202 ACCEPTED with the new
-    // Run shape, mirroring closure dispatch.
+    // A registry dispatch names one recipe and mints a single-job run.
+    // The API returns 202 ACCEPTED with the new Run shape.
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
@@ -2848,7 +2873,7 @@ async fn list_jobs_with_state_filter_works() {
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
         registry: Some(RegistryName::from("test")),
-        recipe: None,
+        recipe: Some("m4".into()),
         recipe_path: None,
         stage_repo: None,
         closure_store: None,
@@ -2875,7 +2900,7 @@ async fn list_jobs_with_state_filter_works() {
     let (status, body) = send(fx.router, req).await;
     assert_eq!(status, StatusCode::OK);
     let jobs: Vec<Job> = serde_json::from_slice(&body).unwrap();
-    assert_eq!(jobs.len(), 2, "two recipes -> two jobs");
+    assert_eq!(jobs.len(), 1, "one recipe -> one job");
 }
 
 #[tokio::test]
@@ -3497,7 +3522,7 @@ async fn submit_job_appends_audit_entry() {
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
         registry: Some(RegistryName::from("test")),
-        recipe: None,
+        recipe: Some("m4".into()),
         recipe_path: None,
         stage_repo: None,
         closure_store: None,
@@ -3576,7 +3601,7 @@ async fn failed_dispatch_does_not_audit() {
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
         registry: Some(RegistryName::from("ghost")),
-        recipe: None,
+        recipe: Some("m4".into()),
         recipe_path: None,
         stage_repo: None,
         closure_store: None,
@@ -3607,7 +3632,7 @@ async fn audit_token_claims_hash_is_stable_per_token() {
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
         registry: Some(RegistryName::from("test")),
-        recipe: None,
+        recipe: Some("m4".into()),
         recipe_path: None,
         stage_repo: None,
         closure_store: None,

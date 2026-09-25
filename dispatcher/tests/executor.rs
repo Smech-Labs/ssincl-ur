@@ -1,20 +1,17 @@
-//! Integration tests for [`LayerExecutor`]: build a registry, dispatch
-//! it through [`LocalScheduler`], then run it through the executor
-//! against a scripted worker stub. Verify state-machine transitions,
-//! summary counters, mode-specific failure semantics, and event log
-//! shape.
+//! Integration tests for [`LayerExecutor`]: seed a layered run into the
+//! state store, then run it through the executor against a scripted
+//! worker stub. Verify state-machine transitions, summary counters,
+//! mode-specific failure semantics, and event log shape.
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use dispatcher::{
-    ArtifactRef, BuildMode, DispatchKind, DispatchRequest, Error, EventBus, FilesystemPublisher,
-    GcConfig, Job, JobFilter, JobId, JobKind, JobState, LayerExecutor, LocalScheduler, NoopWorkerHarness,
-    RegistryConfig, RegistryName, Run, RunId, RunSummary, Scheduler, SqliteStateStore,
-    StageRepoConfig, StageRepoKind, StageRepoName, StageRepoPublisher, StateStore, Trigger,
-    WorkerExit, WorkerHandle, WorkerHarness,
+    ArtifactRef, BuildMode, Error, EventBus, FilesystemPublisher, GcConfig, Job, JobFilter, JobId,
+    JobKind, JobState, LayerExecutor, NoopWorkerHarness, RegistryName, Run, RunId, RunSummary,
+    SqliteStateStore, StageRepoName, StageRepoPublisher, StateStore, Trigger, WorkerExit,
+    WorkerHandle, WorkerHarness,
 };
 
 /// Helper: build a LayerExecutor with a fresh EventBus. Tests don't
@@ -29,117 +26,21 @@ fn make_exec(state: Arc<dyn StateStore>, harness: Arc<dyn WorkerHarness>) -> Lay
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-fn write(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, body).unwrap();
-}
-
-/// 4-recipe registry: m4 -> [make, perl] -> bash. Same shape the
-/// scheduler tests use; mirroring keeps the two crates' fixture
-/// vocabularies aligned.
-fn write_fixture_registry(root: &Path) {
-    write(
-        &root.join("registry.toml"),
-        r#"[registry]
-name = "test"
-
-[[recipe]]
-path = "recipes/m4"
-
-[[recipe]]
-path = "recipes/make"
-
-[[recipe]]
-path = "recipes/perl"
-
-[[recipe]]
-path = "recipes/bash"
-"#,
-    );
-    for (name, version, deps) in [
-        ("m4", "1.4.21", vec![]),
-        ("make", "4.4.1", vec!["m4"]),
-        ("perl", "5.38.0", vec!["m4"]),
-        ("bash", "5.2", vec!["m4", "perl"]),
-    ] {
-        let dir = root.join("recipes").join(name);
-        let needed = deps
-            .iter()
-            .map(|d| format!("\"{d}\""))
-            .collect::<Vec<_>>()
-            .join(", ");
-        write(
-            &dir.join("recipe.toml"),
-            &format!(
-                r#"[recipe]
-name = "{name}"
-version = "{version}"
-release = 1
-license_hint = "GPL-3.0-or-later"
-
-[[source]]
-name = "main"
-url = "https://example.invalid/{name}.tar.gz"
-sha256 = "{SHA}"
-unpack_to = "."
-
-[build_deps]
-needed = [{needed}]
-
-[stage]
-min = "stage0"
-"#
-            ),
-        );
-    }
-}
-
 struct Fixture {
     _dir: tempfile::TempDir,
     state_dir: std::path::PathBuf,
     state: Arc<SqliteStateStore>,
-    scheduler: LocalScheduler,
 }
 
 fn build_fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let registry_path = dir.path().join("registry");
-    fs::create_dir_all(&registry_path).unwrap();
-    write_fixture_registry(&registry_path);
-
     let state_dir = dir.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let state = Arc::new(SqliteStateStore::open(&state_dir).expect("open state"));
-
-    let registries = vec![RegistryConfig {
-        name: "test".into(),
-        git_url: "https://example.invalid/test".into(),
-        local_path: registry_path,
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
-    let stage_repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
-        name: "test-stage".into(),
-        root: dir.path().join("stage"),
-        url: None,
-        trust_root_path: dir.path().join("stage/metadata/1.root.json"),
-        retention_days: 30,
-        kind: StageRepoKind::Native,
-        signing_key_seed_hex: None,
-        realizes: Some("test".into()),
-        primary: true,
-        buildroot_repo: None,
-        ..Default::default()
-    }];
-    let scheduler =
-        LocalScheduler::new(registries, stage_repos, state.clone() as Arc<dyn StateStore>);
     Fixture {
         _dir: dir,
         state_dir,
         state,
-        scheduler,
     }
 }
 
@@ -224,18 +125,62 @@ impl WorkerHarness for ScriptedWorker {
     }
 }
 
+/// Seed a four-job, three-layer run straight into the store: m4 in
+/// layer 0, make and perl in layer 1, bash in layer 2. The scheduler
+/// only mints one-job runs, but the executor walks any run layer by
+/// layer, so its layer semantics are exercised on a hand-built run.
 fn dispatch(fx: &Fixture, mode: BuildMode) -> dispatcher::RunId {
-    let req = DispatchRequest {
-        attestations: Vec::new(),
-        kind: DispatchKind::Registry {
+    let run_id = RunId::from(ulid::Ulid::new().to_string().as_str());
+    let jobs = [
+        ("m4", "1.4.21", 0),
+        ("make", "4.4.1", 1),
+        ("perl", "5.38.0", 1),
+        ("bash", "5.2", 2),
+    ];
+    fx.state
+        .create_run(&Run {
+            id: run_id.clone(),
+            trigger: Trigger::Scheduled,
+            mode,
+            kind: JobKind::Build,
             registry: RegistryName::from("test"),
-            recipe: None,
-            stage_repo: None,
-        },
-        mode,
-        trigger: Trigger::Scheduled,
-    };
-    fx.scheduler.dispatch_run(req).expect("dispatch")
+            registry_sha: String::new(),
+            stage_repo: StageRepoName::from("test-stage"),
+            started_at: "2026-06-03T00:00:00Z".into(),
+            finished_at: None,
+            summary: RunSummary {
+                layers_total: 3,
+                layers_done: 0,
+                recipes_total: jobs.len() as u32,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: None,
+        })
+        .unwrap();
+    for (recipe, version, layer) in jobs {
+        fx.state
+            .create_job(&Job {
+                id: JobId::from(ulid::Ulid::new().to_string().as_str()),
+                run_id: run_id.clone(),
+                recipe: recipe.into(),
+                kind: JobKind::Build,
+                layer,
+                state: JobState::Pending,
+                started_at: None,
+                finished_at: None,
+                duration_s: None,
+                artifacts: Vec::new(),
+                log_path: None,
+                failure_kind: None,
+                version: version.into(),
+                release: 1,
+                check: None,
+            })
+            .unwrap();
+    }
+    run_id
 }
 
 #[test]

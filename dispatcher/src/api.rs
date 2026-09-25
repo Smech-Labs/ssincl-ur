@@ -577,13 +577,20 @@ async fn submit_job(
     // Mixing fields or omitting required ones is a 400.
     let (audit_target, kind) = match (&req.registry, &req.recipe_path) {
         (Some(reg), None) => {
+            let recipe = req.recipe.clone().ok_or_else(|| {
+                ApiErr::new(
+                    StatusCode::BAD_REQUEST,
+                    ERR_BAD_REQUEST,
+                    "registry dispatch requires `recipe`",
+                )
+            })?;
             require_scope(&app, &claims, Some(reg.as_str()), None)?;
             let target = format!("registry/{}", reg.as_str());
             (
                 target,
                 crate::scheduler::DispatchKind::Registry {
                     registry: reg.clone(),
-                    recipe: req.recipe.clone(),
+                    recipe,
                     stage_repo: req.stage_repo.clone(),
                 },
             )

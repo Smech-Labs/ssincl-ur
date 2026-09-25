@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use dispatcher::{
     BuildMode, DispatchKind, DispatchRequest, EventBus, EventMessage, JobEvent, JobFilter, JobState,
-    LayerExecutor, LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, Scheduler,
+    LayerExecutor, LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, RunId, Scheduler,
     StageRepoConfig, StageRepoKind, SqliteStateStore, StateStore, Trigger,
 };
 
@@ -24,7 +24,7 @@ fn write(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
 }
 
-/// Minimal 2-recipe registry: m4 (layer 0) -> make (layer 1).
+/// Minimal 2-recipe registry: m4, and make which needs m4.
 fn write_registry(root: &Path) {
     write(
         &root.join("registry.toml"),
@@ -213,33 +213,42 @@ async fn bus_lagged_subscriber_recovers() {
 
 // -- Executor publishes to the bus ---------------------------------
 
+fn dispatch_recipe(scheduler: &LocalScheduler, recipe: &str) -> RunId {
+    let req = DispatchRequest {
+        attestations: Vec::new(),
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: recipe.into(),
+            stage_repo: None,
+        },
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    scheduler.dispatch_run(req).expect("dispatch")
+}
+
+async fn execute_runs(store: &Arc<SqliteStateStore>, bus: &Arc<EventBus>, runs: Vec<RunId>) {
+    let exec_state = store.clone() as Arc<dyn StateStore>;
+    let exec_bus = bus.clone();
+    tokio::task::spawn_blocking(move || {
+        let exec = LayerExecutor::new(exec_state, Arc::new(NoopWorkerHarness), exec_bus, usize::MAX);
+        for run in &runs {
+            exec.execute_run(run).unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn executor_publishes_state_change_events_to_bus() {
     let (store, scheduler, _tmp) = build_state_and_scheduler();
     let bus = Arc::new(EventBus::new(64));
     let mut rx = bus.subscribe();
 
-    let req = DispatchRequest {
-        attestations: Vec::new(),
-        kind: DispatchKind::Registry {
-            registry: RegistryName::from("test"),
-            recipe: None,
-            stage_repo: None,
-        },
-        mode: BuildMode::Release,
-        trigger: Trigger::Scheduled,
-    };
-    let run_id = scheduler.dispatch_run(req).expect("dispatch");
-
-    let exec_state = store.clone() as Arc<dyn StateStore>;
-    let exec_bus = bus.clone();
-    let exec_run = run_id.clone();
-    tokio::task::spawn_blocking(move || {
-        let exec = LayerExecutor::new(exec_state, Arc::new(NoopWorkerHarness), exec_bus, usize::MAX);
-        exec.execute_run(&exec_run).unwrap();
-    })
-    .await
-    .unwrap();
+    let m4_run = dispatch_recipe(&scheduler, "m4");
+    let make_run = dispatch_recipe(&scheduler, "make");
+    execute_runs(&store, &bus, vec![m4_run.clone(), make_run.clone()]).await;
 
     // 2 recipes * 2 transitions (Pending->Running, Running->Succeeded)
     // = 4 published events.
@@ -266,14 +275,16 @@ async fn executor_publishes_state_change_events_to_bus() {
     }
 
     // Job state in DB matches: every job ended Succeeded.
-    let jobs = store
-        .list_jobs(&JobFilter {
-            run_id: Some(run_id),
-            ..Default::default()
-        })
-        .unwrap();
-    let states: HashMap<&str, JobState> =
-        jobs.iter().map(|j| (j.recipe.as_str(), j.state)).collect();
+    let mut states: HashMap<String, JobState> = HashMap::new();
+    for run in [m4_run, make_run] {
+        let jobs = store
+            .list_jobs(&JobFilter {
+                run_id: Some(run),
+                ..Default::default()
+            })
+            .unwrap();
+        states.extend(jobs.iter().map(|j| (j.recipe.as_str().to_string(), j.state)));
+    }
     assert_eq!(states.get("m4"), Some(&JobState::Succeeded));
     assert_eq!(states.get("make"), Some(&JobState::Succeeded));
 }
@@ -283,45 +294,25 @@ async fn refused_transition_does_not_publish() {
     let (store, scheduler, _tmp) = build_state_and_scheduler();
     let bus = Arc::new(EventBus::new(64));
 
-    let req = DispatchRequest {
-        attestations: Vec::new(),
-        kind: DispatchKind::Registry {
-            registry: RegistryName::from("test"),
-            recipe: None,
-            stage_repo: None,
-        },
-        mode: BuildMode::Release,
-        trigger: Trigger::Scheduled,
-    };
-    let run_id = scheduler.dispatch_run(req).unwrap();
+    let m4_run = dispatch_recipe(&scheduler, "m4");
+    let make_run = dispatch_recipe(&scheduler, "make");
 
     // Mark m4 Cancelled before execution. The Pending -> Running
     // transition on m4 is refused; no event must be published for
     // the refused transition.
     let jobs = store
         .list_jobs(&JobFilter {
-            run_id: Some(run_id.clone()),
+            run_id: Some(m4_run.clone()),
             ..Default::default()
         })
         .unwrap();
-    let m4_id = jobs
-        .iter()
-        .find(|j| j.recipe.as_str() == "m4")
-        .map(|j| j.id.clone())
-        .unwrap();
+    let m4_id = jobs[0].id.clone();
     store
         .update_job_state(&m4_id, JobState::Cancelled)
         .unwrap();
 
     let mut rx = bus.subscribe();
-    let exec_state = store.clone() as Arc<dyn StateStore>;
-    let exec_bus = bus.clone();
-    tokio::task::spawn_blocking(move || {
-        let exec = LayerExecutor::new(exec_state, Arc::new(NoopWorkerHarness), exec_bus, usize::MAX);
-        exec.execute_run(&run_id).unwrap();
-    })
-    .await
-    .unwrap();
+    execute_runs(&store, &bus, vec![m4_run, make_run]).await;
 
     let mut got: Vec<EventMessage> = Vec::new();
     while let Ok(msg) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
