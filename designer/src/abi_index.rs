@@ -9,8 +9,9 @@
 //! identifier here. Soname provides/requires are per-subpackage, so the
 //! index unions them across every subpackage of a recipe's *latest* N-V-R.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use autobuilder_rebuild::{
     AbiCap, PackageName, RecipeName, ReverseDepIndex, classify_provides_caps,
@@ -568,15 +569,68 @@ fn abi_gt(a: &str, b: &str) -> bool {
 /// newest-on-disk. This is what keeps a promoted-away higher N-V-R lingering
 /// in the additive store from shadowing the named current one -- the
 /// max-over-store defect docs/design/closure-resolution.md names.
-fn repo_pins(root: &Path) -> BTreeMap<String, (String, i64)> {
+///
+/// Memoized per root and revalidated by stat on every call: Common's pin map
+/// is a 4 MB `current.json`, and the gate chain asks once per candidate, so a
+/// closure-wide preview parsed it hundreds of times per request.
+fn repo_pins(root: &Path) -> Arc<Pins> {
+    static CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedPins>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(hit) = cache.get(root) {
+        if hit.inputs.iter().all(|(p, s)| file_stamp(p) == *s) {
+            return Arc::clone(&hit.pins);
+        }
+    }
+    let mut inputs = Vec::new();
+    let pins = Arc::new(read_repo_pins(root, &mut inputs));
+    if cache.len() >= MAX_CACHED_PINS {
+        cache.clear();
+    }
+    cache.insert(root.to_path_buf(), CachedPins { inputs, pins: Arc::clone(&pins) });
+    pins
+}
+
+type Pins = BTreeMap<String, (String, i64)>;
+
+const MAX_CACHED_PINS: usize = 256;
+
+struct CachedPins {
+    /// Every file the answer was read from, or probed for and found absent,
+    /// stamped before it was read.
+    inputs: Vec<(PathBuf, Option<FileStamp>)>,
+    pins: Arc<Pins>,
+}
+
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    mtime: std::time::SystemTime,
+    len: u64,
+    ino: u64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    use std::os::unix::fs::MetadataExt;
+    let md = std::fs::metadata(path).ok()?;
+    Some(FileStamp { mtime: md.modified().ok()?, len: md.len(), ino: md.ino() })
+}
+
+fn stamped(path: PathBuf, inputs: &mut Vec<(PathBuf, Option<FileStamp>)>) -> bool {
+    let stamp = file_stamp(&path);
+    let present = stamp.as_ref().is_some_and(|_| path.is_file());
+    inputs.push((path, stamp));
+    present
+}
+
+fn read_repo_pins(root: &Path, inputs: &mut Vec<(PathBuf, Option<FileStamp>)>) -> Pins {
     let targets = root.join("metadata").join("targets.json");
-    if targets.is_file() {
-        if let Some(map) = pins_from_targets(&targets) {
+    if stamped(targets.clone(), inputs) {
+        if let Some(map) = pins_from_targets(&targets, inputs) {
             return map;
         }
     }
     let pins_toml = root.join("pins.toml");
-    if pins_toml.is_file() {
+    if stamped(pins_toml.clone(), inputs) {
         if let Some(map) = pins_from_pins_toml(&pins_toml) {
             return map;
         }
@@ -602,7 +656,10 @@ pub fn is_current_nvr(root: &Path, recipe: &str, version: &str, release: i64) ->
 /// pins `metadata/current.json` instead, so the keys come from that map. A
 /// pinned map that cannot be read is `None`, never an empty pin set: empty
 /// reads as "nothing pinned" and every caller would fall back to max-on-disk.
-fn pins_from_targets(path: &Path) -> Option<BTreeMap<String, (String, i64)>> {
+fn pins_from_targets(
+    path: &Path,
+    inputs: &mut Vec<(PathBuf, Option<FileStamp>)>,
+) -> Option<BTreeMap<String, (String, i64)>> {
     let bytes = std::fs::read(path).ok()?;
     let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let targets = json.get("signed")?.get("targets")?.as_object()?;
@@ -613,8 +670,9 @@ fn pins_from_targets(path: &Path) -> Option<BTreeMap<String, (String, i64)>> {
                 .pointer("/hashes/sha256")
                 .and_then(|v| v.as_str())
                 .map(|sha| meta.join(format!("{sha}.current.json")))
-                .filter(|p| p.is_file());
+                .filter(|p| stamped(p.clone(), inputs));
             let map_path = hashed.unwrap_or_else(|| meta.join("current.json"));
+            stamped(map_path.clone(), inputs);
             let map: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(map_path).ok()?).ok()?;
             Some(pins_from_keys(map.get("targets")?.as_object()?.keys()))
@@ -1979,6 +2037,31 @@ mod tests {
 
         fs::remove_file(meta.join(format!("{sha}.current.json"))).unwrap();
         assert_eq!(repo_pins(tmp.path()).get("gnome-desktop"), Some(&("51.0".to_string(), 2)));
+    }
+
+    #[test]
+    fn repo_pins_are_memoized_until_a_publish_renames_the_map() {
+        let tmp = tempfile::tempdir().unwrap();
+        let meta = tmp.path().join("metadata");
+        fs::create_dir_all(&meta).unwrap();
+        fs::write(
+            meta.join("targets.json"),
+            "{\"signed\":{\"targets\":{\"metadata/current.json\":{\"length\":1}}}}",
+        )
+        .unwrap();
+        let publish = |v: &str| {
+            let body = format!(
+                "{{\"targets\":{{\"pkgs/foo/lib/{v}/1/x86_64/pkg-meta\":{{}}}}}}"
+            );
+            fs::write(meta.join("current.json.tmp"), body).unwrap();
+            fs::rename(meta.join("current.json.tmp"), meta.join("current.json")).unwrap();
+        };
+        publish("1.0");
+        let first = repo_pins(tmp.path());
+        assert!(Arc::ptr_eq(&first, &repo_pins(tmp.path())));
+
+        publish("2.0");
+        assert_eq!(repo_pins(tmp.path()).get("foo"), Some(&("2.0".to_string(), 1)));
     }
 
     #[test]
