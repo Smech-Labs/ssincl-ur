@@ -553,12 +553,35 @@ fn repo_pins(root: &Path) -> BTreeMap<String, (String, i64)> {
 /// envelope (`.signed.targets` keys are
 /// `pkgs/<recipe>/<subpkg>/<version>/<release>/<arch>/pkg-meta`). Only the
 /// keys are read; signatures and target bodies are ignored.
+///
+/// Past the current.json split `targets.json` lists no pkg-meta at all and
+/// pins `metadata/current.json` instead, so the keys come from that map. A
+/// pinned map that cannot be read is `None`, never an empty pin set: empty
+/// reads as "nothing pinned" and every caller would fall back to max-on-disk.
 fn pins_from_targets(path: &Path) -> Option<BTreeMap<String, (String, i64)>> {
     let bytes = std::fs::read(path).ok()?;
     let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let targets = json.get("signed")?.get("targets")?.as_object()?;
+    match targets.get("metadata/current.json") {
+        Some(pin) => {
+            let meta = path.parent()?;
+            let hashed = pin
+                .pointer("/hashes/sha256")
+                .and_then(|v| v.as_str())
+                .map(|sha| meta.join(format!("{sha}.current.json")))
+                .filter(|p| p.is_file());
+            let map_path = hashed.unwrap_or_else(|| meta.join("current.json"));
+            let map: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(map_path).ok()?).ok()?;
+            Some(pins_from_keys(map.get("targets")?.as_object()?.keys()))
+        }
+        None => Some(pins_from_keys(targets.keys())),
+    }
+}
+
+fn pins_from_keys<'a>(keys: impl Iterator<Item = &'a String>) -> BTreeMap<String, (String, i64)> {
     let mut out = BTreeMap::new();
-    for key in targets.keys() {
+    for key in keys {
         let parts: Vec<&str> = key.split('/').collect();
         if parts.len() != 7 || parts[0] != "pkgs" || parts[6] != "pkg-meta" {
             continue;
@@ -568,7 +591,7 @@ fn pins_from_targets(path: &Path) -> Option<BTreeMap<String, (String, i64)>> {
         };
         out.insert(parts[1].to_string(), (parts[3].to_string(), release));
     }
-    Some(out)
+    out
 }
 
 /// Parse a closure store's `pins.toml` (`[pins]` table of `name = "v-r"`)
@@ -1879,6 +1902,39 @@ mod tests {
         // A root with neither pointer yields no pins (max fallback territory).
         let empty = tempfile::tempdir().unwrap();
         assert!(repo_pins(empty.path()).is_empty());
+    }
+
+    /// Past the current.json split, targets.json pins the map and lists no
+    /// pkg-meta. The gnome-desktop shape: a reverted 51.0-2 lingers on disk
+    /// while current.json names 44.5-13, so reading targets.json alone left
+    /// the pin set empty and every gate read 51.0.
+    #[test]
+    fn repo_pins_follow_the_current_json_pinned_by_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let meta = tmp.path().join("metadata");
+        fs::create_dir_all(&meta).unwrap();
+        let sha = "ab".repeat(32);
+        fs::write(
+            meta.join("targets.json"),
+            format!(
+                "{{\"signed\":{{\"targets\":{{\"metadata/current.json\":\
+                 {{\"length\":1,\"hashes\":{{\"sha256\":\"{sha}\"}}}}}}}}}}"
+            ),
+        )
+        .unwrap();
+        let map = |v: &str, r: u32| {
+            format!(
+                "{{\"schema\":1,\"targets\":{{\"pkgs/gnome-desktop/lib/{v}/{r}/x86_64/pkg-meta\":{{}}}}}}"
+            )
+        };
+        fs::write(meta.join(format!("{sha}.current.json")), map("44.5", 13)).unwrap();
+        fs::write(meta.join("current.json"), map("51.0", 2)).unwrap();
+        // The hashed file is the one targets.json signs, so it wins over the
+        // plain name repo-server may already have rolled ahead.
+        assert_eq!(repo_pins(tmp.path()).get("gnome-desktop"), Some(&("44.5".to_string(), 13)));
+
+        fs::remove_file(meta.join(format!("{sha}.current.json"))).unwrap();
+        assert_eq!(repo_pins(tmp.path()).get("gnome-desktop"), Some(&("51.0".to_string(), 2)));
     }
 
     #[test]
