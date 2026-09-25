@@ -5,6 +5,9 @@ progress_pct = 88
 last_invocation_works = true
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 (run/job build layers removed, maintainer-approved): the `jobs`
+listing drops its `L<layer>` column; a line is now `<id>  <recipe> <state>`.
+
 2026-09-24 (rebuild-world removed, maintainer-approved): the
 `rebuild-world --registry NAME` subcommand, its usage/help text and its
 fake-daemon test are gone; it now falls through to "unknown subcommand".

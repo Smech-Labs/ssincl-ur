@@ -437,15 +437,13 @@ fn jobs(args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-/// One-line summary of a job JSON object for the `jobs` listing. A
-/// missing `layer` renders as `L-1` (no layer assigned yet); other
-/// missing fields render as `?`.
+/// One-line summary of a job JSON object for the `jobs` listing.
+/// Missing fields render as `?`.
 fn job_line(j: &serde_json::Value) -> String {
     let id = j.get("id").and_then(|x| x.as_str()).unwrap_or("?");
     let state = j.get("state").and_then(|x| x.as_str()).unwrap_or("?");
     let recipe = j.get("recipe").and_then(|x| x.as_str()).unwrap_or("?");
-    let layer = j.get("layer").and_then(|x| x.as_i64()).unwrap_or(-1);
-    format!("{id}  L{layer:<2} {recipe:<24} {state}")
+    format!("{id}  {recipe:<24} {state}")
 }
 
 fn job(args: &[String]) -> Result<(), Error> {
@@ -1602,18 +1600,12 @@ mod tests {
     }
 
     #[test]
-    fn job_line_defaults_missing_layer_to_minus_one() {
+    fn job_line_renders_id_recipe_state_and_marks_missing_fields() {
         let j = serde_json::json!({"id": "j1", "state": "running", "recipe": "make"});
-        let line = job_line(&j);
-        assert!(line.contains("L-1"), "missing layer must render L-1: {line}");
-        assert!(line.contains("j1") && line.contains("make") && line.contains("running"));
-
-        let j2 = serde_json::json!({"id": "j2", "state": "done", "recipe": "gcc", "layer": 4});
-        assert!(job_line(&j2).contains("L4"), "{}", job_line(&j2));
+        assert_eq!(job_line(&j), format!("j1  {:<24} running", "make"));
 
         let bare = serde_json::json!({});
-        assert!(job_line(&bare).contains("L-1"));
-        assert!(job_line(&bare).contains('?'));
+        assert_eq!(job_line(&bare), format!("?  {:<24} ?", "?"));
     }
 
     #[test]
