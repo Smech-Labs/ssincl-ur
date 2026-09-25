@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
 
 #[derive(Debug, Clone, Copy)]
@@ -21,10 +21,6 @@ impl Probe for GoProbe {
 
     fn applies(&self, source_tree: &Path) -> bool {
         source_tree.join("go.mod").is_file()
-    }
-
-    fn owned_files(&self, _source_tree: &Path) -> Vec<PathPattern> {
-        vec![PathPattern::new("/usr/bin/**")]
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {

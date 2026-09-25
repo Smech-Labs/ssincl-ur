@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
 
 #[derive(Debug, Clone, Copy)]
@@ -64,10 +64,6 @@ impl Probe for CargoProbe {
             && source_tree.join("Cargo.lock").is_file()
             && has_package_block(&manifest)
             && produces_binary(source_tree, &manifest)
-    }
-
-    fn owned_files(&self, _source_tree: &Path) -> Vec<PathPattern> {
-        vec![PathPattern::new("/usr/bin/**")]
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {

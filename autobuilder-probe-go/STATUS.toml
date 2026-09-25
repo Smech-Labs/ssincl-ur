@@ -2,8 +2,13 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 40
-last_updated = "2026-06-27"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: Probe::owned_files() was removed from the autobuilder-core
+trait (maintainer decision). This probe no longer declares owned files, and
+its owned_files test is gone. The "Owned files" / owned_files mentions in
+older notes below are historical.
+
 2026-06-27: All four Probe trait methods are fully implemented in src/lib.rs. Detection is a single go.mod file-existence check (legacy GOPATH layouts without go.mod are rejected). Build plan emits a single Install phase (go install -mod=vendor -trimpath -buildvcs=false ./...) with GOBIN=/staging/usr/bin, CGO_ENABLED=0, GO111MODULE=on; no Configure or Check phase. Tests in tests/applies.rs (6 cases) and tests/build_plan.rs (8 cases) achieve 100% mutation kill rate. Wired into dispatcher/src/worker_pipeline.rs. Primary gaps: no integration tests against real Go module tarballs (corpus expansion is the main open item), vendor directory must be pre-materialized in the tarball (fetch sidecar dependency), and cgo opt-in / multi-module / buildid reproducibility are deferred.
 
 2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.

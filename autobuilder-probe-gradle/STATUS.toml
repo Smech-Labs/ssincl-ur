@@ -2,8 +2,13 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 25
-last_updated = "2026-07-28"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: Probe::owned_files() was removed from the autobuilder-core
+trait (maintainer decision). This probe no longer declares owned files, and
+its owned_files test is gone. The "Owned files" / owned_files mentions in
+older notes below are historical.
+
 2026-07-28 (review sweep, BLOCKER): applies() now sniffs the build script
 for the application/distribution plugin instead of trusting the marker file.
 It used to return true for any tree with a build.gradle/settings.gradle at

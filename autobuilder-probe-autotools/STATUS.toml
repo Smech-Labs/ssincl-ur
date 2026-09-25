@@ -2,8 +2,13 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 50
-last_updated = "2026-06-27"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: Probe::owned_files() was removed from the autobuilder-core
+trait (maintainer decision). This probe no longer declares owned files, and
+its owned_files test is gone. The "Owned files" / owned_files mentions in
+older notes below are historical.
+
 2026-06-27: The 44-line src/lib.rs fully implements the Probe trait: applies() recognizes configure/configure.ac+Makefile.am shapes (file-vs-directory checked), owned_files() declares /usr/**/etc/**/var/**, and build_plan() delegates to ProbePolicy::active().build_plan_for("autotools",...) which generates out-of-tree Configure/Build/Install phases with FHS prefixes, CFLAGS/CXXFLAGS/LDFLAGS injection, autoreconf guard, probe_args threading, and serial/parallel control -- all data-driven from default_probes.toml in autobuilder-core. Wired into dispatcher via default_probes(). tests/applies.rs (12 tests) and tests/build_plan.rs (19 tests) cover detection and plan shape with 100% mutation kill rate. Gaps: no real-package corpus tests in this crate (the ignored corpus_hello_autotools_end_to_end and corpus_real_m4_autotools_end_to_end live in autobuilder-core/tests/corpus.rs); check phase is deliberately deferred to a non-fatal check_phase_for() call outside the build plan.
 
 2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.

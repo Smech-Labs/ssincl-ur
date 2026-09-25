@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use autobuilder_core::fixtures::build_env as env;
-use autobuilder_core::{PathPattern, Probe, ProbePolicy};
+use autobuilder_core::{Probe, ProbePolicy};
 use autobuilder_probe_perl::probe;
 use pkg_build::Phase;
 use pkg_sandbox::NetMode;
@@ -165,13 +165,4 @@ fn plan_is_deterministic() {
     let b = plan();
     assert_eq!(a.env, b.env);
     assert_eq!(a.phases.len(), b.phases.len());
-}
-
-#[test]
-fn owned_files_covers_both_libdirs_bin_and_man() {
-    let claims = probe().owned_files(&PathBuf::from("/src/foo"));
-    assert!(claims.contains(&PathPattern::new("/usr/bin/**")));
-    assert!(claims.contains(&PathPattern::new("/usr/lib/perl5/**")));
-    assert!(claims.contains(&PathPattern::new("/usr/lib64/perl5/**")));
-    assert!(claims.contains(&PathPattern::new("/usr/share/man/**")));
 }

@@ -172,7 +172,6 @@ pub fn build_plans(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::probe::PathPattern;
     use pkg_build::NetMode;
     use std::path::PathBuf;
 
@@ -187,9 +186,6 @@ mod tests {
         }
         fn applies(&self, _src: &Path) -> bool {
             self.applies
-        }
-        fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
-            Vec::new()
         }
         fn build_plan(&self, source_tree: &Path, _env: &BuildEnv) -> BuildPlan {
             BuildPlan {

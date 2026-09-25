@@ -2,8 +2,13 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 40
-last_updated = "2026-07-28"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: Probe::owned_files() was removed from the autobuilder-core
+trait (maintainer decision). This probe no longer declares owned files, and
+its owned_files test is gone. The "Owned files" / owned_files mentions in
+older notes below are historical.
+
 2026-07-28 (review sweep, BLOCKER): applies() now requires a lockfile. It
 accepted any package.json tree while the build phase is `npm ci`, which
 refuses to run without package-lock.json or npm-shrinkwrap.json and, under

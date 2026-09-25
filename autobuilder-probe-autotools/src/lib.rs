@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
 
 #[derive(Debug, Clone, Copy)]
@@ -27,14 +27,6 @@ impl Probe for AutotoolsProbe {
             source_tree.join("configure.ac").is_file() || source_tree.join("configure.in").is_file();
         let has_automake_input = source_tree.join("Makefile.am").is_file();
         has_autoconf_input && has_automake_input
-    }
-
-    fn owned_files(&self, _source_tree: &Path) -> Vec<PathPattern> {
-        vec![
-            PathPattern::new("/usr/**"),
-            PathPattern::new("/etc/**"),
-            PathPattern::new("/var/**"),
-        ]
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {

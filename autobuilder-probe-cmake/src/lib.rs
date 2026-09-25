@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
 
 #[derive(Debug, Clone, Copy)]
@@ -21,13 +21,6 @@ impl Probe for CmakeProbe {
 
     fn applies(&self, source_tree: &Path) -> bool {
         source_tree.join("CMakeLists.txt").is_file()
-    }
-
-    fn owned_files(&self, _source_tree: &Path) -> Vec<PathPattern> {
-        vec![
-            PathPattern::new("/usr/**"),
-            PathPattern::new("/etc/**"),
-        ]
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {

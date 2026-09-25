@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
 
 #[derive(Debug, Clone, Copy)]
@@ -33,18 +33,6 @@ impl Probe for PerlProbe {
     /// which is the signal to add the second probe rather than to guess.
     fn applies(&self, source_tree: &Path) -> bool {
         source_tree.join("Makefile.PL").is_file()
-    }
-
-    /// Both libdirs, mirroring the `perlapi` autodep's own `lib|lib64`
-    /// match: `owned_files` gets no `BuildEnv`, so it cannot read
-    /// `env.libdir` and claiming only one would go stale on a libdir flip.
-    fn owned_files(&self, _source_tree: &Path) -> Vec<PathPattern> {
-        vec![
-            PathPattern::new("/usr/bin/**"),
-            PathPattern::new("/usr/lib/perl5/**"),
-            PathPattern::new("/usr/lib64/perl5/**"),
-            PathPattern::new("/usr/share/man/**"),
-        ]
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {

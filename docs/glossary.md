@@ -26,7 +26,7 @@ Terminology used across the Ur Project's design and code.
 | **`.pkg-data`** | Payload tarball (tar.zst) for a package. Bound to manifest by SHA. |
 | **`.pkg-meta`** | TOML manifest + Ed25519 signature. Standalone after payload strip; becomes installed-state record. |
 | **`.pkgtar`** | Offline bundle: tar wrapping `pkg-meta` files, `data/` blobs, and a frozen TUF metadata snapshot. Self-verifying. |
-| **probe** | Build-system detector. Identifies cargo / cmake / meson / etc. and emits build-phase plan + claimed file set. |
+| **probe** | Build-system detector. Identifies cargo / cmake / meson / etc. and emits a build-phase plan. |
 | **recipe** | A per-upstream git tree telling the autobuilder how to build one source. A single `recipe.toml` carries everything -- identity, `[[source]]`, `[[patch]]`, build deps, stage, overrides -- alongside sidecar blobs (`patches/*.patch`, optional `overrides.lua` / `upstream-key.asc`). See [`design/recipes.md`](design/recipes.md). |
 | **recipe registry** | A `registry.toml` plus a directory of recipes that an automated runner walks to produce a coherent build set (e.g., the bootstrap closure). Local or federated shapes; see [`design/recipes.md`](design/recipes.md). |
 | **release** | Monotonic integer suffix on a version. Bumped when the same upstream tarball is repackaged with patches/template fixes. |

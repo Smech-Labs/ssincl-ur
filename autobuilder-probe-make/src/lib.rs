@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
 
 #[derive(Debug, Clone, Copy)]
@@ -167,14 +167,6 @@ impl Probe for MakeProbe {
             }
         }
         has_install_target(source_tree, &makefile)
-    }
-
-    fn owned_files(&self, _source_tree: &Path) -> Vec<PathPattern> {
-        vec![
-            PathPattern::new("/usr/**"),
-            PathPattern::new("/etc/**"),
-            PathPattern::new("/var/**"),
-        ]
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {

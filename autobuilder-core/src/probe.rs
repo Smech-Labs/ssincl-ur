@@ -2,24 +2,6 @@ use std::path::{Path, PathBuf};
 
 use pkg_build::{BuildPlan, Command};
 
-/// A glob-shaped owned-file claim. Pattern shape mirrors the
-/// `autobuilder-classify` glob alphabet (`*`, `**`, literal segments)
-/// so probe claims and classify rules are written in the same
-/// language. autobuilder-core does not classify with them, and since
-/// best-probe-wins became the only mode no pipeline step reads them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathPattern(pub String);
-
-impl PathPattern {
-    pub fn new<S: Into<String>>(p: S) -> Self {
-        PathPattern(p.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// Environment a probe gets to inspect when it builds its plan.
 ///
 /// Intentionally small. autobuilder-core fills this from the
@@ -210,11 +192,6 @@ pub trait Probe: Send + Sync {
     /// bugs).
     fn applies(&self, source_tree: &Path) -> bool;
 
-    /// Files this probe claims responsibility for in the staging
-    /// tree after `build_plan` runs. Declarative only: the pipeline
-    /// runs one probe per build, so nothing checks these claims.
-    fn owned_files(&self, source_tree: &Path) -> Vec<PathPattern>;
-
     /// Build plan for this source tree under the given environment.
     /// Must be deterministic: identical inputs -> identical output
     /// bytes when serialized.
@@ -240,11 +217,6 @@ mod tests {
     #[test]
     fn detect_libdir_none_sysroot_falls_back_to_lib() {
         assert_eq!(detect_libdir(None), "lib");
-    }
-
-    #[test]
-    fn path_pattern_as_str_round_trips() {
-        assert_eq!(PathPattern::new("usr/lib/*.so").as_str(), "usr/lib/*.so");
     }
 
     #[test]

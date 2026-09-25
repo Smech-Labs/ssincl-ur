@@ -7,7 +7,7 @@ This document covers all `autobuilder-probe-*` crates as a group; they share tem
 
 ## Purpose
 
-A probe identifies whether its build system applies to a given source tree, claims the file-set it owns, and emits a build plan (sequence of phase commands for `pkg-build`). More than one probe's `applies()` can be true for a single source tree (a package shipping both `configure` and `CMakeLists.txt`); when that happens, **best-probe-wins**: exactly one probe runs, chosen by the global precedence order (see [Probe precedence](#probe-precedence-best-probe-wins)). There is no mode that runs several probes against one tree.
+A probe identifies whether its build system applies to a given source tree and emits a build plan (sequence of phase commands for `pkg-build`). More than one probe's `applies()` can be true for a single source tree (a package shipping both `configure` and `CMakeLists.txt`); when that happens, **best-probe-wins**: exactly one probe runs, chosen by the global precedence order (see [Probe precedence](#probe-precedence-best-probe-wins)). There is no mode that runs several probes against one tree.
 
 ## Probes (one crate each)
 
@@ -30,7 +30,7 @@ A probe identifies whether its build system applies to a given source tree, clai
 
 ## Position in architecture
 
-- **Probe crates depend on:** autobuilder-core (the `Probe` trait, `BuildEnv`, `PathPattern`, `ProbePolicy`), pkg-build (`BuildPlan`). `autobuilder-probe-rustcrate` also depends on autobuilder-crate (the single-crate rustc planner).
+- **Probe crates depend on:** autobuilder-core (the `Probe` trait, `BuildEnv`, `ProbePolicy`), pkg-build (`BuildPlan`). `autobuilder-probe-rustcrate` also depends on autobuilder-crate (the single-crate rustc planner).
 - **`autobuilder-probes` depends on:** autobuilder-core and all 14 `autobuilder-probe-*` crates. No external dependencies.
 - **Depended on by:** `autobuilder-probes` is consumed by dispatcher (the worker; `dispatcher::default_probes()` delegates to it) and pkg-cli (`pkg build` offline-repro verifier and provenance checks). Both pass the set to `autobuilder_core::run` / `detect`, which select and run the winner.
 
@@ -52,20 +52,18 @@ The `Probe` trait, defined in autobuilder-core:
 pub trait Probe: Send + Sync {
     fn name(&self) -> &str;
     fn applies(&self, source_tree: &Path) -> bool;
-    fn owned_files(&self, source_tree: &Path) -> Vec<PathPattern>;
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan;
     /// Dynamic check command for a probe whose test harness cannot be static config (rustcrate).
     fn check_command(&self, _source_tree: &Path, _env: &BuildEnv) -> Option<Command> { None }
 }
 ```
 
-Each probe crate exports `pub fn probe() -> <Name>Probe` (a concrete unit struct implementing `Probe`). The config-driven probes do only detection and ownership in code; `build_plan()` delegates to `ProbePolicy::active().build_plan_for("<name>", ...)`, so the actual configure/build/install argv lives in the policy file. rustcrate builds its rustc argv in code.
+Each probe crate exports `pub fn probe() -> <Name>Probe` (a concrete unit struct implementing `Probe`). The config-driven probes do only detection in code; `build_plan()` delegates to `ProbePolicy::active().build_plan_for("<name>", ...)`, so the actual configure/build/install argv lives in the policy file. rustcrate builds its rustc argv in code.
 
 ## Key invariants
 
 - Probe names are unique across the set. `detect_applying` rejects a duplicate `name()` with `ProbeDuplicateName` before any `applies()` runs; the aggregator's unit test also asserts it.
 - `applies()` is precise: if a probe says it applies, its build plan must succeed for that source tree (modulo upstream bugs). This is a contract on implementors, not something the pipeline checks.
-- `owned_files()` declares ownership conservatively. It is declarative only: one probe runs per build, so no pipeline step compares claims across probes.
 - `build_plan()` produces hermetic-friendly commands: deterministic, no network unless declared, `SOURCE_DATE_EPOCH`-aware (the policy's `[env.always]` emits `SOURCE_DATE_EPOCH` for every probe).
 - **libdir is read from `BuildEnv`, never hardcoded.** The policy file
   interpolates `$libdir` (from `env.libdir`) into the libdir flags

@@ -163,7 +163,7 @@ See [`design/recipes.md`](design/recipes.md) for the format. `recipe.toml` carri
 - `[[patch]]` -- unified diffs (under `patches/`) with declared stage (`pre-probe` / `build` / `post-build`).
 - the stable tables -- `[build_deps]`, `[stage]`, and per-probe / classify / build / env overrides.
 
-Pipeline: fetch -> verify -> unpack -> **probe (always autodiscover, non-overlapping)** -> build -> classify outputs into subpackages -> emit signed manifests.
+Pipeline: fetch -> verify -> unpack -> **probe (always autodiscover; one probe wins)** -> build -> classify outputs into subpackages -> emit signed manifests.
 
 Build-system probes (one Rust crate each): autotools, cmake, meson, cargo, go, setuptools, pep517, npm, yarn, maven, gradle. Multiple probes can apply to the same source; best-probe-wins picks exactly one by policy precedence, and a recipe's `[probes]` preferred/disabled overrides it.
 

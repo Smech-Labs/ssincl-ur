@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use autobuilder_core::fixtures::build_env as env;
-use autobuilder_core::{PathPattern, Probe};
+use autobuilder_core::Probe;
 use autobuilder_probe_meson::probe;
 use pkg_build::Phase;
 use pkg_sandbox::NetMode;
@@ -97,14 +97,6 @@ fn plan_is_deterministic() {
     let a = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let b = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     assert_eq!(a.env, b.env);
-}
-
-#[test]
-fn owned_files_covers_fhs_roots() {
-    let claims = probe().owned_files(&PathBuf::from("/src/foo"));
-    assert!(claims.contains(&PathPattern::new("/usr/**")));
-    assert!(claims.contains(&PathPattern::new("/etc/**")));
-    assert!(claims.contains(&PathPattern::new("/var/**")));
 }
 
 #[test]

@@ -35,7 +35,7 @@ fetch sources -> verify sha256 -> unpack -> apply pre-probe patches ->
 
 Build-system probes (one Rust crate each): autotools, cmake, meson, cargo, go, setuptools, pep517, npm, yarn, maven, gradle.
 
-Each probe answers `(applies?, owned_files: Set<Path>, build_plan: BuildPlan)` against an unpacked source tree. **Always autodiscover** -- every probe is asked, multiple can apply. **Best-probe-wins**: exactly one applying probe runs, chosen by the policy's precedence order; a recipe's `[probes].preferred` or `[probes].disabled` overrides the choice (see [`autobuilder-probes.md`](../components/autobuilder-probes.md)).
+Each probe answers `(applies?, build_plan: BuildPlan)` against an unpacked source tree. **Always autodiscover** -- every probe is asked, multiple can apply. **Best-probe-wins**: exactly one applying probe runs, chosen by the policy's precedence order; a recipe's `[probes].preferred` or `[probes].disabled` overrides the choice (see [`autobuilder-probes.md`](../components/autobuilder-probes.md)).
 
 Polyglot projects (Cargo workspace + Python wrapper + C library + docs) build through the winning probe; a second build system runs from `[build] post_install` snippets, not as a second probe.
 

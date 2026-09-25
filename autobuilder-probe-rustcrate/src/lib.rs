@@ -23,9 +23,7 @@
 use std::fs;
 use std::path::Path;
 
-use autobuilder_core::{
-    BuildEnv, PathPattern, Probe, ProbePolicy, RustCrateType, intree_content_digest,
-};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy, RustCrateType, intree_content_digest};
 use autobuilder_crate::{
     CargoManifest, DepArtifact, PlanOptions, find_workspace_package, insandbox_rustlib_lib_dir,
     parse_manifest_in_workspace, plan_bin_crate_with_externs, plan_single_crate_with_externs,
@@ -618,23 +616,6 @@ impl Probe for RustcrateProbe {
         // precedence, unless a recipe prefers rustcrate -- the Model R opt-in).
         has_package_block(&text)
             && (has_lib_target(source_tree, &text) || produces_binary(source_tree, &text))
-    }
-
-    fn owned_files(&self, source_tree: &Path) -> Vec<PathPattern> {
-        // A bin crate owns its /usr/bin executable; a library owns the rustlib
-        // tree. When the manifest can't be read, claim both (the safe superset).
-        match fs::read_to_string(source_tree.join("Cargo.toml")) {
-            Ok(text) if produces_binary(source_tree, &text) => {
-                vec![PathPattern::new("/usr/bin/**")]
-            }
-            Ok(_) => vec![PathPattern::new("/usr/lib/rustlib/**")],
-            Err(_) => {
-                vec![
-                    PathPattern::new("/usr/lib/rustlib/**"),
-                    PathPattern::new("/usr/bin/**"),
-                ]
-            }
-        }
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
@@ -1784,10 +1765,6 @@ mod tests {
         );
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
         assert!(RustcrateProbe.applies(td.path()));
-        assert_eq!(
-            RustcrateProbe.owned_files(td.path()),
-            vec![PathPattern::new("/usr/bin/**")]
-        );
     }
 
     #[test]
@@ -1941,15 +1918,6 @@ mod tests {
         assert!(
             script.contains("--test") && script.contains("@\"$BS/cfg.args\""),
             "harness must consume @cfg.args: {script}"
-        );
-    }
-
-    #[test]
-    fn owned_files_claims_the_rustlib_tree_for_a_lib() {
-        let td = lib_crate("");
-        assert_eq!(
-            RustcrateProbe.owned_files(td.path()),
-            vec![PathPattern::new("/usr/lib/rustlib/**")]
         );
     }
 
@@ -2149,20 +2117,6 @@ mod tests {
                 "bin {b} not emitted: {script}"
             );
         }
-    }
-
-    #[test]
-    fn owned_files_claims_usr_bin_for_a_bin() {
-        let td = TempDir::new().unwrap();
-        write(
-            &td.path().join("Cargo.toml"),
-            "[package]\nname=\"t\"\nversion=\"1\"\n",
-        );
-        write(&td.path().join("src/main.rs"), "fn main() {}\n");
-        assert_eq!(
-            RustcrateProbe.owned_files(td.path()),
-            vec![PathPattern::new("/usr/bin/**")]
-        );
     }
 
     #[test]

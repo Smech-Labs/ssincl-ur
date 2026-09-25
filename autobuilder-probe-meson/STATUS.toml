@@ -2,8 +2,13 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 45
-last_updated = "2026-06-27"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: Probe::owned_files() was removed from the autobuilder-core
+trait (maintainer decision). This probe no longer declares owned files, and
+its owned_files test is gone. The "Owned files" / owned_files mentions in
+older notes below are historical.
+
 2026-06-27: The 37-line src/lib.rs fully implements the Probe trait: applies() detects top-level meson.build (file, not directory), owned_files() claims /usr/**/etc/**/var/**, and build_plan() delegates to ProbePolicy::active().build_plan_for("meson",...) generating setup/compile/install phases via /usr/bin/meson with FHS prefixes, --buildtype=debugoptimized, --wrap-mode=nodownload, libdir threading, probe_args appended after defaults, and $jobs_serial for serial control. Wired into dispatcher. tests/applies.rs (6 tests) and tests/build_plan.rs (12 tests) achieve 100% mutation kill rate. Gaps: no real-package corpus tests in this crate; meson test (check phase) is deferred; no ignored corpus fixture exists for meson unlike autotools/cmake.
 
 2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.

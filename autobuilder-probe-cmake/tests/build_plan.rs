@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use autobuilder_core::fixtures::build_env as env;
-use autobuilder_core::{PathPattern, Probe};
+use autobuilder_core::Probe;
 use autobuilder_probe_cmake::probe;
 use pkg_build::Phase;
 use pkg_sandbox::NetMode;
@@ -104,13 +104,6 @@ fn configure_phase_appends_probe_args_after_defaults() {
         ]
     );
     assert!(cmd.args.iter().any(|a| a == "-DCMAKE_INSTALL_PREFIX=/usr"));
-}
-
-#[test]
-fn owned_files_covers_usr_and_etc() {
-    let claims = probe().owned_files(&PathBuf::from("/src/foo"));
-    assert!(claims.contains(&PathPattern::new("/usr/**")));
-    assert!(claims.contains(&PathPattern::new("/etc/**")));
 }
 
 #[test]

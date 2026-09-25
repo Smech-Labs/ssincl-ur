@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
 
 #[derive(Debug, Clone, Copy)]
@@ -31,13 +31,6 @@ impl Probe for NpmProbe {
         let has_yarn = source_tree.join("yarn.lock").is_file();
         let has_pnpm = source_tree.join("pnpm-lock.yaml").is_file();
         has_pkg && has_lock && !has_yarn && !has_pnpm
-    }
-
-    fn owned_files(&self, _source_tree: &Path) -> Vec<PathPattern> {
-        vec![
-            PathPattern::new("/usr/bin/**"),
-            PathPattern::new("/usr/lib/node_modules/**"),
-        ]
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {

@@ -4,6 +4,15 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 (Probe::owned_files removed, maintainer decision): the trait
+method is gone, along with PathPattern (its only type) and the lib.rs
+re-export. Nothing read it after [probes] allow_multiple was removed. All 14
+autobuilder-probe-* impls and their owned_files_* tests are dropped, as are
+the stubs in src/dispatch.rs and tests/scaffold.rs and the
+probe_trait_object_safe_and_usable owned_files assertion. triggers-core
+has its own unrelated PathPattern, which stays. Earlier notes that mention
+owned_files or PathPattern are historical.
+
 2026-09-24 ([probes] allow_multiple removed, maintainer decision):
 best-probe-wins (with [probes].preferred / disabled) is the only selection
 mode. Gone: Probes.allow_multiple, OverridesToml.allow_multiple_probes, the

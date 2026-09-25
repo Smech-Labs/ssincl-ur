@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use autobuilder_core::{
-    BuildEnv, BuildResult, Error, PathPattern, Probe, RunConfig, UpstreamTree, cache_path, run,
+    BuildEnv, BuildResult, Error, Probe, RunConfig, UpstreamTree, cache_path, run,
 };
 use pkg_build::{BuildPlan, Command, NetMode, Phase};
 use sha2::{Digest, Sha256};
@@ -308,9 +308,6 @@ impl Probe for RecordingProbe {
     fn applies(&self, _src: &Path) -> bool {
         true
     }
-    fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
-        Vec::new()
-    }
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
         self.plans_seen.lock().unwrap().push((
             source_tree.to_path_buf(),
@@ -584,9 +581,6 @@ impl Probe for IdentityProbe {
     fn applies(&self, _src: &Path) -> bool {
         true
     }
-    fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
-        Vec::new()
-    }
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
         self.seen.lock().unwrap().push((
             env.pkg_name.clone(),
@@ -821,9 +815,6 @@ impl Probe for BackoffRecorder {
     fn applies(&self, _src: &Path) -> bool {
         false
     }
-    fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
-        Vec::new()
-    }
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
         self.plans_seen.lock().unwrap().push(env.probe_args.clone());
         BuildPlan {
@@ -917,9 +908,6 @@ impl Probe for InstallingProbe {
     }
     fn applies(&self, _src: &Path) -> bool {
         true
-    }
-    fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
-        Vec::new()
     }
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
         let target = env.staging.join(self.install_to);
@@ -1312,10 +1300,6 @@ impl Probe for NoopProbe {
         false
     }
 
-    fn owned_files(&self, _source_tree: &Path) -> Vec<PathPattern> {
-        Vec::new()
-    }
-
     fn build_plan(&self, source_tree: &Path, _env: &BuildEnv) -> BuildPlan {
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
@@ -1334,7 +1318,6 @@ fn probe_trait_object_safe_and_usable() {
     assert_eq!(p.name(), "noop");
     let tmp = tempdir().unwrap();
     assert!(!p.applies(tmp.path()));
-    assert!(p.owned_files(tmp.path()).is_empty());
 
     let env = BuildEnv {
         extra_env: Vec::new(),

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use autobuilder_core::fixtures::build_env as env;
-use autobuilder_core::{PathPattern, Probe};
+use autobuilder_core::Probe;
 use autobuilder_probe_yarn::probe;
 use pkg_build::Phase;
 use pkg_sandbox::NetMode;
@@ -84,11 +84,4 @@ fn plan_is_deterministic() {
     let a = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let b = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     assert_eq!(a.env, b.env);
-}
-
-#[test]
-fn owned_files_covers_usr_bin_and_node_modules() {
-    let claims = probe().owned_files(&PathBuf::from("/src/foo"));
-    assert!(claims.contains(&PathPattern::new("/usr/bin/**")));
-    assert!(claims.contains(&PathPattern::new("/usr/lib/node_modules/**")));
 }
