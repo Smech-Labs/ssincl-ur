@@ -16,6 +16,7 @@ use std::process::ExitCode;
 use bump_watcher::config;
 use bump_watcher::db::Db;
 use bump_watcher::seed::Designer;
+use bump_watcher::watch;
 use bump_watcher::{Drift, DriftKind, RepoAbi, compute_drift, parse_pins};
 use deploy_env::Layout;
 
@@ -167,9 +168,15 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
         }
     };
 
-    resolved
-        .reconciler
-        .watch(&designer, &db, resolved.interval, once, dry_run);
+    watch::watch(
+        &resolved.layers,
+        resolved.floor,
+        &designer,
+        &db,
+        resolved.interval,
+        once,
+        dry_run,
+    );
     ExitCode::SUCCESS
 }
 

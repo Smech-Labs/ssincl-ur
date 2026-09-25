@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::Pins;
 
+use crate::config::LayerSource;
 use crate::db::{Db, SeedRecord};
 use crate::seed::{Designer, RedoReceipt};
 use crate::{Drift, DriftKind, RepoAbi, compute_drift, registry_pins};
@@ -109,6 +110,7 @@ fn drift_cause(d: &Drift) -> String {
 /// and the closure its ABI rebuilds are filed into. A recipe's home registry
 /// determines both its baseline pin and where a `redo` clones + lands it, so
 /// each layer owns its own registry-scoped closure.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layer {
     /// Canonical registry root (registry.toml + recipes/) -- pins source.
     pub registry_root: PathBuf,
@@ -227,7 +229,13 @@ impl Reconciler {
             }
         }
         if pins.is_empty() {
-            return Err("no registry pins across layers -- wrong data root / config?".to_string());
+            // A freshly created registry has nothing pinned yet; that is a
+            // quiet pass, not an error to repeat every interval.
+            let names: Vec<&str> = self.layers.iter().map(|l| l.registry_name.as_str()).collect();
+            return Ok(Summary {
+                notes: vec![format!("no pinned recipes yet in {}", names.join(", "))],
+                ..Summary::default()
+            });
         }
         let chain: Vec<&Path> = self.layers.iter().map(|l| l.repo.as_path()).collect();
         let (winners, notes) = RepoAbi::load_pinned_chain(&chain, &pins);
@@ -333,20 +341,47 @@ impl Reconciler {
         }
         Ok(summary)
     }
+}
 
-    /// Reconcile forever at `interval`, or once when `once`. A reconcile
-    /// error is logged and the loop continues (transient designer outages
-    /// must not kill the service).
-    pub fn watch(
-        &self,
-        seeder: &dyn Seeder,
-        db: &Db,
-        interval: Duration,
-        once: bool,
-        dry_run: bool,
-    ) {
-        loop {
-            match self.reconcile_once(seeder, db, dry_run) {
+/// The `watch` service loop, forever at `interval` or once when `once`.
+/// Every pass re-reads the layer source, so an empty watched set idles and
+/// picks up a registry enabled later; what was skipped and why is logged
+/// only when it changes. A reconcile error is logged and the loop continues.
+pub fn watch(
+    source: &LayerSource,
+    floor: Option<PathBuf>,
+    seeder: &dyn Seeder,
+    db: &Db,
+    interval: Duration,
+    once: bool,
+    dry_run: bool,
+) {
+    let mut last_status: Option<Vec<String>> = None;
+    loop {
+        let mut status = Vec::new();
+        let mut reconciler = None;
+        match source.discover() {
+            Err(e) => status.push(e),
+            Ok(d) => {
+                status = d.skipped;
+                if d.layers.is_empty() {
+                    status.push(format!(
+                        "no registry is watched -- idle, re-reading every {}s",
+                        interval.as_secs()
+                    ));
+                } else {
+                    reconciler = Some(Reconciler { layers: d.layers, floor: floor.clone() });
+                }
+            }
+        }
+        if last_status.as_ref() != Some(&status) {
+            for line in &status {
+                eprintln!("bump-watcher watch: {line}");
+            }
+            last_status = Some(status);
+        }
+        if let Some(r) = reconciler {
+            match r.reconcile_once(seeder, db, dry_run) {
                 Ok(s) => eprintln!(
                     "bump-watcher: {} winners, {} stale, {} report-only, {} seeded, {} skipped, {} stuck{}{}",
                     s.winners,
@@ -363,11 +398,11 @@ impl Reconciler {
                 ),
                 Err(e) => eprintln!("bump-watcher: reconcile error: {e}"),
             }
-            if once {
-                break;
-            }
-            std::thread::sleep(interval);
         }
+        if once {
+            break;
+        }
+        std::thread::sleep(interval);
     }
 }
 
@@ -919,5 +954,35 @@ mod tests {
         assert!(seeder.closures.borrow().is_empty());
         // Nothing recorded, so a real pass would still seed.
         assert!(!db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds").unwrap());
+    }
+
+    #[test]
+    fn an_empty_registry_is_a_quiet_pass_not_an_error() {
+        let reg = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(reg.path().join("registry.toml"), "").unwrap();
+        let recon = Reconciler {
+            layers: vec![Layer {
+                registry_root: reg.path().to_path_buf(),
+                registry_name: "opensource".into(),
+                repo: repo.path().to_path_buf(),
+                closure: "opensource-bumps".into(),
+            }],
+            floor: None,
+        };
+        let db = Db::open_in_memory().unwrap();
+        let s = recon.reconcile_once(&StubSeeder::new(), &db, false).unwrap();
+        assert_eq!(s.winners, 0);
+        assert_eq!(s.notes, vec!["no pinned recipes yet in opensource".to_string()]);
+    }
+
+    #[test]
+    fn watch_with_nothing_to_watch_idles_instead_of_seeding() {
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        let source = LayerSource::Fixed(Vec::new());
+        watch(&source, None, &seeder, &db, Duration::from_secs(1), true, false);
+        assert!(seeder.redos.borrow().is_empty());
+        assert!(seeder.closures.borrow().is_empty());
     }
 }

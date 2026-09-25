@@ -4,6 +4,15 @@ spec = "docs/components/bump-watcher.md"
 progress_pct = 90
 last_updated = "2026-09-25"
 notes = """
+2026-09-25 (idle, not exit, on an empty watched set): `watch` re-reads the
+topology every pass instead of once at start. A topology where every
+registry is skipped (watch_bump off, no primary realizer) used to be a fatal
+"no release-mode registries discovered", so the unit restarted every 30s --
+2,289 times on the remote deployment in 19h. It now logs the skip reasons
+once, idles, and picks the registry up when its flag is turned on, with no
+restart. A registry with nothing pinned yet is a quiet pass with a note, not
+a "reconcile error" every interval.
+
 2026-09-25 (stuck seeds surface): a skipped consumer whose seeded rebuild is
 older than STUCK_AFTER_SECS (6h) and blocked or abandoned in designer now gets
 a `STUCK:` note and counts in the summary line's new `stuck` field. Still never

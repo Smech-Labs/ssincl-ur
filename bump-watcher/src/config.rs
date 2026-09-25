@@ -37,11 +37,12 @@ use std::time::Duration;
 use deploy_env::Layout;
 use serde::Deserialize;
 
-use crate::watch::{Layer, Reconciler};
+use crate::watch::Layer;
 
 /// Fully-resolved `watch` inputs.
 pub struct Resolved {
-    pub reconciler: Reconciler,
+    pub layers: LayerSource,
+    pub floor: Option<PathBuf>,
     pub designer_command: Vec<String>,
     pub db_path: PathBuf,
     pub interval: Duration,
@@ -124,14 +125,8 @@ fn anchor(root: &Path, p: &Path) -> PathBuf {
 ///
 /// The source is the machine-written topology, not `/etc` -- registries and
 /// stage repos live there because the layout API rewrites them at runtime.
-fn discover_layers(
-    layout: &Layout,
-    explicit_dispatch: Option<&Path>,
-) -> Result<Vec<Layer>, String> {
-    let path = explicit_dispatch
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| layout.topology());
-    let text = std::fs::read_to_string(&path).map_err(|e| {
+fn discover_layers(path: &Path, root: &Path) -> Result<Discovery, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
         format!(
             "read dispatcher config {}: {e}\n  \
              (no [[layer]] configured, so the watched repos come from the \
@@ -142,9 +137,8 @@ fn discover_layers(
     let dispatch: DispatchConfig =
         toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
 
-    let root = layout.statedir();
-    let root = root.as_path();
     let mut layers = Vec::new();
+    let mut skipped = Vec::new();
     for reg in &dispatch.registries {
         if reg.default_mode != "release" {
             continue;
@@ -154,18 +148,18 @@ fn discover_layers(
             .iter()
             .find(|s| s.primary && s.realizes.as_deref() == Some(reg.name.as_str()))
         else {
-            eprintln!(
-                "bump-watcher watch: registry {:?} has no primary realizing [[stage_repos]] -- skipped",
+            skipped.push(format!(
+                "registry {:?} has no primary realizing [[stage_repos]] -- skipped",
                 reg.name
-            );
+            ));
             continue;
         };
         if !sr.watch_bump {
-            eprintln!(
-                "bump-watcher watch: registry {:?} primary repo {} has watch_bump = false -- skipped",
+            skipped.push(format!(
+                "registry {:?} primary repo {} has watch_bump = false -- skipped",
                 reg.name,
                 sr.root.display()
-            );
+            ));
             continue;
         }
         layers.push(Layer {
@@ -177,13 +171,34 @@ fn discover_layers(
             closure: reg.closure.clone().unwrap_or_else(|| format!("{}-bumps", reg.name)),
         });
     }
-    if layers.is_empty() {
-        return Err(format!(
-            "no release-mode registries discovered in {} -- nothing active to reconcile",
-            path.display()
-        ));
+    Ok(Discovery { layers, skipped })
+}
+
+/// The watched layers of one pass, plus why each registry left out was.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Discovery {
+    pub layers: Vec<Layer>,
+    pub skipped: Vec<String>,
+}
+
+/// Where the watched layers come from. Topology discovery is re-read every
+/// pass, so a registry or watch flag changed in the topology editor takes
+/// effect without a restart, and an empty set idles instead of exiting.
+pub enum LayerSource {
+    Fixed(Vec<Layer>),
+    Topology { path: PathBuf, root: PathBuf },
+}
+
+impl LayerSource {
+    pub fn discover(&self) -> Result<Discovery, String> {
+        match self {
+            LayerSource::Fixed(layers) => Ok(Discovery {
+                layers: layers.clone(),
+                skipped: Vec::new(),
+            }),
+            LayerSource::Topology { path, root } => discover_layers(path, root),
+        }
     }
-    Ok(layers)
 }
 
 /// Resolve `watch` config. `explicit_config` overrides the default location
@@ -206,9 +221,16 @@ pub fn resolve(
     };
 
     let layers = if file.layer.is_empty() {
-        discover_layers(layout, file.dispatch_config.as_deref().map(Path::new))?
+        LayerSource::Topology {
+            path: file
+                .dispatch_config
+                .as_deref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| layout.topology()),
+            root: layout.statedir(),
+        }
     } else {
-        file.layer
+        LayerSource::Fixed(file.layer
             .into_iter()
             .map(|l| Layer {
                 registry_root: layout.recipes().join(&l.registry),
@@ -218,7 +240,7 @@ pub fn resolve(
                 closure: l.closure.unwrap_or_else(|| format!("{}-bumps", l.registry)),
                 registry_name: l.registry,
             })
-            .collect()
+            .collect())
     };
 
     let floor = file.floor.map(|name| layout.repos().join(name));
@@ -227,7 +249,8 @@ pub fn resolve(
     let designer_command = vec![designer_bin.to_string(), "serve".to_string()];
 
     Ok(Resolved {
-        reconciler: Reconciler { layers, floor },
+        layers,
+        floor,
         designer_command,
         db_path: layout.state().join("bump-watcher").join("state.db"),
         interval: Duration::from_secs(file.interval_secs.unwrap_or(900)),
@@ -237,6 +260,10 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layers_of(r: &Resolved) -> Vec<Layer> {
+        r.layers.discover().unwrap().layers
+    }
 
     /// The topology path under a test root.
     fn topology_at(root: &Path) -> PathBuf {
@@ -282,12 +309,12 @@ mod tests {
         let layout = Layout::under(root.path());
         let r = resolve(&layout, None, "designer-mcp").unwrap();
         // Bootstrap registry skipped; release ones discovered in order.
-        let names: Vec<_> = r.reconciler.layers.iter().map(|l| l.registry_name.clone()).collect();
+        let names: Vec<_> = layers_of(&r).iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["base", "common"]);
-        assert_eq!(r.reconciler.layers[0].registry_root, Layout::under(root.path()).statedir().join("recipes/base"));
-        assert_eq!(r.reconciler.layers[0].repo, Layout::under(root.path()).statedir().join("repo/Base"));
-        assert_eq!(r.reconciler.layers[0].closure, "base-bumps");
-        assert_eq!(r.reconciler.layers[1].repo, Layout::under(root.path()).statedir().join("repo/Common"));
+        assert_eq!(layers_of(&r)[0].registry_root, Layout::under(root.path()).statedir().join("recipes/base"));
+        assert_eq!(layers_of(&r)[0].repo, Layout::under(root.path()).statedir().join("repo/Base"));
+        assert_eq!(layers_of(&r)[0].closure, "base-bumps");
+        assert_eq!(layers_of(&r)[1].repo, Layout::under(root.path()).statedir().join("repo/Common"));
         assert_eq!(r.db_path, Layout::under(root.path()).state().join("bump-watcher/state.db"));
         assert_eq!(r.designer_command, vec!["designer-mcp", "serve"]);
         assert_eq!(r.interval, Duration::from_secs(900));
@@ -297,11 +324,39 @@ mod tests {
     fn no_layers_and_no_dispatch_config_errors_loud() {
         let root = tempfile::tempdir().unwrap();
         let layout = Layout::under(root.path());
-        let e = match resolve(&layout, None, "designer-mcp") {
-            Ok(_) => panic!("expected error with no dispatch.toml"),
-            Err(e) => e,
-        };
+        let r = resolve(&layout, None, "designer-mcp").unwrap();
+        let e = r.layers.discover().unwrap_err();
         assert!(e.contains("topology.toml"), "{e}");
+    }
+
+    #[test]
+    fn a_topology_with_every_registry_skipped_discovers_nothing_without_erroring() {
+        let root = tempfile::tempdir().unwrap();
+        write_dispatch(root.path(), &[("opensource", "release", "os", "Opensource")]);
+        let topology = topology_at(root.path());
+        let text = std::fs::read_to_string(&topology).unwrap();
+        std::fs::write(&topology, format!("{text}watch_bump = false\n")).unwrap();
+        let layout = Layout::under(root.path());
+        let d = resolve(&layout, None, "designer-mcp").unwrap().layers.discover().unwrap();
+        assert!(d.layers.is_empty());
+        assert_eq!(d.skipped.len(), 1);
+        assert!(d.skipped[0].contains("\"opensource\""), "{:?}", d.skipped);
+        assert!(d.skipped[0].contains("watch_bump = false"), "{:?}", d.skipped);
+    }
+
+    #[test]
+    fn discovery_rereads_the_topology_on_every_call() {
+        let root = tempfile::tempdir().unwrap();
+        write_dispatch(root.path(), &[("base", "release", "bs", "Base")]);
+        let layout = Layout::under(root.path());
+        let r = resolve(&layout, None, "designer-mcp").unwrap();
+        assert_eq!(layers_of(&r).len(), 1);
+        write_dispatch(
+            root.path(),
+            &[("base", "release", "bs", "Base"), ("opensource", "release", "os", "Opensource")],
+        );
+        let names: Vec<_> = layers_of(&r).iter().map(|l| l.registry_name.clone()).collect();
+        assert_eq!(names, vec!["base", "opensource"]);
     }
 
     #[test]
@@ -324,7 +379,7 @@ mod tests {
         std::fs::write(&cfg, text).unwrap();
         let layout = Layout::under(root.path());
         let r = resolve(&layout, None, "designer-mcp").unwrap();
-        let names: Vec<_> = r.reconciler.layers.iter().map(|l| l.registry_name.clone()).collect();
+        let names: Vec<_> = layers_of(&r).iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["base"]);
     }
 
@@ -349,7 +404,7 @@ mod tests {
         .unwrap();
         let layout = Layout::under(root.path());
         let r = resolve(&layout, None, "designer-mcp").unwrap();
-        let names: Vec<_> = r.reconciler.layers.iter().map(|l| l.registry_name.clone()).collect();
+        let names: Vec<_> = layers_of(&r).iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["base"], "watch_bump=false registry must be skipped");
     }
 
@@ -374,7 +429,7 @@ mod tests {
         std::fs::write(&bw, format!("dispatch_config = \"{}\"\n", alt.display())).unwrap();
         let layout = Layout::under(root.path());
         let r = resolve(&layout, Some(&bw), "designer-mcp").unwrap();
-        let names: Vec<_> = r.reconciler.layers.iter().map(|l| l.registry_name.clone()).collect();
+        let names: Vec<_> = layers_of(&r).iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["common"]);
     }
 
@@ -393,9 +448,9 @@ mod tests {
         let layout = Layout::under(root.path());
         let r = resolve(&layout, Some(&cfg), "fallback").unwrap();
         assert_eq!(r.interval, Duration::from_secs(120));
-        assert_eq!(r.reconciler.floor, Some(Layout::under(root.path()).repos().join("Buildroot-1.5")));
+        assert_eq!(r.floor, Some(Layout::under(root.path()).repos().join("Buildroot-1.5")));
         assert_eq!(r.designer_command[0], "/opt/designer-mcp");
-        assert_eq!(r.reconciler.layers[0].closure, "base-bumps"); // default <name>-bumps
-        assert_eq!(r.reconciler.layers[1].closure, "custom"); // explicit override
+        assert_eq!(layers_of(&r)[0].closure, "base-bumps"); // default <name>-bumps
+        assert_eq!(layers_of(&r)[1].closure, "custom"); // explicit override
     }
 }
