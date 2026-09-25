@@ -444,7 +444,21 @@ floor-chain overlays. Defaults off (the global stage repo).
 `canonical_recipes_root`, so existing single-registry deployments
 are byte-for-byte unchanged). Setting both forms is rejected as
 ambiguous, as is a duplicate or empty name or a `default_registry`
-that names no entry. Promotion, the post-promotion landing
+that names no entry.
+
+The dispatcher topology (`GET /api/v1/layout`) is the authority on
+which registries exist and where their checkouts live; the config
+above is a fallback for when the dispatcher is unreachable.
+`Config::registry_set_with(topology)` builds the live set: its
+entries are exactly the topology's registries, each rooted at its
+`local_path`, and a config entry the topology does not list is
+dropped. Per-registry `stage_repo`, `stage_repo_root` and `git`
+still come from a config entry of the same name. The default is the
+first of `default_registry`, then the legacy `canonical_registry_name`
+/ `canonical_recipes_root` basename, that the topology still lists;
+failing both, the only registry when there is exactly one; otherwise
+there is no default, and a closure with no `registry` is refused
+rather than routed to a registry that no longer exists. Promotion, the post-promotion landing
 dispatch, and the startup reconcile sweep all resolve a closure's
 registry through this set; the reconcile sweep walks each
 registry's `registry.toml` against only the proposed targets whose

@@ -16,8 +16,7 @@ rebuilds its registry view on a 5 s cache (RegistryView /
 registry_refresh), so the scope check and routing follow a topology edit
 without a restart; the runner resolves per use. Unreachable dispatcher
 falls back to config. Fixes a deleted `dev` registry staying the default.
-docs/components/designer.md "Registry routing" still describes the
-config as the mapping -- doc update pending maintainer approval.
+docs/components/designer.md "Registry routing" documents it.
 2026-09-24 (recipe [stage] pin removed, maintainer-approved): lint
 L3 stage-unknown and L4 stage-order are retired (numbers not reused),
 "stage" leaves recipe_fmt SECTION_ORDER, the editor completion no
