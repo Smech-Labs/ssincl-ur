@@ -1420,12 +1420,14 @@ async fn create_registry_standalone_then_realize_it() {
     };
 
     // Create "extras" standalone -- a draft with no realizer yet.
+    let extras_dir = tmp.path().join("r/extras");
+    let extras_body = format!(
+        r#"{{"name":"extras","git_url":"file://{0}","local_path":"{0}","description":"Extra \"bits\""}}"#,
+        extras_dir.display()
+    );
     let (status, _) = send(
         routes(app_state.clone()),
-        admin_post(
-            "/api/v1/layout/registries",
-            r#"{"name":"extras","git_url":"file:///r/extras","local_path":"/r/extras"}"#.into(),
-        ),
+        admin_post("/api/v1/layout/registries", extras_body.clone()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1433,17 +1435,35 @@ async fn create_registry_standalone_then_realize_it() {
         app_state.topology.read().unwrap().registries.iter().any(|r| r.name == "extras"),
         "standalone registry must be created"
     );
+    assert!(extras_dir.join("recipes").is_dir(), "recipes/ must be scaffolded");
+    let manifest: toml::Table =
+        toml::from_str(&fs::read_to_string(extras_dir.join("registry.toml")).unwrap()).unwrap();
+    assert_eq!(manifest["registry"]["name"].as_str(), Some("extras"));
+    assert_eq!(manifest["registry"]["description"].as_str(), Some("Extra \"bits\""));
 
-    // A duplicate is rejected.
+    // A duplicate is rejected, and the manifest is left alone.
+    fs::write(extras_dir.join("registry.toml"), "[registry]\nname = \"extras\"\n").unwrap();
+    let (status, _) = send(
+        routes(app_state.clone()),
+        admin_post("/api/v1/layout/registries", extras_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        fs::read_to_string(extras_dir.join("registry.toml")).unwrap(),
+        "[registry]\nname = \"extras\"\n"
+    );
+
+    // A relative local_path would land under the daemon's cwd.
     let (status, _) = send(
         routes(app_state.clone()),
         admin_post(
             "/api/v1/layout/registries",
-            r#"{"name":"extras","git_url":"file:///r/extras","local_path":"/r/extras"}"#.into(),
+            r#"{"name":"rel","git_url":"file:///rel","local_path":"rel"}"#.into(),
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Realize the draft: create a primary repo for it -> now valid & live.
     let (status, _) = send(

@@ -2480,6 +2480,63 @@ struct RegistryCreate {
     /// Explicit bump closure; omit for the default `<name>-bumps`.
     #[serde(default)]
     closure: Option<String>,
+    /// `[registry].description` in the scaffolded `registry.toml`.
+    #[serde(default)]
+    description: String,
+}
+
+/// What `scaffold_registry` laid down, so a refused topology write can
+/// take back exactly that and nothing the operator already had.
+enum Scaffolded {
+    Nothing,
+    Manifest,
+    Dir,
+}
+
+/// Lay down `<local_path>/recipes/` and a `registry.toml` naming the
+/// registry. Every reconcile pass loads the manifest and errors on a
+/// missing one. An existing manifest is the registry's own and is kept.
+fn scaffold_registry(new: &RegistryCreate) -> Result<Scaffolded, ApiErr> {
+    let io = |what: &str, p: &std::path::Path, e: std::io::Error| {
+        ApiErr::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_INTERNAL,
+            format!("{what} {}: {e}", p.display()),
+        )
+    };
+    let root = &new.local_path;
+    let fresh_dir = !root.exists();
+    let recipes = root.join("recipes");
+    std::fs::create_dir_all(&recipes).map_err(|e| io("create", &recipes, e))?;
+    let manifest = root.join("registry.toml");
+    if manifest.exists() {
+        return Ok(if fresh_dir { Scaffolded::Dir } else { Scaffolded::Nothing });
+    }
+    let mut table = toml::Table::new();
+    table.insert("name".into(), new.name.clone().into());
+    table.insert("description".into(), new.description.trim().to_string().into());
+    let mut doc = toml::Table::new();
+    doc.insert("registry".into(), table.into());
+    let body = toml::to_string(&doc).map_err(|e| {
+        ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("serialize registry.toml: {e}"))
+    })?;
+    let tmp = root.join("registry.toml.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::write(&tmp, body).map_err(|e| io("write", &tmp, e))?;
+    std::fs::rename(&tmp, &manifest).map_err(|e| io("rename onto", &manifest, e))?;
+    Ok(if fresh_dir { Scaffolded::Dir } else { Scaffolded::Manifest })
+}
+
+fn unscaffold_registry(root: &std::path::Path, what: Scaffolded) {
+    match what {
+        Scaffolded::Nothing => {}
+        Scaffolded::Manifest => {
+            let _ = std::fs::remove_file(root.join("registry.toml"));
+        }
+        Scaffolded::Dir => {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
 }
 
 /// POST /api/v1/layout/registries -- create a registry. Standalone create
@@ -2503,16 +2560,23 @@ async fn create_registry(
             format!("registry {} already exists", new.name),
         ));
     }
+    if !new.local_path.is_absolute() {
+        return Err(ApiErr::bad_request(format!(
+            "local_path must be absolute, got {}",
+            new.local_path.display()
+        )));
+    }
+    let scaffolded = scaffold_registry(&new)?;
     candidate.registries.push(RegistryConfig {
         name: new.name.clone(),
         git_url: new.git_url,
-        local_path: new.local_path,
+        local_path: new.local_path.clone(),
         default_mode: new.default_mode,
         closure: new.closure,
     });
     // A fresh registry has no realizers yet, so it can affect no
     // in-flight build -- the gate would find nothing, so skip it outright.
-    apply_topology(
+    let applied = apply_topology(
         &app,
         candidate,
         &claims,
@@ -2520,7 +2584,11 @@ async fn create_registry(
         &format!("registry/{}", new.name),
         true,
     )
-    .await
+    .await;
+    if applied.is_err() {
+        unscaffold_registry(&new.local_path, scaffolded);
+    }
+    applied
 }
 
 /// DELETE /api/v1/layout/repos/{name} -- remove a stage repo. Refused if
