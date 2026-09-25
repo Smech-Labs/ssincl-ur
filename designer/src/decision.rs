@@ -407,17 +407,7 @@ pub(crate) fn closure_stage_roots(
     // an empty overlay stack -- and `roots.iter().any(..)` over an empty stack
     // is false, so every promoted member read as never-landed and shadowed
     // base forever.
-    let registry = closure_registry.or_else(|| set.default_name());
-    let target = topology
-        .zip(registry)
-        .and_then(|(view, reg)| primary_repo_for_registry(view, reg))
-        .map(|r| r.name.clone())
-        .or_else(|| set.stage_repo_for(closure_registry).map(str::to_string))
-        .or_else(|| {
-            scratch_stage_repo_root
-                .and_then(Path::file_name)
-                .map(|s| s.to_string_lossy().into_owned())
-        });
+    let target = closure_target_repo(set, closure_registry, scratch_stage_repo_root, topology);
     // The target repo's own stage root, plus its transitive floor chain from the
     // dispatcher topology. When the topology is unavailable (the layout API was
     // unreachable) or the target is floorless, only the target's own stage root
@@ -433,12 +423,63 @@ pub(crate) fn closure_stage_roots(
         .zip(target.as_deref())
         .and_then(|(view, name)| view.repos.iter().find(|r| r.name == name))
         .map(|r| r.root.clone())
+        .or_else(|| {
+            set.name_for(closure_registry)
+                .and_then(|n| set.stage_repo_root_for(n))
+                .map(PathBuf::from)
+        })
         .or_else(|| scratch_stage_repo_root.map(Path::to_path_buf));
     let mut roots: Vec<PathBuf> = own.into_iter().collect();
     if let (Some(view), Some(target)) = (topology, target.as_deref()) {
         roots.extend(floor_chain_roots(view, target));
     }
     roots
+}
+
+/// The stage repo a closure in `closure_registry` publishes into, by the
+/// precedence [`closure_stage_roots`] documents.
+fn closure_target_repo(
+    set: &RegistrySet,
+    closure_registry: Option<&str>,
+    scratch_stage_repo_root: Option<&Path>,
+    topology: Option<&TopologyView>,
+) -> Option<String> {
+    let registry = closure_registry.or_else(|| set.default_name());
+    topology
+        .zip(registry)
+        .and_then(|(view, reg)| primary_repo_for_registry(view, reg))
+        .map(|r| r.name.clone())
+        .or_else(|| set.stage_repo_for(closure_registry).map(str::to_string))
+        .or_else(|| {
+            scratch_stage_repo_root
+                .and_then(Path::file_name)
+                .map(|s| s.to_string_lossy().into_owned())
+        })
+}
+
+/// Every stage repo that floors on the closure's target repo, directly or
+/// transitively: the layers whose packages can link what the target ships.
+/// [`closure_stage_roots`] looks down for providers; a dropped soname strands
+/// consumers, and those sit here or in the target itself. Empty without a
+/// topology, which is the one place the layering is known.
+pub(crate) fn closure_upper_roots(
+    set: &RegistrySet,
+    closure_registry: Option<&str>,
+    scratch_stage_repo_root: Option<&Path>,
+    topology: Option<&TopologyView>,
+) -> Vec<PathBuf> {
+    let Some(view) = topology else {
+        return Vec::new();
+    };
+    let Some(target) = closure_target_repo(set, closure_registry, scratch_stage_repo_root, topology)
+    else {
+        return Vec::new();
+    };
+    view.repos
+        .iter()
+        .filter(|r| r.name != target && floor_chain_names(view, &r.name).contains(&target))
+        .map(|r| r.root.clone())
+        .collect()
 }
 
 /// What an approve resolves before it may run the promote ceremony:
@@ -2167,6 +2208,32 @@ mod tests {
             ],
             "unrealized registry -> declared stage_repo, still floor-chained"
         );
+    }
+
+    #[test]
+    fn closure_upper_roots_are_every_repo_layered_over_the_target() {
+        let view: TopologyView = serde_json::from_str(
+            r#"{"repos":[
+                {"name":"Buildroot","root":"/r/Buildroot"},
+                {"name":"Base","root":"/r/Base","realizes":"base","primary":true,
+                 "buildroot_repo":"Buildroot"},
+                {"name":"Common","root":"/r/Common","realizes":"common","primary":true,
+                 "buildroot_repo":"Base"},
+                {"name":"Desktop","root":"/r/Desktop","buildroot_repo":"Common"}
+            ]}"#,
+        )
+        .unwrap();
+        let set = crate::config::Config::default_for_init().registry_set();
+        assert_eq!(
+            closure_upper_roots(&set, Some("base"), None, Some(&view)),
+            vec![PathBuf::from("/r/Common"), PathBuf::from("/r/Desktop")],
+            "transitive: Desktop links Base through Common"
+        );
+        assert_eq!(
+            closure_upper_roots(&set, Some("common"), None, Some(&view)),
+            vec![PathBuf::from("/r/Desktop")]
+        );
+        assert!(closure_upper_roots(&set, Some("base"), None, None).is_empty());
     }
 
     #[test]

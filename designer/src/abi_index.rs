@@ -32,13 +32,21 @@ impl StageRepoIndex {
     /// which is the safe-but-conservative direction: the gate only ever
     /// under-reports when the repo is absent, never invents consumers.
     pub fn load(stage_root: &Path) -> Self {
+        Self::load_all(std::slice::from_ref(&stage_root.to_path_buf()))
+    }
+
+    /// One index over several stage repos: a provider's consumers live in its
+    /// own repo and in every repo layered over it.
+    pub fn load_all(stage_roots: &[PathBuf]) -> Self {
         let mut requires: BTreeMap<String, BTreeSet<AbiCap>> = BTreeMap::new();
-        walk_root_heads(stage_root, |recipe, _path, head| {
-            let set = requires.entry(recipe.to_string()).or_default();
-            for cap in classify_requires_caps(&head.manifest) {
-                set.insert(cap);
-            }
-        });
+        for root in stage_roots {
+            walk_root_heads(root, |recipe, _path, head| {
+                let set = requires.entry(recipe.to_string()).or_default();
+                for cap in classify_requires_caps(&head.manifest) {
+                    set.insert(cap);
+                }
+            });
+        }
         Self { requires }
     }
 }

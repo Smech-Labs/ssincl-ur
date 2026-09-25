@@ -1870,15 +1870,25 @@ impl Runner {
         artifacts: &[ArtifactRef],
         parent_job: &JobId,
     ) -> Result<(), Error> {
-        // Need the canonical stage repo (previous build + reverse-dep
-        // index) and the canonical recipe registry (to clone consumers).
-        let Some(stage_root) = self.config.scratch_stage_repo_root.as_deref() else {
+        // Everything resolves through the closure's own registry. The global
+        // scratch root names only the default registry's repo: a common-registry
+        // provider read there has no previous build, so every soname drop looks
+        // like an addition and nothing is seeded.
+        let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
             return Ok(());
         };
-        let stage_root = Path::new(stage_root);
-        if self.legacy_canonical_root().is_none() {
+        let topology = self.topology_for();
+        let registry_set = self.config.registry_set_with(topology.as_ref());
+        let registry = closure.registry.as_deref();
+        let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
+        let stage_roots =
+            crate::decision::closure_stage_roots(&registry_set, registry, scratch, topology.as_ref());
+        let Some(own_root) = stage_roots.first() else {
             return Ok(());
-        }
+        };
+        let Some(recipes_root) = registry_set.recipe_root_for(registry).map(Path::to_path_buf) else {
+            return Ok(());
+        };
         // Candidate provides: union this build's per-subpackage pkg-meta
         // provides, read from the closure store where the member just
         // published, keeping only the namespaces that seed.
@@ -1907,12 +1917,13 @@ impl Runner {
             crate::abi_index::provides_only_manifest(&target.name, &version, &provides);
         // Both sides of the diff are gated, so a namespace that does not seed
         // is neither a removal nor an addition and reaches no consumer walk.
-        let previous = crate::abi_index::latest_provides_manifest(stage_root, &target.name).map(
-            |mut m| {
+        let previous = stage_roots
+            .iter()
+            .find_map(|root| crate::abi_index::latest_provides_manifest(root, &target.name))
+            .map(|mut m| {
                 m.deps.provides.retain(|cap, _| seeds_rebuild(cap.namespace.as_str()));
                 m
-            },
-        );
+            });
         let recipe = autobuilder_rebuild::RecipeName::from(target.name.as_str());
         // diff_abi / propagate only error on a package-name mismatch, which
         // can't happen here (candidate + previous are the same recipe); treat
@@ -1925,7 +1936,14 @@ impl Runner {
         if !autobuilder_rebuild::is_abi_break(&diff) {
             return Ok(());
         }
-        let index = crate::abi_index::StageRepoIndex::load(stage_root);
+        let mut consumer_roots = vec![own_root.clone()];
+        consumer_roots.extend(crate::decision::closure_upper_roots(
+            &registry_set,
+            registry,
+            scratch,
+            topology.as_ref(),
+        ));
+        let index = crate::abi_index::StageRepoIndex::load_all(&consumer_roots);
         let Ok(jobs) = autobuilder_rebuild::propagate(
             &candidate,
             &recipe,
@@ -1940,12 +1958,8 @@ impl Runner {
         if jobs.is_empty() {
             return Ok(());
         }
-        let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
-            return Ok(());
-        };
         let mut seeded = 0usize;
-        let topology = self.topology_for();
-        let registry_set = self.config.registry_set_with(topology.as_ref());
+        let mut elsewhere: Vec<&str> = Vec::new();
         let stack = crate::decision::RegistryStack::with_topology(&registry_set, topology.as_ref());
         for job in &jobs {
             let consumer = job.recipe.as_str();
@@ -1964,8 +1978,18 @@ impl Runner {
             {
                 continue;
             }
-            let Some(src) = self.registry_recipe_dir(consumer) else {
-                continue; // consumer is not in the canonical registry
+            let src = recipes_root.join("recipes").join(consumer);
+            // A closure promotes into one registry, so a consumer that lives in
+            // another cannot be seeded here; the soname-drop promotion gate
+            // holds the provider until it is rebuilt there.
+            let Some(src) = src
+                .join("recipe.toml")
+                .is_file()
+                .then(|| std::fs::canonicalize(&src).ok())
+                .flatten()
+            else {
+                elsewhere.push(consumer);
+                continue;
             };
             crate::closure::redo_into_closure(
                 &self.dirs,
@@ -1995,6 +2019,15 @@ impl Runner {
                     .join(","),
                 seeded,
                 closure.name,
+            );
+        }
+        if !elsewhere.is_empty() {
+            eprintln!(
+                "designer abi-cascade [{}]: consumer(s) {} outside registry {} not seeded; \
+                 promotion is refused until they are rebuilt",
+                target.name,
+                elsewhere.join(","),
+                registry.unwrap_or("(default)"),
             );
         }
         Ok(())
@@ -3965,6 +3998,72 @@ recipe_path = "/abs/libxcrypt"
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn cascade_reads_the_closure_registrys_own_stage_repo() {
+        // The accountsservice incident: a [[registries]] deployment with no
+        // canonical_recipes_root, the global scratch root naming Base, and the
+        // provider plus its consumer both in Common. The cascade bailed on the
+        // missing legacy root, and reading Base would have found no previous
+        // build anyway, so the soname drop looked like an addition.
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(LIBXCRYPT_SPEC).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", LIBXCRYPT_SPEC);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        let base_stage = tmp.path().join("Base");
+        std::fs::create_dir_all(base_stage.join("pkgs")).unwrap();
+        let common_stage = tmp.path().join("Common");
+        write_cascade_pkgmeta(&common_stage, "libxcrypt", "lib", "4.5.2", 9, &[], &["libcrypt.so.1"]);
+        write_cascade_pkgmeta(&common_stage, "perl", "bin", "5.40.4", 9, &["libcrypt.so.1"], &[]);
+        let base_canon = tmp.path().join("recipes-base");
+        let common_canon = tmp.path().join("recipes-common");
+        std::fs::create_dir_all(base_canon.join("recipes")).unwrap();
+        write_canon_recipe(&common_canon, "perl");
+
+        let registry = |name: &str, canon: &Path, repo: &str, stage: &Path| crate::config::RegistryRoot {
+            name: name.into(),
+            root: canon.to_string_lossy().into(),
+            stage_repo: Some(repo.into()),
+            stage_repo_root: Some(stage.to_string_lossy().into()),
+            git: None,
+        };
+        runner.config.scratch_stage_repo_root = Some(base_stage.to_string_lossy().into());
+        runner.config.canonical_recipes_root = None;
+        runner.config.canonical_registry_name = None;
+        runner.config.default_registry = Some("base".into());
+        runner.config.registries = vec![
+            registry("base", &base_canon, "Base", &base_stage),
+            registry("common", &common_canon, "Common", &common_stage),
+        ];
+        runner.journal.set_closure_registry_if_unset("stage1-core", "common").unwrap();
+
+        let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
+        let store = runner.dirs.closure_store("stage1-core");
+        write_cascade_pkgmeta(&store, "libxcrypt", "lib", "4.5.2", 10, &[], &["libcrypt.so.2"]);
+        let target = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "libxcrypt")
+            .unwrap()
+            .unwrap();
+        let artifact = ArtifactRef {
+            name: "libxcrypt".into(),
+            subpkg: "lib".into(),
+            version: "4.5.2".into(),
+            release: 10,
+            arch: "x86_64".into(),
+            sha256: "0".repeat(64),
+        };
+        runner
+            .cascade_abi_rebuilds(&target, &[artifact], &JobId::from("JOB-COMMON".to_string()))
+            .unwrap();
+
+        let perl = runner.journal.target_by_name_in_closure(&closure.id, "perl").unwrap();
+        assert!(
+            perl.is_some_and(|t| t.upstream.contains("abi-rebuild-of: libxcrypt@")),
+            "the Common consumer must be seeded from the common registry",
+        );
     }
 
     #[test]
