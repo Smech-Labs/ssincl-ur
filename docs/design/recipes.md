@@ -439,7 +439,13 @@ crate_overrides = [
 [deps]
 # Extra runtime relationships the autodep pass cannot infer.
 # Use sparingly -- prefer letting ELF-NEEDED autodep do the work.
-# `extra_requires` / `extra_conflicts` apply to every subpackage. Each
+# `extra_conflicts` applies to every subpackage. `extra_requires` applies
+# to every runtime subpackage: it is skipped on `lang/*`, `doc`, `man`,
+# `info`, `license`, `source`, `debug`, `debugsrc`, `dev` and
+# `staticdev`, so a translation or header package installed alone does
+# not drag the daemons the program talks to. Recipe-defined buckets
+# inherit it. Reach an excluded bucket through
+# `[deps.subpackage_requires]`. Each
 # token is a `package` capability and MUST be a `name/subpkg` coordinate
 # (format.md): `"expect/bin"`, not a bare `"expect"`. A bare name emits
 # `package:expect`, which nothing provides -- the edge is silently
@@ -450,7 +456,7 @@ extra_requires = []
 extra_conflicts = []
 
 # Per-subpackage runtime requires, keyed by subpackage name. Unlike
-# `extra_requires` (which seeds every subpackage identically), an entry
+# `extra_requires` (which seeds every runtime subpackage identically), an entry
 # here lands only on the named subpackage -- the way to express an edge
 # like "-source Requires -dev" (a module-build-subset overlay) without
 # pinning it onto unrelated subpackages. A bare token targets a sibling
