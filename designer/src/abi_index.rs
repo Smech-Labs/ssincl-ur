@@ -584,6 +584,15 @@ fn repo_pins(root: &Path) -> BTreeMap<String, (String, i64)> {
     BTreeMap::new()
 }
 
+/// Whether `root`'s named pointer names exactly `version`-`release` as the
+/// current build of `recipe`. Presence on disk is not enough: reverted and
+/// superseded builds linger in the additive store.
+pub fn is_current_nvr(root: &Path, recipe: &str, version: &str, release: i64) -> bool {
+    repo_pins(root)
+        .get(recipe)
+        .is_some_and(|(v, r)| v == version && *r == release)
+}
+
 /// Parse the current N-V-R per recipe out of a signed `targets.json`
 /// envelope (`.signed.targets` keys are
 /// `pkgs/<recipe>/<subpkg>/<version>/<release>/<arch>/pkg-meta`). Only the

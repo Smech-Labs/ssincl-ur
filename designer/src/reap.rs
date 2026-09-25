@@ -237,6 +237,17 @@ pub(crate) fn overlay_contribution(
     {
         return Ok(None);
     }
+    // Already the published current build, landed through another closure:
+    // base names the same N-V-R and the stage repo backs it. Pinning it here
+    // instead held every sibling on a store copy a blocked member would never
+    // publish -- common-bumps' failed accountsservice 26.27.3-1 kept gdm
+    // waiting after the same 26.27.3-1 shipped from an operator closure.
+    if stage_roots
+        .iter()
+        .any(|root| crate::abi_index::is_current_nvr(root, &name, &version, release))
+    {
+        return Ok(None);
+    }
     Ok(Some((name, version, release)))
 }
 
@@ -927,6 +938,41 @@ mod tests {
         let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", &roots).unwrap();
         assert_eq!(out.builds_reaped, 1, "found in a consumed stage root -> evict");
         assert!(!store.join("pkgs/m4").exists());
+    }
+
+    #[test]
+    fn a_member_whose_exact_nvr_is_already_current_defers_to_base() {
+        // common-bumps' accountsservice 26.27.3-1 failed to build, while the
+        // same 26.27.3-1 shipped from an operator closure. The blocked member
+        // kept pinning it, and gdm waited on a store copy nothing would publish.
+        let fx = fixture();
+        let tid = seed_member(&fx, "common-bumps", "accountsservice", "26.27.3", 1);
+        let t = fx.journal.get_target(&tid).unwrap().unwrap();
+        let common = fx._tmp.path().join("Common");
+        write_meta(&common, "accountsservice", "23.13.9", 2, &sha64("aaaa"));
+        write_meta(&common, "accountsservice", "26.27.3", 1, &sha64("bbbb"));
+        let current = |v: &str, r: u32| {
+            fs::create_dir_all(common.join("metadata")).unwrap();
+            fs::write(
+                common.join("metadata/targets.json"),
+                format!(
+                    "{{\"signed\":{{\"targets\":{{\"pkgs/accountsservice/bin/{v}/{r}/x86_64/pkg-meta\":{{}}}}}}}}"
+                ),
+            )
+            .unwrap();
+        };
+        let roots = std::slice::from_ref(&common);
+
+        // On disk but not current (the pointer still names the old build):
+        // the member is still the only way to reach 26.27.3-1.
+        current("23.13.9", 2);
+        assert_eq!(
+            overlay_contribution(&fx.journal, &t, roots).unwrap(),
+            Some(("accountsservice".into(), "26.27.3".into(), 1))
+        );
+
+        current("26.27.3", 1);
+        assert_eq!(overlay_contribution(&fx.journal, &t, roots).unwrap(), None);
     }
 
     #[test]
