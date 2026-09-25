@@ -57,11 +57,16 @@ fn stage_dracut(staging: &Path) {
     let dracut = staging.join("usr/bin/dracut");
     std::fs::create_dir_all(dracut.parent().unwrap()).unwrap();
     // The output is the argument after --force; everything is recorded into
-    // it, along with the module tree dracut was pointed at.
+    // it, along with the module tree dracut was pointed at. The two --kmoddir
+    // checks are dracut-ng's own, which it treats as fatal.
     std::fs::write(
         &dracut,
         "#!/bin/sh\nset -e\nargs=\"$*\"\nwhile [ \"$1\" != --force ]; do\n\
+         [ \"$1\" = --kver ] && kver=\"$2\"\n\
          [ \"$1\" = --kmoddir ] && kmod=\"$2\"\nshift\ndone\n\
+         [ \"${kmod##*/}\" = \"$kver\" ] || { echo \"kmoddir $kmod is not $kver\" >&2; exit 1; }\n\
+         case \"${kmod%/*}/\" in */lib/modules/) ;; \
+         *) echo \"kmoddir $kmod is not under /lib/modules/\" >&2; exit 1 ;; esac\n\
          { echo \"$args\"; cat \"$kmod/modules.dep\"; } > \"$2\"\n",
     )
     .unwrap();
