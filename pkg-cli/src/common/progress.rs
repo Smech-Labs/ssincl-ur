@@ -12,10 +12,12 @@
 //! a redirected log gets no `\r` spam, and neither does a systemd timer.
 //! `--no-progress` turns it off outright.
 //!
-//! One line is on screen at a time and it is repainted in place, across items
-//! as well as within one -- a plan of 190 payloads is one line that counts up,
-//! not 190 lines. [`clear`] takes it back down, and `verbose::log` calls that
-//! first, so a `-vvv` waterfall and a progress line coexist without smearing.
+//! A finished payload leaves one permanent line behind; the line repainted in
+//! place below them is the whole transfer, not any one stream. Upgrade pulls
+//! several payloads at once, and a live line per stream took turns on the one
+//! row, flickering between items and never saying how far along the plan was.
+//! [`clear`] takes the live line down, and `verbose::log` calls that first, so
+//! a `-vvv` waterfall and a progress line coexist without smearing.
 //!
 //! ### Where the numbers come from
 //!
@@ -43,14 +45,113 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// leaving its tail behind.
 static PAINTED: Mutex<usize> = Mutex::new(0);
 
-static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
+/// Always taken before [`PAINTED`], never after, so a finished line and the
+/// live line are written in the order the tally changed.
+static BOARD: Mutex<Board> = Mutex::new(Board::new());
 
-/// What the command said it would fetch, and how much of it is behind us.
-struct Plan {
+/// Every fetch of the command, finished and in flight, in one tally.
+struct Board {
     /// payload digest -> (label, declared size).
     items: BTreeMap<String, (String, u64)>,
     total_items: usize,
+    total_bytes: u64,
     done_items: usize,
+    done_bytes: u64,
+    /// Fetch id -> (label, bytes so far), in the order they were opened.
+    active: BTreeMap<u64, (String, u64)>,
+    next_id: u64,
+    started: Option<Instant>,
+    last_paint: Option<Instant>,
+}
+
+impl Board {
+    const fn new() -> Self {
+        Self {
+            items: BTreeMap::new(),
+            total_items: 0,
+            total_bytes: 0,
+            done_items: 0,
+            done_bytes: 0,
+            active: BTreeMap::new(),
+            next_id: 0,
+            started: None,
+            last_paint: None,
+        }
+    }
+
+    /// A payload's label and size, from the plan when it was registered. An
+    /// unregistered size still joins the byte total, so a lone named fetch
+    /// with no plan behind it reports a percentage.
+    fn open(&mut self, key: Option<&str>, label: String, size: u64) -> (u64, String, u64) {
+        let (label, size) = match key.and_then(|k| self.items.get(k)) {
+            Some((l, s)) => (l.clone(), *s),
+            None => {
+                self.total_bytes += size;
+                (label, size)
+            }
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        self.active.insert(id, (label.clone(), 0));
+        self.started.get_or_insert_with(Instant::now);
+        (id, label, size)
+    }
+
+    fn advance(&mut self, id: u64, n: u64) {
+        if let Some((_, done)) = self.active.get_mut(&id) {
+            *done += n;
+        }
+    }
+
+    /// Retire a fetch. Only a completed one counts toward the tally; a failed
+    /// one's partial bytes leave with it, or a retry would count them twice.
+    fn close(&mut self, id: u64, completed: bool) -> Option<(usize, String, u64)> {
+        let (label, done) = self.active.remove(&id)?;
+        if !completed {
+            return None;
+        }
+        self.done_items += 1;
+        self.done_bytes += done;
+        Some((self.done_items, label, done))
+    }
+
+    fn bytes_so_far(&self) -> u64 {
+        self.done_bytes + self.active.values().map(|(_, d)| d).sum::<u64>()
+    }
+
+    /// Bytes per second across every stream, once enough of the transfer has
+    /// elapsed for the figure to mean anything. A rate computed over the first
+    /// few milliseconds is noise, and a wrong one is worse than none.
+    fn rate(&self) -> Option<f64> {
+        let secs = self.started?.elapsed().as_secs_f64();
+        let bytes = self.bytes_so_far();
+        (secs >= 0.25 && bytes > 0).then(|| bytes as f64 / secs)
+    }
+
+    fn live_line(&self) -> String {
+        let labels: Vec<&str> = self.active.values().map(|(l, _)| l.as_str()).collect();
+        render_live(
+            self.done_items,
+            self.total_items,
+            &labels,
+            self.bytes_so_far(),
+            self.total_bytes,
+            self.rate(),
+        )
+    }
+
+    fn due(&self) -> bool {
+        self.last_paint.is_none_or(|t| t.elapsed() >= REPAINT_EVERY)
+    }
+
+    fn repaint(&mut self) {
+        self.last_paint = Some(Instant::now());
+        if self.active.is_empty() {
+            clear();
+        } else {
+            paint(&self.live_line());
+        }
+    }
 }
 
 /// Turn progress on, subject to stderr actually being a terminal. Called once
@@ -106,13 +207,13 @@ pub fn expect<I: IntoIterator<Item = (String, String, u64)>>(items: I) {
     if !enabled() {
         return;
     }
-    let mut map = BTreeMap::new();
-    let mut total_items = 0usize;
+    let mut board = Board::new();
     for (sha, label, size) in items {
-        total_items += 1;
-        map.insert(sha, (label, size));
+        board.total_items += 1;
+        board.total_bytes += size;
+        board.items.insert(sha, (label, size));
     }
-    *lock(&PLAN) = Some(Plan { items: map, total_items, done_items: 0 });
+    *lock(&BOARD) = board;
 }
 
 /// Wrap a payload stream so its bytes are reported as they arrive. The digest
@@ -122,19 +223,7 @@ pub fn reader<'a>(sha256: &str, inner: Box<dyn Read + 'a>) -> Box<dyn Read + 'a>
     if !enabled() {
         return inner;
     }
-    let (label, size, index, total) = match lock(&PLAN).as_mut() {
-        Some(plan) => {
-            let (label, size) = plan
-                .items
-                .get(sha256)
-                .cloned()
-                .unwrap_or_else(|| (short(sha256), 0));
-            plan.done_items += 1;
-            (label, size, plan.done_items, plan.total_items)
-        }
-        None => (short(sha256), 0, 0, 0),
-    };
-    Box::new(Meter::new(inner, label, size, index, total))
+    Box::new(Meter::open(inner, Some(sha256), short(sha256), 0))
 }
 
 /// Wrap a stream whose size and name the caller already knows -- a content
@@ -147,7 +236,7 @@ pub fn named_reader<'a>(
     if !enabled() {
         return Box::new(inner);
     }
-    Box::new(Meter::new(inner, label.into(), size, 0, 0))
+    Box::new(Meter::open(inner, None, label.into(), size))
 }
 
 /// A counted walk with no byte total: the per-manifest metadata fetch, where
@@ -185,55 +274,49 @@ impl Drop for Steps {
     }
 }
 
-/// A stream that reports itself as it is drained.
+/// A stream that reports itself to the [`BOARD`] as it is drained.
 ///
-/// Finalisation hangs off `Drop` rather than off the EOF read: a payload whose
-/// extraction fails part-way is dropped without ever reaching EOF, and the line
-/// still has to come down before the error is printed.
+/// Finalisation hangs off `Drop` as well as the EOF read: a payload whose
+/// extraction fails part-way is dropped without ever reaching EOF, and it
+/// still has to leave the live line before the error is printed.
 struct Meter<R> {
     inner: R,
-    label: String,
+    id: u64,
     size: u64,
-    index: usize,
-    total: usize,
     done: u64,
-    started: Instant,
-    last: Instant,
+    eof: bool,
+    closed: bool,
 }
 
 impl<R: Read> Meter<R> {
-    fn new(inner: R, label: String, size: u64, index: usize, total: usize) -> Self {
-        let now = Instant::now();
-        Self {
-            inner,
-            label,
-            size,
-            index,
-            total,
-            done: 0,
-            started: now,
-            last: now - REPAINT_EVERY,
+    fn open(inner: R, key: Option<&str>, label: String, size: u64) -> Self {
+        let mut board = lock(&BOARD);
+        let (id, _, size) = board.open(key, label, size);
+        if board.due() {
+            board.repaint();
         }
+        Self { inner, id, size, done: 0, eof: false, closed: false }
+    }
+}
+
+impl<R> Meter<R> {
+    /// A reader that stops at the declared size without asking for the EOF
+    /// has still been handed the whole payload.
+    fn completed(&self) -> bool {
+        self.eof || (self.size > 0 && self.done >= self.size)
     }
 
-    /// Bytes per second, once enough of the transfer has elapsed for the figure
-    /// to mean anything. A rate computed over the first few milliseconds is
-    /// noise, and a wrong one is worse than none.
-    fn rate(&self) -> Option<f64> {
-        let secs = self.started.elapsed().as_secs_f64();
-        (secs >= 0.25 && self.done > 0).then(|| self.done as f64 / secs)
-    }
-
-    fn repaint(&mut self) {
-        self.last = Instant::now();
-        paint(&render_bytes(
-            self.index,
-            self.total,
-            &self.label,
-            self.done,
-            self.size,
-            self.rate(),
-        ));
+    fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        let mut board = lock(&BOARD);
+        if let Some((index, label, bytes)) = board.close(self.id, self.completed()) {
+            let line = render_done(index, board.total_items, &label, bytes);
+            print_line(&line);
+        }
+        board.repaint();
     }
 }
 
@@ -241,8 +324,15 @@ impl<R: Read> Read for Meter<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
         self.done += n as u64;
-        if n > 0 && self.last.elapsed() >= REPAINT_EVERY {
-            self.repaint();
+        if n == 0 && !buf.is_empty() {
+            self.eof = true;
+            self.close();
+            return Ok(0);
+        }
+        let mut board = lock(&BOARD);
+        board.advance(self.id, n as u64);
+        if board.due() {
+            board.repaint();
         }
         Ok(n)
     }
@@ -250,29 +340,35 @@ impl<R: Read> Read for Meter<R> {
 
 impl<R> Drop for Meter<R> {
     fn drop(&mut self) {
-        clear();
+        self.close();
     }
 }
 
-/// `fetch [ 12/190] glibc/lib  4.2 MiB / 9.1 MiB  46%  5.3 MiB/s`
+/// `fetch   [ 12/190] glibc/lib +3            45.2 MiB / 310.0 MiB  14%  12.3 MiB/s`
 ///
-/// Fixed columns rather than a bar: the width of a terminal is not knowable
-/// here without a dependency, and a line that fits 80 columns everywhere beats
-/// one that wraps into a smear on the narrow ones.
-fn render_bytes(
-    index: usize,
-    total: usize,
-    label: &str,
+/// The counter is payloads finished, the bytes are everything so far including
+/// the streams still open. Fixed columns rather than a bar: the width of a
+/// terminal is not knowable here without a dependency, and a line that fits 80
+/// columns everywhere beats one that wraps into a smear on the narrow ones.
+fn render_live(
+    done_items: usize,
+    total_items: usize,
+    active: &[&str],
     done: u64,
     size: u64,
     rate: Option<f64>,
 ) -> String {
-    let mut out = String::from("fetch ");
-    if total > 0 {
-        let w = digits(total);
-        out.push_str(&format!("[{index:>w$}/{total}] "));
-    }
-    out.push_str(&format!("{:<22} ", elide(label, 22)));
+    let mut out = String::from("fetch   ");
+    push_counter(&mut out, done_items, total_items);
+    let who = match active {
+        [] => String::new(),
+        [one] => elide(one, 22),
+        [first, rest @ ..] => {
+            let more = format!(" +{}", rest.len());
+            format!("{}{more}", elide(first, 22 - more.len()))
+        }
+    };
+    out.push_str(&format!("{who:<22} "));
     let human = super::units::human_bytes;
     match size {
         0 => out.push_str(&format!("{:>9}          ", human(done))),
@@ -287,6 +383,25 @@ fn render_bytes(
         out.push_str(&format!("  {}/s", human(r as u64)));
     }
     out
+}
+
+/// `fetched [ 12/190] glibc/lib               9.1 MiB`
+fn render_done(index: usize, total: usize, label: &str, bytes: u64) -> String {
+    let mut out = String::from("fetched ");
+    push_counter(&mut out, index, total);
+    out.push_str(&format!(
+        "{:<22} {:>9}",
+        elide(label, 22),
+        super::units::human_bytes(bytes)
+    ));
+    out
+}
+
+fn push_counter(out: &mut String, n: usize, total: usize) {
+    if total > 0 {
+        let w = digits(total);
+        out.push_str(&format!("[{n:>w$}/{total}] "));
+    }
 }
 
 fn render_steps(label: &str, done: usize, total: usize) -> String {
@@ -336,6 +451,16 @@ fn paint(text: &str) {
     *painted = width;
 }
 
+/// Write a line that stays, over whatever live line is on screen.
+fn print_line(text: &str) {
+    let mut painted = lock(&PAINTED);
+    let pad = painted.saturating_sub(text.chars().count());
+    let mut err = std::io::stderr();
+    let _ = writeln!(err, "\r{text}{:pad$}", "");
+    let _ = err.flush();
+    *painted = 0;
+}
+
 /// Take the line down. Anything that writes to stderr calls this first --
 /// without it a full-width `-vvv` line lands on top of a half-width bar and
 /// the tail of the bar survives as garbage at the end of it.
@@ -363,27 +488,87 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    const MIB: u64 = 1024 * 1024;
+
     #[test]
-    fn a_known_size_reports_position_percentage_and_rate() {
-        let line = render_bytes(12, 190, "glibc/lib", 4 * 1024 * 1024, 9 * 1024 * 1024, None);
-        assert!(line.starts_with("fetch [ 12/190] glibc/lib"), "{line}");
+    fn the_live_line_reports_the_whole_transfer() {
+        let line = render_live(12, 190, &["glibc/lib"], 4 * MIB, 9 * MIB, None);
+        assert!(line.starts_with("fetch   [ 12/190] glibc/lib"), "{line}");
         assert!(line.contains("4.0 MiB / 9.0 MiB"), "{line}");
         assert!(line.contains("44%"), "{line}");
         // No rate until the transfer has run long enough to have one.
         assert!(!line.contains("/s"), "{line}");
 
-        let with_rate = render_bytes(1, 2, "a/bin", 1024, 2048, Some(5.0 * 1024.0 * 1024.0));
+        let with_rate = render_live(1, 2, &["a/bin"], 1024, 2048, Some(5.0 * MIB as f64));
         assert!(with_rate.contains("5.0 MiB/s"), "{with_rate}");
+    }
+
+    #[test]
+    fn concurrent_streams_share_one_slot() {
+        let line = render_live(3, 9, &["glibc/lib", "vim/bin", "gcc/lib"], MIB, 4 * MIB, None);
+        assert!(line.contains("glibc/lib +2 "), "{line}");
+        assert!(!line.contains("vim"), "{line}");
+
+        let long = render_live(0, 9, &["linux-kernel-stable-lts/mod", "a/bin"], 0, MIB, None);
+        assert!(long.contains("...l-stable-lts/mod +1 "), "{long}");
+    }
+
+    #[test]
+    fn a_finished_line_says_which_and_how_much() {
+        assert_eq!(
+            render_done(7, 12, "glibc/lib", 9 * MIB + MIB / 10),
+            "fetched [ 7/12] glibc/lib                9.1 MiB"
+        );
+        assert_eq!(
+            render_done(1, 0, "aabbccddeeff", 2048),
+            "fetched aabbccddeeff             2.0 KiB"
+        );
     }
 
     // An unregistered digest still gets a line: bytes and rate are the fetch's
     // own, and the counter simply has nothing to say.
     #[test]
     fn an_unknown_size_reports_what_it_has() {
-        let line = render_bytes(0, 0, "aabbccddeeff", 2048, 0, None);
+        let line = render_live(0, 0, &["aabbccddeeff"], 2048, 0, None);
         assert!(!line.contains('['), "{line}");
         assert!(!line.contains('%'), "{line}");
         assert!(line.contains("2.0 KiB"), "{line}");
+    }
+
+    #[test]
+    fn the_board_counts_finished_payloads_and_every_open_byte() {
+        let mut b = Board::new();
+        for (sha, label) in [("s1", "a/bin"), ("s2", "b/lib"), ("s3", "c/data")] {
+            b.total_items += 1;
+            b.total_bytes += 100;
+            b.items.insert(sha.into(), (label.into(), 100));
+        }
+        let (one, label, size) = b.open(Some("s1"), "s1".into(), 0);
+        assert_eq!((label.as_str(), size), ("a/bin", 100));
+        let (two, _, _) = b.open(Some("s2"), "s2".into(), 0);
+        b.advance(one, 100);
+        b.advance(two, 40);
+        assert_eq!(b.bytes_so_far(), 140);
+
+        assert_eq!(b.close(one, true), Some((1, "a/bin".into(), 100)));
+        // A failed stream leaves nothing behind, so its retry starts clean.
+        assert_eq!(b.close(two, false), None);
+        assert_eq!((b.done_items, b.bytes_so_far()), (1, 100));
+        assert!(b.active.is_empty());
+        assert_eq!(b.close(one, true), None, "a fetch is retired once");
+
+        let line = b.live_line();
+        assert!(line.starts_with("fetch   [1/3] "), "{line}");
+        assert!(line.contains("33%"), "{line}");
+    }
+
+    #[test]
+    fn an_unregistered_fetch_brings_its_own_size() {
+        let mut b = Board::new();
+        let (id, label, size) = b.open(None, "sources/x.tar".into(), 2048);
+        assert_eq!((label.as_str(), size, b.total_bytes), ("sources/x.tar", 2048, 2048));
+        b.advance(id, 1024);
+        assert!(b.live_line().contains("50%"), "{}", b.live_line());
     }
 
     #[test]
@@ -426,13 +611,21 @@ mod tests {
     }
 
     #[test]
-    fn a_meter_passes_every_byte_through_and_counts_them() {
+    fn a_meter_passes_every_byte_through_and_sees_the_end() {
         let body: Vec<u8> = (0..4096u32).map(|i| i as u8).collect();
-        let mut m = Meter::new(&body[..], "x/bin".into(), body.len() as u64, 1, 1);
+        let mut m = Meter { inner: &body[..], id: u64::MAX, size: 0, done: 0, eof: false, closed: false };
         let mut got = Vec::new();
         m.read_to_end(&mut got).unwrap();
         assert_eq!(got, body);
         assert_eq!(m.done, body.len() as u64);
-        assert!(m.rate().is_none(), "no rate over a few microseconds");
+        assert!(m.completed());
+    }
+
+    #[test]
+    fn a_meter_dropped_short_of_its_size_did_not_complete() {
+        let m = Meter { inner: &b""[..], id: u64::MAX, size: 10, done: 4, eof: false, closed: false };
+        assert!(!m.completed());
+        let full = Meter { inner: &b""[..], id: u64::MAX, size: 10, done: 10, eof: false, closed: false };
+        assert!(full.completed());
     }
 }
