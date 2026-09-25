@@ -10,9 +10,8 @@
 //!
 //! v0 subcommands:
 //!
-//! - `submit --registry NAME [--recipe NAME] [--mode release|bootstrap]`
+//! - `submit --registry NAME --recipe NAME [--mode release|bootstrap]`
 //! - `rebuild --registry NAME --recipe NAME [--mode release|bootstrap]`
-//! - `rebuild-world --registry NAME [--mode release|bootstrap]`
 //! - `cancel JOB_ID`
 //! - `runs`
 //! - `jobs [--run RUN_ID] [--state STATE]`
@@ -22,12 +21,11 @@
 //! - `registries`
 //! - `version`
 //!
-//! `rebuild` and `rebuild-world` are operator-workflow alias-style
-//! wrappers over `submit`: a single recipe through the queue, or the
-//! registry's full closure in topo order. The wire shape and server
-//! handling are identical to the matching `submit` invocations; the
-//! distinct subcommands exist so the operator-visible verb matches
-//! the workflow (see `docs/design/rebuilds.md`).
+//! `rebuild` is an operator-workflow alias over `submit`: one recipe
+//! through the queue. The wire shape and server handling are identical
+//! to `submit --registry NAME --recipe NAME`; the distinct subcommand
+//! exists so the operator-visible verb matches the workflow (see
+//! `docs/design/rebuilds.md`).
 //!
 //! `log` and `events` consume the daemon's SSE streams over chunked
 //! transfer encoding. Without `--follow`, an idle read timeout
@@ -67,7 +65,6 @@ fn main() -> ExitCode {
         "version" | "-V" | "--version" => print_version(),
         "submit" => submit(&args),
         "rebuild" => rebuild(&args),
-        "rebuild-world" => rebuild_world(&args),
         "converge" => converge(&args),
         "round" => round(&args),
         "closed-check" => closed_check(&args),
@@ -124,7 +121,7 @@ fn reset_sigpipe() {
 
 fn usage(exe: &str) -> String {
     format!(
-        "usage: {exe} <submit|rebuild|rebuild-world|converge|round|closed-check|cancel|runs|jobs|job|log|events|registries|layout|version> [args]\n\
+        "usage: {exe} <submit|rebuild|converge|round|closed-check|cancel|runs|jobs|job|log|events|registries|layout|version> [args]\n\
          see `{exe} <cmd> --help` (planned) for per-command options"
     )
 }
@@ -150,7 +147,11 @@ fn submit(args: &[String]) -> Result<(), Error> {
     let req = match (registry.as_deref(), recipe_path.as_deref()) {
         (Some(reg), None) => JobSubmitRequest {
             registry: Some(RegistryName::from(reg)),
-            recipe: recipe.map(|r| RecipeName::from(r.as_str())),
+            recipe: Some(RecipeName::from(
+                recipe
+                    .ok_or_else(|| Error::Usage("submit --registry requires --recipe NAME".into()))?
+                    .as_str(),
+            )),
             recipe_path: None,
             stage_repo: stage_repo.map(|s| StageRepoName::from(s.as_str())),
             closure_store: None,
@@ -222,27 +223,6 @@ fn rebuild(args: &[String]) -> Result<(), Error> {
     let req = JobSubmitRequest {
         registry: Some(RegistryName::from(registry.as_str())),
         recipe: Some(RecipeName::from(recipe.as_str())),
-        recipe_path: None,
-        stage_repo: None,
-        closure_store: None,
-        mode,
-        attestations: Vec::new(),
-    };
-    post_job_submit(&req)
-}
-
-/// Rebuild every recipe in a registry, topologically ordered.
-/// Thin operator-workflow verb over `submit --registry NAME` (with
-/// `--recipe` omitted). Server-side, this is the existing closure
-/// dispatch path: one Job per recipe in topo order, failure of one
-/// recipe blocks its consumers but not unrelated subgraphs.
-fn rebuild_world(args: &[String]) -> Result<(), Error> {
-    let registry = parse_flag(args, "--registry")
-        .ok_or_else(|| Error::Usage("rebuild-world requires --registry NAME".into()))?;
-    let mode = parse_mode(args)?;
-    let req = JobSubmitRequest {
-        registry: Some(RegistryName::from(registry.as_str())),
-        recipe: None,
         recipe_path: None,
         stage_repo: None,
         closure_store: None,
@@ -368,7 +348,7 @@ fn parse_mode(args: &[String]) -> Result<BuildMode, Error> {
     }
 }
 
-/// Shared POST /api/v1/jobs body for submit / rebuild / rebuild-world.
+/// Shared POST /api/v1/jobs body for submit / rebuild.
 /// Prints the run id on the first line + the pretty-printed Run on
 /// stdout so the operator can grep for run_id and inspect the rest.
 fn post_job_submit(req: &JobSubmitRequest) -> Result<(), Error> {
@@ -1290,14 +1270,6 @@ mod tests {
     fn rebuild_posts_a_job() {
         let seen = with_daemon(ok_responder(), || {
             rebuild(&argv(&["--registry", "core", "--recipe", "make"])).unwrap();
-        });
-        assert!(saw(&seen, "POST /api/v1/jobs"), "{seen:?}");
-    }
-
-    #[test]
-    fn rebuild_world_posts_a_job() {
-        let seen = with_daemon(ok_responder(), || {
-            rebuild_world(&argv(&["--registry", "core"])).unwrap();
         });
         assert!(saw(&seen, "POST /api/v1/jobs"), "{seen:?}");
     }

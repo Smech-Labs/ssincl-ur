@@ -3,8 +3,19 @@ api_stable = false
 spec = "docs/components/dispatch-cli.md"
 progress_pct = 88
 last_invocation_works = true
-last_updated = "2026-08-31"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (rebuild-world removed, maintainer-approved): the
+`rebuild-world --registry NAME` subcommand, its usage/help text and its
+fake-daemon test are gone; it now falls through to "unknown subcommand".
+It sent a registry dispatch with no recipe, which the dispatcher now
+refuses 400 -- the whole-registry build path is removed end to end.
+`submit --registry NAME` now requires `--recipe NAME` client-side (usage
+error, exit 2) instead of sending the request the server would refuse;
+`rebuild` is unchanged. Smoke tests that submitted a bare --registry now
+pass --recipe; new smoke test submit_registry_without_recipe_errors_with_usage.
+The older notes below that list rebuild-world are history.
+
 2026-08-31 (status catch-up, reconstructed from git history; frozen at
 2026-06-27 through ten substantive commits). progress_pct 78 -> 88.
 

@@ -73,6 +73,17 @@ fn submit_without_registry_errors_with_usage() {
     assert!(s.contains("--registry"), "stderr = {s:?}");
 }
 
+#[test]
+fn submit_registry_without_recipe_errors_with_usage() {
+    let out = Command::new(cli_bin())
+        .args(["submit", "--registry", "dev"])
+        .output()
+        .expect("run dispatch-cli submit");
+    assert_eq!(out.status.code(), Some(2));
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("requires --recipe"), "stderr = {s:?}");
+}
+
 /// Writing to a closed pipe must NOT panic. Rust's runtime ignores
 /// SIGPIPE by default; the CLI restores it to SIG_DFL so the
 /// kernel terminates us cleanly (status 141 = 128 + SIGPIPE)
@@ -120,7 +131,7 @@ fn token_on_argv_warns() {
     // the connect then fails, but the --token warning must have printed.
     let out = Command::new(cli_bin())
         .env_remove("DISPATCH_TOKEN")
-        .args(["submit", "--registry", "dev", "--socket", "/nonexistent/dispatch.sock", "--token", "SECRET"])
+        .args(["submit", "--registry", "dev", "--recipe", "hello", "--socket", "/nonexistent/dispatch.sock", "--token", "SECRET"])
         .output()
         .expect("run");
     let s = String::from_utf8_lossy(&out.stderr);
@@ -134,7 +145,7 @@ fn token_file_is_accepted_without_warning() {
     std::fs::write(&tok_path, "v4.public.TOKENBYTES\n").unwrap();
     let out = Command::new(cli_bin())
         .env_remove("DISPATCH_TOKEN")
-        .args(["submit", "--registry", "dev", "--socket", "/nonexistent/dispatch.sock", "--token-file"])
+        .args(["submit", "--registry", "dev", "--recipe", "hello", "--socket", "/nonexistent/dispatch.sock", "--token-file"])
         .arg(&tok_path)
         .output()
         .expect("run");
@@ -155,6 +166,7 @@ fn submit_with_no_socket_set_errors() {
         .arg("submit")
         .arg("--registry")
         .arg("dev")
+        .args(["--recipe", "hello"])
         .output()
         .expect("run");
     assert_eq!(out.status.code(), Some(1));
