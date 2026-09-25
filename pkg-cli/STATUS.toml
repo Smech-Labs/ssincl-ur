@@ -2,8 +2,17 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 89
-last_updated = "2026-09-24"
+last_updated = "2026-09-25"
 notes = """
+2026-09-25: [disk] initrd = "none" (default) | "dracut", mapped onto
+compose-disk's GuestConfig.initrd. Refused at parse time: an unknown value,
+dracut on the erofs root or an iso (live-init's initramfs assembles those),
+and dracut without [guest], which is the only table that writes
+boot-manager's config. The guest config build moved out of from_composition
+into guest_config() so the mapping is testable. docs/design/images.md lists
+the [disk] keys and does not yet name initrd; that file is shared, so it
+is left for the maintainer.
+
 2026-09-24: trust_state::record persists the client's rebased floor
 across a root rotation instead of maxing the old one back in, and drops
 reports made under an older root than the stored one. Pairs with

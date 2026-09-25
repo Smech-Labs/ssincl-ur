@@ -115,6 +115,11 @@ pub struct DiskTable {
     /// take nothing else). Not cosmetic: any one written where another
     /// belongs produces a file that boots nothing.
     pub format: String,
+    /// `none` (the kernel mounts the root unaided, so its storage driver must
+    /// be built in) or `dracut` (boot-manager builds a generic initrd with the
+    /// image's own dracut, at compose time and on every kernel update). Only
+    /// for the writable shapes: the erofs root boots live-init's initramfs.
+    pub initrd: String,
 }
 
 impl Default for DiskTable {
@@ -132,6 +137,7 @@ impl Default for DiskTable {
             cmdline: None,
             seed_mib: 0,
             format: "qcow2".into(),
+            initrd: "none".into(),
         }
     }
 }
@@ -413,6 +419,29 @@ impl CompositionToml {
                     disk.format
                 )));
             }
+            match disk.initrd.as_str() {
+                "none" => {}
+                "dracut" if iso || disk.filesystem_root == "erofs" => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].initrd = \"dracut\" is for a writable root; the \
+                         erofs root boots live-init's initramfs, which is what assembles it"
+                    )));
+                }
+                // Only [guest] writes boot-manager's config; without it the
+                // setting would be dropped without a word.
+                "dracut" if self.guest.is_none() => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].initrd = \"dracut\" needs a [guest] table, which is \
+                         what configures boot-manager to build it"
+                    )));
+                }
+                "dracut" => {}
+                other => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].initrd = \"{other}\"; expected none or dracut"
+                    )));
+                }
+            }
             if iso && (disk.seed_mib != 0 || self.seed.is_some()) {
                 return Err(Error::InvalidArg(format!(
                     "{where_}: an iso has nowhere to carry a seed; drop [seed] and \
@@ -621,6 +650,7 @@ impl CompositionToml {
                     cmdline: d.cmdline.clone(),
                     seed_mib: d.seed_mib,
                     format: d.format.clone(),
+                    initrd: d.initrd.clone(),
                 }
             }
             None => DiskTable::default(),
@@ -665,6 +695,58 @@ needed = ["+sys", "openssh/server"]
              [packages]\nneeded = [\"+sys\"]\n\
              [disk]\n{extra_disk}\n{seed}"
         ))
+    }
+
+    #[test]
+    fn disk_initrd_defaults_to_none() {
+        assert_eq!(parse(MINIMAL).expect("parse").disk_or_default().initrd, "none");
+        assert_eq!(with_disk("", "").expect("parse").disk_or_default().initrd, "none");
+    }
+
+    #[test]
+    fn disk_initrd_accepts_none_and_dracut() {
+        let d = with_disk("initrd = \"none\"", "").expect("none");
+        assert_eq!(d.disk_or_default().initrd, "none");
+        for fs in ["ext4", "xfs", "btrfs"] {
+            let d = with_disk(&format!("filesystem_root = \"{fs}\"\ninitrd = \"dracut\""), "[guest]")
+                .expect(fs);
+            assert_eq!(d.disk_or_default().initrd, "dracut");
+        }
+    }
+
+    #[test]
+    fn an_unknown_disk_initrd_is_refused_by_name() {
+        let msg = with_disk("initrd = \"mkinitcpio\"", "[guest]").expect_err("bogus").to_string();
+        assert!(msg.contains("[disk].initrd = \"mkinitcpio\""), "{msg}");
+        assert!(msg.contains("none or dracut"), "{msg}");
+    }
+
+    /// The erofs root is assembled by live-init's initramfs; a dracut initrd
+    /// in its place would not, and the ISO carries the same root.
+    #[test]
+    fn dracut_on_a_read_only_root_is_refused() {
+        let msg = with_disk(
+            "filesystem_root = \"erofs\"\nsize_mib = 0\ninitrd = \"dracut\"",
+            "[guest]",
+        )
+        .expect_err("erofs")
+        .to_string();
+        assert!(msg.contains("writable root"), "{msg}");
+        let msg = with_disk(
+            "format = \"iso\"\nfilesystem_root = \"erofs\"\ninitrd = \"dracut\"",
+            "[guest]",
+        )
+        .expect_err("iso")
+        .to_string();
+        assert!(msg.contains("writable root"), "{msg}");
+    }
+
+    /// Only [guest] writes boot-manager's config, so without it the setting
+    /// would be silently dropped.
+    #[test]
+    fn dracut_without_a_guest_table_is_refused() {
+        let msg = with_disk("initrd = \"dracut\"", "").expect_err("no guest").to_string();
+        assert!(msg.contains("[guest]"), "{msg}");
     }
 
     #[test]

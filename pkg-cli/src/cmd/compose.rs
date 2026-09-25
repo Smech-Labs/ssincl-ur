@@ -545,6 +545,55 @@ fn load_seed(
     }))
 }
 
+/// The `[guest]` table as compose-disk's config, with the `[disk]` settings
+/// that shape it. `[guest]` absent means compose the packages and nothing
+/// else. For a disk that is rarely what anyone wants, but it is a real shape
+/// (an image someone configures later), so it is not forced.
+fn guest_config(
+    doc: &crate::common::composition_toml::CompositionToml,
+    d: &crate::common::composition_toml::DiskTable,
+    root: compose_disk::RootShape,
+    iso: bool,
+) -> Option<compose_disk::GuestConfig> {
+    doc.guest.as_ref().map(|g| {
+        let mut gc = compose_disk::GuestConfig {
+            esp_label: d.esp_label.clone(),
+            root_shell: g.root_shell.clone(),
+            dhcp: g.dhcp,
+            boot_timeout: g.boot_timeout,
+            boot_extra: g.boot_extra,
+            seed_boot_entries: g.seed_boot_entries,
+            root_password_hash: g.root_password_hash.clone(),
+            autologin_console: g.autologin_console.clone(),
+            graphical_autologin: g.graphical_autologin.clone(),
+            // for_root, not default(): the root shape settles the
+            // cmdline as much as it settles the fstab, and a btrfs
+            // image whose cmdline does not name the @ subvolume is
+            // refused rather than composed unbootable.
+            ..compose_disk::GuestConfig::for_root(root)
+        };
+        if let Some(id) = &g.machine_id {
+            gc.machine_id = id.clone();
+        }
+        gc.initrd = match d.initrd.as_str() {
+            "dracut" => compose_disk::Initrd::Dracut,
+            // Validated at parse time, so anything else cannot reach here.
+            _ => compose_disk::Initrd::None,
+        };
+        // An ISO's default names its own volume id, which is the
+        // descriptor's root_label rather than a pinned constant.
+        if iso {
+            gc.cmdline = compose_disk::iso_cmdline(&d.root_label);
+        }
+        // [disk].cmdline and [guest].cmdline mean the same thing;
+        // the guest table wins because that is where boot policy is.
+        if let Some(c) = g.cmdline.clone().or_else(|| d.cmdline.clone()) {
+            gc.cmdline = c;
+        }
+        gc
+    })
+}
+
 fn print_closure(c: &pkg_resolve::Closure, ctx: &Ctx, output: &Path) -> Result<(), Error> {
     if ctx.json {
         let v = serde_json::json!({
@@ -697,41 +746,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 "erofs" => compose_disk::RootShape::ReadOnlyErofs,
                 _ => compose_disk::RootShape::WritableExt4,
             };
-            // [guest] absent means compose the packages and nothing else. For
-            // a disk that is rarely what anyone wants, but it is a real shape
-            // (an image someone configures later), so it is not forced.
-            let guest = doc.guest.as_ref().map(|g| {
-                let mut gc = compose_disk::GuestConfig {
-                    esp_label: d.esp_label.clone(),
-                    root_shell: g.root_shell.clone(),
-                    dhcp: g.dhcp,
-                    boot_timeout: g.boot_timeout,
-                    boot_extra: g.boot_extra,
-                    seed_boot_entries: g.seed_boot_entries,
-                    root_password_hash: g.root_password_hash.clone(),
-                    autologin_console: g.autologin_console.clone(),
-                    graphical_autologin: g.graphical_autologin.clone(),
-                    // for_root, not default(): the root shape settles the
-                    // cmdline as much as it settles the fstab, and a btrfs
-                    // image whose cmdline does not name the @ subvolume is
-                    // refused rather than composed unbootable.
-                    ..compose_disk::GuestConfig::for_root(root)
-                };
-                if let Some(id) = &g.machine_id {
-                    gc.machine_id = id.clone();
-                }
-                // An ISO's default names its own volume id, which is the
-                // descriptor's root_label rather than a pinned constant.
-                if iso {
-                    gc.cmdline = compose_disk::iso_cmdline(&d.root_label);
-                }
-                // [disk].cmdline and [guest].cmdline mean the same thing;
-                // the guest table wins because that is where boot policy is.
-                if let Some(c) = g.cmdline.clone().or_else(|| d.cmdline.clone()) {
-                    gc.cmdline = c;
-                }
-                gc
-            });
+            let guest = guest_config(&doc, &d, root, iso);
             let seed = load_seed(&doc, path, &d)?;
             let format = match d.format.as_str() {
                 "raw" => compose_disk::ImageFormat::Raw,
@@ -847,5 +862,42 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
              --tuf-dir; it is not composable from a descriptor yet",
             path.display()
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::composition_toml::CompositionToml;
+
+    fn disk_doc(disk: &str, guest: &str) -> CompositionToml {
+        CompositionToml::parse(
+            &format!(
+                "[composition]\nname = \"t\"\ntype = \"disk\"\n\
+                 [packages]\nneeded = [\"+sys\"]\n[disk]\n{disk}\n{guest}"
+            ),
+            Path::new("t.toml"),
+        )
+        .expect("parse")
+    }
+
+    fn initrd_of(doc: &CompositionToml) -> Option<compose_disk::Initrd> {
+        let d = doc.disk_or_default();
+        guest_config(doc, &d, compose_disk::RootShape::WritableExt4, false).map(|g| g.initrd)
+    }
+
+    #[test]
+    fn disk_initrd_reaches_the_guest_config() {
+        let doc = disk_doc("initrd = \"dracut\"", "[guest]");
+        assert_eq!(initrd_of(&doc), Some(compose_disk::Initrd::Dracut));
+        let doc = disk_doc("initrd = \"none\"", "[guest]");
+        assert_eq!(initrd_of(&doc), Some(compose_disk::Initrd::None));
+        let doc = disk_doc("", "[guest]");
+        assert_eq!(initrd_of(&doc), Some(compose_disk::Initrd::None));
+    }
+
+    #[test]
+    fn no_guest_table_means_no_guest_config() {
+        assert_eq!(initrd_of(&disk_doc("", "")), None);
     }
 }
