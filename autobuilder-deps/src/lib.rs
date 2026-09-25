@@ -10,12 +10,10 @@
 
 mod error;
 mod registry;
-mod stage;
 
 pub use error::Error;
 pub use registry::{
     ClosureResolver, LoadedSets, ManifestRef, RecipeBuildDeps, RecipeHeader, RecipeName,
-    RecipeRef, RecipeStage, RecipeToml, Registry, RegistryHeader, RegistryRecipeEntry,
+    RecipeRef, RecipeToml, Registry, RegistryHeader, RegistryRecipeEntry,
     RegistryToml, check_closed, closure, load, load_sets, read_recipe_toml,
 };
-pub use stage::Stage;

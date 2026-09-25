@@ -534,28 +534,6 @@
         }
       },
       "type": "object"
-    },
-    "RawStage": {
-      "additionalProperties": false,
-      "properties": {
-        "max": {
-          "default": null,
-          "description": "Highest bootstrap stage this recipe may build in (stage0/stage1/stage2/native).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "min": {
-          "default": null,
-          "description": "Lowest bootstrap stage this recipe may build in (stage0/stage1/stage2/native).",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
     }
   },
   "description": "The whole `recipe.toml`. Doc comments on these fields and the structs they reference are the source of the live editor glossary (see `recipe_schema_json`), so keep each a single ASCII line.",
@@ -670,14 +648,6 @@
         "$ref": "#/definitions/RawSource"
       },
       "type": "array"
-    },
-    "stage": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/RawStage"
-        }
-      ],
-      "description": "`[stage]`: bootstrap stage window this recipe may build in."
     }
   },
   "required": [

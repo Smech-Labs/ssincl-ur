@@ -2,8 +2,8 @@
 //!
 //! `recipes.md` (the authoritative spec) declares one file per recipe
 //! with a strict section order: `[recipe]` -> `[[source]]` ->
-//! `[[patch]]` -> stable tables (`[build_deps]`, `[stage]`, `[rust]`,
-//! `[deps]`, `[probes]`, `[probe_args]`, `[build]`, `[classify]`,
+//! `[[patch]]` -> stable tables (`[build_deps]`, `[rust]`, `[deps]`,
+//! `[probes]`, `[probe_args]`, `[build]`, `[classify]`,
 //! `[env]`). This module owns the parse + validation for the WHOLE
 //! file; downstream consumers project the relevant slice through
 //! tree.rs adapters (`SourcesToml`, `OverridesToml`, `PatchSeries`,
@@ -34,7 +34,6 @@ pub struct RecipeToml {
     pub sources: SourcesToml,
     pub patches: PatchSeriesRaw,
     pub build_deps: BuildDeps,
-    pub stage: StageRange,
     pub rust: Rust,
     pub deps: ExtraDeps,
     pub probes: Probes,
@@ -131,12 +130,6 @@ pub struct PatchSeriesRaw {
 pub struct BuildDeps {
     pub needed: Vec<String>,
     pub host_only: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StageRange {
-    pub min: Option<String>,
-    pub max: Option<String>,
 }
 
 /// `[rust].crate_type` -- force the rustcrate probe's output shape. `lib`/`bin`
@@ -356,9 +349,6 @@ struct RawRecipeToml {
     /// `[build_deps]`: sibling packages needed to build/link this recipe.
     #[serde(default)]
     build_deps: RawBuildDeps,
-    /// `[stage]`: bootstrap stage window this recipe may build in.
-    #[serde(default)]
-    stage: RawStage,
     /// `[rust]`: Rust crate build controls (crate_type, features,
     /// default_features, crate_overrides, dep_externs, cdylib).
     #[serde(default)]
@@ -508,17 +498,6 @@ struct RawBuildDeps {
     /// Build-time-only tools: in the sysroot (incl. dev via the merged pass) but never runtime Requires; the build-order edge relaxes on a dependency cycle (self-bootstrap). See docs/design/dependency-kinds.md.
     #[serde(default)]
     host_only: Vec<String>,
-}
-
-#[derive(Deserialize, JsonSchema, Default)]
-#[serde(deny_unknown_fields)]
-struct RawStage {
-    /// Lowest bootstrap stage this recipe may build in (stage0/stage1/stage2/native).
-    #[serde(default)]
-    min: Option<String>,
-    /// Highest bootstrap stage this recipe may build in (stage0/stage1/stage2/native).
-    #[serde(default)]
-    max: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -779,13 +758,6 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             return Err(Error::BuildDepsNameEmpty);
         }
     }
-    for which in [&raw.stage.min, &raw.stage.max] {
-        if let Some(s) = which.as_deref() {
-            if s.is_empty() {
-                return Err(Error::StageValueEmpty);
-            }
-        }
-    }
     if raw.build.timeout_secs == Some(0) {
         return Err(Error::BuildTimeoutZero);
     }
@@ -967,10 +939,6 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         build_deps: BuildDeps {
             needed: raw.build_deps.needed,
             host_only: raw.build_deps.host_only,
-        },
-        stage: StageRange {
-            min: raw.stage.min,
-            max: raw.stage.max,
         },
         rust: Rust {
             crate_overrides: raw
@@ -1872,7 +1840,7 @@ sha256 = "{SHA}"
     }
 
     #[test]
-    fn build_deps_and_stage_parse_in_recipe_file() {
+    fn build_deps_parse_in_recipe_file() {
         let (_td, root) = minimal_recipe_dir();
         write(
             &root.join("recipe.toml"),
@@ -1891,18 +1859,12 @@ sha256 = "{SHA}"
 [build_deps]
 needed = ["filesystem", "binutils"]
 host_only = ["autoconf"]
-
-[stage]
-min = "stage0"
-max = "stage2"
 "#
             ),
         );
         let r = parse_recipe(&root).unwrap();
         assert_eq!(r.build_deps.needed, vec!["filesystem", "binutils"]);
         assert_eq!(r.build_deps.host_only, vec!["autoconf"]);
-        assert_eq!(r.stage.min.as_deref(), Some("stage0"));
-        assert_eq!(r.stage.max.as_deref(), Some("stage2"));
     }
 
     #[test]
@@ -2428,7 +2390,7 @@ needed = ["gcc", ""]
     }
 
     #[test]
-    fn stage_empty_string_errors() {
+    fn retired_stage_table_rejected() {
         let (_td, root) = minimal_recipe_dir();
         write(
             &root.join("recipe.toml"),
@@ -2445,11 +2407,16 @@ url = "https://x/x.tar.gz"
 sha256 = "{SHA}"
 
 [stage]
-min = ""
+max = "stage0"
 "#
             ),
         );
-        assert!(matches!(parse_recipe(&root), Err(Error::StageValueEmpty)));
+        match parse_recipe(&root) {
+            Err(e @ Error::Parse { .. }) => {
+                assert!(e.to_string().contains("unknown field `stage`"), "{e}")
+            }
+            other => panic!("expected Parse error, got {other:?}"),
+        }
     }
 
     #[test]
@@ -3614,7 +3581,6 @@ path = "source"
             "source",
             "patch",
             "build_deps",
-            "stage",
             "rust",
             "deps",
             "probes",

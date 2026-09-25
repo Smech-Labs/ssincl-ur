@@ -5,6 +5,13 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 (recipe [stage] pin removed, maintainer-approved):
+contrib/recipe-schema.json regenerated with `make schema` (RawStage and
+the stage property gone); the recipe editor's section order in
+bundle.js drops "stage". The catalog view's per-registry stage_max
+column is the catalog concept and stays. Bundle is baked into the
+binary: needs a rebuild to go live. 403 tests green.
+
 2026-09-24 (run/job build layers removed, maintainer-approved): the build
 detail page's per-layer grid is one jobs table (renderBuildJobs, CSS
 .build-jobs / table.build-jobs-table); the failures call-out, job detail

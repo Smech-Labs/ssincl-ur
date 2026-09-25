@@ -4728,7 +4728,7 @@
       });
     }
     const order = [
-      "recipe", "source", "patch", "build_deps", "stage", "deps",
+      "recipe", "source", "patch", "build_deps", "deps",
       "probes", "probe_args", "build", "check", "classify", "env", "package",
     ];
     sections.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));

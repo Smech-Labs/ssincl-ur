@@ -1,15 +1,13 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use autobuilder_core::{
-    BuildDeps as CoreBuildDeps, RecipeToml as CoreRecipeToml,
-    StageRange as CoreStage, UpstreamTree, parse_recipe,
+    BuildDeps as CoreBuildDeps, RecipeToml as CoreRecipeToml, UpstreamTree, parse_recipe,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Stage};
+use crate::Error;
 
 /// An Ur Project package name (matches the `name` field of a produced
 /// manifest). Newtyped so misuse in API positions is a type error
@@ -37,7 +35,7 @@ impl From<&str> for RecipeName {
 }
 
 /// autobuilder-deps' view of a parsed `recipe.toml` -- a recipe's
-/// identity card plus the build/stage blocks the DAG needs.
+/// identity card plus the build-deps block the DAG needs.
 ///
 /// The unified parser lives in autobuilder-core
 /// ([`autobuilder_core::RecipeToml`]); this struct is the slice
@@ -48,7 +46,6 @@ impl From<&str> for RecipeName {
 pub struct RecipeToml {
     pub recipe: RecipeHeader,
     pub build_deps: RecipeBuildDeps,
-    pub stage: RecipeStage,
 }
 
 #[derive(Debug, Clone)]
@@ -73,12 +70,6 @@ pub struct RecipeBuildDeps {
     pub host_only: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct RecipeStage {
-    pub min: Option<String>,
-    pub max: Option<String>,
-}
-
 impl From<CoreRecipeToml> for RecipeToml {
     fn from(r: CoreRecipeToml) -> Self {
         let core_release: u64 = r.recipe.release.into();
@@ -91,7 +82,6 @@ impl From<CoreRecipeToml> for RecipeToml {
                 license_hint: r.recipe.license_hint,
             },
             build_deps: RecipeBuildDeps::from(r.build_deps),
-            stage: RecipeStage::from(r.stage),
         }
     }
 }
@@ -105,15 +95,6 @@ impl From<CoreBuildDeps> for RecipeBuildDeps {
     }
 }
 
-impl From<CoreStage> for RecipeStage {
-    fn from(s: CoreStage) -> Self {
-        RecipeStage {
-            min: s.min,
-            max: s.max,
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct RecipeRef {
     pub name: RecipeName,
@@ -123,8 +104,6 @@ pub struct RecipeRef {
     pub tree: UpstreamTree,
     pub build_deps_needed: Vec<RecipeName>,
     pub build_deps_host_only: Vec<RecipeName>,
-    pub stage_min: Stage,
-    pub stage_max: Stage,
 }
 
 #[derive(Debug)]
@@ -172,18 +151,16 @@ pub struct RegistryHeader {
     /// every save.
     #[serde(default)]
     pub require_pins: bool,
-    /// Name of a recipe that must appear in every non-stage-0
-    /// recipe's effective `[build_deps]` closure. Typically
+    /// Name of a recipe that must appear in every recipe's
+    /// effective `[build_deps]` closure. Typically
     /// `"filesystem"` for Ur Project registries -- catches the
-    /// failure mode where a non-bootstrap recipe with
+    /// failure mode where a recipe with
     /// `needed = []` (or with deps that don't transitively reach
     /// the FHS skeleton) silently ships pkg-meta that fabricates
     /// `/usr/bin` etc. as fresh dirs and conflicts at compose
     /// time. The assertion runs at registry-load and is exempt
-    /// for the named recipe itself (self-exclusion) and for
-    /// recipes whose `stage_max == stage0` (they only ever build
-    /// against the seed sysroot, never against the registry's
-    /// outputs). `None` disables the check, suitable for
+    /// for the named recipe itself (self-exclusion). `None`
+    /// disables the check, suitable for
     /// scratch / test registries.
     ///
     /// The mechanism reads this string from the registry; the
@@ -270,7 +247,7 @@ fn map_core_error(e: autobuilder_core::Error, recipe_toml: &Path) -> Error {
 /// `[[recipe]]` entry:
 ///
 /// 1. Loads `<entry.path>/recipe.toml` for canonical identity and
-///    `[build_deps]` / `[stage]`.
+///    `[build_deps]`.
 /// 2. Loads the source tree via `autobuilder_core::UpstreamTree::load`
 ///    (so the caller can pass it to autobuilder-core).
 /// 3. If the entry carries a `version` pin, cross-checks against
@@ -378,17 +355,6 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
             }
         }
 
-        let stage_min = parse_stage(
-            recipe_toml.stage.min.as_deref(),
-            Stage::MIN_DEFAULT,
-            &recipe_toml.recipe.name,
-        )?;
-        let stage_max = parse_stage(
-            recipe_toml.stage.max.as_deref(),
-            Stage::MAX_DEFAULT,
-            &recipe_toml.recipe.name,
-        )?;
-
         let build_deps_needed = recipe_toml
             .build_deps
             .needed
@@ -412,8 +378,6 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
                 tree,
                 build_deps_needed,
                 build_deps_host_only,
-                stage_min,
-                stage_max,
             },
         );
     }
@@ -526,13 +490,6 @@ pub fn load_sets(registry: &Registry) -> Result<LoadedSets, Error> {
     Ok(LoadedSets { sets: defs, warnings })
 }
 
-/// A recipe pinned to `stage_max == stage0` builds only against the seed
-/// sysroot, never against the registry's own outputs. Both closure
-/// assertions exempt such recipes, for that one reason.
-fn builds_only_against_seed(r: &RecipeRef) -> bool {
-    r.stage_max == Stage::Stage0
-}
-
 /// Caches resolver results for the length of one [`check_closed`] sweep.
 /// Every recipe's closure re-asks for the same popular deps, and a real
 /// resolver runs a full install-closure per call.
@@ -574,9 +531,8 @@ fn direct_deps(r: &RecipeRef) -> impl Iterator<Item = &RecipeName> {
         .chain(r.build_deps_host_only.iter())
 }
 
-/// Assert that every non-bootstrap recipe's build-dep closure reaches
-/// `required`. Exempt: `required` itself (it cannot depend on itself),
-/// and recipes that build only against the seed.
+/// Assert that every recipe's build-dep closure reaches `required`.
+/// Exempt: `required` itself (it cannot depend on itself).
 ///
 /// "Which recipes reach `required`" is one property of the whole graph,
 /// so this is a single reverse-reachability pass out from `required`
@@ -620,7 +576,7 @@ fn check_required_in_closure(
 
     let mut offenders: Vec<&str> = recipes
         .values()
-        .filter(|r| r.name != required && !builds_only_against_seed(r))
+        .filter(|r| r.name != required)
         .filter(|r| !reaches.contains(&r.name))
         .map(|r| r.name.0.as_str())
         .collect();
@@ -632,19 +588,6 @@ fn check_required_in_closure(
         });
     }
     Ok(())
-}
-
-/// Parse an optional `[stage]` bound, defaulting when absent. Builds
-/// `StageUnknown` with the recipe name already in it; `Stage::from_str`
-/// alone cannot know which recipe it is parsing for.
-fn parse_stage(value: Option<&str>, default: Stage, recipe: &str) -> Result<Stage, Error> {
-    match value {
-        Some(s) => Stage::from_str(s).map_err(|_| Error::StageUnknown {
-            recipe: recipe.to_string(),
-            value: s.to_string(),
-        }),
-        None => Ok(default),
-    }
 }
 
 /// Expand a single recipe's `[build_deps]` into the full transitive
@@ -714,11 +657,6 @@ pub fn closure(
 /// invariant is only that the *name* is producible from within the
 /// subset.
 ///
-/// Recipes whose `stage_max == stage0` are exempt as subjects: they
-/// build only against the seed sysroot and are never expected to be
-/// closed under the registry's own outputs (symmetric with the
-/// `required_in_closure` exemption in [`load`]).
-///
 /// Returns `Ok(())` when closed. On violation returns
 /// [`Error::ClosureEscape`] listing every `consuming-recipe -> escaping
 /// manifest` pair, sorted and deduplicated for deterministic output.
@@ -728,9 +666,6 @@ pub fn check_closed(registry: &Registry, resolver: &dyn ClosureResolver) -> Resu
     let produced: BTreeSet<&str> = registry.recipes.keys().map(|n| n.0.as_str()).collect();
     let mut escapes: Vec<String> = Vec::new();
     for r in registry.recipes.values() {
-        if builds_only_against_seed(r) {
-            continue;
-        }
         for m in closure(registry, &r.name, &memo)? {
             if !produced.contains(m.name.as_str()) {
                 escapes.push(format!(

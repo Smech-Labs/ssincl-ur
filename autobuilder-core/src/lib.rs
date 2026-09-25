@@ -51,7 +51,7 @@ pub use probe::{BuildEnv, Probe, detect_libdir};
 pub use probe_policy::{PolicyError, ProbePolicy};
 pub use recipe::{
     BuildDeps, BuildSection, CdylibNaming, CheckSection, ExtraDeps, PatchEntryRaw,
-    PatchSeriesRaw, Probes, RecipeHeader, RecipeToml, RustCrateType, StageRange, parse_recipe,
+    PatchSeriesRaw, Probes, RecipeHeader, RecipeToml, RustCrateType, parse_recipe,
     parse_recipe_text, patch_series_for_apply, recipe_schema_json,
 };
 pub use repro_delta::repro_delta;

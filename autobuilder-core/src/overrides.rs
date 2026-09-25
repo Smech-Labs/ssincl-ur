@@ -5,8 +5,8 @@
 //! parse the build pipeline (`pipeline.rs`, `probe.rs`,
 //! `classify_outputs`, ...) cares about: extra runtime deps, env
 //! overrides, classify rules, probe args, disabled probes, build
-//! knobs, plus the `[build_deps]` / `[stage]` blocks that
-//! `autobuilder-deps` consumes.
+//! knobs, plus the `[build_deps]` block that `autobuilder-deps`
+//! consumes.
 //!
 //! The shape mirrors the previous `overrides.toml`-derived struct so
 //! existing pipeline call-sites keep compiling -- the parser
@@ -99,13 +99,6 @@ pub struct BuildDepsOverrides {
     pub host_only: Vec<String>,
 }
 
-/// `[stage]` shape. Either bound may be absent.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StageOverrides {
-    pub min: Option<String>,
-    pub max: Option<String>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverridesToml {
     pub extra_requires: Vec<String>,
@@ -136,7 +129,6 @@ pub struct OverridesToml {
     pub rust_crate_type: Option<RustCrateType>,
     pub classify: ClassifyOverrides,
     pub build_deps: BuildDepsOverrides,
-    pub stage: StageOverrides,
     pub build: BuildOverrides,
     pub check: CheckOverrides,
     /// `[package].exclude` -- glob list of staged paths to prune from
@@ -171,10 +163,6 @@ impl OverridesToml {
             build_deps: BuildDepsOverrides {
                 needed: recipe.build_deps.needed.clone(),
                 host_only: recipe.build_deps.host_only.clone(),
-            },
-            stage: StageOverrides {
-                min: recipe.stage.min.clone(),
-                max: recipe.stage.max.clone(),
             },
             build: BuildOverrides {
                 serial: recipe.build.serial,

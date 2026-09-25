@@ -15,7 +15,7 @@ use crate::sources::SourcesToml;
 ///
 /// `overrides` is the pipeline-facing projection of `recipe.tables`
 /// (`[deps]`, `[probes]`, `[probe_args]`, `[build]`, `[classify]`,
-/// `[env]`, `[build_deps]`, `[stage]`). `patches` is the
+/// `[env]`, `[build_deps]`). `patches` is the
 /// `autobuilder-patch::PatchSeries` projection of `[[patch]]`.
 ///
 /// `overrides.lua` is captured as the raw script source. Wrapping it

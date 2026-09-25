@@ -4,6 +4,12 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 (recipe [stage] pin removed, maintainer-approved):
+build_scratch_recipe_ref no longer parses stage.min/max into the
+RecipeRef (autobuilder-deps dropped the fields and Stage). The [stage]
+blocks in the api/event_bus/scheduler/worker_pipeline test recipes are
+gone -- they would now fail the parse. 904 tests green.
+
 2026-09-24 (run/job build layers removed, maintainer-approved): layers only
 ever meant something for whole-registry dispatch, removed earlier today;
 every run since has been one job in layer 0. LayerExecutor is now

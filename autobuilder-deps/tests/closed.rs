@@ -4,14 +4,10 @@
 //! manifests whose `name` names no registry recipe (i.e. the resolver
 //! dragged in a seed-only package).
 
-use autobuilder_deps::{Error, RecipeRef, Stage, check_closed};
+use autobuilder_deps::{Error, check_closed};
 
 mod common;
 use common::{StubResolver, manifest, recipe, registry};
-
-fn recipe_staged(name: &str, needed: &[&str], host: &[&str], stage_max: Stage) -> RecipeRef {
-    common::recipe_staged(name, needed, host, Stage::MIN_DEFAULT, stage_max)
-}
 
 #[test]
 fn empty_registry_is_closed() {
@@ -86,20 +82,6 @@ fn subpackage_of_registry_recipe_is_not_an_escape() {
         ],
     )]);
     assert!(check_closed(&r, &resolver).is_ok());
-}
-
-#[test]
-fn stage0_recipe_is_exempt_as_subject() {
-    // A pure-seed recipe (stage_max == stage0) builds only against the
-    // seed sysroot; its closure resolving to a non-registry manifest is
-    // expected, not an escape.
-    let r = registry(vec![recipe_staged("seedy", &["m4"], &[], Stage::Stage0)]);
-    let resolver = StubResolver::new(vec![(
-        "m4",
-        vec![manifest("libseed", "lib", "9.0", 1)],
-    )]);
-    let out = check_closed(&r, &resolver);
-    assert!(out.is_ok(), "stage0 recipe should be exempt, got {out:?}");
 }
 
 #[test]

@@ -581,9 +581,9 @@ fn build_manifest_and_payload(
 }
 
 /// Build an owned `RecipeRef` for scratch dispatch from a recipe
-/// directory on disk. Reads `recipe.toml` for identity + build_deps
-/// + stage, and `autobuilder_core::UpstreamTree::load` for the
-/// source tree the pipeline consumes.
+/// directory on disk. Reads `recipe.toml` for identity + build_deps,
+/// and `autobuilder_core::UpstreamTree::load` for the source tree the
+/// pipeline consumes.
 ///
 /// No cross-checks against a registry pin (there is no registry
 /// in the scratch path). The recipe must declare its own n-v-r in
@@ -591,7 +591,7 @@ fn build_manifest_and_payload(
 fn build_scratch_recipe_ref(
     recipe_dir: &Path,
 ) -> Result<autobuilder_deps::RecipeRef, Error> {
-    use autobuilder_deps::{RecipeName, RecipeRef, Stage, read_recipe_toml};
+    use autobuilder_deps::{RecipeName, RecipeRef, read_recipe_toml};
 
     let recipe_toml = read_recipe_toml(recipe_dir).map_err(|e| Error::Publish {
         message: format!("scratch: {e}"),
@@ -612,27 +612,6 @@ fn build_scratch_recipe_ref(
     }
     let primary_sha = tree.sources.sources[0].sha256.clone();
 
-    let stage_min = recipe_toml
-        .stage
-        .min
-        .as_deref()
-        .map(|s| s.parse::<Stage>())
-        .transpose()
-        .map_err(|e| Error::Publish {
-            message: format!("scratch: stage.min parse: {e}"),
-        })?
-        .unwrap_or(Stage::MIN_DEFAULT);
-    let stage_max = recipe_toml
-        .stage
-        .max
-        .as_deref()
-        .map(|s| s.parse::<Stage>())
-        .transpose()
-        .map_err(|e| Error::Publish {
-            message: format!("scratch: stage.max parse: {e}"),
-        })?
-        .unwrap_or(Stage::MAX_DEFAULT);
-
     Ok(RecipeRef {
         name: RecipeName::from(recipe_toml.recipe.name.as_str()),
         version: recipe_toml.recipe.version,
@@ -651,8 +630,6 @@ fn build_scratch_recipe_ref(
             .iter()
             .map(|s| RecipeName::from(s.as_str()))
             .collect(),
-        stage_min,
-        stage_max,
     })
 }
 

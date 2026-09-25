@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::Path;
 
-use autobuilder_deps::{Error, RecipeName, Stage, load, read_recipe_toml};
+use autobuilder_deps::{Error, RecipeName, load, read_recipe_toml};
 use tempfile::TempDir;
 
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -23,8 +23,7 @@ fn write(path: &Path, body: &str) {
 
 /// Write a recipe directory at `recipes/<name>/` with a single
 /// `recipe.toml` containing [recipe] + a primary [[source]].
-/// `recipe_extra` is appended (e.g. `[build_deps]` / `[stage]`
-/// blocks).
+/// `recipe_extra` is appended (e.g. a `[build_deps]` block).
 fn write_recipe(root: &Path, name: &str, version: &str, sha256: &str, recipe_extra: &str) {
     let dir = root.join("recipes").join(name);
     write(
@@ -51,7 +50,7 @@ fn write_registry(root: &Path, manifest: &str) {
 }
 
 #[test]
-fn happy_path_with_deps_and_stage() {
+fn happy_path_with_deps() {
     let td = TempDir::new().unwrap();
     let root = td.path();
 
@@ -83,9 +82,6 @@ sha256 = "{SHA_B}"
         r#"
 [build_deps]
 needed = []
-
-[stage]
-min = "stage0"
 "#,
     );
     write_recipe(
@@ -108,15 +104,11 @@ host_only = ["autoconf"]
     assert_eq!(m4.release, 1);
     assert_eq!(m4.sha256, SHA_A);
     assert!(m4.build_deps_needed.is_empty());
-    assert_eq!(m4.stage_min, Stage::Stage0);
-    assert_eq!(m4.stage_max, Stage::MAX_DEFAULT);
 
     let make = registry.recipes.get(&RecipeName::from("make")).unwrap();
     assert_eq!(make.version, "4.4.1");
     assert_eq!(make.build_deps_needed, vec![RecipeName::from("m4")]);
     assert_eq!(make.build_deps_host_only, vec![RecipeName::from("autoconf")]);
-    assert_eq!(make.stage_min, Stage::MIN_DEFAULT);
-    assert_eq!(make.stage_max, Stage::MAX_DEFAULT);
 }
 
 #[test]
@@ -498,7 +490,7 @@ unpack_to = "."
 }
 
 #[test]
-fn unknown_stage_min_value_errors_with_recipe_name() {
+fn retired_stage_table_fails_the_load() {
     let td = TempDir::new().unwrap();
     let root = td.path();
     write_registry(
@@ -518,48 +510,14 @@ path = "recipes/m4"
         SHA_A,
         r#"
 [stage]
-min = "prod"
+max = "stage0"
 "#,
     );
     match load(root) {
-        Err(Error::StageUnknown { recipe, value }) => {
-            assert_eq!(recipe, "m4");
-            assert_eq!(value, "prod");
+        Err(e @ Error::Parse { .. }) => {
+            assert!(e.to_string().contains("unknown field `stage`"), "{e}")
         }
-        other => panic!("expected StageUnknown, got {other:?}"),
-    }
-}
-
-#[test]
-fn unknown_stage_max_value_errors_with_recipe_name() {
-    let td = TempDir::new().unwrap();
-    let root = td.path();
-    write_registry(
-        root,
-        r#"
-[registry]
-name = "x"
-
-[[recipe]]
-path = "recipes/m4"
-"#,
-    );
-    write_recipe(
-        root,
-        "m4",
-        "1.4.21",
-        SHA_A,
-        r#"
-[stage]
-max = "wishful"
-"#,
-    );
-    match load(root) {
-        Err(Error::StageUnknown { recipe, value }) => {
-            assert_eq!(recipe, "m4");
-            assert_eq!(value, "wishful");
-        }
-        other => panic!("expected StageUnknown on max, got {other:?}"),
+        other => panic!("expected Parse, got {other:?}"),
     }
 }
 
@@ -818,41 +776,6 @@ path = "recipes/filesystem"
 "#,
     );
     write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
-    load(root).unwrap();
-}
-
-#[test]
-fn required_in_closure_exempts_stage0_max_recipes() {
-    // A pure-bootstrap recipe (stage_max == stage0) builds against
-    // the seed sysroot exclusively; the seed provides the FHS
-    // skeleton, so the recipe needn't declare it in needed.
-    let td = TempDir::new().unwrap();
-    let root = td.path();
-    write_registry(
-        root,
-        r#"
-[registry]
-name = "bootstrap-exempt"
-required_in_closure = "filesystem"
-
-[[recipe]]
-path = "recipes/filesystem"
-
-[[recipe]]
-path = "recipes/seedtool"
-"#,
-    );
-    write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
-    write_recipe(
-        root,
-        "seedtool",
-        "1.0.0",
-        SHA_B,
-        r#"
-[stage]
-max = "stage0"
-"#,
-    );
     load(root).unwrap();
 }
 

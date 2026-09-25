@@ -9,11 +9,9 @@ use std::path::{Path, PathBuf};
 
 use autobuilder_core::{
     BuildDeps, BuildSection, ExtraDeps, OverridesToml, PatchSeriesRaw, Probes, RecipeHeader,
-    RecipeToml, SourcesToml, StageRange, UpstreamTree,
+    RecipeToml, SourcesToml, UpstreamTree,
 };
-use autobuilder_deps::{
-    RecipeName, RecipeRef, Registry, RegistryHeader, RegistryToml, Stage,
-};
+use autobuilder_deps::{RecipeName, RecipeRef, Registry, RegistryHeader, RegistryToml};
 use autobuilder_patch::PatchSeries;
 use pkg_format::{
     Capability, Deps, Drops, License, Manifest, Meta, MultiInstallable, PackageHeader, PayloadRef,
@@ -36,7 +34,6 @@ fn stub_tree(name: &str) -> UpstreamTree {
         sources: SourcesToml::default(),
         patches: PatchSeriesRaw::default(),
         build_deps: BuildDeps::default(),
-        stage: StageRange::default(),
         rust: Default::default(),
         deps: ExtraDeps::default(),
         probes: Probes {
@@ -70,8 +67,6 @@ fn recipe(name: &str, needed: &[&str]) -> RecipeRef {
         tree: stub_tree(name),
         build_deps_needed: needed.iter().map(|s| RecipeName::from(*s)).collect(),
         build_deps_host_only: Vec::new(),
-        stage_min: Stage::MIN_DEFAULT,
-        stage_max: Stage::MAX_DEFAULT,
     }
 }
 

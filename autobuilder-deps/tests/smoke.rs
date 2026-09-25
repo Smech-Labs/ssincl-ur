@@ -2,36 +2,7 @@
 //! Real closure / load behavior is exercised in `tests/closure.rs`,
 //! `tests/closed.rs`, and `tests/load.rs`.
 
-use std::str::FromStr;
-
-use autobuilder_deps::{Error, ManifestRef, RecipeName, Stage};
-
-#[test]
-fn stage_round_trips_via_string() {
-    for s in ["stage0", "stage1", "stage2", "native"] {
-        let parsed = Stage::from_str(s).unwrap();
-        assert_eq!(parsed.to_string(), s);
-    }
-}
-
-#[test]
-fn stage_total_order_matches_bootstrap_chain() {
-    assert!(Stage::Stage0 < Stage::Stage1);
-    assert!(Stage::Stage1 < Stage::Stage2);
-    assert!(Stage::Stage2 < Stage::Native);
-}
-
-#[test]
-fn stage_defaults_widest_possible_range() {
-    assert_eq!(Stage::MIN_DEFAULT, Stage::Stage0);
-    assert_eq!(Stage::MAX_DEFAULT, Stage::Native);
-}
-
-#[test]
-fn stage_unknown_value_errors() {
-    let err = Stage::from_str("prod").unwrap_err();
-    assert!(matches!(err, Error::StageUnknown { .. }));
-}
+use autobuilder_deps::{ManifestRef, RecipeName};
 
 #[test]
 fn recipe_name_round_trips() {

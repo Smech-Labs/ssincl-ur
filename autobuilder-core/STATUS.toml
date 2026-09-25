@@ -4,6 +4,16 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 ([stage] recipe table removed, maintainer-approved): the
+per-recipe stage_min/stage_max pin is gone -- the bootstrap is ordered by
+distro rounds (docs/design/bootstrap-rebuild.md), no live recipe set it,
+and its last consumer (autobuilder-deps' stage0 closure exemptions) is
+removed alongside. Removed: RecipeToml.stage, pub StageRange (and its
+lib.rs re-export), RawStage, Error::StageValueEmpty, OverridesToml.stage
+and StageOverrides. A recipe still carrying [stage] now fails the parse
+as an unknown field, like [abi]; retired_stage_table_rejected pins that.
+stage_empty_string_errors is deleted. 597 tests green.
+
 2026-09-24 (Probe::owned_files removed, maintainer decision): the trait
 method is gone, along with PathPattern (its only type) and the lib.rs
 re-export. Nothing read it after [probes] allow_multiple was removed. All 14

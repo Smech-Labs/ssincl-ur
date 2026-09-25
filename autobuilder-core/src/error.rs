@@ -137,9 +137,6 @@ pub enum Error {
     #[error("recipe.toml: [build_deps] entry is empty")]
     BuildDepsNameEmpty,
 
-    #[error("recipe.toml: [stage] bound is empty")]
-    StageValueEmpty,
-
     #[error("recipe.toml: [build].timeout_secs must be greater than zero")]
     BuildTimeoutZero,
 

@@ -10,11 +10,11 @@ use std::path::PathBuf;
 
 use autobuilder_core::{
     BuildDeps, BuildSection, ExtraDeps, OverridesToml, PatchSeriesRaw, Probes, RecipeHeader,
-    RecipeToml, SourcesToml, StageRange, UpstreamTree,
+    RecipeToml, SourcesToml, UpstreamTree,
 };
 use autobuilder_deps::{
     ClosureResolver, Error, ManifestRef, RecipeName, RecipeRef, Registry, RegistryHeader,
-    RegistryToml, Stage,
+    RegistryToml,
 };
 use autobuilder_patch::PatchSeries;
 
@@ -38,7 +38,6 @@ pub fn stub_tree(root: &str, name: &str) -> UpstreamTree {
         sources: SourcesToml::default(),
         patches: PatchSeriesRaw::default(),
         build_deps: BuildDeps::default(),
-        stage: StageRange::default(),
         rust: Default::default(),
         deps: ExtraDeps::default(),
         probes: Probes {
@@ -67,13 +66,7 @@ pub fn stub_tree(root: &str, name: &str) -> UpstreamTree {
 /// The struct literal lives here so a new field on `RecipeRef` is a
 /// one-file edit rather than the five-file sweep STATUS.toml records
 /// for `release` and `required_in_closure`.
-pub fn recipe_staged(
-    name: &str,
-    needed: &[&str],
-    host_only: &[&str],
-    stage_min: Stage,
-    stage_max: Stage,
-) -> RecipeRef {
+pub fn recipe(name: &str, needed: &[&str], host_only: &[&str]) -> RecipeRef {
     RecipeRef {
         name: name.into(),
         version: "1.0".into(),
@@ -82,22 +75,10 @@ pub fn recipe_staged(
         tree: stub_tree(&format!("/tmp/{name}"), name),
         build_deps_needed: needed.iter().map(|s| (*s).into()).collect(),
         build_deps_host_only: host_only.iter().map(|s| (*s).into()).collect(),
-        stage_min,
-        stage_max,
     }
 }
 
-pub fn recipe(name: &str, needed: &[&str], host_only: &[&str]) -> RecipeRef {
-    recipe_staged(
-        name,
-        needed,
-        host_only,
-        Stage::MIN_DEFAULT,
-        Stage::MAX_DEFAULT,
-    )
-}
-
-/// In-memory `Registry` over `recipes`. Same reason as `recipe_staged`:
+/// In-memory `Registry` over `recipes`. Same reason as `recipe`:
 /// one `RegistryHeader` literal instead of five. No test asserts on the
 /// header fields, so they are fixed stubs.
 pub fn registry(recipes: Vec<RecipeRef>) -> Registry {

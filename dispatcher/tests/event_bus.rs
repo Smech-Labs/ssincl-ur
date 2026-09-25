@@ -58,9 +58,6 @@ unpack_to = "."
 
 [build_deps]
 needed = [{needed}]
-
-[stage]
-min = "stage0"
 "#
             ),
         );

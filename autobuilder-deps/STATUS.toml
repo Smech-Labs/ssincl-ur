@@ -4,6 +4,19 @@ spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
 last_updated = "2026-09-24"
 notes = """
+2026-09-24 (recipe [stage] pin removed, maintainer-approved): public API
+removal from an api_stable crate. Removed pub items: enum Stage (the
+whole stage.rs), RecipeStage, RecipeToml.stage, RecipeRef.stage_min /
+stage_max, Error::StageUnknown; private parse_stage and
+builds_only_against_seed. check_required_in_closure and check_closed no
+longer exempt stage_max == stage0 recipes -- every recipe except the
+required_in_closure recipe itself is now a subject. Consumers updated
+in the same change: dispatcher (scratch RecipeRef, closed_check test).
+A recipe carrying [stage] fails load() as Error::Parse (unknown field
+`stage`); retired_stage_table_fails_the_load replaces the two
+unknown_stage_* tests. The four Stage smoke tests, the stage0 closed
+and required_in_closure exemption tests are deleted. 59 tests green.
+
 2026-09-24 (order()/BuildOrder removed, maintainer-approved): the
 whole-registry build path is gone, and with it this crate's ordering
 API. Removed pub items: fn order, struct BuildOrder, and the Error
