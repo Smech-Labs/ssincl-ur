@@ -403,19 +403,42 @@ Every propagated rebuild is visible end-to-end:
 
 The policy above is provider-agnostic. The Ur Project realizes it in the
 `designer` closure + convergence model, with two deliberate divergences
-from the abstract description; they are recorded here because the docs
-are authoritative.
+from the abstract description, plus the level-triggered reconciler
+that backs them up. They are recorded here because the docs are
+authoritative.
 
 1. **The trigger fires in designer, not the dispatcher.** When a build
    in a designer closure passes, designer (`runner.rs::cascade_abi_rebuilds`)
    diffs the new build's `Provides[soname]` against the previously-promoted
    build's, and on a dropped soname calls `autobuilder_rebuild::propagate`
    over a concrete `ReverseDepIndex` (`designer/src/abi_index.rs`, a walk of
-   the canonical stage repo's `pkg-meta`). Each affected consumer recipe is
-   `redo`-seeded into the *same* closure (release-bumped) so it rebuilds
+   stage-repo `pkg-meta` at each recipe's current N-V-R). Each affected
+   consumer recipe is `redo`-seeded into the *same* closure (release-bumped)
+   so it rebuilds
    against the new ABI via the closure store and is reviewed before anything
    promotes. The seeded target records the linkage as
    `upstream = "abi-rebuild-of: <dep>@<ver>"`.
+
+   Every input resolves through the **closure's own registry**, never the
+   instance-wide default:
+   - The previous build is read from that registry's stage-repo overlay
+     (its own repo, then its floor chain).
+   - Consumers are indexed across its own repo **and every repo layered
+     over it**, since a library's consumers sit at or above it, never
+     below.
+   - Consumer recipes are cloned from that registry's recipe root.
+
+   A closure promotes into one registry, so a consumer that lives in another
+   registry cannot be seeded into it. The cascade logs it, and the
+   soname-drop gate below holds the provider until the consumer has been
+   rebuilt in its own registry.
+
+   The single global stage root broke this silently. It names only the
+   default registry's repo, so a Common provider found no previous build
+   there and every soname drop read as an addition. That is how
+   accountsservice 26.27.3 dropped `libaccountsservice.so.0` and promoted
+   alone (2026-09-24), stranding gdm and gnome-control-center until
+   `pkg upgrade` stopped resolving.
 
 2. **The promotion gate lives in `designer/promote.rs`, not
    signing-farm-controller**, because in this model "promotion" is a
@@ -428,6 +451,16 @@ are authoritative.
      of its in-closure dependents is `Accepted` (the operator sees the
      blocking list). Accepting the dependency last **flushes the whole set
      to canonical atomically**.
+   - A candidate that drops a soname some *published* package still links
+     is **refused outright** (`promote::refuse_on_stranded_soname_consumers`)
+     unless another package still provides that soname or the consumer lands
+     in the same step. This is the upward check the rustlib gate already
+     made (see "The promotion gate" under Rust), now applied to sonames. The
+     in-closure rule above only sees dependents the cascade seeded; this one
+     reads the stage repos directly (the target's overlay plus every repo
+     layered over it), so it holds even when the cascade never ran or could
+     not seed. It walks the repos only when the candidate actually drops a
+     soname.
    - `--abi-override <reason>` deliberately strands a dropped consumer.
 
    The `Accepted`-but-not-flushed gap this cascade opens is generalised by
@@ -436,6 +469,26 @@ are authoritative.
    operator flushes the batch explicitly. The cascade rules above are
    unchanged under stage mode -- they still gate acceptance, and a flush
    still orders dependencies before their consumers.
+
+3. **`bump-watcher` is the level-triggered safety net.** It re-derives
+   drift from the published winner set every pass and seeds a
+   release-bumped rebuild of each stranded consumer into its layer's
+   `<registry>-bumps` closure. Each (consumer, provider, provider N-V-R)
+   is seeded once and skipped after that. A seed that cannot land would
+   otherwise go silent, so a skipped consumer whose seed is more than six
+   hours old and whose target is `blocked` or `abandoned` is reported with
+   a `STUCK:` note. It is never re-seeded: an abandon is usually a repair
+   made elsewhere, and a second redo of a blocked target lands on the same
+   block.
+
+   A seed can only stick if something holds it, and one thing did:
+   designer's closure pins. A member keeps pinning its own N-V-R until it
+   stops contributing to the overlay, and a member that is not promoted
+   used to keep contributing forever. When a closure's own copy of the
+   provider failed to build but the same N-V-R shipped from another
+   closure, every seeded consumer waited on a store build that would never
+   arrive. A member whose exact N-V-R is the stage repo's current build now
+   defers to base (`reap::overlay_contribution`).
 
 **Why a release bump, and why convergence does the actual repair.**
 Convergence (`dispatcher/src/convergence.rs`) keys on N-V-R presence and
