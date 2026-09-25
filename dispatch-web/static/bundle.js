@@ -18302,10 +18302,17 @@
               disabled: !canEdit || hasPending() || null,
               title: hasPending() ? "apply or discard the pending changes first" : null,
               onclick: async () => {
+                // Best-effort: an unreachable designer just skips the warning.
+                const designerDefault = isReg
+                  ? await apiGet("/designer/v1/healthz").then((r) => r && r.registry, () => null)
+                  : null;
                 const ok = await modalConfirm({
                   title: `delete ${isReg ? "registry" : "repo"} ${name}?`,
                   message:
-                    "Removed from the live topology. Refused while anything still realizes, consumes or floors on it.",
+                    "Removed from the live topology. Refused while anything still realizes, consumes or floors on it." +
+                    (designerDefault === name
+                      ? ` ${name} is the designer's default registry: closures that name no registry move to the only remaining registry, or are refused until they name one.`
+                      : ""),
                   confirmLabel: "delete",
                   danger: true,
                 });
