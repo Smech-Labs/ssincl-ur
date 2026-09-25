@@ -147,6 +147,48 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
     Ok(())
 }
 
+/// A `type = "pins"` composition: the closure written as a pins file, and
+/// nothing materialized. See docs/design/images.md, "`pins`".
+#[allow(clippy::too_many_arguments)]
+fn pins(
+    ctx: &Ctx,
+    name: &str,
+    output: std::path::PathBuf,
+    specs: &[String],
+    trust_key: &[String],
+    dry_run: bool,
+    sbom_formats: &[String],
+    licenses: bool,
+) -> Result<(), Error> {
+    use crate::common::offline_pins::{sanitize, PinsFile};
+    let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
+    let trusted = parse_keys(trust_key)?;
+    let closure = resolve_closure(ctx, &heads, specs, &crate::common::repo_labels(ctx))?;
+    print_closure(&closure, ctx, &output)?;
+    if dry_run {
+        return Ok(());
+    }
+    let repo_idx = closure_index(ctx, &heads, &closure)?;
+    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
+    // Nothing is extracted, so this is the only place a signature is checked.
+    // A digest list from manifests nobody verified would vouch for bytes an
+    // image of the same closure would have refused.
+    let manifests: Vec<pkg_format::Manifest> = sbom.iter().map(|(_, m)| m.clone()).collect();
+    super::offline::verify_manifests(&manifests, &trusted)?;
+    let repos = ctx.configured.iter().map(|r| r.name.clone()).collect();
+    let pins = PinsFile::from_installed(sanitize(name), repos, &manifests);
+    std::fs::write(&output, pins.to_toml()?).map_err(|source| Error::Io {
+        path: output.clone(),
+        source,
+    })?;
+    if !ctx.json {
+        println!("composed pins: {} ({} subpkg(s))", output.display(), pins.installed.len());
+    }
+    crate::cmd::sbom::emit(ctx, sbom_formats, "pins", &output, &sbom)?;
+    crate::cmd::sbom::emit_licenses(ctx, licenses, "pins", &output, &sbom)?;
+    Ok(())
+}
+
 pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
     let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
     let trusted = parse_keys(&args.trust_key)?;
@@ -608,6 +650,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
         Kind::Slice => "erofs",
         Kind::Fhs => "root",
         Kind::Pkgtar => "pkgtar",
+        Kind::Pins => "pins.toml",
     };
     // A device target publishes no file, so it takes the place of the output
     // path entirely rather than defaulting one beside the descriptor -- which
@@ -789,6 +832,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 licenses: args.licenses,
             },
         ),
+        Kind::Pins => pins(ctx, &name, output, &closure, &trust_key, args.dry_run, &args.sbom, args.licenses),
         // pkgtar is `pkg bundle create`, which needs a --tuf-dir this
         // descriptor has no field for. Refused by name rather than composed
         // into something else.

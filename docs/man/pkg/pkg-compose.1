@@ -226,7 +226,7 @@ trust_key = "543df494...9bb4"
 needed = ["+sys", "openssh/server"]
 .EE
 .PP
-.BR [composition].type " -- " slice ", " disk ", " oci ", " pkgtar " or " fhs
+.BR [composition].type " -- " slice ", " disk ", " oci ", " pkgtar ", " fhs " or " pins
 -- names the backend, which is why no subcommand is given. The backend table
 present in the file must match it: a
 .B "type = \(dqdisk\(dq"
@@ -290,7 +290,14 @@ Without
 the artifact is written beside the descriptor as
 .IR <name>.<ext> ,
 where the extension follows the type:
-.IR .qcow2 ", " .oci ", " .erofs ", " .root " or " .pkgtar .
+.IR .qcow2 ", " .oci ", " .erofs ", " .root ", " .pkgtar " or " .pins.toml .
+.PP
+.B "type = \(dqpins\(dq"
+materializes nothing: it resolves the closure, verifies every manifest's
+signature against the trust keys, and writes the closure as a pins file in
+the format
+.B "pkg offline export-pins"
+writes. A host that updates in place compares its own export against it.
 .SH HELD MEMBERS ARE FATAL HERE
 An interactive
 .BR pkg-install (1)

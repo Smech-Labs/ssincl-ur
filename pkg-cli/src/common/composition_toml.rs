@@ -40,6 +40,7 @@ pub enum Kind {
     Oci,
     Pkgtar,
     Fhs,
+    Pins,
 }
 
 impl Kind {
@@ -50,6 +51,7 @@ impl Kind {
             Kind::Oci => "oci",
             Kind::Pkgtar => "pkgtar",
             Kind::Fhs => "fhs",
+            Kind::Pins => "pins",
         }
     }
 }
@@ -1003,7 +1005,7 @@ layer_strategy = "merged"
 
     #[test]
     fn every_type_in_the_spec_parses() {
-        for k in ["slice", "disk", "oci", "pkgtar", "fhs"] {
+        for k in ["slice", "disk", "oci", "pkgtar", "fhs", "pins"] {
             let d = parse(&format!(
                 "[composition]\nname = \"x\"\ntype = \"{k}\"\n[packages]\nneeded = [\"bash\"]\n"
             ))
