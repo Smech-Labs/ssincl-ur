@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autobuilder_api::{
-    BuildMode, Job, JobId, JobState, JobSubmitRequest, RecipeName, RegistryName, Run, RunId,
+    BuildMode, Job, JobId, JobState, JobSubmitRequest, Run, RunId,
     SourceAttestationInput, SourceDiffFile, SourceDiffStat, StageRepoName,
 };
 use serde::Deserialize;
@@ -108,34 +108,6 @@ impl DispatcherClient {
             closure_store: closure_store.map(|p| p.display().to_string()),
             mode,
             attestations,
-        };
-        let body = serde_json::to_vec(&req)?;
-        let (status, bytes) = self.post("/api/v1/jobs", &body)?;
-        if !(200..300).contains(&status) {
-            return Err(self.api_error(status, &bytes));
-        }
-        let run: Run = serde_json::from_slice(&bytes)?;
-        Ok(run)
-    }
-
-    /// Submit a registry-driven build (the production path, not used
-    /// by designer's scratch iteration today but exposed here so the
-    /// API surface is complete).
-    pub fn submit_registry(
-        &self,
-        registry: &str,
-        recipe: Option<&str>,
-        stage_repo: Option<&str>,
-        mode: BuildMode,
-    ) -> Result<Run, Error> {
-        let req = JobSubmitRequest {
-            registry: Some(RegistryName::from(registry)),
-            recipe: recipe.map(RecipeName::from),
-            recipe_path: None,
-            stage_repo: stage_repo.map(StageRepoName::from),
-            closure_store: None,
-            mode,
-            attestations: Vec::new(),
         };
         let body = serde_json::to_vec(&req)?;
         let (status, bytes) = self.post("/api/v1/jobs", &body)?;
