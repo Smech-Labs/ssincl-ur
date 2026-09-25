@@ -2,8 +2,36 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
 progress_pct = 87
-last_updated = "2026-09-17"
+last_updated = "2026-09-25"
 notes = """
+2026-09-25 (initrd = dracut for writable roots). GuestConfig.initrd:
+Initrd::None (default, unchanged) | Initrd::Dracut, with Initrd::from_name
+for the descriptor spelling. With Dracut the staged /etc/boot-manager.toml
+and the offline seed config carry the same [initrd] section -- tier host,
+template DRACUT_TEMPLATE -- and the offline run gets --sysroot <staging>.
+The template runs the target's own {sysroot}/usr/bin/dracut --sysroot
+{sysroot} --no-hostonly (dracut-ng 112 has -r/--sysroot). Same string in
+both configs because boot-manager keys its initrd cache on the
+unsubstituted template, so the guest's first update reuses the install's
+initrd. Dracut on a read-only shape is refused. A boot-manager without
+--sysroot fails the seed instead of taking the "predates --offline" warn.
+tests/dracut_initrd.rs drives a real boot-manager via BOOT_MANAGER_BIN
+(skips unless it supports --sysroot) with a stand-in dracut.
+
+BLOCKED end to end, on boot-manager (not this lane):
+- needs boot-manager > 0.0.10 (offline host tier + --sysroot, commit
+  da2cf85 there, unreleased).
+- dracut rejects boot-manager's {modules_dir}: dracut-ng 112 requires the
+  --kmoddir path to end in /lib/modules/<kver> (fatal otherwise, and
+  dracut-install derives each module's place in the initrd from the
+  /lib/modules/ component, so DRACUT_KMODDIR_OVERRIDE would misplace
+  them). boot-manager's is <state>/kernels/<kver>/modules. boot-manager
+  must serve the tree under a .../lib/modules/<kver> path.
+- pkg-cli does not parse an initrd key yet; it should map [disk] initrd =
+  "none" | "dracut" through Initrd::from_name onto GuestConfig.initrd.
+Follow-up: the read-only shape's cp template could move onto the host tier
+offline and retire attach_initrd once the new boot-manager is packaged.
+
 2026-09-18 (the live module FLAG is closed). boot-manager 0.0.9 puts the
 module overlay's upper/work on a tmpfs when /var/lib/boot-manager is itself
 on overlayfs, so boot-manager-modules.service now succeeds on a read-only

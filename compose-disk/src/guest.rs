@@ -86,6 +86,44 @@ impl RootShape {
     }
 }
 
+/// Which initrd a writable root boots with. The read-only shapes always boot
+/// live-init's own initramfs and take no choice here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Initrd {
+    /// The kernel mounts the root unaided, so its storage and filesystem
+    /// drivers must be built in.
+    #[default]
+    None,
+    /// A generic initrd built by the target's dracut through boot-manager's
+    /// host tier, at compose time and again on every kernel update. For
+    /// hardware whose storage driver is a module, such as an sdhci eMMC.
+    Dracut,
+}
+
+impl Initrd {
+    /// Parse the descriptor spelling, refusing anything else by name.
+    pub fn from_name(name: &str) -> Result<Initrd, Error> {
+        match name {
+            "none" => Ok(Initrd::None),
+            "dracut" => Ok(Initrd::Dracut),
+            other => Err(Error::Layout(format!("unknown initrd {other:?}; expected none or dracut"))),
+        }
+    }
+}
+
+/// boot-manager's host-tier template for [`Initrd::Dracut`], as a TOML array.
+///
+/// One string for both the compose-time run and the guest: boot-manager keys
+/// its initrd cache on the unsubstituted template, so the installed system's
+/// first update reuses the initrd its installer built. The dracut that runs
+/// is the target's own, and `--sysroot` makes it read the target's modules
+/// directory layout, udev rules and dracut.conf.d rather than the machine
+/// doing the install. `--no-hostonly`: at install time hostonly would size
+/// the initrd to the medium's root, not the disk being installed.
+pub const DRACUT_TEMPLATE: &str = "[\"{sysroot}/usr/bin/dracut\", \"--sysroot\", \"{sysroot}\", \
+     \"--kver\", \"{kver}\", \"--kmoddir\", \"{modules_dir}\", \"--no-hostonly\", \
+     \"--no-hostonly-cmdline\", \"--early-microcode\", \"--force\", \"{output}\"]";
+
 /// The machine-id an image carries, which is also its default BLS entry
 /// token. An install overrides both.
 const PINNED_MACHINE_ID: &str = "0ec1a5d4b7f24c0e9a3b6d8f10245c37";
@@ -120,6 +158,8 @@ pub struct GuestConfig {
     pub seed_boot_entries: bool,
     /// Which root shape this image boots. See [`RootShape`].
     pub root: RootShape,
+    /// The initrd a writable root boots with. See [`Initrd`].
+    pub initrd: Initrd,
     /// The root partition's PARTUUID, which the cmdline and the fstab name.
     /// An installed disk is given its own, so that it does not resolve to the
     /// medium it was installed from.
@@ -175,6 +215,7 @@ impl Default for GuestConfig {
             boot_extra: 3,
             seed_boot_entries: true,
             root: RootShape::WritableExt4,
+            initrd: Initrd::None,
             root_partuuid: ROOT_PARTUUID.into(),
             esp_partuuid: None,
             entry_token: PINNED_MACHINE_ID.into(),
@@ -398,6 +439,7 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     // Checked again here, and not only in prepare(): apply() is exported, so
     // the bake is a way in of its own.
     check_root_cmdline(cfg.root, &cfg.cmdline)?;
+    check_initrd(cfg.root, cfg.initrd)?;
 
     let fstab = match cfg.root {
         // The root entry matches the kernel's `root=` exactly, so the fstab
@@ -464,7 +506,7 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
             cfg.entry_token,
             cfg.boot_timeout,
             cfg.boot_extra,
-            initrd_section(cfg.root, Path::new("/")),
+            initrd_section(cfg.root, cfg.initrd, Path::new("/")),
         ),
     )
 }
@@ -485,14 +527,29 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
 /// [`crate::attach_initrd`] adds the initrd to the entries afterwards, while
 /// the guest, where the module tree is real, uses the host tier normally on
 /// the next kernel update.
-fn initrd_section(shape: RootShape, root: &Path) -> String {
-    match shape {
+fn initrd_section(shape: RootShape, initrd: Initrd, root: &Path) -> String {
+    match (shape, initrd) {
+        (_, Initrd::Dracut) if shape.is_writable() => {
+            format!("[initrd]\ntier = \"host\"\ntemplate = {DRACUT_TEMPLATE}\n")
+        }
         _ if shape.is_writable() => "[initrd]\ntier = \"none\"\n".to_string(),
         _ => format!(
             "[initrd]\ntier = \"host\"\ntemplate = [\"cp\", \"{}\", \"{{output}}\"]\n",
             root.join(LIVE_INITRAMFS).display()
         ),
     }
+}
+
+/// The read-only shapes boot live-init's initramfs, which assembles the
+/// overlay root; a dracut initrd in its place would not.
+fn check_initrd(shape: RootShape, initrd: Initrd) -> Result<(), Error> {
+    if initrd == Initrd::Dracut && !shape.is_writable() {
+        return Err(Error::Layout(format!(
+            "initrd = dracut is for a writable root; a {} root boots live-init's initramfs",
+            shape.fs_name()
+        )));
+    }
+    Ok(())
 }
 
 /// systemd-repart policy: extend the root partition onto the medium.
@@ -739,11 +796,25 @@ fn rewrite_line(path: &Path, name: &str, newline: &str) -> Result<(), Error> {
 ///
 /// `BOOT_MANAGER_BIN` overrides which binary runs; it defaults to the staged
 /// one, which is what the guest itself will run.
+///
+/// With [`Initrd::Dracut`] the run uses the guest's own `[initrd]` section and
+/// `--sysroot <staging>`, which needs a boot-manager that generates offline;
+/// an older one is an error rather than the warning above, since the menu it
+/// would leave has no initrd for a root that cannot boot without one.
 pub fn seed_boot_entries(
     staging: &Path,
     work_dir: &Path,
     cfg: &GuestConfig,
 ) -> Result<bool, Error> {
+    check_initrd(cfg.root, cfg.initrd)?;
+    let dracut = cfg.initrd == Initrd::Dracut;
+    // The read-only shapes still run with no initrd here, and attach_initrd
+    // adds theirs afterwards.
+    let initrd = if dracut {
+        initrd_section(cfg.root, cfg.initrd, staging)
+    } else {
+        "[initrd]\ntier = \"none\"\n".to_string()
+    };
     let bin = std::env::var_os("BOOT_MANAGER_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| staging.join("usr/bin/boot-manager"));
@@ -761,27 +832,29 @@ pub fn seed_boot_entries(
              timeout     = {}\n\
              extra       = {}\n\
              \n\
-             [initrd]\n\
-             tier = \"none\"\n",
+             {}",
             staging.join("boot").display(),
             cfg.entry_token,
             cfg.cmdline,
             cfg.boot_timeout,
             cfg.boot_extra,
+            initrd,
         ),
     )?;
 
-    let out = match Command::new(&bin)
-        .arg("update")
+    let mut cmd = Command::new(&bin);
+    cmd.arg("update")
         .arg("--offline")
         .arg("--usr")
         .arg(staging.join("usr/lib/kernels"))
         .arg("--state")
         .arg(staging.join("var/lib/boot-manager"))
         .arg("--config")
-        .arg(&cfg_path)
-        .output()
-    {
+        .arg(&cfg_path);
+    if dracut {
+        cmd.arg("--sysroot").arg(staging);
+    }
+    let out = match cmd.output() {
         Ok(o) => o,
         Err(e) => {
             eprintln!(
@@ -798,6 +871,14 @@ pub fn seed_boot_entries(
     }
 
     let stderr = String::from_utf8_lossy(&out.stderr);
+    if dracut && stderr.contains("--sysroot") && stderr.contains("unknown flag") {
+        return Err(Error::Layout(format!(
+            "initrd = dracut needs a boot-manager that generates initrds offline \
+             (update --sysroot); {} is older: {}",
+            bin.display(),
+            stderr.trim()
+        )));
+    }
     if stderr.contains("unknown flag") {
         eprintln!(
             "warn: packaged boot-manager predates --offline; boot menu not seeded, \
@@ -1005,9 +1086,10 @@ mod tests {
     // never both.
     #[test]
     fn the_initrd_template_is_rooted_where_boot_manager_will_run() {
-        let guest = initrd_section(RootShape::ReadOnlyErofs, Path::new("/"));
+        let guest = initrd_section(RootShape::ReadOnlyErofs, Initrd::None, Path::new("/"));
         assert!(guest.contains("\"/usr/lib/live-init/initramfs.img\""), "{guest}");
-        let compose = initrd_section(RootShape::ReadOnlyErofs, Path::new("/work/staging"));
+        let compose =
+            initrd_section(RootShape::ReadOnlyErofs, Initrd::None, Path::new("/work/staging"));
         assert!(
             compose.contains("\"/work/staging/usr/lib/live-init/initramfs.img\""),
             "{compose}"
@@ -1020,9 +1102,132 @@ mod tests {
 
     #[test]
     fn a_writable_root_asks_for_no_initrd_at_all() {
-        let s = initrd_section(RootShape::WritableExt4, Path::new("/"));
+        let s = initrd_section(RootShape::WritableExt4, Initrd::None, Path::new("/"));
         assert!(s.contains("tier = \"none\""), "{s}");
         assert!(!s.contains("template"), "{s}");
+    }
+
+    /// boot-manager keys its initrd cache on the unsubstituted template, so a
+    /// template that varied with where the pass runs would make the installed
+    /// system regenerate what its installer already built.
+    #[test]
+    fn the_dracut_template_is_the_same_wherever_boot_manager_runs() {
+        for shape in [RootShape::WritableExt4, RootShape::WritableXfs, RootShape::WritableBtrfs] {
+            let guest = initrd_section(shape, Initrd::Dracut, Path::new("/"));
+            let compose = initrd_section(shape, Initrd::Dracut, Path::new("/work/staging"));
+            assert_eq!(guest, compose);
+            assert!(guest.contains("tier = \"host\""), "{guest}");
+            assert!(guest.contains(&format!("template = {DRACUT_TEMPLATE}")), "{guest}");
+        }
+    }
+
+    /// boot-manager parses a single-line array and substitutes these; a
+    /// template missing {output} produces nothing, and one missing {sysroot}
+    /// builds from the installer's root.
+    #[test]
+    fn the_dracut_template_is_one_line_and_carries_the_placeholders() {
+        assert!(!DRACUT_TEMPLATE.contains('\n'), "{DRACUT_TEMPLATE}");
+        assert!(DRACUT_TEMPLATE.starts_with("[\"{sysroot}/usr/bin/dracut\""), "{DRACUT_TEMPLATE}");
+        for p in ["\"--sysroot\", \"{sysroot}\"", "{kver}", "{modules_dir}", "{output}", "--no-hostonly\""] {
+            assert!(DRACUT_TEMPLATE.contains(p), "missing {p}: {DRACUT_TEMPLATE}");
+        }
+    }
+
+    #[test]
+    fn initrd_names_parse_and_anything_else_is_refused() {
+        assert_eq!(Initrd::from_name("none").unwrap(), Initrd::None);
+        assert_eq!(Initrd::from_name("dracut").unwrap(), Initrd::Dracut);
+        let r = Initrd::from_name("mkinitcpio");
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("mkinitcpio")), "{r:?}");
+        assert_eq!(GuestConfig::default().initrd, Initrd::None);
+    }
+
+    #[test]
+    fn dracut_on_a_read_only_root_is_refused() {
+        let s = Scratch::new("dracutro");
+        let cfg = GuestConfig { initrd: Initrd::Dracut, ..live_cfg() };
+        let r = apply(&s.0, &cfg);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("live-init")), "{r:?}");
+        let r = seed_boot_entries(&s.0, &s.0, &cfg);
+        assert!(matches!(&r, Err(Error::Layout(_))), "{r:?}");
+    }
+
+    /// The staged config and the offline run's must carry the same [initrd]
+    /// section, and the run must be pointed at the tree it composes.
+    #[test]
+    fn a_dracut_install_runs_boot_manager_with_the_guest_template_and_sysroot() {
+        if std::env::var_os("BOOT_MANAGER_BIN").is_some() {
+            eprintln!("skip: BOOT_MANAGER_BIN overrides the staged recorder");
+            return;
+        }
+        let s = Scratch::new("dracutseed");
+        let cfg = GuestConfig { initrd: Initrd::Dracut, ..GuestConfig::default() };
+        apply(&s.0, &cfg).expect("apply");
+
+        let bin = s.0.join("usr/bin/boot-manager");
+        std::fs::create_dir_all(bin.parent().unwrap()).expect("bin dir");
+        let args = s.0.join("args");
+        std::fs::write(&bin, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", args.display()))
+            .expect("recorder");
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+
+        let work = s.0.join("work");
+        std::fs::create_dir_all(&work).expect("work");
+        assert!(seed_boot_entries(&s.0, &work, &cfg).expect("seed"));
+
+        let argv = std::fs::read_to_string(&args).expect("args");
+        let argv: Vec<&str> = argv.lines().collect();
+        let at = argv.iter().position(|a| *a == "--sysroot").expect("--sysroot passed");
+        assert_eq!(argv[at + 1], s.0.to_str().unwrap());
+
+        let section = |body: &str| body[body.find("[initrd]").expect("[initrd]")..].to_string();
+        let staged = s.read("etc/boot-manager.toml");
+        let offline =
+            std::fs::read_to_string(work.join("boot-manager.offline.toml")).expect("offline cfg");
+        assert_eq!(section(&staged), section(&offline));
+        assert!(section(&staged).contains(DRACUT_TEMPLATE), "{staged}");
+    }
+
+    #[test]
+    fn no_sysroot_is_passed_without_dracut() {
+        if std::env::var_os("BOOT_MANAGER_BIN").is_some() {
+            eprintln!("skip: BOOT_MANAGER_BIN overrides the staged recorder");
+            return;
+        }
+        let s = Scratch::new("nodracutseed");
+        let cfg = GuestConfig::default();
+        let bin = s.0.join("usr/bin/boot-manager");
+        std::fs::create_dir_all(bin.parent().unwrap()).expect("bin dir");
+        let args = s.0.join("args");
+        std::fs::write(&bin, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", args.display()))
+            .expect("recorder");
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+        assert!(seed_boot_entries(&s.0, &s.0, &cfg).expect("seed"));
+        let argv = std::fs::read_to_string(&args).expect("args");
+        assert!(!argv.contains("--sysroot"), "a 0.0.10 boot-manager refuses the flag: {argv}");
+    }
+
+    /// A boot-manager that cannot generate offline must fail the install, not
+    /// take the "predates --offline" warning path and leave a menu with no
+    /// initrd for a root that needs one.
+    #[test]
+    fn an_old_boot_manager_is_an_error_for_dracut() {
+        if std::env::var_os("BOOT_MANAGER_BIN").is_some() {
+            eprintln!("skip: BOOT_MANAGER_BIN overrides the staged stand-in");
+            return;
+        }
+        let s = Scratch::new("oldbm");
+        let cfg = GuestConfig { initrd: Initrd::Dracut, ..GuestConfig::default() };
+        let bin = s.0.join("usr/bin/boot-manager");
+        std::fs::create_dir_all(bin.parent().unwrap()).expect("bin dir");
+        std::fs::write(&bin, "#!/bin/sh\necho 'update: unknown flag \"--sysroot\"' >&2\nexit 1\n")
+            .expect("stand-in");
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+        let r = seed_boot_entries(&s.0, &s.0, &cfg);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("--sysroot")), "{r:?}");
     }
 
     /// No initramfs means the root must be named by PARTUUID -- a bare kernel

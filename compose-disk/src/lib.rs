@@ -58,7 +58,7 @@ pub use initramfs::build as build_initramfs;
 pub use iso::{assemble_iso, Firmware, IsoImage, ISO_ROOT_IMAGE};
 pub use guest::{
     apply as apply_guest_config, cmdline_for, default_cmdline, live_cmdline, seed_boot_entries,
-    iso_cmdline, GuestConfig, RootShape, DEFAULT_ISO_LABEL, LIVE_INITRAMFS, LIVE_INIT_BIN,
+    iso_cmdline, GuestConfig, Initrd, RootShape, DEFAULT_ISO_LABEL, DRACUT_TEMPLATE, LIVE_INITRAMFS, LIVE_INIT_BIN,
     LIVE_INIT_STATIC,
 };
 pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
