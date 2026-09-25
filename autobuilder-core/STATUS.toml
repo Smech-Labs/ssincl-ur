@@ -2,8 +2,19 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-09-24"
+last_updated = "2026-09-25"
 notes = """
+2026-09-25 (extra_requires scoped to runtime subpackages, maintainer-
+requested): [deps].extra_requires no longer lands on lang/*, doc, man,
+info, license, source, debug, debugsrc, dev or staticdev.
+gnome-control-center's five D-Bus daemon edges were on all 118 lang packs,
+so any translation install pulled accountsservice, colord, upower,
+gnome-settings-daemon and gnome-backgrounds. Recipe-defined buckets still
+inherit; subpackage_requires still reaches any bucket. Same pass:
+interp_requires_apply matched a bare "lang", which no subpackage is (they
+are lang/<L>), so lang packs minted interp requires; now prefix-matched.
+Takes effect per package on its next rebuild -- published pkg-metas keep
+the old edges until then.
 2026-09-24 ([stage] recipe table removed, maintainer-approved): the
 per-recipe stage_min/stage_max pin is gone -- the bootstrap is ordered by
 distro rounds (docs/design/bootstrap-rebuild.md), no live recipe set it,

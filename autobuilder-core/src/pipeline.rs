@@ -1961,7 +1961,32 @@ impl<W: std::io::Write> std::io::Write for HashingWriter<W> {
 /// installing docs. `data` is kept in: it is the catch-all and can hold a
 /// real helper script a `bin` execs.
 fn interp_requires_apply(subpkg: &str) -> bool {
-    !matches!(subpkg, "doc" | "man" | "lang" | "license" | "source" | "debug")
+    !matches!(subpkg, "doc" | "man" | "license" | "source" | "debug") && !is_lang(subpkg)
+}
+
+/// Translation buckets are `lang/<L>`, never a bare `lang`.
+fn is_lang(subpkg: &str) -> bool {
+    subpkg == "lang" || subpkg.starts_with("lang/")
+}
+
+/// Whether a subpackage inherits the recipe-wide `[deps].extra_requires`.
+/// Those are runtime edges of the program; a translation, documentation,
+/// debug, development or source bucket installed alone must not drag the
+/// daemons and data the program talks to. Unknown (recipe-defined) buckets
+/// keep them. `[deps.subpackage_requires]` targets any bucket explicitly.
+fn extra_requires_apply(subpkg: &str) -> bool {
+    !matches!(
+        subpkg,
+        "doc"
+            | "man"
+            | "info"
+            | "license"
+            | "source"
+            | "debug"
+            | "debugsrc"
+            | "dev"
+            | "staticdev"
+    ) && !is_lang(subpkg)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2129,11 +2154,16 @@ fn emit_manifests(
                     // Operator-declared requires (package namespace), plus
                     // the soname requires from DT_NEEDED -- excluding any
                     // soname this subpackage provides itself.
-                    let mut requires: BTreeMap<Capability, String> = overrides
-                        .extra_requires
-                        .iter()
-                        .map(|r| (Capability::package(r.clone()), String::new()))
-                        .collect();
+                    let mut requires: BTreeMap<Capability, String> =
+                        if extra_requires_apply(subpkg) {
+                            overrides
+                                .extra_requires
+                                .iter()
+                                .map(|r| (Capability::package(r.clone()), String::new()))
+                                .collect()
+                        } else {
+                            BTreeMap::new()
+                        };
                     // Per-subpackage operator-declared requires. A bare
                     // token targets a sibling subpackage of this recipe
                     // (version-pinned, like the bin -> data edge below); a
@@ -4375,7 +4405,7 @@ mod shebang_autodep_tests {
     fn interp_requires_skipped_for_documentation_subpackages() {
         // A tcsh example shipped as doc/man/lang/license/source/debug must
         // not mint an interp:/usr/bin/tcsh runtime require.
-        for sp in ["doc", "man", "lang", "license", "source", "debug"] {
+        for sp in ["doc", "man", "lang/de", "lang/zh_TW", "license", "source", "debug"] {
             assert!(
                 !interp_requires_apply(sp),
                 "{sp} is documentation/metadata; must not mint interp requires"
@@ -5100,6 +5130,93 @@ mod skeleton_prune_tests {
             dev.deps.requires.is_empty(),
             "per-subpackage requires must not leak to other subpackages: {:?}",
             dev.deps.requires
+        );
+    }
+
+    #[test]
+    fn extra_requires_skip_translation_doc_debug_and_dev_subpackages() {
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        let buckets = [
+            ("bin", "usr/bin/foo"),
+            ("data", "usr/share/foo/x"),
+            ("gui", "usr/libexec/foo-gui"),
+            ("lang/de", "usr/share/locale/de/LC_MESSAGES/foo.mo"),
+            ("doc", "usr/share/doc/foo/README"),
+            ("man", "usr/share/man/man1/foo.1"),
+            ("info", "usr/share/info/foo.info"),
+            ("debug", "usr/lib/debug/usr/bin/foo.debug"),
+            ("debugsrc", "usr/src/debug/foo/foo.c"),
+            ("dev", "usr/include/foo.h"),
+            ("staticdev", "usr/lib64/libfoo.a"),
+            ("source", "usr/src/foo/foo.c"),
+        ];
+        let reg = |path: &str| {
+            FileEntry::Regular(RegularFile {
+                path: path.into(),
+                ..Default::default()
+            })
+        };
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        for (sp, rel) in buckets {
+            let on_disk = root.join(rel);
+            std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+            std::fs::write(&on_disk, b"").unwrap();
+            subpackages.insert(sp.into(), vec![reg(&format!("/{rel}"))]);
+        }
+        let identity = PackageIdentity {
+            name: "foo".into(),
+            version: "1.2.3".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let remap = std::collections::HashMap::new();
+        let mut overrides = crate::overrides::OverridesToml::default();
+        overrides.extra_requires = vec!["daemon/bin".into()];
+        overrides
+            .subpackage_requires
+            .insert("dev".into(), vec!["headers/dev".into()]);
+
+        let (manifests, _) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &remap,
+            root,
+            &overrides,
+            &BTreeSet::new(),
+            "MIT",
+            &Meta::default(),
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let daemon = Capability::package("daemon/bin");
+        let has = |sp: &str| {
+            manifests
+                .iter()
+                .find(|m| m.package.subpkg == sp)
+                .unwrap_or_else(|| panic!("no {sp} manifest"))
+                .deps
+                .requires
+                .contains_key(&daemon)
+        };
+        for sp in ["bin", "data", "gui"] {
+            assert!(has(sp), "{sp} is runtime payload; must inherit extra_requires");
+        }
+        for sp in [
+            "lang/de", "doc", "man", "info", "debug", "debugsrc", "dev", "staticdev", "source",
+        ] {
+            assert!(!has(sp), "{sp} must not inherit extra_requires");
+        }
+        let dev = manifests.iter().find(|m| m.package.subpkg == "dev").unwrap();
+        assert!(
+            dev.deps.requires.contains_key(&Capability::package("headers/dev")),
+            "subpackage_requires still reaches an excluded bucket"
         );
     }
 }
