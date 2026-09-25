@@ -79,6 +79,7 @@ Whatever the backend produced, under its own name:
 | `oci` | `<composition>/` -- an OCI image-layout directory (`oci-layout`, `index.json`, `blobs/sha256/`) |
 | `slice` | `<composition>.erofs` |
 | `pkgtar` | `<composition>.pkgtar` |
+| `pins` | `<composition>.pins.toml` -- the closure as a pins file, not a system |
 
 `fhs` never appears here. Its target is a live `/`; there is no artifact to
 publish, and a `fhs` composition in the store is a configuration error

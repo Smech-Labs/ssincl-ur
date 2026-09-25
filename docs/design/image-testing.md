@@ -302,6 +302,29 @@ the HTML report of each of the build's runs, one at a time, by artifact URL.
 The harness's report is the detail view; dispatch-web renders no check
 matrix or run page of its own.
 
+## A host that updates in place
+
+A bare-metal host is not given an image. It runs an installed system that
+updates from the live repositories, and it follows a `pins` composition
+([`images.md`](images.md)) to learn that they moved. The build it reports
+against is then not the one it noticed but the one it landed on: `pkg`
+always converges onto the newest signed state, so a host that picks up
+build N after the repos have moved again is running something newer.
+
+So such a host attributes by digest, after updating:
+
+1. Export its own pins (`pkg offline export-pins`).
+2. Take the newest `pins` build in which every entry the host has installed
+   carries the same `sha256` on the host. Entries the host does not have
+   are not compared; packages the host has beyond the build are not either.
+3. If no published build matches, the repos moved after the newest one:
+   wait for the sweep to publish the build that describes them, and report
+   against that. A host that never matches is out of step with the
+   composition, and says so as an `error` run rather than testing.
+
+The environment is the machine: `environment.name` names the host's
+hardware configuration, the same way a VM harness names its profile.
+
 ## What a harness must do
 
 The contract, for `ur-test` or anything else that publishes:
@@ -309,6 +332,8 @@ The contract, for `ur-test` or anything else that publishes:
 1. Hold a `tester` token whose `sub` is this host's name, from
    `dispatch token-mint --role tester --sub <host>`.
 2. Test a build named by its build id, and record that id -- not `latest`.
+   A host that updates in place names the build it matched, per the
+   section above.
 3. Verify `image.json.sig` before testing and report whether it did.
 4. Name each configuration it tests with a stable `environment.name`, and
    describe it in `environment.profile` with what was actually used.

@@ -61,7 +61,7 @@ composition whose contents call it an image.
 [composition]
 name        = "gnome-desktop"
 description = "GNOME 46 desktop session, base slice"
-type        = "slice"                # slice | disk | oci | pkgtar | fhs
+type        = "slice"                # slice | disk | oci | pkgtar | fhs | pins
 arch        = "x86_64"
 version     = "2026.05"
 
@@ -234,6 +234,29 @@ No knobs. pkgtar wraps the closure with frozen TUF metadata per
 [`format.md`](format.md). fhs installs onto the live `/` and has no
 declarative knobs beyond the closure.
 
+#### `pins`
+
+No backend table and no knobs. A `pins` composition composes nothing:
+its artifact is the resolved closure written as a pins file, the same
+format `pkg offline export-pins` writes from an installed system
+([`offline-update.md`](offline-update.md)), one entry per
+`(name, subpkg)` with its payload digest.
+
+It exists for hosts that test a repository state rather than an image.
+A bare-metal machine is not reinstalled per build: it updates in place
+from the live repos, and needs to be told that the repos moved and what
+they moved to. A `pins` build is that notice. Its `[packages].needed`
+names what the machine runs -- in practice the union of the image
+compositions' lists -- so the drift sweep publishes a build exactly
+when something those machines carry changes.
+
+The artifact is a pins file rather than nothing because the file
+answers the one question such a host has: after updating, which build
+is it on? It compares its own export against a build's pins -- see
+[`image-testing.md`](image-testing.md). It is also the input `pkg
+offline bundle-create --pins` takes, so a delta bundle from one build to
+the next needs no second format.
+
 ### Drop-in directories
 
 `triggers.d/` and `firstboot.d/` are image-level augmentation that gets
@@ -243,7 +266,7 @@ copied into the staged tree before composition's prebake step.
   injection, not the package-level mechanism).
 - `firstboot.d/*` -> `/usr/lib/firstboot.d/` (disk and oci kinds only).
 
-Slice and pkgtar kinds ignore `firstboot.d/`. fhs ignores both. Empty
+Slice and pkgtar kinds ignore `firstboot.d/`. fhs and pins ignore both. Empty
 or absent directories are fine.
 
 ## Image registry
