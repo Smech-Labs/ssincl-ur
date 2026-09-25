@@ -1997,15 +1997,21 @@ fn tool_closure_create(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
     let note = opt_arg_string(args, "note");
     let registry = opt_arg_string(args, "registry");
 
-    if let Some(ref r) = registry {
-        if !ctx.registry_set.contains(r) {
-            let known: Vec<&str> = ctx.registry_set.roots().map(|(n, _)| n).collect();
+    let known: Vec<&str> = ctx.registry_set.roots().map(|(n, _)| n).collect();
+    match &registry {
+        Some(r) if !ctx.registry_set.contains(r) => {
             return Err(format!(
                 "registry {r:?} is not configured on this server (known: {known:?}); \
-                 add a [[registry]] entry to data/designer/config.toml, or omit `registry` \
-                 to use the default"
+                 create it in the dispatcher topology, or omit `registry` to use the default"
             ));
         }
+        None if !ctx.registry_set.is_empty() && ctx.registry_set.default_name().is_none() => {
+            return Err(format!(
+                "no default registry (the configured one is no longer in the dispatcher \
+                 topology); pass `registry`, one of {known:?}"
+            ));
+        }
+        _ => {}
     }
 
     if ctx

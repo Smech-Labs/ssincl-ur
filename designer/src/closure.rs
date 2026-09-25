@@ -2196,6 +2196,7 @@ recipe_path = "{}"
                     watch: Default::default(),
                 },
             ],
+            registries: Vec::new(),
         };
         let stack = RegistryStack::with_topology(&registry_set, Some(&topology));
         let names = seeded_names(&stack, &spec);

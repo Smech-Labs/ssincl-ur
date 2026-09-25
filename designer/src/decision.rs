@@ -90,6 +90,16 @@ pub struct CommitAs {
 pub struct TopologyView {
     #[serde(default)]
     pub repos: Vec<TopologyRepo>,
+    /// The registries the dispatcher knows, which is the authoritative
+    /// list; see [`crate::config::Config::registry_set_with`].
+    #[serde(default)]
+    pub registries: Vec<TopologyRegistry>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct TopologyRegistry {
+    pub name: String,
+    pub local_path: PathBuf,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1441,6 +1451,7 @@ mod malware_flag_tests {
                 repo("Base", Some("base"), true, false),
                 repo("Common", Some("common"), true, true),
             ],
+            registries: Vec::new(),
         };
         assert!(!malware_enabled_for_registry(Some(&view), "base"));
         assert!(malware_enabled_for_registry(Some(&view), "common"));
@@ -1457,6 +1468,7 @@ mod malware_flag_tests {
                 // repo whose flag speaks for it.
                 repo("Mirror", Some("base"), false, false),
             ],
+            registries: Vec::new(),
         };
         assert!(malware_enabled_for_registry(Some(&view), "base"));
         assert!(malware_enabled_for_registry(Some(&view), "no-such-registry"));
@@ -1876,6 +1888,7 @@ mod tests {
                 },
                 TopologyRepo { name: "BR".into(), root: "/data/repo/BR".into(), buildroot_repo: None, realizes: None, primary: false, watch: TopologyWatch::default() },
             ],
+            registries: Vec::new(),
         };
         let common_root = Path::new("/data/repo/Common");
         // Offline: no topology, no consume-graph fallback -> just the own root.
@@ -1947,6 +1960,7 @@ mod tests {
                     watch: TopologyWatch::default(),
                 },
             ],
+            registries: Vec::new(),
         };
         let dev_root = Path::new("/data/repo/stage-dev");
         // Without topology: only stage-dev (the bug).
@@ -2019,6 +2033,7 @@ mod tests {
                     watch: TopologyWatch::default(),
                 },
             ],
+            registries: Vec::new(),
         };
         let global = Path::new("/data/repo/Base");
         assert_eq!(
@@ -2043,6 +2058,7 @@ mod tests {
                 TopologyRepo { name: "A".into(), root: "/r/A".into(), buildroot_repo: Some("B".into()), realizes: None, primary: false, watch: TopologyWatch::default() },
                 TopologyRepo { name: "B".into(), root: "/r/B".into(), buildroot_repo: Some("A".into()), realizes: None, primary: false, watch: TopologyWatch::default() },
             ],
+            registries: Vec::new(),
         };
         // A -> B -> A: each visited once, then the guard stops.
         assert_eq!(

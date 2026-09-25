@@ -405,10 +405,20 @@ fn registry_stack_parts(config_path: &Path) -> StackParts {
     let Ok(cfg) = Config::read(config_path) else {
         return (None, None);
     };
-    let topology = DispatcherClient::from_token_source(&cfg.dispatcher_socket, &cfg.dispatcher_token)
+    let topology = fetch_topology(&cfg);
+    (Some(cfg.registry_set_with(topology.as_ref())), topology)
+}
+
+fn fetch_topology(cfg: &Config) -> Option<designer::decision::TopologyView> {
+    DispatcherClient::from_token_source(&cfg.dispatcher_socket, &cfg.dispatcher_token)
         .ok()
-        .and_then(|c| c.layout().ok());
-    (Some(cfg.registry_set()), topology)
+        .and_then(|c| c.layout().ok())
+}
+
+/// The registry set as the dispatcher topology has it, degrading to the
+/// config alone when the dispatcher is unreachable.
+fn live_registry_set(cfg: &Config) -> RegistrySet {
+    cfg.registry_set_with(fetch_topology(cfg).as_ref())
 }
 
 /// Leading non-flag tokens, capped at `max` -- the positionals that
@@ -656,27 +666,31 @@ fn create<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
-    if let Some(ref r) = registry {
-        let set = Config::read(&dirs.config_path).map(|c| c.registry_set());
-        match set {
-            Ok(s) if s.contains(r) => {}
-            Ok(s) => {
-                let known: Vec<&str> = s.roots().map(|(n, _)| n).collect();
-                eprintln!(
-                    "designer create: registry {r:?} is not configured (known: {known:?}); \
-                     add a [[registry]] entry to {} or omit --registry to use the default",
-                    dirs.config_path.display()
-                );
-                return ExitCode::from(2);
-            }
-            Err(e) => {
-                eprintln!(
-                    "designer create: cannot read {} to validate --registry {r:?}: {e}",
-                    dirs.config_path.display()
-                );
-                return ExitCode::FAILURE;
-            }
+    let set = match Config::read(&dirs.config_path) {
+        Ok(c) => live_registry_set(&c),
+        Err(e) => {
+            eprintln!("designer create: cannot read {}: {e}", dirs.config_path.display());
+            return ExitCode::FAILURE;
         }
+    };
+    let known: Vec<&str> = set.roots().map(|(n, _)| n).collect();
+    match &registry {
+        Some(r) if !set.contains(r) => {
+            eprintln!(
+                "designer create: registry {r:?} is not configured (known: {known:?}); \
+                 create it in the dispatcher topology or omit --registry to use the default"
+            );
+            return ExitCode::from(2);
+        }
+        None if !set.is_empty() && set.default_name().is_none() => {
+            eprintln!(
+                "designer create: no default registry (the configured one is gone and \
+                 {} remain); pass --registry, one of {known:?}",
+                known.len()
+            );
+            return ExitCode::from(2);
+        }
+        _ => {}
     }
 
     match j.closure_by_name(&closure) {
@@ -2626,7 +2640,7 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         let set = std::fs::read_to_string(&dirs.config_path)
             .ok()
             .and_then(|t| toml::from_str::<designer::config::Config>(&t).ok())
-            .map(|c| c.registry_set())
+            .map(|c| live_registry_set(&c))
             .unwrap_or_default();
         let roots: Vec<(String, PathBuf)> = set
             .roots()

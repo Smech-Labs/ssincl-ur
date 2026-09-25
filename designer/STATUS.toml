@@ -2,8 +2,22 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-09-24"
+last_updated = "2026-09-25"
 notes = """
+2026-09-25 (registry list follows the dispatcher topology, maintainer-
+approved): Config::registry_set_with(topology) builds the registry set
+from GET /api/v1/layout's registries (each rooted at its local_path);
+config entries the topology lacks are dropped, per-registry stage_repo /
+stage_repo_root / git still come from config. The default is the first
+live one of default_registry, canonical_registry_name / root basename,
+else the only registry, else none -- and an unscoped closure_create is
+then refused (designer-api, mcp tool, `designer create`). designer-api
+rebuilds its registry view on a 5 s cache (RegistryView /
+registry_refresh), so the scope check and routing follow a topology edit
+without a restart; the runner resolves per use. Unreachable dispatcher
+falls back to config. Fixes a deleted `dev` registry staying the default.
+docs/components/designer.md "Registry routing" still describes the
+config as the mapping -- doc update pending maintainer approval.
 2026-09-24 (recipe [stage] pin removed, maintainer-approved): lint
 L3 stage-unknown and L4 stage-order are retired (numbers not reused),
 "stage" leaves recipe_fmt SECTION_ORDER, the editor completion no

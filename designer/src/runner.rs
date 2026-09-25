@@ -341,7 +341,7 @@ impl Runner {
         // registry.toml before the loop starts dispatching. See
         // `crate::reconcile` for what this catches and why it's
         // safe to run on every Runner::open.
-        let registry_set = config.registry_set();
+        let registry_set = config.registry_set_with(dispatcher.layout().ok().as_ref());
         crate::reconcile::reconcile_and_log(&journal, &registry_set, "designer run");
         Ok(Self {
             journal,
@@ -982,6 +982,18 @@ impl Runner {
         self.dispatcher.layout().ok()
     }
 
+    fn registry_set(&self) -> crate::config::RegistrySet {
+        self.config.registry_set_with(self.topology_for().as_ref())
+    }
+
+    /// The single-registry `canonical_recipes_root`, followed to wherever the
+    /// live default registry now lives. Unset stays unset, so a
+    /// `[[registries]]` deployment keeps skipping these paths as before.
+    fn legacy_canonical_root(&self) -> Option<PathBuf> {
+        self.config.canonical_recipes_root.as_ref()?;
+        self.registry_set().root_for(None).map(Path::to_path_buf)
+    }
+
     fn write_closure_pins_with_topology(
         &self,
         target: &Target,
@@ -991,7 +1003,7 @@ impl Runner {
         let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
             return Ok(());
         };
-        let set = self.config.registry_set();
+        let set = self.config.registry_set_with(topology);
         let mut pins: std::collections::BTreeMap<String, (String, i64)> =
             std::collections::BTreeMap::new();
 
@@ -1082,12 +1094,12 @@ impl Runner {
             .journal
             .get_closure(&target.closure_id)?
             .and_then(|c| c.registry);
-        let set = self.config.registry_set();
         // Same overlay stack write_closure_pins stamps against. Resolving this
         // gate with a different topology than the pin map would let the two
         // disagree about which member N-V-Rs are live -- the desired set must
         // have exactly one definition, inputs included.
         let topology = self.topology_for();
+        let set = self.config.registry_set_with(topology.as_ref());
         let stage_roots = crate::decision::closure_stage_roots(
             &set,
             closure_registry.as_deref(),
@@ -1262,7 +1274,6 @@ impl Runner {
             .get_closure(&target.closure_id)?
             .and_then(|c| c.registry);
         Ok(self
-            .config
             .registry_set()
             .stage_repo_for(registry.as_deref())
             .map(str::to_string)
@@ -1455,7 +1466,7 @@ impl Runner {
     /// root is configured, or when its recipe.toml won't parse (a
     /// rationale must never fail a promotion over cosmetics).
     fn canonical_nvr(&self, target: &Target, closure: Option<&Closure>) -> Option<String> {
-        let registry_set = self.config.registry_set();
+        let registry_set = self.registry_set();
         let root = registry_set.recipe_root_for(closure.and_then(|c| c.registry.as_deref()))?;
         let dir = root.join("recipes").join(&target.name);
         let (_, version, release) = crate::closure::recipe_nvr(&dir).ok()?;
@@ -1826,8 +1837,8 @@ impl Runner {
             return Ok(());
         };
         let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
-        let set = self.config.registry_set();
         let topology = self.topology_for();
+        let set = self.config.registry_set_with(topology.as_ref());
         let roots = crate::decision::closure_stage_roots(
             &set,
             closure.registry.as_deref(),
@@ -1865,7 +1876,7 @@ impl Runner {
             return Ok(());
         };
         let stage_root = Path::new(stage_root);
-        if self.config.canonical_recipes_root.is_none() {
+        if self.legacy_canonical_root().is_none() {
             return Ok(());
         }
         // Candidate provides: union this build's per-subpackage pkg-meta
@@ -1933,8 +1944,8 @@ impl Runner {
             return Ok(());
         };
         let mut seeded = 0usize;
-        let registry_set = self.config.registry_set();
         let topology = self.topology_for();
+        let registry_set = self.config.registry_set_with(topology.as_ref());
         let stack = crate::decision::RegistryStack::with_topology(&registry_set, topology.as_ref());
         for job in &jobs {
             let consumer = job.recipe.as_str();
@@ -2024,10 +2035,8 @@ impl Runner {
         // registry the closure builds against is auto-linked, so
         // suggesting it is noise. Read the registry listing once.
         let canonical_members: std::collections::HashSet<String> = self
-            .config
-            .canonical_recipes_root
-            .as_deref()
-            .map(|root| Path::new(root).join("registry.toml"))
+            .legacy_canonical_root()
+            .map(|root| root.join("registry.toml"))
             .and_then(|reg| crate::reconcile::read_registered_recipe_names(&reg).ok().flatten())
             .map(|names| names.into_iter().collect())
             .unwrap_or_default();
@@ -2663,8 +2672,7 @@ impl Runner {
     /// the path is canonicalized. `None` when the registry root is
     /// unconfigured or the recipe is absent.
     fn registry_recipe_dir(&self, name: &str) -> Option<PathBuf> {
-        let root = self.config.canonical_recipes_root.as_deref()?;
-        let dir = Path::new(root).join("recipes").join(name);
+        let dir = self.legacy_canonical_root()?.join("recipes").join(name);
         if dir.join("recipe.toml").is_file() {
             std::fs::canonicalize(&dir).ok()
         } else {
@@ -4759,6 +4767,7 @@ recipe_path = "/abs/rust-serde"
                     watch: crate::decision::TopologyWatch::default(),
                 },
             ],
+            registries: Vec::new(),
         };
 
         let closure = runner.journal.closure_by_name("common-bld").unwrap().unwrap();

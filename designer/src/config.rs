@@ -650,6 +650,52 @@ impl Config {
         }
     }
 
+    /// The live registry set: the dispatcher topology's registries, with
+    /// the per-registry knobs and the default preference taken from this
+    /// config. `None`, or a topology listing no registries (a dispatcher
+    /// too old to report them), falls back to [`Self::registry_set`].
+    ///
+    /// A default that names a registry the topology no longer lists is
+    /// skipped rather than honoured: routing unscoped closures into a
+    /// deleted registry is the failure this exists to prevent. With no
+    /// surviving preference and more than one registry there is no
+    /// default, so an unscoped closure is refused.
+    pub fn registry_set_with(&self, topology: Option<&crate::decision::TopologyView>) -> RegistrySet {
+        let fallback = self.registry_set();
+        let Some(view) = topology.filter(|v| !v.registries.is_empty()) else {
+            return fallback;
+        };
+        let live = |n: &str| view.registries.iter().any(|r| r.name == n);
+        let entries: Vec<(String, PathBuf)> =
+            view.registries.iter().map(|r| (r.name.clone(), r.local_path.clone())).collect();
+        let default = [self.default_registry.clone(), self.effective_canonical_registry_name()]
+            .into_iter()
+            .flatten()
+            .find(|n| live(n))
+            .or_else(|| match entries.as_slice() {
+                [(only, _)] => Some(only.clone()),
+                _ => None,
+            });
+        RegistrySet {
+            default,
+            stage_repos: fallback.stage_repos.into_iter().filter(|(n, _)| live(n)).collect(),
+            stage_repo_roots: fallback.stage_repo_roots.into_iter().filter(|(n, _)| live(n)).collect(),
+            git_modes: entries
+                .iter()
+                .map(|(n, _)| {
+                    let mode = fallback
+                        .git_modes
+                        .iter()
+                        .find(|(c, _)| c == n)
+                        .map(|(_, m)| *m)
+                        .unwrap_or(self.git.mode);
+                    (n.clone(), mode)
+                })
+                .collect(),
+            entries,
+        }
+    }
+
     /// Suggested defaults for a fresh `designer init`. Operator
     /// overrides afterwards by editing the TOML.
     pub fn default_for_init() -> Self {
@@ -1219,6 +1265,65 @@ mod tests {
         let mut cfg = two_registry_config();
         cfg.default_registry = Some("nope".into());
         assert!(cfg.validate().is_err());
+    }
+
+    fn topology(names: &[(&str, &str)]) -> crate::decision::TopologyView {
+        crate::decision::TopologyView {
+            repos: Vec::new(),
+            registries: names
+                .iter()
+                .map(|(n, p)| crate::decision::TopologyRegistry {
+                    name: n.to_string(),
+                    local_path: PathBuf::from(p),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_deleted_legacy_default_moves_to_the_only_live_registry() {
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = Some("/r/recipes/dev".into());
+        let set = cfg.registry_set_with(Some(&topology(&[("extras", "/r/recipes/extras")])));
+        assert!(!set.contains("dev"));
+        assert_eq!(set.default_name(), Some("extras"));
+        assert_eq!(set.root_for(None), Some(Path::new("/r/recipes/extras")));
+    }
+
+    #[test]
+    fn no_surviving_preference_among_several_means_no_default() {
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = Some("/r/recipes/dev".into());
+        let set = cfg.registry_set_with(Some(&topology(&[("a", "/r/a"), ("b", "/r/b")])));
+        assert_eq!(set.default_name(), None);
+        assert_eq!(set.root_for(None), None);
+        assert_eq!(set.root_for(Some("b")), Some(Path::new("/r/b")));
+    }
+
+    #[test]
+    fn a_live_preference_wins_and_the_topology_path_wins_over_the_config() {
+        let mut cfg = two_registry_config();
+        cfg.default_registry = Some("staging".into());
+        cfg.registries[1].stage_repo = Some("Staging".into());
+        cfg.git.mode = GitMode::Required;
+        cfg.registries[1].git = Some(GitMode::Off);
+        let set = cfg.registry_set_with(Some(&topology(&[
+            ("dev", "/live/dev"),
+            ("staging", "/live/staging"),
+            ("new", "/live/new"),
+        ])));
+        assert_eq!(set.default_name(), Some("staging"));
+        assert_eq!(set.root_for(None), Some(Path::new("/live/staging")));
+        assert_eq!(set.stage_repo_for(None), Some("Staging"));
+        assert_eq!(set.git_mode_for(Some("staging")), GitMode::Off);
+        assert_eq!(set.git_mode_for(Some("new")), GitMode::Required, "instance default");
+    }
+
+    #[test]
+    fn no_topology_or_no_registries_in_it_falls_back_to_the_config() {
+        let cfg = two_registry_config();
+        assert_eq!(cfg.registry_set_with(None), cfg.registry_set());
+        assert_eq!(cfg.registry_set_with(Some(&topology(&[]))), cfg.registry_set());
     }
 
     #[test]

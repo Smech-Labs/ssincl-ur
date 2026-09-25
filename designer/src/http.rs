@@ -20,8 +20,9 @@
 //! [`handle_request`] is pure (state + request -> response) so the
 //! routing, authz, and actor-stamping are testable without sockets.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use autobuilder_api::{Role, TokenClaims};
 use dispatch_token::verify::{AuthorizationDecision, PasetoVerifier};
@@ -97,7 +98,61 @@ pub struct ApiState {
     /// commit carries. The author comes from the approver's token, per
     /// request. `Config::git.committer()` fills it.
     pub committer: registry_git::Identity,
+    /// Rebuilds the registry-derived fields above (`registry`,
+    /// `canonical_recipes_root`, `registry_set`, `stage_repo_roots`) from the
+    /// dispatcher topology, so a registry created or deleted there reaches the
+    /// scope check and closure routing without a restart. `None` keeps the
+    /// fields as they are; a refresh that returns `None` keeps the last good
+    /// view.
+    pub registry_refresh: Option<RegistryRefresh>,
+    pub registry_cache: Mutex<Option<(Instant, Arc<RegistryView>)>>,
 }
+
+/// The registry-derived part of [`ApiState`], as one snapshot.
+#[derive(Debug, Clone, Default)]
+pub struct RegistryView {
+    pub registry: Option<String>,
+    pub canonical_recipes_root: Option<PathBuf>,
+    pub registry_set: crate::config::RegistrySet,
+    pub stage_repo_roots: Vec<(String, PathBuf)>,
+}
+
+impl RegistryView {
+    /// Derive the view from `registry_set`. `sibling_dir` is where a
+    /// registry's stage repo is guessed to live when the config states no
+    /// root for it.
+    pub fn new(registry_set: crate::config::RegistrySet, sibling_dir: Option<&Path>) -> Self {
+        let stage_repo_roots = registry_set
+            .roots()
+            .map(|(name, _)| name.to_string())
+            .filter_map(|name| {
+                // An explicit root wins. The sibling guess is only correct while a
+                // repo's directory leaf equals its dispatcher name; once repos are
+                // grouped (repos/<stream>/<name>) the two diverge and the guess
+                // lands on a path that does not exist, which reads downstream as
+                // "no baseline" -- every diff in that registry a brand-new package.
+                if let Some(root) = registry_set.stage_repo_root_for(&name) {
+                    return Some((name, PathBuf::from(root)));
+                }
+                let sr = registry_set.stage_repo_for(Some(&name))?;
+                let root = sibling_dir?.join(sr);
+                Some((name, root))
+            })
+            .collect();
+        Self {
+            registry: registry_set.default_name().map(str::to_string),
+            canonical_recipes_root: registry_set.root_for(None).map(Path::to_path_buf),
+            registry_set,
+            stage_repo_roots,
+        }
+    }
+}
+
+pub type RegistryRefresh = Arc<dyn Fn() -> Option<RegistryView> + Send + Sync>;
+
+/// How long a refreshed [`RegistryView`] is reused. The scope check runs on
+/// every request, so without this each one paid a dispatcher round-trip.
+const REGISTRY_TTL: Duration = Duration::from_secs(5);
 
 /// A live topology fetcher: resolves the dispatcher's current layout snapshot,
 /// or `None` when it is unreachable/unauthorized (the gate then falls back to
@@ -132,12 +187,40 @@ impl ApiState {
         self.topology_fetch.as_ref().and_then(|f| f())
     }
 
+    fn registries(&self) -> Arc<RegistryView> {
+        let fixed = || {
+            Arc::new(RegistryView {
+                registry: self.registry.clone(),
+                canonical_recipes_root: self.canonical_recipes_root.clone(),
+                registry_set: self.registry_set.clone(),
+                stage_repo_roots: self.stage_repo_roots.clone(),
+            })
+        };
+        let Some(refresh) = &self.registry_refresh else {
+            return fixed();
+        };
+        let mut cache = self.registry_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, view)) = cache.as_ref() {
+            if at.elapsed() < REGISTRY_TTL {
+                return view.clone();
+            }
+        }
+        match refresh() {
+            Some(view) => {
+                let view = Arc::new(view);
+                *cache = Some((Instant::now(), view.clone()));
+                view
+            }
+            None => cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_else(fixed),
+        }
+    }
+
     fn decision_ctx<'a>(&'a self, journal: &'a Journal) -> DecisionCtx<'a> {
         DecisionCtx {
             journal,
             pid_path: self.pid_path.clone(),
             data_dirs: self.data_dirs.as_ref(),
-            registry_set: self.registry_set.clone(),
+            registry_set: self.registries().registry_set.clone(),
             scratch_stage_repo_root: self.scratch_stage_repo_root.clone(),
             topology: self.topology_fetch.as_ref().and_then(|f| f()),
             malware_journal_dir: self.malware_journal_dir.clone(),
@@ -170,10 +253,11 @@ impl ApiState {
     // Reads answer out of the same mcp tool bodies designer-mcp calls,
     // so the two surfaces cannot drift into two projections of a row.
     fn read_ctx<'a>(&'a self, journal: &'a Journal) -> crate::mcp::Context<'a> {
+        let regs = self.registries();
         let mut ctx = crate::mcp::Context::read_only(journal)
-            .with_registry_set(self.registry_set.clone())
-            .with_stage_repo_roots(self.stage_repo_roots.clone());
-        if let Some(r) = &self.canonical_recipes_root {
+            .with_registry_set(regs.registry_set.clone())
+            .with_stage_repo_roots(regs.stage_repo_roots.clone());
+        if let Some(r) = &regs.canonical_recipes_root {
             ctx = ctx.with_canonical_root(r.clone());
         }
         if let Some(r) = &self.scratch_stage_repo_root {
@@ -266,7 +350,7 @@ pub fn handle_request(
 
     // Unauthenticated liveness probe.
     if method == "GET" && segs == ["designer", "v1", "healthz"] {
-        return HttpResponse::ok(json!({ "status": "ok", "registry": state.registry }));
+        return HttpResponse::ok(json!({ "status": "ok", "registry": state.registries().registry }));
     }
 
     // Read-only review-diff endpoints. Viewer-gated (read), but
@@ -670,7 +754,7 @@ fn guarded(
         Ok(c) => c,
         Err(e) => return HttpResponse::err(401, e.to_string()),
     };
-    match dispatch_token::verify::authorize(&claims, required, state.registry.as_deref(), None) {
+    match dispatch_token::verify::authorize(&claims, required, state.registries().registry.as_deref(), None) {
         AuthorizationDecision::Granted => f(&claims, state),
         AuthorizationDecision::Denied { reason } => HttpResponse::err(403, reason),
     }
@@ -937,20 +1021,21 @@ fn closure_flush(state: &ApiState, claims: &TokenClaims, name: &str) -> HttpResp
         Ok(None) => return HttpResponse::err(404, format!("closure {name:?} not found")),
         Err(e) => return HttpResponse::err(500, e.to_string()),
     };
+    let regs = state.registries();
     let (root, registry) =
-        match crate::promote::resolve_registry_for_closure(&state.registry_set, &closure) {
+        match crate::promote::resolve_registry_for_closure(&regs.registry_set, &closure) {
             Ok(v) => v,
             Err(e) => {
                 return HttpResponse::err(
                     400,
                     format!(
-                        "flush refused: {e}; configure the registry in \
-                         data/designer/config.toml and restart"
+                        "flush refused: {e}; create the registry in the dispatcher \
+                         topology"
                     ),
                 )
             }
         };
-    let mode = state.registry_set.git_mode_for(closure.registry.as_deref());
+    let mode = regs.registry_set.git_mode_for(closure.registry.as_deref());
     let approver = match approver_identity(claims, mode) {
         Ok(v) => v,
         Err(e) => return e,
@@ -1029,7 +1114,7 @@ fn proposal_git_mode(
         .ok()
         .flatten()
         .and_then(|p| closure_registry_for_target(journal, &p.target_id));
-    state.registry_set.git_mode_for(registry.as_deref())
+    state.registries().registry_set.git_mode_for(registry.as_deref())
 }
 
 fn wake_after(state: &ApiState) -> bool {
@@ -1067,13 +1152,22 @@ fn closure_create(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
         Ok(None) => {}
         Err(e) => return HttpResponse::err(500, e.to_string()),
     }
-    if let Some(ref r) = registry {
-        if !state.registry_set.contains(r) {
+    let regs = state.registries();
+    match &registry {
+        Some(r) if !regs.registry_set.contains(r) => {
             return HttpResponse::err(
                 400,
                 format!("registry {r:?} is not configured on this server"),
             );
         }
+        None if !regs.registry_set.is_empty() && regs.registry_set.default_name().is_none() => {
+            let known: Vec<&str> = regs.registry_set.roots().map(|(n, _)| n).collect();
+            return HttpResponse::err(
+                400,
+                format!("no default registry; name one of {known:?}"),
+            );
+        }
+        _ => {}
     }
     let cstate = if paused {
         crate::model::ClosureState::Paused
@@ -1301,13 +1395,13 @@ fn closure_reap(state: &ApiState, name: &str) -> HttpResponse {
     }
 }
 
-fn diff_roots(state: &ApiState) -> crate::proposal_diff::DiffRoots<'_> {
+fn diff_roots<'a>(state: &'a ApiState, regs: &'a RegistryView) -> crate::proposal_diff::DiffRoots<'a> {
     crate::proposal_diff::DiffRoots {
-        canonical_root: state.canonical_recipes_root.as_deref(),
+        canonical_root: regs.canonical_recipes_root.as_deref(),
         stage_root: state.scratch_stage_repo_root.as_deref(),
         scratch_root: state.scratch_root.as_deref(),
         closures_dir: state.data_dirs.as_ref().map(|d| d.closures.as_path()),
-        registry_name: state.registry.as_deref(),
+        registry_name: regs.registry.as_deref(),
         stage_repo_name: state.stage_repo.as_deref(),
     }
 }
@@ -1322,18 +1416,19 @@ fn diff_roots(state: &ApiState) -> crate::proposal_diff::DiffRoots<'_> {
 /// defaults too -- a read-only diff degrades rather than erroring.
 fn diff_roots_for<'a>(
     state: &'a ApiState,
+    regs: &'a RegistryView,
     closure_registry: Option<&str>,
 ) -> crate::proposal_diff::DiffRoots<'a> {
-    let mut roots = diff_roots(state);
-    if state.registry_set.is_empty() {
+    let mut roots = diff_roots(state, regs);
+    if regs.registry_set.is_empty() {
         return roots;
     }
-    if let Some(name) = state.registry_set.name_for(closure_registry) {
+    if let Some(name) = regs.registry_set.name_for(closure_registry) {
         roots.registry_name = Some(name);
-        if let Some(root) = state.registry_set.root_by_name(name) {
+        if let Some(root) = regs.registry_set.root_by_name(name) {
             roots.canonical_root = Some(root);
         }
-        if let Some(root) = state
+        if let Some(root) = regs
             .stage_repo_roots
             .iter()
             .find(|(n, _)| n == name)
@@ -1342,7 +1437,7 @@ fn diff_roots_for<'a>(
             roots.stage_root = Some(root);
         }
     }
-    if let Some(stage_repo) = state.registry_set.stage_repo_for(closure_registry) {
+    if let Some(stage_repo) = regs.registry_set.stage_repo_for(closure_registry) {
         roots.stage_repo_name = Some(stage_repo);
     }
     roots
@@ -1376,7 +1471,7 @@ fn attempt_diff(state: &ApiState, id: &str) -> HttpResponse {
         .and_then(|a| closure_registry_for_target(&journal, &a.target_id));
     diff_response(crate::proposal_diff::build_attempt_diff(
         &journal,
-        &diff_roots_for(state, closure_registry.as_deref()),
+        &diff_roots_for(state, &state.registries(), closure_registry.as_deref()),
         &id,
     ))
 }
@@ -1391,7 +1486,7 @@ fn proposal_diff(state: &ApiState, id: &str) -> HttpResponse {
         .and_then(|p| closure_registry_for_target(&journal, &p.target_id));
     diff_response(crate::proposal_diff::build_proposal_diff(
         &journal,
-        &diff_roots_for(state, closure_registry.as_deref()),
+        &diff_roots_for(state, &state.registries(), closure_registry.as_deref()),
         &id,
     ))
 }
@@ -2255,7 +2350,8 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         None => return HttpResponse::err(503, "no data dir configured"),
     };
     let registry = opt_str(body, "registry");
-    let root = match state.registry_set.root_for(registry.as_deref()) {
+    let regs = state.registries();
+    let root = match regs.registry_set.root_for(registry.as_deref()) {
         Some(p) => p.to_path_buf(),
         None => {
             return HttpResponse::err(
@@ -2278,7 +2374,7 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
     // absent (default) -- resolve to the concrete name so the closure never
     // relies on the instance-default fallback that made it build against the
     // wrong overlay.
-    let closure_registry = state
+    let closure_registry = regs
         .registry_set
         .name_for(registry.as_deref())
         .map(str::to_string);
@@ -2308,8 +2404,9 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
     }
 
     let topology = state.topology();
+    let regs = state.registries();
     let stack = crate::decision::RegistryStack::with_topology(
-        &state.registry_set,
+        &regs.registry_set,
         topology.as_ref(),
     );
     let outcome = match crate::closure::redo_into_closure(
@@ -2566,8 +2663,9 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
         }
     }
     let topology = state.topology();
+    let regs = state.registries();
     let stack = crate::decision::RegistryStack::with_topology(
-        &state.registry_set,
+        &regs.registry_set,
         topology.as_ref(),
     );
     let submit = match crate::closure::submit_candidate_into_closure(
@@ -2665,7 +2763,7 @@ fn nearest_section(lines: &[&str], line: usize) -> Option<String> {
 /// valid `[build_deps]` targets.
 fn recipe_name_items(state: &ApiState) -> Vec<Value> {
     let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for (_reg, root) in state.registry_set.roots() {
+    for (_reg, root) in state.registries().registry_set.roots() {
         if let Ok(rd) = std::fs::read_dir(root.join("recipes")) {
             for e in rd.flatten() {
                 if e.path().is_dir() {
@@ -2803,6 +2901,8 @@ mod tests {
             stage_repo: None,
             data_dirs: None,
             topology_fetch: None,
+            registry_refresh: None,
+            registry_cache: Mutex::default(),
         }
     }
 
@@ -2845,14 +2945,16 @@ mod tests {
         // default (base). The review diff names the registry a promotion
         // actually lands in and reads its baseline pkg-meta from the
         // right stage repo.
-        let r = diff_roots_for(&st, Some("common"));
+        let regs = st.registries();
+        let r = diff_roots_for(&st, &regs, Some("common"));
         assert_eq!(r.registry_name, Some("common"));
         assert_eq!(r.canonical_root, Some(Path::new("/data/recipes/common")));
         assert_eq!(r.stage_repo_name, Some("Common"));
         assert_eq!(r.stage_root, Some(Path::new("/data/repo/Common")));
 
         // No explicit registry -> the set default (first entry, base).
-        let r = diff_roots_for(&st, None);
+        let regs = st.registries();
+        let r = diff_roots_for(&st, &regs, None);
         assert_eq!(r.registry_name, Some("base"));
         assert_eq!(r.canonical_root, Some(Path::new("/data/recipes/base")));
         assert_eq!(r.stage_repo_name, Some("Base"));
@@ -2860,7 +2962,8 @@ mod tests {
 
         // An unknown registry keeps the instance defaults rather than
         // erroring a read-only diff.
-        let r = diff_roots_for(&st, Some("ghost"));
+        let regs = st.registries();
+        let r = diff_roots_for(&st, &regs, Some("ghost"));
         assert_eq!(r.registry_name, Some("base"));
         assert_eq!(r.stage_repo_name, Some("Base"));
         assert_eq!(r.stage_root, Some(Path::new("/data/repo/Base")));
@@ -2873,7 +2976,8 @@ mod tests {
         st.stage_repo = Some("stage-dev".into());
         // Empty registry_set (legacy single-registry) -> defaults stand
         // regardless of the closure's registry.
-        let r = diff_roots_for(&st, Some("anything"));
+        let regs = st.registries();
+        let r = diff_roots_for(&st, &regs, Some("anything"));
         assert_eq!(r.registry_name, Some("dev"));
         assert_eq!(r.stage_repo_name, Some("stage-dev"));
     }
@@ -3072,6 +3176,8 @@ mod tests {
             stage_repo: None,
             data_dirs: Some(dirs),
             topology_fetch: None,
+            registry_refresh: None,
+            registry_cache: Mutex::default(),
         }
     }
 
@@ -3115,6 +3221,58 @@ mod tests {
             r#"{"registry":"nope"}"#,
         );
         assert_eq!(badreg.status, 400);
+    }
+
+    /// A state whose registries come from a live refresh over `names`, the
+    /// config still naming a `dev` registry the topology no longer has.
+    fn state_on_topology(names: &'static [&'static str]) -> ApiState {
+        let mut st = state_with(Some("dev"));
+        st.registry_set = crate::config::RegistrySet::single("dev", "/r/dev");
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.canonical_recipes_root = Some("/r/dev".into());
+        st.registry_refresh = Some(Arc::new(move || {
+            let view = crate::decision::TopologyView {
+                repos: Vec::new(),
+                registries: names
+                    .iter()
+                    .map(|n| crate::decision::TopologyRegistry {
+                        name: n.to_string(),
+                        local_path: PathBuf::from(format!("/r/{n}")),
+                    })
+                    .collect(),
+            };
+            Some(RegistryView::new(cfg.registry_set_with(Some(&view)), None))
+        }));
+        st
+    }
+
+    #[test]
+    fn a_registry_deleted_from_the_topology_stops_being_the_default() {
+        let st = state_on_topology(&["extras"]);
+        let regs = st.registries();
+        assert_eq!(regs.registry.as_deref(), Some("extras"));
+        assert_eq!(regs.canonical_recipes_root.as_deref(), Some(Path::new("/r/extras")));
+        assert!(!regs.registry_set.contains("dev"));
+    }
+
+    #[test]
+    fn an_unscoped_closure_is_refused_when_no_default_survives() {
+        let st = state_on_topology(&["a", "b"]);
+        let r = post(&st, "/designer/v1/closures/x/create", Role::Curator, "{}");
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        assert!(r.body.to_string().contains("no default registry"), "{:?}", r.body);
+        let ok = post(&st, "/designer/v1/closures/x/create", Role::Curator, r#"{"registry":"b"}"#);
+        assert_eq!(ok.status, 200, "{:?}", ok.body);
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_last_good_view() {
+        let mut st = state_on_topology(&["extras"]);
+        let good = st.registries();
+        st.registry_refresh = Some(Arc::new(|| None));
+        let stale = Instant::now().checked_sub(REGISTRY_TTL * 2).unwrap();
+        *st.registry_cache.lock().unwrap() = Some((stale, good));
+        assert_eq!(st.registries().registry.as_deref(), Some("extras"));
     }
 
     #[test]
@@ -4109,6 +4267,8 @@ mod tests {
             stage_repo: None,
             data_dirs: Some(dirs),
             topology_fetch: None,
+            registry_refresh: None,
+            registry_cache: Mutex::default(),
         }
     }
 
@@ -4609,7 +4769,7 @@ mod tests {
             assert!(st.write_ctx(&j).topology().is_none());
         }
         st.topology_fetch = Some(std::sync::Arc::new(|| {
-            Some(crate::decision::TopologyView { repos: Vec::new() })
+            Some(crate::decision::TopologyView { repos: Vec::new(), registries: Vec::new() })
         }));
         let j = st.journal();
         assert!(st.write_ctx(&j).topology().is_some());

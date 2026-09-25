@@ -60,7 +60,19 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     };
 
     let config = Config::read(&dirs.config_path).ok();
-    let registry_set = config.as_ref().map(|c| c.registry_set()).unwrap_or_default();
+    // The dispatcher topology is the authority on which registries exist;
+    // the config alone is the fallback when it cannot be reached at startup.
+    let registry_set = config
+        .as_ref()
+        .map(|c| {
+            let topology = designer::dispatcher::resolve_token(&c.dispatcher_token)
+                .ok()
+                .and_then(|t| {
+                    designer::dispatcher::DispatcherClient::new(&c.dispatcher_socket, &t).layout().ok()
+                });
+            c.registry_set_with(topology.as_ref())
+        })
+        .unwrap_or_default();
     // Default registry: drives the token-scope check and the
     // review-diff baseline. Per-closure approve routing uses the full
     // `registry_set` below. In a single-registry instance these are
@@ -88,27 +100,10 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // Per-registry stage repo roots for the review-diff baseline: each
     // registry's declared stage repo lives beside the default one
     // (repo/Base, repo/Common, ...). Without this a common proposal's
-    // baseline is read from the default (base) stage repo. Empty for a
-    // single-registry instance -- the diff falls back to
-    // `scratch_stage_repo_root`.
-    let sibling_dir = scratch_stage_repo_root.as_deref().and_then(|p| p.parent());
-    let stage_repo_roots: Vec<(String, PathBuf)> = registry_set
-        .roots()
-        .map(|(name, _)| name.to_string())
-        .filter_map(|name| {
-            // An explicit root wins. The sibling guess is only correct while a
-            // repo's directory leaf equals its dispatcher name; once repos are
-            // grouped (repos/<stream>/<name>) the two diverge and the guess
-            // lands on a path that does not exist, which reads downstream as
-            // "no baseline" -- every diff in that registry a brand-new package.
-            if let Some(root) = registry_set.stage_repo_root_for(&name) {
-                return Some((name, PathBuf::from(root)));
-            }
-            let sr = registry_set.stage_repo_for(Some(&name))?;
-            let root = sibling_dir?.join(sr);
-            Some((name, root))
-        })
-        .collect();
+    // baseline is read from the default (base) stage repo.
+    let sibling_dir = scratch_stage_repo_root.as_deref().and_then(|p| p.parent()).map(PathBuf::from);
+    let stage_repo_roots =
+        designer::http::RegistryView::new(registry_set.clone(), sibling_dir.as_deref()).stage_repo_roots;
 
     // Malware journal for the fourth ingest criterion's promotion gate.
     // Explicit config wins; otherwise fall back to the deploy-env
@@ -191,6 +186,18 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }) as designer::http::TopologyFetch)
     });
 
+    let registry_refresh: Option<designer::http::RegistryRefresh> =
+        match (config.clone(), topology_fetch.clone()) {
+            (Some(cfg), Some(fetch)) => Some(Arc::new(move || {
+                let view = fetch()?;
+                Some(designer::http::RegistryView::new(
+                    cfg.registry_set_with(Some(&view)),
+                    sibling_dir.as_deref(),
+                ))
+            })),
+            _ => None,
+        };
+
     let state = Arc::new(ApiState {
         gate_cache: Mutex::default(),
         malware_journal_dir,
@@ -206,6 +213,8 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         stage_repo,
         data_dirs: Some(dirs.clone()),
         topology_fetch,
+        registry_refresh,
+        registry_cache: Mutex::default(),
         committer: {
             let git = config.as_ref().map(|c| c.git.clone()).unwrap_or_default();
             let (name, email) = git.committer();
