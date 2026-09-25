@@ -22,10 +22,6 @@ pub fn registries() -> String {
     format!("{API_V1}/registries")
 }
 
-pub fn registry_order(name: &RegistryName) -> String {
-    format!("{API_V1}/registries/{}/order", name.as_str())
-}
-
 pub fn registry_refresh(name: &RegistryName) -> String {
     format!("{API_V1}/registries/{}/refresh", name.as_str())
 }

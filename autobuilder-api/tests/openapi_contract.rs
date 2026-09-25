@@ -356,13 +356,6 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
     };
     m.insert(s("RecipeDetail"), Shape::Object(keys(&rdetail)));
 
-    let order = RegistryOrder {
-        registry: "n".into(),
-        git_sha: Some("g".into()),
-        layers: vec![vec!["m4".into()]],
-    };
-    m.insert(s("RegistryOrder"), Shape::Object(keys(&order)));
-
     let idx = StageRepoIndex {
         name: "sr".into(),
         timestamp_signed_at: Some("t".into()),

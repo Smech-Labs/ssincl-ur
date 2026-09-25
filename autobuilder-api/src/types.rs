@@ -299,8 +299,8 @@ pub struct Run {
 pub struct JobSubmitRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<RegistryName>,
-    /// If `None`, dispatch the registry's full closure. If `Some`,
-    /// dispatch the closure rooted at this single recipe.
+    /// The one recipe a registry dispatch builds; required with
+    /// `registry`, absent for a scratch dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<RecipeName>,
     /// Scratch-build recipe directory (absolute path on the daemon
@@ -492,14 +492,6 @@ pub struct RecipeDetail {
     /// sidecars like `upstream-key.asc`.
     #[serde(default)]
     pub files: Vec<RecipeFile>,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct RegistryOrder {
-    pub registry: RegistryName,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_sha: Option<String>,
-    pub layers: Vec<Vec<RecipeName>>,
 }
 
 /// Per-path classification in a source-diff between two release

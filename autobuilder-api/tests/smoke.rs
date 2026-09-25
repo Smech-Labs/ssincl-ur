@@ -8,9 +8,9 @@ use autobuilder_api::{
     ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_NOT_IMPLEMENTED, ERR_SOURCE_NOT_CACHED,
     ERR_UNAUTHORIZED, Error, Job, JobEvent, JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest,
     LogEvent, LogStream, RecipeDetail, RecipeFile, RecipeName, RecipeSummary, RegistryName,
-    RegistryOrder, RegistrySummary, Role, Run, RunSummary, Scope, SourceDiffEntry, SourceDiffFile,
+    RegistrySummary, Role, Run, RunSummary, Scope, SourceDiffEntry, SourceDiffFile,
     SourceDiffStat, SourceDiffStatus, StageRepoIndex, StageRepoName, TOKEN_AUDIENCE, TokenClaims,
-    Trigger, audit, job, job_events, job_log, jobs, registries, registry_order, registry_recipe,
+    Trigger, audit, job, job_events, job_log, jobs, registries, registry_recipe,
     registry_recipes, registry_refresh, source_diff_file, source_diff_stat, stage_repo_index,
     stage_repo_runs,
 };
@@ -70,7 +70,6 @@ fn paths_match_spec() {
     assert_eq!(job_log(&jid), "/api/v1/jobs/01J6XYZ/log");
     assert_eq!(job_events(&jid), "/api/v1/jobs/01J6XYZ/events");
     assert_eq!(registries(), "/api/v1/registries");
-    assert_eq!(registry_order(&rname), "/api/v1/registries/native/order");
     assert_eq!(
         registry_refresh(&rname),
         "/api/v1/registries/native/refresh"
@@ -343,13 +342,6 @@ fn dtos_round_trip() {
         git_sha: Some("deadbeef".into()),
     };
     roundtrip(&reg);
-
-    let order = RegistryOrder {
-        registry: "native".into(),
-        git_sha: Some("deadbeef".into()),
-        layers: vec![vec!["m4".into()], vec!["make".into(), "perl".into()]],
-    };
-    roundtrip(&order);
 
     let idx = StageRepoIndex {
         name: "bootstrap-stage1".into(),

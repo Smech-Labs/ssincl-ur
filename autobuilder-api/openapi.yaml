@@ -350,22 +350,6 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/RegistrySummary' }
 
-  /api/v1/registries/{name}/order:
-    parameters:
-      - in: path
-        name: name
-        required: true
-        schema: { $ref: '#/components/schemas/RegistryName' }
-    get:
-      summary: Current BuildOrder for a registry
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/RegistryOrder' }
-        '404': { $ref: '#/components/responses/NotFound' }
-
   /api/v1/registries/{name}/refresh:
     parameters:
       - in: path
@@ -745,8 +729,8 @@ components:
     JobSubmitRequest:
       type: object
       description: >
-        Two modes. Registry dispatch: registry set, recipe optionally
-        narrows the closure. Scratch dispatch: recipe_path set,
+        Two modes. Registry dispatch: registry and recipe both set; the
+        one recipe is built. Scratch dispatch: recipe_path set,
         stage_repo required, registry and recipe absent. Mixing the two
         is rejected with 400.
       required: [mode]
@@ -859,18 +843,6 @@ components:
         stage_repo: { $ref: '#/components/schemas/StageRepoName' }
         recipes_total: { type: integer, format: int32, minimum: 0 }
         git_sha: { type: string, nullable: true }
-
-    RegistryOrder:
-      type: object
-      required: [registry, layers]
-      properties:
-        registry: { $ref: '#/components/schemas/RegistryName' }
-        git_sha: { type: string, nullable: true }
-        layers:
-          type: array
-          items:
-            type: array
-            items: { $ref: '#/components/schemas/RecipeName' }
 
     RecipeSummary:
       type: object

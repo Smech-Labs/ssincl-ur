@@ -32,7 +32,7 @@ pub use errors::{
 };
 pub use events::{JobEvent, LogEvent, LogStream};
 pub use paths::{
-    API_V1, audit, job, job_events, job_log, jobs, registries, registry_order, registry_recipe,
+    API_V1, audit, job, job_events, job_log, jobs, registries, registry_recipe,
     registry_recipes, registry_refresh, source_diff_file, source_diff_stat, stage_repo_index,
     stage_repo_runs,
 };
@@ -44,7 +44,7 @@ pub use types::{
     ImageTestReport, ImageTestRun, ImageTestRunSummary, ImageTestStatus, ImageTestTool,
     Job, JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest,
     RecipeDetail, RecipeFile, RecipeName,
-    RecipeSummary, RegistryName, RegistryOrder, RegistrySummary, Run, RunId, RunSummary,
+    RecipeSummary, RegistryName, RegistrySummary, Run, RunId, RunSummary,
     SourceAttestationInput, SourceDiffEntry, SourceDiffFile, SourceDiffStat, SourceDiffStatus,
     StageRepoIndex, StageRepoName, Trigger,
 };
