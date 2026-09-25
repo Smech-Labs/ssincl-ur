@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::fetcher::{Fetcher, UreqFetcher};
 use crate::github;
 use crate::handoff::{self, CandidateSubmission, DesignerHandoff, RustPlanSubmission, SubmitReceipt};
-use crate::reconcile::{ServiceDefaults, reconcile, watch_entry};
+use crate::reconcile::{RootSet, ServiceDefaults, WatchRoots, reconcile, watch_entry};
 use crate::state::{FileStore, LastSeenStore};
 use crate::status;
 use crate::version::NewVersion;
@@ -1128,66 +1128,88 @@ pub fn watch(
 /// under watch without restarting. Per-upstream failures are isolated
 /// and backed off.
 ///
-/// An empty registry is a normal starting state, not an error. It used to
-/// return `NoWatches`, which was right while this was hand-run against a
-/// curated set and wrong once it became a service enabled by default: a
-/// fresh install has no recipes yet, so the unit exited 1 and crash-looped
-/// until someone promoted one. The loop now idles and keeps reconciling,
-/// which is exactly what it does when every watched row is merely not due.
+/// Nothing to watch is a normal state, not an error: an empty registry, a
+/// topology in which no registry has `watch_upstream` on, and a registry
+/// whose registry.toml cannot be read yet all idle and retry on the next
+/// tick. Each of them used to exit, and the unit crash-looped every 30s
+/// until someone fixed the input and restarted it. With no registry
+/// watched, nothing is reconciled either, so the rows already tracked are
+/// neither polled nor retired until a watched set comes back.
 pub fn watch_db(
     db: &Db,
-    recipe_roots: &[std::path::PathBuf],
+    roots: &WatchRoots,
     defaults: &ServiceDefaults,
     reconcile_every: Duration,
     handoff: &dyn DesignerHandoff,
     emit: &mut dyn FnMut(&str),
 ) -> Result<(), Error> {
     let store = DbStore::new(db);
-    let rep = reconcile(db, recipe_roots, &db.now_iso()?)?;
-    emit(&format!(
-        "reconcile: {} scanned, {} newly tracked, {} repointed, {} retired",
-        rep.scanned,
-        rep.inserted.len(),
-        rep.repointed.len(),
-        rep.retired.len(),
-    ));
-    let (entries, rejected) = watched_entries(db, defaults)?;
-    record_rejected(&store, &rejected, emit);
-    let mut scheduler = match Scheduler::new(entries, Instant::now()) {
-        Ok(s) => s,
-        Err(Error::NoWatches) => {
-            emit("no upstreams to watch yet; reconciling until one appears");
-            Scheduler::empty()
-        }
-        Err(e) => return Err(e),
-    };
-    let mut next_reconcile = Instant::now() + reconcile_every;
+    let mut defaults = defaults.clone();
+    let explicit_closure = defaults.closure.clone();
+    let explicit_closures = defaults.registry_closures.clone();
+    let mut current: Option<RootSet> = None;
+    let mut scheduler = Scheduler::empty();
+    let mut last_status = String::new();
+    let mut next_reconcile = Instant::now();
     loop {
-        scheduler.run_due(Instant::now(), &store, handoff, emit);
         if Instant::now() >= next_reconcile {
-            // Reconcile the registry, then sync the scheduler against the
-            // full watched set -- so a newly promoted recipe AND a curator
-            // assign/disable both take effect within a reconcile tick,
-            // without a restart.
-            match reconcile(db, recipe_roots, &db.now_iso()?) {
-                Ok(rep) => match watched_entries(db, defaults) {
-                    Ok((desired, rejected)) => {
-                        record_rejected(&store, &rejected, emit);
-                        let sync = scheduler.sync(desired, Instant::now());
-                        if sync.added + sync.updated + sync.removed + rep.repointed.len() + rep.retired.len() > 0 {
-                            emit(&format!(
-                                "reconcile: {} scanned, {} new, {} repointed, {} retired; scheduler +{} ~{} -{}",
-                                rep.scanned, rep.inserted.len(), rep.repointed.len(), rep.retired.len(),
-                                sync.added, sync.updated, sync.removed
-                            ));
+            if let Some(set) = roots.resolve() {
+                current = Some(set);
+            }
+            let set = current.clone().unwrap_or_default();
+            let status = if set.roots.is_empty() {
+                scheduler = Scheduler::empty();
+                format!(
+                    "no registry has watch_upstream on -- idle, re-reading every {}s",
+                    reconcile_every.as_secs()
+                )
+            } else {
+                defaults.registry_closures = explicit_closures.clone();
+                for (reg, closure) in &set.registry_closures {
+                    defaults.registry_closures.entry(reg.clone()).or_insert_with(|| closure.clone());
+                }
+                defaults.closure = if explicit_closure.is_empty() {
+                    set.first_closure.clone().unwrap_or_default()
+                } else {
+                    explicit_closure.clone()
+                };
+                // Reconcile the registry, then sync the scheduler against the
+                // full watched set -- so a newly promoted recipe AND a curator
+                // assign/disable both take effect within a reconcile tick,
+                // without a restart.
+                match reconcile(db, &set.roots, &db.now_iso()?) {
+                    Ok(rep) => match watched_entries(db, &defaults) {
+                        Ok((desired, rejected)) => {
+                            record_rejected(&store, &rejected, emit);
+                            let sync = scheduler.sync(desired, Instant::now());
+                            if sync.added + sync.updated + sync.removed + rep.repointed.len() + rep.retired.len() > 0 {
+                                emit(&format!(
+                                    "reconcile: {} scanned, {} new, {} repointed, {} retired; scheduler +{} ~{} -{}",
+                                    rep.scanned, rep.inserted.len(), rep.repointed.len(), rep.retired.len(),
+                                    sync.added, sync.updated, sync.removed
+                                ));
+                            }
+                            if scheduler.next_due().is_none() {
+                                "no upstreams to watch yet; reconciling until one appears".to_string()
+                            } else {
+                                String::new()
+                            }
                         }
-                    }
-                    Err(e) => emit(&format!("reconcile: rebuild entries failed: {e}")),
-                },
-                Err(e) => emit(&format!("reconcile failed: {e}")),
+                        Err(e) => format!("reconcile: rebuild entries failed: {e}"),
+                    },
+                    Err(e) => format!("reconcile failed: {e}"),
+                }
+            };
+            // Say why the service is idle once, not every tick.
+            if status != last_status {
+                if !status.is_empty() {
+                    emit(&status);
+                }
+                last_status = status;
             }
             next_reconcile = Instant::now() + reconcile_every;
         }
+        scheduler.run_due(Instant::now(), &store, handoff, emit);
         let now = Instant::now();
         let due = scheduler
             .next_due()

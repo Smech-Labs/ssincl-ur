@@ -116,14 +116,56 @@ pub struct WatchedRegistry {
 /// topology-driven: enable a repo's `watch_upstream`, and the registry it
 /// realizes is watched and its bumps routed to that registry's closure.
 pub fn watched_registries(dispatch_path: &Path) -> Vec<WatchedRegistry> {
-    let Some(d) = load_topo(dispatch_path) else {
-        return Vec::new();
-    };
+    load_topo(dispatch_path).map(|d| watched_in(&d)).unwrap_or_default()
+}
+
+fn watched_in(d: &TopoLite) -> Vec<WatchedRegistry> {
     d.registries
         .iter()
-        .filter(|r| primary_realizer(&d, &r.name).is_some_and(|s| s.watch_upstream))
+        .filter(|r| primary_realizer(d, &r.name).is_some_and(|s| s.watch_upstream))
         .map(watched_registry_of)
         .collect()
+}
+
+/// Where the service's recipe-roots come from: fixed by `--recipe-root`, or
+/// the topology, re-read on every reconcile tick so a registry whose
+/// `watch_upstream` is turned on is picked up without a restart.
+#[derive(Debug, Clone)]
+pub enum WatchRoots {
+    Fixed(Vec<PathBuf>),
+    Topology(PathBuf),
+}
+
+/// One resolution of [`WatchRoots`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RootSet {
+    pub roots: Vec<PathBuf>,
+    /// Registry name -> bump closure, for the registries the topology names.
+    pub registry_closures: BTreeMap<String, String>,
+    /// The first watched registry's closure, the fallback when no
+    /// `--closure` was given.
+    pub first_closure: Option<String>,
+}
+
+impl WatchRoots {
+    /// `None` when the topology cannot be read or parsed: the caller keeps
+    /// the set it had rather than treating a bad read as "watch nothing".
+    pub fn resolve(&self) -> Option<RootSet> {
+        match self {
+            WatchRoots::Fixed(roots) => Some(RootSet {
+                roots: roots.clone(),
+                ..RootSet::default()
+            }),
+            WatchRoots::Topology(path) => {
+                let watched = watched_in(&load_topo(path)?);
+                Some(RootSet {
+                    first_closure: watched.first().map(|w| w.closure.clone()),
+                    roots: watched.iter().map(|w| w.recipe_root.clone()).collect(),
+                    registry_closures: watched.into_iter().map(|w| (w.name, w.closure)).collect(),
+                })
+            }
+        }
+    }
 }
 
 /// The registry's primary realizing stage repo, which carries the
@@ -1102,6 +1144,38 @@ mod tests {
         assert_eq!(watched[0].closure, "dev-bumps", "default <name>-bumps");
         // Unreadable config -> empty (fall back to explicit args).
         assert!(watched_registries(&tmp.path().join("nope.toml")).is_empty());
+    }
+
+    #[test]
+    fn topology_roots_resolve_fresh_each_call_and_keep_nothing_on_a_bad_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("topology.toml");
+        let muted = r#"
+            [[registries]]
+            name = "opensource"
+            local_path = "/data/recipes/opensource"
+            [[stage_repos]]
+            name = "Opensource"
+            realizes = "opensource"
+            primary = true
+            watch_upstream = false
+            "#;
+        std::fs::write(&cfg, muted).unwrap();
+        let roots = WatchRoots::Topology(cfg.clone());
+        assert_eq!(roots.resolve(), Some(RootSet::default()), "nothing watched is a set, not a failure");
+
+        std::fs::write(&cfg, muted.replace("watch_upstream = false", "")).unwrap();
+        let set = roots.resolve().unwrap();
+        assert_eq!(set.roots, vec![PathBuf::from("/data/recipes/opensource")]);
+        assert_eq!(set.registry_closures.get("opensource").map(String::as_str), Some("opensource-bumps"));
+        assert_eq!(set.first_closure.as_deref(), Some("opensource-bumps"));
+
+        std::fs::write(&cfg, "not [ toml").unwrap();
+        assert_eq!(roots.resolve(), None);
+        assert_eq!(WatchRoots::Topology(tmp.path().join("nope.toml")).resolve(), None);
+        let fixed = WatchRoots::Fixed(vec![PathBuf::from("/r")]).resolve().unwrap();
+        assert_eq!(fixed.roots, vec![PathBuf::from("/r")]);
+        assert!(fixed.registry_closures.is_empty());
     }
 
     #[test]

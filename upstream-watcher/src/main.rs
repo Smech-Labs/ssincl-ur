@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use upstream_watcher::db::{Db, DbStore, UpstreamRow, WatchState};
 use upstream_watcher::handoff::McpHandoff;
+use upstream_watcher::reconcile::WatchRoots;
 use upstream_watcher::{
     Outcome, Scheduler, ServiceDefaults, SourceKind, Track, UreqFetcher, WatchConfig, WatchEntry,
     assess_bump, bump, bump_to_version_store, default_state_root, export_curation,
@@ -147,7 +148,8 @@ struct PollOpts {
 }
 
 struct WatchOpts {
-    recipe_roots: Vec<PathBuf>,
+    roots: WatchRoots,
+    /// Empty in topology mode: each registry's own closure applies.
     closure: String,
     registry_closures: std::collections::BTreeMap<String, String>,
     designer_mcp: Vec<String>,
@@ -225,54 +227,41 @@ impl WatchOpts {
         }
 
         // Topology-driven targeting: with a --dispatch-config and no explicit
-        // --recipe-root, derive the watched registries from the topology -- a
+        // --recipe-root, the watched registries come from the topology -- a
         // repo's `watch_upstream` flag selects the registry it realizes, whose
         // `local_path` is the recipe-root and whose `closure` routes its bumps.
-        // Explicit --recipe-root keeps the old behaviour (exclude disabled).
-        if let Some(dispatch) = &dispatch_config {
-            if recipe_roots.is_empty() {
-                for wr in upstream_watcher::reconcile::watched_registries(dispatch) {
-                    eprintln!(
-                        "upstream-watcher: watching registry {} at {} -> closure {}",
-                        wr.name,
-                        wr.recipe_root.display(),
-                        wr.closure
-                    );
-                    if closure.is_none() {
-                        closure = Some(wr.closure.clone());
+        // It is re-read every reconcile tick, so an empty set idles rather
+        // than failing the unit. Explicit --recipe-root keeps the old
+        // behaviour (exclude disabled, needs --closure).
+        let roots = match &dispatch_config {
+            Some(dispatch) if recipe_roots.is_empty() => WatchRoots::Topology(dispatch.clone()),
+            _ => {
+                if let Some(dispatch) = &dispatch_config {
+                    for dropped in
+                        upstream_watcher::reconcile::watch_disabled_roots(dispatch, &recipe_roots)
+                    {
+                        eprintln!(
+                            "upstream-watcher: recipe-root {} excluded (registry watch_upstream = false)",
+                            dropped.display()
+                        );
+                        recipe_roots.retain(|r| r != &dropped);
                     }
-                    registry_closures.entry(wr.name).or_insert(wr.closure);
-                    recipe_roots.push(wr.recipe_root);
                 }
-            } else {
-                for dropped in
-                    upstream_watcher::reconcile::watch_disabled_roots(dispatch, &recipe_roots)
-                {
-                    eprintln!(
-                        "upstream-watcher: recipe-root {} excluded (registry watch_upstream = false)",
-                        dropped.display()
-                    );
-                    recipe_roots.retain(|r| r != &dropped);
+                if closure.is_none() {
+                    return Err(Failure::Usage(
+                        "watch --recipe-root requires --closure NAME".into(),
+                    ));
                 }
+                WatchRoots::Fixed(recipe_roots)
             }
-        }
-        if recipe_roots.is_empty() {
-            return Err(Failure::Usage(
-                "watch requires --recipe-root DIR, or --dispatch-config with a \
-                 watch_upstream-enabled registry"
-                    .into(),
-            ));
-        }
-        let closure = closure.ok_or_else(|| {
-            Failure::Usage("watch requires --closure NAME (or --dispatch-config)".into())
-        })?;
+        };
         let designer_mcp = designer_mcp
             .filter(|d| !d.is_empty())
             .ok_or_else(|| Failure::Usage("watch requires --designer-mcp 'CMD'".into()))?;
         let state_root = state_root.unwrap_or_else(default_state_root);
         Ok(Self {
-            recipe_roots,
-            closure,
+            roots,
+            closure: closure.unwrap_or_default(),
             registry_closures,
             designer_mcp,
             state_root,
@@ -829,7 +818,7 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
 fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
     let db = open_db(&opts.state_root)?;
     let mcp = McpHandoff::new(opts.designer_mcp.clone()).map_err(runtime)?;
-    let defaults = ServiceDefaults {
+    let mut defaults = ServiceDefaults {
         closure: opts.closure.clone(),
         registry_closures: opts.registry_closures.clone(),
         poll_interval: opts.poll_interval,
@@ -838,8 +827,21 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
     let mut emit = |line: &str| println!("{line}");
     if opts.once {
         // One reconcile + one pass over every watched row, then exit.
+        let set = opts.roots.resolve().ok_or_else(|| {
+            Failure::Runtime("the dispatcher topology could not be read".into())
+        })?;
+        if set.roots.is_empty() {
+            println!("once: no registry has watch_upstream on -- nothing to poll");
+            return Ok(());
+        }
+        for (reg, closure) in set.registry_closures {
+            defaults.registry_closures.entry(reg).or_insert(closure);
+        }
+        if defaults.closure.is_empty() {
+            defaults.closure = set.first_closure.unwrap_or_default();
+        }
         let now_iso = db.now_iso().map_err(runtime)?;
-        let rep = reconcile(&db, &opts.recipe_roots, &now_iso).map_err(runtime)?;
+        let rep = reconcile(&db, &set.roots, &now_iso).map_err(runtime)?;
         println!(
             "reconcile: {} scanned, {} newly tracked, {} repointed, {} retired",
             rep.scanned,
@@ -875,7 +877,7 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
     } else {
         watch_db(
             &db,
-            &opts.recipe_roots,
+            &opts.roots,
             &defaults,
             opts.reconcile_interval,
             &mcp,
@@ -1348,6 +1350,39 @@ mod tests {
         assert_eq!(success_age(now, Some(now - 30 * 86_400)), "4w");
         // A clock that went backwards must not underflow into a huge age.
         assert_eq!(success_age(now, Some(now + 86_400)), "0d");
+    }
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn watch_with_no_watched_registry_parses_instead_of_failing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let topo = tmp.path().join("topology.toml");
+        std::fs::write(
+            &topo,
+            "[[registries]]\nname = \"opensource\"\nlocal_path = \"/r/opensource\"\n\
+             [[stage_repos]]\nname = \"Opensource\"\nrealizes = \"opensource\"\n\
+             primary = true\nwatch_upstream = false\n",
+        )
+        .unwrap();
+        let opts = WatchOpts::parse(&args(&[
+            "--dispatch-config", topo.to_str().unwrap(),
+            "--designer-mcp", "designer-mcp serve",
+        ]))
+        .unwrap_or_else(|_| panic!("an empty watched set must not be a usage error"));
+        assert!(matches!(opts.roots, WatchRoots::Topology(_)));
+        assert_eq!(opts.closure, "");
+    }
+
+    #[test]
+    fn watch_with_explicit_recipe_roots_still_needs_a_closure() {
+        let r = WatchOpts::parse(&args(&[
+            "--recipe-root", "/r",
+            "--designer-mcp", "designer-mcp serve",
+        ]));
+        assert!(matches!(r, Err(Failure::Usage(m)) if m.contains("--closure")));
     }
 
     fn bump_args(extra: &[&str]) -> Vec<String> {

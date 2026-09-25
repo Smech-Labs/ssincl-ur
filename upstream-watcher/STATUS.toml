@@ -2,8 +2,23 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-09-24"
+last_updated = "2026-09-25"
 notes = """
+2026-09-25 (idle, not exit, on an empty watched set): `watch` re-reads the
+topology every reconcile tick (WatchRoots) instead of once at start. A
+topology with no registry whose primary realizer has watch_upstream on was a
+usage error, so the unit restarted every 30s and printed the 22-line usage
+text each time: 2,323 restarts and ~88k of 136k journal lines on the remote
+deployment in 26h. It now logs "no registry has watch_upstream on" once and
+idles, neither polling nor retiring tracked rows, and picks the registry up
+on the next tick after its flag is turned on. A watched registry whose
+registry.toml cannot be read is logged once and retried per tick rather
+than failing the unit. An unreadable topology keeps the previous set.
+Explicit --recipe-root still needs --closure.
+
+Known gap, not changed: a row auto-retired because its recipe left every
+watched registry stays disabled when the registry is watched again.
+
 2026-09-24 (--version; maintainer-asked, a cross-lane edit from dispatch-tui):
 `upstream-watcher version | --version | -V` prints "upstream-watcher <version>". dispatch-tui's services tab reads a daemon's running build by
 executing /proc/<pid>/exe --version and expects exactly "<name> <version>";
