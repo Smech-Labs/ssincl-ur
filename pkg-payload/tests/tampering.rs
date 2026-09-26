@@ -35,14 +35,16 @@ fn walkdir(p: &std::path::Path) -> usize {
 }
 
 #[test]
-fn outer_sha_mismatch_when_payload_byte_flipped() {
+fn payload_byte_flip_fails_the_tar_walk() {
+    // The walk trips on the damaged header before the outer hash is
+    // compared, so this is the tar checksum, not OuterSha256Mismatch.
     let (manifest, mut buf) = fixture();
     let mid = buf.len() / 2;
     buf[mid] = buf[mid].wrapping_add(1);
 
     let dest = tempdir().unwrap();
-    let res = open(&buf[..], &manifest).extract_to(dest.path());
-    assert!(res.is_err());
+    let err = open(&buf[..], &manifest).extract_to(dest.path()).unwrap_err();
+    assert!(matches!(err, Error::Io(ref e) if e.to_string().contains("checksum")), "{err:?}");
     assert_eq!(count_dest_files(dest.path()), 0, "no files committed on error");
 }
 
@@ -73,8 +75,8 @@ fn per_file_sha_mismatch_when_manifest_file_sha_wrong() {
 fn empty_input_rejected() {
     let (manifest, _) = fixture();
     let dest = tempdir().unwrap();
-    let res = open(&[][..], &manifest).extract_to(dest.path());
-    assert!(res.is_err());
+    let err = open(&[][..], &manifest).extract_to(dest.path()).unwrap_err();
+    assert!(matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof), "{err:?}");
     assert_eq!(count_dest_files(dest.path()), 0);
 }
 
@@ -112,8 +114,8 @@ fn truncated_zst_frame_rejected() {
     let (manifest, mut buf) = fixture();
     buf.truncate(buf.len().saturating_sub(8));
     let dest = tempdir().unwrap();
-    let res = open(&buf[..], &manifest).extract_to(dest.path());
-    assert!(res.is_err());
+    let err = open(&buf[..], &manifest).extract_to(dest.path()).unwrap_err();
+    assert!(matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof), "{err:?}");
     assert_eq!(count_dest_files(dest.path()), 0);
 }
 
@@ -122,8 +124,8 @@ fn declared_outer_size_too_small_caps_reader() {
     let (mut manifest, buf) = fixture();
     manifest.payload.size = 1;
     let dest = tempdir().unwrap();
-    let res = open(&buf[..], &manifest).extract_to(dest.path());
-    assert!(res.is_err());
+    let err = open(&buf[..], &manifest).extract_to(dest.path()).unwrap_err();
+    assert!(matches!(err, Error::OuterSizeExceeded { declared: 1, .. }), "{err:?}");
     assert_eq!(count_dest_files(dest.path()), 0);
 }
 
@@ -179,5 +181,6 @@ fn missing_tar_entry_rejected() {
 
     let dest = tempdir().unwrap();
     let err = open(&buf[..], &verifier_manifest).extract_to(dest.path()).unwrap_err();
-    assert!(matches!(err, Error::MissingTarEntry(_)));
+    assert!(matches!(err, Error::MissingTarEntry(ref p) if p == "/usr/bin/missing"), "{err:?}");
+    assert_eq!(count_dest_files(dest.path()), 0);
 }

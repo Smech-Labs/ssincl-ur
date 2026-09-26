@@ -124,7 +124,9 @@ fn extraction_rejects_traversal_via_synthetic_tar() {
 
     let dest = tempdir().unwrap();
     let err = open(&tar_buf[..], &manifest).extract_to(dest.path()).unwrap_err();
-    assert!(matches!(err, Error::InvalidTarPath(_) | Error::ExtraTarEntry(_)));
+    // normalize_tar_path refuses `..` before the manifest lookup.
+    assert!(matches!(err, Error::InvalidTarPath(_)), "{err:?}");
+    assert!(!dest.path().parent().unwrap().join("escape").exists());
 }
 
 #[test]

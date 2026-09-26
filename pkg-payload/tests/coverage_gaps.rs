@@ -129,9 +129,7 @@ fn payload_reader_consumed_twice_verify_then_verify() {
 }
 
 #[test]
-fn verify_only_does_not_write_to_disk() {
-    // Coverage for the verify_only success path -- the in-memory pipeline
-    // runs end to end with the same hash checks but no dest writes.
+fn verify_only_accepts_a_valid_payload() {
     let content = b"verify-me";
     let staging = tempdir().unwrap();
     populate_staging(staging.path(), &[("/file", content)]);
