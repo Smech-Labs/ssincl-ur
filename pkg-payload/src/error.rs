@@ -115,4 +115,10 @@ pub enum Error {
     /// than follow it.
     #[error("refusing to extract through non-directory/symlink path component {path:?}")]
     UnsafePathComponent { path: PathBuf },
+
+    #[error("tar {kind} member declares {size} bytes, over the {max}-byte cap")]
+    OversizedTarMetadata { kind: &'static str, size: u64, max: u64 },
+
+    #[error("malformed tar extension header: {0}")]
+    MalformedTarMetadata(&'static str),
 }

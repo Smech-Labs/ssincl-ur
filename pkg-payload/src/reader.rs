@@ -368,11 +368,18 @@ fn process<R: Read>(
     // stages have run.
     let iter_result: Result<(), Error> = (|| {
         let mut tar = tar::Archive::new(&mut decoder);
-        for entry in tar.entries()? {
+        let mut ext = PendingExtensions::default();
+        // Raw: tar would read extension bodies with an unbounded read_to_end.
+        for entry in tar.entries()?.raw(true) {
             let mut entry = entry?;
+            if ext.absorb(&mut entry)? {
+                continue;
+            }
+            let names = ext.resolve(&entry)?;
             counter += 1;
             process_entry(
                 &mut entry,
+                &names,
                 &by_path,
                 &mut seen,
                 &mut regular_tmps,
@@ -383,6 +390,9 @@ fn process<R: Read>(
                 fsync,
                 conflict,
             )?;
+        }
+        if !ext.is_empty() {
+            return Err(Error::MalformedTarMetadata("extension header with no member after it"));
         }
         for fe in &manifest.files {
             let key = manifest_to_relative(fe.path())?;
@@ -480,6 +490,7 @@ fn collect_directory_modes(
 
 fn process_entry<R: Read>(
     entry: &mut tar::Entry<'_, R>,
+    names: &TarNames,
     by_path: &HashMap<&str, &FileEntry>,
     seen: &mut HashSet<String>,
     regular_tmps: &mut HashMap<String, PathBuf>,
@@ -490,8 +501,7 @@ fn process_entry<R: Read>(
     fsync: Fsync,
     conflict: SymlinkDirConflict,
 ) -> Result<(), Error> {
-    let raw_path = entry.path()?.into_owned();
-    let key = normalize_tar_path(&raw_path)?;
+    let key = normalize_tar_path(&names.path)?;
 
     let manifest_key = format!("/{}", key);
     let fe = match by_path.get(manifest_key.as_str()) {
@@ -513,7 +523,7 @@ fn process_entry<R: Read>(
             // keeps the wire format compact without burdening the
             // manifest with a Hardlink variant.
             if tar_type == EntryType::Link {
-                extract_hardlink(entry, r, by_path, regular_tmps, dest, guard, tmp_tag, counter)
+                extract_hardlink(names, r, by_path, regular_tmps, dest, guard, tmp_tag, counter)
             } else {
                 extract_regular(
                     entry, r, regular_tmps, dest, guard, tmp_tag, counter, tar_type, fsync,
@@ -521,10 +531,121 @@ fn process_entry<R: Read>(
             }
         }
         FileEntry::Symlink(s) => {
-            extract_symlink(entry, s, dest, guard, tmp_tag, counter, tar_type, conflict)
+            extract_symlink(names, s, dest, guard, tmp_tag, counter, tar_type, conflict)
         }
         FileEntry::Directory(d) => extract_directory(d, dest, tar_type),
     }
+}
+
+/// PATH_MAX, NUL included: the longest name a GNU long-name or
+/// long-link body can usefully carry.
+const MAX_LONG_NAME: u64 = 4096;
+/// A PAX body holding a long path and a long link target plus a few
+/// timestamp records.
+const MAX_PAX_BODY: u64 = 16 * 1024;
+
+/// The name and link target a member takes after its extension headers.
+struct TarNames {
+    path: PathBuf,
+    link: Option<PathBuf>,
+}
+
+/// GNU long-name/long-link and PAX bodies read ahead of the member they
+/// describe, each one capped before any of it is read.
+#[derive(Default)]
+struct PendingExtensions {
+    long_name: Option<Vec<u8>>,
+    long_link: Option<Vec<u8>>,
+    pax: Option<Vec<u8>>,
+}
+
+impl PendingExtensions {
+    /// Take `entry` in if it is an extension header; false for a real member.
+    fn absorb<R: Read>(&mut self, entry: &mut tar::Entry<'_, R>) -> Result<bool, Error> {
+        let t = entry.header().entry_type();
+        let (slot, kind, max) = if t.is_gnu_longname() {
+            (&mut self.long_name, "GNU long-name", MAX_LONG_NAME)
+        } else if t.is_gnu_longlink() {
+            (&mut self.long_link, "GNU long-link", MAX_LONG_NAME)
+        } else if t.is_pax_local_extensions() {
+            (&mut self.pax, "PAX", MAX_PAX_BODY)
+        } else if t.is_pax_global_extensions() {
+            return Err(Error::MalformedTarMetadata("PAX global header"));
+        } else {
+            return Ok(false);
+        };
+        if slot.is_some() {
+            return Err(Error::MalformedTarMetadata("two extension headers of one kind for a member"));
+        }
+        let size = entry.size();
+        if size > max {
+            return Err(Error::OversizedTarMetadata { kind, size, max });
+        }
+        let mut body = Vec::with_capacity(size as usize);
+        entry.read_to_end(&mut body)?;
+        *slot = Some(body);
+        Ok(true)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.long_name.is_none() && self.long_link.is_none() && self.pax.is_none()
+    }
+
+    /// Same precedence as tar's own resolution: GNU body, then PAX
+    /// record, then the header. Clears the pending bodies.
+    fn resolve<R: Read>(&mut self, entry: &tar::Entry<'_, R>) -> Result<TarNames, Error> {
+        let (mut pax_path, mut pax_link) = (None, None);
+        if let Some(pax) = self.pax.take() {
+            for ext in tar::PaxExtensions::new(&pax) {
+                let ext = ext?;
+                match ext.key_bytes() {
+                    b"path" => pax_path = Some(ext.value_bytes().to_vec()),
+                    b"linkpath" => pax_link = Some(ext.value_bytes().to_vec()),
+                    // Raw iteration leaves the header size in force; a
+                    // PAX size that disagrees would make the two views of
+                    // the member differ.
+                    b"size" => {
+                        let declared = ext
+                            .value()
+                            .ok()
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .ok_or(Error::MalformedTarMetadata("unparseable PAX size"))?;
+                        if declared != entry.size() {
+                            return Err(Error::MalformedTarMetadata(
+                                "PAX size disagrees with the header size",
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let path = self
+            .long_name
+            .take()
+            .map(strip_nul)
+            .or(pax_path)
+            .unwrap_or_else(|| entry.path_bytes().into_owned());
+        let link = self
+            .long_link
+            .take()
+            .map(strip_nul)
+            .or(pax_link)
+            .or_else(|| entry.link_name_bytes().map(|b| b.into_owned()));
+        Ok(TarNames { path: bytes_to_path(path), link: link.map(bytes_to_path) })
+    }
+}
+
+fn strip_nul(mut b: Vec<u8>) -> Vec<u8> {
+    if b.last() == Some(&0) {
+        b.pop();
+    }
+    b
+}
+
+fn bytes_to_path(b: Vec<u8>) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(b))
 }
 
 fn type_name(t: EntryType) -> &'static str {
@@ -666,8 +787,8 @@ fn extract_regular<R: Read>(
 ///   If they differ, the wire format is internally inconsistent
 ///   (the same on-disk content can't satisfy two different hashes)
 ///   and we refuse with `HardlinkInconsistent`.
-fn extract_hardlink<R: Read>(
-    entry: &mut tar::Entry<'_, R>,
+fn extract_hardlink(
+    names: &TarNames,
     r: &pkg_format::RegularFile,
     by_path: &HashMap<&str, &FileEntry>,
     regular_tmps: &HashMap<String, PathBuf>,
@@ -676,10 +797,11 @@ fn extract_hardlink<R: Read>(
     tmp_tag: &str,
     counter: u64,
 ) -> Result<(), Error> {
-    let link = entry
-        .link_name()?
+    let link = names
+        .link
+        .as_deref()
         .ok_or_else(|| Error::MissingHardlinkTarget(r.path.clone()))?;
-    let link_key = normalize_tar_path(&link)?;
+    let link_key = normalize_tar_path(link)?;
     let target_manifest_key = format!("/{}", link_key);
     let target_fe = by_path
         .get(target_manifest_key.as_str())
@@ -756,8 +878,8 @@ fn symlink_targets_equivalent(a: &str, b: &str) -> bool {
     segs(a) == segs(b)
 }
 
-fn extract_symlink<R: Read>(
-    entry: &mut tar::Entry<'_, R>,
+fn extract_symlink(
+    names: &TarNames,
     s: &pkg_format::SymlinkEntry,
     dest: Option<&Path>,
     guard: &mut CleanupGuard,
@@ -773,8 +895,9 @@ fn extract_symlink<R: Read>(
             actual: type_name(tar_type),
         });
     }
-    let tar_target = entry
-        .link_name()?
+    let tar_target = names
+        .link
+        .as_deref()
         .ok_or_else(|| Error::MissingSymlinkTarget(s.path.clone()))?;
     let tar_target_str = tar_target
         .to_str()
