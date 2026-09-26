@@ -1770,3 +1770,80 @@ fn a_clerk_rotation_also_clears_the_role_cache_timestamp_floor() {
         .expect("the role cache's old timestamp floor must not wedge the client");
     assert!(view.verified.timestamp.version < 1_000_000);
 }
+
+// fetch_metadata reads unauthenticated bytes before any signature check, so
+// its cap is the only bound on what a hostile server can make it buffer.
+#[test]
+fn refresh_refuses_metadata_one_byte_over_the_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let largest = ["timestamp.json", "snapshot.json", "targets.json"]
+        .iter()
+        .map(|n| std::fs::metadata(tmp.path().join("metadata").join(n)).unwrap().len())
+        .max()
+        .unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let err = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_metadata_max_bytes(largest - 1)
+        .refresh()
+        .unwrap_err();
+    assert!(
+        matches!(err, pkg_fetch_blob::Error::BodyTooLarge { limit, .. } if limit == largest - 1),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_target_declared_over_the_cap_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let probe = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = probe.refresh().unwrap();
+    let cur = current_of(&probe, &view);
+    let key = cur.pkg_meta_keys().next().unwrap().clone();
+    let len = cur.target(&key).unwrap().length;
+
+    let capped = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_target_max_bytes(len - 1);
+    let view = capped.refresh().unwrap();
+    let cur = current_of(&capped, &view);
+    let err = match capped.open_mapped_target(&cur, CUR, &key) {
+        Ok(_) => panic!("a target declared over the cap must be refused"),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(err, pkg_fetch_blob::Error::BodyTooLarge { limit, .. } if limit == len - 1),
+        "{err:?}"
+    );
+}
+
+// A body longer than its signed length is cut off at the length, not read to
+// the end and then hashed.
+#[test]
+fn a_target_body_longer_than_its_signed_length_is_cut_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    let manifest = publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+    let cur = current_of(&client, &view);
+    let key = cur.pkg_meta_keys().next().unwrap().clone();
+    let mut padded = manifest;
+    padded.extend_from_slice(b"trailing");
+    server.override_route(&format!("/{key}"), padded);
+
+    let err = client.fetch_mapped_bytes(&cur, CUR, &key).unwrap_err();
+    assert!(format!("{err}").contains("max_bytes"), "{err}");
+}

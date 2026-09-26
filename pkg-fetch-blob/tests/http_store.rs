@@ -412,3 +412,25 @@ fn fetch_trust_root_rejects_a_non_http_base() {
     let err = pkg_fetch_blob::fetch_trust_root("file:///etc/passwd").unwrap_err();
     assert!(matches!(err, pkg_fetch_blob::Error::InvalidBaseUrl(..)), "got {err:?}");
 }
+
+// The anchor comes from a server nobody trusts yet; the cap is all that bounds
+// what it can make this buffer.
+#[test]
+fn fetch_trust_root_refuses_a_body_over_the_metadata_cap() {
+    let body = vec![b' '; pkg_fetch_blob::tuf_client::DEFAULT_METADATA_MAX_BYTES as usize + 1];
+    let server = StubServer::new([("/metadata/1.root.json".to_string(), 200u16, body)]);
+    let err = pkg_fetch_blob::fetch_trust_root(&server.base_url).unwrap_err();
+    assert!(
+        matches!(err, pkg_fetch_blob::Error::BodyTooLarge { limit, .. }
+            if limit == pkg_fetch_blob::tuf_client::DEFAULT_METADATA_MAX_BYTES),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn fetch_trust_root_accepts_a_body_exactly_at_the_metadata_cap() {
+    let body = vec![b' '; pkg_fetch_blob::tuf_client::DEFAULT_METADATA_MAX_BYTES as usize];
+    let server = StubServer::new([("/metadata/1.root.json".to_string(), 200u16, body.clone())]);
+    let got = pkg_fetch_blob::fetch_trust_root(&server.base_url).expect("at the cap is allowed");
+    assert_eq!(got.len(), body.len());
+}
