@@ -1947,3 +1947,107 @@ fn a_failing_hash_named_metadata_target_does_not_fall_back() {
     assert!(hits.contains(&hashed), "{hits:?}");
     assert!(!hits.iter().any(|h| h == "/metadata/current.json"), "{hits:?}");
 }
+
+// TUF 5.3.11 across runs. A stolen clerk key fast-forwarded the timestamp
+// and two targets were cached under it. The first run after the rotation
+// reads only one of them and records a floor under the new root; the run
+// after that reads the other. Its entry still carries the stolen key's count
+// and must not wedge the client.
+#[test]
+fn a_clerk_rotation_frees_every_cached_entry_not_just_the_first_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clerk = fresh_signer();
+    publish_one(tmp.path(), &clerk, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+
+    server.override_once("/metadata/timestamp.json", fast_forwarded_timestamp(tmp.path(), &clerk));
+    let victim = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    victim.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    victim.fetch_target_cached(&cache, CUR).unwrap().unwrap();
+    let raised = victim.observed_versions();
+
+    let new_clerk = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &clerk, &clerk, &new_clerk);
+    publish_one(tmp.path(), &new_clerk, "libbar", b"bar-payload");
+
+    let first = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(raised);
+    first.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    let recorded = first.observed_versions();
+    assert_eq!(recorded.root, 2);
+
+    let got = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(recorded)
+        .fetch_target_cached(&cache, CUR)
+        .expect("an entry counted under the retired key must not wedge a later run")
+        .unwrap();
+    assert_eq!(got.source, pkg_fetch_blob::TargetSource::Network);
+}
+
+// A repo recreated at the same URL under a fresh root starts its versions
+// over. Entries from the old one are misses, not rollbacks.
+#[test]
+fn a_repo_recreated_at_the_same_url_is_a_miss_not_a_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let old = fresh_signer();
+    for name in ["liba", "libb", "libc"] {
+        publish_one(&repo, &old, name, b"payload");
+    }
+    let old_root = std::fs::read(repo.join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(repo.clone());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    let before = TufClient::with_root_bytes(&server.base_url, &old_root)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .unwrap()
+        .unwrap();
+
+    std::fs::remove_dir_all(&repo).unwrap();
+    std::fs::create_dir(&repo).unwrap();
+    publish_one(&repo, &fresh_signer(), "libfoo", b"foo-payload");
+    let new_root = std::fs::read(repo.join("metadata/1.root.json")).unwrap();
+
+    let got = TufClient::with_root_bytes(&server.base_url, &new_root)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .expect("the old repo's count must not refuse the new one")
+        .unwrap();
+    assert!(got.timestamp_version < before.timestamp_version);
+    assert_eq!(got.source, pkg_fetch_blob::TargetSource::Network);
+}
+
+// Rotating only the root key leaves the timestamp signers in place, so an
+// entry's count still stands: an older timestamp is a replay.
+#[test]
+fn a_root_only_rotation_keeps_the_cached_timestamp_floor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let old = std::fs::read(tmp.path().join("metadata/timestamp.json")).unwrap();
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .unwrap()
+        .unwrap();
+
+    write_rotated_root(tmp.path(), 2, &signer, &fresh_signer(), &signer);
+    server.override_route("/metadata/timestamp.json", old);
+    let err = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .expect_err("the timestamp keys did not change");
+    assert!(format!("{err}").contains("timestamp rollback"), "{err}");
+}

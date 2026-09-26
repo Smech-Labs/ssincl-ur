@@ -15,8 +15,9 @@
 //! `targets.json` ([`crate::TufClient::fetch_target_cached`] does).
 //!
 //! Storing the timestamp version also gives rollback resistance somewhere to
-//! live: an entry remembers the highest version it has seen, so a server that
-//! later serves an older timestamp is refused rather than believed.
+//! live: an entry remembers the version it was written under and the keys that
+//! signed it, so a server that later serves an older timestamp under the same
+//! keys is refused rather than believed.
 //!
 //! The cache is an optimization and never a failure mode. Every read path
 //! degrades to `None` -- missing, truncated, corrupt, wrong schema, or bytes
@@ -30,7 +31,7 @@ use crate::error::Error;
 
 /// Bumped when the on-disk shape changes. An entry written by a different
 /// schema is ignored rather than migrated -- it is a cache.
-pub const CACHE_SCHEMA: u64 = 1;
+pub const CACHE_SCHEMA: u64 = 2;
 
 /// One cached metadata target, plus what is needed to decide whether it is
 /// still current without fetching anything but `timestamp.json`.
@@ -41,6 +42,11 @@ pub struct CachedTarget {
     /// `timestamp.json`'s version when this was written. Monotonic per repo;
     /// a later fetch that goes backwards is a rollback attempt.
     pub timestamp_version: u64,
+    /// The timestamp role's threshold and keyids that version was signed
+    /// under. The version is a floor only against the same signers: a
+    /// rotation that replaced them, or a repo recreated at the same URL,
+    /// starts a new count.
+    pub timestamp_signers: String,
     /// The sha256 that timestamp pinned `snapshot.json` at. Unchanged here
     /// means unchanged all the way down to `bytes`.
     pub snapshot_sha256: String,
@@ -105,6 +111,7 @@ impl MetadataCache {
             base_url: base_url.to_string(),
             target_key: target_key.to_string(),
             timestamp_version: meta.get("timestamp_version")?.as_u64()?,
+            timestamp_signers: meta.get("timestamp_signers")?.as_str()?.to_string(),
             snapshot_sha256: meta.get("snapshot_sha256")?.as_str()?.to_string(),
             target_sha256: meta.get("target_sha256")?.as_str()?.to_string(),
             bytes: std::fs::read(bin_path).ok()?,
@@ -144,6 +151,7 @@ impl MetadataCache {
             "base_url": entry.base_url,
             "target_key": entry.target_key,
             "timestamp_version": entry.timestamp_version,
+            "timestamp_signers": entry.timestamp_signers,
             "snapshot_sha256": entry.snapshot_sha256,
             "target_sha256": entry.target_sha256,
         });
@@ -171,6 +179,7 @@ mod tests {
             base_url: "http://example/Base".into(),
             target_key: "metadata/provisional_pins.json".into(),
             timestamp_version: 7,
+            timestamp_signers: "1:k".into(),
             snapshot_sha256: "ab".repeat(32),
             target_sha256: hex::encode(Sha256::digest(bytes)),
             bytes: bytes.to_vec(),

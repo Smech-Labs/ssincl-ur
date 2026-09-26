@@ -116,6 +116,17 @@ fn rebase_floor(floor: TrustedVersions, old: &Root, new: &Root) -> TrustedVersio
     f
 }
 
+/// The timestamp role's threshold and sorted keyids, as a cache entry records
+/// them.
+fn timestamp_signers(root: &Root) -> String {
+    let Some(e) = root.roles.get(pkg_tuf::RoleName::Timestamp.as_str()) else {
+        return String::new();
+    };
+    let mut ids = e.keyids.clone();
+    ids.sort();
+    format!("{}:{}", e.threshold, ids.join(","))
+}
+
 fn forward_only(role: &str, was: u64, now: u64) -> Result<(), Error> {
     if now < was {
         return Err(Error::TufChain(format!(
@@ -640,11 +651,34 @@ impl TufClient {
         }
     }
 
-    fn timestamp_floor_reset(&self) -> bool {
-        matches!(
-            (self.trusted_versions, self.effective_floor()),
-            (Some(t), Some(f)) if f.timestamp < t.timestamp
-        )
+    /// A cached entry this client may use, or `None` to treat it as a miss.
+    ///
+    /// Rollback resistance that exists only because something is remembered
+    /// between runs: under the same signers a repo's timestamp version never
+    /// decreases, so an older one is a replay. Under different signers the
+    /// entry's version says nothing -- a rotation replaced the keys, or the
+    /// repo was recreated -- and keeping it would refuse every honest version
+    /// below a count that no longer applies, so it is dropped.
+    fn usable_entry(
+        &self,
+        cache: &MetadataCache,
+        key: &str,
+        timestamp: &pkg_tuf::Timestamp,
+    ) -> Result<Option<CachedTarget>, Error> {
+        let Some(c) = cache.load(&self.base_url, key) else {
+            return Ok(None);
+        };
+        if c.timestamp_signers != timestamp_signers(self.trusted_root()) {
+            cache.forget(&self.base_url, key);
+            return Ok(None);
+        }
+        if timestamp.version < c.timestamp_version {
+            return Err(Error::TufChain(format!(
+                "timestamp rollback for {}: trusted version {}, server offered {}",
+                self.base_url, c.timestamp_version, timestamp.version
+            )));
+        }
+        Ok(Some(c))
     }
 
     /// Walk `N+1.root.json`, `N+2.root.json`, ... from the pinned version,
@@ -766,16 +800,7 @@ impl TufClient {
         if let (Some(cache), Some(snapshot_sha)) =
             (self.role_cache.as_ref(), snapshot_sha256(timestamp))
         {
-            if let Some(c) = cache.load(&self.base_url, &format!("role:{name}")) {
-                // Same rollback resistance the target cache has, and for the
-                // same reason: remembering anything between runs means a
-                // server can try to replay an older chain at us.
-                if timestamp.version < c.timestamp_version && !self.timestamp_floor_reset() {
-                    return Err(Error::TufChain(format!(
-                        "timestamp rollback for {}: trusted version {}, server offered {}",
-                        self.base_url, c.timestamp_version, timestamp.version
-                    )));
-                }
+            if let Some(c) = self.usable_entry(cache, &format!("role:{name}"), timestamp)? {
                 if c.snapshot_sha256 == snapshot_sha {
                     return Ok((c.bytes, false));
                 }
@@ -806,6 +831,7 @@ impl TufClient {
             base_url: self.base_url.clone(),
             target_key: format!("role:{name}"),
             timestamp_version: timestamp.version,
+            timestamp_signers: timestamp_signers(self.trusted_root()),
             snapshot_sha256: snapshot_sha,
             target_sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes)),
             bytes: bytes.to_vec(),
@@ -870,19 +896,7 @@ impl TufClient {
         // Every exit below goes through refresh(), which checks expiry and the
         // floor on all four roles. A hit that skipped it would trust the cache
         // directory over the signed chain.
-        let cached = cache.load(&self.base_url, key);
-
-        // Rollback resistance, which only exists because something is now
-        // remembered between runs: a repo's timestamp version never decreases,
-        // so a server serving an older one is replaying, not answering.
-        if let Some(c) = &cached {
-            if timestamp.version < c.timestamp_version && !self.timestamp_floor_reset() {
-                return Err(Error::TufChain(format!(
-                    "timestamp rollback for {}: trusted version {}, server offered {}",
-                    self.base_url, c.timestamp_version, timestamp.version
-                )));
-            }
-        }
+        let cached = self.usable_entry(cache, key, &timestamp)?;
 
         let snapshot_sha = snapshot_sha256(&timestamp);
         if let (Some(c), Some(sha)) = (&cached, &snapshot_sha) {
@@ -933,6 +947,7 @@ impl TufClient {
                 base_url: self.base_url.clone(),
                 target_key: key.to_string(),
                 timestamp_version: timestamp.version,
+                timestamp_signers: timestamp_signers(self.trusted_root()),
                 snapshot_sha256: sha,
                 target_sha256: target_sha,
                 bytes: bytes.clone(),
