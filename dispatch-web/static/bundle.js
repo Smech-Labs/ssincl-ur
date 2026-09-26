@@ -12916,6 +12916,8 @@
   // navigation cancels it via closeStreams().
   function scheduleAutoRefresh(parts) {
     const key = parts.length === 0 ? "activity" : parts[0];
+    // #/builds/<id> renders the job view, which is live over SSE.
+    if (key === "builds" && parts.length > 1) return;
     const ms = VIEW_REFRESH_MS[key];
     if (!ms) return;
     const handle = setTimeout(() => {
