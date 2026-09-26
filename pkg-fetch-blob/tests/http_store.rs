@@ -437,3 +437,22 @@ fn fetch_trust_root_accepts_a_body_exactly_at_the_metadata_cap() {
     let got = pkg_fetch_blob::fetch_trust_root(&server.base_url).expect("at the cap is allowed");
     assert_eq!(got.len(), body.len());
 }
+
+// The backoff is what lets a retry outlast a slow-clearing condition. Every
+// other retry test runs with a zero base, so only this one sees it applied:
+// two retries at a 50ms base wait 50ms then 100ms.
+#[test]
+fn retries_wait_out_the_backoff() {
+    let body = b"eventually-served".to_vec();
+    let sha = sha256_hex(&body);
+    let route = format!("/data/{}/{}/{}", &sha[..2], &sha[2..4], sha);
+    let server = FlakyServer::new(route, 2, 503, body);
+
+    let store = HttpStore::new(&server.base_url)
+        .unwrap()
+        .with_retries(2)
+        .with_retry_backoff(Duration::from_millis(50));
+    let started = std::time::Instant::now();
+    store.open(&sha).expect("open should succeed after retries");
+    assert!(started.elapsed() >= Duration::from_millis(150), "{:?}", started.elapsed());
+}
