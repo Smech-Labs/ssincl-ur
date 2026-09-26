@@ -839,6 +839,62 @@ fn entry_larger_than_max_entry_bytes_is_rejected() {
     }
 }
 
+// A PAX `size` record overrides the ustar header's size field; the caps
+// must see the size tar will actually read, not the raw header value.
+fn build_tar_with_pax_size_override(pax_size: u64) -> Vec<u8> {
+    let record = format!("size={pax_size}\n");
+    let mut len = record.len() + 2;
+    if format!("{len} {record}").len() != len {
+        len += 1;
+    }
+    let body = format!("{len} {record}");
+    assert_eq!(body.len(), len);
+
+    let mut raw = Vec::new();
+    let mut pax = tar::Header::new_ustar();
+    pax.set_entry_type(tar::EntryType::XHeader);
+    pax.set_path("PaxHeader").unwrap();
+    pax.set_mode(0o644);
+    pax.set_size(body.len() as u64);
+    pax.set_cksum();
+    raw.extend_from_slice(pax.as_bytes());
+    raw.extend_from_slice(body.as_bytes());
+    raw.resize(raw.len().next_multiple_of(512), 0);
+
+    let mut header = tar::Header::new_ustar();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_path("metadata/targets.json").unwrap();
+    header.set_mode(0o644);
+    header.set_size(0);
+    header.set_cksum();
+    raw.extend_from_slice(header.as_bytes());
+    raw.extend_from_slice(&[0u8; 1024]);
+    zstd::encode_all(raw.as_slice(), 0).unwrap()
+}
+
+#[test]
+fn pax_size_override_trips_the_entry_cap() {
+    let bundle = build_tar_with_pax_size_override(100_000_000);
+    let opts = ReadOptions { max_entry_bytes: 1000, ..ReadOptions::defaults() };
+    match read_bundle_with(Cursor::new(bundle), &opts) {
+        Err(Error::EntryTooLarge { declared, .. }) => assert_eq!(declared, 100_000_000),
+        other => panic!("expected EntryTooLarge, got {other:?}"),
+    }
+}
+
+#[test]
+fn pax_size_override_trips_the_total_cap() {
+    let bundle = build_tar_with_pax_size_override(100_000_000);
+    let opts = ReadOptions { max_total_bytes: 1000, ..ReadOptions::defaults() };
+    assert!(
+        matches!(
+            read_bundle_with(Cursor::new(bundle), &opts),
+            Err(Error::TotalBytesExceeded { .. })
+        ),
+        "a PAX size past max_total_bytes must be refused before the read"
+    );
+}
+
 #[test]
 fn total_declared_bytes_exceeding_cap_is_rejected() {
     // Three legit-shaped metadata entries of 4 KiB each = 12 KiB.

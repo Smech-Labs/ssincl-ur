@@ -171,7 +171,7 @@ pub fn read_bundle_with<R: Read>(
         }
 
         let path = entry.path()?.to_string_lossy().into_owned();
-        let declared = entry.header().size()?;
+        let declared = entry.size();
 
         // Pre-flight the per-entry cap: a header claiming a TiB-
         // sized blob is rejected before `read_to_end` allocates a
@@ -197,19 +197,10 @@ pub fn read_bundle_with<R: Read>(
         }
         total_declared = next_total;
 
+        // entry.size() is the PAX/sparse-resolved length the tar reader
+        // stops at, so the caps above bound this read exactly.
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes)?;
-        // Belt-and-suspenders: the tar reader normally honors the
-        // header size, but a malformed archive could in theory feed
-        // more bytes than declared. Catch the overshoot via the
-        // same cap rather than trusting the producer.
-        if bytes.len() as u64 > options.max_entry_bytes {
-            return Err(Error::EntryTooLarge {
-                path,
-                declared: bytes.len() as u64,
-                max: options.max_entry_bytes,
-            });
-        }
 
         categorize_entry(
             path,
