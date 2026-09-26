@@ -3,8 +3,14 @@ api_stable = false
 spec = "docs/components/dispatch-cli.md"
 progress_pct = 88
 last_invocation_works = true
-last_updated = "2026-09-24"
+last_updated = "2026-09-26"
 notes = """
+2026-09-26 (first-deploy wrinkles, maintainer-approved): no socket is no
+longer an error -- the default is the dispatch-client socket when
+dispatcher.socket is up, else /run/dispatcher/api.sock. `--help`, `-h`
+or `help` anywhere in argv prints every command's options and runs
+nothing. Error::NoSocket is gone.
+
 2026-09-24 (run/job build layers removed, maintainer-approved): the `jobs`
 listing drops its `L<layer>` column; a line is now `<id>  <recipe> <state>`.
 

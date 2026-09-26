@@ -4,6 +4,19 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-26"
 notes = """
+2026-09-26 (first-deploy wrinkles, maintainer-approved, from
+dispatcher-first-time-guide.md): dispatcher.socket binds
+/run/dispatch-api/dispatch-api.sock with SocketGroup=dispatch-client (new
+sysusers group) and `dispatch serve` serves the same router on the
+passed fd (CLOEXEC'd), alongside its own /run/dispatcher/api.sock.
+`dispatch --help` lists every command; help anywhere in argv exits before
+dispatch, and an unknown flag on a user-facing subcommand is a usage
+error (worker is unchecked). `dispatch init` git-inits recipes/dev and
+commits registry.toml; a missing git is a warning. Open, not in this
+lane: git is not a requirement of the dispatch/designer packages
+(guide Bug 19), and a failed promote still records the approval
+(designer, Bug 20).
+
 2026-09-26 (scratch RecipeRef from autobuilder-deps, maintainer-approved,
 cross-lane): build_scratch_recipe_ref is deleted. It restated
 autobuilder-deps load()'s per-recipe step and parsed recipe.toml twice
