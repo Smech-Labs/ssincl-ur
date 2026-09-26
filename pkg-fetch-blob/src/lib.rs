@@ -285,11 +285,10 @@ impl PayloadStore for HttpStore {
 /// Streaming wrapper that hashes every byte handed to the caller and
 /// surfaces a mismatch on the read that observes EOF.
 ///
-/// We deliberately do NOT fail on the first divergent byte (the
-/// caller would see a truncated stream and might commit it
-/// partially). Instead we wait until the body is fully consumed,
-/// then check. The buffered consumer (`pkg_payload`'s tar reader)
-/// will fail on the *next* read after we surface the error.
+/// Failing on the first divergent byte would hand the caller a truncated
+/// stream it might commit, so the check waits for EOF. Once a mismatch or an
+/// over-length body is reported, every later read reports it again: a caller
+/// that swallows one error and reads on must not see a clean EOF.
 pub(crate) struct VerifyingReader<R: Read> {
     inner: R,
     hasher: Sha256,
@@ -297,7 +296,13 @@ pub(crate) struct VerifyingReader<R: Read> {
     url: String,
     bytes_read: u64,
     max_bytes: u64,
-    finalized: bool,
+    done: Option<Done>,
+}
+
+enum Done {
+    Verified,
+    Mismatch(String),
+    TooLarge,
 }
 
 impl<R: Read> VerifyingReader<R> {
@@ -309,40 +314,48 @@ impl<R: Read> VerifyingReader<R> {
             url,
             bytes_read: 0,
             max_bytes,
-            finalized: false,
+            done: None,
         }
+    }
+
+    fn finish(&mut self, done: Done) -> std::io::Result<usize> {
+        self.done = Some(done);
+        self.replay()
+    }
+
+    fn replay(&self) -> std::io::Result<usize> {
+        let err = match self.done {
+            None | Some(Done::Verified) => return Ok(0),
+            Some(Done::Mismatch(ref actual)) => Error::Sha256Mismatch {
+                url: self.url.clone(),
+                expected: self.expected.clone(),
+                actual: actual.clone(),
+            },
+            Some(Done::TooLarge) => Error::BodyTooLarge {
+                url: self.url.clone(),
+                limit: self.max_bytes,
+            },
+        };
+        Err(err.into_io())
     }
 }
 
 impl<R: Read> Read for VerifyingReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.finalized {
-            return Ok(0);
+        if self.done.is_some() {
+            return self.replay();
         }
         let n = self.inner.read(buf)?;
         if n == 0 {
-            self.finalized = true;
             let actual = hex::encode(self.hasher.clone().finalize());
             if actual != self.expected {
-                return Err(Error::Sha256Mismatch {
-                    url: std::mem::take(&mut self.url),
-                    expected: std::mem::take(&mut self.expected),
-                    actual,
-                }
-                .into_io());
+                return self.finish(Done::Mismatch(actual));
             }
-            return Ok(0);
+            return self.finish(Done::Verified);
         }
-        let new_total = self
-            .bytes_read
-            .checked_add(n as u64)
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "size overflow"))?;
+        let new_total = self.bytes_read.saturating_add(n as u64);
         if new_total > self.max_bytes {
-            return Err(Error::BodyTooLarge {
-                url: std::mem::take(&mut self.url),
-                limit: self.max_bytes,
-            }
-            .into_io());
+            return self.finish(Done::TooLarge);
         }
         self.bytes_read = new_total;
         self.hasher.update(&buf[..n]);
@@ -513,6 +526,9 @@ mod tests {
         let err = r.read_to_end(&mut got).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert!(err.to_string().contains("sha256 mismatch"), "{err}");
+        let again = r.read(&mut [0u8; 16]).unwrap_err();
+        assert_eq!(again.kind(), std::io::ErrorKind::InvalidData);
+        assert!(again.to_string().contains("test://"), "{again}");
     }
 
     #[test]
@@ -524,5 +540,18 @@ mod tests {
         let err = r.read_to_end(&mut got).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert!(err.to_string().contains("max_bytes"), "{err}");
+        let again = r.read(&mut [0u8; 16]).unwrap_err();
+        assert_eq!(again.kind(), std::io::ErrorKind::InvalidData);
+        assert!(again.to_string().contains("max_bytes"), "{again}");
+    }
+
+    #[test]
+    fn a_verified_reader_keeps_answering_eof() {
+        let payload = b"hello";
+        let sha = hex::encode(Sha256::digest(payload));
+        let mut r = VerifyingReader::new(&payload[..], sha, "test://".into(), DEFAULT_MAX_BYTES);
+        r.read_to_end(&mut Vec::new()).unwrap();
+        assert_eq!(r.read(&mut [0u8; 16]).unwrap(), 0);
+        assert_eq!(r.read(&mut [0u8; 16]).unwrap(), 0);
     }
 }
