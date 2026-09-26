@@ -289,4 +289,23 @@ mod tests {
         assert_eq!(got.bytes, b"v2");
         assert_eq!(got.timestamp_version, 9);
     }
+
+    // The slug is a truncated hash. A sidecar naming a different repo or
+    // target under it is a collision and must never be served, even when only
+    // one of the two fields differs.
+    #[test]
+    fn a_sidecar_for_another_repo_or_target_is_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = MetadataCache::new(dir.path());
+        let e = entry(b"hello");
+        for (field, other) in [("base_url", "http://example/Other"), ("target_key", "metadata/x")] {
+            c.store(&e).unwrap();
+            let (meta_path, _) = c.paths(&e.base_url, &e.target_key);
+            let mut meta: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+            meta[field] = serde_json::Value::from(other);
+            std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+            assert!(c.load(&e.base_url, &e.target_key).is_none(), "{field}");
+        }
+    }
 }
