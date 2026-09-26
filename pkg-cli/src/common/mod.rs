@@ -1382,22 +1382,53 @@ fn history_index(
     if names.is_empty() {
         return Ok(idx);
     }
-    for (label, src) in ordered_repo_srcs_cached(ctx, None)? {
-        let archived = match &src {
-            RepoSrc::Remote { url, root } => archived_of(&label, url, root, names, facet)?,
-            RepoSrc::Local(dir) => repo::load(dir, facet)?
-                .manifests()
-                .filter(|m| names.contains(&m.package.name))
-                .cloned()
-                .collect(),
-        };
-        for m in archived {
-            if idx.exact(&pkg_resolve::Selected::from_manifest(&m)).is_none() {
-                idx.insert(m);
-            }
+    for m in builds_of(ctx, facet, names)? {
+        if idx.exact(&pkg_resolve::Selected::from_manifest(&m)).is_none() {
+            idx.insert(m);
         }
     }
     Ok(idx)
+}
+
+/// Every build of `names` any repo in the chain has published, current or
+/// superseded, in chain order: `archive.json` for a remote repo, the whole
+/// tree for a local one. Only for the names given -- see
+/// [`repo_index_for_history`] for what folding in everything cost.
+pub fn history_builds(
+    ctx: &Ctx,
+    facet: repo::Facet,
+    names: &std::collections::BTreeSet<String>,
+) -> Result<pkg_resolve::RepoIndex, Error> {
+    interp_answerable(
+        facet,
+        |f| Ok(pkg_resolve::RepoIndex::from_manifests(builds_of(ctx, f, names)?)),
+        |idx| vec![idx],
+    )
+}
+
+fn builds_of(
+    ctx: &Ctx,
+    facet: repo::Facet,
+    names: &std::collections::BTreeSet<String>,
+) -> Result<Vec<pkg_format::Manifest>, Error> {
+    let mut out = Vec::new();
+    if names.is_empty() {
+        return Ok(out);
+    }
+    for (label, src) in ordered_repo_srcs_cached(ctx, None)? {
+        match &src {
+            RepoSrc::Remote { url, root } => {
+                out.extend(archived_of(&label, url, root, names, facet)?)
+            }
+            RepoSrc::Local(dir) => out.extend(
+                repo::load(dir, facet)?
+                    .manifests()
+                    .filter(|m| names.contains(&m.package.name))
+                    .cloned(),
+            ),
+        }
+    }
+    Ok(out)
 }
 
 /// Every build of `names` that one remote repo's `archive.json` lists, read

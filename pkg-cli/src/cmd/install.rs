@@ -190,8 +190,20 @@ pub(crate) fn log_plan_items(plan: &pkg_install::Plan) {
 /// same handful of packages -- the same noise `pkg list` collapses, and the
 /// reason `main` is the default here too.
 pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool, level: Collapse) {
+    print_plan_with(plan, json, level, &serde_json::Map::new());
+}
+
+/// [`print_plan`], with `extra` added to the JSON document. Added, never
+/// overriding: a caller with more to say must not change what an existing
+/// consumer of the plan document reads.
+pub(crate) fn print_plan_with(
+    plan: &pkg_install::Plan,
+    json: bool,
+    level: Collapse,
+    extra: &serde_json::Map<String, serde_json::Value>,
+) {
     if json {
-        let v = serde_json::json!({
+        let mut v = serde_json::json!({
             "ok": true,
             "kind": "plan",
             "install": plan.closure.install.iter().map(sel_json).collect::<Vec<_>>(),
@@ -207,6 +219,7 @@ pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool, level: Collapse) 
             "estimated_disk_bytes": plan.estimated_disk,
             "relaxed": plan.relaxed.iter().map(|e| e.to_string()).collect::<Vec<_>>(),
         });
+        add_fields(&mut v, extra);
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
         return;
     }
@@ -340,8 +353,18 @@ pub(crate) fn relaxed_report(plan: &pkg_install::Plan) -> Option<String> {
 /// without driving a real `Engine::apply` (which targets rootfs `/` and
 /// cannot be sandboxed from the CLI). Callers `println!` the result.
 pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
+    render_result_with(r, json, &serde_json::Map::new())
+}
+
+/// [`render_result`], with `extra` added to the JSON document on the same
+/// terms as [`print_plan_with`].
+pub(crate) fn render_result_with(
+    r: &pkg_install::TxResult,
+    json: bool,
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> String {
     if json {
-        let v = serde_json::json!({
+        let mut v = serde_json::json!({
             "ok": true,
             "kind": "tx-result",
             "installed_count": r.installed.len(),
@@ -361,6 +384,7 @@ pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
                 "pkgnew": c.pkgnew,
             })).collect::<Vec<_>>(),
         });
+        add_fields(&mut v, extra);
         return serde_json::to_string_pretty(&v).unwrap();
     }
     let mut out = format!(
@@ -408,7 +432,16 @@ pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
     out
 }
 
-fn sel_json(s: &pkg_resolve::Selected) -> serde_json::Value {
+/// Merge `extra` into the object `v`, keeping any key `v` already has.
+fn add_fields(v: &mut serde_json::Value, extra: &serde_json::Map<String, serde_json::Value>) {
+    if let Some(obj) = v.as_object_mut() {
+        for (k, x) in extra {
+            obj.entry(k.clone()).or_insert_with(|| x.clone());
+        }
+    }
+}
+
+pub(crate) fn sel_json(s: &pkg_resolve::Selected) -> serde_json::Value {
     serde_json::json!({
         "name":    s.id.name,
         "subpkg":  s.id.subpkg,

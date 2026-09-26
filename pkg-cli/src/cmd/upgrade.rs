@@ -255,8 +255,96 @@ pub(crate) fn apply_goals(
     keep_staged: bool,
     prefetch: bool,
 ) -> Result<(), Error> {
-    let engine = pkg_install::open_with_manifests(&ctx.state_root, repo_idx, store, manifests)
-        .map_err(|e| Error::Install(e.to_string()))?;
+    apply_goals_with(
+        ctx,
+        repo_idx,
+        manifests,
+        store,
+        goals,
+        &ApplyRun {
+            held,
+            dry_run,
+            force,
+            keep_staged,
+            prefetch,
+            ..ApplyRun::default()
+        },
+    )
+}
+
+/// How [`apply_goals_with`] runs, beyond the goals themselves.
+///
+/// The hooks are for a caller whose own policy sits on top of the shared
+/// plan-and-apply: `pkg upgrade --to` refuses a plan that would break a
+/// package it was told to leave alone, and reports which build it converged
+/// to. They add to what every caller gets, never replace it, so the plan
+/// and the transaction stay the one path.
+pub(crate) struct ApplyRun<'a> {
+    pub held: usize,
+    pub dry_run: bool,
+    pub force: bool,
+    pub keep_staged: bool,
+    pub prefetch: bool,
+    /// Where the transaction lands. `/` and `/proc` outside of tests.
+    pub rootfs: std::path::PathBuf,
+    pub proc_dir: std::path::PathBuf,
+    /// Refusals of the caller's own, found in the resolved plan. Refused
+    /// outright unless `force`, which records them on `Plan.relaxed` so they
+    /// are reported with everything else force gave up.
+    pub vet: Option<&'a dyn Fn(&pkg_install::Plan) -> Result<Vec<pkg_resolve::ResolutionError>, Error>>,
+    /// Fields added to the plan document under `--json`.
+    pub plan_fields: serde_json::Map<String, serde_json::Value>,
+    /// Run after a committed transaction, before its result is printed; the
+    /// fields it returns are added to the `tx-result` document.
+    pub after_apply: Option<&'a dyn Fn() -> Result<serde_json::Map<String, serde_json::Value>, Error>>,
+}
+
+impl Default for ApplyRun<'_> {
+    fn default() -> Self {
+        Self {
+            held: 0,
+            dry_run: false,
+            force: false,
+            keep_staged: false,
+            prefetch: false,
+            rootfs: "/".into(),
+            proc_dir: "/proc".into(),
+            vet: None,
+            plan_fields: serde_json::Map::new(),
+            after_apply: None,
+        }
+    }
+}
+
+fn open_engine<'r, 's>(
+    ctx: &Ctx,
+    repo_idx: &'r pkg_resolve::RepoIndex,
+    manifests: &'r dyn pkg_install::ManifestSource,
+    store: &'s (dyn PayloadStore + Sync),
+    run: &ApplyRun<'_>,
+) -> Result<pkg_install::Engine<'r, 's>, Error> {
+    pkg_install::Engine::open_full(
+        &ctx.state_root,
+        repo_idx,
+        manifests,
+        store,
+        run.rootfs.clone(),
+        run.proc_dir.clone(),
+    )
+    .map_err(|e| Error::Install(e.to_string()))
+}
+
+/// [`apply_goals`], with the hooks and target of [`ApplyRun`].
+pub(crate) fn apply_goals_with(
+    ctx: &Ctx,
+    repo_idx: &pkg_resolve::RepoIndex,
+    manifests: &dyn pkg_install::ManifestSource,
+    store: &(dyn PayloadStore + Sync),
+    goals: Vec<Goal>,
+    run: &ApplyRun<'_>,
+) -> Result<(), Error> {
+    let (held, force) = (run.held, run.force);
+    let engine = open_engine(ctx, repo_idx, manifests, store, run)?;
     crate::common::verbose::log(
         1,
         format!(
@@ -266,11 +354,12 @@ pub(crate) fn apply_goals(
             goals.iter().filter(|g| matches!(g, Goal::Remove(_))).count(),
         ),
     );
-    let plan = crate::common::verbose::timed("resolve + plan", || {
+    let mut plan = crate::common::verbose::timed("resolve + plan", || {
         engine
             .plan_with(&goals, pkg_install::PlanOptions { force })
             .map_err(|e| Error::Install(e.to_string()))
     })?;
+    drop(engine);
     crate::common::verbose::log(
         1,
         format!(
@@ -281,8 +370,26 @@ pub(crate) fn apply_goals(
             plan.gc_checks.len(),
         ),
     );
-    super::install::print_plan(&plan, ctx.json, collapse::package_level(ctx.collapse)?);
-    if dry_run {
+    if let Some(vet) = run.vet {
+        let refused = vet(&plan)?;
+        if !refused.is_empty() && !force {
+            let lines: Vec<String> = refused.iter().map(|e| format!("\n  {e}")).collect();
+            return Err(Error::Resolve(format!(
+                "refusing a plan that would break {} installed package(s) it does not \
+                 name (--force to proceed anyway):{}",
+                refused.len(),
+                lines.concat()
+            )));
+        }
+        plan.relaxed.extend(refused);
+    }
+    super::install::print_plan_with(
+        &plan,
+        ctx.json,
+        collapse::package_level(ctx.collapse)?,
+        &run.plan_fields,
+    );
+    if run.dry_run {
         return Ok(());
     }
     use crate::common::confirm;
@@ -296,7 +403,8 @@ pub(crate) fn apply_goals(
     // reason). The bytes are the ones the plan already committed to fetching,
     // so this costs no extra transfer -- only the disk to hold them until
     // `reclaim_staged` below drops the ones that end up installed.
-    let staged = prefetch
+    let staged = run
+        .prefetch
         .then(|| prefetch_payloads(ctx, store, &plan))
         .transpose()?
         .flatten();
@@ -304,18 +412,21 @@ pub(crate) fn apply_goals(
         Some(s) => s,
         None => store,
     };
-    let mut engine =
-        pkg_install::open_with_manifests(&ctx.state_root, repo_idx, store, manifests)
-            .map_err(|e| Error::Install(e.to_string()))?;
+    let mut engine = open_engine(ctx, repo_idx, manifests, store, run)?;
     let result = engine
         .apply_with(plan, pkg_install::ApplyOptions { force, ..Default::default() })
         .map_err(|e| Error::Install(e.to_string()))?;
-    println!("{}", super::install::render_result(&result, ctx.json));
+    drop(engine);
+    let after = match run.after_apply {
+        Some(f) => f()?,
+        None => serde_json::Map::new(),
+    };
+    println!("{}", super::install::render_result_with(&result, ctx.json, &after));
     crate::common::triggers::report(&result.triggers_run);
     // Only reached on a committed transaction: a dry run returned above, and a
     // failed apply short-circuited on `?`, leaving the staged bytes for the
     // retry that is about to want them.
-    reclaim_staged(ctx, keep_staged);
+    reclaim_staged(ctx, run.keep_staged);
     Ok(())
 }
 
