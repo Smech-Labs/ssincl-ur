@@ -24,8 +24,8 @@ pub struct TufSnapshot { pub targets: Vec<u8>, pub snapshot: Vec<u8>, pub timest
 
 pub fn write_bundle<W: Write>(closure: &Closure, tuf_snapshot: &TufSnapshot, out: W) -> Result<(), Error>;
 
-pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader<R>, Error>;
-pub fn read_bundle_with<R: Read>(reader: R, options: &ReadOptions) -> Result<BundleReader<R>, Error>;
+pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader, Error>;
+pub fn read_bundle_with<R: Read>(reader: R, options: &ReadOptions) -> Result<BundleReader, Error>;
 
 pub const MAX_ENTRY_BYTES: u64;      // 8 GiB
 pub const MAX_TOTAL_BYTES: u64;      // 64 GiB
@@ -34,35 +34,36 @@ pub const MAX_ZSTD_WINDOW_LOG: u32;  // 27
 pub struct ReadOptions { pub max_entry_bytes, pub max_total_bytes, pub max_entries, pub zstd_window_log_max }
 impl ReadOptions { pub const fn defaults() -> Self; }  // also Default
 
-impl<R: Read> BundleReader<R> {
+impl BundleReader {
     pub fn manifests(&self) -> &[Manifest];
-    pub fn closure(&self) -> Closure;              // deep clone of manifests + blobs
+    pub fn into_closure(self) -> Closure;          // moves manifests + blobs out
+    pub fn closure(&self) -> Closure;              // deep clone; kept until callers move to into_closure
     pub fn tuf_snapshot(&self) -> &TufSnapshot;
-    pub fn extract_to_repo(&mut self, dest: &Path) -> Result<(), Error>;
+    pub fn extract_to_repo(&self, dest: &Path) -> Result<(), Error>;
 }
 
-pub enum Error { Io, InvalidPayloadSha256Hex, MissingBlob, OrphanBlob, BlobHashMismatch,
+pub enum Error { Io, IoAt, InvalidPayloadSha256Hex, MissingBlob, OrphanBlob, BlobHashMismatch,
     BlobSizeMismatch, InvalidTufEnvelope, MissingMetadataFile, UnknownTarEntry, DuplicateTarEntry,
-    ManifestParse, BadBlobPath, BlobPathHashMismatch, EntryTooLarge, TotalBytesExceeded,
-    TooManyEntries, UnsafeExtractPath, ExtractCommitFailed }
+    ManifestParse, ManifestPathMismatch, BadBlobPath, BlobPathHashMismatch, EntryTooLarge,
+    TotalBytesExceeded, TooManyEntries, PathTooLong, StreamTooLarge, UnsafeExtractPath,
+    ExtractCommitFailed }
 ```
 
-`read_bundle` consumes the whole stream and buffers every entry in memory; `BundleReader` can only be built by it, so holding one means every in-bundle check passed. `R` is a marker only.
+`read_bundle` consumes the whole stream and buffers every entry in memory; `BundleReader` can only be built by it, so holding one means every in-bundle check passed.
 
-**Reading a bundle is not installing one.** `closure()` hands back the manifests and blobs so a caller can serve them from memory -- an index and a payload store -- which is how `pkg bundle install` and `pkg offline upgrade` install onto a system without writing a repository first. `extract_to_repo` is the other, rarer direction: materialize the bundle *as* a repository directory, for a mirror or an archive. The client uses `closure()`; nothing in the install path extracts.
+**Reading a bundle is not installing one.** `into_closure()` hands back the manifests and blobs so a caller can serve them from memory -- an index and a payload store -- which is how `pkg bundle install` and `pkg offline upgrade` install onto a system without writing a repository first. `extract_to_repo` is the other, rarer direction: materialize the bundle *as* a repository directory, for a mirror or an archive. The client uses the closure; nothing in the install path extracts.
 
 ## Key invariants
 
 - **Layout matches the published repo.** Tar entries are `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`, `data/<sha[:2]>/<sha[2:4]>/<sha>`, and `metadata/{targets,snapshot,timestamp}.json`, keyed through repo-layout. Any other path is `UnknownTarEntry`; a repeated path is `DuplicateTarEntry`.
 - **Compression:** the tar is wrapped in a single zstd frame (tar.zst, level 0, matching pkg-payload). The reader caps the zstd window log before decoding.
 - **Deterministic output.** Entries are sorted by path; headers carry mtime 0, uid/gid 0, empty owner names, mode 0644. Identical inputs give byte-identical bundles.
-- **A bundle carries exactly the blobs its manifests reference.** The writer refuses a missing blob, an orphan blob, a blob whose bytes do not hash to its key, a size that disagrees with `[payload].size`, and a `payload.sha256` that is not 64 lowercase hex chars. All validation runs before the first byte is written, so `out` is untouched on error.
-- **What the reader verifies:** zstd/tar framing, entry paths, each `pkg-meta` parses, each role envelope parses as its pkg-tuf `Signed<T>` (an empty role is `MissingMetadataFile`), each blob hashes to its path, each manifest's payload is present at the declared size.
-- **What the reader does not verify:** manifest signatures and the TUF chain (targets binding, root trust anchor). Those need a trust root that does not travel in the bundle; pkg-cli runs `verify_manifests` against its trusted keys after `read_bundle`. The reader also does not check that a `pkgs/` tar path equals the `manifest_key` of the manifest inside it, so two paths carrying the same NVRA both verify (tracked in STATUS).
-- **Bounded read.** Entry count, declared per-entry size and declared running total are checked before any entry body is read; a post-read total check catches archives whose bodies exceed their headers.
+- **A bundle carries exactly the blobs its manifests reference.** Writer and reader both refuse a missing or orphan blob. The writer also refuses a blob whose bytes do not hash to its key, a size that disagrees with `[payload].size`, and a `payload.sha256` that is not 64 lowercase hex chars. All validation runs before the first byte is written, so `out` is untouched on error.
+- **What the reader verifies:** zstd/tar framing, entry paths, each `pkg-meta` parses and sits at the `manifest_key` of its own contents (`ManifestPathMismatch`), each role envelope parses as its pkg-tuf `Signed<T>` (an empty role is `MissingMetadataFile`), each blob hashes to its path, each manifest's payload is present at the declared size, and no blob is unreferenced.
+- **What the reader does not verify:** manifest signatures and the TUF chain (targets binding, root trust anchor). Those need a trust root that does not travel in the bundle; pkg-cli runs `verify_manifests` against its trusted keys after `read_bundle`.
+- **Bounded read.** Entry count, per-entry size and running total are checked before any entry body is read, against the size tar will actually read (a PAX `size` record or GNU sparse `real_size`, not the raw ustar field). Paths over 4096 bytes are `PathTooLong`. The decoded stream as a whole is capped at `max_total_bytes` plus per-entry header framing (`StreamTooLarge`), which bounds the long-name and PAX bodies tar reads before the caller sees an entry. Every entry is buffered in memory, so the caps bound a read; they do not make a whole-distro bundle fit a small host.
 - **Extraction cannot escape `dest`.** `extract_to_repo` re-derives every path from parsed manifest fields and rejects any non-plain component (`..`, a root, a leading `.`) or an embedded NUL (`UnsafeExtractPath`) before creating anything.
-- **Extraction atomicity is two-regime.** Files stage to sibling `.pkgtar-tmp.<n>` names; a failure before any rename unlinks every tmp. A rename failure mid-commit leaves the already-renamed files in place and surfaces `ExtractCommitFailed { target, committed_count }`; the recovery is a fresh extraction into a clean directory.
-- **Known limit:** the writer cannot emit a `pkgs/` key longer than 100 bytes (GNU header `set_path` without a long-name entry); it fails with `Error::Io`.
+- **Extraction atomicity is two-regime.** Files stage to sibling `.pkgtar-tmp.<n>` names; a failure before any rename unlinks every tmp. A rename failure mid-commit leaves the already-renamed files in place, unlinks every remaining tmp, and surfaces `ExtractCommitFailed { target, committed_count }`. Blobs commit in key order, so the same failure lands the same subset; the recovery is a fresh extraction into a clean directory.
 
 ## Test requirements
 
@@ -73,7 +74,7 @@ pub enum Error { Io, InvalidPayloadSha256Hex, MissingBlob, OrphanBlob, BlobHashM
 ## Acceptance criteria for MVP
 
 - [x] Closure-bundling: `write_bundle` emits a deterministic `.pkgtar` for a caller-supplied closure (the transitive walk lives in pkg-cli).
-- [x] A bundle's closure reads back in memory: manifests as an index, blobs as a payload store, enough for a caller to install from it with no repository on disk (`closure()`, used by pkg-cli).
+- [x] A bundle's closure reads back in memory: manifests as an index, blobs as a payload store, enough for a caller to install from it with no repository on disk (`closure()` / `into_closure()`, used by pkg-cli).
 - [x] Bundle extracts cleanly into a fresh repo directory, for the mirror/archive case.
 - [x] Tampered bundles fail verification at the appropriate structural layer (tests pin the `Error` variant per tamper class).
-- [x] Coverage >=90% (96.15% regions, 96.99% lines, measured 2026-09-24).
+- [x] Coverage >=90% (97.13% regions, 98.07% lines, measured 2026-09-26).
