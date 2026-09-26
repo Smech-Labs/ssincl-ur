@@ -75,37 +75,23 @@ pub enum Error {
     #[error("hardlink entry {path:?} -> {target:?}: target is not a regular file")]
     HardlinkTargetNotRegular { path: String, target: String },
 
-    #[error("hardlink entry {path:?} -> {target:?}: manifest sha256/size differ from target's")]
+    #[error("hardlink entry {path:?} -> {target:?}: manifest sha256/size/mode differ from target's")]
     HardlinkInconsistent { path: String, target: String },
 
     #[error("hardlink entry {path:?} -> {target:?}: target appeared after the hardlink in the tar (out-of-order)")]
     HardlinkOutOfOrder { path: String, target: String },
 
-    /// A leftover `*.pkg-payload-tmp.<tag>.<n>` from a prior crashed
-    /// extract_to call blocked the current call's staging step.
-    /// All three extract paths (regular file, symlink, hardlink)
-    /// stage to a sibling tmp and rename onto the final path; if
-    /// the tmp already exists they refuse rather than silently
-    /// overwrite, because that overwrite would silently destroy
-    /// whatever the previous call had partially staged. Recovery
-    /// is operator-driven: list `dest` for `*.pkg-payload-tmp.*`
-    /// names, decide whether to keep or unlink them, and retry.
+    /// A crashed extraction's `*.pkg-payload-tmp.<tag>.<n>` is in the way;
+    /// it is never overwritten, the operator decides what to keep.
     #[error("stale payload tmp file at {path:?} from a crashed prior extract; unlink and retry")]
     StalePayloadTmp { path: PathBuf },
 
-    /// A rename in the final commit phase failed and the extraction was
-    /// wound back: every file this call had already committed was
-    /// removed, every moved-aside original restored, and every staged
-    /// tmp unlinked. `dest` is as it was before the call.
+    /// A commit rename failed and everything was wound back; `dest` is unchanged.
     #[error("commit failed at {path:?}: {source}; extraction rolled back, {dest:?} is unchanged")]
     CommitRolledBack { path: PathBuf, dest: PathBuf, source: io::Error },
 
-    /// As [`Error::CommitRolledBack`], except the unwind could not
-    /// finish. Whatever broke the commit -- a filesystem gone
-    /// read-only, a failing disk -- usually breaks the undo too.
-    /// `unrestored` destinations are left needing operator repair;
-    /// their previous contents are parked at sibling
-    /// `*.pkg-payload-tmp.<tag>.<n>.bak` names.
+    /// The unwind could not finish either; the originals of `unrestored`
+    /// destinations are parked at `*.pkg-payload-tmp.<tag>.<n>.bak`.
     #[error(
         "commit failed at {path:?}: {source}; rollback incomplete -- {unrestored} destination(s) \
          under {dest:?} could not be restored and need manual repair (look for sibling \
@@ -113,12 +99,8 @@ pub enum Error {
     )]
     CommitRollbackIncomplete { path: PathBuf, dest: PathBuf, source: io::Error, unrestored: usize },
 
-    /// A path component beneath `dest` already exists as a symlink (or a
-    /// non-directory) when extraction needs it to be a real directory.
-    /// In shared-dest extraction a symlink committed by an earlier
-    /// package must never be traversed while a later package creates
-    /// directories, or the staged tree escapes `dest`. Refuse rather
-    /// than follow it.
+    /// A symlink or non-directory where extraction needs a directory;
+    /// following it could stage outside `dest`.
     #[error("refusing to extract through non-directory/symlink path component {path:?}")]
     UnsafePathComponent { path: PathBuf },
 

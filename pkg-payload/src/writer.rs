@@ -8,12 +8,8 @@ use crate::Error;
 use crate::error::io_at;
 use crate::path::manifest_to_relative;
 
-/// Fixed multithreaded-zstd framing. Pinned (not left at zstd's auto
-/// defaults) so the compressed bytes are a function of the content
-/// alone, never of the worker count: a payload built with `workers=1`
-/// on a small box and `workers=16` on a build farm node is byte-
-/// identical. JobSize partitions the frame; OverlapSizeLog fixes the
-/// per-job prefix. `tests/mt_determinism.rs` proves the independence.
+/// Pinned zstd framing, so the bytes do not depend on the worker count
+/// (tests/mt_determinism.rs).
 const PAYLOAD_JOB_SIZE: u32 = 8 << 20;
 const PAYLOAD_OVERLAP_LOG: u32 = 6;
 
@@ -42,10 +38,7 @@ pub fn write_payload_with<W: Write>(
     opts: PayloadOpts,
 ) -> Result<(), Error> {
     let mut encoder = zstd::stream::write::Encoder::new(out, 0)?;
-    // Always the multithreaded code path (even at one worker) so the
-    // framing -- and therefore the bytes -- does not change with the
-    // core budget. NbWorkers only schedules; JobSize/OverlapSizeLog
-    // fix the output.
+    // Multithreaded even at one worker, so the framing never changes.
     encoder.multithread(opts.workers.max(1))?;
     encoder.set_parameter(zstd::stream::raw::CParameter::JobSize(PAYLOAD_JOB_SIZE))?;
     encoder.set_parameter(zstd::stream::raw::CParameter::OverlapSizeLog(
@@ -56,13 +49,7 @@ pub fn write_payload_with<W: Write>(
 
     for fe in &manifest.files {
         let rel = manifest_to_relative(fe.path())?;
-        // Skip the root-directory entry ("/" -> rel == ""): the
-        // destination root materializes it implicitly. We don't
-        // emit a tar entry for it; the reader pre-marks it as
-        // seen so strict tar/manifest correspondence still holds.
-        // Only Directory entries can have rel == "" -- a Regular
-        // or Symlink at "/" would mean clobbering the dest root,
-        // which is nonsensical.
+        // "/" is dest itself: no member, and only a directory may be there.
         if rel.is_empty() {
             match fe {
                 FileEntry::Directory(_) => continue,
@@ -112,11 +99,7 @@ fn write_regular<W: Write>(
     let mut header = Header::new_gnu();
     header.set_entry_type(EntryType::Regular);
     fill_common(&mut header, r.mode, r.size);
-    // append_data sets the path (emitting a GNU long-name entry when
-    // it exceeds the 100-byte tar name field) and the checksum, then
-    // streams the data. set_path on a GNU header does NOT do this --
-    // it errors at >100 bytes -- which gcc's deep pb_ds header tree
-    // (paths >100 bytes, no single component oversized) trips.
+    // append_data, not set_path: only it emits a GNU long name past 100 bytes.
     builder.append_data(&mut header, rel, &mut f)?;
     Ok(())
 }
@@ -129,9 +112,7 @@ fn write_symlink<W: Write>(
     let mut header = Header::new_gnu();
     header.set_entry_type(EntryType::Symlink);
     fill_common(&mut header, 0o777, 0);
-    // append_link sets both the path and the link target, emitting
-    // GNU long-name / long-link entries for either when they exceed
-    // the 100-byte fields. Mirrors write_regular's reasoning.
+    // append_link: long names for both the path and the target.
     builder.append_link(&mut header, rel, Path::new(&s.target))?;
     Ok(())
 }
@@ -144,8 +125,6 @@ fn write_directory<W: Write>(
     let mut header = Header::new_gnu();
     header.set_entry_type(EntryType::Directory);
     fill_common(&mut header, d.mode, 0);
-    // append_data handles long directory paths the same way; see
-    // write_regular.
     builder.append_data(&mut header, rel, std::io::empty())?;
     Ok(())
 }

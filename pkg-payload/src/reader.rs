@@ -15,33 +15,18 @@ use crate::path::{
     normalize_tar_path, tmp_sibling,
 };
 
-/// Whether to `fsync` each extracted regular file. Durability is only
-/// needed when files land on a real system (compose installs). A build
-/// sysroot is ephemeral scratch -- bind-mounted into the sandbox on the
-/// same running kernel and discarded after the build, with the build
-/// re-run on any crash -- so per-file fsync there only buys a journal
-/// flush per file (hundreds of thousands of them on a wholesale floor),
-/// which dominated sysroot-assembly wall time on XFS. `Skip` lets the
-/// page cache serve the sandbox's reads without that cost.
+/// Whether to `fsync` each extracted regular file. `Skip` is for scratch
+/// trees (a build sysroot) or a caller that syncs the whole tree once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fsync {
     Each,
     Skip,
 }
 
-/// What to do when a symlink's destination path is already occupied by
-/// a real directory. The case is usrmerge model skew: a build sysroot
-/// seeded from a non-merged floor (the Fedora stage0 seed ships
-/// `/usr/lib64` as a real directory) meets our `filesystem` package,
-/// which declares `/usr/lib64 -> lib`. Renaming the staged symlink onto
-/// the directory fails with `EISDIR`.
-///
-/// A durable install (`extract_to`) must never silently drop a manifest
-/// symlink -- strict tar/manifest correspondence -- so it uses `Fail`.
-/// A build sysroot is an ephemeral merge of many packages where the
-/// directory already makes the files reachable; the compat symlink is
-/// redundant there, so `KeepDir` keeps the directory and drops the
-/// symlink.
+/// A symlink whose path is already a real directory (a non-merged floor's
+/// `/usr/lib64` meeting `/usr/lib64 -> lib`). `extract_to` uses `Fail`;
+/// `KeepDir` drops the symlink, for a build sysroot where the directory
+/// already makes the files reachable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymlinkDirConflict {
     Fail,
@@ -70,18 +55,8 @@ impl<'m, R: Read> PayloadReader<'m, R> {
         apply_pending_dir_chmods(&pending)
     }
 
-    /// Like [`extract_to`] but does NOT apply the manifest-declared
-    /// directory modes; the deferred chmod list is returned to the
-    /// caller for application later.
-    ///
-    /// Intended for callers that extract multiple packages into one
-    /// shared destination (notably `pkg-sysroot::assemble`): if
-    /// each per-package extract chmod'd dirs eagerly, a later
-    /// package's writes into a sibling-restricted dir would fail
-    /// (Permission denied). The caller accumulates pending chmods
-    /// across every extraction and applies them in one pass at
-    /// the end via [`apply_pending_dir_chmods`], in reverse
-    /// path-depth order.
+    /// [`extract_to`] minus the directory chmods, which are returned for
+    /// [`apply_pending_dir_chmods`] once every package sharing `dest` is in.
     pub fn extract_to_deferred_dir_chmod(
         &mut self,
         dest: &Path,
@@ -161,35 +136,21 @@ impl CleanupGuard {
         self.staged.push(StagedRename { tmp, final_path, on_dir_conflict });
     }
 
-    /// Commit every staged rename, or leave `dest` as it was.
-    ///
-    /// Staging has already written, hashed and verified every byte, so
-    /// this phase is pure metadata; what is left to fail is the
-    /// destination turning out to be a directory, a parent vanishing,
-    /// or the filesystem going read-only underneath us. Any of those
-    /// used to strand the renames that had already landed: the caller
-    /// has no state transaction open yet at this point, so those files
-    /// are invisible to pkg-state and survive as untracked residue.
-    /// Each commit therefore records its undo, and a failure unwinds
-    /// them in reverse before the error surfaces.
+    /// Commit every staged rename, or unwind them and leave `dest` as it
+    /// was: no pkg-state transaction is open yet to track a partial commit.
     fn commit_all(mut self) -> Result<(), Error> {
         let mut done: Vec<CommittedRename> = Vec::with_capacity(self.staged.len());
         for i in 0..self.staged.len() {
             if let Err(e) = commit_one(&self.staged[i], &mut done) {
                 let path = self.staged[i].final_path.clone();
                 let dest = std::mem::take(&mut self.dest);
-                // Entries before `i` are spent: committed, or skipped
-                // with their tmp already gone. Entry `i`'s rename
-                // failed, so its tmp is still live -- leave it and
-                // everything after it for `Drop` to sweep.
+                // Entry `i` and later still have live tmps for Drop to sweep.
                 self.staged.drain(..i);
                 return Err(rollback_error(path, dest, e, unwind(done)));
             }
         }
         self.staged.clear();
-        // Every destination is in place, so the moved-aside originals
-        // are garbage. A failed unlink here leaves a `.bak` sibling
-        // behind but does not make the extraction wrong.
+        // A failed unlink leaves a stray .bak, not a wrong extraction.
         for c in done {
             if let Some(b) = c.backup {
                 let _ = std::fs::remove_file(b);
@@ -203,16 +164,11 @@ impl CleanupGuard {
 /// Put one staged tmp onto its destination, moving any pre-existing
 /// file aside first so the commit can be undone.
 fn commit_one(s: &StagedRename, done: &mut Vec<CommittedRename>) -> Result<(), std::io::Error> {
-    // A destination that is a live directory is never moved aside:
-    // replacing a directory with a file is not a call an extraction
-    // gets to make. Leaving it also means the rename below still
-    // produces the kernel's own IsADirectory, which is what the
-    // KeepDir carve-out keys on.
+    // A directory is never moved aside, so the rename below still fails
+    // IsADirectory, which the KeepDir carve-out keys on.
     let backup = match std::fs::symlink_metadata(&s.final_path) {
         Ok(md) if !md.is_dir() => {
             let b = backup_sibling(&s.tmp);
-            // Nothing is recorded yet, so a failure here leaves the
-            // destination untouched and needs no undo.
             std::fs::rename(&s.final_path, &b)?;
             Some(b)
         }
@@ -220,29 +176,18 @@ fn commit_one(s: &StagedRename, done: &mut Vec<CommittedRename>) -> Result<(), s
     };
 
     match backup {
-        // An original was displaced, so record the undo *before* the
-        // rename that needs undoing: if it fails, the destination is
-        // empty and the original is parked at its sibling name, which
-        // is exactly the state `unwind` restores from.
+        // Record the undo first: a failed rename leaves exactly the
+        // parked-original state unwind restores from.
         Some(b) => {
             done.push(CommittedRename { final_path: s.final_path.clone(), backup: Some(b) });
             std::fs::rename(&s.tmp, &s.final_path)
         }
-        // Nothing was displaced. A failed rename here has therefore
-        // changed nothing at the destination and must not be recorded
-        // -- recording it would make `unwind` try to unlink whatever
-        // was already there and count the refusal as damage.
+        // A failed rename here changed nothing, so it must not be recorded.
         None => match std::fs::rename(&s.tmp, &s.final_path) {
             Ok(()) => {
                 done.push(CommittedRename { final_path: s.final_path.clone(), backup: None });
                 Ok(())
             }
-            // A symlink staged with KeepDir whose path is already a
-            // real directory (non-merged floor's /usr/lib64): the
-            // directory already makes the files reachable, so drop the
-            // redundant compat symlink rather than fail EISDIR. Only
-            // reachable here -- a directory destination is never
-            // displaced, so it never takes the `Some` arm.
             Err(e)
                 if s.on_dir_conflict == SymlinkDirConflict::KeepDir
                     && e.kind() == std::io::ErrorKind::IsADirectory =>
@@ -255,16 +200,12 @@ fn commit_one(s: &StagedRename, done: &mut Vec<CommittedRename>) -> Result<(), s
     }
 }
 
-/// Undo committed renames in reverse, returning how many destinations
-/// could not be put back. Best-effort by construction: whatever broke
-/// the commit will usually break the undo too, and the only honest
-/// thing to do with that is count it and say so in the error.
+/// Undo committed renames in reverse; returns how many destinations
+/// could not be put back.
 fn unwind(done: Vec<CommittedRename>) -> usize {
     let mut unrestored = 0usize;
     for c in done.into_iter().rev() {
-        // The file sitting there is this extraction's, and this
-        // extraction is being abandoned -- drop it. Already-absent is
-        // success: that is the entry whose own rename just failed.
+        // Absent is fine: that is the entry whose own rename just failed.
         let vacated = match std::fs::remove_file(&c.final_path) {
             Ok(()) => true,
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
@@ -307,16 +248,7 @@ fn process<R: Read>(
     fsync: Fsync,
     conflict: SymlinkDirConflict,
 ) -> Result<Vec<(PathBuf, u32)>, Error> {
-    // Validate every manifest path upfront before opening the
-    // decoder. Pre-fix, a manifest entry with a Component::CurDir
-    // (e.g. `/foo/./bar`) would survive the by_path build because
-    // by_path uses raw fe.path() as keys; the tar-side normalizer
-    // strips CurDir, so the lookup would miss and surface as
-    // ExtraTarEntry / MissingTarEntry instead of the correct
-    // InvalidManifestPath. Front-loading the check means
-    // non-canonical manifest paths always surface as the right
-    // error and at the earliest possible point, without ever
-    // allocating the OuterHasher or zstd decoder.
+    // Fail fast on non-canonical manifest paths, before the decoder.
     for fe in &manifest.files {
         if manifest_to_relative(fe.path())?.is_empty() && !matches!(fe, FileEntry::Directory(_)) {
             return Err(Error::InvalidManifestPath(fe.path().to_string()));
@@ -327,16 +259,11 @@ fn process<R: Read>(
     let mut decoder = zstd::stream::read::Decoder::new(outer)?;
 
     let mut seen: HashSet<&str> = HashSet::with_capacity(manifest.files.len());
-    // Regular files whose content has streamed and verified, keyed by
-    // manifest path, with their staged tmp (None in verify_only mode).
-    // A tar Link may only point at one of these.
+    // Regulars whose content verified, with their staged tmp if any;
+    // a tar Link may only point at one of these.
     let mut streamed: HashMap<String, Option<PathBuf>> = HashMap::new();
     let mut guard = CleanupGuard::arm(dest);
     let mut counter: u64 = 0;
-    // Per-payload staging-tmp discriminator (see path::tmp_sibling).
-    // Decoding the declared payload sha up front also fail-fasts a
-    // manifest whose payload.sha256 isn't hex, before any disk write
-    // -- mirroring the upfront manifest-path validation above.
     let tmp_tag = hex::encode(&decode_sha256(&manifest.payload.sha256)?[..6]);
     let ctx = ExtractCtx {
         by_path: manifest.files.iter().map(|fe| (fe.path(), fe)).collect(),
@@ -346,14 +273,8 @@ fn process<R: Read>(
         conflict,
     };
 
-    // Run the iteration as a closure so we can capture any error and
-    // post-process before propagating. OuterHasher refuses to count
-    // past manifest.payload.size; that refusal can surface as io::Error
-    // at EITHER stage (the iteration's buffered reads, or the explicit
-    // post-frame drain below) depending on how the BufReader fills
-    // line up with the frame end. OuterHasher records the trip in one
-    // typed flag, which we read into OuterSizeExceeded after both
-    // stages have run.
+    // Errors are held so the typed size-cap flags, which can trip in
+    // either the walk or the drain, are reported ahead of their io::Error.
     let budget = decoded_budget(manifest);
     let mut budgeted = BudgetReader { inner: &mut decoder, remaining: budget, exceeded: false };
     let iter_result: Result<(), Error> = (|| {
@@ -383,23 +304,10 @@ fn process<R: Read>(
     let bufreader = decoder.finish();
     let mut outer = bufreader.into_inner();
 
-    // Drain any bytes past the zstd frame end so trailing bytes flow
-    // through OuterHasher's count + digest. Pre-fix, the outer hash
-    // covered only the prefix the decoder consumed: the tar reader
-    // stops at its trailing zero blocks and the zstd decoder stops at
-    // its frame-end marker, neither of which drained R to EOF. A
-    // producer (or attacker) emitting `zstd(tar) || trailer` could
-    // substitute arbitrary trailing bytes without payload.sha256 ever
-    // seeing them. The trailer now feeds OuterHasher and the
-    // size/digest checks below catch it.
+    // Drain past the zstd frame so trailing bytes are covered by payload.sha256.
     let drain_result = std::io::copy(&mut outer, &mut std::io::sink());
     let (digest, count, overflow) = outer.finalize();
 
-    // OuterHasher refused to count past the declared cap at either
-    // stage (the iteration's buffered reads or the post-frame drain).
-    // It records the byte count seen at the moment it tripped; report
-    // that truthful lower bound rather than the under-read mismatch
-    // below (whose `actual` is a measured full count).
     if let Some(observed) = overflow {
         return Err(Error::OuterSizeExceeded {
             declared: manifest.payload.size,
@@ -429,12 +337,6 @@ fn process<R: Read>(
 
     guard.commit_all()?;
 
-    // Collect (don't apply) the manifest's directory modes. The
-    // caller decides when to apply -- extract_to applies right
-    // away to preserve single-extract semantics;
-    // extract_to_deferred_dir_chmod returns the list for callers
-    // that batch many extractions before doing one final chmod
-    // pass (pkg-sysroot::assemble).
     let pending = if let Some(dest) = dest {
         collect_directory_modes(manifest, dest)?
     } else {
@@ -444,11 +346,8 @@ fn process<R: Read>(
     Ok(pending)
 }
 
-/// Walk the manifest's Directory entries and produce a list of
-/// `(path, mode)` pairs to be chmod'd later. Skips the "/" entry
-/// (the dest itself is the caller's responsibility, never
-/// pkg-payload's). See [`apply_pending_dir_chmods`] for the
-/// ordering rationale.
+/// Declared directory modes to apply later. "/" is skipped: dest's own
+/// mode is the caller's, and pkg-sysroot shares one dest across packages.
 fn collect_directory_modes(
     manifest: &Manifest,
     dest: &Path,
@@ -497,13 +396,8 @@ fn process_entry<'m, R: Read>(
     let tar_type = entry.header().entry_type();
     match fe {
         FileEntry::Regular(r) => {
-            // A tar Link entry where the manifest says regular is a
-            // hardlink to an earlier-processed regular entry, not
-            // a type mismatch. tar (with --sort=name) emits the
-            // first occurrence of the shared inode as Regular and
-            // every later occurrence as Link; honoring that here
-            // keeps the wire format compact without burdening the
-            // manifest with a Hardlink variant.
+            // The manifest has no hardlink type: a Link is a later name
+            // for an inode tar already wrote as Regular.
             if tar_type == EntryType::Link {
                 extract_hardlink(names, r, ctx, streamed, guard, counter)
             } else {
@@ -849,14 +743,8 @@ fn extract_hardlink(
             create_dir_all_beneath(dest, parent)?;
         }
         let tmp = tmp_sibling(&final_path, ctx.tmp_tag, counter);
-        // No pre-unlink: a stale tmp from a crashed prior extract
-        // must surface as StalePayloadTmp rather than be silently
-        // overwritten. Pre-fix, this path used
-        // `let _ = remove_file(&tmp)` while extract_regular used
-        // create_new(true), so retries behaved differently per
-        // file type. Unified to create_new semantics across all
-        // three extract_X paths.
-        // The shared inode already carries the target's verified mode.
+        // No pre-unlink: a stale tmp must surface as StalePayloadTmp. The
+        // shared inode already carries the target's verified mode.
         std::fs::hard_link(target_tmp, &tmp)
             .map_err(|e| translate_stale_tmp(&tmp, e))?;
         guard.stage(tmp, final_path);
@@ -864,15 +752,8 @@ fn extract_hardlink(
     Ok(())
 }
 
-/// Two symlink targets are equivalent when they differ only by no-op
-/// `.` (or empty `//`) path components. The `tar` crate collapses these
-/// when it serialises a link name, so a target the manifest records
-/// verbatim from `readlink` -- e.g. the kernel's powerpc selftest
-/// symlinks, `../.././../../../../arch/...` -- round-trips through the
-/// payload tar in canonical form (`../../../../../../arch/...`). `..` is
-/// order-significant through symlinks and is never collapsed; absolute
-/// vs relative is preserved. A genuine target difference (different
-/// `..` count or Normal components) still fails.
+/// Equal up to no-op `.` and `//` segments, which the tar crate collapses
+/// when it writes a link name; `..` and absolute-vs-relative still count.
 fn symlink_targets_equivalent(a: &str, b: &str) -> bool {
     fn segs(p: &str) -> (bool, Vec<&str>) {
         (
@@ -922,7 +803,6 @@ fn extract_symlink(
             create_dir_all_beneath(dest, parent)?;
         }
         let tmp = tmp_sibling(&final_path, ctx.tmp_tag, counter);
-        // No pre-unlink: see the matching comment in extract_hardlink.
         std::os::unix::fs::symlink(&s.target, &tmp)
             .map_err(|e| translate_stale_tmp(&tmp, e))?;
         guard.stage_with(tmp, final_path, ctx.conflict);
@@ -951,11 +831,7 @@ fn extract_directory(
     Ok(())
 }
 
-/// Map an `AlreadyExists` io::Error from the staging step to the
-/// typed `StalePayloadTmp` variant. Every extract_X path stages
-/// through a sibling `*.pkg-payload-tmp.<tag>.<n>` and would otherwise
-/// hand the operator a generic `Error::Io(AlreadyExists)` with no
-/// guidance. Other io::Errors carry the tmp path.
+/// A staging tmp that already exists is a crashed extraction's leftover.
 fn translate_stale_tmp(tmp: &Path, e: std::io::Error) -> Error {
     if e.kind() == std::io::ErrorKind::AlreadyExists {
         Error::StalePayloadTmp {
