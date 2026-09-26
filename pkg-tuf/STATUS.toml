@@ -2,8 +2,12 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
 progress_pct = 96
-last_updated = "2026-09-24"
+last_updated = "2026-09-26"
 notes = """
+2026-09-26: T3's test-fuzz half landed: harnesses for
+Signed<Timestamp|Snapshot|Targets>::parse and parse_target_map, 10
+minutes each under libFuzzer + ASAN, no findings (test-fuzz STATUS).
+
 2026-09-24: all 20 items from the pre-release review
 (review-reports/2026-09-24/pkg-tuf/), except F3, which is docs-lane.
 Security: S1 hex-case keyid alias; S2 root version succession
@@ -24,8 +28,6 @@ reset (2f83334b, 1d532d03), repo-server mirror hop-1 check (2a73717d),
 pkg-sign verify_strict (803acae1), dispatch-tui verify/retract hop-1
 check, and the docs (pkg-tuf.md 476af126, repo.md/trust.md 91e0d0a3).
 Still open:
-- test-fuzz: parse-only harnesses for Signed<Timestamp|Snapshot|Targets>
-  and parse_target_map.
 - dispatch-tui: tests/services_ops.rs a_deleted_image_is_reported_replaced
   failed once under a parallel workspace test run (spawn of a
   just-copied binary) and passed 6 of 6 alone. It looks like ETXTBSY.
