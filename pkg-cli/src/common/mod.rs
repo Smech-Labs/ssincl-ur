@@ -21,6 +21,7 @@ pub mod subpkg;
 pub mod triggers;
 pub mod trust_state;
 pub mod units;
+pub mod upgrade_target;
 pub mod userns;
 pub mod verbose;
 
