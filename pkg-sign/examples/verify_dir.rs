@@ -6,9 +6,7 @@
 //! Usage: cargo run --example verify_dir -p pkg-sign -- <dir> <pubkey.pem>
 //!
 //! The pubkey is the signer's PEM-encoded Ed25519 SubjectPublicKeyInfo
-//! (`-----BEGIN PUBLIC KEY-----` ...). The last 32 bytes of the DER
-//! encoding are the raw key; that's how the example pulls it out
-//! without a full ASN.1 parser.
+//! (`-----BEGIN PUBLIC KEY-----` ...).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -26,7 +24,7 @@ fn main() -> ExitCode {
 
     let dir = Path::new(&dir);
     let mut manifests: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
-        .unwrap()
+        .unwrap_or_else(|e| panic!("read_dir {dir:?}: {e}"))
         .filter_map(|e| {
             let e = e.ok()?;
             let p = e.path();
@@ -176,11 +174,7 @@ fn print_section(title: &str, items: &[String], bad: &mut usize) {
     }
 }
 
-/// Pull the raw 32-byte Ed25519 public key out of a PEM
-/// SubjectPublicKeyInfo. Same trick as the dispatcher's
-/// auth-key extraction: Ed25519's DER prefix is fixed by RFC 8410
-/// at 12 bytes, so the last 32 bytes of the DER encoding are the
-/// raw key.
+/// RFC 8410 fixes the Ed25519 SPKI DER as a 12-byte prefix plus the raw key.
 fn read_pubkey(path: &Path) -> PublicKey {
     let pem = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
     // Strip header/footer/whitespace.
@@ -190,11 +184,14 @@ fn read_pubkey(path: &Path) -> PublicKey {
         .collect::<Vec<_>>()
         .join("");
     let der = base64_decode(&body);
-    assert!(der.len() >= 32, "DER too short for Ed25519 SPKI");
-    let raw = &der[der.len() - 32..];
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(raw);
-    pkg_sign::decode_pubkey(&hex::encode(arr)).expect("decode pubkey")
+    const PREFIX: [u8; 12] = [
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    assert!(
+        der.len() == 44 && der[..12] == PREFIX,
+        "{path:?}: not an Ed25519 SubjectPublicKeyInfo"
+    );
+    PublicKey::from_bytes(der[12..].try_into().unwrap()).expect("decode pubkey")
 }
 
 /// Minimal base64 decode (no base64 crate dep). Handles standard
