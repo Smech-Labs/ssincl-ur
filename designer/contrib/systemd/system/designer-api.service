@@ -15,6 +15,9 @@ After=designer-api.socket
 Type=simple
 User=dispatch
 Group=dispatch
+# Nothing else creates the journal on a packaged node, and without it
+# the service crash-loops. `designer init` is idempotent.
+ExecStartPre=/usr/bin/designer init
 ExecStart=/usr/bin/designer-api serve
 Restart=on-failure
 RestartSec=2
