@@ -4,6 +4,18 @@ spec = "docs/components/pkg-sign.md"
 progress_pct = 90
 last_updated = "2026-09-26"
 notes = """
+2026-09-26 (tests, review T1-T3, T5): new tests pin an off-curve key
+(InvalidPublicKey is reachable), non-canonical S (S + L), an order-two
+key, and RFC 8032 TEST 1/2 seed derivation and signing byte-exact
+against test-corpus/signatures/valid. That closes the stored
+test-vector item: verify via tests/corpus.rs, signing via the KAT.
+known_test_vector_stable is gone. Test totals: 63 (60 in
+sign_verify.rs, 3 in corpus.rs). llvm-cov lib.rs: 100% line, 100%
+function, 99.45% region. cargo-mutants: 42 mutants, 29 caught, 0
+missed, 13 unviable. Still open from that review: T4 (corpus runner
+decode failures pass as rejects), F3, F4, P1, P2; the acceptance box
+in docs/components/pkg-sign.md still reads "not implemented".
+
 2026-09-26: verify() binds [signature].public_key to the verifying key
 (new Error::SignerKeyMismatch), from the 2026-09-25 review F1. Test
 totals: 60 (57 in sign_verify.rs, 3 in corpus.rs; the signature corpus
