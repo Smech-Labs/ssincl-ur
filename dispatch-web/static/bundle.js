@@ -3310,7 +3310,8 @@
           let liveBudget = MAX_LIVE_PHASE_ROWS;
           return builds.map((r) => {
           const dur = buildDurationSeconds(r);
-          const live = r.jobs.length === 1 && r.any_unfinished && liveBudget > 0;
+          const live = r.jobs.length === 1 && r.jobs[0].kind !== "compose" &&
+            r.any_unfinished && liveBudget > 0;
           if (live) liveBudget--;
           return h(
             "tr",
@@ -3833,6 +3834,8 @@
         updatePhaseStrip();
       }
       jobState = job && job.state ? String(job.state).toLowerCase() : null;
+      // A compose emits no build phases, so its diagram never moves.
+      if (job && job.kind === "compose") phaseSlot.remove();
       const closure = runClosureMap(runIndex).get(job.run_id) || null;
       // Rebuild the title now that we know the owning build id +
       // whether the run is scratch: "builds / <buildId> / job <jobId>".
