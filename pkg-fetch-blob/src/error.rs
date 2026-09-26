@@ -12,7 +12,7 @@ pub enum Error {
     #[error("http request to {url}: {message}")]
     Http { url: String, message: String },
 
-    #[error("blob {sha256} not found at {url}")]
+    #[error("{url}: 404 not found")]
     NotFound { sha256: String, url: String },
 
     #[error("sha256 mismatch for {url}: expected {expected}, actual {actual}")]

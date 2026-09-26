@@ -404,6 +404,9 @@ fn fetch_trust_root_absent_anchor_is_not_found() {
     assert!(
         matches!(err, pkg_fetch_blob::Error::NotFound { .. }),
         "404 must surface as NotFound, got {err:?}"
+    );    assert_eq!(
+        err.to_string(),
+        format!("{}/metadata/1.root.json: 404 not found", server.base_url)
     );
 }
 
