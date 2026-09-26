@@ -1,12 +1,15 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
-progress_pct = 80
+progress_pct = 90
 last_updated = "2026-09-26"
 notes = """
-2026-09-26: the 2026-09-25 review (review-reports/2026-09-25/pkg-tar)
-is worked through; every pkg-tar-lane item is fixed, one commit each
-with its regression test. 80 tests green, 97.13% regions / 98.07%
+2026-09-26 (complete): the 2026-09-25 review
+(review-reports/2026-09-25/pkg-tar) is closed out and the crate is done
+for this round. Every pkg-tar-lane item is fixed, one commit each with
+its regression test. Remaining work is the deferred list below: the
+S2 streaming reader (design first) and the into_closure switch in the
+pkg-cli and test-fuzz lanes. 80 tests green, 97.13% regions / 98.07%
 lines, clippy --all-targets clean, cargo mutants 0 missed (106
 mutants; the 4 survivors on the new bounds got boundary tests).
 
