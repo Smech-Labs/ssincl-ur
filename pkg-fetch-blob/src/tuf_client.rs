@@ -196,9 +196,8 @@ impl TargetMapView {
     pub fn pkg_meta_keys(&self) -> impl Iterator<Item = &String> {
         self.targets
             .keys()
-            .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
+            .filter(|k| pkg_tuf::is_pkg_meta_key(k))
     }
-
 }
 
 /// Where a set of bytes came from. Reported so a caller can say what an
@@ -283,19 +282,14 @@ impl TufView {
         self.verified.targets.targets.get(key)
     }
 
-    /// Iterate target keys that look like canonical pkg-meta
-    /// paths (`pkgs/<...>/pkg-meta`). Lets the caller fold the
-    /// view into a manifest index without scanning non-pkg-meta
-    /// targets (no other shape exists today, but the filter
-    /// future-proofs the call site against extensions).
+    /// Target keys naming a package manifest, by the producer's predicate.
     pub fn pkg_meta_keys(&self) -> impl Iterator<Item = &String> {
         self.verified
             .targets
             .targets
             .keys()
-            .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
+            .filter(|k| pkg_tuf::is_pkg_meta_key(k))
     }
-
 }
 
 impl TufClient {
