@@ -94,9 +94,8 @@ impl MetadataCache {
     /// `None` as "not cached" and go to the network; nothing here is fatal.
     pub fn load(&self, base_url: &str, target_key: &str) -> Option<CachedTarget> {
         let (meta_path, bin_path) = self.paths(base_url, target_key);
-        let meta_path_kept = meta_path.clone();
         let meta: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(meta_path).ok()?).ok()?;
+            serde_json::from_slice(&std::fs::read(&meta_path).ok()?).ok()?;
         if meta.get("schema")?.as_u64()? != CACHE_SCHEMA {
             return None;
         }
@@ -128,7 +127,7 @@ impl MetadataCache {
         // so there is no write storm to avoid. Best-effort -- a read-only
         // cache is still a usable one.
         let now = std::time::SystemTime::now();
-        if let Ok(f) = std::fs::File::options().write(true).open(&meta_path_kept) {
+        if let Ok(f) = std::fs::File::options().write(true).open(&meta_path) {
             let _ = f.set_times(std::fs::FileTimes::new().set_modified(now));
         }
         Some(entry)

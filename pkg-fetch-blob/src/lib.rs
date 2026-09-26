@@ -236,9 +236,8 @@ impl HttpStore {
     }
 
     pub fn blob_url(&self, sha256: &str) -> Result<String, Error> {
-        let key = repo_layout::data_target_key(sha256).map_err(|_| {
-            Error::InvalidSha256(sha256.to_string(), "sha256 must be 64 lowercase hex chars")
-        })?;
+        let key = repo_layout::data_target_key(sha256)
+            .map_err(|_| Error::InvalidSha256(sha256.to_string()))?;
         Ok(format!("{}/{}", self.base_url, key))
     }
 
@@ -302,7 +301,7 @@ pub enum ContentStore {
 
 impl ContentStore {
     fn target_key(self, sha256: &str) -> Result<String, Error> {
-        let bad = || Error::InvalidSha256(sha256.to_string(), "sha256 must be 64 lowercase hex chars");
+        let bad = || Error::InvalidSha256(sha256.to_string());
         match self {
             ContentStore::Data => repo_layout::data_target_key(sha256),
             ContentStore::Sources => repo_layout::sources_target_key(sha256),
@@ -439,10 +438,7 @@ pub fn fetch_to<P: AsRef<std::path::Path>>(
 pub(crate) fn normalize_base_url(url: impl Into<String>) -> Result<String, Error> {
     let url: String = url.into();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(Error::InvalidBaseUrl(
-            url,
-            "base_url must use http:// or https://",
-        ));
+        return Err(Error::InvalidBaseUrl(url));
     }
     Ok(url.trim_end_matches('/').to_string())
 }

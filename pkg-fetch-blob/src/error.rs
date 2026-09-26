@@ -3,11 +3,11 @@ use thiserror::Error;
 /// Errors surfaced by [`crate::HttpStore`].
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("invalid base URL `{0}`: {1}")]
-    InvalidBaseUrl(String, &'static str),
+    #[error("invalid base URL `{0}`: must use http:// or https://")]
+    InvalidBaseUrl(String),
 
-    #[error("invalid sha256 `{0}`: {1}")]
-    InvalidSha256(String, &'static str),
+    #[error("invalid sha256 `{0}`: must be 64 lowercase hex chars")]
+    InvalidSha256(String),
 
     #[error("http request to {url}: {message}")]
     Http { url: String, message: String },
