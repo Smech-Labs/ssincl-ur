@@ -248,6 +248,11 @@ fn version_gt(a: &str, b: &str) -> bool {
     pkg_resolve::cmp_nvr(a, 0, b, 0) == std::cmp::Ordering::Greater
 }
 
+/// The top-level sections [`render_recipe`] produces itself. Anything else a
+/// canonical recipe holds is hand-authored and gets carried forward; see
+/// [`CrateNames::sections`].
+const RENDERED_SECTIONS: [&str; 6] = ["recipe", "source", "build_deps", "rust", "probes", "build"];
+
 /// What the live canonical registry already calls each crate line, and at what
 /// release -- the input a plan needs so it neither renames a published recipe,
 /// collapses two semver-incompatible lines onto one name, nor files a release
@@ -285,6 +290,21 @@ pub struct CrateNames {
     /// recipe name -> its `[build_deps]` `(host_only, needed)`, the edges a
     /// rehash walks backwards to find every consumer it strands.
     deps: BTreeMap<String, (Vec<String>, Vec<String>)>,
+    /// recipe name -> its canonical top-level sections that this renderer
+    /// does not own (`[classify]`, `[deps]`, `[package]`, `[env]`,
+    /// `[probe_args]`), carried forward verbatim.
+    ///
+    /// These are hand-authored policy cargo cannot derive, and losing one is
+    /// silent: a dropped `[classify]` means live-install's window stops being
+    /// its own subpackage and the desktop entry falls to the data catch-all,
+    /// with every consumer still resolving. Unlike `features` this is NOT
+    /// version-gated -- the whole failure was a version bump discarding them.
+    sections: BTreeMap<String, toml::value::Table>,
+    /// recipe name -> its canonical `[recipe] description`, carried forward
+    /// because cargo's own is sometimes wrong and the correction lives here.
+    /// live-install's said "the GTK4 window" for six releases after the text
+    /// front end landed; a re-render kept reverting the fix.
+    description: BTreeMap<String, String>,
     /// The registry root this index was loaded from, so a re-cut can clone a
     /// canonical recipe dir verbatim.
     root: Option<PathBuf>,
@@ -325,6 +345,23 @@ impl CrateNames {
             };
             let release = r.get("release").and_then(toml::Value::as_integer).unwrap_or(0) as u32;
             out.current.insert(name.clone(), (version.to_string(), release));
+            if let Some(d) = r.get("description").and_then(toml::Value::as_str) {
+                out.description.insert(name.clone(), d.to_string());
+            }
+            // Everything this renderer does not emit itself. Collected by
+            // exclusion rather than by an allowlist of known sections, so a
+            // section added to the schema later is carried without a code
+            // change here -- the failure mode we are fixing is silence.
+            if let Some(tbl) = doc.as_table() {
+                let carried: toml::value::Table = tbl
+                    .iter()
+                    .filter(|(k, _)| !RENDERED_SECTIONS.contains(&k.as_str()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                if !carried.is_empty() {
+                    out.sections.insert(name.clone(), carried);
+                }
+            }
             if let Some(b) = doc.get("build") {
                 out.build.insert(name.clone(), b.clone());
             }
@@ -454,6 +491,19 @@ impl CrateNames {
     /// The canonical `[build_deps]` `(host_only, needed)` of `recipe_name`.
     pub fn deps_of(&self, recipe_name: &str) -> (&[String], &[String]) {
         self.deps.get(recipe_name).map_or((&[], &[]), |(h, n)| (h.as_slice(), n.as_slice()))
+    }
+
+    /// Everything a re-render of `recipe_name` must not lose. `version` gates
+    /// only the feature union (see [`Self::features_for`]); the hand-authored
+    /// sections and the description are carried across a version bump, which
+    /// is exactly when they used to be dropped.
+    pub fn carried(&self, recipe_name: &str, version: &str) -> Carried<'_> {
+        Carried {
+            build: self.build_table(recipe_name),
+            features: self.features_for(recipe_name, version),
+            description: self.description.get(recipe_name).map(String::as_str),
+            sections: self.sections.get(recipe_name),
+        }
     }
 
     /// The canonical recipe dir for `recipe_name`, when the index was loaded
@@ -1158,6 +1208,27 @@ pub fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>,
     Ok(out)
 }
 
+/// What a canonical recipe holds that cargo metadata cannot re-derive, and
+/// that a re-render therefore has to be handed explicitly.
+///
+/// This type exists because the alternative -- one `Option` parameter per
+/// fact -- is how the sections came to be dropped in the first place: there
+/// was nowhere for a new one to go, so it went nowhere.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Carried<'a> {
+    /// The canonical `[build]` table (`rust-spdx`'s `license_scan_exclude`,
+    /// pkg's completion `post_install`).
+    pub build: Option<&'a toml::Value>,
+    /// The canonical `[rust] features`, unioned in so a re-cut never narrows
+    /// a published crate's feature set. Version-gated by the caller.
+    pub features: Option<&'a [String]>,
+    /// The canonical `[recipe] description`, which may be a correction of
+    /// upstream's.
+    pub description: Option<&'a str>,
+    /// Canonical top-level sections this renderer does not own.
+    pub sections: Option<&'a toml::value::Table>,
+}
+
 /// Render a crate-package `recipe.toml` (as a typed toml document -- no string
 /// templating, matching `recipe_gen::write_stub`) for one plan entry. Emits the
 /// source, `host_only` edges, and `[rust] default_features = false` + the
@@ -1165,17 +1236,15 @@ pub fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>,
 /// get `[probes] preferred = "rustcrate"` (the Model R opt-in). `source_override`
 /// supplies the root's operator-provided `(url, sha256)` and marks it as the
 /// root; `None` synthesizes the crates.io `.crate` source from the crate
-/// name/version + the lockfile sha. `build` is the canonical `[build]` table to
-/// carry forward, if the registry already carries one for this recipe.
-/// `carry_features` is the canonical `[rust] features` for this same version,
-/// unioned in so a re-cut never narrows a published crate's feature set.
+/// name/version + the lockfile sha. `carried` supplies everything the
+/// canonical recipe already holds that cargo cannot re-derive; see [`Carried`].
 pub fn render_recipe(
     plan: &CratePkgPlan,
     source_override: Option<(&str, &str)>,
     release: u32,
-    build: Option<&toml::Value>,
-    carry_features: Option<&[String]>,
+    carried: Carried<'_>,
 ) -> toml::Value {
+    let Carried { build, features: carry_features, description, sections } = carried;
     let s = |v: &str| toml::Value::String(v.to_string());
     let arr = |xs: &[String]| toml::Value::Array(xs.iter().map(|x| s(x)).collect());
 
@@ -1183,8 +1252,18 @@ pub fn render_recipe(
     recipe.insert("name".into(), s(&plan.package_name));
     recipe.insert("version".into(), s(&plan.version));
     recipe.insert("release".into(), toml::Value::Integer(release as i64));
-    if !plan.description.is_empty() {
-        recipe.insert("description".into(), s(&plan.description));
+    // Canonical wins: a description that differs from cargo's is a
+    // deliberate correction, and re-deriving it silently reverts the fix.
+    // Not version-gated -- a stale description misinforms, it does not break
+    // a build, and the repair is one edit on the canonical recipe.
+    match description.filter(|d| !d.is_empty()) {
+        Some(d) => {
+            recipe.insert("description".into(), s(d));
+        }
+        None if !plan.description.is_empty() => {
+            recipe.insert("description".into(), s(&plan.description));
+        }
+        None => {}
     }
     if !plan.homepage.is_empty() {
         recipe.insert("homepage".into(), s(&plan.homepage));
@@ -1292,6 +1371,12 @@ pub fn render_recipe(
             doc.insert("build".into(), toml::Value::Table(b));
         }
     }
+    // Hand-authored sections, verbatim. Keyed by exclusion, so they cannot
+    // collide with anything above; `recipe_fmt::format_recipe` puts them in
+    // the documented order afterwards, so insertion order here is irrelevant.
+    for (k, v) in sections.into_iter().flatten() {
+        doc.insert(k.clone(), v.clone());
+    }
     toml::Value::Table(doc)
 }
 
@@ -1397,14 +1482,20 @@ pub fn write_plan_recipes(
             entry,
             source_override,
             planned.release,
-            names.build_table(&entry.package_name),
-            names.features_for(&entry.package_name, &entry.version),
+            names.carried(&entry.package_name, &entry.version),
         );
-        let doc = if planned.change == PlanChange::FeatureUp {
-            with_canonical_deps(doc, names.deps_of(&entry.package_name))
-        } else {
-            doc
-        };
+        // `needed` is hand-maintained capability deps (live-install's three
+        // pkgconfig modules), derived only for a -sys crate, so it is unioned
+        // on every render -- dropping it fails the link on every C symbol at
+        // once. `host_only` is derived accurately from the lock, and carrying
+        // it across a version bump could stage a rustlib the new version no
+        // longer has, so it is unioned only for a feature-up, where the
+        // version is unchanged and the set can only be under-rendered.
+        let doc = with_canonical_deps(
+            doc,
+            names.deps_of(&entry.package_name),
+            planned.change == PlanChange::FeatureUp,
+        );
         let raw = toml::to_string(&doc)
             .map_err(|e| Error::RustLock(format!("serialize {} recipe: {e}", entry.package_name)))?;
         let canonical = crate::recipe_fmt::format_recipe(&raw)?;
@@ -1435,14 +1526,26 @@ pub fn write_plan_recipes(
     Ok((out, diff))
 }
 
-/// Union the canonical `[build_deps]` edges into a rendered feature-up. The
-/// unioned feature set can switch on an optional dependency this lock never
-/// resolved, and the build needs that crate staged.
-fn with_canonical_deps(mut doc: toml::Value, canonical: (&[String], &[String])) -> toml::Value {
+/// Union the canonical `[build_deps]` edges into a rendered recipe. `needed`
+/// always: it is hand-authored capability deps that no plan can re-derive.
+/// `host_only` only for a feature-up, where the unioned feature set can switch
+/// on an optional dependency this lock never resolved and the build needs that
+/// crate staged -- across a version bump it would instead resurrect a rustlib
+/// the new upstream dropped.
+fn with_canonical_deps(
+    mut doc: toml::Value,
+    canonical: (&[String], &[String]),
+    host_only: bool,
+) -> toml::Value {
     let Some(bd) = doc.get_mut("build_deps").and_then(toml::Value::as_table_mut) else {
         return doc;
     };
-    for (key, canonical) in [("host_only", canonical.0), ("needed", canonical.1)] {
+    let keys: &[(&str, &[String])] = if host_only {
+        &[("host_only", canonical.0), ("needed", canonical.1)]
+    } else {
+        &[("needed", canonical.1)]
+    };
+    for &(key, canonical) in keys {
         let mut have: BTreeSet<String> = bd
             .get(key)
             .and_then(toml::Value::as_array)
@@ -1732,7 +1835,7 @@ mod tests {
         assert!(plan.root().unwrap().is_bin);
 
         // render_recipe emits the forcing knob.
-        let doc = render_recipe(wrap, None, 1, None, None);
+        let doc = render_recipe(wrap, None, 1, Carried::default());
         assert_eq!(
             doc.get("rust").and_then(|r| r.get("crate_type")).and_then(|v| v.as_str()),
             Some("lib")
@@ -1752,7 +1855,7 @@ mod tests {
         assert!(dbg.crate_type_lib == false && !dbg.is_bin);
 
         // render_recipe emits [rust].dep_externs as a table.
-        let doc = render_recipe(wrap, None, 1, None, None);
+        let doc = render_recipe(wrap, None, 1, Carried::default());
         let ext = doc.get("rust").and_then(|r| r.get("dep_externs")).and_then(|v| v.as_table());
         assert_eq!(
             ext.and_then(|t| t.get("new_debug_unreachable")).and_then(|v| v.as_str()),
@@ -1766,7 +1869,7 @@ mod tests {
         let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
         assert!(!sha2.crate_type_lib);
         assert!(sha2.dep_externs.is_empty(), "cfg_if/derive_thing lib names match their package idents");
-        let doc = render_recipe(sha2, None, 1, None, None);
+        let doc = render_recipe(sha2, None, 1, Carried::default());
         assert!(doc.get("rust").and_then(|r| r.get("crate_type")).is_none());
         assert!(doc.get("rust").and_then(|r| r.get("dep_externs")).is_none());
     }
@@ -1841,7 +1944,7 @@ mod tests {
 
         let carried: Vec<String> =
             ["mount", "process", "thread"].iter().map(|s| s.to_string()).collect();
-        let doc = render_recipe(sha2, None, 1, None, Some(&carried));
+        let doc = render_recipe(sha2, None, 1, Carried { features: Some(&carried), ..Carried::default() });
         let feats: Vec<&str> = doc["rust"]["features"]
             .as_array()
             .unwrap()
@@ -1992,6 +2095,89 @@ mod tests {
         assert!(cands.iter().any(|c| c.name == "rust-pbkdf2" && !c.is_bin));
     }
 
+    /// A version bump used to discard every hand-authored section, silently.
+    /// live-install 0.1.26 lost `[classify]` -- so its window stopped being
+    /// its own subpackage and the desktop entry fell to the data catch-all,
+    /// with every consumer still resolving -- plus `[deps]` and a
+    /// `description` corrected six releases earlier. `render_recipe` emits a
+    /// fixed set of sections, and a version-up got nothing else carried.
+    #[test]
+    fn a_version_up_carries_hand_authored_sections_and_the_corrected_description() {
+        const CANONICAL: &str = r#"[recipe]
+name = "rust-cfg-if"
+version = "1.0.3"
+release = 7
+description = "corrected by hand, not what cargo says"
+
+[build_deps]
+needed = ["pkgconfig:gtk4"]
+host_only = ["rust-dropped-upstream"]
+
+[rust]
+default_features = false
+features = []
+
+[classify]
+prepend = [{ pattern = "/usr/bin/x-gui", target = "gui" }]
+
+[package]
+exclude = ["/usr/bin/one-shot-helper"]
+
+[deps.subpackage_requires]
+bin = ["polkit/bin"]
+"#;
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path().join("recipes/rust-cfg-if");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("recipe.toml"), CANONICAL).unwrap();
+        let names = CrateNames::load(td.path());
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        write_plan_recipes(&plan, out.path(), None, 1, &names, false).unwrap();
+
+        let got: toml::Value = std::fs::read_to_string(out.path().join("rust-cfg-if/recipe.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(got["recipe"]["version"].as_str(), Some("1.0.4"), "this is a version-up");
+        assert_eq!(
+            got["recipe"]["description"].as_str(),
+            Some("corrected by hand, not what cargo says"),
+            "the hand correction survives; cargo's does not win"
+        );
+        assert_eq!(
+            got["classify"]["prepend"][0]["target"].as_str(),
+            Some("gui"),
+            "[classify] survives: {got:?}"
+        );
+        assert_eq!(
+            got["package"]["exclude"].as_array().unwrap(),
+            &vec![toml::Value::from("/usr/bin/one-shot-helper")]
+        );
+        assert_eq!(
+            got["deps"]["subpackage_requires"]["bin"].as_array().unwrap(),
+            &vec![toml::Value::from("polkit/bin")]
+        );
+        let needed: Vec<&str> = got["build_deps"]["needed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert!(needed.contains(&"pkgconfig:gtk4"), "hand-authored `needed` kept: {needed:?}");
+        // The asymmetry is deliberate: `host_only` is derived from the lock, so
+        // carrying it across a version bump would resurrect a rustlib the new
+        // upstream dropped.
+        let host: Vec<&str> = got["build_deps"]["host_only"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert!(!host.contains(&"rust-dropped-upstream"), "stale host_only not carried: {host:?}");
+    }
+
+
     #[test]
     fn a_re_plan_retries_a_deduped_build_failure_but_not_a_human_block() {
         use crate::model::{BlockKind, TargetState};
@@ -2123,7 +2309,7 @@ mod tests {
     fn render_recipe_emits_crate_source_features_and_hostonly() {
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
-        let doc = render_recipe(sha2, None, 1, None, None);
+        let doc = render_recipe(sha2, None, 1, Carried::default());
         let get = |path: &[&str]| -> Option<&toml::Value> {
             let mut v = &doc;
             for k in path {
@@ -2148,7 +2334,7 @@ mod tests {
     #[test]
     fn render_recipe_bin_gets_probes_preferred() {
         let plan = plan_from_metadata(META, &sums()).unwrap();
-        let doc = render_recipe(plan.root().unwrap(), None, 1, None, None);
+        let doc = render_recipe(plan.root().unwrap(), None, 1, Carried::default());
         assert_eq!(
             doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
             Some("rustcrate")
@@ -2163,7 +2349,7 @@ mod tests {
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let lib = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
         assert!(!lib.is_bin);
-        let doc = render_recipe(lib, Some(("https://app/librsvg-2.62.1.crate", "deadbeef")), 1, None, None);
+        let doc = render_recipe(lib, Some(("https://app/librsvg-2.62.1.crate", "deadbeef")), 1, Carried::default());
         assert_eq!(
             doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
             Some("rustcrate"),
@@ -2360,7 +2546,7 @@ mod tests {
             .expect("rust-glib-sys in plan");
         assert_eq!(glib.pkgconfig, vec!["pkgconfig:glib-2.0".to_string()]);
 
-        let doc = render_recipe(glib, None, 1, None, None);
+        let doc = render_recipe(glib, None, 1, Carried::default());
         let needed = doc
             .get("build_deps")
             .and_then(|b| b.get("needed"))
@@ -2871,7 +3057,7 @@ mod tests {
     fn an_internal_crate_renders_the_shared_tarball_and_a_subdir() {
         let plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
         let helper = plan.packages.iter().find(|p| p.crate_name == "helper").unwrap();
-        let doc = render_recipe(helper, Some(("https://x/app-0.3.0.tar.gz", "abcd")), 2, None, None);
+        let doc = render_recipe(helper, Some(("https://x/app-0.3.0.tar.gz", "abcd")), 2, Carried::default());
         let get = |path: &[&str]| -> Option<&toml::Value> {
             let mut cur = &doc;
             for k in path {
@@ -2897,7 +3083,12 @@ mod tests {
         let bin = plan.packages.iter().find(|p| p.package_name == "mytool").unwrap();
         let carried: toml::Value =
             toml::from_str("subdir = \"stale\"\npost_install = [\"do a thing\"]").unwrap();
-        let doc = render_recipe(bin, Some(("https://x/a.tar.gz", "abcd")), 1, Some(&carried), None);
+        let doc = render_recipe(
+            bin,
+            Some(("https://x/a.tar.gz", "abcd")),
+            1,
+            Carried { build: Some(&carried), ..Carried::default() },
+        );
         let build = doc.get("build").unwrap().as_table().unwrap();
         let keys: Vec<&str> = build.keys().map(String::as_str).collect();
         assert_eq!(keys, vec!["subdir", "post_install"]);
