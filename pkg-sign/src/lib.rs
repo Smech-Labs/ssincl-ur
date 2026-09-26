@@ -54,12 +54,13 @@ impl PrivateKey {
 
     /// Seed buffers stay Zeroizing end to end; errors never echo input.
     pub fn from_seed_hex(seed_hex: &str) -> Result<PrivateKey, Error> {
-        let bytes = Zeroizing::new(hex::decode(seed_hex).map_err(|_| Error::InvalidSeedEncoding)?);
-        if bytes.len() != 32 {
-            return Err(Error::InvalidSeedLength);
-        }
         let mut seed = Zeroizing::new([0u8; 32]);
-        seed.copy_from_slice(&bytes);
+        decode_hex_into(
+            seed_hex,
+            seed.as_mut_slice(),
+            Error::InvalidSeedEncoding,
+            Error::InvalidSeedLength,
+        )?;
         Ok(PrivateKey(seed))
     }
 
@@ -103,12 +104,13 @@ impl Signature {
     }
 
     pub fn from_hex(s: &str) -> Result<Signature, Error> {
-        let bytes = hex::decode(s).map_err(|_| Error::InvalidSignatureEncoding)?;
-        if bytes.len() != 64 {
-            return Err(Error::InvalidSignatureLength);
-        }
         let mut arr = [0u8; 64];
-        arr.copy_from_slice(&bytes);
+        decode_hex_into(
+            s,
+            &mut arr,
+            Error::InvalidSignatureEncoding,
+            Error::InvalidSignatureLength,
+        )?;
         Ok(Signature(arr))
     }
 }
@@ -158,13 +160,24 @@ pub fn encode_pubkey(k: &PublicKey) -> String {
 }
 
 pub fn decode_pubkey(s: &str) -> Result<PublicKey, Error> {
-    let bytes = hex::decode(s).map_err(|_| Error::InvalidPublicKeyEncoding)?;
-    if bytes.len() != 32 {
-        return Err(Error::InvalidPublicKeyLength);
-    }
     let mut arr = [0u8; 32];
-    arr.copy_from_slice(&bytes);
+    decode_hex_into(
+        s,
+        &mut arr,
+        Error::InvalidPublicKeyEncoding,
+        Error::InvalidPublicKeyLength,
+    )?;
     PublicKey::from_bytes(arr)
+}
+
+// Not hex::decode_to_slice: it checks length before characters.
+fn decode_hex_into(s: &str, out: &mut [u8], enc: Error, len: Error) -> Result<(), Error> {
+    let bytes = Zeroizing::new(hex::decode(s).map_err(|_| enc)?);
+    if bytes.len() != out.len() {
+        return Err(len);
+    }
+    out.copy_from_slice(&bytes);
+    Ok(())
 }
 
 fn signing_bytes(manifest: &Manifest) -> Vec<u8> {
