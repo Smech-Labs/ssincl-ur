@@ -12,6 +12,15 @@ pub enum Error {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 
+    /// A filesystem operation on a known path failed during extract.
+    #[error("{op} {path:?}: {source}")]
+    IoAt {
+        op: &'static str,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     /// A manifest's `[payload].sha256` is not 64 lowercase hex chars.
     /// Caught at write time before any tar bytes are emitted.
     #[error("manifest payload.sha256 not valid hex: {value:?}")]

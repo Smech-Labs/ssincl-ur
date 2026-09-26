@@ -254,6 +254,52 @@ fn extract_commits_blobs_in_key_order() {
 }
 
 #[test]
+fn extract_io_failure_names_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let (bytes, _, _) = good_bundle_bytes();
+    let dest = TempDir::new().unwrap();
+    let pkgs = dest.path().join("pkgs");
+    std::fs::create_dir(&pkgs).unwrap();
+    std::fs::set_permissions(&pkgs, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::create_dir(pkgs.join("probe")).is_ok() {
+        return; // root ignores the mode
+    }
+    let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let err = reader.extract_to_repo(dest.path()).unwrap_err();
+    std::fs::set_permissions(&pkgs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    match err {
+        Error::IoAt { op, path, .. } => {
+            assert_eq!(op, "create_dir_all");
+            assert!(path.starts_with(&pkgs), "{path:?} not under {pkgs:?}");
+        }
+        other => panic!("expected IoAt, got {other:?}"),
+    }
+}
+
+#[test]
+fn extract_write_failure_names_the_tmp() {
+    use std::os::unix::fs::PermissionsExt;
+    let (bytes, _, _) = good_bundle_bytes();
+    let dest = TempDir::new().unwrap();
+    let metadata = dest.path().join("metadata");
+    std::fs::create_dir(&metadata).unwrap();
+    std::fs::set_permissions(&metadata, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(metadata.join("probe"), b"").is_ok() {
+        return; // root ignores the mode
+    }
+    let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let err = reader.extract_to_repo(dest.path()).unwrap_err();
+    std::fs::set_permissions(&metadata, std::fs::Permissions::from_mode(0o755)).unwrap();
+    match err {
+        Error::IoAt { op, path, .. } => {
+            assert_eq!(op, "write");
+            assert_eq!(path.parent(), Some(metadata.as_path()));
+        }
+        other => panic!("expected IoAt, got {other:?}"),
+    }
+}
+
+#[test]
 fn extract_leaves_no_tmp_files_behind_on_success() {
     let (bytes, _, _) = good_bundle_bytes();
     let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();

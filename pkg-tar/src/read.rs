@@ -466,7 +466,7 @@ impl<R: Read> BundleReader<R> {
     /// stronger guarantees should extract into a fresh subdirectory
     /// they own.
     pub fn extract_to_repo(&mut self, dest: &Path) -> Result<(), Error> {
-        std::fs::create_dir_all(dest)?;
+        create_dir_all(dest)?;
         let mut guard = CleanupGuard::arm();
         let mut counter: u64 = 0;
 
@@ -529,13 +529,25 @@ fn stage_file(
     reject_unsafe_rel(rel)?;
     let final_path = dest.join(rel);
     if let Some(parent) = final_path.parent() {
-        std::fs::create_dir_all(parent)?;
+        create_dir_all(parent)?;
     }
     let tmp = tmp_sibling(&final_path, *counter);
     *counter += 1;
-    std::fs::write(&tmp, bytes)?;
+    std::fs::write(&tmp, bytes).map_err(|source| Error::IoAt {
+        op: "write",
+        path: tmp.clone(),
+        source,
+    })?;
     guard.stage(tmp, final_path);
     Ok(())
+}
+
+fn create_dir_all(path: &Path) -> Result<(), Error> {
+    std::fs::create_dir_all(path).map_err(|source| Error::IoAt {
+        op: "create_dir_all",
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 // extract_to_repo rebuilds dest-relative paths from parsed manifest
