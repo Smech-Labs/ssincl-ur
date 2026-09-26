@@ -614,3 +614,46 @@ fn a_small_order_key_does_not_verify_a_forged_signature() {
     let sig = pkg_sign::Signature::from_bytes(forged);
     assert!(pkg_sign::verify_bytes(&pk, b"any message at all", &sig).is_err());
 }
+
+#[test]
+fn neg_non_canonical_s_is_refused() {
+    // S + L is the same signature to a lax verifier, a second valid encoding.
+    const L: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x10,
+    ];
+    let sk = PrivateKey::from_bytes([7u8; 32]);
+    let pk = sk.public_key();
+    let sig = pkg_sign::sign_bytes(&sk, b"msg");
+    pkg_sign::verify_bytes(&pk, b"msg", &sig).unwrap();
+    let mut bytes = *sig.as_bytes();
+    let mut carry = 0u16;
+    for (b, l) in bytes[32..].iter_mut().zip(L) {
+        let sum = *b as u16 + l as u16 + carry;
+        *b = sum as u8;
+        carry = sum >> 8;
+    }
+    assert_eq!(carry, 0);
+    assert!(matches!(
+        pkg_sign::verify_bytes(&pk, b"msg", &Signature::from_bytes(bytes)),
+        Err(Error::VerificationFailed)
+    ));
+}
+
+#[test]
+fn an_order_two_key_does_not_verify_a_forged_signature() {
+    let mut point = [0xffu8; 32];
+    point[0] = 0xec;
+    point[31] = 0x7f;
+    let pk = pkg_sign::PublicKey::from_bytes(point).unwrap();
+    let mut forged = [0u8; 64];
+    forged[..32].copy_from_slice(&point);
+    let sig = Signature::from_bytes(forged);
+    for msg in [&b"msg"[..], b"", b"another message"] {
+        assert!(matches!(
+            pkg_sign::verify_bytes(&pk, msg, &sig),
+            Err(Error::VerificationFailed)
+        ));
+    }
+}
