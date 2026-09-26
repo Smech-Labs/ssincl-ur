@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use pkg_format::Manifest;
 
 use crate::bundle::{Closure, Sha256, TufSnapshot};
-use crate::common::{manifest_key, sha256_of, validate_snapshot};
+use crate::common::{check_payload, manifest_key, sha256_of, validate_snapshot};
 use crate::error::Error;
 
 /// Default per-entry size cap on a `.pkgtar` (8 GiB).
@@ -261,17 +261,7 @@ pub fn read_bundle_with<R: Read>(
     let mut referenced: HashSet<Sha256> = HashSet::with_capacity(manifests.len());
     for m in &manifests {
         let key = payload_key_from_validated_manifest(&m.payload.sha256);
-        let blob = blob_bytes.get(&key).ok_or_else(|| Error::MissingBlob {
-            sha256_hex: m.payload.sha256.clone(),
-        })?;
-        let actual_len = blob.len() as u64;
-        if actual_len != m.payload.size {
-            return Err(Error::BlobSizeMismatch {
-                sha256_hex: m.payload.sha256.clone(),
-                expected: m.payload.size,
-                actual: actual_len,
-            });
-        }
+        check_payload(m, &key, &blob_bytes)?;
         referenced.insert(key);
     }
     // min() rather than first-found so the reported orphan does not
@@ -489,11 +479,7 @@ impl<R: Read> BundleReader<R> {
             let rel = repo_layout::data_target_key_for(key);
             stage_file(dest, &rel, bytes, &mut counter, &mut guard)?;
         }
-        for (rel, bytes) in [
-            ("metadata/targets.json", &self.tuf_snapshot.targets),
-            ("metadata/snapshot.json", &self.tuf_snapshot.snapshot),
-            ("metadata/timestamp.json", &self.tuf_snapshot.timestamp),
-        ] {
+        for (rel, bytes) in self.tuf_snapshot.entries() {
             stage_file(dest, rel, bytes, &mut counter, &mut guard)?;
         }
 

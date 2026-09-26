@@ -4,7 +4,7 @@ use std::io::Write;
 use tar::{EntryType, Header};
 
 use crate::bundle::{Closure, Sha256, TufSnapshot};
-use crate::common::{manifest_key, sha256_of, validate_snapshot};
+use crate::common::{check_payload, manifest_key, sha256_of, validate_snapshot};
 use crate::error::Error;
 
 /// Serialize `closure` plus `tuf_snapshot` into a `.pkgtar` byte stream
@@ -47,20 +47,7 @@ fn validate_closure(closure: &Closure) -> Result<(), Error> {
     let mut referenced: HashSet<Sha256> = HashSet::new();
     for m in &closure.manifests {
         let key = decode_payload_sha256(&m.payload.sha256)?;
-        let bytes = closure
-            .data_blobs
-            .get(&key)
-            .ok_or_else(|| Error::MissingBlob {
-                sha256_hex: m.payload.sha256.clone(),
-            })?;
-        let actual_len = bytes.len() as u64;
-        if actual_len != m.payload.size {
-            return Err(Error::BlobSizeMismatch {
-                sha256_hex: m.payload.sha256.clone(),
-                expected: m.payload.size,
-                actual: actual_len,
-            });
-        }
+        check_payload(m, &key, &closure.data_blobs)?;
         referenced.insert(key);
     }
     for (key, bytes) in &closure.data_blobs {
@@ -128,18 +115,9 @@ fn collect_entries<'a>(
             Cow::Borrowed(bytes.as_slice()),
         ));
     }
-    entries.push((
-        "metadata/targets.json".to_string(),
-        Cow::Borrowed(snap.targets.as_slice()),
-    ));
-    entries.push((
-        "metadata/snapshot.json".to_string(),
-        Cow::Borrowed(snap.snapshot.as_slice()),
-    ));
-    entries.push((
-        "metadata/timestamp.json".to_string(),
-        Cow::Borrowed(snap.timestamp.as_slice()),
-    ));
+    for (path, bytes) in snap.entries() {
+        entries.push((path.to_string(), Cow::Borrowed(bytes)));
+    }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries
 }

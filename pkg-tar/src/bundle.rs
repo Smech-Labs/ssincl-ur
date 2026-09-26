@@ -54,3 +54,13 @@ pub struct TufSnapshot {
     /// `timestamp.json` envelope bytes, signed.
     pub timestamp: Vec<u8>,
 }
+
+impl TufSnapshot {
+    pub(crate) fn entries(&self) -> [(&'static str, &[u8]); 3] {
+        [
+            ("metadata/targets.json", &self.targets),
+            ("metadata/snapshot.json", &self.snapshot),
+            ("metadata/timestamp.json", &self.timestamp),
+        ]
+    }
+}

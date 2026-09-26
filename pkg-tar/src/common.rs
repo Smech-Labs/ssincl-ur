@@ -1,5 +1,7 @@
 //! Helpers shared verbatim by the read and write paths.
 
+use std::collections::HashMap;
+
 use pkg_format::Manifest;
 use sha2::{Digest, Sha256 as Sha256Hasher};
 
@@ -21,6 +23,25 @@ pub(crate) fn manifest_key(m: &Manifest) -> String {
         m.package.release.into(),
         &m.package.arch,
     )
+}
+
+pub(crate) fn check_payload(
+    m: &Manifest,
+    key: &Sha256,
+    blobs: &HashMap<Sha256, Vec<u8>>,
+) -> Result<(), Error> {
+    let blob = blobs.get(key).ok_or_else(|| Error::MissingBlob {
+        sha256_hex: m.payload.sha256.clone(),
+    })?;
+    let actual = blob.len() as u64;
+    if actual != m.payload.size {
+        return Err(Error::BlobSizeMismatch {
+            sha256_hex: m.payload.sha256.clone(),
+            expected: m.payload.size,
+            actual,
+        });
+    }
+    Ok(())
 }
 
 // Structural validation of the three role envelopes is owned by
