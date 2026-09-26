@@ -792,6 +792,23 @@ fn hardlink_whose_target_never_streamed_is_out_of_order_in_both_modes() {
     }
 }
 
+#[test]
+fn hardlink_with_a_different_mode_is_inconsistent() {
+    // One inode cannot carry two modes; before this check the link's
+    // chmod silently made the 0644 target setuid.
+    let content = b"one inode";
+    let payload = build_zst(|b| {
+        raw_regular(b, "a", content);
+        raw_hardlink(b, "b", "a", 0o4755);
+    });
+    let mut manifest =
+        make_manifest(vec![regular("/a", 0o644, content), regular("/b", 0o4755, content)]);
+    finalize_outer(&mut manifest, &payload);
+    assert_rejected_both_modes(&payload, &manifest, |e| {
+        assert!(matches!(e, Error::HardlinkInconsistent { .. }), "got {e:?}")
+    });
+}
+
 fn empty_files_manifest_with_outer(payload: &[u8]) -> Manifest {
     Manifest {
         meta: Default::default(),

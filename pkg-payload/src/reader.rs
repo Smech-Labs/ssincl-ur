@@ -818,7 +818,10 @@ fn extract_regular<R: Read>(
 
 /// A tar `Link` whose manifest entry is a regular file: a second name
 /// for an inode whose content already streamed and verified earlier in
-/// this tar. Its manifest record must match the target's sha256 and size.
+/// this tar. Its manifest record must match the target's in sha256, size
+/// and mode, since both names share one inode. No workspace producer
+/// emits these today (write_payload writes none; convert-rpm.sh passes
+/// --hard-dereference).
 fn extract_hardlink(
     names: &TarNames,
     r: &pkg_format::RegularFile,
@@ -851,7 +854,10 @@ fn extract_hardlink(
             });
         }
     };
-    if target_regular.sha256 != r.sha256 || target_regular.size != r.size {
+    if target_regular.sha256 != r.sha256
+        || target_regular.size != r.size
+        || target_regular.mode != r.mode
+    {
         return Err(Error::HardlinkInconsistent {
             path: r.path.clone(),
             target: target_manifest_key,
@@ -876,9 +882,9 @@ fn extract_hardlink(
         // create_new(true), so retries behaved differently per
         // file type. Unified to create_new semantics across all
         // three extract_X paths.
+        // The shared inode already carries the target's verified mode.
         std::fs::hard_link(target_tmp, &tmp)
             .map_err(|e| translate_stale_tmp(&tmp, e))?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(r.mode))?;
         guard.stage(tmp, final_path);
     }
     Ok(())
