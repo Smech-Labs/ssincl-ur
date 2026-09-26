@@ -6,8 +6,9 @@ last_updated = "2026-09-26"
 notes = """
 2026-09-26: the 2026-09-25 review (review-reports/2026-09-25/pkg-tar)
 is worked through; every pkg-tar-lane item is fixed, one commit each
-with its regression test. 78 tests green, 97.13% regions / 98.07%
-lines, clippy --all-targets clean.
+with its regression test. 80 tests green, 97.13% regions / 98.07%
+lines, clippy --all-targets clean, cargo mutants 0 missed (106
+mutants; the 4 survivors on the new bounds got boundary tests).
 
   - Read caps check entry.size() (PAX/sparse-resolved), not the raw
     ustar field. F1.
