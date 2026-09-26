@@ -2,8 +2,42 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
 progress_pct = 80
-last_updated = "2026-09-24"
+last_updated = "2026-09-26"
 notes = """
+2026-09-26: the 2026-09-25 review (review-reports/2026-09-25/pkg-tar)
+is worked through; every pkg-tar-lane item is fixed, one commit each
+with its regression test. 78 tests green, 97.13% regions / 98.07%
+lines, clippy --all-targets clean.
+
+  - Read caps check entry.size() (PAX/sparse-resolved), not the raw
+    ustar field. F1.
+  - The decoded stream is budgeted at max_total_bytes plus per-entry
+    framing (Error::StreamTooLarge), so long-name/PAX bodies tar reads
+    internally obey the caps; paths over 4096 bytes are
+    Error::PathTooLong. S1.
+  - The reader refuses orphan blobs. S3. Window-log cap has a test. T1.
+  - Extract: a failed rename unlinks its tmp (F4), blobs stage in key
+    order (F7), I/O errors carry the path (Error::IoAt, F6).
+  - API: BundleReader lost its PhantomData generic, extract_to_repo
+    takes &self (P2), into_closure(self) added (P1). The public
+    surface shifted, so the 2026-09-05 "not shifted in three months"
+    note below no longer holds.
+  - Cleanups P3, P4, P5, F8, F10, T2 (tests/scaffold.rs deleted),
+    rustdoc/comment rewrite F2/F5, component doc F3.
+
+Deferred, outside this lane or needing a design:
+
+  - S2, memory: every entry is buffered, so the 64 GiB default total
+    does not keep a whole-distro bundle out of a small host's RAM.
+    Maintainer direction (2026-09-26): large bundles likely need a
+    streaming reader. That is a design change to
+    docs/components/pkg-tar.md first; not started.
+  - pkg-cli: switch cmd/bundle.rs:200 and cmd/offline.rs:474 from
+    closure() to into_closure(), which halves peak memory on install.
+    Also tests/canonical_layout.rs:257,324 now warn unused_mut.
+  - test-fuzz: harnesses/pkg-tar-read-bundle/tests/read_bundle.rs:22
+    to into_closure(). Once both lanes switch, delete closure().
+
 2026-09-24: both deferred items from the 2026-09-05 pass are fixed.
 
   - write_bundle emits pkgs/ keys over 100 bytes. emit_tar_zst goes
@@ -418,12 +452,6 @@ api_stable still false. Path to flipping:
   - pkg-tuf's STATUS cites pkg-tar similarly; consumed surface
     is Signed::parse / Signed::to_json_bytes / Targets/Snapshot/
     Timestamp / Sig / Error, all stable in this work
-
-Cargo.toml still carries the temporary [workspace] block; the next
-commit drops it and the one after adds pkg-tar to the root
-workspace members array (per the workspace convention in the
-project CLAUDE.md). The reader/writer landing here is the right
-moment to do that -- the public surface is exercised and stable.
 """
 
 [blockers]
