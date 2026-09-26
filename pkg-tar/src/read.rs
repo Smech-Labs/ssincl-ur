@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use pkg_format::Manifest;
@@ -131,7 +130,7 @@ impl Default for ReadOptions {
 /// checked here -- `root.json` does not travel inside the bundle, so
 /// chain verification requires an out-of-band trust root and belongs in
 /// pkg-install at install time, not in pkg-tar at unpack time.
-pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader<R>, Error> {
+pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader, Error> {
     read_bundle_with(reader, &ReadOptions::default())
 }
 
@@ -142,7 +141,7 @@ pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader<R>, Error> {
 pub fn read_bundle_with<R: Read>(
     reader: R,
     options: &ReadOptions,
-) -> Result<BundleReader<R>, Error> {
+) -> Result<BundleReader, Error> {
     let mut decoder = zstd::stream::read::Decoder::new(reader)?;
     decoder.window_log_max(options.zstd_window_log_max)?;
     let budget = stream_budget(options);
@@ -273,7 +272,6 @@ pub fn read_bundle_with<R: Read>(
     }
 
     Ok(BundleReader {
-        _reader: PhantomData,
         manifests,
         blobs: blob_bytes,
         tuf_snapshot,
@@ -405,21 +403,16 @@ fn payload_key_from_validated_manifest(hex_str: &str) -> Sha256 {
 /// A parsed-and-verified `.pkgtar`.
 ///
 /// Construction goes through [`read_bundle`]; the type cannot be built
-/// outside the crate, so holding a `BundleReader<R>` is proof that
+/// outside the crate, so holding a `BundleReader` is proof that
 /// every layer of bundle-internal verification succeeded.
-///
-/// `R` is preserved on the type as a marker only -- the input stream is
-/// fully consumed by `read_bundle` and the verified bytes live in
-/// memory inside the reader.
 #[derive(Debug)]
-pub struct BundleReader<R: Read> {
-    _reader: PhantomData<R>,
+pub struct BundleReader {
     manifests: Vec<Manifest>,
     blobs: HashMap<Sha256, Vec<u8>>,
     tuf_snapshot: TufSnapshot,
 }
 
-impl<R: Read> BundleReader<R> {
+impl BundleReader {
     /// The manifests carried by this bundle, sorted by their canonical
     /// repo path. Order is deterministic across reads of the same
     /// bundle.
@@ -465,7 +458,7 @@ impl<R: Read> BundleReader<R> {
     /// [`Error::Io`] from the staged-write phase. Callers that need
     /// stronger guarantees should extract into a fresh subdirectory
     /// they own.
-    pub fn extract_to_repo(&mut self, dest: &Path) -> Result<(), Error> {
+    pub fn extract_to_repo(&self, dest: &Path) -> Result<(), Error> {
         create_dir_all(dest)?;
         let mut guard = CleanupGuard::arm();
         let mut counter: u64 = 0;

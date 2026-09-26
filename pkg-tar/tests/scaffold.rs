@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::path::Path;
 
 use pkg_format::{
@@ -83,8 +82,6 @@ fn bundle_reader_method_signatures_locked() {
     // Pin the BundleReader API surface from the spec via fn-pointer
     // coercions. Cheap compile-time regression guard against accidental
     // signature drift on manifests() / extract_to_repo().
-    let _manifests: for<'a> fn(&'a BundleReader<Cursor<Vec<u8>>>) -> &'a [Manifest] =
-        BundleReader::<Cursor<Vec<u8>>>::manifests;
-    let _extract: fn(&mut BundleReader<Cursor<Vec<u8>>>, &Path) -> Result<(), Error> =
-        BundleReader::<Cursor<Vec<u8>>>::extract_to_repo;
+    let _manifests: for<'a> fn(&'a BundleReader) -> &'a [Manifest] = BundleReader::manifests;
+    let _extract: fn(&BundleReader, &Path) -> Result<(), Error> = BundleReader::extract_to_repo;
 }

@@ -199,7 +199,7 @@ fn tuf_snapshot_accessor_returns_bundled_bytes() {
 #[test]
 fn extract_creates_canonical_layout() {
     let (bytes, m, blob) = good_bundle_bytes();
-    let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
     let tmp = TempDir::new().unwrap();
     reader.extract_to_repo(tmp.path()).unwrap();
 
@@ -220,13 +220,13 @@ fn extract_creates_canonical_layout() {
 #[test]
 fn extract_is_replayable_against_idempotent_dest() {
     let (bytes, _, _) = good_bundle_bytes();
-    let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
     let tmp = TempDir::new().unwrap();
     reader.extract_to_repo(tmp.path()).unwrap();
 
     // Second extract over the same dest must succeed (atomic rename
     // overwrites prior contents).
-    let mut reader2 = read_bundle(Cursor::new(&bytes)).unwrap();
+    let reader2 = read_bundle(Cursor::new(&bytes)).unwrap();
     reader2.extract_to_repo(tmp.path()).unwrap();
 }
 
@@ -244,7 +244,7 @@ fn extract_commits_blobs_in_key_order() {
     let dest = TempDir::new().unwrap();
     std::fs::create_dir_all(dest.path().join(blob_path(&last)).join("occupied")).unwrap();
 
-    let mut reader = read_bundle(Cursor::new(&bundle)).unwrap();
+    let reader = read_bundle(Cursor::new(&bundle)).unwrap();
     match reader.extract_to_repo(dest.path()) {
         Err(Error::ExtractCommitFailed { committed_count, .. }) => {
             assert_eq!(committed_count, manifests.len() + blobs.len() - 1);
@@ -264,7 +264,7 @@ fn extract_io_failure_names_the_path() {
     if std::fs::create_dir(pkgs.join("probe")).is_ok() {
         return; // root ignores the mode
     }
-    let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
     let err = reader.extract_to_repo(dest.path()).unwrap_err();
     std::fs::set_permissions(&pkgs, std::fs::Permissions::from_mode(0o755)).unwrap();
     match err {
@@ -287,7 +287,7 @@ fn extract_write_failure_names_the_tmp() {
     if std::fs::write(metadata.join("probe"), b"").is_ok() {
         return; // root ignores the mode
     }
-    let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
     let err = reader.extract_to_repo(dest.path()).unwrap_err();
     std::fs::set_permissions(&metadata, std::fs::Permissions::from_mode(0o755)).unwrap();
     match err {
@@ -302,7 +302,7 @@ fn extract_write_failure_names_the_tmp() {
 #[test]
 fn extract_leaves_no_tmp_files_behind_on_success() {
     let (bytes, _, _) = good_bundle_bytes();
-    let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
     let tmp = TempDir::new().unwrap();
     reader.extract_to_repo(tmp.path()).unwrap();
 
@@ -356,7 +356,7 @@ fn extract_rejects_manifest_name_traversal() {
         ("metadata/snapshot.json", &snap.snapshot),
         ("metadata/timestamp.json", &snap.timestamp),
     ]);
-    let mut reader = read_bundle(Cursor::new(&tar_bytes)).unwrap();
+    let reader = read_bundle(Cursor::new(&tar_bytes)).unwrap();
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("dest");
     match reader.extract_to_repo(&dir) {
