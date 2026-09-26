@@ -8,9 +8,6 @@ pub enum Error {
     #[error("usage: {0}")]
     Usage(String),
 
-    #[error("no socket path: set $DISPATCH_SOCKET or pass --socket PATH")]
-    NoSocket,
-
     #[error("no token: pass --token-file PATH, set $DISPATCH_TOKEN, or pass --token TOKEN")]
     NoToken,
 

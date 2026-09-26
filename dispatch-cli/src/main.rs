@@ -1,7 +1,7 @@
 //! `dispatch-cli` -- thin client over the dispatch daemon's HTTP API.
 //!
 //! Talks to a UDS path resolved from (in order) `--socket PATH`,
-//! `$DISPATCH_SOCKET`, or errors out. Auth tokens (PASETO v4 public)
+//! `$DISPATCH_SOCKET`, the dispatch-client socket, or the daemon's own. Auth tokens (PASETO v4 public)
 //! come from (in order) `--token-file PATH`, `--token TOKEN`, or
 //! `$DISPATCH_TOKEN`, or are omitted for endpoints that don't require
 //! auth. Prefer `--token-file` / `$DISPATCH_TOKEN`: `--token` exposes
@@ -60,6 +60,12 @@ fn main() -> ExitCode {
         .unwrap_or("dispatch-cli")
         .to_string();
     let cmd = args.get(1).map(String::as_str).unwrap_or("");
+
+    // Checked before dispatch so `<cmd> --help` can never run the command.
+    if wants_help(&args) {
+        println!("{}", help(&exe));
+        return ExitCode::SUCCESS;
+    }
 
     let result = match cmd {
         "version" | "-V" | "--version" => print_version(),
@@ -122,7 +128,64 @@ fn reset_sigpipe() {
 fn usage(exe: &str) -> String {
     format!(
         "usage: {exe} <submit|rebuild|converge|round|closed-check|cancel|runs|jobs|job|log|events|registries|layout|version> [args]\n\
-         see `{exe} <cmd> --help` (planned) for per-command options"
+         see `{exe} --help` for every command's options"
+    )
+}
+
+fn wants_help(args: &[String]) -> bool {
+    args.iter()
+        .skip(1)
+        .any(|a| matches!(a.as_str(), "help" | "--help" | "-h"))
+}
+
+fn help(exe: &str) -> String {
+    format!(
+        "{exe} -- client for the dispatcher API
+
+usage: {exe} <command> [options]
+
+Options go after the command. Every command takes:
+  --socket PATH       default $DISPATCH_SOCKET, else
+                        {client} (group dispatch-client)
+                      when it exists, else
+                        {daemon} (the dispatch account only)
+  --token-file PATH   default $DISPATCH_TOKEN (--token TOKEN also works,
+                      but shows the token in `ps`)
+
+Mint a token with `sudo -u dispatch dispatch token-mint --help`.
+
+Builds:
+  submit --registry NAME --recipe NAME [--stage-repo NAME] [--mode release|bootstrap]
+  submit --recipe-path PATH --stage-repo NAME
+                      scratch build: never promoted, output under
+                      /var/cache/dispatcher/scratch-repos/<job-id>/
+  rebuild --registry NAME --recipe NAME [--mode release|bootstrap]
+  converge [--registry NAME]
+                      build whatever in the registry is buildable
+  round [--registry NAME] [--stage1 REPO] [--stage2 REPO]
+  closed-check --registry NAME [--repo NAME]
+  cancel JOB_ID
+
+Inspection:
+  runs
+  jobs [--run RUN_ID] [--state STATE]
+  job JOB_ID
+  log JOB_ID [--follow]
+  events JOB_ID [--follow] [--after CURSOR] [--limit N]
+  registries
+  layout [show|audit]
+  version
+
+Layout changes:
+  layout add-repo NAME --root PATH --trust-root PATH [--realizes R] [--floor F] [--kind K] [--url URL]
+  layout set-repo NAME [--realizes R] [--floor F] [--kind K] [--primary true|false]
+  layout add-registry NAME --git-url URL --local-path PATH [--consumes REPOS] [--mode M]
+  layout set-registry NAME [--consumes REPOS] [--mode M]
+  layout set-primary REGISTRY REPO
+  layout rm-repo NAME
+  layout rm-registry NAME",
+        client = CLIENT_SOCKET.display(),
+        daemon = DAEMON_SOCKET.display(),
     )
 }
 
@@ -878,7 +941,22 @@ fn resolve_socket() -> Result<PathBuf, Error> {
             return Ok(PathBuf::from(s));
         }
     }
-    Err(Error::NoSocket)
+    Ok(default_socket(|p| p.exists()))
+}
+
+static CLIENT_SOCKET: std::sync::LazyLock<PathBuf> =
+    std::sync::LazyLock::new(|| deploy_env::Layout::system().client_socket("dispatch-api"));
+static DAEMON_SOCKET: std::sync::LazyLock<PathBuf> =
+    std::sync::LazyLock::new(|| deploy_env::Layout::system().socket("api"));
+
+/// The group-reachable socket when dispatcher.socket is up, else the
+/// daemon's own, which only the dispatch account can connect to.
+fn default_socket(exists: impl Fn(&std::path::Path) -> bool) -> PathBuf {
+    if exists(&CLIENT_SOCKET) {
+        CLIENT_SOCKET.clone()
+    } else {
+        DAEMON_SOCKET.clone()
+    }
 }
 
 fn resolve_token() -> Result<String, Error> {
@@ -1618,12 +1696,30 @@ mod tests {
     }
 
     #[test]
-    fn resolve_socket_rejects_empty_env() {
+    fn resolve_socket_ignores_empty_env() {
         let _g = env_lock();
         unsafe { std::env::set_var("DISPATCH_SOCKET", "") };
         let got = resolve_socket();
         unsafe { std::env::remove_var("DISPATCH_SOCKET") };
-        assert!(matches!(got, Err(Error::NoSocket)), "{got:?}");
+        assert_eq!(got.unwrap(), default_socket(|p| p.exists()));
+    }
+
+    #[test]
+    fn default_socket_prefers_the_client_socket() {
+        assert_eq!(
+            default_socket(|_| true),
+            PathBuf::from("/run/dispatch-api/dispatch-api.sock")
+        );
+        assert_eq!(default_socket(|_| false), PathBuf::from("/run/dispatcher/api.sock"));
+    }
+
+    #[test]
+    fn help_anywhere_in_argv_wins() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(wants_help(&a(&["dispatch-cli", "--help"])));
+        assert!(wants_help(&a(&["dispatch-cli", "cancel", "-h"])));
+        assert!(wants_help(&a(&["dispatch-cli", "help"])));
+        assert!(!wants_help(&a(&["dispatch-cli", "jobs"])));
     }
 
     #[test]

@@ -158,18 +158,16 @@ fn token_file_is_accepted_without_warning() {
 }
 
 #[test]
-fn submit_with_no_socket_set_errors() {
-    // Clear env so we don't accidentally pick up a real socket.
+fn help_after_a_command_prints_help_and_runs_nothing() {
+    // A socket that cannot exist: reaching connect would fail loudly.
     let out = Command::new(cli_bin())
-        .env_remove("DISPATCH_SOCKET")
+        .env("DISPATCH_SOCKET", "/nonexistent/dispatch.sock")
         .env_remove("DISPATCH_TOKEN")
-        .arg("submit")
-        .arg("--registry")
-        .arg("dev")
-        .args(["--recipe", "hello"])
+        .args(["submit", "--registry", "dev", "--recipe", "hello", "--help"])
         .output()
         .expect("run");
-    assert_eq!(out.status.code(), Some(1));
-    let s = String::from_utf8_lossy(&out.stderr);
-    assert!(s.contains("no socket"), "stderr = {s:?}");
+    assert_eq!(out.status.code(), Some(0));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("submit --recipe-path PATH"), "stdout = {s:?}");
+    assert!(out.stderr.is_empty(), "stderr = {:?}", String::from_utf8_lossy(&out.stderr));
 }
