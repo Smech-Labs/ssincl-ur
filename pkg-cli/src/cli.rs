@@ -657,6 +657,23 @@ pub struct UpgradeArgs {
                 cache is deliberately shared."
     )]
     pub keep_staged: bool,
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["names", "provisional"],
+        help = "Converge onto one build instead of the chain's pins. FILE is a \
+                pins file (<name>.pins.toml, as a pins composition or `pkg offline \
+                export-pins` writes it) or a published build's image.json, told \
+                apart by content. One transaction leaves every (name, subpkg) the \
+                file names installed at exactly its payload digest: upgraded, \
+                downgraded, rebuilt at the same version, or installed fresh. \
+                Installed packages the file does not name are left alone, and one \
+                the pinned set would break is refused by name (--force overrides). \
+                The digests only select: every manifest still verifies through the \
+                configured repo chain, and a digest no configured repo serves is \
+                refused, never replaced"
+    )]
+    pub to: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]

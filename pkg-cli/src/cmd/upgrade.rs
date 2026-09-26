@@ -46,6 +46,9 @@ use crate::common::{build_chain, collapse, payload_store_for, subpkg::expand_ins
 ///
 /// The unit files are packaging, not code, which is why they are not here.
 pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
+    if let Some(file) = &args.to {
+        return super::upgrade_to::run(ctx, &args, file);
+    }
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
 
     let state: State =
@@ -272,6 +275,11 @@ pub(crate) fn apply_goals(
     )
 }
 
+pub(crate) type JsonFields = serde_json::Map<String, serde_json::Value>;
+pub(crate) type VetFn<'a> =
+    dyn Fn(&pkg_install::Plan) -> Result<Vec<pkg_resolve::ResolutionError>, Error> + 'a;
+pub(crate) type AfterApplyFn<'a> = dyn Fn() -> Result<JsonFields, Error> + 'a;
+
 /// How [`apply_goals_with`] runs, beyond the goals themselves.
 ///
 /// The hooks are for a caller whose own policy sits on top of the shared
@@ -291,12 +299,12 @@ pub(crate) struct ApplyRun<'a> {
     /// Refusals of the caller's own, found in the resolved plan. Refused
     /// outright unless `force`, which records them on `Plan.relaxed` so they
     /// are reported with everything else force gave up.
-    pub vet: Option<&'a dyn Fn(&pkg_install::Plan) -> Result<Vec<pkg_resolve::ResolutionError>, Error>>,
+    pub vet: Option<&'a VetFn<'a>>,
     /// Fields added to the plan document under `--json`.
-    pub plan_fields: serde_json::Map<String, serde_json::Value>,
+    pub plan_fields: JsonFields,
     /// Run after a committed transaction, before its result is printed; the
     /// fields it returns are added to the `tx-result` document.
-    pub after_apply: Option<&'a dyn Fn() -> Result<serde_json::Map<String, serde_json::Value>, Error>>,
+    pub after_apply: Option<&'a AfterApplyFn<'a>>,
 }
 
 impl Default for ApplyRun<'_> {

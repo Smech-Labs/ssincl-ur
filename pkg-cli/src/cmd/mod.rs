@@ -30,6 +30,7 @@ mod sign;
 mod stage_update;
 mod triggers;
 mod upgrade;
+pub mod upgrade_to;
 mod verify;
 mod verify_sig;
 

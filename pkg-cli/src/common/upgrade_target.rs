@@ -113,7 +113,9 @@ impl Target {
         // onto nothing and reports success, which is the wrong answer to having
         // been handed the wrong file.
         if closure.is_empty() {
-            return Err(Error::InvalidArg("image.json lists an empty closure".into()));
+            return Err(Error::InvalidArg(
+                "image.json lists an empty closure".into(),
+            ));
         }
         let mut entries = Vec::with_capacity(closure.len());
         for e in closure {
@@ -137,20 +139,28 @@ impl Target {
                 sha256: e.digest,
             });
         }
-        entries.sort_by(|a, b| (&a.name, &a.subpkg, &a.sha256).cmp(&(&b.name, &b.subpkg, &b.sha256)));
+        entries
+            .sort_by(|a, b| (&a.name, &a.subpkg, &a.sha256).cmp(&(&b.name, &b.subpkg, &b.sha256)));
         entries.dedup();
         Ok(Self {
             format: Format::Image,
             entries,
             composition: doc.composition,
             build_id: doc.build_id,
-            repos: doc.repos.into_iter().map(|r| r.name).filter(|n| !n.is_empty()).collect(),
+            repos: doc
+                .repos
+                .into_iter()
+                .map(|r| r.name)
+                .filter(|n| !n.is_empty())
+                .collect(),
         })
     }
 }
 
 fn is_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[cfg(test)]
