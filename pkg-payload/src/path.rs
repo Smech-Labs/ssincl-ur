@@ -119,35 +119,32 @@ pub fn create_dir_all_beneath(dest: &Path, dir: &Path) -> Result<(), Error> {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // Concurrent creators race here. pkg-sysroot fans
-                // extraction across worker threads into one shared
-                // sysroot, so two threads can both observe NotFound
-                // for a directory they co-own (e.g. two packages each
-                // declaring `/usr/share/perl5/vendor_perl/Term`, or any
-                // shared `/usr/lib/.build-id/<xx>` shard) and both call
-                // create_dir. The loser gets EEXIST -- which is success
-                // as long as the winner made a real directory, not a
-                // symlink/file raced into place. Re-stat with
-                // symlink_metadata (no traversal) and accept only a
-                // genuine dir; mirrors std::fs::create_dir_all's own
-                // EEXIST re-check while keeping the symlink-safety
-                // guarantee of the Ok arm above.
                 // Fixed, not umask-derived: an undeclared parent gets no
                 // later chmod, so this is its final mode.
-                match std::fs::DirBuilder::new().mode(0o755).create(&cur) {
-                    Ok(()) => {}
-                    Err(e2) if e2.kind() == std::io::ErrorKind::AlreadyExists => {
-                        if !std::fs::symlink_metadata(&cur)?.file_type().is_dir() {
-                            return Err(Error::UnsafePathComponent { path: cur });
-                        }
-                    }
-                    Err(e2) => return Err(Error::Io(e2)),
-                }
+                let made = std::fs::DirBuilder::new().mode(0o755).create(&cur);
+                settle_created_dir(&cur, made)?;
             }
             Err(e) => return Err(Error::Io(e)),
         }
     }
     Ok(())
+}
+
+/// pkg-sysroot extracts into one dest from many threads, so a sibling
+/// can create `cur` between our stat and our mkdir. Its EEXIST is success
+/// only if what now sits there is a real directory, never a symlink.
+fn settle_created_dir(cur: &Path, made: std::io::Result<()>) -> Result<(), Error> {
+    match made {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if std::fs::symlink_metadata(cur)?.file_type().is_dir() {
+                Ok(())
+            } else {
+                Err(Error::UnsafePathComponent { path: cur.to_path_buf() })
+            }
+        }
+        Err(e) => Err(Error::Io(e)),
+    }
 }
 
 /// Staging-tmp name for `final_path`. `tag` is a per-payload
@@ -214,19 +211,14 @@ mod tests {
 
     #[test]
     fn create_dir_all_beneath_tolerates_concurrent_creation() {
-        // Many threads racing to create the same deep shared path --
-        // the loser of each create_dir hits EEXIST, which must be
-        // treated as success. Without the EEXIST re-check this fails
-        // intermittently with "File exists (os error 17)", the
-        // concurrent-sysroot-assembly bug this guards against.
         let dest = tempfile::tempdir().unwrap();
         let dest_path = dest.path().to_path_buf();
         let target = dest_path.join("usr/share/perl5/vendor_perl/Term");
+        let start = std::sync::Barrier::new(16);
         std::thread::scope(|s| {
             for _ in 0..16 {
-                let dest_path = dest_path.clone();
-                let target = target.clone();
-                s.spawn(move || {
+                s.spawn(|| {
+                    start.wait();
                     create_dir_all_beneath(&dest_path, &target).unwrap();
                 });
             }
@@ -234,17 +226,39 @@ mod tests {
         assert!(target.is_dir());
     }
 
+    fn eexist() -> std::io::Result<()> {
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
+
     #[test]
-    fn create_dir_all_beneath_refuses_non_dir_raced_into_place() {
-        // The EEXIST re-check accepts only a real directory. If the
-        // existing entry is a file/symlink (a hostile or buggy peer
-        // raced a non-dir into the slot), refuse rather than descend.
+    fn settle_accepts_a_directory_a_sibling_created() {
         let dest = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dest.path().join("usr/lib")).unwrap();
-        std::fs::write(dest.path().join("usr/lib/.build-id"), b"x").unwrap();
-        let target = dest.path().join("usr/lib/.build-id/6c");
-        let err = create_dir_all_beneath(dest.path(), &target).unwrap_err();
+        std::fs::create_dir(dest.path().join("d")).unwrap();
+        settle_created_dir(&dest.path().join("d"), eexist()).unwrap();
+    }
+
+    #[test]
+    fn settle_refuses_a_file_raced_into_place() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::write(dest.path().join("d"), b"x").unwrap();
+        let err = settle_created_dir(&dest.path().join("d"), eexist()).unwrap_err();
         assert!(matches!(err, Error::UnsafePathComponent { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn settle_refuses_a_symlink_to_a_directory_raced_into_place() {
+        let dest = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dest.path().join("d")).unwrap();
+        let err = settle_created_dir(&dest.path().join("d"), eexist()).unwrap_err();
+        assert!(matches!(err, Error::UnsafePathComponent { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn settle_passes_other_mkdir_errors_through() {
+        let denied = Err(std::io::ErrorKind::PermissionDenied.into());
+        let err = settle_created_dir(Path::new("/nonexistent"), denied).unwrap_err();
+        assert!(matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied));
     }
 
     #[test]
