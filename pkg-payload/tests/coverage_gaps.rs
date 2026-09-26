@@ -764,25 +764,24 @@ fn assert_rejected_both_modes(payload: &[u8], manifest: &Manifest, check: impl F
 #[test]
 fn hardlink_whose_target_never_streamed_is_out_of_order_in_both_modes() {
     let content = b"never streamed";
-    let cases: [&dyn Fn(&mut tar::Builder<Vec<u8>>); 3] = [
+    let payloads = [
         // a <-> b cycle: neither body is ever in the tar.
-        &|b| {
+        build_zst(|b| {
             raw_hardlink(b, "a", "b", 0o644);
             raw_hardlink(b, "b", "a", 0o644);
-        },
+        }),
         // a -> a, plus a real b.
-        &|b| {
+        build_zst(|b| {
             raw_hardlink(b, "a", "a", 0o644);
             raw_regular(b, "b", content);
-        },
+        }),
         // Link before its target.
-        &|b| {
+        build_zst(|b| {
             raw_hardlink(b, "a", "b", 0o644);
             raw_regular(b, "b", content);
-        },
+        }),
     ];
-    for write in cases {
-        let payload = build_zst(|b| write(b));
+    for payload in payloads {
         let mut manifest =
             make_manifest(vec![regular("/a", 0o644, content), regular("/b", 0o644, content)]);
         finalize_outer(&mut manifest, &payload);
