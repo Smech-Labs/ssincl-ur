@@ -2,8 +2,18 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-sign.md"
 progress_pct = 90
-last_updated = "2026-09-24"
+last_updated = "2026-09-26"
 notes = """
+2026-09-26: verify() binds [signature].public_key to the verifying key
+(new Error::SignerKeyMismatch), from the 2026-09-25 review F1. Test
+totals: 60 (57 in sign_verify.rs, 3 in corpus.rs; the signature corpus
+from 94efc0c9 closes the pending stored-vector fixture for verify, a
+signing known-answer test is still open). cargo-mutants: 42 mutants,
+29 caught, 0 missed, 13 unviable. Pending, needs maintainer: add
+SignerKeyMismatch to the Error enum in docs/components/pkg-sign.md.
+Out of lane, for pkg-cli: verify_sig checks self-consistency only, and
+keys_of still trusts the field of --no-verify installs.
+
 2026-09-24: verify_bytes now uses verify_strict. This closes the open
 MAJOR noted below (TRUST-GO-LIVE-PLAN gap 7). New test: a forged
 identity-key signature is refused. Honest signatures are unaffected; all
