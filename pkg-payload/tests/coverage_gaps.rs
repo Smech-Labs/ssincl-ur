@@ -753,6 +753,45 @@ fn hardlink_out_of_order_rejected() {
     );
 }
 
+/// Both modes must refuse, and extract_to must leave no file behind.
+fn assert_rejected_both_modes(payload: &[u8], manifest: &Manifest, check: impl Fn(&Error)) {
+    check(&open(payload, manifest).verify_only().unwrap_err());
+    let dest = tempdir().unwrap();
+    check(&open(payload, manifest).extract_to(dest.path()).unwrap_err());
+    assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn hardlink_whose_target_never_streamed_is_out_of_order_in_both_modes() {
+    let content = b"never streamed";
+    let cases: [&dyn Fn(&mut tar::Builder<Vec<u8>>); 3] = [
+        // a <-> b cycle: neither body is ever in the tar.
+        &|b| {
+            raw_hardlink(b, "a", "b", 0o644);
+            raw_hardlink(b, "b", "a", 0o644);
+        },
+        // a -> a, plus a real b.
+        &|b| {
+            raw_hardlink(b, "a", "a", 0o644);
+            raw_regular(b, "b", content);
+        },
+        // Link before its target.
+        &|b| {
+            raw_hardlink(b, "a", "b", 0o644);
+            raw_regular(b, "b", content);
+        },
+    ];
+    for write in cases {
+        let payload = build_zst(|b| write(b));
+        let mut manifest =
+            make_manifest(vec![regular("/a", 0o644, content), regular("/b", 0o644, content)]);
+        finalize_outer(&mut manifest, &payload);
+        assert_rejected_both_modes(&payload, &manifest, |e| {
+            assert!(matches!(e, Error::HardlinkOutOfOrder { .. }), "got {e:?}")
+        });
+    }
+}
+
 fn empty_files_manifest_with_outer(payload: &[u8]) -> Manifest {
     Manifest {
         meta: Default::default(),
