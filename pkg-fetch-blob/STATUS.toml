@@ -20,12 +20,14 @@ snapshot_sha256 and CACHE_SCHEMA are crate-only. SEC-3: VerifyingReader
 repeats a failure on every later read. Also FIX-4/6/7(message)/9,
 SIM-2/3/5/6/7/8/9/10/11. Tests 110; coverage 95.23% lines (tuf_client
 93.75%); clippy and cargo doc clean.
-Not done, needs other lanes or approval: FIX-7's MetadataNotFound
-variant would turn pkg-cli's survivable 404 in the target enumeration
-(common/mod.rs) into a hard error, so pkg-cli must match it first.
-FIX-8: docs/components/pkg-fetch-blob.md still does not exist; `spec`
-keeps pointing at it rather than at a page that is not this spec.
-Writing it needs maintainer approval (docs/ is shared).
+Open, out of lane, for pkg-cli (deferred to the cross-lane sweep):
+(1) persist the root the rotation walk ends on as the new anchor, so a
+withheld hop cannot drop a client back to v1 (SEC-1 follow-up);
+(2) match a MetadataNotFound variant in the target enumeration's
+survivable-404 branch (common/mod.rs), after which this crate can add
+it (rest of FIX-7).
+Open, out of lane, needs maintainer approval (docs/ is shared): write
+docs/components/pkg-fetch-blob.md (FIX-8). `spec` keeps pointing at it.
 
 2026-09-26 (review 2026-09-25, SEC-1, SEC-2, FIX-2): the release-gate
 MAJOR is closed. SEC-1 (d4349bdb): the root floor and root expiry moved
