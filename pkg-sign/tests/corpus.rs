@@ -4,19 +4,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pkg_sign::Error;
+
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-corpus/signatures")
 }
 
-/// Verify one vector; any decode failure counts as a rejection.
-fn verifies(pubkey_hex: &str, msg: &[u8], sig: &[u8]) -> bool {
-    let Ok(pubkey) = pkg_sign::decode_pubkey(pubkey_hex) else {
-        return false;
-    };
-    let Ok(sig) = <[u8; 64]>::try_from(sig) else {
-        return false;
-    };
-    pkg_sign::verify_bytes(&pubkey, msg, &pkg_sign::Signature::from_bytes(sig)).is_ok()
+fn check(pubkey_hex: &str, msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+    let pubkey = pkg_sign::decode_pubkey(pubkey_hex).expect("corpus pubkey decodes");
+    let sig = pkg_sign::Signature::from_hex(&hex::encode(sig))?;
+    pkg_sign::verify_bytes(&pubkey, msg, &sig)
 }
 
 fn run(category: &str) -> usize {
@@ -27,18 +24,14 @@ fn run(category: &str) -> usize {
         let field = |k: &str| v[k].as_str().unwrap();
         let msg = fs::read(dir.join(field("message_file"))).unwrap();
         let sig = fs::read(dir.join(field("signature_file"))).unwrap();
-        let want = match field("expect") {
-            "ok" => true,
-            "reject" => false,
-            other => panic!("{category}/{}: unknown expect {other:?}", field("file")),
+        let got = check(field("pubkey"), &msg, &sig);
+        let ok = match (field("expect"), v.get("mutation").and_then(|m| m.as_str())) {
+            ("ok", _) => got.is_ok(),
+            ("reject", Some("sig-truncated")) => matches!(got, Err(Error::InvalidSignatureLength)),
+            ("reject", _) => matches!(got, Err(Error::VerificationFailed)),
+            (other, _) => panic!("{category}/{}: unknown expect {other:?}", field("file")),
         };
-        assert_eq!(
-            verifies(field("pubkey"), &msg, &sig),
-            want,
-            "{category}/{}: {}",
-            field("file"),
-            field("description")
-        );
+        assert!(ok, "{category}/{}: {}: got {got:?}", field("file"), field("description"));
     }
     vectors.len()
 }
