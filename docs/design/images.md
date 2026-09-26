@@ -250,12 +250,28 @@ names what the machine runs -- in practice the union of the image
 compositions' lists -- so the drift sweep publishes a build exactly
 when something those machines carry changes.
 
-The artifact is a pins file rather than nothing because the file
-answers the one question such a host has: after updating, which build
-is it on? It compares its own export against a build's pins -- see
-[`image-testing.md`](image-testing.md). It is also the input `pkg
-offline bundle-create --pins` takes, so a delta bundle from one build to
-the next needs no second format.
+The artifact is a pins file rather than nothing because the file is
+what such a host converges onto. `pkg upgrade --to <file>` installs
+every entry at exactly the digest the file names, in one transaction:
+upgrades, downgrades, same-N-V-R rebuilds and entries the host lacks
+alike, while packages the host has beyond the build are left alone. So
+the build a host reports against is the build it was told to run, not
+whatever the repos pinned by the time it looked -- see
+[`image-testing.md`](image-testing.md). The build's `image.json`
+carries the same entries in its `closure[]`, and `--to` takes either.
+
+The digests select and nothing more. Every manifest still verifies
+against the host's configured repo chain, exactly as a plain `pkg
+upgrade`'s does; the file's `repos` and `trust_keys` are advisory, and a
+digest no configured repo serves is refused by name rather than
+replaced. Entries the current pins name are found there first, and only
+the ones they do not name are looked up in each repo's superseded
+history, so converging onto a build that equals the repos' current state
+costs what a plain upgrade costs.
+
+The same file is also the input `pkg offline bundle-create --pins`
+takes, so a delta bundle from one build to the next needs no second
+format.
 
 ### Drop-in directories
 

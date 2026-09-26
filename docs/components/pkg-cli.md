@@ -19,6 +19,7 @@ Single Rust binary that wires the library crates together as a user-facing CLI. 
 pkg install <spec>...              # <spec> may be a package or a +set (see below)
 pkg remove <name>...               # <name> may be a package or a +set
 pkg upgrade [<name>...]
+pkg upgrade --to <pins.toml|image.json>   # converge onto one published build
 pkg search <query>                 # names + capabilities (--provides/--requires/--conflicts)
 pkg search --file <path>           # which package ships this path -- repo chain AND installed
 pkg query <name>
@@ -140,6 +141,7 @@ The **configured** chain, highest precedence first, as `repos.d` describes it --
 - **A subpkg the winning pin no longer carries is removed**, since its files belong to a superseded build -- but only when the winning repo demonstrably carries the pinned build without it. A repo that cannot answer for the name at all is a reason to hold.
 - **Names no repo in the chain pins are held and reported**, never guessed at or dropped.
 - **Bare `upgrade` is the install side of converge.** Besides converging every installed subpkg, it re-expands every selection root against the chain -- set roots to their current members, bare names to their runtime subpkgs at the winning pin plus `[install] include_subpkgs`, coordinates to that subpkg -- and installs, at its pin, whatever that names and is not installed. It only adds; the removal side is `autoremove`. A root the chain cannot answer (an undefined set, an unpinned name, a coordinate the pinned build no longer carries) is held and reported, and the upgrade proceeds: skipping an addition acts on nothing. A scoped `upgrade <name>` never installs a fresh name. `stage-update` stages the same plan.
+- **`upgrade --to <file>` converges onto one build, not onto the chain's pins.** The file is a pins file or a build's `image.json`, told apart by content. One transaction leaves every `(name, subpkg)` it names installed at exactly its digest -- up, down, sideways at an identical N-V-R, or fresh -- and touches nothing it does not name: an installed package outside the file is neither upgraded nor removed, and one the pinned set would leave with an unsatisfied require is refused by name (`--force` overrides and reports it). The digests only select. Each manifest is looked up by payload digest in the chain's current sets first and, for the entries still missing, in the superseded history of those names alone; whatever is used verifies through the configured chain exactly as for a plain `upgrade`, and a digest no configured repo serves is refused by name. A freshly installed entry is recorded as a `name/subpkg` selection root, so `autoremove` does not take back what the build put there. Excludes positional names and `--provisional`.
 
 ### Subpackage expansion
 

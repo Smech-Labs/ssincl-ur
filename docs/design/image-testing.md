@@ -306,21 +306,37 @@ matrix or run page of its own.
 
 A bare-metal host is not given an image. It runs an installed system that
 updates from the live repositories, and it follows a `pins` composition
-([`images.md`](images.md)) to learn that they moved. The build it reports
-against is then not the one it noticed but the one it landed on: `pkg`
-always converges onto the newest signed state, so a host that picks up
-build N after the repos have moved again is running something newer.
+([`images.md`](images.md)) to learn that they moved. A plain `pkg upgrade`
+would not land it on any particular build: it converges onto whatever the
+repos pin at that moment, so a host that picks up build N after the repos
+have moved again is running something newer than N.
 
-So such a host attributes by digest, after updating:
+So such a host converges onto the build it is told to test:
 
-1. Export its own pins (`pkg offline export-pins`).
-2. Take the newest `pins` build in which every entry the host has installed
-   carries the same `sha256` on the host. Entries the host does not have
-   are not compared; packages the host has beyond the build are not either.
-3. If no published build matches, the repos moved after the newest one:
-   wait for the sweep to publish the build that describes them, and report
-   against that. A host that never matches is out of step with the
-   composition, and says so as an `error` run rather than testing.
+1. Fetch the build's pins file, or its `image.json`; both list the same
+   `(name, subpkg, version, release, digest)` entries.
+2. Run `pkg upgrade --to <file>`. In one transaction every entry the file
+   names ends up installed at exactly the digest the file names: upgrades,
+   downgrades, rebuilds at an unchanged N-V-R, and entries the host did
+   not have yet. Packages the host has beyond the build are left alone.
+3. The build it reports against is the build it converged to, by build id.
+
+The file selects; it does not confer trust. Every manifest the transaction
+uses verifies against the host's own configured repo chain exactly as a
+plain `pkg upgrade` does, and the file's `repos` and `trust_keys` stay
+advisory. An entry whose digest no configured repo serves is a refusal that
+names it, never a fallback to another build, and so is a package beyond the
+build that the pinned set would leave with a dependency nothing satisfies.
+Either refusal is an `error` run rather than a test: the host could not be
+put on the build it was asked to test.
+
+A host that updated with a plain `pkg upgrade` instead can still attribute
+by digest afterwards: export its own pins (`pkg offline export-pins`) and
+take the newest `pins` build in which every entry the host has installed
+carries the same `sha256` on the host. Entries the host does not have are
+not compared, and neither are packages the host has beyond the build. If no
+published build matches, the repos moved after the newest one, and the host
+is out of step with the composition.
 
 The environment is the machine: `environment.name` names the host's
 hardware configuration, the same way a VM harness names its profile.
@@ -332,7 +348,7 @@ The contract, for `ur-test` or anything else that publishes:
 1. Hold a `tester` token whose `sub` is this host's name, from
    `dispatch token-mint --role tester --sub <host>`.
 2. Test a build named by its build id, and record that id -- not `latest`.
-   A host that updates in place names the build it matched, per the
+   A host that updates in place names the build it converged to, per the
    section above.
 3. Verify `image.json.sig` before testing and report whether it did.
 4. Name each configuration it tests with a stable `environment.name`, and
