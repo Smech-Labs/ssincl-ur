@@ -2,49 +2,23 @@ use std::collections::HashMap;
 
 use pkg_format::Manifest;
 
-/// Raw 32-byte SHA-256 digest. Used as the in-memory key for [`Closure`]
-/// payload blobs.
-///
-/// On the wire (inside the `.pkgtar`) blobs live at
-/// `data/<sha[:2]>/<sha[2:4]>/<sha>` where `<sha>` is the lowercase-hex
-/// encoding of these bytes, and manifests reference them through the same
-/// hex form via `pkg_format::PayloadRef::sha256` and the per-file
-/// `sha256` fields on `FileEntry::Regular`.
+/// Raw SHA-256 digest keying [`Closure`] payload blobs; lowercase hex of it
+/// names the blob's `data/` path and the manifest's `payload.sha256`.
 pub type Sha256 = [u8; 32];
 
-/// A target package plus its transitive closure of manifests and the
-/// payload blobs they reference.
-///
-/// [`crate::write_bundle`] consumes a `Closure` together with a
-/// [`TufSnapshot`] and emits a self-contained `.pkgtar`. Empty closures
-/// (no manifests, no blobs) are accepted by the type; whether the writer
-/// rejects them is a writer-policy decision and locked in tests once the
-/// implementation lands.
+/// Manifests plus exactly the payload blobs they reference. An empty
+/// closure writes and reads back as a bundle of TUF metadata only.
 #[derive(Debug, Clone)]
 pub struct Closure {
-    /// Manifests in the closure. Order is not significant for verification
-    /// -- the writer sorts by canonical path before emitting tar entries
-    /// so bundle bytes are reproducible.
+    /// Any order; the writer sorts by canonical path.
     pub manifests: Vec<Manifest>,
-    /// Payload blobs referenced by `manifests`, keyed by raw SHA-256.
-    /// Every `sha256` referenced from any manifest in `manifests` must
-    /// have a matching entry here; this invariant is checked by the
-    /// writer.
+    /// Payload blobs keyed by raw SHA-256.
     pub data_blobs: HashMap<Sha256, Vec<u8>>,
 }
 
-/// A frozen TUF metadata subset, sufficient to verify the bundle's
-/// manifests offline.
-///
-/// Per `docs/design/format.md`, a `.pkgtar` carries `targets.json`,
-/// `snapshot.json`, and `timestamp.json` under `metadata/`. The bundle
-/// reader walks this snapshot to verify each manifest's signing, and the
-/// snapshot itself is verified against a `Root` the caller supplies out
-/// of band (the bundle deliberately does not re-ship `root.json` -- trust
-/// roots travel separately).
-///
-/// Bytes are held verbatim (already-signed JSON envelopes per pkg-tuf's
-/// `Signed<T>` shape); pkg-tar does not re-canonicalize them.
+/// The signed `metadata/*.json` envelopes, carried verbatim. pkg-tar checks
+/// their envelope structure only; verifying signatures against a root is
+/// the caller's job (pkg-cli `verify_manifests`).
 #[derive(Debug, Clone)]
 pub struct TufSnapshot {
     /// `targets.json` envelope bytes, signed.

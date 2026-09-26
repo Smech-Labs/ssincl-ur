@@ -44,12 +44,7 @@ pub(crate) fn check_payload(
     Ok(())
 }
 
-// Structural validation of the three role envelopes is owned by
-// pkg-tuf (validate_snapshot); this wrapper maps its errors onto
-// pkg-tar's error shape. Empty role bytes are the bundle-level shape
-// of a missing metadata file, so MissingRoleBytes maps to
-// MissingMetadataFile (fail closed); envelope parse failures keep
-// the InvalidTufEnvelope role attribution.
+// An empty role is a missing metadata file at the bundle level.
 pub(crate) fn validate_snapshot(snap: &TufSnapshot) -> Result<(), Error> {
     pkg_tuf::validate_snapshot(&snap.targets, &snap.snapshot, &snap.timestamp).map_err(
         |e| match e {

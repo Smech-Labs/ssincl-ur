@@ -7,26 +7,9 @@ use crate::bundle::{Closure, Sha256, TufSnapshot};
 use crate::common::{check_payload, manifest_key, sha256_of, validate_snapshot};
 use crate::error::Error;
 
-/// Serialize `closure` plus `tuf_snapshot` into a `.pkgtar` byte stream
-/// written to `out`.
-///
-/// The tar entries are laid out exactly as the published repo:
-/// `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta` for each manifest,
-/// `data/<sha[:2]>/<sha[2:4]>/<sha>` for each blob, plus
-/// `metadata/{targets,snapshot,timestamp}.json` from the snapshot. Entry
-/// order is sorted by path and tar headers carry zeroed timestamps and
-/// ownership so byte-identical inputs round-trip to the same bundle
-/// bytes. Compression: zstd inside the tar (level 0, matching
-/// pkg-payload).
-///
-/// The writer validates, in order: every `payload.sha256` referenced
-/// from any manifest in `closure.manifests` decodes as 64 hex chars and
-/// matches a `data_blobs` entry; every blob's bytes hash to its key;
-/// every blob's length matches its referencing manifest's
-/// `payload.size`; each role JSON in the snapshot parses as the
-/// expected pkg-tuf `Signed<T>` envelope. Validation runs to completion
-/// before the first tar byte is emitted, so on error `out` is
-/// untouched.
+/// Validate `closure` and `tuf_snapshot` in full, then write a
+/// reproducible `.pkgtar` (sorted entries, zeroed metadata, the tar wrapped
+/// in a zstd frame) to `out`; on error nothing has been written.
 pub fn write_bundle<W: Write>(
     closure: &Closure,
     tuf_snapshot: &TufSnapshot,
@@ -41,9 +24,6 @@ pub fn write_bundle<W: Write>(
 
 fn validate_closure(closure: &Closure) -> Result<(), Error> {
     use std::collections::HashSet;
-    // Track which blob keys some manifest references so the second
-    // loop can refuse orphans; see Error::OrphanBlob for why they
-    // are refused rather than tolerated.
     let mut referenced: HashSet<Sha256> = HashSet::new();
     for m in &closure.manifests {
         let key = decode_payload_sha256(&m.payload.sha256)?;
@@ -51,9 +31,6 @@ fn validate_closure(closure: &Closure) -> Result<(), Error> {
         referenced.insert(key);
     }
     for (key, bytes) in &closure.data_blobs {
-        // Structural check first: a blob no manifest references
-        // shouldn't be in the bundle at all, and that is the more
-        // fundamental complaint than a hash mismatch on it.
         if !referenced.contains(key) {
             return Err(Error::OrphanBlob {
                 sha256_hex: hex::encode(key),
@@ -83,9 +60,7 @@ fn decode_payload_sha256(hex_str: &str) -> Result<Sha256, Error> {
     Ok(out)
 }
 
-// Blob and role bytes are borrowed, not copied: a whole-distro closure
-// runs to gigabytes and owning a second copy just to sort by path would
-// double peak RSS for the length of the emit.
+// Borrowed so sorting a gigabyte closure does not copy its blobs.
 fn collect_entries<'a>(
     closure: &'a Closure,
     snap: &'a TufSnapshot,

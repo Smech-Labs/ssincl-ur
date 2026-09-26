@@ -429,3 +429,13 @@ fn pkg_meta_path_over_100_bytes_is_emitted() {
     assert!(meta_path.starts_with(&format!("pkgs/{}/", m.package.name)));
     assert_eq!(entries[meta_path], pkg_format::canonical_bytes(&m));
 }
+
+#[test]
+fn empty_closure_round_trips_as_metadata_only() {
+    let closure = Closure { manifests: vec![], data_blobs: HashMap::new() };
+    let mut out = Vec::new();
+    write_bundle(&closure, &valid_snapshot(), &mut out).unwrap();
+    let back = pkg_tar::read_bundle(std::io::Cursor::new(&out)).unwrap().into_closure();
+    assert!(back.manifests.is_empty());
+    assert!(back.data_blobs.is_empty());
+}

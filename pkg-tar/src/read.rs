@@ -8,67 +8,21 @@ use crate::bundle::{Closure, Sha256, TufSnapshot};
 use crate::common::{check_payload, manifest_key, sha256_of, validate_snapshot};
 use crate::error::Error;
 
-/// Default per-entry size cap on a `.pkgtar` (8 GiB).
-///
-/// Sized to comfortably hold any realistic single blob in a bundle.
-/// The largest content-addressed objects the Ur Project currently produces
-/// are kernel images at ~100 MiB and complete LLVM toolchains at
-/// ~2 GiB; 8 GiB leaves room for whole-distro snapshot blobs (an
-/// `everything.tar` shipped as one entry) while still refusing the
-/// obvious "I claimed 1 TiB" attack shape.
+/// Default per-entry cap (8 GiB): room for a whole-distro snapshot blob.
 pub const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
-/// Default total-decoded-size cap across every entry in one bundle
-/// (64 GiB).
-///
-/// Sized for the largest plausible legitimate bundle: a complete
-/// The Ur Project distribution snapshot (every package, every payload,
-/// every signature) currently sits well under 32 GiB; 64 GiB is 2x
-/// headroom plus growth budget. Bundles past this cap should be
-/// split or use a streaming-install path (not yet built) -- they
-/// are not the case the offline-bundle format is sized for.
+/// Default cap on the summed entry sizes (64 GiB): 2x a full distribution snapshot.
 pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
-/// Default cap on the number of tar entries in one bundle (1 048 576).
-///
-/// A typical closure has ~3 entries per package (the pkg-meta, the
-/// payload blob, plus shared TUF metadata once); a 5 000-package
-/// distro snapshot is therefore on the order of 10 000-15 000
-/// entries. 1 048 576 is ~70x that, generous enough that no
-/// legitimate bundle will ever trip it and tight enough to refuse
-/// the "billion 1-byte entries" attack.
+/// Default cap on the number of tar entries (~70x a full distribution snapshot).
 pub const MAX_ENTRIES: u64 = 1_048_576;
 
-/// Default cap on the zstd back-reference window log (27 = 128 MiB
-/// window).
-///
-/// Matches zstd's `--long=27` -- the largest window size standard
-/// tooling produces. Larger windows can be valid but require
-/// proportionally more decode-time memory, which is the lever a
-/// hostile bundle uses to force the receiver to allocate before any
-/// content is verified. Callers serving an untrusted feed can lower
-/// this to 23 (8 MiB) for a tighter budget.
+/// Default zstd window-log cap (27 = 128 MiB), the largest `--long` standard tooling emits.
 pub const MAX_ZSTD_WINDOW_LOG: u32 = 27;
 
-/// Tunable bounds applied to `read_bundle` so a hostile or
-/// malformed `.pkgtar` cannot OOM the receiver before any byte gets
-/// verified.
-///
-/// The defaults (`ReadOptions::default()`) are sized for the
-/// largest realistic bundles the Ur Project produces -- whole-distro
-/// snapshots inclusive -- while refusing the obvious DoS shapes
-/// (single entry of preposterous size, million-entry tar, zstd
-/// frame with a pathological window log). Callers with a tighter
-/// memory budget (a small mirror VM, an embedded gateway) can
-/// shrink the caps; callers receiving from a trusted producer (the
-/// BDFL's signing farm) can raise them with the trust-decision
-/// visible at the call site.
-///
-/// The defaults are exposed as module-level constants
-/// ([`MAX_ENTRY_BYTES`], [`MAX_TOTAL_BYTES`], [`MAX_ENTRIES`],
-/// [`MAX_ZSTD_WINDOW_LOG`]) so CLI tools (e.g. `pkg-cli bundle
-/// extract --help`) can surface the active limits in their usage
-/// output without re-stating the numbers.
+/// Bounds on a bundle read, checked before the bytes they cover are
+/// allocated. Entries are buffered in memory, so the defaults do not keep
+/// a whole-distro bundle out of a small host's RAM; tighten them there.
 #[derive(Debug, Clone, Copy)]
 pub struct ReadOptions {
     /// Maximum declared bytes for any single tar entry.
@@ -101,43 +55,14 @@ impl Default for ReadOptions {
     }
 }
 
-/// Open a `.pkgtar` byte stream and parse it into a verified
-/// [`BundleReader`].
-///
-/// `read_bundle` walks the entire zstd-decoded tar once, categorizing
-/// entries into pkg-meta manifests, content-addressed data blobs, and
-/// the three required `metadata/*.json` role envelopes. Every layer
-/// that has ground-truth checks runs here, so the resulting
-/// `BundleReader` is verified-on-construction:
-///
-///  - outer tar.zst frame integrity (zstd decode + tar walk)
-///  - tar entry paths match a known prefix
-///    (`pkgs/.../pkg-meta`, `data/<XX>/<XX>/<sha>`,
-///    `metadata/{targets,snapshot,timestamp}.json`); no duplicates
-///  - each `pkg-meta` parses as a pkg-format `Manifest` and sits at
-///    the tar path derived from that manifest's NVRA
-///  - each TUF role envelope parses as the expected `Signed<T>`
-///  - each blob's SHA-256 matches the hash claimed by its tar path
-///  - each manifest's `[payload].sha256` resolves to a blob carried in
-///    the bundle, and that blob's length matches `[payload].size`
-///
-/// All entry bytes are buffered in memory; bundles are sized for offline
-/// transport, not streaming. [`BundleReader::extract_to_repo`] replays
-/// from memory without re-reading the input stream.
-///
-/// Manifest signing chains against the TUF snapshot (targets.json
-/// target-file binding, root.json trust anchor) are deliberately *not*
-/// checked here -- `root.json` does not travel inside the bundle, so
-/// chain verification requires an out-of-band trust root and belongs in
-/// pkg-install at install time, not in pkg-tar at unpack time.
+/// Read and structurally verify a `.pkgtar` under the default
+/// [`ReadOptions`]. Manifest signatures and the TUF chain are not checked:
+/// the trust root does not travel in the bundle, so that is the caller's job.
 pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader, Error> {
     read_bundle_with(reader, &ReadOptions::default())
 }
 
-/// Same as [`read_bundle`] but with caller-controlled
-/// [`ReadOptions`]. Use this when you need to tighten the caps for
-/// untrusted inputs or loosen them for a trusted producer of
-/// whole-distro snapshots.
+/// [`read_bundle`] with caller-chosen caps.
 pub fn read_bundle_with<R: Read>(reader: R, options: &ReadOptions) -> Result<BundleReader, Error> {
     let mut decoder = zstd::stream::read::Decoder::new(reader)?;
     decoder.window_log_max(options.zstd_window_log_max)?;
@@ -161,10 +86,6 @@ pub fn read_bundle_with<R: Read>(reader: R, options: &ReadOptions) -> Result<Bun
         for entry in archive.entries()? {
             let mut entry = entry?;
 
-            // Refuse over-quota entry counts before reading anything
-            // from this entry. An attacker who ships a billion 1-byte
-            // entries gets bounced at `options.max_entries + 1` without
-            // having allocated a billion `Vec<u8>`s.
             entry_count = entry_count.saturating_add(1);
             if entry_count > options.max_entries {
                 return Err(Error::TooManyEntries {
@@ -182,9 +103,6 @@ pub fn read_bundle_with<R: Read>(reader: R, options: &ReadOptions) -> Result<Bun
             let path = entry.path()?.to_string_lossy().into_owned();
             let declared = entry.size();
 
-            // Pre-flight the per-entry cap: a header claiming a TiB-
-            // sized blob is rejected before `read_to_end` allocates a
-            // single byte for that entry.
             if declared > options.max_entry_bytes {
                 return Err(Error::EntryTooLarge {
                     path,
@@ -193,10 +111,6 @@ pub fn read_bundle_with<R: Read>(reader: R, options: &ReadOptions) -> Result<Bun
                 });
             }
 
-            // Pre-flight the cumulative cap: even individually-OK
-            // entries cannot sum to an OOM. saturating_add pins a
-            // wraparound attempt at u64::MAX, which is above any
-            // max_total_bytes and so rejects rather than wrapping.
             let next_total = total_declared.saturating_add(declared);
             if next_total > options.max_total_bytes {
                 return Err(Error::TotalBytesExceeded {
@@ -283,9 +197,8 @@ const MAX_PATH_BYTES: usize = 4096;
 // to three extension headers, a long-name body, and block padding.
 const ENTRY_FRAMING_BYTES: u64 = 5 * 512 + MAX_PATH_BYTES as u64;
 
-// tar reads GNU long-name/long-link and PAX bodies internally, unbounded,
-// before pkg-tar sees the entry; only a budget on the decoded stream
-// keeps those inside the caps.
+// tar reads long-name and PAX bodies itself, unbounded, before we see the
+// entry; only a budget on the decoded stream keeps them inside the caps.
 fn stream_budget(options: &ReadOptions) -> u64 {
     options.max_total_bytes.saturating_add(
         options
@@ -372,10 +285,7 @@ fn parse_blob_path(rest: &str) -> Option<Sha256> {
     Some(out)
 }
 
-// pkg_format::parse already enforces 64 lowercase hex chars on
-// PayloadRef::sha256 (Error::InvalidSha256). Once a Manifest exists,
-// the hex shape is a static guarantee, so the reader takes the trust
-// rather than re-running a redundant check that callers cannot trip.
+// pkg_format::parse already enforces 64 lowercase hex on payload.sha256.
 fn payload_key_from_validated_manifest(hex_str: &str) -> Sha256 {
     let mut out = [0u8; 32];
     hex::decode_to_slice(hex_str, &mut out)
@@ -383,11 +293,7 @@ fn payload_key_from_validated_manifest(hex_str: &str) -> Sha256 {
     out
 }
 
-/// A parsed-and-verified `.pkgtar`.
-///
-/// Construction goes through [`read_bundle`]; the type cannot be built
-/// outside the crate, so holding a `BundleReader` is proof that
-/// every layer of bundle-internal verification succeeded.
+/// A `.pkgtar` that passed every structural check in [`read_bundle`].
 #[derive(Debug)]
 pub struct BundleReader {
     manifests: Vec<Manifest>,
@@ -396,51 +302,14 @@ pub struct BundleReader {
 }
 
 impl BundleReader {
-    /// The manifests carried by this bundle, sorted by their canonical
-    /// repo path. Order is deterministic across reads of the same
-    /// bundle.
+    /// The bundle's manifests, sorted by canonical repo path.
     pub fn manifests(&self) -> &[Manifest] {
         &self.manifests
     }
 
-    /// Extract the full bundle into `dest`, producing the canonical
-    /// published-repo layout (`pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`
-    /// plus `data/<sha[:2]>/<sha[2:4]>/<sha>` plus
-    /// `metadata/{targets,snapshot,timestamp}.json`).
-    ///
-    /// All bytes are already verified by [`read_bundle`], so this
-    /// method is pure I/O. Each file is staged through a sibling
-    /// `<name>.pkgtar-tmp.<n>` and renamed onto its final path only
-    /// after every staged write has succeeded.
-    ///
-    /// # Atomicity
-    ///
-    /// The atomicity story has two regimes:
-    ///
-    /// - **Pre-commit failure** (write to tmp, write to next tmp, ...,
-    ///   one of those write_all calls fails): no `rename(2)` has been
-    ///   issued yet. The `CleanupGuard`'s `Drop` impl unlinks every
-    ///   staged tmp and `dest` retains only files that were already
-    ///   there before the call.
-    /// - **Mid-commit failure** (every tmp wrote cleanly, but rename N
-    ///   of M failed): renames 0..N-1 are already in `dest` and
-    ///   cannot be rolled back -- `rename(2)` is a one-way operation
-    ///   without a recorded backup, and we deliberately don't keep
-    ///   pre-existing files around for that purpose. The remaining
-    ///   tmps are unlinked by the guard, but the files that already
-    ///   committed remain visible. This is the same multi-rename
-    ///   torn-window pkg-state's commit and pkg-install's promote
-    ///   step carry; resolving it in full requires OS-specific
-    ///   mechanisms (overlayfs / btrfs subvolume swap) that don't
-    ///   belong in a bundle extractor.
-    ///
-    /// The mid-commit case surfaces as [`Error::ExtractCommitFailed`]
-    /// which names the path whose rename failed and reports how many
-    /// committed before it; the operator can list `dest` to see
-    /// exactly what landed. The pre-commit case surfaces as a generic
-    /// [`Error::Io`] from the staged-write phase. Callers that need
-    /// stronger guarantees should extract into a fresh subdirectory
-    /// they own.
+    /// Write the bundle into `dest` as a published-repo tree. Files are
+    /// renamed into place only after every write succeeds, but a failed
+    /// rename ([`Error::ExtractCommitFailed`]) cannot undo earlier ones.
     pub fn extract_to_repo(&self, dest: &Path) -> Result<(), Error> {
         create_dir_all(dest)?;
         let mut guard = CleanupGuard::arm();
@@ -466,14 +335,7 @@ impl BundleReader {
         Ok(())
     }
 
-    /// The parsed-and-verified closure as [`crate::Closure`]-shaped
-    /// data.
-    ///
-    /// This clones: both the manifests and every payload blob are
-    /// copied, so the call costs O(bundle size) in time and memory and
-    /// the reader keeps its own copy alive alongside the result. On a
-    /// bundle sized anywhere near [`MAX_TOTAL_BYTES`] that is the
-    /// dominant cost of holding both.
+    /// A deep copy of the verified closure; prefer [`Self::into_closure`].
     pub fn closure(&self) -> Closure {
         Closure {
             manifests: self.manifests.clone(),
@@ -526,11 +388,8 @@ fn create_dir_all(path: &Path) -> Result<(), Error> {
     })
 }
 
-// extract_to_repo rebuilds dest-relative paths from parsed manifest
-// fields (via manifest_key) and from blob hashes; only Component::Normal
-// segments can stay under dest. Anything else -- `..`, a leading `.`, an
-// absolute root, a NUL byte -- would let dest.join(rel) escape, so reject
-// before any directory is created or byte staged.
+// rel is built from manifest fields pkg-format does not constrain (a name
+// of ".." parses), so anything but plain components could escape dest.
 fn reject_unsafe_rel(rel: &str) -> Result<(), Error> {
     use std::path::Component;
     let unsafe_path = rel.as_bytes().contains(&0)
@@ -620,11 +479,7 @@ mod cleanup_guard_tests {
 
     #[test]
     fn stage_file_advances_the_tmp_counter_per_call() {
-        // The counter disambiguates staged tmp siblings; it must advance
-        // on every stage_file call. A mutant that froze it (e.g. `*= 1`,
-        // leaving it at 0) would hand identical tmp suffixes to two files
-        // staged at the same destination. Drive two calls and pin both the
-        // counter and that the two staged tmps differ.
+        // A frozen counter would give two same-path stages one tmp name.
         let tmp_dir = TempDir::new().unwrap();
         let mut counter: u64 = 0;
         let mut guard = CleanupGuard::arm();
@@ -655,21 +510,7 @@ mod cleanup_guard_tests {
 
     #[test]
     fn commit_all_mid_failure_surfaces_extract_commit_failed_with_count() {
-        // Regression: pre-fix, commit_all returned a generic
-        // Error::Io and the caller had no way to know how far through
-        // the rename loop the failure occurred -- which matters
-        // because the already-renamed files are still in dest with
-        // no rollback. Doc-claim was "all-or-nothing"; reality was
-        // "some-renamed, some-tmp, surprise."
-        //
-        // Now the typed Error::ExtractCommitFailed names the failing
-        // target and reports committed_count. Drive a mid-loop
-        // failure by staging three renames where the SECOND one has
-        // a non-existent parent so rename(2) fails with ENOENT,
-        // then assert: committed_count == 1, target points to the
-        // failing entry, the remaining staged tmps get unlinked by
-        // the guard's drop, and the first file is committed (and
-        // stays in dest -- mid-commit failures don't roll back).
+        // The second rename fails (missing parent): the first stays, both tmps go.
         let tmp_dir = TempDir::new().unwrap();
 
         let tmp_a = tmp_dir.path().join("a.pkgtar-tmp.0");
