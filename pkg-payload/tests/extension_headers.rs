@@ -1,12 +1,12 @@
-// GNU long-name/long-link and PAX members: read by pkg-payload itself,
-// capped before any body byte is read.
+// GNU long-name/long-link and PAX members, read by pkg-payload itself
+// and capped before any body byte is read; and the decoded-stream budget.
 
 mod common;
 
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use common::{finalize_outer, make_manifest, regular, symlink};
+use common::{directory, finalize_outer, make_manifest, regular, symlink};
 use pkg_format::Manifest;
 use pkg_payload::{Error, open};
 use tar::{EntryType, Header};
@@ -59,7 +59,17 @@ fn assert_fast_rejection(payload: &[u8], manifest: &Manifest, check: impl Fn(&Er
     let err = open(payload, manifest).extract_to(dest.path()).unwrap_err();
     check(&err);
     assert!(start.elapsed() < Duration::from_secs(5), "rejection read the body");
-    assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0);
+    assert_eq!(non_dirs(dest.path()), 0, "nothing but directories left behind");
+}
+
+fn non_dirs(p: &std::path::Path) -> usize {
+    std::fs::read_dir(p)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() { non_dirs(&e.path()) } else { 1 }
+        })
+        .sum()
 }
 
 #[test]
@@ -193,4 +203,40 @@ fn trailing_extension_header_with_no_member_is_refused() {
     assert_fast_rejection(&payload, &manifest, |e| {
         assert!(matches!(e, Error::MalformedTarMetadata(_)), "{e:?}")
     });
+}
+
+fn unused_body(path: &str, entry_type: EntryType, size: usize) -> Vec<u8> {
+    let mut h = header(path, entry_type, size as u64);
+    if entry_type == EntryType::Symlink {
+        h.set_link_name("t").unwrap();
+        h.set_cksum();
+    }
+    let mut tar = h.as_bytes().to_vec();
+    tar.resize(tar.len() + size, 0);
+    tar
+}
+
+#[test]
+fn directory_with_a_huge_body_exceeds_the_decoded_budget() {
+    let payload = zst(&unused_body("d", EntryType::Directory, 64 << 20));
+    let manifest = manifest_for(vec![directory("/d", 0o755)], &payload);
+    assert_fast_rejection(&payload, &manifest, |e| {
+        assert!(matches!(e, Error::DecompressedSizeExceeded { .. }), "{e:?}")
+    });
+}
+
+#[test]
+fn symlink_with_a_huge_body_exceeds_the_decoded_budget() {
+    let payload = zst(&unused_body("l", EntryType::Symlink, 64 << 20));
+    let manifest = manifest_for(vec![symlink("/l", "t")], &payload);
+    assert_fast_rejection(&payload, &manifest, |e| {
+        assert!(matches!(e, Error::DecompressedSizeExceeded { .. }), "{e:?}")
+    });
+}
+
+#[test]
+fn directory_body_within_the_framing_slack_is_skipped() {
+    let payload = zst(&unused_body("d", EntryType::Directory, 4096));
+    let manifest = manifest_for(vec![directory("/d", 0o755)], &payload);
+    open(&payload[..], &manifest).verify_only().unwrap();
 }

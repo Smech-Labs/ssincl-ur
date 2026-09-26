@@ -366,8 +366,10 @@ fn process<R: Read>(
     // line up with the frame end. OuterHasher records the trip in one
     // typed flag, which we read into OuterSizeExceeded after both
     // stages have run.
+    let budget = decoded_budget(manifest);
+    let mut budgeted = BudgetReader { inner: &mut decoder, remaining: budget, exceeded: false };
     let iter_result: Result<(), Error> = (|| {
-        let mut tar = tar::Archive::new(&mut decoder);
+        let mut tar = tar::Archive::new(&mut budgeted);
         let mut ext = PendingExtensions::default();
         // Raw: tar would read extension bodies with an unbounded read_to_end.
         for entry in tar.entries()?.raw(true) {
@@ -402,6 +404,7 @@ fn process<R: Read>(
         }
         Ok(())
     })();
+    let over_budget = budgeted.exceeded;
 
     let bufreader = decoder.finish();
     let mut outer = bufreader.into_inner();
@@ -430,6 +433,9 @@ fn process<R: Read>(
         });
     }
 
+    if over_budget {
+        return Err(Error::DecompressedSizeExceeded { max: budget });
+    }
     iter_result?;
     if let Err(e) = drain_result {
         return Err(Error::Io(e));
@@ -543,6 +549,44 @@ const MAX_LONG_NAME: u64 = 4096;
 /// A PAX body holding a long path and a long link target plus a few
 /// timestamp records.
 const MAX_PAX_BODY: u64 = 16 * 1024;
+
+/// Decoded bytes one member may spend outside its body: its own header
+/// and at most one long-name, long-link and PAX member, padded.
+const MEMBER_FRAMING: u64 = 4 * 512 + 2 * MAX_LONG_NAME + MAX_PAX_BODY;
+
+/// Upper bound on the decoded tar a payload for `manifest` can need.
+/// Without it a member that declares a huge body the reader never uses
+/// (a directory, a symlink) has tar decompress and discard it unbounded.
+fn decoded_budget(manifest: &Manifest) -> u64 {
+    let bodies = manifest.files.iter().fold(0u64, |acc, fe| match fe {
+        FileEntry::Regular(r) => acc.saturating_add(r.size.saturating_add(511) & !511),
+        _ => acc,
+    });
+    let members = manifest.files.len() as u64;
+    bodies
+        .saturating_add(members.saturating_mul(MEMBER_FRAMING))
+        .saturating_add(1024 + 64 * 1024)
+}
+
+struct BudgetReader<R> {
+    inner: R,
+    remaining: u64,
+    exceeded: bool,
+}
+
+impl<R: Read> Read for BudgetReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let window = usize::try_from(self.remaining.saturating_add(1)).unwrap_or(usize::MAX);
+        let limit = buf.len().min(window);
+        let n = self.inner.read(&mut buf[..limit])?;
+        if n as u64 > self.remaining {
+            self.exceeded = true;
+            return Err(std::io::Error::other("decoded payload over budget"));
+        }
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
 
 /// The name and link target a member takes after its extension headers.
 struct TarNames {

@@ -119,6 +119,9 @@ pub enum Error {
     #[error("tar {kind} member declares {size} bytes, over the {max}-byte cap")]
     OversizedTarMetadata { kind: &'static str, size: u64, max: u64 },
 
+    #[error("decoded payload exceeds the {max} bytes its manifest accounts for")]
+    DecompressedSizeExceeded { max: u64 },
+
     #[error("malformed tar extension header: {0}")]
     MalformedTarMetadata(&'static str),
 }
