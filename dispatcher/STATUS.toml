@@ -2,8 +2,19 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-25"
+last_updated = "2026-09-26"
 notes = """
+2026-09-26 (scratch RecipeRef from autobuilder-deps, maintainer-approved,
+cross-lane): build_scratch_recipe_ref is deleted. It restated
+autobuilder-deps load()'s per-recipe step and parsed recipe.toml twice
+(read_recipe_toml, then UpstreamTree::load). The scratch worker path
+and scheduler_local's scratch-dispatch validation now call
+autobuilder_deps::recipe_ref_from_dir; errors keep their "scratch:" /
+"scratch dispatch:" prefixes. The "declares no sources" check went
+with it -- autobuilder-core refuses a sourceless recipe as
+SourcesEmpty. read_recipe_toml and its RecipeToml projection no longer
+exist in autobuilder-deps. 55124463. 904 tests green.
+
 2026-09-25 (registry create scaffolds its checkout): POST
 /api/v1/layout/registries now creates <local_path>/recipes/ and writes
 registry.toml ([registry] name + description, new optional `description`
