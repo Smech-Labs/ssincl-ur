@@ -208,7 +208,6 @@ fn neg_bitflip_sig_byte_0() {
     let (pk, sk) = generate();
     let m = variant(0);
     let sig = sign(&sk, &m);
-    let _ = sig.as_bytes();
     let mut bytes = *sig.as_bytes();
     bytes[0] ^= 0x01;
     let bad = Signature::from_bytes(bytes);
@@ -239,18 +238,16 @@ fn neg_bitflip_sig_byte_63() {
 
 #[test]
 fn neg_zero_signature() {
-    let (pk, sk) = generate();
+    let (pk, _sk) = generate();
     let m = variant(0);
-    let _ = sign(&sk, &m);
     let bad = Signature::from_bytes([0u8; 64]);
     assert!(matches!(verify(&pk, &m, &bad), Err(Error::VerificationFailed)));
 }
 
 #[test]
 fn neg_all_ones_signature() {
-    let (pk, sk) = generate();
+    let (pk, _sk) = generate();
     let m = variant(0);
-    let _ = sign(&sk, &m);
     let bad = Signature::from_bytes([0xFFu8; 64]);
     assert!(matches!(verify(&pk, &m, &bad), Err(Error::VerificationFailed)));
 }
