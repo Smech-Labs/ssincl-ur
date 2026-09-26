@@ -222,6 +222,7 @@ fn init(args: &[String]) -> Result<(), Error> {
     seed_topology(&layout, &pkg_repos)?;
     seed_trust_roots(&layout, &pkg_repos)?;
     seed_registry_manifest(&layout)?;
+    seed_registry_git(&layout)?;
     mint_designer_token(&layout)?;
     check_seeded_config(&layout)?;
 
@@ -380,6 +381,57 @@ fn seed_registry_manifest(layout: &deploy_env::Layout) -> Result<(), Error> {
         message: format!("rename onto {}: {e}", path.display()),
     })?;
     println!("dispatch init: wrote {}", path.display());
+    Ok(())
+}
+
+/// Make the `dev` registry a git repository with its manifest committed, so
+/// designer's default `git = "auto"` records every promotion as a commit.
+/// Without it promotions landed with no history at all. A missing git is a
+/// warning, not a failure: the registry still works, it just has no log.
+fn seed_registry_git(layout: &deploy_env::Layout) -> Result<(), Error> {
+    let dir = dispatcher::registry_dir(layout);
+    if !dir.join("registry.toml").is_file() || dir.join(".git").exists() {
+        return Ok(());
+    }
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["-c", "user.name=Ur Project dispatcher", "-c", "user.email=dispatch@localhost"])
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()
+    };
+    let steps: [&[&str]; 3] = [
+        &["init", "-q", "-b", "main"],
+        &["add", "registry.toml"],
+        &["commit", "-q", "-m", "dev registry: empty, from dispatch init"],
+    ];
+    for step in steps {
+        match git(step) {
+            Ok(st) if st.success() => {}
+            Ok(st) => {
+                return Err(Error::ConfigInvalid {
+                    message: format!("git {} in {}: {st}", step[0], dir.display()),
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!(
+                    "dispatch init: warning: git is not installed, so {} is not a git \
+                     repository and promotions into it keep no history; install git and \
+                     re-run `dispatch init`",
+                    dir.display()
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                return Err(Error::ConfigInvalid {
+                    message: format!("run git: {e}"),
+                });
+            }
+        }
+    }
+    println!("dispatch init: {} is a git repository", dir.display());
     Ok(())
 }
 

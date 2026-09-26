@@ -386,3 +386,25 @@ fn a_nonsense_count_is_refused_before_anything_is_written() {
     assert!(!out.status.success());
     assert!(!tmp.path().join("etc").exists());
 }
+
+#[test]
+fn the_dev_registry_is_a_git_repository_with_its_manifest_committed() {
+    if std::process::Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    sandcastle_host(tmp.path());
+    assert!(init(tmp.path()).status.success());
+    let dev = tmp.path().join("var/lib/dispatcher/recipes/dev");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&dev).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(git(&["ls-files"]), "registry.toml\n");
+    assert_eq!(git(&["status", "--porcelain"]), "");
+
+    let head = git(&["rev-parse", "HEAD"]);
+    assert!(init(tmp.path()).status.success());
+    assert_eq!(git(&["rev-parse", "HEAD"]), head, "a re-run must not commit again");
+}
