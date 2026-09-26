@@ -1279,7 +1279,7 @@ pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error> {
 /// Issue a streaming HTTP GET against `url`. 404 maps to
 /// [`Error::NotFound`] with sha = "" (no sha-addressable identity
 /// for a metadata fetch); other non-200 maps to [`Error::Http`].
-fn http_get_streaming(
+pub(crate) fn http_get_streaming(
     agent: &ureq::Agent,
     url: &str,
     retries: u32,

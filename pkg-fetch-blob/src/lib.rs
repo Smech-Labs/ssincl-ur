@@ -55,7 +55,7 @@ pub use tuf_client::{
     TufView, fetch_trust_root, snapshot_sha256,
 };
 
-use std::io::{BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::time::Duration;
 
 pub use error::Error;
@@ -273,20 +273,20 @@ impl HttpStore {
         let agent = self
             .agent
             .get_or_init(|| build_agent(self.read_timeout_secs));
-        let resp = match get_with_retry(&agent, &url, self.retries, self.retry_backoff) {
-            Ok(r) => r,
-            Err(ureq::Error::Status(404, _)) => {
-                return Err(Error::NotFound { sha256: sha256.to_string(), url }.into_io());
-            }
-            Err(ureq::Error::Status(code, _)) => {
-                return Err(Error::Http { url, message: format!("status {code}") }.into_io());
-            }
-            Err(other) => {
-                return Err(Error::Http { url, message: other.to_string() }.into_io());
-            }
-        };
+        let body =
+            crate::tuf_client::http_get_streaming(agent, &url, self.retries, self.retry_backoff)
+                .map_err(|e| {
+                    match e {
+                        Error::NotFound { url, .. } => Error::NotFound {
+                            sha256: sha256.to_string(),
+                            url,
+                        },
+                        e => e,
+                    }
+                    .into_io()
+                })?;
         Ok(Box::new(VerifyingReader::new(
-            BufReader::with_capacity(1 << 20, resp.into_reader()),
+            body,
             sha256.to_string(),
             url,
             self.max_bytes,
