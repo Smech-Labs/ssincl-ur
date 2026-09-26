@@ -1,4 +1,4 @@
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 //! `.pkgtar` offline bundle reader and writer.
 //!
