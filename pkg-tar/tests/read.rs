@@ -5,7 +5,7 @@ use pkg_format::{
     Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, Signature,
 };
 use pkg_tar::{
-    Closure, Error, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, MAX_ZSTD_WINDOW_LOG, ReadOptions,
+    BundleReader, Closure, Error, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, MAX_ZSTD_WINDOW_LOG, ReadOptions,
     Sha256, TufSnapshot, read_bundle, read_bundle_with, write_bundle,
 };
 use pkg_tuf::{Sig, Signed, Snapshot as TufRoleSnapshot, Targets, Timestamp};
@@ -154,6 +154,13 @@ fn into_closure_hands_over_what_was_written() {
     assert_eq!(pkg_format::canonical_bytes(&closure.manifests[0]), pkg_format::canonical_bytes(&m));
     assert_eq!(closure.data_blobs.len(), 1);
     assert_eq!(closure.data_blobs.get(&sha256_of(&blob)), Some(&blob));
+}
+
+#[test]
+fn bundle_reader_method_signatures_locked() {
+    let _manifests: for<'a> fn(&'a BundleReader) -> &'a [Manifest] = BundleReader::manifests;
+    let _extract: fn(&BundleReader, &std::path::Path) -> Result<(), Error> =
+        BundleReader::extract_to_repo;
 }
 
 #[test]
