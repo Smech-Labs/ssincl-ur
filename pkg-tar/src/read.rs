@@ -138,10 +138,7 @@ pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader, Error> {
 /// [`ReadOptions`]. Use this when you need to tighten the caps for
 /// untrusted inputs or loosen them for a trusted producer of
 /// whole-distro snapshots.
-pub fn read_bundle_with<R: Read>(
-    reader: R,
-    options: &ReadOptions,
-) -> Result<BundleReader, Error> {
+pub fn read_bundle_with<R: Read>(reader: R, options: &ReadOptions) -> Result<BundleReader, Error> {
     let mut decoder = zstd::stream::read::Decoder::new(reader)?;
     decoder.window_log_max(options.zstd_window_log_max)?;
     let budget = stream_budget(options);
@@ -366,26 +363,12 @@ fn categorize_entry(
 }
 
 fn parse_blob_path(rest: &str) -> Option<Sha256> {
-    let parts: Vec<&str> = rest.split('/').collect();
-    if parts.len() != 3 {
+    let full = rest.rsplit('/').next()?;
+    if repo_layout::data_target_key(full).ok()? != format!("data/{rest}") {
         return None;
     }
-    let (a, b, full) = (parts[0], parts[1], parts[2]);
-    if a.len() != 2 || b.len() != 2 || full.len() != 64 {
-        return None;
-    }
-    if !full.starts_with(a) || !full[2..].starts_with(b) {
-        return None;
-    }
-    if !full
-        .bytes()
-        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-    {
-        return None;
-    }
-    let decoded = hex::decode(full).ok()?;
     let mut out = [0u8; 32];
-    out.copy_from_slice(&decoded);
+    hex::decode_to_slice(full, &mut out).ok()?;
     Some(out)
 }
 

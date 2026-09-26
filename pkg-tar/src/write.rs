@@ -71,29 +71,15 @@ fn validate_closure(closure: &Closure) -> Result<(), Error> {
 }
 
 fn decode_payload_sha256(hex_str: &str) -> Result<Sha256, Error> {
-    // The data-blob layout (`data/<sha[:2]>/<sha[2:4]>/<sha>`, built
-    // via repo_layout::data_target_key) is always lowercase-hex
-    // because hex::encode emits lowercase. The
-    // bundle's manifest is written verbatim into the tar via
-    // pkg_format::canonical_bytes -- so if we accepted uppercase hex
-    // here the bundle would end up internally inconsistent: a
-    // lowercase blob path with an uppercase manifest reference to
-    // the same content. Reject uppercase up front (and any other
-    // non-lowercase-hex character) so the bundle's two
-    // representations of the same hash always agree byte-for-byte.
-    if hex_str.len() != 64
-        || !hex_str
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    // Lowercase only: the manifest is written verbatim and must match
+    // its blob's data/ path byte-for-byte.
+    if !repo_layout::is_valid_sha256_hex(hex_str) {
         return Err(Error::InvalidPayloadSha256Hex {
             value: hex_str.to_string(),
         });
     }
     let mut out = [0u8; 32];
-    hex::decode_to_slice(hex_str, &mut out).map_err(|_| Error::InvalidPayloadSha256Hex {
-        value: hex_str.to_string(),
-    })?;
+    hex::decode_to_slice(hex_str, &mut out).expect("validated lowercase hex");
     Ok(out)
 }
 
