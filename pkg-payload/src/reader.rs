@@ -138,7 +138,6 @@ struct CommittedRename {
     backup: Option<PathBuf>,
 }
 
-#[derive(Default)]
 struct CleanupGuard {
     staged: Vec<StagedRename>,
     armed: bool,
