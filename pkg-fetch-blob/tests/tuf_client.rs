@@ -135,6 +135,8 @@ struct StaticServer {
     /// "one small GET when nothing moved", which is only checkable by
     /// counting what actually crossed the wire.
     hits: Arc<Mutex<Vec<String>>>,
+    /// Bare status answers, path -> (code, one-shot).
+    statuses: Arc<Mutex<std::collections::HashMap<String, (u16, bool)>>>,
     _shutdown: mpsc::Sender<()>,
 }
 
@@ -151,6 +153,9 @@ impl StaticServer {
         let once_thread = once.clone();
         let hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let hits_thread = hits.clone();
+        let statuses: Arc<Mutex<std::collections::HashMap<String, (u16, bool)>>> =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let statuses_thread = statuses.clone();
         let (tx, rx) = mpsc::channel::<()>();
         thread::spawn(move || loop {
             if rx.try_recv().is_ok() {
@@ -164,6 +169,21 @@ impl StaticServer {
                     }
                     let url = req.url().to_string();
                     hits_thread.lock().unwrap().push(url.clone());
+                    let status = {
+                        let mut map = statuses_thread.lock().unwrap();
+                        match map.get(&url).copied() {
+                            Some((code, true)) => {
+                                map.remove(&url);
+                                Some(code)
+                            }
+                            Some((code, false)) => Some(code),
+                            None => None,
+                        }
+                    };
+                    if let Some(code) = status {
+                        let _ = req.respond(Response::empty(code));
+                        continue;
+                    }
                     let maybe_override = once_thread
                         .lock()
                         .unwrap()
@@ -193,6 +213,7 @@ impl StaticServer {
             overrides,
             once,
             hits,
+            statuses,
             _shutdown: tx,
         }
     }
@@ -209,6 +230,13 @@ impl StaticServer {
             .lock()
             .unwrap()
             .insert(url_path.to_string(), bytes);
+    }
+
+    fn fail_with(&self, url_path: &str, code: u16, once: bool) {
+        self.statuses
+            .lock()
+            .unwrap()
+            .insert(url_path.to_string(), (code, once));
     }
 
     fn take_hits(&self) -> Vec<String> {
@@ -1846,4 +1874,76 @@ fn a_target_body_longer_than_its_signed_length_is_cut_off() {
 
     let err = client.fetch_mapped_bytes(&cur, CUR, &key).unwrap_err();
     assert!(format!("{err}").contains("max_bytes"), "{err}");
+}
+
+// A rotation hop that errors is not the end of the chain. Treating a 500 like
+// a 404 would leave the client on the superseded root, whose retired keys
+// still sign, whenever the server chose to fail.
+#[test]
+fn a_failing_rotation_hop_is_an_error_not_the_end_of_the_chain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    write_rotated_root(tmp.path(), 2, &signer, &fresh_signer(), &signer);
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    server.fail_with("/metadata/2.root.json", 500, false);
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_retries(0);
+    let err = client.refresh().unwrap_err();
+    assert!(
+        matches!(&err, pkg_fetch_blob::Error::Http { message, .. } if message.contains("status 500")),
+        "{err:?}"
+    );
+    assert_eq!(client.trusted_root_version(), 1);
+}
+
+#[test]
+fn a_transient_timestamp_failure_is_retried() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    server.fail_with("/metadata/timestamp.json", 503, true);
+
+    TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_retry_backoff(std::time::Duration::ZERO)
+        .refresh()
+        .expect("one 503 is absorbed by the retry");
+    let timestamps = server
+        .take_hits()
+        .iter()
+        .filter(|h| *h == "/metadata/timestamp.json")
+        .count();
+    assert_eq!(timestamps, 2);
+}
+
+// Only a 404 means "this repo predates hash-named copies". Any other failure
+// on the hash-named metadata target propagates rather than falling back.
+#[test]
+fn a_failing_hash_named_metadata_target_does_not_fall_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_retries(0);
+    let view = client.refresh().unwrap();
+    let sha = view.target("metadata/current.json").unwrap().hashes["sha256"].clone();
+    let hashed = format!("/metadata/{sha}.current.json");
+    server.fail_with(&hashed, 500, false);
+    server.take_hits();
+
+    let err = client.fetch_current(&view).unwrap_err();
+    assert!(format!("{err}").contains("status 500"), "{err}");
+    let hits = server.take_hits();
+    assert!(hits.contains(&hashed), "{hits:?}");
+    assert!(!hits.iter().any(|h| h == "/metadata/current.json"), "{hits:?}");
 }
