@@ -72,7 +72,7 @@ use std::time::Duration;
 use crate::error::Error;
 use crate::meta_cache::{CachedTarget, MetadataCache};
 use crate::{
-    get_with_retry, VerifyingReader, DEFAULT_MAX_BYTES, DEFAULT_READ_TIMEOUT_SECS, DEFAULT_RETRIES,
+    get_with_retry, VerifyingReader, DEFAULT_MAX_BYTES, DEFAULT_RETRIES,
     DEFAULT_RETRY_BACKOFF,
 };
 use pkg_tuf::{Root, TargetFile, Targets, Verified};
@@ -257,7 +257,6 @@ pub struct TufClient {
     root: Root,
     metadata_max_bytes: u64,
     target_max_bytes: u64,
-    read_timeout_secs: u64,
     retries: u32,
     retry_backoff: Duration,
     /// The HTTP agent every request on this client goes through.
@@ -365,7 +364,6 @@ impl TufClient {
             root,
             metadata_max_bytes: DEFAULT_METADATA_MAX_BYTES,
             target_max_bytes: DEFAULT_MAX_BYTES,
-            read_timeout_secs: DEFAULT_READ_TIMEOUT_SECS,
             retries: DEFAULT_RETRIES,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
             agent: OnceLock::new(),
@@ -401,11 +399,6 @@ impl TufClient {
 
     pub fn with_target_max_bytes(mut self, max_bytes: u64) -> Self {
         self.target_max_bytes = max_bytes;
-        self
-    }
-
-    pub fn with_read_timeout_secs(mut self, secs: u64) -> Self {
-        self.read_timeout_secs = secs;
         self
     }
 
@@ -1145,7 +1138,7 @@ impl TufClient {
     /// The pooled agent for this client. See [`TufClient::agent`].
     fn agent(&self) -> &ureq::Agent {
         self.agent
-            .get_or_init(|| crate::build_agent(self.read_timeout_secs))
+            .get_or_init(crate::build_agent)
     }
 
     fn fetch_metadata(&self, name: &str) -> Result<Vec<u8>, Error> {
@@ -1210,7 +1203,7 @@ fn encode_target_key_for_url(key: &str) -> String {
 pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error> {
     let base = crate::normalize_base_url(base_url)?;
     let url = format!("{base}/metadata/1.root.json");
-    let agent = crate::build_agent(DEFAULT_READ_TIMEOUT_SECS);
+    let agent = crate::build_agent();
     let reader = http_get_streaming(&agent, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF)?;
     read_capped(reader, url, DEFAULT_METADATA_MAX_BYTES)
 }

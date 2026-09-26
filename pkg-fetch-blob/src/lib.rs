@@ -67,9 +67,9 @@ use sha2::{Digest, Sha256};
 /// runaway-server / tar-bomb guard.
 pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Per-request HTTP read timeout. Matches `pkg-fetch`'s default so
-/// the two fetchers' timing budgets stay consistent.
-pub const DEFAULT_READ_TIMEOUT_SECS: u64 = 60;
+/// TCP/TLS connect timeout. The whole-request bound is
+/// [`DEFAULT_OVERALL_TIMEOUT_SECS`].
+pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 60;
 
 /// Retries (beyond the first attempt) on a transient GET failure.
 ///
@@ -111,9 +111,9 @@ pub const DEFAULT_OVERALL_TIMEOUT_SECS: u64 = 1800;
 /// Build a ureq agent for one GET: a connect timeout plus the whole-request
 /// deadline above. Shared by the blob store and the TUF metadata client so
 /// both stay off the throughput-throttling `timeout_read` path.
-pub(crate) fn build_agent(connect_timeout_secs: u64) -> ureq::Agent {
+pub(crate) fn build_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(connect_timeout_secs))
+        .timeout_connect(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(DEFAULT_OVERALL_TIMEOUT_SECS))
         .build()
 }
@@ -193,7 +193,6 @@ pub(crate) fn retry_delay(base: Duration, attempt: u32) -> Duration {
 pub struct HttpStore {
     base_url: String,
     max_bytes: u64,
-    read_timeout_secs: u64,
     retries: u32,
     retry_backoff: Duration,
     /// Shared across every blob this store fetches, for the reason given on
@@ -208,7 +207,6 @@ impl HttpStore {
         Ok(Self {
             base_url: normalize_base_url(base_url)?,
             max_bytes: DEFAULT_MAX_BYTES,
-            read_timeout_secs: DEFAULT_READ_TIMEOUT_SECS,
             retries: DEFAULT_RETRIES,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
             agent: std::sync::OnceLock::new(),
@@ -217,11 +215,6 @@ impl HttpStore {
 
     pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
         self.max_bytes = max_bytes;
-        self
-    }
-
-    pub fn with_read_timeout_secs(mut self, secs: u64) -> Self {
-        self.read_timeout_secs = secs;
         self
     }
 
@@ -266,7 +259,7 @@ impl HttpStore {
     fn open_url(&self, url: String, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
         let agent = self
             .agent
-            .get_or_init(|| build_agent(self.read_timeout_secs));
+            .get_or_init(build_agent);
         let body =
             crate::tuf_client::http_get_streaming(agent, &url, self.retries, self.retry_backoff)
                 .map_err(|e| {
