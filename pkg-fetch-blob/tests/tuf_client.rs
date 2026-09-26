@@ -1679,3 +1679,94 @@ fn an_unwritable_cache_still_returns_the_verified_target() {
     assert_eq!(got.source, pkg_fetch_blob::TargetSource::Network);
     assert!(String::from_utf8_lossy(&got.bytes).contains("libfoo"));
 }
+
+// pkg-cli builds every client with a role cache. A second command against a
+// repo that has not rolled must verify from it without touching snapshot or
+// targets on the wire, and see exactly what the first saw.
+#[test]
+fn the_role_cache_serves_an_unrolled_repo_and_follows_a_roll() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+
+    let a = warm_capable(&server.base_url, &root_bytes, cache_dir.path())
+        .refresh()
+        .unwrap();
+    server.take_hits();
+    let b = warm_capable(&server.base_url, &root_bytes, cache_dir.path())
+        .refresh()
+        .unwrap();
+    let hits = server.take_hits();
+    assert!(
+        !hits.iter().any(|h| h.contains("snapshot") || h.contains("targets")),
+        "{hits:?}"
+    );
+    assert_eq!(b.verified.snapshot.version, a.verified.snapshot.version);
+    assert_eq!(b.verified.targets, a.verified.targets);
+
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    let client = warm_capable(&server.base_url, &root_bytes, cache_dir.path());
+    let c = client.refresh().unwrap();
+    assert!(c.verified.snapshot.version > a.verified.snapshot.version);
+    let hits = server.take_hits();
+    let want = format!("/metadata/{}.snapshot.json", c.verified.snapshot.version);
+    assert!(hits.contains(&want), "{want} not in {hits:?}");
+    assert!(current_of(&client, &c)
+        .target("pkgs/libbar/bin/1.0.0/1/x86_64/pkg-meta")
+        .is_some());
+}
+
+// The role cache remembers the newest timestamp it stored under. An older,
+// genuinely signed one is a replay even for a client handed no floor.
+#[test]
+fn the_role_cache_refuses_an_older_timestamp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let old = std::fs::read(tmp.path().join("metadata/timestamp.json")).unwrap();
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    warm_capable(&server.base_url, &root_bytes, cache_dir.path())
+        .refresh()
+        .unwrap();
+
+    server.override_route("/metadata/timestamp.json", old);
+    let err = warm_capable(&server.base_url, &root_bytes, cache_dir.path())
+        .refresh()
+        .expect_err("a replayed timestamp must not be served from the role cache");
+    assert!(format!("{err}").contains("timestamp rollback"), "{err}");
+}
+
+// The role cache records a stolen key's fast-forwarded timestamp as well. A
+// rotation that retires that key has to clear it there too, or refresh()
+// wedges on every honest version.
+#[test]
+fn a_clerk_rotation_also_clears_the_role_cache_timestamp_floor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clerk = fresh_signer();
+    publish_one(tmp.path(), &clerk, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+
+    server.override_once("/metadata/timestamp.json", fast_forwarded_timestamp(tmp.path(), &clerk));
+    let victim = warm_capable(&server.base_url, &root_bytes, cache_dir.path());
+    victim.refresh().unwrap();
+    let raised = victim.observed_versions();
+    assert_eq!(raised.timestamp, 1_000_000);
+
+    let new_clerk = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &clerk, &clerk, &new_clerk);
+    publish_one(tmp.path(), &new_clerk, "libbar", b"bar-payload");
+
+    let view = warm_capable(&server.base_url, &root_bytes, cache_dir.path())
+        .with_trusted_versions(raised)
+        .refresh()
+        .expect("the role cache's old timestamp floor must not wedge the client");
+    assert!(view.verified.timestamp.version < 1_000_000);
+}
