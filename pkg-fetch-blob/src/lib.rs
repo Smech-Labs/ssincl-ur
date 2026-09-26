@@ -48,11 +48,11 @@ pub mod error;
 pub mod meta_cache;
 pub mod tuf_client;
 
-pub use meta_cache::{CACHE_SCHEMA, CachedTarget, MetadataCache};
+pub use meta_cache::{CachedTarget, MetadataCache};
 pub use tuf_client::{
     ARCHIVE_TARGET_KEY, ArchiveView, CURRENT_TARGET_KEY, CachedFetch, TargetMapView, TargetSource,
     TrustedVersions, TufClient, parse_target_map,
-    TufView, fetch_trust_root, snapshot_sha256,
+    TufView, fetch_trust_root,
 };
 
 use std::io::{Read, Write};
@@ -320,7 +320,7 @@ impl PayloadStore for HttpStore {
 /// partially). Instead we wait until the body is fully consumed,
 /// then check. The buffered consumer (`pkg_payload`'s tar reader)
 /// will fail on the *next* read after we surface the error.
-pub struct VerifyingReader<R: Read> {
+pub(crate) struct VerifyingReader<R: Read> {
     inner: R,
     hasher: Sha256,
     expected: String,
@@ -331,7 +331,7 @@ pub struct VerifyingReader<R: Read> {
 }
 
 impl<R: Read> VerifyingReader<R> {
-    pub fn new(inner: R, expected: String, url: String, max_bytes: u64) -> Self {
+    pub(crate) fn new(inner: R, expected: String, url: String, max_bytes: u64) -> Self {
         Self {
             inner,
             hasher: Sha256::new(),
@@ -386,7 +386,7 @@ impl<R: Read> Read for VerifyingReader<R> {
 /// (transport, mismatch, IO) the destination is left untouched.
 ///
 /// The write goes through `repo_layout::atomic_write_streamed`: the
-/// [`VerifyingReader`]'s EOF hash check fires inside the streaming
+/// `VerifyingReader`'s EOF hash check fires inside the streaming
 /// closure, so a mismatch is an Err that removes the tmp file before
 /// any rename. The helper's pid-suffixed tmp also means two
 /// concurrent fetches of the same `dest` no longer collide on a

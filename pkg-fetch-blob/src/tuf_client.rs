@@ -12,8 +12,7 @@
 //! entries) are fetched on demand via [`TufClient::open_target`],
 //! which streams the body through a sha256 verifier keyed off the
 //! target's hash in `targets.json`. A tampered or truncated body
-//! surfaces on the EOF read, matching [`crate::VerifyingReader`]'s
-//! contract.
+//! surfaces on the EOF read, as it does for [`crate::HttpStore`].
 //!
 //! ### What a refresh guarantees
 //!
@@ -75,7 +74,7 @@ use crate::{
     get_with_retry, VerifyingReader, DEFAULT_MAX_BYTES, DEFAULT_RETRIES,
     DEFAULT_RETRY_BACKOFF,
 };
-use pkg_tuf::{Root, TargetFile, Targets, Verified};
+use pkg_tuf::{Root, TargetFile, Verified};
 
 /// The role versions a client last trusted for one repo, as persisted between
 /// runs.
@@ -210,9 +209,6 @@ impl TargetMapView {
             .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
     }
 
-    pub fn keys(&self) -> impl Iterator<Item = &String> {
-        self.targets.keys()
-    }
 }
 
 /// Where a set of bytes came from. Reported so a caller can say what an
@@ -237,7 +233,7 @@ pub struct CachedFetch {
 /// The sha256 a verified timestamp pins `snapshot.json` at. `None` for a repo
 /// whose timestamp carries no hash for it -- legal in TUF, and simply means
 /// there is nothing cheap to compare against.
-pub fn snapshot_sha256(timestamp: &pkg_tuf::Timestamp) -> Option<String> {
+pub(crate) fn snapshot_sha256(timestamp: &pkg_tuf::Timestamp) -> Option<String> {
     timestamp
         .meta
         .get("snapshot.json")?
@@ -329,10 +325,6 @@ impl TufView {
         self.verified.targets.targets.get(key)
     }
 
-    pub fn target_keys(&self) -> impl Iterator<Item = &String> {
-        self.verified.targets.targets.keys()
-    }
-
     /// Iterate target keys that look like canonical pkg-meta
     /// paths (`pkgs/<...>/pkg-meta`). Lets the caller fold the
     /// view into a manifest index without scanning non-pkg-meta
@@ -346,9 +338,6 @@ impl TufView {
             .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
     }
 
-    pub fn targets(&self) -> &Targets {
-        &self.verified.targets
-    }
 }
 
 impl TufClient {
@@ -410,10 +399,6 @@ impl TufClient {
     pub fn with_retry_backoff(mut self, backoff: Duration) -> Self {
         self.retry_backoff = backoff;
         self
-    }
-
-    pub fn root(&self) -> &Root {
-        &self.root
     }
 
     /// The base URL with any trailing slash stripped.
@@ -621,11 +606,6 @@ impl TufClient {
     /// led, else the pinned anchor.
     pub fn trusted_root(&self) -> &Root {
         self.rotated_root.get().unwrap_or(&self.root)
-    }
-
-    /// The root version currently trusted. `1` until a rotation is followed.
-    pub fn trusted_root_version(&self) -> u64 {
-        self.trusted_root().version
     }
 
     /// The floor this client compares against: the caller's
@@ -1051,16 +1031,6 @@ impl TufClient {
         parse_target_map(&bytes, key)
     }
 
-    /// Open a historical target resolved from [`ArchiveView`], streaming +
-    /// verified against the archive entry's hash.
-    pub fn open_archived_target(
-        &self,
-        archive: &ArchiveView,
-        key: &str,
-    ) -> Result<Box<dyn Read + Send>, Error> {
-        self.open_mapped_target(archive, ARCHIVE_TARGET_KEY, key)
-    }
-
     /// Open a target resolved from a [`TargetMapView`], streaming and verified
     /// against that map's entry. `file` names the map only so a failure says
     /// which one was missing the key.
@@ -1077,8 +1047,7 @@ impl TufClient {
         self.open_target_verified(key, target)
     }
 
-    /// [`Self::open_archived_target`] + `read_to_end`, enforcing the archive
-    /// entry's declared `length`.
+    /// [`Self::fetch_mapped_bytes`] against `archive.json`.
     pub fn fetch_archived_bytes(&self, archive: &ArchiveView, key: &str) -> Result<Vec<u8>, Error> {
         self.fetch_mapped_bytes(archive, ARCHIVE_TARGET_KEY, key)
     }
@@ -1308,8 +1277,7 @@ mod tests {
         let got: Vec<&String> = view.pkg_meta_keys().collect();
         assert_eq!(got.len(), 1, "only pkgs/.../pkg-meta qualifies: {got:?}");
         assert!(got[0].starts_with("pkgs/") && got[0].ends_with("/pkg-meta"));
-        // target_keys is the unfiltered view -- it sees all three.
-        assert_eq!(view.target_keys().count(), 3);
+        assert_eq!(view.verified.targets.targets.len(), 3);
         assert!(view.target("pkgs/foo/bin/1.0.0/1/x86_64/data").is_some());
     }
 

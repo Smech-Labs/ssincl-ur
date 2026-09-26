@@ -337,7 +337,7 @@ fn refresh_follows_a_root_rotation_from_the_pinned_anchor() {
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     client.refresh().expect("refresh follows the chain");
 
-    assert_eq!(client.trusted_root_version(), 2, "should have walked to v2");
+    assert_eq!(client.trusted_root().version, 2, "should have walked to v2");
 }
 
 // The walk is sequential because only the intermediate carries the signature
@@ -357,7 +357,7 @@ fn refresh_walks_a_multi_hop_chain() {
     let server = StaticServer::new(tmp.path().to_path_buf());
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     client.refresh().expect("refresh");
-    assert_eq!(client.trusted_root_version(), 3);
+    assert_eq!(client.trusted_root().version, 3);
 }
 
 // A stranger publishing "root v2" with their own keys must not be followed:
@@ -409,7 +409,7 @@ fn a_repo_that_never_rotated_still_refreshes() {
     let server = StaticServer::new(tmp.path().to_path_buf());
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     client.refresh().expect("refresh");
-    assert_eq!(client.trusted_root_version(), 1);
+    assert_eq!(client.trusted_root().version, 1);
 }
 
 /// Re-sign one role file with a different `expires`, leaving everything else
@@ -1894,7 +1894,7 @@ fn a_failing_rotation_hop_is_an_error_not_the_end_of_the_chain() {
         matches!(&err, pkg_fetch_blob::Error::Http { message, .. } if message.contains("status 500")),
         "{err:?}"
     );
-    assert_eq!(client.trusted_root_version(), 1);
+    assert_eq!(client.trusted_root().version, 1);
 }
 
 #[test]

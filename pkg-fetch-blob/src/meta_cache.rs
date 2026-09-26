@@ -68,10 +68,6 @@ impl MetadataCache {
         Self { root: root.into() }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     /// Entries are keyed on (repo, target), hashed so a base URL can contain
     /// anything a URL can and still name one file.
     fn slug(base_url: &str, target_key: &str) -> String {
