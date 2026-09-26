@@ -193,12 +193,7 @@ impl CleanupGuard {
                 // failed, so its tmp is still live -- leave it and
                 // everything after it for `Drop` to sweep.
                 self.staged.drain(..i);
-                let unrestored = unwind(done);
-                return Err(if unrestored == 0 {
-                    Error::CommitRolledBack { path, dest, source: e }
-                } else {
-                    Error::CommitRollbackIncomplete { path, dest, source: e, unrestored }
-                });
+                return Err(rollback_error(path, dest, e, unwind(done)));
             }
         }
         self.staged.clear();
@@ -296,6 +291,14 @@ fn unwind(done: Vec<CommittedRename>) -> usize {
         }
     }
     unrestored
+}
+
+fn rollback_error(path: PathBuf, dest: PathBuf, source: std::io::Error, unrestored: usize) -> Error {
+    if unrestored == 0 {
+        Error::CommitRolledBack { path, dest, source }
+    } else {
+        Error::CommitRollbackIncomplete { path, dest, source, unrestored }
+    }
 }
 
 impl Drop for CleanupGuard {
@@ -1039,7 +1042,62 @@ fn decode_sha256(hex_str: &str) -> Result<[u8; 32], Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::symlink_targets_equivalent;
+    use super::{CommittedRename, Error, rollback_error, symlink_targets_equivalent, unwind};
+    use std::path::Path;
+
+    fn committed(dir: &Path, name: &str, backup: Option<&str>) -> CommittedRename {
+        CommittedRename { final_path: dir.join(name), backup: backup.map(|b| dir.join(b)) }
+    }
+
+    #[test]
+    fn unwind_restores_a_parked_original() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("f"), b"new").unwrap();
+        std::fs::write(d.path().join("f.bak"), b"old").unwrap();
+        // The failing entry's own destination is already vacated.
+        std::fs::write(d.path().join("g.bak"), b"old g").unwrap();
+        let done = vec![committed(d.path(), "f", Some("f.bak")), committed(d.path(), "g", Some("g.bak"))];
+        assert_eq!(unwind(done), 0);
+        assert_eq!(std::fs::read(d.path().join("f")).unwrap(), b"old");
+        assert_eq!(std::fs::read(d.path().join("g")).unwrap(), b"old g");
+    }
+
+    #[test]
+    fn unwind_drops_a_fresh_file_with_nothing_to_restore() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("f"), b"new").unwrap();
+        assert_eq!(unwind(vec![committed(d.path(), "f", None)]), 0);
+        assert!(!d.path().join("f").exists());
+    }
+
+    #[test]
+    fn unwind_counts_every_destination_it_cannot_restore() {
+        let d = tempfile::tempdir().unwrap();
+        // Restore rename fails: dest is removed, original is gone.
+        std::fs::write(d.path().join("a"), b"new").unwrap();
+        // Not vacated, backup parked: a directory sits at the path.
+        std::fs::create_dir_all(d.path().join("b/sub")).unwrap();
+        std::fs::write(d.path().join("b.bak"), b"old").unwrap();
+        // Not vacated, nothing parked.
+        std::fs::create_dir_all(d.path().join("c/sub")).unwrap();
+        let done = vec![
+            committed(d.path(), "a", Some("a.bak")),
+            committed(d.path(), "b", Some("b.bak")),
+            committed(d.path(), "c", None),
+        ];
+        assert_eq!(unwind(done), 3);
+        assert!(!d.path().join("a").exists(), "the abandoned file is still dropped");
+        assert!(d.path().join("b.bak").exists(), "the original stays parked");
+    }
+
+    #[test]
+    fn rollback_error_says_whether_dest_is_unchanged() {
+        let e = || std::io::Error::other("x");
+        let clean = rollback_error("/d/f".into(), "/d".into(), e(), 0);
+        assert!(matches!(clean, Error::CommitRolledBack { .. }), "{clean:?}");
+        let partial = rollback_error("/d/f".into(), "/d".into(), e(), 2);
+        assert!(matches!(partial, Error::CommitRollbackIncomplete { unrestored: 2, .. }), "{partial:?}");
+    }
 
     #[test]
     fn dot_components_are_equivalent() {
