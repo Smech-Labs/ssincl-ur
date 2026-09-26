@@ -140,7 +140,12 @@ pub fn verify(pubkey: &PublicKey, manifest: &Manifest, sig: &Signature) -> Resul
         return Err(Error::UnsupportedAlgorithm);
     }
     let bytes = signing_bytes(manifest);
-    verify_bytes(pubkey, &bytes, sig)
+    verify_bytes(pubkey, &bytes, sig)?;
+    // Callers derive trust from the embedded field, so it must name the verifying key.
+    match decode_pubkey(&manifest.signature.public_key) {
+        Ok(named) if named == *pubkey => Ok(()),
+        _ => Err(Error::SignerKeyMismatch),
+    }
 }
 
 pub fn sign_bytes(privkey: &PrivateKey, bytes: &[u8]) -> Signature {

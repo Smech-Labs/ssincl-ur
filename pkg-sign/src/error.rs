@@ -20,4 +20,6 @@ pub enum Error {
     UnsupportedAlgorithm,
     #[error("signature verification failed")]
     VerificationFailed,
+    #[error("manifest names a different signer key")]
+    SignerKeyMismatch,
 }

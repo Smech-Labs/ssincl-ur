@@ -502,6 +502,38 @@ fn neg_tamper_signature_pubkey_field() {
     assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
 }
 
+#[test]
+fn neg_signed_by_one_key_naming_another() {
+    let (pk_a, sk_a) = generate();
+    let (pk_b, _sk_b) = generate();
+    let mut m = variant(0);
+    m.signature.public_key = encode_pubkey(&pk_b);
+    let sig = sign(&sk_a, &m);
+    m.signature.value = sig.to_hex();
+    assert!(matches!(verify(&pk_a, &m, &sig), Err(Error::SignerKeyMismatch)));
+    assert!(matches!(verify(&pk_b, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_signed_with_undecodable_signer_field() {
+    let (pk, sk) = generate();
+    let mut m = variant(0);
+    m.signature.public_key = "not-hex".into();
+    let sig = sign(&sk, &m);
+    m.signature.value = sig.to_hex();
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::SignerKeyMismatch)));
+}
+
+#[test]
+fn uppercase_signer_field_still_binds() {
+    let (pk, sk) = generate();
+    let mut m = variant(0);
+    m.signature.public_key = encode_pubkey(&pk).to_uppercase();
+    let sig = sign(&sk, &m);
+    m.signature.value = sig.to_hex();
+    verify(&pk, &m, &sig).unwrap();
+}
+
 // ---- no-leak assertions ----
 
 #[test]
