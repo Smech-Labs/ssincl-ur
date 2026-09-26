@@ -3362,6 +3362,13 @@
   }
 
   async function viewBuildDetail(buildId) {
+    // A build runs one job now, so its page is that job's page -- the
+    // job view carries the run's registry/stage/mode/trigger rows too.
+    const runJobs = await api(`/api/v1/jobs?run_id=${encodeURIComponent(buildId)}`)
+      .catch(() => null);
+    if (Array.isArray(runJobs) && runJobs.length === 1) {
+      return viewJobDetail(runJobs[0].id);
+    }
     const root = h("section");
     const titleSlot = h(
       "h1",
@@ -3376,7 +3383,7 @@
     slot.appendChild(renderLoading());
     try {
       const [jobs, recipeMap, run, runIndex] = await Promise.all([
-        api(`/api/v1/jobs?run_id=${encodeURIComponent(buildId)}`),
+        runJobs || api(`/api/v1/jobs?run_id=${encodeURIComponent(buildId)}`),
         fetchRecipeNvrMap(),
         api(`/api/v1/runs/${encodeURIComponent(buildId)}`).catch(() => null),
         fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
@@ -3464,9 +3471,6 @@
     const startedIso = (run && run.started_at) || ulidTimestamp(buildId);
     const finishedIso = run ? run.finished_at : null;
     const elapsed = computeElapsedSeconds(startedIso, finishedIso);
-    const trigger = run && run.trigger
-      ? formatTrigger(run.trigger)
-      : null;
     let rows = [
       metaRow("status", renderBuildStatusStrip(states)),
       metaRow("started", startedIso ? `${fmtAgo(startedIso)} (${startedIso})` : "--"),
@@ -3479,6 +3483,43 @@
           ? h("span", { title: recipes.join(", ") }, recipes.join(", "))
           : "--",
       ),
+      run && isComposeRun(run) && metaRow(
+        "composition",
+        composeName(jobs)
+          ? h(
+              "a",
+              {
+                class: "id-composition",
+                href: `#/compositions/${encodeURIComponent(composeName(jobs))}`,
+              },
+              composeName(jobs),
+            )
+          : "--",
+      ),
+      ...runMetaRows(run, closure, composeName(jobs)),
+    ];
+    // Cancel is offered while any job is still pending or running --
+    // a terminal build has nothing left to stop. Any active job's id
+    // targets the parent run.
+    const active = jobs.find((j) => isCancellableState(j.state));
+    if (active) {
+      rows.push(metaRow("actions", cancelBuildBtn(active.id)));
+    }
+    rows = rows.filter(Boolean);
+    const table = h(
+      "table",
+      { class: "meta build-meta" },
+      h("tbody", null, rows),
+    );
+    return withRecipeInspector(table, run);
+  }
+
+  // The Run-level rows shared by the build header and the job view:
+  // designer target, where the build publishes, mode, trigger, and the
+  // scratch recipe_path. `composition` is the compose job's subject.
+  function runMetaRows(run, closure, composition) {
+    const trigger = run && run.trigger ? formatTrigger(run.trigger) : null;
+    return [
       closure && metaRow(
         "target",
         h(
@@ -3490,37 +3531,22 @@
           `${closure.target_name} (${closure.closure_name})`,
         ),
       ),
-      run &&
-        (isComposeRun(run)
-          ? metaRow(
-              "composition",
-              composeName(jobs)
-                ? h(
-                    "a",
-                    {
-                      class: "id-composition",
-                      href: `#/compositions/${encodeURIComponent(composeName(jobs))}`,
-                    },
-                    composeName(jobs),
-                  )
-                : "--",
-            )
-          : metaRow(
-              "registry",
-              run.registry
-                ? h("span", { class: "id-registry" }, String(run.registry))
-                : "--",
-            )),
+      run && !isComposeRun(run) && metaRow(
+        "registry",
+        run.registry
+          ? h("span", { class: "id-registry" }, String(run.registry))
+          : "--",
+      ),
       run &&
         (isComposeRun(run)
           ? metaRow(
               "published to",
-              composeName(jobs)
+              composition
                 ? h(
                     "a",
                     {
                       class: "id-image",
-                      href: `#/images/${encodeURIComponent(composeName(jobs))}`,
+                      href: `#/images/${encodeURIComponent(composition)}`,
                     },
                     "image store",
                   )
@@ -3539,19 +3565,9 @@
         h("span", { class: "sha", title: run.recipe_path }, run.recipe_path),
       ),
     ];
-    // Cancel is offered while any job is still pending or running --
-    // a terminal build has nothing left to stop. Any active job's id
-    // targets the parent run.
-    const active = jobs.find((j) => isCancellableState(j.state));
-    if (active) {
-      rows.push(metaRow("actions", cancelBuildBtn(active.id)));
-    }
-    rows = rows.filter(Boolean);
-    const table = h(
-      "table",
-      { class: "meta build-meta" },
-      h("tbody", null, rows),
-    );
+  }
+
+  function withRecipeInspector(table, run) {
     if (!(run && run.recipe_path)) return table;
     return h("div", null, table, renderRecipeInspector(run.recipe_path));
   }
@@ -3819,23 +3835,14 @@
       jobState = job && job.state ? String(job.state).toLowerCase() : null;
       const closure = runClosureMap(runIndex).get(job.run_id) || null;
       // Rebuild the title now that we know the owning build id +
-      // whether the run is scratch. "builds / <buildId> / job <jobId>"
-      // -- every segment is a link to the right place.
+      // whether the run is scratch: "builds / <buildId> / job <jobId>".
       clear(titleSlot);
       titleSlot.appendChild(
         h("a", { class: "id-build", href: "#/builds" }, "builds"),
       );
       titleSlot.appendChild(document.createTextNode(" / "));
-      titleSlot.appendChild(
-        h(
-          "a",
-          {
-            class: buildIdClass(run),
-            href: `#/builds/${encodeURIComponent(job.run_id)}`,
-          },
-          job.run_id,
-        ),
-      );
+      // #/builds/<run_id> lands on this same view, so the id is not a link.
+      titleSlot.appendChild(h("span", { class: buildIdClass(run) }, job.run_id));
       titleSlot.appendChild(document.createTextNode(" / job "));
       titleSlot.appendChild(h("span", { class: "id-job" }, jobId));
       metaSlot.appendChild(renderJobMeta(job, recipeMap, run, closure));
@@ -4060,26 +4067,25 @@
     } else {
       recipeCell = label;
     }
-    return h(
+    const table = h(
       "table",
       { class: "meta" },
       h("tbody", null,
         metaRow(j.kind === "compose" ? "composition" : "recipe", recipeCell),
         nvr && metaRow("version", nvr.version),
         nvr && metaRow("release", String(nvr.release)),
-        metaRow(
-          "build",
-          h("a", { class: buildIdClass(run), href: `#/builds/${j.run_id}` }, j.run_id),
-        ),
+        metaRow("build", h("span", { class: buildIdClass(run) }, j.run_id)),
         metaRow("state", h("span", { class: stateClass(j.state) }, j.state)),
-        metaRow("started", j.started_at || "--"),
-        metaRow("finished", j.finished_at || "--"),
+        metaRow("started", j.started_at ? `${fmtAgo(j.started_at)} (${j.started_at})` : "--"),
+        metaRow("finished", j.finished_at ? `${fmtAgo(j.finished_at)} (${j.finished_at})` : "--"),
         metaRow("duration", fmtDuration(j.duration_s)),
+        ...runMetaRows(run, closure, j.kind === "compose" ? j.recipe : null),
         // Cancel acts on the parent run, so it stops the whole build,
         // not just this job -- the button + its confirm say so.
         isCancellableState(j.state) && metaRow("actions", cancelBuildBtn(j.id)),
       ),
     );
+    return withRecipeInspector(table, run);
   }
   function metaRow(k, v) {
     return h("tr", null, h("th", null, k), h("td", null, v));
