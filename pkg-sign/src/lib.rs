@@ -52,13 +52,7 @@ impl PrivateKey {
         PrivateKey(Zeroizing::new(bytes))
     }
 
-    /// Construct a key from a hex-encoded 32-byte Ed25519 seed.
-    /// Every intermediate seed buffer -- the Vec from hex::decode and
-    /// the [u8; 32] staging array -- is Zeroizing-wrapped, and the
-    /// staging wrapper moves intact into the PrivateKey field (same
-    /// rationale as `generate`: routing through `from_bytes` would
-    /// leave an unprotected `[u8; 32]` temporary on the stack).
-    /// Errors never echo input bytes.
+    /// Seed buffers stay Zeroizing end to end; errors never echo input.
     pub fn from_seed_hex(seed_hex: &str) -> Result<PrivateKey, Error> {
         let bytes = Zeroizing::new(hex::decode(seed_hex).map_err(|_| Error::InvalidSeedEncoding)?);
         if bytes.len() != 32 {
@@ -69,22 +63,11 @@ impl PrivateKey {
         Ok(PrivateKey(seed))
     }
 
-    /// Consume the key and return its inner bytes, still wrapped in
-    /// `Zeroizing` so the bytes are zeroed when the returned wrapper is
-    /// dropped. Callers who write the bytes to disk (the signing-farm
-    /// and bootstrap-keystore paths) pass `&*self.to_bytes()` or
-    /// `self.to_bytes().as_slice()` and the Zeroize protection survives
-    /// to the very last point at which the bytes exist in memory.
-    /// Callers who genuinely need an unprotected `[u8; 32]` must
-    /// deref-and-copy explicitly (`*self.to_bytes()`), which makes the
-    /// opt-out visible at the call site.
+    /// Stays Zeroizing; deref explicitly to opt out.
     pub fn to_bytes(self) -> Zeroizing<[u8; 32]> {
         self.0
     }
 
-    /// Borrow the inner bytes without consuming the key. The reference
-    /// is tied to `self`'s lifetime, so the bytes remain protected
-    /// inside the `Zeroizing` wrapper.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -163,21 +146,11 @@ pub fn verify_bytes(pubkey: &PublicKey, bytes: &[u8], sig: &Signature) -> Result
 
 pub fn generate() -> (PublicKey, PrivateKey) {
     use rand_core::RngCore;
-    // Wrap the seed buffer in Zeroizing from the start, then MOVE the
-    // wrapper intact into the PrivateKey field. Pre-fix, this local
-    // was a raw [u8; 32] -- PrivateKey::from_bytes memcpy'd into a
-    // fresh Zeroizing inside the new PrivateKey, but the local was
-    // dropped without zeroing and the raw seed lingered in the stack
-    // frame until later activity overwrote it. A naive fix that
-    // wraps the local in Zeroizing but still calls from_bytes(*secret)
-    // doesn't help: the deref produces a temporary [u8; 32] copy on
-    // the stack that has no Zeroize protection of its own. Bypassing
-    // from_bytes here keeps the wrapper alive through the move.
-    let mut secret = Zeroizing::new([0u8; 32]);
-    rand_core::OsRng.fill_bytes(secret.as_mut_slice());
-    let sk = SigningKey::from_bytes(&secret);
-    let pk = PublicKey(sk.verifying_key().to_bytes());
-    (pk, PrivateKey(secret))
+    // from_bytes(*seed) would leave an unzeroed stack copy.
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rand_core::OsRng.fill_bytes(seed.as_mut_slice());
+    let sk = PrivateKey(seed);
+    (sk.public_key(), sk)
 }
 
 pub fn encode_pubkey(k: &PublicKey) -> String {
