@@ -36,16 +36,12 @@
 //!   [`TufClient::observed_versions`] hands back what to store. A
 //!   client given nothing cannot detect a replay, so persisting is
 //!   what turns the check on -- see pkg-cli's `--state-root`.
+//! - **One snapshot per client.** Every read a client serves comes from
+//!   the same verified timestamp, so a repo rolling mid-run cannot mix
+//!   snapshots. A caller that wants to see a roll builds a new client.
 //!
 //! ### What's not in here (yet)
 //!
-//! - **One snapshot per client.** [`TufClient::fetch_timestamp`]
-//!   memoizes, so every read a client serves comes from the same
-//!   point in time and a repo rolling mid-run cannot have its
-//!   snapshots mixed. Consistency, not freshness: a long-lived client
-//!   goes on serving the snapshot it pinned, which is exactly why the
-//!   expiry note above matters. Callers holding one for longer than a
-//!   command should build a new one.
 //! - **Conditional GET.** [`TufClient::fetch_target_cached`] avoids
 //!   re-fetching by comparing the snapshot hash a verified
 //!   `timestamp.json` pins (see [`crate::meta_cache`]), which is
@@ -55,13 +51,10 @@
 //!   specifies the server half (short TTL plus `must-revalidate` with
 //!   an ETag). Worth doing only if 475 bytes per repo per check ever
 //!   matters.
-//!
-//! - **Caching on the plain paths.** [`TufClient::refresh`] and
-//!   `open_target` are still uncached, so a full index build re-fetches
-//!   every pkg-meta. Only the metadata-target path
-//!   ([`TufClient::fetch_target_cached`], used for pin files) reuses
-//!   anything today. Caching manifests too is the change that would
-//!   make `pkg upgrade --dry-run` cheap, not just `pkg check-update`.
+//! - **Caching target bodies.** Roles are cached
+//!   ([`TufClient::with_metadata_cache`]) and so are metadata targets
+//!   ([`TufClient::fetch_target_cached`]), but `open_target` and the
+//!   pkg-meta fetches are not.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -91,11 +84,6 @@ pub struct TrustedVersions {
     pub targets: u64,
 }
 
-/// One role's version must not go backwards from what a previous run trusted.
-///
-/// Equal is allowed, and has to be: the common case is a client polling a repo
-/// that has not rolled since, and refusing that would break every second
-/// command.
 /// Drop the floors a key change between `old` and `new` invalidates.
 fn rebase_floor(floor: TrustedVersions, old: &Root, new: &Root) -> TrustedVersions {
     use pkg_tuf::RoleName::{Snapshot, Targets, Timestamp};
@@ -126,6 +114,8 @@ fn timestamp_signers(root: &Root) -> String {
     format!("{}:{}", e.threshold, ids.join(","))
 }
 
+/// One role's version must not go backwards from what a previous run trusted.
+/// Equal is allowed: a repo that has not rolled is polled constantly.
 fn forward_only(role: &str, was: u64, now: u64) -> Result<(), Error> {
     if now < was {
         return Err(Error::TufChain(format!(
@@ -248,6 +238,8 @@ pub(crate) fn snapshot_sha256(timestamp: &pkg_tuf::Timestamp) -> Option<String> 
 /// re-fetches and re-verifies the chain from scratch. See
 /// [`TufClient::fetch_target_cached`] for the path that does not.
 #[derive(Debug, Clone)]
+/// HTTP TUF client rooted at `base_url`. Pins one verified root walk,
+/// timestamp and view per instance; build a new client to observe a roll.
 pub struct TufClient {
     base_url: String,
     root: Root,
@@ -255,60 +247,26 @@ pub struct TufClient {
     target_max_bytes: u64,
     retries: u32,
     retry_backoff: Duration,
-    /// The HTTP agent every request on this client goes through.
-    ///
-    /// A `ureq::Agent` IS the connection pool, so building one per GET means a
-    /// fresh DNS lookup, TCP handshake and TLS handshake for every metadata
-    /// file -- about twenty of them in one upgrade, none reused. That is
-    /// invisible on a fast link and dominates everything on a slow one: a
-    /// 4 KB pin file cost 30s on a real client, the same as a 350 KB refresh,
-    /// because the cost was per REQUEST and not per byte.
-    ///
-    /// Built on first use rather than at construction so the `with_*` builder
-    /// methods still take effect.
+    /// The connection pool: one agent per GET meant a TLS handshake per
+    /// metadata file. Built lazily so the `with_*` builders still apply.
     agent: OnceLock<ureq::Agent>,
     /// Where `snapshot.json` and `targets.json` are kept between runs, when
     /// the caller wants them kept. See [`TufClient::with_metadata_cache`].
     role_cache: Option<MetadataCache>,
-    /// The verified `timestamp.json`, fetched at most once per client.
-    ///
-    /// TUF wants one update cycle to work against ONE snapshot. Re-fetching
-    /// the timestamp per read does not make a run fresher, it makes it
-    /// incoherent: a repo that rolls mid-run can hand out several snapshots,
-    /// and a caller reading pins and sets in the same breath would mix them
-    /// with nothing detecting it. Pinning it here means every read a client
-    /// serves comes from the same point in time.
-    ///
-    /// Scoped to the client instance, never process-global keyed on the URL:
-    /// the trust root is half of a client's identity, and two clients pointed
-    /// at one URL under different roots must never share a snapshot.
-    ///
-    /// This is NOT a freshness mechanism and does not stand in for one. See
-    /// the expiry note in the module docs.
+    /// The verified `timestamp.json`, fetched at most once, so a repo rolling
+    /// mid-run cannot hand one client two snapshots. Consistency, not freshness.
     timestamp: OnceLock<(Vec<u8>, pkg_tuf::Timestamp)>,
     /// What this client last trusted for this repo, when the caller kept it.
     /// `None` means no previous run to compare against -- a first contact,
     /// which cannot be a rollback of anything.
     trusted_versions: Option<TrustedVersions>,
-    /// The root the rotation walk arrived at, when it has run and moved.
-    ///
-    /// [`Self::root`] stays exactly what the operator pinned; this is where
-    /// the chain led. Keeping them apart matters: the pinned bytes are the
-    /// trust decision a human made, and every later root is trusted only
-    /// BECAUSE it descends from that one by a signature chain. Conflating
-    /// them would make "what did you pin?" unanswerable after the first
-    /// rotation.
+    /// Where the rotation walk led; `root` stays what the operator pinned.
     rotated_root: OnceLock<Root>,
     /// `trusted_versions` rebased onto [`Self::rotated_root`]: a role whose
     /// keys the walk saw replaced loses its floor (TUF 5.3.11). Set with it.
     floor: OnceLock<Option<TrustedVersions>>,
-    /// The verified chain that timestamp pins, likewise fetched at most once.
-    ///
-    /// Pinning the timestamp without pinning what it points at is worse than
-    /// pinning nothing: a repo that rolls mid-run then serves a snapshot the
-    /// held timestamp does not describe, and the chain check fails outright --
-    /// `declares version 2 but snapshot.json body has version 4`. The unit of
-    /// consistency is the whole view, so it is cached as one.
+    /// The chain the pinned timestamp describes. Pinning the timestamp alone
+    /// fails the chain check once the repo rolls; the view is the unit.
     view: OnceLock<TufView>,
 }
 
@@ -522,28 +480,9 @@ impl TufClient {
         Ok(())
     }
 
-    /// Refuse metadata that has expired.
-    ///
-    /// A signature says the producer meant these bytes; it says nothing about
-    /// WHEN. Without this a repo that stopped publishing -- because its
-    /// signing key was pulled, or because an attacker is replaying a captured
-    /// snapshot -- keeps serving its last good metadata forever and every
-    /// client keeps accepting it. Expiry is the only thing that bounds how
-    /// stale a replay can be.
-    ///
-    /// All four roles, not just timestamp. Timestamp is the one with a short
-    /// TTL and so the one that normally trips first, but a chain is only as
-    /// fresh as its least fresh link, and a root that expired is a repo
-    /// nobody has re-signed in a very long time.
-    ///
-    /// Fail closed, with no tolerance for clock skew, on two grounds. A clock
-    /// far enough ahead to expire live metadata has already broken TLS, so
-    /// such a machine cannot reach the repo at all and this adds no new
-    /// failure. And a clock far behind cannot occur on a booted system:
-    /// systemd clamps it forward to its compiled epoch floor, which is the
-    /// mechanism behind the 2026-07 incident where every DNSSEC and TLS check
-    /// failed `signature-expired` (see SYSTEMD-EPOCH-CLOCK-BUG.md). Adding a
-    /// tolerance here would weaken the bound without addressing either case.
+    /// Refuse expired metadata on all four roles: expiry is the only bound on
+    /// how stale a replay can be. No skew tolerance: systemd clamps a booted
+    /// clock forward to its epoch floor, and a clock far ahead has broken TLS.
     fn check_freshness(&self, verified: &pkg_tuf::Verified) -> Result<(), Error> {
         let now = std::time::SystemTime::now();
         let expired = |e: pkg_tuf::Error| Error::TufChain(e.to_string());
@@ -554,18 +493,8 @@ impl TufClient {
         Ok(())
     }
 
-    /// Supply what a previous run trusted, so this one can refuse a downgrade.
-    ///
-    /// Without it a signature is all a client has, and an attacker who can
-    /// serve bytes -- a mirror, a cache, anyone on the path of a plain-HTTP
-    /// fetch -- can replay an OLDER validly signed set indefinitely. Every
-    /// signature checks out and every hash agrees, because it was all genuine
-    /// once. The client simply never moves, which is enough to hold a machine
-    /// on a package set with a known hole in it.
-    ///
-    /// Expiry bounds that attack in time but does not stop it: a replay stays
-    /// accepted for the whole TTL. Only a comparison against what this client
-    /// already saw can tell a fresh publish from an old one.
+    /// What a previous run trusted, so this one can refuse an older, validly
+    /// signed set replayed in place of the current one.
     pub fn with_trusted_versions(mut self, versions: TrustedVersions) -> Self {
         self.trusted_versions = Some(versions);
         self
@@ -813,7 +742,7 @@ impl TufClient {
     ///
     /// Returns the raw bytes alongside the parsed role so a caller that needs
     /// the full chain can hand them straight to the rest of the verify.
-    /// Fetched at most once per client: see [`TufClient::timestamp`]. Only a
+    /// Fetched at most once per client. Only a
     /// verified timestamp is ever pinned, so a failure is never remembered and
     /// a later call retries.
     pub fn fetch_timestamp(&self) -> Result<(Vec<u8>, pkg_tuf::Timestamp), Error> {

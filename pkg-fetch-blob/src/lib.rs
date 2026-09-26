@@ -36,7 +36,7 @@
 //!
 //! `pkg-fetch-blob` is the **release-blob** fetcher: a single base
 //! URL, one verification mode (the sha256 the caller already has via
-//! the manifest's [`pkg_format::PayloadRef`]). Its trust model is
+//! the manifest's `pkg_format::PayloadRef`). Its trust model is
 //! "the manifest already passed signature check; the blob just has
 //! to hash to what the manifest said." The two crates intentionally
 //! stay separate -- different trust shapes, different consumers,
@@ -79,24 +79,8 @@ pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 60;
 /// beside [`DEFAULT_RETRY_BACKOFF`], and the delay is what was wrong.
 pub const DEFAULT_RETRIES: u32 = 3;
 
-/// Base delay before the first retry; each later attempt waits twice
-/// the last, capped at eight times this. With [`DEFAULT_RETRIES`] that
-/// is 1s, 2s, 4s.
-///
-/// It was a flat 200ms, making the whole budget 400ms. Measured against
-/// a repo resolve inside a qemu user-networking guest: a compose walks
-/// Common's 20,119 pkg-meta targets, the guest's TIME_WAIT table
-/// saturates at its `tcp_max_tw_buckets` of 8192, and slirp begins
-/// answering connects with ICMP unreachable, which arrives here as a
-/// transient `ureq::Error::Transport`. That condition lasts tens of
-/// seconds, so all three attempts inside 400ms failed and a
-/// 20k-request resolve died on one arbitrary manifest. An ordinary
-/// shell connect from the same guest succeeded throughout, so the repo
-/// was never down and no number of instant retries would have helped.
-///
-/// Retrying is safe here for the reason it is in `pkg-fetch`: every
-/// body is verified against a sha256 out of signed metadata, so another
-/// attempt can only complete a fetch, never widen what is accepted.
+/// Base delay before the first retry, doubling to 1s, 2s, 4s. A flat 200ms
+/// budget lost 20k-target resolves to tens-of-seconds slirp outages.
 pub const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 
 /// Whole-request deadline backstop for a single GET (connect + body).
@@ -166,19 +150,8 @@ pub(crate) fn get_with_retry(
     }
 }
 
-/// Delay before retry `attempt` (1-based): `base`, doubling each time,
-/// capped at eight times `base`.
-///
-/// Growing rather than flat because the conditions worth waiting out do
-/// not clear on a fixed schedule. A one-off connection reset is gone by
-/// the first wait, while a saturated socket table or a loaded server
-/// needs seconds; a flat delay sized for the first is useless against
-/// the second. The cap stops a caller that asked for many retries from
-/// shifting into an absurd wait, the same guard `pkg-fetch`'s
-/// `retry_delay` applies.
-///
-/// A zero base stays zero at every attempt, which is how the
-/// attempt-counting tests run without waiting.
+/// Delay before retry `attempt` (1-based): `base`, doubling, capped at eight
+/// times `base`. A zero base stays zero, which is how the tests avoid waiting.
 pub(crate) fn retry_delay(base: Duration, attempt: u32) -> Duration {
     base * 2u32.pow(attempt.saturating_sub(1).min(3))
 }
@@ -388,9 +361,8 @@ impl<R: Read> Read for VerifyingReader<R> {
 /// The write goes through `repo_layout::atomic_write_streamed`: the
 /// `VerifyingReader`'s EOF hash check fires inside the streaming
 /// closure, so a mismatch is an Err that removes the tmp file before
-/// any rename. The helper's pid-suffixed tmp also means two
-/// concurrent fetches of the same `dest` no longer collide on a
-/// shared scratch path (the old fixed `.blob-tmp` sibling did).
+/// any rename. The helper's tmp name is pid-suffixed only: it keeps
+/// processes apart, but two threads fetching one `dest` share it.
 ///
 /// Note: this is a convenience wrapper; the [`PayloadStore`] impl
 /// itself does not write to disk -- pkg-payload pulls the bytes
