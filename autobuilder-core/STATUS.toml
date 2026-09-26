@@ -2,8 +2,19 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-09-25"
+last_updated = "2026-09-26"
 notes = """
+2026-09-26 (license texts always in data, maintainer-decided): the texts
+under /usr/share/pkg-licenses/<name>/ now always ship in `data`, created
+license-only when the build produced no other data content, and `lib`
+gains the same-version -> data edge `bin` already had. Before, the texts
+went to the first surviving of bin, data, lib, ... while every subpackage
+named them, so a lib-only install carried none: 126 entries across the
+five published images (91 copyleft), measured against their closures.
+A crate package whose only subpackage is `rustlib` keeps its texts there.
+Floors that name `x/lib` now also resolve `x/data`; 66 of 347 such data
+subpackages carry requires of their own (mostly /usr/bin/sh, a few
+python). Takes effect per package on its next rebuild.
 2026-09-25 (extra_requires scoped to runtime subpackages, maintainer-
 requested): [deps].extra_requires no longer lands on lang/*, doc, man,
 info, license, source, debug, debugsrc, dev or staticdev.

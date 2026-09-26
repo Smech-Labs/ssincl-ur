@@ -643,14 +643,12 @@ pub fn run_with_progress(
 
     let skeleton = effective_skeleton(&identity.name, &config.closure_manifests);
 
-    // Materialize discovered license files into the license-anchor
-    // subpackage as actual installable artifacts under
+    // Materialize discovered license files into `data` (see
+    // license_install) as actual installable artifacts under
     // /usr/share/pkg-licenses/<pkgname>/. Without this step the
     // manifest's [license].files carries bare source-tree paths
     // (e.g. "COPYING") and pkg-format::parse later rejects them
-    // as non-absolute. `skeleton` lets the anchor selection match the
-    // emit-time prune: a skeleton-only `data` is judged empty and the
-    // license routes to `[lib]` instead.
+    // as non-absolute.
     // Read the discovered license files back from the SAME root
     // discover_licenses scanned (`target_root`), not the unpack root: for a
     // `[build] subdir` crate the two differ (work_root/<subdir> vs work_root),
@@ -662,7 +660,6 @@ pub fn run_with_progress(
         &identity.name,
         &licenses,
         &mut subpackages,
-        &skeleton,
     )?;
 
     check_usrmerge(
@@ -2025,7 +2022,7 @@ fn emit_manifests(
     })?;
 
     // Whether `data` will survive the skeleton prune below: the implicit
-    // bin -> data edge must only be declared when a data subpackage
+    // bin/lib -> data edge must only be declared when a data subpackage
     // actually ships (a skeleton-only `data` is dropped at emit).
     let data_survives = subpackages.get("data").is_some_and(|files| {
         files
@@ -2233,11 +2230,12 @@ fn emit_manifests(
                         }
                         requires.entry(Capability::perl(m.clone())).or_default();
                     }
-                    // Implicit bin -> data edge: a program's non-code
-                    // payload (the `data` catch-all) installs with it.
-                    // Nothing scannable ties them together, so the edge is
-                    // declared here. Operator-declared constraints win.
-                    if subpkg == "bin" && data_survives {
+                    // Implicit bin/lib -> data edge: the non-code payload
+                    // (the `data` catch-all) and the package's license
+                    // texts install with either. Nothing scannable ties
+                    // them together, so the edge is declared here.
+                    // Operator-declared constraints win.
+                    if (subpkg == "bin" || subpkg == "lib") && data_survives {
                         requires
                             .entry(Capability::package(format!(
                                 "{}/data",
@@ -5396,13 +5394,17 @@ mod mutant_coverage_tests {
     }
 
     #[test]
-    fn bin_subpackage_requires_data_but_lib_does_not() {
-        // emit_manifests adds an implicit bin -> <name>/data edge gated on
-        // `subpkg == "bin" && data_survives`. A non-bin subpackage must
-        // never gain that edge even when data survives.
+    fn bin_and_lib_require_data_but_dev_does_not() {
+        // emit_manifests adds an implicit bin/lib -> <name>/data edge gated
+        // on data_survives. Any other subpackage must never gain it.
         let merged = tempfile::tempdir().unwrap();
         let root = merged.path();
-        for rel in ["usr/bin/foo", "usr/lib64/libfoo.so", "usr/share/foo/d.txt"] {
+        for rel in [
+            "usr/bin/foo",
+            "usr/lib64/libfoo.so.1",
+            "usr/include/foo.h",
+            "usr/share/foo/d.txt",
+        ] {
             let on_disk = root.join(rel);
             std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
             std::fs::write(&on_disk, b"").unwrap();
@@ -5415,7 +5417,8 @@ mod mutant_coverage_tests {
         };
         let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
         subpackages.insert("bin".into(), vec![reg("/usr/bin/foo")]);
-        subpackages.insert("lib".into(), vec![reg("/usr/lib64/libfoo.so")]);
+        subpackages.insert("lib".into(), vec![reg("/usr/lib64/libfoo.so.1")]);
+        subpackages.insert("dev".into(), vec![reg("/usr/include/foo.h")]);
         subpackages.insert("data".into(), vec![reg("/usr/share/foo/d.txt")]);
 
         let identity = PackageIdentity {
@@ -5444,17 +5447,18 @@ mod mutant_coverage_tests {
         )
         .unwrap();
 
-        let bin = manifests.iter().find(|m| m.package.subpkg == "bin").unwrap();
-        assert_eq!(
-            bin.deps.requires.get(&Capability::package("foo/data")),
-            Some(&"=1.0".to_string()),
-            "bin must pull in its data sibling"
-        );
-        let lib = manifests.iter().find(|m| m.package.subpkg == "lib").unwrap();
+        let sub = |s: &str| manifests.iter().find(|m| m.package.subpkg == s).unwrap();
+        for s in ["bin", "lib"] {
+            assert_eq!(
+                sub(s).deps.requires.get(&Capability::package("foo/data")),
+                Some(&"=1.0".to_string()),
+                "{s} must pull in its data sibling"
+            );
+        }
         assert!(
-            !lib.deps.requires.contains_key(&Capability::package("foo/data")),
-            "non-bin subpackage must not gain the data edge: {:?}",
-            lib.deps.requires
+            !sub("dev").deps.requires.contains_key(&Capability::package("foo/data")),
+            "dev must not gain the data edge: {:?}",
+            sub("dev").deps.requires
         );
     }
 
