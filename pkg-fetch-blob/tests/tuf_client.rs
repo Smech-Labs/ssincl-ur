@@ -255,7 +255,18 @@ fn write_rotated_root(
     next_root: &pkg_tuf::Signer,
     roles_signer: &pkg_tuf::Signer,
 ) {
-    let mut body = pkg_tuf::Root::new(n, "2099-01-01T00:00:00Z".to_string());
+    write_root(repo, n, "2099-01-01T00:00:00Z", prev_root, next_root, roles_signer);
+}
+
+fn write_root(
+    repo: &Path,
+    n: u64,
+    expires: &str,
+    prev_root: &pkg_tuf::Signer,
+    next_root: &pkg_tuf::Signer,
+    roles_signer: &pkg_tuf::Signer,
+) {
+    let mut body = pkg_tuf::Root::new(n, expires.to_string());
     pkg_tuf::enroll_key(&mut body, pkg_tuf::RoleName::Root, &next_root.key()).unwrap();
     for role in [
         pkg_tuf::RoleName::Targets,
@@ -1503,4 +1514,100 @@ fn a_clerk_rotation_also_clears_the_cached_timestamp_floor() {
         .fetch_target_cached(&cache, PINS_KEY)
         .expect("the cache's old timestamp floor must not wedge the client");
     assert!(got.unwrap().timestamp_version < 1_000_000);
+}
+
+// A rotation that revoked the clerk key only protects a client that follows
+// it. An attacker who 404s 2.root.json leaves the client on v1, where the
+// stolen key still signs; the timestamp it forges pins the snapshot the warm
+// cache was stored under, so without the root floor the cache answers.
+#[test]
+fn a_withheld_rotation_hop_is_refused_on_the_cached_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clerk = fresh_signer();
+    publish_one(tmp.path(), &clerk, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let before_rotation = std::fs::read(tmp.path().join("metadata/timestamp.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .unwrap()
+        .unwrap();
+
+    let new_clerk = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &clerk, &clerk, &new_clerk);
+    publish_one(tmp.path(), &new_clerk, "libbar", b"bar-payload");
+    let honest = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    honest.refresh().unwrap();
+    let seen = honest.observed_versions();
+    assert_eq!(seen.root, 2);
+
+    std::fs::remove_file(tmp.path().join("metadata/2.root.json")).unwrap();
+    let mut ts = pkg_tuf::Signed::<pkg_tuf::Timestamp>::parse(&before_rotation)
+        .unwrap()
+        .signed;
+    ts.version = seen.timestamp + 1;
+    server.override_route(
+        "/metadata/timestamp.json",
+        clerk.sign_role(ts).unwrap().to_json_bytes().unwrap(),
+    );
+
+    let unaware = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    assert_eq!(
+        unaware
+            .fetch_target_cached(&cache, PINS_KEY)
+            .unwrap()
+            .unwrap()
+            .source,
+        pkg_fetch_blob::TargetSource::Cache,
+        "without a floor the forged timestamp is indistinguishable"
+    );
+
+    let victim = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(seen);
+    let err = victim
+        .fetch_target_cached(&cache, PINS_KEY)
+        .expect_err("the root floor must bind the cached path");
+    assert!(format!("{err}").contains("root.json went backwards"), "{err}");
+    let err = victim
+        .fetch_target_cached(&cache, PINS_KEY)
+        .expect_err("a failed root check must not be memoized as passed");
+    assert!(format!("{err}").contains("root.json went backwards"), "{err}");
+}
+
+// Root expiry bounds a repo nobody re-signs any more. It has to hold on the
+// cached path, whether the expired root was walked to or pinned directly.
+#[test]
+fn an_expired_root_is_refused_on_the_cached_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .unwrap()
+        .unwrap();
+
+    write_root(tmp.path(), 2, "2020-01-01T00:00:00Z", &signer, &signer, &signer);
+    let err = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .expect_err("a walked-to expired root must be refused");
+    assert!(format!("{err}").contains("expired"), "{err}");
+
+    let expired_root = std::fs::read(tmp.path().join("metadata/2.root.json")).unwrap();
+    let err = TufClient::with_root_bytes(&server.base_url, &expired_root)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .expect_err("a pinned expired root must be refused");
+    assert!(format!("{err}").contains("expired"), "{err}");
 }

@@ -526,15 +526,12 @@ impl TufClient {
     /// second command. TUF treats an equal-version refetch as a no-op when
     /// the bytes match, and the hash chain already binds the bytes.
     ///
-    /// The root is checked too, even though the rotation walk only ever moves
-    /// forward: what the walk protects is one run, while this protects the
-    /// gap between runs, where a server could serve an older pinned root than
-    /// the one this client already followed a chain to.
+    /// The root floor is not here: [`Self::update_root`] enforces it before
+    /// any role is verified, on every path.
     fn check_no_rollback(&self, verified: &pkg_tuf::Verified) -> Result<(), Error> {
         let Some(trusted) = self.effective_floor() else {
             return Ok(());
         };
-        forward_only("root", trusted.root, self.trusted_root().version)?;
         forward_only("timestamp", trusted.timestamp, verified.timestamp.version)?;
         forward_only("snapshot", trusted.snapshot, verified.snapshot.version)?;
         forward_only("targets", trusted.targets, verified.targets.version)?;
@@ -726,6 +723,14 @@ impl TufClient {
                 None => t,
             }
         });
+        // Here and not in refresh(): every path that verifies a timestamp
+        // walks through this, and a server that 404s the next hop leaves the
+        // client on a root whose revoked keys still sign.
+        if let Some(f) = floor {
+            forward_only("root", f.root, newest.version)?;
+        }
+        pkg_tuf::check_not_expired(&newest, std::time::SystemTime::now())
+            .map_err(|e| Error::TufChain(e.to_string()))?;
         let _ = self.floor.set(floor);
         let _ = self.rotated_root.set(newest);
         Ok(())
