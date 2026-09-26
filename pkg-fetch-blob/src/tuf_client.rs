@@ -927,14 +927,16 @@ impl TufClient {
         // Without a snapshot hash there is nothing to compare next time, so
         // skip the write rather than store an entry that can never hit.
         if let Some(sha) = snapshot_sha {
-            cache.store(&CachedTarget {
+            // Best-effort, like cache_role: the bytes are verified, and an
+            // unwritable cache is a slower client, not a failed fetch.
+            let _ = cache.store(&CachedTarget {
                 base_url: self.base_url.clone(),
                 target_key: key.to_string(),
                 timestamp_version: timestamp.version,
                 snapshot_sha256: sha,
                 target_sha256: target_sha,
                 bytes: bytes.clone(),
-            })?;
+            });
         }
         Ok(Some(CachedFetch {
             bytes,

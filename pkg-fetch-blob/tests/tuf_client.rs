@@ -1659,3 +1659,23 @@ fn a_self_consistent_forged_entry_is_not_served() {
     assert_eq!(cache.load(&server.base_url, PINS_KEY).unwrap().bytes, genuine.bytes);
 }
 
+// The bytes were fetched and verified; failing to remember them is a slower
+// next run, not a reason to throw them away.
+#[test]
+fn an_unwritable_cache_still_returns_the_verified_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let blocker = tempfile::NamedTempFile::new().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(blocker.path().join("metadata"));
+
+    let got = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .expect("a failed cache write must not fail the fetch")
+        .unwrap();
+    assert_eq!(got.source, pkg_fetch_blob::TargetSource::Network);
+    assert!(String::from_utf8_lossy(&got.bytes).contains("libfoo"));
+}
