@@ -1141,21 +1141,7 @@ impl TufClient {
         let target = view.target(key).ok_or_else(|| Error::TargetMissing {
             key: key.to_string(),
         })?;
-        let expected_len = target.length;
-        let mut reader = self.open_target(view, key)?;
-        let mut buf = Vec::with_capacity(expected_len as usize);
-        reader.read_to_end(&mut buf).map_err(|source| Error::Io {
-            url: format!("{}/{}", self.base_url, key),
-            source,
-        })?;
-        if (buf.len() as u64) != expected_len {
-            return Err(Error::TargetLengthMismatch {
-                key: key.to_string(),
-                expected: expected_len,
-                actual: buf.len() as u64,
-            });
-        }
-        Ok(buf)
+        self.fetch_target_entry(key, target)
     }
 
     /// The pooled agent for this client. See [`TufClient::agent`].
