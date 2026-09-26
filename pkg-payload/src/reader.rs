@@ -327,10 +327,6 @@ fn process<R: Read>(
     let outer = OuterHasher::new(reader, manifest.payload.size);
     let mut decoder = zstd::stream::read::Decoder::new(outer)?;
 
-    let mut by_path: HashMap<&str, &FileEntry> = HashMap::with_capacity(manifest.files.len());
-    for fe in &manifest.files {
-        by_path.insert(fe.path(), fe);
-    }
     let mut seen: HashSet<&str> = HashSet::with_capacity(manifest.files.len());
     // Regular files whose content has streamed and verified, keyed by
     // manifest path, with their staged tmp (None in verify_only mode).
@@ -343,6 +339,13 @@ fn process<R: Read>(
     // manifest whose payload.sha256 isn't hex, before any disk write
     // -- mirroring the upfront manifest-path validation above.
     let tmp_tag = hex::encode(&decode_sha256(&manifest.payload.sha256)?[..6]);
+    let ctx = ExtractCtx {
+        by_path: manifest.files.iter().map(|fe| (fe.path(), fe)).collect(),
+        dest,
+        tmp_tag: &tmp_tag,
+        fsync,
+        conflict,
+    };
 
     // Run the iteration as a closure so we can capture any error and
     // post-process before propagating. OuterHasher refuses to count
@@ -365,19 +368,7 @@ fn process<R: Read>(
             }
             let names = ext.resolve(&entry)?;
             counter += 1;
-            process_entry(
-                &mut entry,
-                &names,
-                &by_path,
-                &mut seen,
-                &mut streamed,
-                &mut guard,
-                dest,
-                &tmp_tag,
-                counter,
-                fsync,
-                conflict,
-            )?;
+            process_entry(&mut entry, &names, &ctx, &mut seen, &mut streamed, &mut guard, counter)?;
         }
         if !ext.is_empty() {
             return Err(Error::MalformedTarMetadata("extension header with no member after it"));
@@ -478,23 +469,28 @@ fn collect_directory_modes(
     Ok(dirs)
 }
 
+/// What every member of one extraction shares.
+struct ExtractCtx<'a> {
+    by_path: HashMap<&'a str, &'a FileEntry>,
+    dest: Option<&'a Path>,
+    tmp_tag: &'a str,
+    fsync: Fsync,
+    conflict: SymlinkDirConflict,
+}
+
 fn process_entry<'m, R: Read>(
     entry: &mut tar::Entry<'_, R>,
     names: &TarNames,
-    by_path: &HashMap<&'m str, &'m FileEntry>,
+    ctx: &ExtractCtx<'m>,
     seen: &mut HashSet<&'m str>,
     streamed: &mut HashMap<String, Option<PathBuf>>,
     guard: &mut CleanupGuard,
-    dest: Option<&Path>,
-    tmp_tag: &str,
     counter: u64,
-    fsync: Fsync,
-    conflict: SymlinkDirConflict,
 ) -> Result<(), Error> {
     let key = normalize_tar_path(&names.path)?;
 
     let manifest_key = format!("/{}", key);
-    let Some((&path, &fe)) = by_path.get_key_value(manifest_key.as_str()) else {
+    let Some((&path, &fe)) = ctx.by_path.get_key_value(manifest_key.as_str()) else {
         return Err(Error::ExtraTarEntry(manifest_key));
     };
     if !seen.insert(path) {
@@ -512,17 +508,13 @@ fn process_entry<'m, R: Read>(
             // keeps the wire format compact without burdening the
             // manifest with a Hardlink variant.
             if tar_type == EntryType::Link {
-                extract_hardlink(names, r, by_path, streamed, dest, guard, tmp_tag, counter)
+                extract_hardlink(names, r, ctx, streamed, guard, counter)
             } else {
-                extract_regular(
-                    entry, r, streamed, dest, guard, tmp_tag, counter, tar_type, fsync,
-                )
+                extract_regular(entry, r, ctx, streamed, guard, counter, tar_type)
             }
         }
-        FileEntry::Symlink(s) => {
-            extract_symlink(names, s, dest, guard, tmp_tag, counter, tar_type, conflict)
-        }
-        FileEntry::Directory(d) => extract_directory(d, dest, tar_type),
+        FileEntry::Symlink(s) => extract_symlink(names, s, ctx, guard, counter, tar_type),
+        FileEntry::Directory(d) => extract_directory(d, ctx.dest, tar_type),
     }
 }
 
@@ -691,13 +683,11 @@ fn type_name(t: EntryType) -> &'static str {
 fn extract_regular<R: Read>(
     entry: &mut tar::Entry<'_, R>,
     r: &pkg_format::RegularFile,
+    ctx: &ExtractCtx<'_>,
     streamed: &mut HashMap<String, Option<PathBuf>>,
-    dest: Option<&Path>,
     guard: &mut CleanupGuard,
-    tmp_tag: &str,
     counter: u64,
     tar_type: EntryType,
-    fsync: Fsync,
 ) -> Result<(), Error> {
     if !matches!(tar_type, EntryType::Regular | EntryType::Continuous) {
         return Err(Error::TypeMismatch {
@@ -720,12 +710,12 @@ fn extract_regular<R: Read>(
     let mut copied: u64 = 0;
 
     let mut tmp_state: Option<(PathBuf, PathBuf, std::fs::File)> = None;
-    if let Some(dest) = dest {
+    if let Some(dest) = ctx.dest {
         let final_path = build_dest_path(dest, &r.path)?;
         if let Some(parent) = final_path.parent() {
             create_dir_all_beneath(dest, parent)?;
         }
-        let tmp = tmp_sibling(&final_path, tmp_tag, counter);
+        let tmp = tmp_sibling(&final_path, ctx.tmp_tag, counter);
         // Owner-only until verified: under a permissive umask another
         // local user could hold a write fd across the check and chmod.
         let f = std::fs::OpenOptions::new()
@@ -780,7 +770,7 @@ fn extract_regular<R: Read>(
         Ok(()) => {
             let staged = match tmp_state {
                 Some((tmp, final_path, f)) => {
-                    if fsync == Fsync::Each {
+                    if ctx.fsync == Fsync::Each {
                         f.sync_all().map_err(io_at("fsync", &tmp))?;
                     }
                     drop(f);
@@ -813,11 +803,9 @@ fn extract_regular<R: Read>(
 fn extract_hardlink(
     names: &TarNames,
     r: &pkg_format::RegularFile,
-    by_path: &HashMap<&str, &FileEntry>,
+    ctx: &ExtractCtx<'_>,
     streamed: &HashMap<String, Option<PathBuf>>,
-    dest: Option<&Path>,
     guard: &mut CleanupGuard,
-    tmp_tag: &str,
     counter: u64,
 ) -> Result<(), Error> {
     let link = names
@@ -826,7 +814,8 @@ fn extract_hardlink(
         .ok_or_else(|| Error::MissingHardlinkTarget(r.path.clone()))?;
     let link_key = normalize_tar_path(link)?;
     let target_manifest_key = format!("/{}", link_key);
-    let target_fe = by_path
+    let target_fe = ctx
+        .by_path
         .get(target_manifest_key.as_str())
         .copied()
         .ok_or_else(|| Error::HardlinkTargetUnknown {
@@ -857,12 +846,12 @@ fn extract_hardlink(
             target: target_manifest_key,
         }
     })?;
-    if let (Some(dest), Some(target_tmp)) = (dest, target_tmp) {
+    if let (Some(dest), Some(target_tmp)) = (ctx.dest, target_tmp) {
         let final_path = build_dest_path(dest, &r.path)?;
         if let Some(parent) = final_path.parent() {
             create_dir_all_beneath(dest, parent)?;
         }
-        let tmp = tmp_sibling(&final_path, tmp_tag, counter);
+        let tmp = tmp_sibling(&final_path, ctx.tmp_tag, counter);
         // No pre-unlink: a stale tmp from a crashed prior extract
         // must surface as StalePayloadTmp rather than be silently
         // overwritten. Pre-fix, this path used
@@ -900,12 +889,10 @@ fn symlink_targets_equivalent(a: &str, b: &str) -> bool {
 fn extract_symlink(
     names: &TarNames,
     s: &pkg_format::SymlinkEntry,
-    dest: Option<&Path>,
+    ctx: &ExtractCtx<'_>,
     guard: &mut CleanupGuard,
-    tmp_tag: &str,
     counter: u64,
     tar_type: EntryType,
-    conflict: SymlinkDirConflict,
 ) -> Result<(), Error> {
     if tar_type != EntryType::Symlink {
         return Err(Error::TypeMismatch {
@@ -932,16 +919,16 @@ fn extract_symlink(
             actual: tar_target_str.to_string(),
         });
     }
-    if let Some(dest) = dest {
+    if let Some(dest) = ctx.dest {
         let final_path = build_dest_path(dest, &s.path)?;
         if let Some(parent) = final_path.parent() {
             create_dir_all_beneath(dest, parent)?;
         }
-        let tmp = tmp_sibling(&final_path, tmp_tag, counter);
+        let tmp = tmp_sibling(&final_path, ctx.tmp_tag, counter);
         // No pre-unlink: see the matching comment in extract_hardlink.
         std::os::unix::fs::symlink(&s.target, &tmp)
             .map_err(|e| translate_stale_tmp(&tmp, e))?;
-        guard.stage_with(tmp, final_path, conflict);
+        guard.stage_with(tmp, final_path, ctx.conflict);
     }
     Ok(())
 }
