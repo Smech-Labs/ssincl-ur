@@ -176,19 +176,29 @@ fn deterministic_signature_for_same_key_and_message() {
 }
 
 #[test]
-fn known_test_vector_stable() {
-    let sk = PrivateKey::from_bytes([0u8; 32]);
-    let pk = sk.public_key();
-    let mut m = variant(0);
-    m.signature.public_key = encode_pubkey(&pk);
-    let sig = sign(&sk, &m);
-    let hex = sig.to_hex();
-    assert_eq!(hex.len(), 128, "ed25519 sig is 64 bytes -> 128 hex chars");
-    let again = sign(&sk, &m);
-    assert_eq!(sig, again);
-    let parsed = Signature::from_hex(&hex).unwrap();
-    m.signature.value = sig.to_hex();
-    verify(&pk, &m, &parsed).unwrap();
+fn rfc8032_seeds_derive_and_sign_byte_exact() {
+    // Seeds are RFC 8032 section 7.1; expected signatures come from the corpus.
+    let valid = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../test-corpus/signatures/valid");
+    let vectors = [
+        (
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "01-rfc8032-test1",
+        ),
+        (
+            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "02-rfc8032-test2",
+        ),
+    ];
+    for (seed, pubkey, stem) in vectors {
+        let sk = PrivateKey::from_seed_hex(seed).unwrap();
+        assert_eq!(encode_pubkey(&sk.public_key()), pubkey, "{stem}");
+        let msg = std::fs::read(valid.join(format!("{stem}.msg"))).unwrap();
+        let want = std::fs::read(valid.join(format!("{stem}.sig"))).unwrap();
+        assert_eq!(pkg_sign::sign_bytes(&sk, &msg).as_bytes()[..], want[..], "{stem}");
+    }
 }
 
 // ---- negative cases: signature corruption ----
