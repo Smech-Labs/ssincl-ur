@@ -147,6 +147,16 @@ fn roundtrip_one_manifest_one_blob() {
 }
 
 #[test]
+fn into_closure_hands_over_what_was_written() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let closure = read_bundle(Cursor::new(&bytes)).unwrap().into_closure();
+    assert_eq!(closure.manifests.len(), 1);
+    assert_eq!(pkg_format::canonical_bytes(&closure.manifests[0]), pkg_format::canonical_bytes(&m));
+    assert_eq!(closure.data_blobs.len(), 1);
+    assert_eq!(closure.data_blobs.get(&sha256_of(&blob)), Some(&blob));
+}
+
+#[test]
 fn manifests_order_is_deterministic() {
     // Build a closure with two manifests; reader should expose them in
     // canonical-path-sorted order.

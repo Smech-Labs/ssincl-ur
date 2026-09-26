@@ -502,6 +502,14 @@ impl<R: Read> BundleReader<R> {
         }
     }
 
+    /// The verified closure, moved out of the reader without a copy.
+    pub fn into_closure(self) -> Closure {
+        Closure {
+            manifests: self.manifests,
+            data_blobs: self.blobs,
+        }
+    }
+
     /// Borrow the frozen TUF snapshot carried by the bundle.
     pub fn tuf_snapshot(&self) -> &TufSnapshot {
         &self.tuf_snapshot
