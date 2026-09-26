@@ -585,10 +585,9 @@ impl CleanupGuard {
         let mut rest = std::mem::take(&mut self.staged).into_iter();
         while let Some(s) = rest.next() {
             if let Err(source) = std::fs::rename(&s.tmp, &s.final_path) {
-                // The untried entries go back into self.staged so the
-                // still-armed Drop unlinks their tmps. The failing
-                // entry is not among them: its tmp may or may not
-                // survive, depending on what rename(2) is reporting.
+                // A failed rename(2) leaves its source in place; the
+                // untried entries go back to self.staged for Drop.
+                let _ = std::fs::remove_file(&s.tmp);
                 self.staged = rest.collect();
                 return Err(Error::ExtractCommitFailed {
                     target: s.final_path,
@@ -730,8 +729,6 @@ mod cleanup_guard_tests {
         assert!(final_a.exists(), "the pre-failure commit must remain");
         // The unstarted third entry's tmp is unlinked by guard Drop.
         assert!(!tmp_c.exists(), "remaining tmps must be cleaned");
-        // The failed entry's tmp may or may not be present depending
-        // on rename(2) semantics; we don't assert either way.
-        let _ = tmp_b;
+        assert!(!tmp_b.exists(), "the failed rename's tmp must be cleaned");
     }
 }
