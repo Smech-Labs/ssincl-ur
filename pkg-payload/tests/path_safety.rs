@@ -313,3 +313,34 @@ fn directory_entry_refuses_symlink_in_the_way() {
     );
     assert!(!outside.path().join("sub").exists());
 }
+
+#[test]
+fn writer_names_a_missing_staging_file() {
+    let staging = tempdir().unwrap();
+    let manifest = make_manifest(vec![regular("/usr/bin/absent", 0o755, b"x")]);
+    let err = write_payload(staging.path(), &manifest, Vec::new()).unwrap_err();
+    assert!(matches!(err, Error::IoAt { op: "open", .. }), "{err:?}");
+    assert!(err.to_string().contains("usr/bin/absent"), "{err}");
+}
+
+#[test]
+fn extract_names_the_directory_it_could_not_create() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[("/usr/bin/x", b"x")]);
+    let mut manifest = make_manifest(vec![regular("/usr/bin/x", 0o755, b"x")]);
+    let mut buf = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+
+    let dest = tempdir().unwrap();
+    let usr = dest.path().join("usr");
+    std::fs::create_dir(&usr).unwrap();
+    std::fs::set_permissions(&usr, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    let err = open(&buf[..], &manifest).extract_to(dest.path()).unwrap_err();
+    std::fs::set_permissions(&usr, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(matches!(err, Error::IoAt { op: "mkdir", ref path, .. } if *path == usr.join("bin")), "{err:?}");
+    assert!(err.to_string().contains("usr/bin"), "{err}");
+}

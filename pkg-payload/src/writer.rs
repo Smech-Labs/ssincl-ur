@@ -5,6 +5,7 @@ use pkg_format::{FileEntry, Manifest};
 use tar::{EntryType, Header};
 
 use crate::Error;
+use crate::error::io_at;
 use crate::path::manifest_to_relative;
 
 /// Fixed multithreaded-zstd framing. Pinned (not left at zstd's auto
@@ -99,8 +100,8 @@ fn write_regular<W: Write>(
     r: &pkg_format::RegularFile,
 ) -> Result<(), Error> {
     let src = staging.join(rel);
-    let mut f = std::fs::File::open(&src)?;
-    let metadata = f.metadata()?;
+    let mut f = std::fs::File::open(&src).map_err(io_at("open", &src))?;
+    let metadata = f.metadata().map_err(io_at("stat", &src))?;
     if metadata.len() != r.size {
         return Err(Error::StagingSizeMismatch {
             path: r.path.clone(),

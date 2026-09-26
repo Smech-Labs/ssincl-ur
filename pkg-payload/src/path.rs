@@ -2,6 +2,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::Error;
+use crate::error::io_at;
 
 pub fn manifest_to_relative(manifest_path: &str) -> Result<&str, Error> {
     if !manifest_path.starts_with('/') {
@@ -124,7 +125,7 @@ pub fn create_dir_all_beneath(dest: &Path, dir: &Path) -> Result<(), Error> {
                 let made = std::fs::DirBuilder::new().mode(0o755).create(&cur);
                 settle_created_dir(&cur, made)?;
             }
-            Err(e) => return Err(Error::Io(e)),
+            Err(e) => return Err(io_at("stat", &cur)(e)),
         }
     }
     Ok(())
@@ -137,13 +138,13 @@ fn settle_created_dir(cur: &Path, made: std::io::Result<()>) -> Result<(), Error
     match made {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if std::fs::symlink_metadata(cur)?.file_type().is_dir() {
+            if std::fs::symlink_metadata(cur).map_err(io_at("stat", cur))?.file_type().is_dir() {
                 Ok(())
             } else {
                 Err(Error::UnsafePathComponent { path: cur.to_path_buf() })
             }
         }
-        Err(e) => Err(Error::Io(e)),
+        Err(e) => Err(io_at("mkdir", cur)(e)),
     }
 }
 
@@ -258,7 +259,12 @@ mod tests {
     fn settle_passes_other_mkdir_errors_through() {
         let denied = Err(std::io::ErrorKind::PermissionDenied.into());
         let err = settle_created_dir(Path::new("/nonexistent"), denied).unwrap_err();
-        assert!(matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied));
+        assert!(
+            matches!(err, Error::IoAt { op: "mkdir", ref path, ref source }
+                if path == Path::new("/nonexistent")
+                    && source.kind() == std::io::ErrorKind::PermissionDenied),
+            "{err:?}"
+        );
     }
 
     #[test]

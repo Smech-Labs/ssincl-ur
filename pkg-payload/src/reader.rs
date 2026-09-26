@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use tar::EntryType;
 
 use crate::Error;
+use crate::error::io_at;
 use crate::outer::OuterHasher;
 use crate::path::{
     backup_sibling, build_dest_path, create_dir_all_beneath, manifest_to_relative,
@@ -67,7 +68,7 @@ impl<'m, R: Read> PayloadReader<'m, R> {
         let reader = self.reader.take().ok_or_else(|| {
             Error::Io(std::io::Error::other("PayloadReader already consumed"))
         })?;
-        std::fs::create_dir_all(dest)?;
+        std::fs::create_dir_all(dest).map_err(io_at("create", dest))?;
         // Strict: a symlink must never silently lose to an existing dir.
         let pending = process(
             reader,
@@ -100,7 +101,7 @@ impl<'m, R: Read> PayloadReader<'m, R> {
         let reader = self.reader.take().ok_or_else(|| {
             Error::Io(std::io::Error::other("PayloadReader already consumed"))
         })?;
-        std::fs::create_dir_all(dest)?;
+        std::fs::create_dir_all(dest).map_err(io_at("create", dest))?;
         process(reader, self.manifest, Some(dest), fsync, conflict)
     }
 
@@ -124,7 +125,8 @@ pub fn apply_pending_dir_chmods(dirs: &[(PathBuf, u32)]) -> Result<(), Error> {
     });
     for i in indices {
         let (path, mode) = &dirs[i];
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode))
+            .map_err(io_at("chmod", path))?;
     }
     Ok(())
 }
@@ -775,8 +777,8 @@ fn extract_regular<R: Read>(
                 });
             }
             hasher.update(chunk);
-            if let Some((_, _, f)) = tmp_state.as_mut() {
-                f.write_all(chunk)?;
+            if let Some((tmp, _, f)) = tmp_state.as_mut() {
+                f.write_all(chunk).map_err(io_at("write", tmp))?;
             }
         }
         if copied != r.size {
@@ -802,10 +804,11 @@ fn extract_regular<R: Read>(
             let staged = match tmp_state {
                 Some((tmp, final_path, f)) => {
                     if fsync == Fsync::Each {
-                        f.sync_all()?;
+                        f.sync_all().map_err(io_at("fsync", &tmp))?;
                     }
                     drop(f);
-                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(r.mode))?;
+                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(r.mode))
+                        .map_err(io_at("chmod", &tmp))?;
                     guard.stage(tmp.clone(), final_path);
                     Some(tmp)
                 }
@@ -1019,14 +1022,14 @@ fn extract_directory(
 /// typed `StalePayloadTmp` variant. Every extract_X path stages
 /// through a sibling `*.pkg-payload-tmp.<n>` and would otherwise
 /// hand the operator a generic `Error::Io(AlreadyExists)` with no
-/// guidance. Other io::Errors propagate unchanged.
+/// guidance. Other io::Errors carry the tmp path.
 fn translate_stale_tmp(tmp: &Path, e: std::io::Error) -> Error {
     if e.kind() == std::io::ErrorKind::AlreadyExists {
         Error::StalePayloadTmp {
             path: tmp.to_path_buf(),
         }
     } else {
-        Error::Io(e)
+        io_at("stage", tmp)(e)
     }
 }
 

@@ -1,10 +1,13 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("io error: {0}")]
     Io(#[from] io::Error),
+
+    #[error("{op} {path:?}: {source}")]
+    IoAt { op: &'static str, path: PathBuf, #[source] source: io::Error },
 
     #[error("manifest path {0:?} is not absolute or is empty")]
     InvalidManifestPath(String),
@@ -124,4 +127,8 @@ pub enum Error {
 
     #[error("malformed tar extension header: {0}")]
     MalformedTarMetadata(&'static str),
+}
+
+pub(crate) fn io_at<'a>(op: &'static str, path: &'a Path) -> impl FnOnce(io::Error) -> Error + 'a {
+    move |source| Error::IoAt { op, path: path.to_path_buf(), source }
 }
