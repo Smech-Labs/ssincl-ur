@@ -2,8 +2,22 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-fuzz.md"
 progress_pct = 75
-last_updated = "2026-09-24"
+last_updated = "2026-09-26"
 notes = """
+2026-09-26: four more pkg-tuf harnesses, from the 2026-09-24 pkg-tuf
+review (TESTS T3): pkg-tuf-parse-{timestamp,snapshot,targets} call
+Signed::<T>::parse and, on Ok, signing_bytes (for targets that walks
+the opaque TargetFile.custom through the canonical-JSON encoder);
+pkg-tuf-parse-target-map calls parse_target_map. Seeds: symlinks into
+test-corpus/tuf for the role files, plain files for a custom-heavy
+targets envelope and the target-map shapes (test-corpus has none).
+Schedule entries added, 24h/week afl like the rest.
+One 10-minute run each under libFuzzer + ASAN (cargo-fuzz, system
+rustc 1.98.1 with RUSTC_BOOTSTRAP=1, which ships the asan runtime):
+8.7M-11.6M execs per target, 1906-2461 edges, 0 crashes, 0 leaks.
+Throwaway cargo-fuzz project, not committed; the committed harnesses
+are bolero as before.
+
 2026-09-24: schedule and seed gaps closed; pkg-tar harness added.
 
   ci/schedule.toml had entries for only the first five harnesses. Added
@@ -233,6 +247,8 @@ MVP checklist (docs/components/test-fuzz.md):
   [x] harness for pkg-sign::decode_pubkey
   [x] harness for pkg-sign::Signature::from_hex
   [x] harness for pkg-tuf::Signed::<Root>::parse
+  [x] harnesses for pkg-tuf::Signed::<Timestamp|Snapshot|Targets>::parse
+      and pkg-tuf::parse_target_map
   [x] harness for pkg-payload::open
   [x] harness for pkg-format::index::decode
   [x] harness for pkg-format::provenance::{parse_record, parse_stub}

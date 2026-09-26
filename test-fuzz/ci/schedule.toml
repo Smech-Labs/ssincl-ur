@@ -64,6 +64,46 @@ max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_tuf::Signed::<Root>::parse on TUF root metadata bytes (parser only; signature verification is a separate slow path)."
 
 [[harness]]
+id              = "pkg-tuf-parse-timestamp"
+crate           = "harnesses/pkg-tuf-parse-timestamp"
+target          = "parse_timestamp"
+seed_corpus     = "harnesses/pkg-tuf-parse-timestamp/seed_corpus/parse_timestamp"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_tuf::Signed::<Timestamp>::parse, then signing_bytes on Ok. The one TUF parse that runs on unauthenticated bytes before any signature check."
+
+[[harness]]
+id              = "pkg-tuf-parse-snapshot"
+crate           = "harnesses/pkg-tuf-parse-snapshot"
+target          = "parse_snapshot"
+seed_corpus     = "harnesses/pkg-tuf-parse-snapshot/seed_corpus/parse_snapshot"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_tuf::Signed::<Snapshot>::parse, then signing_bytes on Ok."
+
+[[harness]]
+id              = "pkg-tuf-parse-targets"
+crate           = "harnesses/pkg-tuf-parse-targets"
+target          = "parse_targets"
+seed_corpus     = "harnesses/pkg-tuf-parse-targets/seed_corpus/parse_targets"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_tuf::Signed::<Targets>::parse, then signing_bytes on Ok; signing_bytes re-encodes the opaque TargetFile.custom through the canonical-JSON encoder."
+
+[[harness]]
+id              = "pkg-tuf-parse-target-map"
+crate           = "harnesses/pkg-tuf-parse-target-map"
+target          = "parse_target_map"
+seed_corpus     = "harnesses/pkg-tuf-parse-target-map/seed_corpus/parse_target_map"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_tuf::parse_target_map on current.json / archive.json bytes (hash-pinned in production; fuzzed as a parser anyway)."
+
+[[harness]]
 id              = "pkg-payload-open"
 crate           = "harnesses/pkg-payload-open"
 target          = "open_payload"
