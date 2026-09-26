@@ -360,13 +360,8 @@ impl TufClient {
     /// `1.root.json` bytes (which the constructor parses + self-
     /// verifies) when that is more convenient.
     pub fn new(base_url: impl Into<String>, root: Root) -> Result<Self, Error> {
-        let mut url: String = base_url.into();
-        validate_base_url(&url)?;
-        while url.ends_with('/') {
-            url.pop();
-        }
         Ok(Self {
-            base_url: url,
+            base_url: crate::normalize_base_url(base_url)?,
             root,
             metadata_max_bytes: DEFAULT_METADATA_MAX_BYTES,
             target_max_bytes: DEFAULT_MAX_BYTES,
@@ -1186,17 +1181,6 @@ impl TufClient {
     }
 }
 
-fn validate_base_url(url: &str) -> Result<(), Error> {
-    if url.starts_with("http://") || url.starts_with("https://") {
-        Ok(())
-    } else {
-        Err(Error::InvalidBaseUrl(
-            url.to_string(),
-            "base_url must use http:// or https://",
-        ))
-    }
-}
-
 /// Percent-encode a TUF target key for use as an HTTP URL path.
 ///
 /// Target keys carry the subpkg path as produced by
@@ -1250,8 +1234,7 @@ fn encode_target_key_for_url(key: &str) -> String {
 /// internal consistency, never identity). Capped at
 /// [`DEFAULT_METADATA_MAX_BYTES`].
 pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error> {
-    validate_base_url(base_url)?;
-    let base = base_url.trim_end_matches('/');
+    let base = crate::normalize_base_url(base_url)?;
     let url = format!("{base}/metadata/1.root.json");
     let agent = crate::build_agent(DEFAULT_READ_TIMEOUT_SECS);
     let mut reader = http_get_streaming(&agent, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF)?;

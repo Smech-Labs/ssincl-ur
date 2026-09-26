@@ -205,13 +205,8 @@ pub struct HttpStore {
 
 impl HttpStore {
     pub fn new(base_url: impl Into<String>) -> Result<Self, Error> {
-        let mut url: String = base_url.into();
-        validate_base_url(&url)?;
-        while url.ends_with('/') {
-            url.pop();
-        }
         Ok(Self {
-            base_url: url,
+            base_url: normalize_base_url(base_url)?,
             max_bytes: DEFAULT_MAX_BYTES,
             read_timeout_secs: DEFAULT_READ_TIMEOUT_SECS,
             retries: DEFAULT_RETRIES,
@@ -440,15 +435,16 @@ pub fn fetch_to<P: AsRef<std::path::Path>>(
     Ok(total)
 }
 
-fn validate_base_url(url: &str) -> Result<(), Error> {
-    if url.starts_with("http://") || url.starts_with("https://") {
-        Ok(())
-    } else {
-        Err(Error::InvalidBaseUrl(
-            url.to_string(),
+/// An http(s) base URL without its trailing slashes.
+pub(crate) fn normalize_base_url(url: impl Into<String>) -> Result<String, Error> {
+    let url: String = url.into();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(Error::InvalidBaseUrl(
+            url,
             "base_url must use http:// or https://",
-        ))
+        ));
     }
+    Ok(url.trim_end_matches('/').to_string())
 }
 
 #[cfg(test)]
