@@ -1056,6 +1056,34 @@ fn gnu_long_name_over_the_path_limit_is_refused() {
     }
 }
 
+// With max_total_bytes 0 and one entry the budget is 2 * 6656 bytes; a
+// long-name header, its body and the entry header must fit it exactly.
+#[test]
+fn stream_budget_is_exact_at_the_boundary() {
+    let opts = ReadOptions { max_total_bytes: 0, max_entries: 1, ..ReadOptions::defaults() };
+    let at = build_tar_with_gnu_long_name(2 * 6656 - 2 * 512);
+    assert!(
+        matches!(read_bundle_with(Cursor::new(at), &opts), Err(Error::PathTooLong { .. })),
+        "a stream of exactly the budget must reach the entry"
+    );
+    let over = build_tar_with_gnu_long_name(2 * 6656 - 2 * 512 + 1);
+    assert!(
+        matches!(read_bundle_with(Cursor::new(over), &opts), Err(Error::StreamTooLarge { .. })),
+        "one block past the budget must be refused"
+    );
+}
+
+#[test]
+fn path_limit_is_exact_at_the_boundary() {
+    let at = build_tar_with_gnu_long_name(4096);
+    assert!(
+        matches!(read_bundle(Cursor::new(at)), Err(Error::UnknownTarEntry { .. })),
+        "a 4096-byte path passes the length check"
+    );
+    let over = build_tar_with_gnu_long_name(4097);
+    assert!(matches!(read_bundle(Cursor::new(over)), Err(Error::PathTooLong { .. })));
+}
+
 #[test]
 fn total_declared_bytes_exceeding_cap_is_rejected() {
     // Three legit-shaped metadata entries of 4 KiB each = 12 KiB.
