@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::Path;
 
-use autobuilder_deps::{Error, RecipeName, load, read_recipe_toml, recipe_ref_from_dir};
+use autobuilder_deps::{Error, RecipeName, load, recipe_ref_from_dir};
 use tempfile::TempDir;
 
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -833,36 +833,6 @@ required_in_closure = "filesystem"
     );
     let reg = load(root).expect("an empty registry loads");
     assert!(reg.recipes.is_empty());
-}
-
-#[test]
-fn read_recipe_toml_reads_one_recipe_without_a_registry() {
-    let td = TempDir::new().unwrap();
-    write_recipe(td.path(), "zlib", "1.3.1", SHA_A, "");
-    let r = read_recipe_toml(&td.path().join("recipes/zlib")).unwrap();
-    assert_eq!(r.recipe.name, "zlib");
-    assert_eq!(r.recipe.version, "1.3.1");
-}
-
-#[test]
-fn read_recipe_toml_names_the_missing_file() {
-    let td = TempDir::new().unwrap();
-    match read_recipe_toml(td.path()) {
-        Err(Error::RecipeTomlMissing { path }) => {
-            assert_eq!(Path::new(&path), td.path().join("recipe.toml"));
-        }
-        other => panic!("{other:?}"),
-    }
-}
-
-#[test]
-fn read_recipe_toml_reports_a_malformed_file_as_parse() {
-    let td = TempDir::new().unwrap();
-    write(&td.path().join("recipe.toml"), "[recipe\nname = ");
-    match read_recipe_toml(td.path()) {
-        Err(Error::Parse { path, .. }) => assert!(path.ends_with("recipe.toml"), "{path}"),
-        other => panic!("{other:?}"),
-    }
 }
 
 #[test]

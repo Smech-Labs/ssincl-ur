@@ -2,9 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use autobuilder_core::{
-    BuildDeps as CoreBuildDeps, RecipeToml as CoreRecipeToml, UpstreamTree, parse_recipe,
-};
+use autobuilder_core::UpstreamTree;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -31,67 +29,6 @@ impl From<String> for RecipeName {
 impl From<&str> for RecipeName {
     fn from(s: &str) -> Self {
         RecipeName(s.to_string())
-    }
-}
-
-/// autobuilder-deps' view of a parsed `recipe.toml` -- a recipe's
-/// identity card plus the build-deps block the DAG needs.
-///
-/// The unified parser lives in autobuilder-core
-/// ([`autobuilder_core::RecipeToml`]); this struct is the slice
-/// `autobuilder-deps` consumes, projected at load time. Other
-/// tables (`[[source]]`, `[[patch]]`, `[env]`, ...) are reachable
-/// via the same parse through `UpstreamTree::load`.
-#[derive(Debug, Clone)]
-pub struct RecipeToml {
-    pub recipe: RecipeHeader,
-    pub build_deps: RecipeBuildDeps,
-}
-
-#[derive(Debug, Clone)]
-pub struct RecipeHeader {
-    pub name: String,
-    pub version: String,
-    pub release: u64,
-    pub description: String,
-    /// SPDX license expression. Required: a recipe whose
-    /// `recipe.toml` omits this field (or sets it to an empty
-    /// string) is rejected by the parser. autobuilder-license
-    /// still scans the source tree on every build and may emit a
-    /// refinement proposal, but the recipe must declare
-    /// *something* up front so unlicensed stubs cannot enter the
-    /// canonical tree.
-    pub license_hint: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct RecipeBuildDeps {
-    pub needed: Vec<String>,
-    pub host_only: Vec<String>,
-}
-
-impl From<CoreRecipeToml> for RecipeToml {
-    fn from(r: CoreRecipeToml) -> Self {
-        let core_release: u64 = r.recipe.release.into();
-        RecipeToml {
-            recipe: RecipeHeader {
-                name: r.recipe.name,
-                version: r.recipe.version,
-                release: core_release,
-                description: r.recipe.description,
-                license_hint: r.recipe.license_hint,
-            },
-            build_deps: RecipeBuildDeps::from(r.build_deps),
-        }
-    }
-}
-
-impl From<CoreBuildDeps> for RecipeBuildDeps {
-    fn from(b: CoreBuildDeps) -> Self {
-        RecipeBuildDeps {
-            needed: b.needed,
-            host_only: b.host_only,
-        }
     }
 }
 
@@ -200,25 +137,6 @@ pub struct ManifestRef {
 /// resolver entirely.
 pub trait ClosureResolver {
     fn resolve(&self, name: &RecipeName) -> Result<Vec<ManifestRef>, Error>;
-}
-
-/// Load and parse `<recipe_dir>/recipe.toml`.
-///
-/// Public so external tools (a recipe linter, a scratch-build
-/// driver in the dispatcher) can read a recipe's identity card
-/// without going through the full [`load`] registry walk.
-///
-/// Delegates parsing to the unified autobuilder-core parser, then
-/// projects to autobuilder-deps' identity-card view.
-pub fn read_recipe_toml(recipe_dir: &Path) -> Result<RecipeToml, Error> {
-    let p = recipe_dir.join("recipe.toml");
-    if !p.exists() {
-        return Err(Error::RecipeTomlMissing {
-            path: p.display().to_string(),
-        });
-    }
-    let parsed = parse_recipe(recipe_dir).map_err(|e| map_core_error(e, &p))?;
-    Ok(RecipeToml::from(parsed))
 }
 
 /// Map autobuilder-core's error shapes onto autobuilder-deps' own
