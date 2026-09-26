@@ -4,6 +4,29 @@ spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
 last_updated = "2026-09-26"
 notes = """
+2026-09-26 (review close-out): the 2026-09-25 review is done except
+FIX-8 and the MetadataNotFound half of FIX-7. TST-1..4: role-cache hit,
+roll and rollback; the reject side of every size cap; non-404 failures
+(StaticServer.fail_with); no-sha256 targets. FIX-1 + SIM-4: a cached
+timestamp floor is bound to the timestamp role's keyids (CACHE_SCHEMA
+2, usable_entry). A key-changing rotation or a repo recreated at the
+same URL is a miss, not a permanent "timestamp rollback", and
+timestamp_floor_reset is gone. FIX-3: a tampered target is
+Sha256Mismatch/BodyTooLarge, not Io, so pkg-cli no longer answers it
+from stale cache as "unreachable". FIX-5: the 60s timeout is
+DEFAULT_CONNECT_TIMEOUT_SECS; the with_read_timeout_secs setters are
+gone. SIM-1: unused public API removed; VerifyingReader,
+snapshot_sha256 and CACHE_SCHEMA are crate-only. SEC-3: VerifyingReader
+repeats a failure on every later read. Also FIX-4/6/7(message)/9,
+SIM-2/3/5/6/7/8/9/10/11. Tests 110; coverage 95.23% lines (tuf_client
+93.75%); clippy and cargo doc clean.
+Not done, needs other lanes or approval: FIX-7's MetadataNotFound
+variant would turn pkg-cli's survivable 404 in the target enumeration
+(common/mod.rs) into a hard error, so pkg-cli must match it first.
+FIX-8: docs/components/pkg-fetch-blob.md still does not exist; `spec`
+keeps pointing at it rather than at a page that is not this spec.
+Writing it needs maintainer approval (docs/ is shared).
+
 2026-09-26 (review 2026-09-25, SEC-1, SEC-2, FIX-2): the release-gate
 MAJOR is closed. SEC-1 (d4349bdb): the root floor and root expiry moved
 into update_root, before the walk is memoized, so the cached path
@@ -21,7 +44,6 @@ cargo-mutants on update_root|fetch_target_cached: 17, 14 caught,
 (== is equivalent; >= needs a 1024-hop fixture).
 Open, out of lane, for pkg-cli: persist the root the walk ends on as
 the anchor, so a withheld hop cannot drop a client back to v1 at all.
-Rest of the review (FIX-1,3-9, SIM-*, TST-*, SEC-3) still open.
 
 2026-09-24: TUF 5.3.11 fast-forward recovery. update_root rebases the
 caller's floor onto the newest root: a role whose keys a followed
