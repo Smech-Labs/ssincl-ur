@@ -1020,7 +1020,7 @@ fn extract_directory(
 
 /// Map an `AlreadyExists` io::Error from the staging step to the
 /// typed `StalePayloadTmp` variant. Every extract_X path stages
-/// through a sibling `*.pkg-payload-tmp.<n>` and would otherwise
+/// through a sibling `*.pkg-payload-tmp.<tag>.<n>` and would otherwise
 /// hand the operator a generic `Error::Io(AlreadyExists)` with no
 /// guidance. Other io::Errors carry the tmp path.
 fn translate_stale_tmp(tmp: &Path, e: std::io::Error) -> Error {

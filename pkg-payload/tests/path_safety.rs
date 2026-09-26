@@ -133,9 +133,7 @@ fn root_directory_entry_round_trips() {
     // of `/` so other packages can rely on it existing with a
     // specific mode. The writer skips it (the dest root materializes
     // `/` implicitly) and the reader pre-marks it as seen so the
-    // strict tar/manifest correspondence check passes. Without
-    // this, extracting filesystem-3.18 errors with
-    // "manifest path "/" is not absolute or is empty".
+    // strict tar/manifest correspondence check passes.
     let staging = tempdir().unwrap();
     populate_staging(staging.path(), &[]);
     let mut manifest = make_manifest(vec![common::directory("/", 0o555)]);
@@ -343,4 +341,11 @@ fn extract_names_the_directory_it_could_not_create() {
     std::fs::set_permissions(&usr, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     assert!(matches!(err, Error::IoAt { op: "mkdir", ref path, .. } if *path == usr.join("bin")), "{err:?}");
     assert!(err.to_string().contains("usr/bin"), "{err}");
+}
+
+#[test]
+fn invalid_manifest_path_message_names_the_rule() {
+    let msg = Error::InvalidManifestPath("/usr/lib/".into()).to_string();
+    assert!(msg.contains("canonical") && msg.contains("trailing '/'"), "{msg}");
+    assert!(!msg.contains("not absolute or is empty"), "{msg}");
 }

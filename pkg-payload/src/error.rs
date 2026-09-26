@@ -9,7 +9,10 @@ pub enum Error {
     #[error("{op} {path:?}: {source}")]
     IoAt { op: &'static str, path: PathBuf, #[source] source: io::Error },
 
-    #[error("manifest path {0:?} is not absolute or is empty")]
+    #[error(
+        "manifest path {0:?} is not canonical: absolute, UTF-8, no empty or '.' segments, \
+         no trailing '/', and '/' only for a directory"
+    )]
     InvalidManifestPath(String),
 
     #[error("path traversal attempt in manifest path {0:?}")]
@@ -78,7 +81,7 @@ pub enum Error {
     #[error("hardlink entry {path:?} -> {target:?}: target appeared after the hardlink in the tar (out-of-order)")]
     HardlinkOutOfOrder { path: String, target: String },
 
-    /// A leftover `*.pkg-payload-tmp.<n>` from a prior crashed
+    /// A leftover `*.pkg-payload-tmp.<tag>.<n>` from a prior crashed
     /// extract_to call blocked the current call's staging step.
     /// All three extract paths (regular file, symlink, hardlink)
     /// stage to a sibling tmp and rename onto the final path; if
