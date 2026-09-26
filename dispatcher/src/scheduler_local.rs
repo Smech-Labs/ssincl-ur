@@ -272,11 +272,11 @@ impl LocalScheduler {
         // Validate by reading recipe.toml; fail fast if missing /
         // malformed so the operator sees the error on dispatch, not
         // post hoc from a failed worker.
-        let recipe_toml = autobuilder_deps::read_recipe_toml(&recipe_path)
-            .map_err(|e| Error::ConfigInvalid {
+        let recipe = autobuilder_deps::recipe_ref_from_dir(&recipe_path).map_err(|e| {
+            Error::ConfigInvalid {
                 message: format!("scratch dispatch: {e}"),
-            })?;
-        let recipe_name = RecipeName::from(recipe_toml.recipe.name.as_str());
+            }
+        })?;
 
         // Validate the stage repo is configured. The worker also
         // checks, but again -- fail fast.
@@ -320,7 +320,7 @@ impl LocalScheduler {
         let job = Job {
             id: mint_job_id(),
             run_id: run_id.clone(),
-            recipe: recipe_name,
+            recipe: RecipeName::from(recipe.name.as_str()),
             kind: JobKind::Build,
             state: JobState::Pending,
             started_at: None,
@@ -329,8 +329,8 @@ impl LocalScheduler {
             artifacts: Vec::new(),
             log_path: None,
             failure_kind: None,
-            version: recipe_toml.recipe.version.clone(),
-            release: recipe_toml.recipe.release,
+            version: recipe.version,
+            release: recipe.release,
             check: None,
         };
         self.state.create_job(&job)?;

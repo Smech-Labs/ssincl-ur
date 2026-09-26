@@ -2562,7 +2562,7 @@ async fn list_registry_recipes_rejects_recipe_with_missing_license() {
     // 500 with a message naming the offending file so an
     // operator (or the web UI) can find and fix it. Mirrors the
     // hard-required constraint in
-    // autobuilder_deps::read_recipe_toml; a stub without a
+    // autobuilder_deps::recipe_ref_from_dir; a stub without a
     // license cannot quietly sit in a registry.
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");

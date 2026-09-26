@@ -237,9 +237,11 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
                 }
             })?
         }
-        Some(recipe_path) => {
-            build_scratch_recipe_ref(&std::path::PathBuf::from(recipe_path))?
-        }
+        // No registry in the scratch path, so no pin cross-checks.
+        Some(recipe_path) => autobuilder_deps::recipe_ref_from_dir(Path::new(recipe_path))
+            .map_err(|e| Error::Publish {
+                message: format!("scratch: {e}"),
+            })?,
     };
     let recipe_ref = &recipe_owned;
 
@@ -578,59 +580,6 @@ fn build_manifest_and_payload(
     };
 
     Ok((artifact, manifest_bytes, payload_bytes))
-}
-
-/// Build an owned `RecipeRef` for scratch dispatch from a recipe
-/// directory on disk. Reads `recipe.toml` for identity + build_deps,
-/// and `autobuilder_core::UpstreamTree::load` for the source tree the
-/// pipeline consumes.
-///
-/// No cross-checks against a registry pin (there is no registry
-/// in the scratch path). The recipe must declare its own n-v-r in
-/// `recipe.toml`; everything else flows from there.
-fn build_scratch_recipe_ref(
-    recipe_dir: &Path,
-) -> Result<autobuilder_deps::RecipeRef, Error> {
-    use autobuilder_deps::{RecipeName, RecipeRef, read_recipe_toml};
-
-    let recipe_toml = read_recipe_toml(recipe_dir).map_err(|e| Error::Publish {
-        message: format!("scratch: {e}"),
-    })?;
-
-    let tree = autobuilder_core::UpstreamTree::load(recipe_dir).map_err(|e| {
-        Error::Publish {
-            message: format!("scratch: load UpstreamTree at {}: {e}", recipe_dir.display()),
-        }
-    })?;
-    if tree.sources.sources.is_empty() {
-        return Err(Error::Publish {
-            message: format!(
-                "scratch: recipe at {} declares no sources",
-                recipe_dir.display()
-            ),
-        });
-    }
-    let primary_sha = tree.sources.sources[0].sha256.clone();
-
-    Ok(RecipeRef {
-        name: RecipeName::from(recipe_toml.recipe.name.as_str()),
-        version: recipe_toml.recipe.version,
-        release: recipe_toml.recipe.release,
-        sha256: primary_sha,
-        tree,
-        build_deps_needed: recipe_toml
-            .build_deps
-            .needed
-            .iter()
-            .map(|s| RecipeName::from(s.as_str()))
-            .collect(),
-        build_deps_host_only: recipe_toml
-            .build_deps
-            .host_only
-            .iter()
-            .map(|s| RecipeName::from(s.as_str()))
-            .collect(),
-    })
 }
 
 /// Invoke `autobuilder_core::pipeline::run` end-to-end against the
