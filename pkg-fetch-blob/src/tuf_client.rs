@@ -991,6 +991,13 @@ impl TufClient {
             })?
             .clone();
         let legacy = format!("{}/{}", self.base_url, encode_target_key_for_url(key));
+        // Known from signed metadata, so refused before any request.
+        if target.length > self.target_max_bytes {
+            return Err(Error::BodyTooLarge {
+                url: legacy,
+                limit: self.target_max_bytes,
+            });
+        }
         let get = |url: &str| {
             http_get_streaming(self.agent(), url, self.retries, self.retry_backoff)
         };
@@ -1015,12 +1022,6 @@ impl TufClient {
             None => (legacy.clone(), get(&legacy)?),
         };
         let cap = target.length;
-        if cap > self.target_max_bytes {
-            return Err(Error::BodyTooLarge {
-                url,
-                limit: self.target_max_bytes,
-            });
-        }
         // VerifyingReader's `max_bytes` is a hard cap; we use the
         // target's length so a body longer than promised surfaces
         // as BodyTooLarge.

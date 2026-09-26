@@ -1840,6 +1840,7 @@ fn a_target_declared_over_the_cap_is_refused() {
         .with_target_max_bytes(len - 1);
     let view = capped.refresh().unwrap();
     let cur = current_of(&capped, &view);
+    server.take_hits();
     let err = match capped.open_mapped_target(&cur, CUR, &key) {
         Ok(_) => panic!("a target declared over the cap must be refused"),
         Err(e) => e,
@@ -1847,7 +1848,7 @@ fn a_target_declared_over_the_cap_is_refused() {
     assert!(
         matches!(err, pkg_fetch_blob::Error::BodyTooLarge { limit, .. } if limit == len - 1),
         "{err:?}"
-    );
+    );    assert!(server.take_hits().is_empty(), "refused before any request");
 }
 
 // A body longer than its signed length is cut off at the length, not read to
