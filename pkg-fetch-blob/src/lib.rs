@@ -55,7 +55,7 @@ pub use tuf_client::{
     TufView, fetch_trust_root,
 };
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::time::Duration;
 
 pub use error::Error;
@@ -375,19 +375,11 @@ pub fn fetch_to<P: AsRef<std::path::Path>>(
         source: e,
     })?;
     let mut total: u64 = 0;
+    // io::copy propagates the final read's InvalidData, so a mismatch
+    // aborts inside the closure, before the rename.
     repo_layout::atomic_write_streamed(dest, |file| {
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            // The final read (n == 0) is where VerifyingReader
-            // checks the accumulated sha256; a mismatch surfaces
-            // here as InvalidData and aborts before the rename.
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                return Ok(());
-            }
-            total += n as u64;
-            file.write_all(&buf[..n])?;
-        }
+        total = std::io::copy(&mut reader, file)?;
+        Ok(())
     })
     .map_err(|source| Error::Io {
         url: dest.display().to_string(),
