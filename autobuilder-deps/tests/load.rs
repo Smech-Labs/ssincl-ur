@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::Path;
 
-use autobuilder_deps::{Error, RecipeName, load, read_recipe_toml};
+use autobuilder_deps::{Error, RecipeName, load, read_recipe_toml, recipe_ref_from_dir};
 use tempfile::TempDir;
 
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -860,6 +860,46 @@ fn read_recipe_toml_reports_a_malformed_file_as_parse() {
     let td = TempDir::new().unwrap();
     write(&td.path().join("recipe.toml"), "[recipe\nname = ");
     match read_recipe_toml(td.path()) {
+        Err(Error::Parse { path, .. }) => assert!(path.ends_with("recipe.toml"), "{path}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn recipe_ref_from_dir_reads_one_recipe_without_a_registry() {
+    let td = TempDir::new().unwrap();
+    write_recipe(
+        td.path(),
+        "zlib",
+        "1.3.1",
+        SHA_A,
+        "\n[build_deps]\nneeded = [\"glibc\"]\nhost_only = [\"make\"]\n",
+    );
+    let r = recipe_ref_from_dir(&td.path().join("recipes/zlib")).unwrap();
+    assert_eq!(r.name, RecipeName::from("zlib"));
+    assert_eq!(r.version, "1.3.1");
+    assert_eq!(r.release, 1);
+    assert_eq!(r.sha256, SHA_A);
+    assert_eq!(r.build_deps_needed, vec![RecipeName::from("glibc")]);
+    assert_eq!(r.build_deps_host_only, vec![RecipeName::from("make")]);
+}
+
+#[test]
+fn recipe_ref_from_dir_names_the_missing_file() {
+    let td = TempDir::new().unwrap();
+    match recipe_ref_from_dir(td.path()) {
+        Err(Error::RecipeTomlMissing { path }) => {
+            assert_eq!(Path::new(&path), td.path().join("recipe.toml"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn recipe_ref_from_dir_reports_a_malformed_file_as_parse() {
+    let td = TempDir::new().unwrap();
+    write(&td.path().join("recipe.toml"), "[recipe\nname = ");
+    match recipe_ref_from_dir(td.path()) {
         Err(Error::Parse { path, .. }) => assert!(path.ends_with("recipe.toml"), "{path}"),
         other => panic!("{other:?}"),
     }

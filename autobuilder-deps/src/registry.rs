@@ -243,6 +243,33 @@ fn map_core_error(e: autobuilder_core::Error, recipe_toml: &Path) -> Error {
     }
 }
 
+/// Load one recipe directory as a [`RecipeRef`]: the per-recipe step of
+/// [`load`], without the registry walk or its pin cross-checks. The
+/// dispatcher's scratch-build and publish paths build from a bare
+/// recipe directory through this.
+pub fn recipe_ref_from_dir(recipe_dir: &Path) -> Result<RecipeRef, Error> {
+    let recipe_path = recipe_dir.join("recipe.toml");
+    if !recipe_path.exists() {
+        return Err(Error::RecipeTomlMissing {
+            path: recipe_path.display().to_string(),
+        });
+    }
+    let tree = UpstreamTree::load(recipe_dir).map_err(|e| map_core_error(e, &recipe_path))?;
+    let names = |v: &[String]| v.iter().map(|s| RecipeName::from(s.as_str())).collect();
+    let header = &tree.recipe.recipe;
+    let deps = &tree.recipe.build_deps;
+    Ok(RecipeRef {
+        name: RecipeName::from(header.name.as_str()),
+        version: header.version.clone(),
+        release: header.release.into(),
+        // autobuilder-core rejects a recipe with no [[source]].
+        sha256: tree.sources.sources[0].sha256.clone(),
+        build_deps_needed: names(&deps.needed),
+        build_deps_host_only: names(&deps.host_only),
+        tree,
+    })
+}
+
 /// Load a registry from disk. Reads `registry.toml`, then for each
 /// `[[recipe]]` entry:
 ///
@@ -292,36 +319,22 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
             });
         }
 
-        // One parse per recipe: UpstreamTree::load runs the same
-        // autobuilder-core parse_recipe this crate's identity-card view is
-        // projected from, so re-reading recipe.toml would parse it twice.
-        let recipe_path = recipe_root.join("recipe.toml");
-        if !recipe_path.exists() {
-            return Err(Error::RecipeTomlMissing {
-                path: recipe_path.display().to_string(),
-            });
-        }
-        let tree =
-            UpstreamTree::load(&recipe_root).map_err(|e| map_core_error(e, &recipe_path))?;
-        let recipe_toml = RecipeToml::from(tree.recipe.clone());
-        let canonical_name = RecipeName::from(recipe_toml.recipe.name.as_str());
+        let r = recipe_ref_from_dir(&recipe_root)?;
 
-        if recipes.contains_key(&canonical_name) {
-            return Err(Error::RecipeDuplicate {
-                name: recipe_toml.recipe.name.clone(),
-            });
+        if recipes.contains_key(&r.name) {
+            return Err(Error::RecipeDuplicate { name: r.name.0 });
         }
 
         if require_pins {
             if entry.version.is_none() {
                 return Err(Error::PinRequired {
-                    name: recipe_toml.recipe.name.clone(),
+                    name: r.name.0,
                     field: "version",
                 });
             }
             if entry.sha256.is_none() {
                 return Err(Error::PinRequired {
-                    name: recipe_toml.recipe.name.clone(),
+                    name: r.name.0,
                     field: "sha256",
                 });
             }
@@ -330,56 +343,26 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
         // Version pin cross-check: registry pins what it expects;
         // recipe.toml is the source of truth.
         if let Some(pinned) = &entry.version {
-            if pinned != &recipe_toml.recipe.version {
+            if pinned != &r.version {
                 return Err(Error::VersionMismatch {
-                    name: recipe_toml.recipe.name.clone(),
+                    name: r.name.0,
                     registry: pinned.clone(),
-                    sources: recipe_toml.recipe.version.clone(),
+                    sources: r.version,
                 });
             }
         }
 
-        // autobuilder-core rejects a recipe with no [[source]], so by the
-        // time UpstreamTree::load has returned Ok there is at least
-        // one source.
-        let primary = &tree.sources.sources[0];
-
-        // sha256 pin cross-check.
         if let Some(pinned) = &entry.sha256 {
-            if pinned != &primary.sha256 {
+            if pinned != &r.sha256 {
                 return Err(Error::Sha256Mismatch {
-                    name: recipe_toml.recipe.name.clone(),
+                    name: r.name.0,
                     registry: pinned.clone(),
-                    sources: primary.sha256.clone(),
+                    sources: r.sha256,
                 });
             }
         }
 
-        let build_deps_needed = recipe_toml
-            .build_deps
-            .needed
-            .iter()
-            .map(|s| RecipeName::from(s.as_str()))
-            .collect();
-        let build_deps_host_only = recipe_toml
-            .build_deps
-            .host_only
-            .iter()
-            .map(|s| RecipeName::from(s.as_str()))
-            .collect();
-
-        recipes.insert(
-            canonical_name.clone(),
-            RecipeRef {
-                name: canonical_name,
-                version: recipe_toml.recipe.version,
-                release: recipe_toml.recipe.release,
-                sha256: primary.sha256.clone(),
-                tree,
-                build_deps_needed,
-                build_deps_host_only,
-            },
-        );
+        recipes.insert(r.name.clone(), r);
     }
 
     if let Some(required) = manifest.registry.required_in_closure.as_deref() {

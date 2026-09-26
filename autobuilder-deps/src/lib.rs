@@ -16,4 +16,5 @@ pub use registry::{
     ClosureResolver, LoadedSets, ManifestRef, RecipeBuildDeps, RecipeHeader, RecipeName,
     RecipeRef, RecipeToml, Registry, RegistryHeader, RegistryRecipeEntry,
     RegistryToml, check_closed, closure, load, load_sets, read_recipe_toml,
+    recipe_ref_from_dir,
 };
