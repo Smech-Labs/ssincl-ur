@@ -112,6 +112,14 @@ fn fresh_signer() -> pkg_tuf::Signer {
     pkg_tuf::Signer::new(priv_key).expect("tuf signer")
 }
 
+/// A client configured the way pkg-cli builds one: roles cached beside the
+/// targets, so a cache hit can verify the chain without the network.
+fn warm_capable(base_url: &str, root_bytes: &[u8], cache_dir: &Path) -> TufClient {
+    TufClient::with_root_bytes(base_url, root_bytes)
+        .unwrap()
+        .with_metadata_cache(pkg_fetch_blob::MetadataCache::new(cache_dir))
+}
+
 /// Static-file server over the tempdir. Each route is the URL
 /// path; the handler reads from `root + url` and responds 200
 /// with the bytes, or 404 if the file does not exist. An
@@ -910,7 +918,7 @@ fn cached_fetch_reuses_bytes_after_one_small_get() {
     let cache_dir = tempfile::tempdir().unwrap();
     let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
 
-    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let client = warm_capable(&server.base_url, &root_bytes, cache_dir.path());
     let first = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(first.source, pkg_fetch_blob::TargetSource::Network);
     let cold = server.take_hits();
@@ -931,7 +939,7 @@ fn cached_fetch_reuses_bytes_after_one_small_get() {
     // The probe is the one fetch that must never be served from cache -- a
     // rotation is how a repo revokes a key, and a client that skipped it would
     // go on trusting the retired one for as long as the cache held.
-    let next = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let next = warm_capable(&server.base_url, &root_bytes, cache_dir.path());
     let second = next.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(second.source, pkg_fetch_blob::TargetSource::Cache);
     assert_eq!(second.bytes, first.bytes);
@@ -954,7 +962,7 @@ fn cached_fetch_goes_back_to_the_network_once_the_repo_rolls() {
     let cache_dir = tempfile::tempdir().unwrap();
     let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
 
-    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let client = warm_capable(&server.base_url, &root_bytes, cache_dir.path());
     let first = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
 
     // A second package moves the pin set, which re-rolls snapshot + timestamp.
@@ -970,7 +978,7 @@ fn cached_fetch_goes_back_to_the_network_once_the_repo_rolls() {
     );
     server.take_hits();
 
-    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let client = warm_capable(&server.base_url, &root_bytes, cache_dir.path());
     let after = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(after.source, pkg_fetch_blob::TargetSource::Network);
     assert_ne!(after.bytes, first.bytes, "the pin set gained libbar");
@@ -978,7 +986,7 @@ fn cached_fetch_goes_back_to_the_network_once_the_repo_rolls() {
 
     // And the refreshed bytes are what the next run reuses.
     server.take_hits();
-    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let client = warm_capable(&server.base_url, &root_bytes, cache_dir.path());
     let third = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(third.source, pkg_fetch_blob::TargetSource::Cache);
     assert_eq!(third.bytes, after.bytes);
@@ -1232,11 +1240,11 @@ fn cached_fetch_follows_a_rotation_that_retires_the_role_key() {
     );
 }
 
-// A machine whose metadata cache stays warm takes the cheap path every time
-// and never builds a view. It still verified a timestamp, and if that is not
-// reported the persisted floor never moves past the last full refresh.
+// A machine whose metadata cache stays warm never downloads snapshot or
+// targets, but the cached path verifies them from the role cache, and what it
+// verified has to be reported or the persisted floor never moves.
 #[test]
-fn the_cached_path_still_reports_the_timestamp_it_verified() {
+fn the_cached_path_reports_every_role_it_verified() {
     let tmp = tempfile::tempdir().unwrap();
     let signer = fresh_signer();
     publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
@@ -1245,24 +1253,31 @@ fn the_cached_path_still_reports_the_timestamp_it_verified() {
     let server = StaticServer::new(tmp.path().to_path_buf());
     let cache_dir = tempfile::tempdir().unwrap();
     let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
-    TufClient::with_root_bytes(&server.base_url, &root_bytes)
-        .unwrap()
-        .fetch_target_cached(&cache, PINS_KEY)
-        .unwrap()
-        .unwrap();
+    let cold = warm_capable(&server.base_url, &root_bytes, cache_dir.path());
+    cold.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
 
-    let warm = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let warm = warm_capable(&server.base_url, &root_bytes, cache_dir.path());
     let hit = warm.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(hit.source, pkg_fetch_blob::TargetSource::Cache);
+    assert_eq!(warm.observed_versions(), cold.observed_versions());
+    assert_eq!(warm.observed_versions().timestamp, hit.timestamp_version);
+}
 
-    let seen = warm.observed_versions();
-    assert_eq!(seen.root, 1);
-    assert_eq!(seen.timestamp, hit.timestamp_version);
-    assert_eq!(
-        (seen.snapshot, seen.targets),
-        (0, 0),
-        "roles this path never fetched are left for the caller to keep"
-    );
+// A timestamp-only check builds no view. It still verified a timestamp, and
+// the roles it never looked at are left at zero for the caller to keep.
+#[test]
+fn a_timestamp_only_client_reports_just_the_timestamp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let (_, ts) = client.fetch_timestamp().unwrap();
+    let seen = client.observed_versions();
+    assert_eq!((seen.root, seen.timestamp), (1, ts.version));
+    assert_eq!((seen.snapshot, seen.targets), (0, 0));
 }
 
 // Nothing verified is not a floor of zero -- it is no floor at all, and a
@@ -1611,3 +1626,36 @@ fn an_expired_root_is_refused_on_the_cached_path() {
         .expect_err("a pinned expired root must be refused");
     assert!(format!("{err}").contains("expired"), "{err}");
 }
+
+// The entry's hash sits beside its bytes in an unsigned directory. A local
+// user who rewrites both so they agree must not have them served: only a hash
+// the signed targets.json carries vouches for cached bytes.
+#[test]
+fn a_self_consistent_forged_entry_is_not_served() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    let genuine = warm_capable(&server.base_url, &root_bytes, cache_dir.path())
+        .fetch_target_cached(&cache, PINS_KEY)
+        .unwrap()
+        .unwrap();
+
+    let forged = br#"{"pins":{},"schema":1}"#.to_vec();
+    let mut entry = cache.load(&server.base_url, PINS_KEY).unwrap();
+    entry.target_sha256 = sha256_hex(&forged);
+    entry.bytes = forged;
+    cache.store(&entry).unwrap();
+
+    let got = warm_capable(&server.base_url, &root_bytes, cache_dir.path())
+        .fetch_target_cached(&cache, PINS_KEY)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.source, pkg_fetch_blob::TargetSource::Network);
+    assert_eq!(got.bytes, genuine.bytes);
+    assert_eq!(cache.load(&server.base_url, PINS_KEY).unwrap().bytes, genuine.bytes);
+}
+

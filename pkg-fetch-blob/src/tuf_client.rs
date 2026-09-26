@@ -590,9 +590,9 @@ impl TufClient {
     /// The versions this client verified, for the caller to persist as the
     /// next run's floor.
     ///
-    /// A client that only took the cached path never builds a view, but it did
-    /// verify a timestamp -- signature, expiry and the floor itself -- and
-    /// that is the role a replay has to move backwards. Reporting it with the
+    /// A client that only called [`Self::fetch_timestamp`] never builds a
+    /// view, but it did verify a timestamp, and that is the role a replay has
+    /// to move backwards. Reporting it with the
     /// other three left at zero lets a caller raise the floor per role and
     /// keep what it already had for the rest; a machine whose cache stays warm
     /// would otherwise never advance past its last full refresh.
@@ -855,29 +855,21 @@ impl TufClient {
     /// repo with no pin file), in which case any stale entry is dropped.
     ///
     /// Cheap path: verify `timestamp.json`, compare the snapshot hash it pins
-    /// against the one recorded with the cached entry, and on a match return
-    /// the cached bytes. Two small GETs: the `N+1.root.json` probe that would
-    /// catch a rotation, and the timestamp itself. Otherwise the full chain is fetched, the
-    /// target with it, and the cache rewritten.
+    /// against the one recorded with the cached entry, and on a match verify
+    /// the chain and return the cached bytes if `targets.json` vouches for
+    /// them. With a role cache ([`Self::with_metadata_cache`]) that is two
+    /// small GETs: the `N+1.root.json` probe that would catch a rotation, and
+    /// the timestamp. Without one, a hit still fetches snapshot and targets.
+    /// Otherwise the target is fetched too and the cache rewritten.
     pub fn fetch_target_cached(
         &self,
         cache: &MetadataCache,
         key: &str,
     ) -> Result<Option<CachedFetch>, Error> {
         let (_, timestamp) = self.fetch_timestamp()?;
-        // This path can return without ever building a view, so the checks
-        // refresh() runs have to happen here too -- otherwise the command an
-        // operator runs most is the one that skips them. Both hang off
-        // timestamp.json: it carries the short TTL, and it is the role a
-        // replay has to move backwards. Snapshot and targets are not fetched
-        // here at all, so their expiry is only checked on a cache miss; with
-        // the timestamp fresh and its snapshot hash unmoved, they are the
-        // bodies the fresh timestamp points at.
-        pkg_tuf::check_not_expired(&timestamp, std::time::SystemTime::now())
-            .map_err(|e| Error::TufChain(e.to_string()))?;
-        if let Some(trusted) = self.effective_floor() {
-            forward_only("timestamp", trusted.timestamp, timestamp.version)?;
-        }
+        // Every exit below goes through refresh(), which checks expiry and the
+        // floor on all four roles. A hit that skipped it would trust the cache
+        // directory over the signed chain.
         let cached = cache.load(&self.base_url, key);
 
         // Rollback resistance, which only exists because something is now
@@ -895,11 +887,22 @@ impl TufClient {
         let snapshot_sha = snapshot_sha256(&timestamp);
         if let (Some(c), Some(sha)) = (&cached, &snapshot_sha) {
             if &c.snapshot_sha256 == sha {
-                return Ok(Some(CachedFetch {
-                    bytes: c.bytes.clone(),
-                    source: TargetSource::Cache,
-                    timestamp_version: timestamp.version,
-                }));
+                // The entry's own hash sits in the same unsigned directory as
+                // its bytes, and the snapshot hash it was matched on is
+                // public. Only the signed targets.json can vouch for the
+                // bytes; with a role cache that costs no network.
+                let view = self.refresh()?;
+                if view
+                    .target(key)
+                    .is_some_and(|t| t.hashes.get("sha256") == Some(&c.target_sha256))
+                {
+                    return Ok(Some(CachedFetch {
+                        bytes: c.bytes.clone(),
+                        source: TargetSource::Cache,
+                        timestamp_version: timestamp.version,
+                    }));
+                }
+                cache.forget(&self.base_url, key);
             }
         }
 

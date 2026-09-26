@@ -8,11 +8,11 @@
 //! was written, every byte downstream of it is unchanged too -- and
 //! `timestamp.json` is 475 bytes in practice.
 //!
-//! That makes the fast path exactly one small signed GET. It is not a
-//! shortcut around verification: the timestamp is signature-checked against
-//! the trust root on every call, and the cached bytes are re-hashed against
-//! the `targets.json` entry recorded alongside them. A cache hit asserts
-//! nothing the signature chain did not already say.
+//! That makes the fast path one small signed GET. The recorded hash only
+//! guards against a torn write: it lives in the same unsigned directory as
+//! the bytes, so anyone who can write here can make the pair agree. A hit is
+//! trusted only once the caller finds the same hash in a verified
+//! `targets.json` ([`crate::TufClient::fetch_target_cached`] does).
 //!
 //! Storing the timestamp version also gives rollback resistance somewhere to
 //! live: an entry remembers the highest version it has seen, so a server that
