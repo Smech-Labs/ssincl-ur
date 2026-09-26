@@ -145,7 +145,12 @@ pub fn read_bundle_with<R: Read>(
 ) -> Result<BundleReader<R>, Error> {
     let mut decoder = zstd::stream::read::Decoder::new(reader)?;
     decoder.window_log_max(options.zstd_window_log_max)?;
-    let mut archive = tar::Archive::new(decoder);
+    let budget = stream_budget(options);
+    let mut archive = tar::Archive::new(BudgetReader {
+        inner: decoder,
+        remaining: budget,
+        exceeded: false,
+    });
 
     let mut manifest_bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut blob_bytes: HashMap<Sha256, Vec<u8>> = HashMap::new();
@@ -156,62 +161,76 @@ pub fn read_bundle_with<R: Read>(
     let mut entry_count: u64 = 0;
     let mut total_declared: u64 = 0;
 
-    for entry in archive.entries()? {
-        let mut entry = entry?;
+    let walked = (|| {
+        for entry in archive.entries()? {
+            let mut entry = entry?;
 
-        // Refuse over-quota entry counts before reading anything
-        // from this entry. An attacker who ships a billion 1-byte
-        // entries gets bounced at `options.max_entries + 1` without
-        // having allocated a billion `Vec<u8>`s.
-        entry_count = entry_count.saturating_add(1);
-        if entry_count > options.max_entries {
-            return Err(Error::TooManyEntries {
-                max: options.max_entries,
-            });
-        }
+            // Refuse over-quota entry counts before reading anything
+            // from this entry. An attacker who ships a billion 1-byte
+            // entries gets bounced at `options.max_entries + 1` without
+            // having allocated a billion `Vec<u8>`s.
+            entry_count = entry_count.saturating_add(1);
+            if entry_count > options.max_entries {
+                return Err(Error::TooManyEntries {
+                    max: options.max_entries,
+                });
+            }
 
-        let path = entry.path()?.to_string_lossy().into_owned();
-        let declared = entry.size();
+            let path_len = entry.path_bytes().len();
+            if path_len > MAX_PATH_BYTES {
+                return Err(Error::PathTooLong {
+                    len: path_len,
+                    max: MAX_PATH_BYTES,
+                });
+            }
+            let path = entry.path()?.to_string_lossy().into_owned();
+            let declared = entry.size();
 
-        // Pre-flight the per-entry cap: a header claiming a TiB-
-        // sized blob is rejected before `read_to_end` allocates a
-        // single byte for that entry.
-        if declared > options.max_entry_bytes {
-            return Err(Error::EntryTooLarge {
+            // Pre-flight the per-entry cap: a header claiming a TiB-
+            // sized blob is rejected before `read_to_end` allocates a
+            // single byte for that entry.
+            if declared > options.max_entry_bytes {
+                return Err(Error::EntryTooLarge {
+                    path,
+                    declared,
+                    max: options.max_entry_bytes,
+                });
+            }
+
+            // Pre-flight the cumulative cap: even individually-OK
+            // entries cannot sum to an OOM. saturating_add pins a
+            // wraparound attempt at u64::MAX, which is above any
+            // max_total_bytes and so rejects rather than wrapping.
+            let next_total = total_declared.saturating_add(declared);
+            if next_total > options.max_total_bytes {
+                return Err(Error::TotalBytesExceeded {
+                    path,
+                    max: options.max_total_bytes,
+                });
+            }
+            total_declared = next_total;
+
+            // entry.size() is the PAX/sparse-resolved length the tar reader
+            // stops at, so the caps above bound this read exactly.
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes)?;
+
+            categorize_entry(
                 path,
-                declared,
-                max: options.max_entry_bytes,
-            });
+                bytes,
+                &mut manifest_bytes,
+                &mut blob_bytes,
+                &mut targets,
+                &mut snapshot,
+                &mut timestamp,
+            )?;
         }
-
-        // Pre-flight the cumulative cap: even individually-OK
-        // entries cannot sum to an OOM. saturating_add pins a
-        // wraparound attempt at u64::MAX, which is above any
-        // max_total_bytes and so rejects rather than wrapping.
-        let next_total = total_declared.saturating_add(declared);
-        if next_total > options.max_total_bytes {
-            return Err(Error::TotalBytesExceeded {
-                path,
-                max: options.max_total_bytes,
-            });
-        }
-        total_declared = next_total;
-
-        // entry.size() is the PAX/sparse-resolved length the tar reader
-        // stops at, so the caps above bound this read exactly.
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
-
-        categorize_entry(
-            path,
-            bytes,
-            &mut manifest_bytes,
-            &mut blob_bytes,
-            &mut targets,
-            &mut snapshot,
-            &mut timestamp,
-        )?;
+        Ok(())
+    })();
+    if archive.into_inner().exceeded {
+        return Err(Error::StreamTooLarge { max: budget });
     }
+    walked?;
 
     let tuf_snapshot = TufSnapshot {
         targets: targets.ok_or(Error::MissingMetadataFile {
@@ -260,6 +279,46 @@ pub fn read_bundle_with<R: Read>(
         blobs: blob_bytes,
         tuf_snapshot,
     })
+}
+
+// Longest tar path accepted. Real keys are under 300 bytes; the bound
+// also caps what an error variant can carry in its Display.
+const MAX_PATH_BYTES: usize = 4096;
+
+// Decoded bytes one entry may spend outside its body: its own header, up
+// to three extension headers, a long-name body, and block padding.
+const ENTRY_FRAMING_BYTES: u64 = 5 * 512 + MAX_PATH_BYTES as u64;
+
+// tar reads GNU long-name/long-link and PAX bodies internally, unbounded,
+// before pkg-tar sees the entry; only a budget on the decoded stream
+// keeps those inside the caps.
+fn stream_budget(options: &ReadOptions) -> u64 {
+    options.max_total_bytes.saturating_add(
+        options
+            .max_entries
+            .saturating_add(1)
+            .saturating_mul(ENTRY_FRAMING_BYTES),
+    )
+}
+
+struct BudgetReader<R> {
+    inner: R,
+    remaining: u64,
+    exceeded: bool,
+}
+
+impl<R: Read> Read for BudgetReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let window = usize::try_from(self.remaining.saturating_add(1)).unwrap_or(usize::MAX);
+        let limit = buf.len().min(window);
+        let n = self.inner.read(&mut buf[..limit])?;
+        if n as u64 > self.remaining {
+            self.exceeded = true;
+            return Err(std::io::Error::other("decoded bundle stream over budget"));
+        }
+        self.remaining -= n as u64;
+        Ok(n)
+    }
 }
 
 fn categorize_entry(

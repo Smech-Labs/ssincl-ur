@@ -136,6 +136,17 @@ pub enum Error {
     #[error("bundle has more than {max} tar entries")]
     TooManyEntries { max: u64 },
 
+    /// A tar entry path is longer than any bundle key can be.
+    #[error("tar entry path is {len} bytes, over the {max}-byte limit")]
+    PathTooLong { len: usize, max: usize },
+
+    /// The decoded tar stream ran past what the active
+    /// [`crate::ReadOptions`] allow: `max_total_bytes` of bodies plus
+    /// per-entry header framing. Catches extension-header bodies the
+    /// per-entry caps never see.
+    #[error("decoded bundle stream exceeds {max} bytes")]
+    StreamTooLarge { max: u64 },
+
     /// A manifest- or blob-derived destination path carried a
     /// component that is not a plain name -- `..`, `.`, an absolute
     /// root, or an embedded NUL. `extract_to_repo` rebuilds each

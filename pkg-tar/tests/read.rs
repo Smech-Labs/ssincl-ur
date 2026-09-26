@@ -895,6 +895,58 @@ fn pax_size_override_trips_the_total_cap() {
     );
 }
 
+// tar reads a GNU long-name body itself, before read_bundle sees the
+// entry, so none of the per-entry caps apply to it.
+fn build_tar_with_gnu_long_name(name_len: usize) -> Vec<u8> {
+    let mut raw = Vec::new();
+    let mut long = tar::Header::new_gnu();
+    long.set_entry_type(tar::EntryType::GNULongName);
+    long.as_gnu_mut().unwrap().name[..13].copy_from_slice(b"././@LongLink");
+    long.set_mode(0o644);
+    long.set_size(name_len as u64);
+    long.set_cksum();
+    raw.extend_from_slice(long.as_bytes());
+    raw.resize(raw.len() + name_len, b'a');
+    raw.resize(raw.len().next_multiple_of(512), 0);
+
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_path("placeholder").unwrap();
+    header.set_mode(0o644);
+    header.set_size(0);
+    header.set_cksum();
+    raw.extend_from_slice(header.as_bytes());
+    raw.extend_from_slice(&[0u8; 1024]);
+    zstd::encode_all(raw.as_slice(), 0).unwrap()
+}
+
+#[test]
+fn gnu_long_name_past_the_stream_budget_is_refused() {
+    let bundle = build_tar_with_gnu_long_name(1024 * 1024);
+    let opts = ReadOptions {
+        max_entry_bytes: 1024,
+        max_total_bytes: 4096,
+        max_entries: 8,
+        ..ReadOptions::defaults()
+    };
+    assert!(
+        matches!(read_bundle_with(Cursor::new(bundle), &opts), Err(Error::StreamTooLarge { .. })),
+        "a long-name body past max_total_bytes plus framing must be refused"
+    );
+}
+
+#[test]
+fn gnu_long_name_over_the_path_limit_is_refused() {
+    let bundle = build_tar_with_gnu_long_name(5000);
+    match read_bundle(Cursor::new(bundle)) {
+        Err(Error::PathTooLong { len, max }) => {
+            assert_eq!(len, 5000);
+            assert_eq!(max, 4096);
+        }
+        other => panic!("expected PathTooLong, got {other:?}"),
+    }
+}
+
 #[test]
 fn total_declared_bytes_exceeding_cap_is_rejected() {
     // Three legit-shaped metadata entries of 4 KiB each = 12 KiB.
@@ -1079,6 +1131,20 @@ fn total_bytes_cap_is_exact_at_the_boundary() {
         ),
         "max_total_bytes = total-1 must trip TotalBytesExceeded"
     );
+}
+
+#[test]
+fn stream_budget_admits_a_bundle_at_all_three_caps() {
+    let (bundle, _, _) = good_bundle_bytes();
+    let (count, max_size, total) = measure_bundle(&bundle);
+    let tight = ReadOptions {
+        max_entries: count,
+        max_entry_bytes: max_size,
+        max_total_bytes: total,
+        ..ReadOptions::defaults()
+    };
+    read_bundle_with(Cursor::new(&bundle), &tight)
+        .expect("header framing must fit the stream budget at the tightest caps");
 }
 
 // ---------- present-but-empty role -> MissingMetadataFile ----------
