@@ -700,9 +700,16 @@ async fn serve_local_tests(State(lt): State<LocalTests>) -> Response {
         return json_error_static(
             StatusCode::NOT_FOUND,
             "tests not configured",
-            "dispatch-web was launched without a data-dir, or no <data-dir>/state/orchestrator.db (has the dispatcher run yet?)",
+            "dispatch-web was launched without a data-dir",
         );
     };
+    if !db.is_file() {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "tests not recorded yet",
+            &format!("no {} yet: the dispatcher creates it when it first starts", db.display()),
+        );
+    }
     match load_tests_view(db, lt.journal_path.as_deref().map(|p| p.as_path())) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "tests", &reason),
@@ -886,22 +893,58 @@ async fn serve_local_catalog(State(lc): State<LocalCatalog>) -> Response {
         return json_error_static(
             StatusCode::NOT_FOUND,
             "local catalog not configured",
-            "dispatch-web was launched without a data-dir, or <data-dir>/catalog/catalog.toml is missing, or no owner public key was found under <data-dir>/keys/",
+            "dispatch-web was launched without a data-dir",
         );
     };
+    // A catalog is optional: most nodes have none, and the SPA renders this
+    // 404 as an empty state rather than an error.
+    if !root.join("catalog.toml").is_file() {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "no catalog",
+            &format!("this node has no catalog ({} is absent)", root.join("catalog.toml").display()),
+        );
+    }
+    if !key.is_file() {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "no catalog owner key",
+            &format!("a catalog is present but its owner key {} is not", key.display()),
+        );
+    }
     match load_catalog_view(root, key) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "catalog", &reason),
     }
 }
 
-async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
+/// The journal, if it exists now. It is created by `designer init`, which
+/// designer-run and designer-api run as they start, often after this server.
+fn designer_journal(ld: &LocalDesigner) -> Result<&Path, Response> {
     let Some(journal) = ld.journal_path.as_deref() else {
-        return json_error_static(
+        return Err(json_error_static(
             StatusCode::NOT_FOUND,
             "local designer not configured",
-            "dispatch-web was launched without a data-dir and no --designer-dir override, or no journal at <data-dir>/designer/journal.sqlite (is designer initialised?)",
-        );
+            "dispatch-web was launched without a data-dir and no --designer-dir override",
+        ));
+    };
+    if !journal.is_file() {
+        return Err(json_error(
+            StatusCode::NOT_FOUND,
+            "designer journal not created yet",
+            &format!(
+                "no journal at {} yet: designer-run creates it when it starts",
+                journal.display()
+            ),
+        ));
+    }
+    Ok(journal)
+}
+
+async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
+    let journal = match designer_journal(&ld) {
+        Ok(j) => j,
+        Err(resp) => return resp,
     };
     match load_designer_view(journal) {
         Ok(mut v) => {
@@ -923,12 +966,9 @@ async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
 }
 
 async fn serve_local_candidates(State(ld): State<LocalDesigner>) -> Response {
-    let Some(journal) = ld.journal_path.as_deref() else {
-        return json_error_static(
-            StatusCode::NOT_FOUND,
-            "local designer not configured",
-            "dispatch-web was launched without a data-dir and no --designer-dir override, or no journal at <data-dir>/designer/journal.sqlite (is designer initialised?)",
-        );
+    let journal = match designer_journal(&ld) {
+        Ok(j) => j,
+        Err(resp) => return resp,
     };
     match load_designer_candidates(journal) {
         Ok(v) => json_ok(&v),
@@ -986,12 +1026,9 @@ async fn serve_local_soname_providers(
 }
 
 async fn serve_local_designer_run_index(State(ld): State<LocalDesigner>) -> Response {
-    let Some(journal) = ld.journal_path.as_deref() else {
-        return json_error_static(
-            StatusCode::NOT_FOUND,
-            "local designer not configured",
-            "dispatch-web was launched without a data-dir and no --designer-dir override, or no journal at <data-dir>/designer/journal.sqlite (is designer initialised?)",
-        );
+    let journal = match designer_journal(&ld) {
+        Ok(j) => j,
+        Err(resp) => return resp,
     };
     match load_designer_run_index(journal) {
         Ok(v) => json_ok(&v),
@@ -1003,12 +1040,9 @@ async fn serve_local_designer_target(
     State(ld): State<LocalDesigner>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    let Some(journal) = ld.journal_path.as_deref() else {
-        return json_error_static(
-            StatusCode::NOT_FOUND,
-            "local designer not configured",
-            "dispatch-web was launched without a data-dir and no --designer-dir override, or no journal at <data-dir>/designer/journal.sqlite (is designer initialised?)",
-        );
+    let journal = match designer_journal(&ld) {
+        Ok(j) => j,
+        Err(resp) => return resp,
     };
     match load_designer_target_detail(journal, &id) {
         Ok(v) => json_ok(&v),
@@ -1045,9 +1079,16 @@ async fn serve_local_search(
         return json_error_static(
             StatusCode::NOT_FOUND,
             "local search not configured",
-            "dispatch-web was launched without a data-dir, or no index at <data-dir>/state/search.sqlite (has the dispatcher built it yet?)",
+            "dispatch-web was launched without a data-dir",
         );
     };
+    if !db.is_file() {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "search index not built yet",
+            &format!("no index at {} yet: the dispatcher builds it once it is running", db.display()),
+        );
+    }
     let text = q.q.unwrap_or_default();
     let text = text.trim();
     if text.is_empty() {
@@ -2225,9 +2266,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_packages_unreadable_root_is_422() {
+    async fn local_packages_of_a_missing_root_is_empty() {
         let r = serve_local_packages(
             State(lp_with_root(Some(Arc::new("/no/such/repo/root".into())))),
+            Query(PackagesQuery { repo: None, name: None }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn local_packages_unreadable_root_is_422() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("repos");
+        std::fs::write(&file, "").unwrap();
+        let r = serve_local_packages(
+            State(lp_with_root(arc(&file))),
             Query(PackagesQuery { repo: None, name: None }),
         )
         .await;

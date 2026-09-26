@@ -249,16 +249,10 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
             // data tree.
         }
     }
-    // Stage repo metadata: --stage-repo <path> wins over the derived
-    // default (Base, else the first populated repo under
-    // `<data-dir>/repo/`). The override points at a repo root; we
-    // always append `metadata/`.
+    // Stage repo metadata: --stage-repo <path> pins one repo root (we
+    // append `metadata/`). Unpinned, each request picks from repo_root.
     let stage_repo_pin = stage_repo_override.map(|root| root.join("metadata"));
-    let stage_metadata_dir = match stage_repo_pin.clone() {
-        Some(pin) => Some(pin),
-        None => resolved.stage_repo_metadata_dir,
-    };
-    let metadata_arc = stage_metadata_dir.map(Arc::new);
+    let metadata_arc = stage_repo_pin.clone().map(Arc::new);
     let repo_root_arc = resolved.repo_root.clone().map(Arc::new);
     let local_trust = LocalTrust {
         metadata_dir: stage_repo_pin.map(Arc::new),

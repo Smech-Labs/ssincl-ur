@@ -72,11 +72,12 @@ pub struct ScratchPkg {
 }
 
 pub fn load_view(scratch_root: &Path) -> Result<ScratchView, String> {
+    // The dispatcher creates the root at its first scratch publish.
+    if !scratch_root.exists() {
+        return Ok(finalise(scratch_root, BTreeMap::new(), 0));
+    }
     if !scratch_root.is_dir() {
-        return Err(format!(
-            "scratch root {} is not a directory (no scratch attempts yet?)",
-            scratch_root.display()
-        ));
+        return Err(format!("scratch root {} is not a directory", scratch_root.display()));
     }
     let mut attempts: BTreeMap<String, Vec<ScratchPkg>> = BTreeMap::new();
     let mut skipped: u64 = 0;
@@ -111,11 +112,11 @@ pub fn load_view(scratch_root: &Path) -> Result<ScratchView, String> {
 /// (same wire shape), not an error -- the attempt may have been
 /// swept.
 pub fn load_view_for_job(scratch_root: &Path, job_id: &str) -> Result<ScratchView, String> {
+    if !scratch_root.exists() {
+        return Ok(finalise(scratch_root, BTreeMap::new(), 0));
+    }
     if !scratch_root.is_dir() {
-        return Err(format!(
-            "scratch root {} is not a directory (no scratch attempts yet?)",
-            scratch_root.display()
-        ));
+        return Err(format!("scratch root {} is not a directory", scratch_root.display()));
     }
     let mut attempts: BTreeMap<String, Vec<ScratchPkg>> = BTreeMap::new();
     let mut skipped: u64 = 0;
@@ -419,10 +420,20 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
 "#;
 
     #[test]
-    fn rejects_missing_scratch_root() {
+    fn a_scratch_root_not_created_yet_is_empty() {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("no-such-dir");
-        let err = load_view(&missing).unwrap_err();
+        assert_eq!(load_view(&missing).unwrap().totals.attempts, 0);
+        assert_eq!(load_view_for_job(&missing, "J").unwrap().totals.attempts, 0);
+        assert!(!missing.exists(), "a read must not create the root");
+    }
+
+    #[test]
+    fn rejects_a_scratch_root_that_is_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("f");
+        std::fs::write(&file, "").unwrap();
+        let err = load_view(&file).unwrap_err();
         assert!(err.contains("not a directory"), "got: {err}");
     }
 

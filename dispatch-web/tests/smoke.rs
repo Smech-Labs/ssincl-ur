@@ -387,16 +387,79 @@ fn serve_data_dir_local_soname_providers_rejects_a_traversing_closure_name() {
 }
 
 #[test]
-fn serve_data_dir_local_packages_404_when_absent() {
+fn serve_data_dir_picks_up_state_created_after_startup() {
+    // A packaged node starts dispatch-web before designer-run creates the
+    // journal, before the dispatcher builds the search index, and before
+    // any scratch build or publish. Each must show up without a restart.
+    let tmp = make_tree();
+    let layout = deploy_env::Layout::under(tmp.path());
+    let journal = layout.component("designer").join("journal.sqlite");
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+    let get = |path: &str| try_get(&listen, path).expect(path);
+
+    let (status, body) = get("/local/designer/targets/t1");
+    assert_eq!(status, 404, "body = {body}");
+    assert!(body.contains("designer-run creates it"), "body = {body}");
+    let (status, body) = get("/local/search?q=zlib");
+    assert_eq!(status, 404, "body = {body}");
+    assert!(body.contains("search index not built yet"), "body = {body}");
+    let (status, body) = get("/local/scratch");
+    assert_eq!(status, 200, "body = {body}");
+    assert!(body.contains("\"attempts\":[]"), "body = {body}");
+    assert_eq!(get("/local/repos/Dev").0, 404);
+    assert!(!journal.exists(), "a read must never create the journal");
+    assert!(!layout.scratch_repos().exists(), "a read must never create the scratch root");
+
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    rusqlite::Connection::open(&journal)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE targets (id TEXT, name TEXT, state TEXT, topo_rank INTEGER,
+                                   upstream TEXT, recipe_path TEXT, attempts_used INTEGER,
+                                   blocked_on TEXT, created_at TEXT, updated_at TEXT);",
+        )
+        .unwrap();
+    drop(repo_search::open_or_init(&layout.state().join("search.sqlite")).unwrap());
+    let pkg_dir = layout.scratch_repos().join("01KSJOBA/pkgs/hello/bin/1.0.0/3/x86_64");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::write(pkg_dir.join("pkg-meta"), MINIMAL_PKG_META).unwrap();
+    let dev = layout.repos().join("Dev");
+    std::fs::create_dir_all(dev.join("metadata")).unwrap();
+    std::fs::create_dir_all(dev.join("pkgs")).unwrap();
+
+    let (status, body) = get("/local/designer/targets/t1");
+    assert_eq!(status, 404, "body = {body}");
+    assert!(body.contains("target not found"), "body = {body}");
+    let (status, body) = get("/local/search?q=zlib");
+    assert_eq!(status, 200, "body = {body}");
+    let (status, body) = get("/local/scratch");
+    assert_eq!(status, 200, "body = {body}");
+    assert!(body.contains("01KSJOBA"), "body = {body}");
+    let (status, body) = get("/local/repos/Dev");
+    assert_eq!(status, 200, "body = {body}");
+    assert!(body.contains("\"pending\":true"), "body = {body}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn serve_data_dir_local_packages_empty_when_nothing_published() {
     let tmp = make_tree();
     let mut cmd = Command::new(bin());
     cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
-    let result = wait_for_status(&listen, "/local/packages", Duration::from_secs(5));
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+    let result = try_get(&listen, "/local/packages");
     let _ = child.kill();
     let _ = child.wait();
-    assert_eq!(result.expect("/local/packages"), 404);
+    let (status, body) = result.expect("/local/packages");
+    assert_eq!(status, 200, "body = {body}");
+    assert!(body.contains("\"repos_included\":[]"), "body = {body}");
 }
 
 #[test]
@@ -555,15 +618,18 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
 "#;
 
 #[test]
-fn serve_data_dir_local_repos_404_when_repo_root_absent() {
+fn serve_data_dir_local_repos_empty_when_repo_root_absent() {
     let tmp = make_tree();
     let mut cmd = Command::new(bin());
     cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
-    let result = wait_for_status(&listen, "/local/repos", Duration::from_secs(5));
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+    let result = try_get(&listen, "/local/repos");
     let _ = child.kill();
     let _ = child.wait();
-    assert_eq!(result.expect("/local/repos"), 404);
+    let (status, body) = result.expect("/local/repos");
+    assert_eq!(status, 200, "body = {body}");
+    assert!(body.contains("\"repos\":[]"), "body = {body}");
 }
 
 #[test]
@@ -597,9 +663,9 @@ fn serve_data_dir_local_repos_enumerates_stage_repos() {
 }
 
 #[test]
-fn serve_data_dir_local_stages_404_when_no_roots() {
-    // Bare data dir: no catalog/ and no repo/ -> nothing to derive a
-    // stage chain from -> clean 404 (not 502 / fallback).
+fn serve_data_dir_local_stages_empty_when_nothing_built() {
+    // Bare data dir: no catalog/ and no repos yet -> an empty chain, which
+    // fills in as repos appear, rather than a 404 frozen at startup.
     let tmp = make_tree();
     let mut cmd = Command::new(bin());
     cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
@@ -607,7 +673,7 @@ fn serve_data_dir_local_stages_404_when_no_roots() {
     let result = wait_for_status(&listen, "/local/stages", Duration::from_secs(5));
     let _ = child.kill();
     let _ = child.wait();
-    assert_eq!(result.expect("/local/stages"), 404);
+    assert_eq!(result.expect("/local/stages"), 200);
 }
 
 #[test]

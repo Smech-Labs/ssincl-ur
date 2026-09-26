@@ -33,13 +33,12 @@ pub struct ResolvedDataDir {
     /// Human-readable note for the startup banner -- mode + path
     /// (or in-process mint).
     pub token_source: TokenSource,
-    /// On-disk catalog root, if `<data-dir>/catalog/catalog.toml`
-    /// exists. The `GET /local/catalog` endpoint validates and
-    /// renders this path.
+    /// Catalog root `<data-dir>/catalog/`. The `GET /local/catalog`
+    /// endpoint validates and renders it once `catalog.toml` exists.
     pub catalog_root: Option<PathBuf>,
-    /// Owner public key for catalog signature verification, if
-    /// present at `<data-dir>/keys/owner.pub.hex` or the dev
-    /// fallback `<data-dir>/keys/owner-dev.pub.hex`.
+    /// Owner public key for catalog signature verification:
+    /// `<data-dir>/keys/owner.pub.hex`, or the dev fallback
+    /// `<data-dir>/keys/owner-dev.pub.hex` when only that exists.
     pub owner_key_path: Option<PathBuf>,
     /// Designer journal under the conventional location
     /// `<data-dir>/designer/journal.sqlite`. The
@@ -67,17 +66,9 @@ pub struct ResolvedDataDir {
     /// malware-api socket at `<root>/state/malware-api.sock` -- the
     /// fourth ingest criterion's review surface.
     pub malware_api_socket: PathBuf,
-    /// Stage repo TUF metadata dir for the legacy single-repo trust /
-    /// packages pins: `Base` (the published distribution) if populated,
-    /// else the first name-sorted repo under `<data-dir>/repos/` carrying
-    /// TUF metadata. The `--stage-repo` flag overrides this in main.rs
-    /// (it points at the stage repo root, and `metadata/` is appended).
-    pub stage_repo_metadata_dir: Option<PathBuf>,
     /// Scratch-publish root, `Layout::scratch_repos`. Designer / scratch dispatches
     /// drop per-attempt pkg-meta files into
-    /// `<scratch_root>/<job-id>/pkgs/...`. `None` if the directory
-    /// does not exist (no scratch attempts have been published
-    /// against this data tree). The `--scratch-root` flag in
+    /// `<scratch_root>/<job-id>/pkgs/...`. The `--scratch-root` flag in
     /// main.rs overrides this.
     pub scratch_root: Option<PathBuf>,
     /// Per-closure store parent: `<data-dir>/designer/closures/`. A
@@ -85,40 +76,30 @@ pub struct ResolvedDataDir {
     /// `<closures_root>/<closure>/store/pkgs/...` (keyed by N-V-R, not
     /// job-id), so the per-job `scratch_root` never sees it. The
     /// `/contents` endpoint scans here as a fallback when a scratch
-    /// job's per-job dir has no pkg-meta. `None` if the directory is
-    /// absent (no closures created against this data tree).
+    /// job's per-job dir has no pkg-meta.
     pub closures_root: Option<PathBuf>,
     /// Parent of every per-repo directory:
     /// `<data-dir>/repos/`. Each immediate child carrying a
     /// `metadata/targets.json` is a stage / release repo and shows
-    /// up in `/local/repos`. `None` if `<data-dir>/repos/` is
-    /// absent. Independent of the single-repo
-    /// `stage_repo_metadata_dir` pin (which `--stage-repo` can
-    /// override); the multi-repo enumeration runs off `repo_root`.
+    /// up in `/local/repos`.
     pub repo_root: Option<PathBuf>,
     /// repo-search FTS5 index under the conventional location
-    /// `<data-dir>/state/search.sqlite`, written by the dispatcher. `None`
-    /// if the file is absent (the dispatcher has not built the index against
-    /// this data tree yet); the `/local/search` endpoint then returns 404.
+    /// `<data-dir>/state/search.sqlite`, written by the dispatcher.
     pub search_db_path: Option<PathBuf>,
     /// Dispatcher orchestrator DB at the conventional location
-    /// `<data-dir>/state/orchestrator.db`. `None` if the file is absent (no
-    /// dispatcher has run against this data tree yet); the `/local/tests`
-    /// endpoint then returns 404.
+    /// `<data-dir>/state/orchestrator.db`.
     pub orchestrator_db_path: Option<PathBuf>,
     /// Federated-upstream views the daemon maintains under
     /// `<data-dir>/state/upstream/` (one repo-shaped dir per remote base).
-    /// Drives the `GET /local/federation` topology subtab. `None` if the
-    /// directory is absent (this instance consumes no federated base).
+    /// Drives the `GET /local/federation` topology subtab.
     pub upstream_root: Option<PathBuf>,
     /// The content-addressed upstream blob cache at
-    /// `<data-dir>/state/upstream-cache/`, which the views hardlink into.
-    /// `None` if absent.
+    /// `/var/cache/dispatcher/upstream/`, which the views hardlink into.
     pub upstream_cache_root: Option<PathBuf>,
-    /// The daemon's `<data-dir>/config/dispatch.toml`. Read (best-effort,
-    /// lightly) by `/local/federation` to derive which registry floors on
-    /// each federated base and which stage repo it produces -- the
-    /// consume/floor relations the topology shows. `None` if absent.
+    /// The daemon's `topology.toml`. Read (best-effort, lightly) by
+    /// `/local/federation` to derive which registry floors on each
+    /// federated base and which stage repo it produces -- the
+    /// consume/floor relations the topology shows.
     pub topology_path: Option<PathBuf>,
 }
 
@@ -195,81 +176,34 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
         ..Config::default()
     };
 
-    let catalog_root_candidate = layout.catalog();
-    let catalog_root = if catalog_root_candidate.join("catalog.toml").is_file() {
-        Some(catalog_root_candidate)
-    } else {
-        None
-    };
+    // Every path below is a fixed layout location, set whether or not it
+    // exists yet: this server usually starts before the journal, the search
+    // index or the first scratch build, and a path dropped here stayed
+    // "not configured" until a restart. Handlers check existence per request.
+    let catalog_root = Some(layout.catalog());
     let prod_owner_key = keys_dir.join("owner.pub.hex");
     let dev_owner_key = keys_dir.join("owner-dev.pub.hex");
-    let owner_key_path = first_existing(&[prod_owner_key, dev_owner_key]);
+    let owner_key_path =
+        first_existing(&[prod_owner_key.clone(), dev_owner_key]).or(Some(prod_owner_key));
 
-    let designer_journal = layout.component("designer").join("journal.sqlite");
-    let designer_journal_path = if designer_journal.is_file() {
-        Some(designer_journal)
-    } else {
-        None
-    };
+    let designer_journal_path = Some(layout.component("designer").join("journal.sqlite"));
     let designer_api_socket = layout.client_socket("designer-api");
     let license_api_socket = layout.client_socket("license-api");
     let cve_api_socket = layout.client_socket("cve-api");
     let malware_api_socket = layout.client_socket("malware-api");
 
-    let stage_repo_metadata_dir = default_stage_metadata_dir(&layout.repos());
-
-    let scratch_candidate = layout.scratch_repos();
-    let scratch_root = if scratch_candidate.is_dir() {
-        Some(scratch_candidate)
-    } else {
-        None
-    };
-
-    let repo_root_candidate = layout.repos();
-    let repo_root = if repo_root_candidate.is_dir() {
-        Some(repo_root_candidate)
-    } else {
-        None
-    };
-
-    let closures_candidate = layout.component("designer").join("closures");
-    let closures_root = if closures_candidate.is_dir() {
-        Some(closures_candidate)
-    } else {
-        None
-    };
-
-    let search_db = layout.state().join("search.sqlite");
-    let search_db_path = if search_db.is_file() {
-        Some(search_db)
-    } else {
-        None
-    };
-
-    let orchestrator_db = layout.state().join("orchestrator.db");
-    let orchestrator_db_path = if orchestrator_db.is_file() {
-        Some(orchestrator_db)
-    } else {
-        None
-    };
-
-    let upstream_candidate = layout.state().join("upstream");
-    let upstream_root = if upstream_candidate.is_dir() {
-        Some(upstream_candidate)
-    } else {
-        None
-    };
+    let scratch_root = Some(layout.scratch_repos());
+    let repo_root = Some(layout.repos());
+    let closures_root = Some(layout.component("designer").join("closures"));
+    let search_db_path = Some(layout.state().join("search.sqlite"));
+    let orchestrator_db_path = Some(layout.state().join("orchestrator.db"));
+    let upstream_root = Some(layout.state().join("upstream"));
     // layout.upstream_cache() is /var/cache/dispatcher/upstream. The blob
     // cache used to sit under state/ as "upstream-cache"; it is regenerable
     // (re-fetchable from the federated upstream) so it lives on the cache
     // volume now. Note this is NOT layout.state()/upstream above, which is
     // separate durable upstream state and stays put.
-    let upstream_cache_candidate = layout.upstream_cache();
-    let upstream_cache_root = if upstream_cache_candidate.is_dir() {
-        Some(upstream_cache_candidate)
-    } else {
-        None
-    };
+    let upstream_cache_root = Some(layout.upstream_cache());
     // Unlike the other config reads this one is path-only: the file is
     // absent until the first generation is blessed, and blessed.rs treats
     // that as "nothing blessed yet" rather than an error.
@@ -277,12 +211,7 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
     // The topology, not dispatch.toml: registries and stage repos moved to
     // the machine-written file when /etc became operator-owned, and the
     // federation view is built entirely from [[stage_repos]].
-    let topology_candidate = layout.topology();
-    let topology_path = if topology_candidate.is_file() {
-        Some(topology_candidate)
-    } else {
-        None
-    };
+    let topology_path = Some(layout.topology());
 
     Ok(ResolvedDataDir {
         config,
@@ -295,7 +224,6 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
         license_api_socket,
         cve_api_socket,
         malware_api_socket,
-        stage_repo_metadata_dir,
         scratch_root,
         closures_root,
         repo_root,

@@ -163,11 +163,15 @@ pub fn load_view(
     repo_root: &Path,
     declared: Option<&crate::topology::Declared>,
 ) -> Result<ReposView, String> {
+    if !repo_root.exists() {
+        return Ok(ReposView {
+            repo_root: repo_root.display().to_string(),
+            repos: Vec::new(),
+            skipped: Vec::new(),
+        });
+    }
     if !repo_root.is_dir() {
-        return Err(format!(
-            "repo root {} does not exist",
-            repo_root.display()
-        ));
+        return Err(format!("repo root {} is not a directory", repo_root.display()));
     }
     let mut repos = Vec::new();
     let mut skipped = Vec::new();
@@ -356,11 +360,14 @@ fn repo_dirs(repo_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 /// each, flattens, sorts newest first. Repos without a runs/
 /// subdirectory contribute nothing -- they're not an error.
 pub fn load_runs_view(repo_root: &Path) -> Result<RunsView, String> {
+    if !repo_root.exists() {
+        return Ok(RunsView {
+            repo_root: repo_root.display().to_string(),
+            runs: Vec::new(),
+        });
+    }
     if !repo_root.is_dir() {
-        return Err(format!(
-            "repo root {} does not exist",
-            repo_root.display()
-        ));
+        return Err(format!("repo root {} is not a directory", repo_root.display()));
     }
     let mut runs: Vec<RunSummaryView> = Vec::new();
     for (name, path) in repo_dirs(repo_root)? {
@@ -742,9 +749,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_repo_root() {
-        let err = load_view(Path::new("/nonexistent/repo-root"), None).unwrap_err();
-        assert!(err.contains("does not exist"), "got: {err}");
+    fn a_missing_repo_root_lists_nothing() {
+        let v = load_view(Path::new("/nonexistent/repo-root"), None).unwrap();
+        assert!(v.repos.is_empty() && v.skipped.is_empty());
     }
 
     #[test]
@@ -1160,9 +1167,8 @@ state = "failed"
     }
 
     #[test]
-    fn load_runs_view_rejects_missing_repo_root() {
-        let err = load_runs_view(Path::new("/nonexistent/repo-root")).unwrap_err();
-        assert!(err.contains("does not exist"), "got: {err}");
+    fn load_runs_view_of_a_missing_repo_root_is_empty() {
+        assert!(load_runs_view(Path::new("/nonexistent/repo-root")).unwrap().runs.is_empty());
     }
 
     #[test]
