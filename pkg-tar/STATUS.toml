@@ -8,8 +8,8 @@ notes = """
 (review-reports/2026-09-25/pkg-tar) is closed out and the crate is done
 for this round. Every pkg-tar-lane item is fixed, one commit each with
 its regression test. Remaining work is the deferred list below: the
-S2 streaming reader (design first) and the into_closure switch in the
-pkg-cli and test-fuzz lanes. 80 tests green, 97.13% regions / 98.07%
+S2 streaming reader (design first) and the into_closure switch in
+pkg-cli. 80 tests green, 97.13% regions / 98.07%
 lines, clippy --all-targets clean, cargo mutants 0 missed (106
 mutants; the 4 survivors on the new bounds got boundary tests).
 
@@ -39,8 +39,10 @@ Deferred, outside this lane or needing a design:
   - pkg-cli: switch cmd/bundle.rs:200 and cmd/offline.rs:474 from
     closure() to into_closure(), which halves peak memory on install.
     Also tests/canonical_layout.rs:257,324 now warn unused_mut.
-  - test-fuzz: harnesses/pkg-tar-read-bundle/tests/read_bundle.rs:22
-    to into_closure(). Once both lanes switch, delete closure().
+  - closure() can go once pkg-cli has switched. The test-fuzz harness
+    (harnesses/pkg-tar-read-bundle/tests/read_bundle.rs:22) calls it;
+    fix that one line in the same change. The harness has no
+    memory reason to switch before then.
 
 2026-09-24: both deferred items from the 2026-09-05 pass are fixed.
 
