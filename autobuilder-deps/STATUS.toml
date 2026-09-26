@@ -4,6 +4,18 @@ spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
 last_updated = "2026-09-26"
 notes = """
+2026-09-26 (recipe_ref_from_dir, maintainer-approved, cross-lane):
+new pub fn recipe_ref_from_dir(dir) -> Result<RecipeRef, Error>, the
+per-recipe step of load() without the registry walk or pin checks;
+load() calls it. The dispatcher's scratch paths (worker_pipeline's
+build_scratch_recipe_ref, now deleted, and scheduler_local's scratch
+dispatch) switched to it in 55124463, which also ends their double
+parse of recipe.toml. Then removed pub items: read_recipe_toml and
+the projection types RecipeToml, RecipeHeader, RecipeBuildDeps with
+their From impls -- breaking under api_stable = true, deliberate; the
+component doc was updated first (15cd9cd1). 59 tests green;
+coverage 94.60% lines, 95.99% regions.
+
 2026-09-26: follow-up on the 2026-09-24 review. Every finding is now
 closed: FIX-1 by the order() removal, FIX-4 by 226901a0 (the component
 doc describes the crate as built). Error::NotImplemented, dead since
@@ -143,9 +155,10 @@ the doc covers it at lines 70-78, 126-133, 147-151 and 167. The entry
 has survived two rewrites of this file uncorrected.
 
 Filed, not applied (see SIMPLIFY-OPENS.md, autobuilder-deps section):
-the RecipeToml/RecipeBuildDeps projection layer restates
-autobuilder-core field-for-field; result_large_err (7 warnings as of
-2026-09-26) wants a boxed Error. Since closed: the required_in_closure N=1 case (see
+result_large_err (7 warnings as of
+2026-09-26) wants a boxed Error. Since closed: the projection layer and dispatcher's copy of
+load()'s per-recipe step (recipe_ref_from_dir, 2026-09-26), the
+required_in_closure N=1 case (see
 2026-09-26), Error::NotImplemented (removed
 2026-09-26), RecipeStage/RecipeAbi (removed 2026-09-24), the component
 doc's "Not started" status (226901a0).
