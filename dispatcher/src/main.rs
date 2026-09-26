@@ -20,6 +20,16 @@ fn main() -> ExitCode {
         .to_string();
     let cmd = args.get(1).map(String::as_str).unwrap_or("");
 
+    // Before anything dispatches: `init --help` used to provision.
+    if args.iter().skip(1).any(|a| matches!(a.as_str(), "help" | "--help" | "-h")) {
+        println!("{}", help(&exe));
+        return ExitCode::SUCCESS;
+    }
+    if let Err(msg) = check_flags(&args) {
+        eprintln!("{exe}: {msg}; see `{exe} --help`");
+        return ExitCode::from(2);
+    }
+
     let result = match cmd {
         "version" | "-V" | "--version" => print_version(),
         "init" => init(&args),
@@ -54,6 +64,101 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The flags each subcommand takes, as (flags with a value, switches).
+/// `--root` is the test-harness re-root every subcommand accepts.
+fn known_flags(cmd: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    Some(match cmd {
+        "init" | "check-config" | "serve" | "federation-gc" => (&[], &[]),
+        "subids" => (&["--user", "--count"], &[]),
+        "base-sync" => (&[], &["--force"]),
+        "gc" => (&[], &["--dry-run"]),
+        "reconcile-pins" => (&[], &["--check", "--dry-run"]),
+        "token-mint" => (
+            &["--role", "--sub", "--name", "--email", "--exp-secs", "--auth-key-hex"],
+            &[],
+        ),
+        "stage-repo" => (
+            &["--stage-repo", "--name", "--version", "--release", "--arch"],
+            &["--dry-run"],
+        ),
+        _ => return None,
+    })
+}
+
+/// Refuse an unknown flag or a stray positional before a subcommand runs: a
+/// typo must never fall through to a state-changing default.
+fn check_flags(args: &[String]) -> Result<(), String> {
+    let Some(cmd) = args.get(1) else { return Ok(()) };
+    let Some((valued, switches)) = known_flags(cmd) else {
+        return Ok(());
+    };
+    let mut it = args.iter().skip(2).peekable();
+    if cmd == "stage-repo" && it.peek().is_some_and(|a| !a.starts_with('-')) {
+        it.next();
+    }
+    while let Some(a) = it.next() {
+        let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
+        if name == "--root" || valued.contains(&name) {
+            if !a.contains('=') && it.next().is_none() {
+                return Err(format!("{cmd}: {name} needs a value"));
+            }
+        } else if !switches.contains(&a.as_str()) {
+            return Err(format!("{cmd}: unexpected argument '{a}'"));
+        }
+    }
+    Ok(())
+}
+
+fn help(exe: &str) -> String {
+    format!(
+        "{exe} -- the Ur Project dispatcher daemon and its admin commands
+
+usage: {exe} <command> [options]
+
+Run every command as the service account: sudo -u dispatch {exe} ...
+Paths are fixed: /etc/dispatcher, /var/lib/dispatcher, /run/dispatcher.
+
+First run (dispatcher-init.service runs both):
+  subids [--user NAME] [--count N]
+                  add a /etc/subuid and /etc/subgid range (root only)
+  init            mint keys, write topology.toml from /etc/pkg/repos.d, pin
+                  trust roots, lay down the dev registry; idempotent
+
+Daemon:
+  serve           the build orchestrator (dispatcher.service)
+  check-config    load dispatch.toml and the topology, print ok or the error
+
+Tokens:
+  token-mint --role ROLE --sub ID [--name NAME --email EMAIL] [--exp-secs N]
+                  print a PASETO token on stdout; the summary goes to stderr
+      --role      admin     everything
+                  operator  builds: submit, rebuild, converge, cancel
+                  curator   designer approvals: proposals, blocks, suggestions
+                  submitter files into closures it created, approves nothing
+                  viewer    read-only (dispatch-web token box)
+                  signer, tester  machine roles
+                  operator and curator do not imply each other; default admin
+      --sub       who the token is for (default dev)
+      --name, --email
+                  the git author of promotions a curator/admin token approves
+      --exp-secs  lifetime in seconds (default 8640000, 100 days)
+      e.g. umask 077; sudo -u dispatch {exe} token-mint --role operator \\
+               --sub \"$USER\" > ~/.config/dispatch/token
+
+Federated floor:
+  base-sync [--force]
+                  mirror every federated repo's metadata now (the daemon also
+                  polls); payloads stay on-demand
+  federation-gc   reap unreferenced blobs from the upstream cache
+
+Maintenance:
+  gc [--dry-run]  reap stale job work trees and logs
+  reconcile-pins [--check|--dry-run]
+  stage-repo retract --stage-repo R --name N --version V --release N --arch A [--dry-run]
+  version"
+    )
 }
 
 fn print_version() -> Result<(), Error> {
@@ -1111,6 +1216,24 @@ fn parse_flag(args: &[String], flag: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn argv(v: &[&str]) -> Vec<String> {
+        std::iter::once("dispatch").chain(v.iter().copied()).map(String::from).collect()
+    }
+
+    #[test]
+    fn check_flags_refuses_what_a_command_does_not_take() {
+        assert!(check_flags(&argv(&["init"])).is_ok());
+        assert!(check_flags(&argv(&["init", "--root", "/stage"])).is_ok());
+        assert!(check_flags(&argv(&["init", "--root=/stage"])).is_ok());
+        assert!(check_flags(&argv(&["init", "--force"])).is_err());
+        assert!(check_flags(&argv(&["init", "stray"])).is_err());
+        assert!(check_flags(&argv(&["base-sync", "--force"])).is_ok());
+        assert!(check_flags(&argv(&["token-mint", "--role", "operator", "--sub=me"])).is_ok());
+        assert!(check_flags(&argv(&["token-mint", "--role"])).is_err());
+        assert!(check_flags(&argv(&["stage-repo", "retract", "--dry-run"])).is_ok());
+        assert!(check_flags(&argv(&["worker", "--job", "j", "--config", "c"])).is_ok());
+    }
 
     #[test]
     fn preview_retract_matches_only_the_full_pkg_meta_key() {
