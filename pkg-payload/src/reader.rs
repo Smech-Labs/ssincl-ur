@@ -342,16 +342,7 @@ fn process<R: Read>(
     for fe in &manifest.files {
         by_path.insert(fe.path(), fe);
     }
-    let mut seen: HashSet<String> = HashSet::with_capacity(manifest.files.len());
-    // The root-directory entry ("/" -> rel == "") is implicit in
-    // the destination tree; the writer skips it, so pre-mark it as
-    // seen to keep strict tar/manifest correspondence happy. See
-    // path.rs::manifest_to_relative for the rationale.
-    for fe in &manifest.files {
-        if fe.path() == "/" {
-            seen.insert(String::new());
-        }
-    }
+    let mut seen: HashSet<&str> = HashSet::with_capacity(manifest.files.len());
     // Regular files whose content has streamed and verified, keyed by
     // manifest path, with their staged tmp (None in verify_only mode).
     // A tar Link may only point at one of these.
@@ -402,11 +393,9 @@ fn process<R: Read>(
         if !ext.is_empty() {
             return Err(Error::MalformedTarMetadata("extension header with no member after it"));
         }
-        for fe in &manifest.files {
-            let key = manifest_to_relative(fe.path())?;
-            if !seen.contains(key) {
-                return Err(Error::MissingTarEntry(fe.path().to_string()));
-            }
+        // "/" has no tar member: dest itself materializes it.
+        if let Some(fe) = manifest.files.iter().find(|fe| fe.path() != "/" && !seen.contains(fe.path())) {
+            return Err(Error::MissingTarEntry(fe.path().to_string()));
         }
         Ok(())
     })();
@@ -500,11 +489,11 @@ fn collect_directory_modes(
     Ok(dirs)
 }
 
-fn process_entry<R: Read>(
+fn process_entry<'m, R: Read>(
     entry: &mut tar::Entry<'_, R>,
     names: &TarNames,
-    by_path: &HashMap<&str, &FileEntry>,
-    seen: &mut HashSet<String>,
+    by_path: &HashMap<&'m str, &'m FileEntry>,
+    seen: &mut HashSet<&'m str>,
     streamed: &mut HashMap<String, Option<PathBuf>>,
     guard: &mut CleanupGuard,
     dest: Option<&Path>,
@@ -516,11 +505,10 @@ fn process_entry<R: Read>(
     let key = normalize_tar_path(&names.path)?;
 
     let manifest_key = format!("/{}", key);
-    let fe = match by_path.get(manifest_key.as_str()) {
-        Some(fe) => *fe,
-        None => return Err(Error::ExtraTarEntry(manifest_key)),
+    let Some((&path, &fe)) = by_path.get_key_value(manifest_key.as_str()) else {
+        return Err(Error::ExtraTarEntry(manifest_key));
     };
-    if !seen.insert(key.clone()) {
+    if !seen.insert(path) {
         return Err(Error::DuplicateTarEntry(manifest_key));
     }
 
