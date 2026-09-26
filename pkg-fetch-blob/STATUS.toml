@@ -1,9 +1,24 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
-progress_pct = 92
+progress_pct = 95
 last_updated = "2026-09-26"
 notes = """
+2026-09-26 (complete): the 2026-09-25 review is closed out and the crate
+is done for this round. Full-crate cargo-mutants: 188 mutants, 131
+caught, 47 unviable, 5 timeouts (all loop-forever mutants the timeout
+catches), 5 missed. One miss (a retry skipping its backoff sleep) is
+now killed by retries_wait_out_the_backoff (4cf54bae). The other four
+are accepted: MAX_ROOT_ROTATIONS `>`->`==` (equivalent) and `>`->`>=`
+(needs a 1024-hop fixture); `&&`->`||` in open_target_verified's
+hash-named URL filter (the 404 fallback to the legacy name hides it,
+and killing it needs a consistent_snapshot = false root); `!=`->`==`
+on the racing-timestamp branch of chain_from_fresh_timestamp (only
+reachable with two threads racing on one client, no deterministic
+test without a hook). Tests 111; coverage 95.23% lines; clippy and
+cargo doc clean. Remaining work is out of lane, listed in the entry
+below: two pkg-cli items and the component doc (FIX-8).
+
 2026-09-26 (review close-out): the 2026-09-25 review is done except
 FIX-8 and the MetadataNotFound half of FIX-7. TST-1..4: role-cache hit,
 roll and rollback; the reject side of every size cap; non-404 failures
