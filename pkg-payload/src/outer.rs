@@ -21,10 +21,7 @@ impl<R: Read> OuterHasher<R> {
     /// `Some` is the canonical overflow signal; the reader checks it
     /// rather than string-matching the io::Error.
     pub fn finalize(self) -> ([u8; 32], u64, Option<u64>) {
-        let digest = self.hasher.finalize();
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&digest);
-        (out, self.count, self.overflow_count)
+        (self.hasher.finalize().into(), self.count, self.overflow_count)
     }
 }
 

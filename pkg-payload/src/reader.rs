@@ -411,9 +411,7 @@ fn process<R: Read>(
         return Err(Error::DecompressedSizeExceeded { max: budget });
     }
     iter_result?;
-    if let Err(e) = drain_result {
-        return Err(Error::Io(e));
-    }
+    drain_result?;
 
     if count != manifest.payload.size {
         return Err(Error::OuterSizeMismatch {
@@ -969,18 +967,16 @@ fn translate_stale_tmp(tmp: &Path, e: std::io::Error) -> Error {
 }
 
 fn decode_sha256(hex_str: &str) -> Result<[u8; 32], Error> {
-    let bytes = hex::decode(hex_str).map_err(|_| Error::BadSha256Hex(hex_str.to_string()))?;
-    if bytes.len() != 32 {
-        return Err(Error::BadSha256Hex(hex_str.to_string()));
-    }
     let mut out = [0u8; 32];
-    out.copy_from_slice(&bytes);
+    hex::decode_to_slice(hex_str, &mut out).map_err(|_| Error::BadSha256Hex(hex_str.to_string()))?;
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CommittedRename, Error, rollback_error, symlink_targets_equivalent, unwind};
+    use super::{
+        CommittedRename, Error, decode_sha256, rollback_error, symlink_targets_equivalent, unwind,
+    };
     use std::path::Path;
 
     fn committed(dir: &Path, name: &str, backup: Option<&str>) -> CommittedRename {
@@ -1035,6 +1031,14 @@ mod tests {
         assert!(matches!(clean, Error::CommitRolledBack { .. }), "{clean:?}");
         let partial = rollback_error("/d/f".into(), "/d".into(), e(), 2);
         assert!(matches!(partial, Error::CommitRollbackIncomplete { unrestored: 2, .. }), "{partial:?}");
+    }
+
+    #[test]
+    fn decode_sha256_wants_exactly_32_hex_bytes() {
+        assert_eq!(decode_sha256(&"ab".repeat(32)).unwrap(), [0xab; 32]);
+        for bad in ["ab".repeat(31), "ab".repeat(33), "zz".repeat(32), "abc".into()] {
+            assert!(matches!(decode_sha256(&bad), Err(Error::BadSha256Hex(_))), "{bad}");
+        }
     }
 
     #[test]
