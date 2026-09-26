@@ -65,19 +65,9 @@ impl<'m, R: Read> PayloadReader<'m, R> {
     /// [`extract_to`] with durability left to the caller: `Fsync::Skip`
     /// is for one that makes the whole tree durable at once afterwards.
     pub fn extract_to_with(&mut self, dest: &Path, fsync: Fsync) -> Result<(), Error> {
-        let reader = self.reader.take().ok_or_else(|| {
-            Error::Io(std::io::Error::other("PayloadReader already consumed"))
-        })?;
-        std::fs::create_dir_all(dest).map_err(io_at("create", dest))?;
         // Strict: a symlink must never silently lose to an existing dir.
-        let pending = process(
-            reader,
-            self.manifest,
-            Some(dest),
-            fsync,
-            SymlinkDirConflict::Fail,
-        )?;
-        apply_directory_modes(&pending)
+        let pending = self.extract_to_deferred_dir_chmod(dest, fsync, SymlinkDirConflict::Fail)?;
+        apply_pending_dir_chmods(&pending)
     }
 
     /// Like [`extract_to`] but does NOT apply the manifest-declared
@@ -98,26 +88,29 @@ impl<'m, R: Read> PayloadReader<'m, R> {
         fsync: Fsync,
         conflict: SymlinkDirConflict,
     ) -> Result<Vec<(PathBuf, u32)>, Error> {
-        let reader = self.reader.take().ok_or_else(|| {
-            Error::Io(std::io::Error::other("PayloadReader already consumed"))
-        })?;
+        let reader = self.take_reader()?;
         std::fs::create_dir_all(dest).map_err(io_at("create", dest))?;
         process(reader, self.manifest, Some(dest), fsync, conflict)
     }
 
+    fn take_reader(&mut self) -> Result<R, Error> {
+        self.reader
+            .take()
+            .ok_or_else(|| Error::Io(std::io::Error::other("PayloadReader already consumed")))
+    }
+
     pub fn verify_only(&mut self) -> Result<(), Error> {
-        let reader = self.reader.take().ok_or_else(|| {
-            Error::Io(std::io::Error::other("PayloadReader already consumed"))
-        })?;
+        let reader = self.take_reader()?;
         // No dest -> nothing written, so fsync and conflict policy are moot.
         process(reader, self.manifest, None, Fsync::Skip, SymlinkDirConflict::Fail)?;
         Ok(())
     }
 }
 
-/// Apply a pile of pending directory chmods in reverse path-depth
-/// order. Intended for [`PayloadReader::extract_to_deferred_dir_chmod`]
-/// callers; the per-package extract path uses this internally too.
+/// Apply pending directory chmods deepest-first, so a restrictive parent
+/// cannot block a child's chmod. For callers of
+/// [`PayloadReader::extract_to_deferred_dir_chmod`]; `extract_to` uses it
+/// too.
 pub fn apply_pending_dir_chmods(dirs: &[(PathBuf, u32)]) -> Result<(), Error> {
     let mut indices: Vec<usize> = (0..dirs.len()).collect();
     indices.sort_by(|&a, &b| {
@@ -129,10 +122,6 @@ pub fn apply_pending_dir_chmods(dirs: &[(PathBuf, u32)]) -> Result<(), Error> {
             .map_err(io_at("chmod", path))?;
     }
     Ok(())
-}
-
-fn apply_directory_modes(pending: &[(PathBuf, u32)]) -> Result<(), Error> {
-    apply_pending_dir_chmods(pending)
 }
 
 struct StagedRename {
@@ -971,40 +960,12 @@ fn extract_directory(
     }
     if let Some(dest) = dest {
         let final_path = build_dest_path(dest, &d.path)?;
-        // Create with default umask; the declared mode is applied
-        // in a deferred post-pass (`apply_directory_modes` after
-        // `guard.commit_all`). Applying restrictive modes here
-        // would break any later tar entry that needs to write
-        // inside this dir -- a real hazard for packages like
-        // Fedora's `filesystem` rpm with `/root` at 0550, `/afs`
-        // / `/boot` at 0555, etc. The two-pass approach keeps
-        // dirs permissive until the whole extraction has settled.
+        // Declared mode waits for apply_pending_dir_chmods: a 0550 /root
+        // here would block every later entry beneath it.
         create_dir_all_beneath(dest, &final_path)?;
     }
     Ok(())
 }
-
-// Walk the manifest's Directory entries and apply their declared
-// modes via `set_permissions`. Runs after the tar iteration AND
-// after `guard.commit_all`, when no more writes into the dest tree
-// are pending. Two ordering rules matter:
-//
-// 1. Deepest-first. A restrictive parent (`/var 0500`) would block
-//    a later chmod inside it (`/var/spool/mail`) if we did parents
-//    first; chmodding leaves first means parents stay permissive
-//    until their last child has settled.
-// 2. Skip the dest itself (manifest "/" -> empty rel). The dest
-//    mode is the caller's responsibility, not pkg-payload's --
-//    pkg-sysroot extracts many packages into one sysroot and we
-//    must not lock down the sysroot from package #1 before #2
-//    extracts. If a downstream consumer (compose-fhs) wants the
-//    manifest's root mode applied at materialization time, it
-//    reads the FileEntry and does the chmod itself.
-//
-// (See `collect_directory_modes` for the walk that builds the
-// pending list; see `apply_pending_dir_chmods` for the public
-// applier that callers like pkg-sysroot use to apply all
-// pending chmods across many extractions in one final pass.)
 
 /// Map an `AlreadyExists` io::Error from the staging step to the
 /// typed `StalePayloadTmp` variant. Every extract_X path stages
