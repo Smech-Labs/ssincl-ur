@@ -475,7 +475,10 @@ impl<R: Read> BundleReader<R> {
             let bytes = pkg_format::canonical_bytes(m);
             stage_file(dest, &rel, &bytes, &mut counter, &mut guard)?;
         }
-        for (key, bytes) in &self.blobs {
+        // Sorted so a failed commit lands the same subset every time.
+        let mut blobs: Vec<_> = self.blobs.iter().collect();
+        blobs.sort_unstable_by_key(|(key, _)| *key);
+        for (key, bytes) in blobs {
             let rel = repo_layout::data_target_key_for(key);
             stage_file(dest, &rel, bytes, &mut counter, &mut guard)?;
         }

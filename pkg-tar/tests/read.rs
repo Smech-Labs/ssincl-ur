@@ -231,6 +231,29 @@ fn extract_is_replayable_against_idempotent_dest() {
 }
 
 #[test]
+fn extract_commits_blobs_in_key_order() {
+    let blobs: Vec<Vec<u8>> = (0..16).map(|i| format!("blob-{i}").into_bytes()).collect();
+    let manifests: Vec<Manifest> =
+        blobs.iter().enumerate().map(|(i, b)| manifest_for_blob(&format!("p{i}"), b)).collect();
+    let data_blobs: HashMap<Sha256, Vec<u8>> = blobs.iter().map(|b| (sha256_of(b), b.clone())).collect();
+    let closure = Closure { manifests: manifests.clone(), data_blobs };
+    let mut bundle = Vec::new();
+    write_bundle(&closure, &valid_snapshot(), &mut bundle).unwrap();
+
+    let last = blobs.iter().map(|b| sha256_of(b)).max().unwrap();
+    let dest = TempDir::new().unwrap();
+    std::fs::create_dir_all(dest.path().join(blob_path(&last)).join("occupied")).unwrap();
+
+    let mut reader = read_bundle(Cursor::new(&bundle)).unwrap();
+    match reader.extract_to_repo(dest.path()) {
+        Err(Error::ExtractCommitFailed { committed_count, .. }) => {
+            assert_eq!(committed_count, manifests.len() + blobs.len() - 1);
+        }
+        other => panic!("expected ExtractCommitFailed, got {other:?}"),
+    }
+}
+
+#[test]
 fn extract_leaves_no_tmp_files_behind_on_success() {
     let (bytes, _, _) = good_bundle_bytes();
     let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
