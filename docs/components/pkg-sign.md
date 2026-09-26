@@ -81,7 +81,7 @@ The crate also ships an example, `examples/verify_dir.rs`, that verifies every m
 ## Acceptance criteria for MVP
 
 - [x] Sign/verify round-trip works for >=10 fixtures (12 manifest variants in `tests/common`).
-- [x] >=20 negative cases all reject correctly (35 `neg_*` tests plus a small-order-key forgery test: signature bit-flips, bad encodings and lengths, wrong key, tampering of every manifest section).
+- [x] >=20 negative cases all reject correctly (39 `neg_*` tests plus two small-order-key forgery tests: signature bit-flips, non-canonical S, bad encodings and lengths, off-curve key, wrong key, signer key mismatch, tampering of every manifest section).
 - [x] Coverage >=95% (cargo llvm-cov, 2026-09-24: 100% line, 100% function, 98.8% region).
 - [x] Key material never appears in any tracing/log output (no logging in the crate; redacted `Debug` and no-echo errors are asserted by tests).
-- [ ] Stored test vectors: not implemented. `known_test_vector_stable` checks determinism and round-trip against a fixed seed but does not byte-compare against a frozen signature.
+- [x] Stored test vectors: `tests/corpus.rs` runs `test-corpus/signatures` (4 RFC 8032 valid, 10 tampered, 6 wrong-key) through `verify_bytes`; `rfc8032_seeds_derive_and_sign_byte_exact` byte-compares seed derivation and signing against the RFC 8032 TEST 1/2 corpus files.
