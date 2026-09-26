@@ -4192,7 +4192,6 @@
           release: a.release,
           compressed: s ? s.compressed : undefined,
           uncompressed: s ? s.uncompressed : undefined,
-          sha256: a.sha256,
           href: linkable
             ? nvrHref(a.name, a.version, a.release, null, a.subpkg)
             : null,
@@ -4224,8 +4223,9 @@
   // designer-target, and package-detail views. One row per
   // (subpkg, arch) shard; the subpackage cell collapses on repeats
   // so a multi-arch subpackage reads as one block. Columns are
-  // always subpackage | arch | v-r | compressed | uncompressed |
-  // sha256; a field the source lacks renders "--". `activeSubpkg`,
+  // subpackage | arch | v-r | compressed | uncompressed | sha256; the
+  // sha256 column folds away when no row carries one, and any other
+  // field the source lacks renders "--". `activeSubpkg`,
   // when set, highlights matching rows (the package-detail page uses
   // it to mark the row whose contents modal is open).
   function renderSubpkgOutputsTable(rows, activeSubpkg, onSubpkgClick) {
@@ -4270,6 +4270,7 @@
     // came from (the same N-V-R can sit in several repos); job-detail
     // and designer-target rows have no repo, so the column folds away.
     const showRepo = list.some((r) => r.repo);
+    const showSha = list.some((r) => r.sha256);
     const trs = [];
     let lastSub = null;
     for (const r of list) {
@@ -4335,11 +4336,13 @@
           ),
           h("td", null, fmtBytes(r.compressed)),
           h("td", null, fmtBytes(r.uncompressed)),
-          h(
-            "td",
-            { class: "sha", title: r.sha256 || "" },
-            r.sha256 ? r.sha256.slice(0, 12) : "--",
-          ),
+          showSha
+            ? h(
+                "td",
+                { class: "sha", title: r.sha256 || "" },
+                r.sha256 ? r.sha256.slice(0, 12) : "--",
+              )
+            : null,
         ),
       );
     }
@@ -4358,7 +4361,7 @@
           h("th", null, "v-r"),
           h("th", null, "compressed"),
           h("th", null, "uncompressed"),
-          h("th", null, "sha256"),
+          showSha ? h("th", null, "sha256") : null,
         ),
       ),
       h("tbody", null, trs),
