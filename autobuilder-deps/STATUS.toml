@@ -14,6 +14,16 @@ re-measured after the order()/[stage]/[abi] removals: 95.24% lines,
 96.27% regions (cargo llvm-cov). 59 tests green. Mutation pass not
 re-run since 2026-06-14.
 
+Closed without a code change: the "N=1 chicken-and-egg" on
+required_in_closure. It was hit on 2026-08-30 two hours after the
+empty-registry guard (03dd0e7e) and fixed at the source in f1120b32:
+prime-recipes declares required_in_closure only when the registry holds
+a filesystem recipe, and dispatcher's default dev header never declares
+it. A header naming an absent recipe now only comes from a hand edit
+or from deleting filesystem, where failing the load is correct. The
+stage0-only variant went with [stage]. The empty-registry guard stays;
+nothing reaches the N>=1 case it does not cover.
+
 2026-09-24 (recipe [stage] pin removed, maintainer-approved): public API
 removal from an api_stable crate. Removed pub items: enum Stage (the
 whole stage.rs), RecipeStage, RecipeToml.stage, RecipeRef.stage_min /
@@ -135,9 +145,8 @@ has survived two rewrites of this file uncorrected.
 Filed, not applied (see SIMPLIFY-OPENS.md, autobuilder-deps section):
 the RecipeToml/RecipeBuildDeps projection layer restates
 autobuilder-core field-for-field; result_large_err (7 warnings as of
-2026-09-26) wants a boxed Error; and the empty-registry guard on
-required_in_closure covers N=0 only, so the same chicken-and-egg
-returns at N=1. Since closed: Error::NotImplemented (removed
+2026-09-26) wants a boxed Error. Since closed: the required_in_closure N=1 case (see
+2026-09-26), Error::NotImplemented (removed
 2026-09-26), RecipeStage/RecipeAbi (removed 2026-09-24), the component
 doc's "Not started" status (226901a0).
 
