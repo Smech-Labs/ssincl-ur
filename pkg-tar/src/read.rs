@@ -567,15 +567,11 @@ struct StagedRename {
 
 struct CleanupGuard {
     staged: Vec<StagedRename>,
-    armed: bool,
 }
 
 impl CleanupGuard {
     fn arm() -> Self {
-        Self {
-            staged: Vec::new(),
-            armed: true,
-        }
+        Self { staged: Vec::new() }
     }
     fn stage(&mut self, tmp: PathBuf, final_path: PathBuf) {
         self.staged.push(StagedRename { tmp, final_path });
@@ -597,16 +593,12 @@ impl CleanupGuard {
             }
             committed_count += 1;
         }
-        self.armed = false;
         Ok(())
     }
 }
 
 impl Drop for CleanupGuard {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
         for s in self.staged.drain(..) {
             let _ = std::fs::remove_file(&s.tmp);
         }
@@ -652,12 +644,11 @@ mod cleanup_guard_tests {
             guard.staged[0].tmp, guard.staged[1].tmp,
             "same-destination stages must get distinct tmp siblings"
         );
-        // Disarm so Drop does not race the TempDir teardown.
         guard.commit_all().unwrap();
     }
 
     #[test]
-    fn commit_all_disarms_drop() {
+    fn commit_all_leaves_nothing_for_drop() {
         let tmp_dir = TempDir::new().unwrap();
         let tmp_a = tmp_dir.path().join("a.pkgtar-tmp.0");
         let final_a = tmp_dir.path().join("a");
