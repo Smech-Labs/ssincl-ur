@@ -1147,6 +1147,31 @@ fn stream_budget_admits_a_bundle_at_all_three_caps() {
         .expect("header framing must fit the stream budget at the tightest caps");
 }
 
+// The window cap is the only thing between a hostile frame header and a
+// multi-hundred-MiB decoder allocation; pin that it is applied.
+#[test]
+fn zstd_window_above_the_cap_is_refused() {
+    let (bundle, _, _) = good_bundle_bytes();
+    let tar_bytes = zstd::decode_all(Cursor::new(&bundle)).unwrap();
+    let mut padded = tar_bytes.clone();
+    padded.resize(tar_bytes.len() + (1 << 24), 0);
+    let mut framed = Vec::new();
+    {
+        let mut enc = zstd::stream::write::Encoder::new(&mut framed, 3).unwrap();
+        enc.window_log(24).unwrap();
+        std::io::Write::write_all(&mut enc, &padded).unwrap();
+        enc.finish().unwrap();
+    }
+
+    let low = ReadOptions { zstd_window_log_max: 23, ..ReadOptions::defaults() };
+    assert!(
+        matches!(read_bundle_with(Cursor::new(&framed), &low), Err(Error::Io(_))),
+        "a windowLog-24 frame must be refused under a cap of 23"
+    );
+    let at = ReadOptions { zstd_window_log_max: 24, ..ReadOptions::defaults() };
+    read_bundle_with(Cursor::new(&framed), &at).expect("a cap equal to the frame's window must pass");
+}
+
 // ---------- present-but-empty role -> MissingMetadataFile ----------
 //
 // The missing_*_metadata_rejected tests above OMIT the role entry
