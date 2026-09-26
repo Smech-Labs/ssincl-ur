@@ -47,23 +47,29 @@ single obstacle to all of it, so it is gone.
                                  upstream-resolver-api, upstream-resolver-mcp,
                                  cve-watcher, bump-watcher, upstream-watcher, repo-search,
                                  dispatch-repo-mirror
-/usr/lib/systemd/system/         one unit per daemon, plus dispatcher-init.service and
-                                 dispatch-repo-mirror.{service,timer}
+/usr/lib/systemd/system/         one unit per daemon, plus dispatcher-init.service,
+                                 the client sockets (dispatcher.socket, designer-api.socket,
+                                 ...) and dispatch-repo-mirror.{service,timer}
 /usr/lib/systemd/system-preset/  one 50-<name>.preset per crate that ships a unit
 /usr/lib/sysusers.d/             dispatcher.conf
 /usr/lib/tmpfiles.d/             dispatcher.conf
-/usr/share/factory/etc/dispatcher/dispatch.toml
-/usr/share/dispatcher/           probes.toml, recipe-schema.json,
-                                 dispatch-repo-mirror.example.toml
+/usr/share/factory/etc/dispatcher/
+                                 dispatch.toml, probes.toml, buildroot.toml
+/usr/share/dispatcher/           recipe-schema.json, dispatch-repo-mirror.example.toml,
+                                 agents/
 
-/etc/dispatcher/
+/etc/dispatcher/                 seeded from the factory copies when absent
   dispatch.toml                  root:dispatch 0640   operator-owned, daemon reads only
+  probes.toml                    root:dispatch 0644   per-probe build-flag policy
+  buildroot.toml                 root:dispatch 0644   the build floor ([floor].base)
   repo-mirror.toml               root:dispatch 0640   operator-written; which repos go public
 
 /var/lib/dispatcher/             dispatch:dispatch 0750
   topology.toml                  0600   machine-written
   keys/                          0700   signing seeds, verify keys, tokens
-  catalog/ recipes/ repos/ state/
+  recipes/dev/                   the node's own registry, a git repository
+  catalog/ repos/ state/
+                                 state/logs/<job-id>.log  per-job build logs
                                  repos/                 0755, the published package tree
                                  repos/<stream>/<name>  a repo in a stream
                                  repos/<name>           a repo in none
@@ -78,9 +84,13 @@ single obstacle to all of it, so it is gone.
   sources/                       content-addressed fetch cache
   upstream/                      federated base blob cache
 
-/var/log/dispatcher/jobs/        dispatch:dispatch 0750   per-job build logs
+/var/log/dispatcher/jobs/        dispatch:dispatch 0750   reserved; build logs are still
+                                                          written under state/logs/
 
-/run/dispatcher/                 dispatch:dispatch 0750   api.sock and friends
+/run/dispatcher/                 dispatch:dispatch 0750   api.sock and friends, daemon-to-daemon
+/run/<name>/<name>.sock          0660 dispatch:<group>    a client socket bound by systemd:
+                                                          dispatch-api (dispatch-client),
+                                                          designer-api (designer-client), ...
 ```
 
 ## The four boundaries
@@ -209,10 +219,22 @@ case to "systemd / service first-run", and that is what happens.
 
 `dispatcher-init.service` is a `Type=oneshot` unit, ordered before
 `dispatcher.service` and guarded by `ConditionPathExists=!`, that runs
-`dispatch init` as the `dispatch` user. It generates Ed25519 keys into
-`/var/lib/dispatcher/keys/` at 0700, writes a starting `topology.toml`, and mints
-the operator token. Re-running it is a no-op; the condition sees the key and
-skips.
+`dispatch init` as the `dispatch` user. It
+
+- generates Ed25519 keys into `/var/lib/dispatcher/keys/` at 0700,
+- writes a starting `topology.toml` from `/etc/pkg/repos.d/`: every repo the
+  host installs from becomes a federated, `payloads = "on-demand"` floor, and a
+  native `Dev` repo floors on the top of that chain,
+- pins each federated repo's `1.root.json` from the copy `pkg` already trusts
+  in `/etc/pkg/`,
+- lays down the `dev` registry at `recipes/dev/` as a git repository, so every
+  promotion into it is a commit,
+- mints `designer.token`, the operator token designer presents to the daemon.
+
+It mints no token for a person: who that is, and which role they get, is the
+operator's choice (`dispatch token-mint`, below). The unit does not run again
+once `keys/auth.seed` exists; `dispatch init` by hand is safe, since every step
+skips what already exists.
 
 Before `dispatch init`, the same unit runs `dispatch subids` as root
 (`ExecStartPre=+`). The build sandbox maps a multi-range user namespace for
@@ -232,8 +254,75 @@ or revoking a key is a filesystem act, never an API call.
 ## Bringing one up
 
 The default deployment builds its **own** recipes into a `Dev` repo and
-consumes everything beneath it as signed bytes federated from a peer.
-Nothing is bootstrapped locally.
+consumes everything beneath it as signed bytes federated from the repos the
+host already installs from. Nothing is bootstrapped locally.
+
+On a node installed from packages:
+
+```
+sudo pkg install +build-sys git
+sudo systemctl start dispatcher-init       # keys, topology, trust pins, dev registry
+sudo -u dispatch dispatch base-sync        # floor manifests; minutes, prints when done
+sudo systemctl start dispatcher.socket dispatcher designer-run designer-api \
+    license-api malware-api cve-api upstream-resolver-api dispatch-web \
+    upstream-watcher cve-watcher bump-watcher
+```
+
+Every unit is enabled by its preset, so a reboot instead of the last line does
+the same. The designer units create their journal on start. The web UI is on
+port 8081.
+
+To drive it as yourself rather than as `dispatch`:
+
+```
+sudo usermod -aG dispatch-client "$USER"     # then log in again
+mkdir -p ~/.config/dispatch && umask 077
+sudo -u dispatch dispatch token-mint --role admin --sub "$USER" \
+    --name "Your Name" --email you@example.org > ~/.config/dispatch/token
+export DISPATCH_TOKEN=$(<~/.config/dispatch/token)
+dispatch-cli layout
+```
+
+`dispatch-client` grants `connect(2)` on `/run/dispatch-api/dispatch-api.sock`,
+which `dispatch-cli` uses by default; the token's role decides what a call may
+do. `operator` covers builds and `curator` covers designer approvals, and
+neither implies the other; `admin` covers both. `--name` and `--email` are the
+git author of every promotion the token approves. Paste the same token into
+the web UI's token box to review and approve there. `dispatch --help` and
+`dispatch-cli --help` list every command.
+
+`dispatch init` on a Sandcastle host seeds a three-repo topology:
+
+| Repo | Kind | Role |
+|---|---|---|
+| `Dev` | native | Realizes the `dev` registry. Your recipes build here. The only repo this node signs. |
+| `Sandcastle-Common` | federated, on-demand | Floors `Dev`, and is the floor for scratch builds. Never built here. |
+| `Sandcastle-Base` | federated, on-demand | Floors `Sandcastle-Common`. The floorless foundation. |
+
+From there a recipe reaches `Dev` through the designer, which runs as
+`dispatch` and so needs the recipe directory somewhere that account can read
+(`/var/lib/dispatcher/recipes/` works; your home does not):
+
+```
+sudo -u dispatch designer create hello-first --registry dev
+sudo -u dispatch designer add-seed hello-first hello --recipe-path DIR
+sudo -u dispatch designer resume hello-first
+```
+
+The designer runs the license and malware gates, builds a candidate and files
+a proposal. A person with the curator role then approves it in the web UI
+(Designer, then the closure); nothing approves it automatically. The approved
+recipe is committed to `recipes/dev/`, and `dispatch-cli converge --registry
+dev` builds it into `Dev`.
+
+`dispatch-cli submit --recipe-path DIR --stage-repo Dev` is a scratch build
+instead: built and checked the same way, published under
+`/var/cache/dispatcher/scratch-repos/<job-id>/`, never promoted.
+[`recipes.md`](recipes.md) covers writing one.
+
+### From a source checkout
+
+A developer node runs the same layout from `make install` instead of packages:
 
 ```
 make release
@@ -244,13 +333,12 @@ sudo -u dispatch dispatch base-sync
 sudo make enable
 ```
 
-`make init` seeds a three-repo topology:
-
-| Repo | Kind | Role |
-|---|---|---|
-| `Dev` | native | Realizes the `dev` registry. Your recipes build here. The only repo this node signs. |
-| `Common` | federated | Mirrored from `<peer>/Common/`. Floors `Dev`. Never built here. |
-| `Base` | federated | Mirrored from `<peer>/Base/`. Floors `Common`. The floorless foundation. |
+`make init` names the peer's repos `Common` and `Base`, and cannot pin their
+roots: that is the peer's key, and trust does not travel with a URL. Until you
+install it, `base-sync` fails naming the exact file it wanted, which is the
+intended failure: a federated floor you have not chosen to trust must not
+sync. A packaged node skips this step because `pkg` already trusts the roots
+`dispatch init` copies.
 
 A federated repo is a `[[stage_repos]]` entry carrying a `url`.
 `normalize_federated_repos` coerces it to its floors-only shape -- read
@@ -285,11 +373,6 @@ stops publishing that version: `base-sync` then prunes it from the view and
 the federation GC reaps the cache blob after its retention grace, as it does
 for a mirror. A node that builds a handful of recipes holds the floor and
 those recipes' build dependencies, and nothing else of the peer.
-
-That pinned root is the one thing `init` cannot supply, because it is the
-peer's key and trust does not travel with a URL. Until you install it,
-`base-sync` fails naming the exact file it wanted, which is the intended
-failure: a federated floor you have not chosen to trust must not sync.
 
 The floor requirement is why the topology is three repos and not one: a
 repo that `realizes` a registry must declare a `buildroot_repo`

@@ -50,18 +50,25 @@ checkout path until 2026-08-29; nothing runs from a git tree any more.
 
 | Unit | Function | Depends on | Socket |
 |------|----------|------------|--------|
-| `dispatcher-init.service` | First-run provisioning: mints keys, seeds the topology. `Type=oneshot`, guarded by `ConditionPathExists=!`. | -- | -- |
-| `dispatcher.service` | Build orchestrator. Owns the UDS API. | dispatcher-init | `/run/dispatcher/api.sock` |
-| `designer-run.service` | Autonomous recipe-crafting runner loop. | dispatcher (soft) | -- |
-| `designer-api.service` | RBAC-gated HTTP approval surface over the journal. | designer-run (soft) | `/run/dispatcher/designer-api.sock` |
-| `license-api.service` | RBAC-gated review surface over the license corpus. | -- | `/run/dispatcher/license-api.sock` |
-| `malware-api.service` | RBAC-gated review surface over the malware journal. | -- | `/run/dispatcher/malware-api.sock` |
-| `cve-api.service` | RBAC-gated review surface over the CVE journal. | -- | `/run/dispatcher/cve-api.sock` |
+| `dispatcher-init.service` | First-run provisioning: mints keys, seeds the topology, trust pins and the `dev` registry. `Type=oneshot`, guarded by `ConditionPathExists=!`. | -- | -- |
+| `dispatcher.service` | Build orchestrator. Owns the UDS API. | dispatcher-init | `/run/dispatcher/api.sock`; `/run/dispatch-api/dispatch-api.sock` via `dispatcher.socket` |
+| `designer-run.service` | Autonomous recipe-crafting runner loop. Creates the journal (`designer init`) before it starts. | dispatcher (soft) | -- |
+| `designer-api.service` | RBAC-gated HTTP approval surface over the journal. | designer-run (soft) | `/run/designer-api/designer-api.sock` via `designer-api.socket` |
+| `license-api.service` | RBAC-gated review surface over the license corpus. | -- | `/run/license-api/license-api.sock` via `license-api.socket` |
+| `malware-api.service` | RBAC-gated review surface over the malware journal. | -- | `/run/malware-api/malware-api.sock` via `malware-api.socket` |
+| `cve-api.service` | RBAC-gated review surface over the CVE journal. | -- | `/run/cve-api/cve-api.sock` via `cve-api.socket` |
 | `upstream-resolver-api.service` | RBAC-gated tool surface for resolving upstream URLs. | -- | `/run/dispatcher/upstream-resolver-api.sock` |
 | `dispatch-web.service` | Read-only web UI over the dispatcher + designer journals. | dispatcher, designer-api, license-api, malware-api (soft) | `0.0.0.0:8081` |
 | `upstream-watcher.service` | Polls upstream release feeds, files bumped candidates. | -- | -- |
 | `cve-watcher.service` | Refreshes the OSV/EPSS/KEV index; publishes the advisory feed. | -- | -- |
 | `bump-watcher.service` | Level-triggered ABI-drift reconciler. | -- | -- |
+
+A `.socket` unit binds its socket with `SocketGroup=<name>-client` and
+mode 0660 in a directory of its own, so adding an account to that group
+(`dispatch-client`, `designer-client`, `license-client`, `cve-client`,
+`malware-client`) grants `connect(2)` to that one service and nothing else;
+the caller's token decides what it may do. `/run/dispatcher/` stays 0750
+`dispatch` and holds the sockets the daemons use among themselves.
 
 "Soft" dependency = `Wants=` + `After=`: order is enforced at start, but
 restarting a producer does not cascade and tear down its consumers.
@@ -106,10 +113,13 @@ verify a real build still runs -- not just that the daemon starts.
 
 `dispatcher-init.service` runs `dispatch init` before
 `dispatcher.service`, minting the per-machine signing seed and auth key
-into `/var/lib/dispatcher/keys/` (0700) and seeding an empty topology.
+into `/var/lib/dispatcher/keys/` (0700), seeding the topology from
+`/etc/pkg/repos.d/` and laying down the `dev` registry; see
+[`deployment-layout.md`](deployment-layout.md), "First-run provisioning".
 It is idempotent and `ConditionPathExists=!`-guarded, so a re-run never
 rotates a live key. Rotation and revocation are both a deliberate `rm`
-plus a restart.
+plus a restart. The designer units run `designer init` as `ExecStartPre=`,
+which creates the journal on first start and does nothing after.
 
 No secret ever reaches a TOML. `/etc/dispatcher/dispatch.toml` carries
 operator policy only; the topology lives at
@@ -117,6 +127,9 @@ operator policy only; the topology lives at
 runtime and `/etc` stays read-only to the daemon.
 
 ## Operating
+
+On a packaged node, [`deployment-layout.md`](deployment-layout.md),
+"Bringing one up", is the whole procedure. From a source checkout:
 
 ```
 make release && sudo make install   # install to /
@@ -138,8 +151,9 @@ systemd-tmpfiles --dry-run --create --root=/tmp/stage
 
 ## Known limitations
 
-- No socket activation or readiness barrier (see the ordering caveat
-  above).
+- No readiness barrier between daemons (see the ordering caveat above).
+  The client sockets are systemd-bound, but the daemon-to-daemon ones in
+  `/run/dispatcher/` are not.
 - Per-daemon service accounts (a `designer` user, a watcher user) are
   shaped for but not taken: each unit names its identity in two lines and
   its writable set in one, so adding them is additive. Worth doing once
