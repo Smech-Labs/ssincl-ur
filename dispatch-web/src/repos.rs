@@ -241,12 +241,32 @@ pub fn load_detail(
     }
     let metadata_dir = stage_root.join("metadata");
     let targets_path = metadata_dir.join("targets.json");
-    if !targets_path.is_file() {
+    let unpublished = !targets_path.is_file();
+    // A skeleton `dispatch init` laid down, nothing published yet: an empty
+    // repo, as the listing shows it. A federated mirror is a different case.
+    if unpublished
+        && (stage_root.join(FEDERATION_META).is_file()
+            || !(metadata_dir.is_dir() || stage_root.join("pkgs").is_dir()))
+    {
         return Err(format!(
             "not found: '{name}' has no metadata/targets.json (is the stage repo populated?)"
         ));
     }
-    let mut summary = summarise_repo(name, &metadata_dir, &targets_path)?;
+    let mut summary = if unpublished {
+        RepoSummaryView {
+            name: name.to_string(),
+            metadata_dir: metadata_dir.display().to_string(),
+            tuf_version: 0,
+            tuf_expires: String::new(),
+            packages: 0,
+            subpackages: 0,
+            versions: 0,
+            pending: true,
+            retired: false,
+        }
+    } else {
+        summarise_repo(name, &metadata_dir, &targets_path)?
+    };
     summary.retired = is_retired(declared, repo_root, name);
     let recent_runs = load_recent_runs(name, &stage_root);
     Ok(RepoDetailView {
@@ -976,10 +996,20 @@ mod tests {
     }
 
     #[test]
-    fn load_detail_rejects_repo_without_metadata() {
+    fn load_detail_shows_an_unpublished_repo_as_empty() {
         let d = tempfile::tempdir().unwrap();
-        fs::create_dir_all(d.path().join("stage0").join("pkgs")).unwrap();
-        let err = load_detail(d.path(), "stage0", None).unwrap_err();
+        fs::create_dir_all(d.path().join("Dev").join("metadata")).unwrap();
+        fs::create_dir_all(d.path().join("Dev").join("pkgs")).unwrap();
+        let v = load_detail(d.path(), "Dev", None).unwrap();
+        assert!(v.summary.pending);
+        assert_eq!(v.summary.packages, 0);
+    }
+
+    #[test]
+    fn load_detail_rejects_a_directory_that_is_not_a_repo() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("stray")).unwrap();
+        let err = load_detail(d.path(), "stray", None).unwrap_err();
         assert!(err.starts_with("not found:"), "got: {err}");
         assert!(err.contains("metadata/targets.json"), "got: {err}");
     }
