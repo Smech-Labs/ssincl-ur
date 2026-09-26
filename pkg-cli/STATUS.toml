@@ -4,6 +4,28 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-25"
 notes = """
+2026-09-25 (`upgrade --to <FILE>`): converge onto one published build. FILE
+is a pins file or a build's image.json, told apart by content
+(common::upgrade_target). One transaction leaves every named (name, subpkg)
+at exactly its digest, in any direction or fresh; installed packages the
+file does not name are left alone, a plan that would move one is refused,
+and one it would break is refused unless --force (reported on relaxed).
+Entries are found by digest in the chain's current indexes, every repo in
+precedence order, and only the missing names reach history
+(common::history_builds, shared with history_index). The shared
+plan-and-apply grew apply_goals_with/ApplyRun (rootfs, a vet hook, JSON
+fields added to plan and tx-result) so the transaction stays one path;
+tests apply into a scratch rootfs through upgrade_to::run_at. Measured
+against the LAN mirror with the real baremetal pins file (646 entries):
+release --dry-run 2.1s warm against 1.9s for a plain upgrade on the same
+host; locate 36ms, history for 2 names 0.11s, untouched check 27ms.
+
+Trust note, not a change: the online path (plain upgrade, and so --to)
+verifies each manifest by its TUF-pinned hash; nothing on it checks the
+per-manifest Ed25519 signature the way offline upgrade and bundle install
+do. docs/design/repo.md step 4 names both. --to inherits exactly what
+upgrade does, as asked; closing the gap is a separate decision.
+
 2026-09-25: [disk] initrd = "none" (default) | "dracut", mapped onto
 compose-disk's GuestConfig.initrd. Refused at parse time: an unknown value,
 dracut on the erofs root or an iso (live-init's initramfs assembles those),
