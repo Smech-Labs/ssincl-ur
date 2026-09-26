@@ -155,7 +155,7 @@ lint`) reports deviations and exits non-zero without writing.
 ```toml
 [recipe]
 name = "hello"
-version = "1.0.0"
+version = "2.12.3"
 release = 1
 description = "GNU hello, the world's most overengineered greeter"
 license_hint = "GPL-3.0-or-later"
@@ -270,7 +270,7 @@ free-form.
 ```toml
 [recipe]
 name = "hello"
-version = "1.0.0"
+version = "2.12.3"
 release = 1
 description = "GNU hello, the world's most overengineered greeter"
 homepage = "https://www.gnu.org/software/hello/"
@@ -332,8 +332,8 @@ out of the recipe directory, no network).
 # Remote source: fetched, verified against sha256, unpacked.
 [[source]]
 name = "main"
-url = "https://ftp.gnu.org/gnu/hello/hello-1.0.0.tar.gz"
-sha256 = "3be4a26d825ffdfda52a56fc43246456989a3630093cced3fbddf4771ee58a70"
+url = "https://ftp.gnu.org/gnu/hello/hello-2.12.3.tar.gz"
+sha256 = "0d5f60154382fee10b114a1c34e785d8b1f492073ae2d3a6f7b147687b366aa0"
 unpack_to = "."
 
 # A second remote source unpacked into a subdirectory.
@@ -808,15 +808,17 @@ A recipe directory is buildable on its own. The dispatcher accepts
 a "build this path" request that requires no registry context:
 
 ```
-dispatch-cli submit --recipe-path /home/me/wherever/my-recipe
+dispatch-cli submit --recipe-path /var/lib/dispatcher/recipes/scratch/my-recipe --stage-repo Dev
 ```
 
-The daemon reads `recipe.toml` in that directory, resolves
-`[build_deps]` against an operator-configured scratch stage repo
-(or refuses to resolve, depending on policy), and dispatches a
-single-recipe build. Outputs go to the scratch stage repo --
-clearly labelled as scratch so they don't get promoted into a
-release stream by accident.
+The daemon, running as `dispatch`, reads `recipe.toml` in that
+directory, so it must be somewhere that account can read -- not a home
+directory. It resolves `[build_deps]` against the floor of the named
+stage repo and dispatches a single-recipe build. Outputs are published
+to a per-job scratch repo,
+`/var/cache/dispatcher/scratch-repos/<job-id>/`, never to the named
+stage repo, so they cannot be promoted into a release stream by
+accident. `dispatch-cli job <job-id>` lists them.
 
 Scratch builds:
 
