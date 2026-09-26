@@ -2,8 +2,18 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-09-24"
+last_updated = "2026-09-26"
 notes = """
+2026-09-26: follow-up on the 2026-09-24 review. Every finding is now
+closed: FIX-1 by the order() removal, FIX-4 by 226901a0 (the component
+doc describes the crate as built). Error::NotImplemented, dead since
+the scaffold, is removed -- a breaking pub removal under api_stable =
+true; dispatcher and dispatch-web never named it. check_closed's doc
+comment quotes bootstrap-rebuild.md as it reads now. Coverage
+re-measured after the order()/[stage]/[abi] removals: 95.24% lines,
+96.27% regions (cargo llvm-cov). 59 tests green. Mutation pass not
+re-run since 2026-06-14.
+
 2026-09-24 (recipe [stage] pin removed, maintainer-approved): public API
 removal from an api_stable crate. Removed pub items: enum Stage (the
 whole stage.rs), RecipeStage, RecipeToml.stage, RecipeRef.stage_min /
@@ -50,11 +60,8 @@ StageIncompatible now names the build stage and the dep's whole range
 which was false in either direction). DuplicateSetName replaces the
 borrowed pkg_set NameCollision message for two set files that claim one
 name. read_recipe_toml has direct tests.
-Open: FIX-1, a host_only cycle hard-errors in order(). It needs a
-maintainer decision: docs/components/autobuilder-deps.md says any cycle
-is a bug, while docs/design/dependency-kinds.md says host_only edges
-relax. Only the manual full-registry dispatch reaches order(). FIX-4:
-the component doc still says "Not started" (docs lane).
+FIX-1 (host_only cycle in order()) and FIX-4 (component doc said "Not
+started") were left open here; both closed the same day, see above.
 
 2026-09-12: RegistryHeader loses `seed` and `stage_max`. Neither was
 read anywhere; the build floor has come from the stage repo `kind` since
@@ -126,14 +133,13 @@ the doc covers it at lines 70-78, 126-133, 147-151 and 167. The entry
 has survived two rewrites of this file uncorrected.
 
 Filed, not applied (see SIMPLIFY-OPENS.md, autobuilder-deps section):
-Error::NotImplemented is dead but is a public enum variant; the
-RecipeBuildDeps/RecipeStage/RecipeAbi projection layer restates
-autobuilder-core field-for-field; result_large_err (7 -> 9 warnings,
-same pre-existing lint, more private fns returning Result) wants a
-boxed Error; docs/components/autobuilder-deps.md still says "Status:
-Not started" and omits check_closed, load_sets and LoadedSets
-entirely; and the empty-registry guard on required_in_closure covers
-N=0 only, so the same chicken-and-egg returns at N=1.
+the RecipeToml/RecipeBuildDeps projection layer restates
+autobuilder-core field-for-field; result_large_err (7 warnings as of
+2026-09-26) wants a boxed Error; and the empty-registry guard on
+required_in_closure covers N=0 only, so the same chicken-and-egg
+returns at N=1. Since closed: Error::NotImplemented (removed
+2026-09-26), RecipeStage/RecipeAbi (removed 2026-09-24), the component
+doc's "Not started" status (226901a0).
 
 2026-07-29 (cross-lane, maintainer-sanctioned): a set member may be a
 `name/subpkg` coordinate now (package-sets.md), so load_sets checks built-ness
