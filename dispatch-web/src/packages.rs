@@ -165,6 +165,18 @@ pub struct PackagesView {
     pub skipped_targets: u64,
 }
 
+impl PackagesView {
+    /// Keep only the package called `name`, with totals to match.
+    pub fn retain_name(&mut self, name: &str) {
+        self.packages.retain(|p| p.name == name);
+        self.totals = Totals {
+            packages: self.packages.len() as u64,
+            subpackages: self.packages.iter().map(|p| p.subpackages.len() as u64).sum(),
+            versions: self.packages.iter().map(|p| p.total_versions).sum(),
+        };
+    }
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct RepoInclusionView {
     pub name: String,

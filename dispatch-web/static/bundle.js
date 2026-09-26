@@ -3882,7 +3882,12 @@
             ),
         });
       }
-      const outputs = renderJobOutputs(job, scratchAttempt, openContents);
+      // A stage-repo build has no scratch attempt; its sizes come from
+      // the repo listing of the same n-v-r.
+      const repoSizes = scratchAttempt || isScratchRun(run)
+        ? null
+        : await fetchRepoSizes(job, run);
+      const outputs = renderJobOutputs(job, scratchAttempt, repoSizes, openContents);
       if (outputs) outputsSlot.appendChild(outputs);
     } catch (e) {
       metaSlot.appendChild(renderError(e));
@@ -4137,9 +4142,39 @@
   // matching scratch attempt on (subpkg, arch). When the dispatcher
   // returns no artifacts, falls back to the scratch packages alone
   // (no sha256). Returns null when neither source has rows.
-  function renderJobOutputs(j, scratchAttempt, onSubpkgClick) {
+  // Sizes of a job's outputs as the repo listing carries them, keyed
+  // subpkg|arch, for the job's own n-v-r. The stage repo wins when
+  // several repos carry it. Null on any miss.
+  async function fetchRepoSizes(j, run) {
+    if (!j || !j.recipe || !j.version) return null;
+    try {
+      const r = await fetch(`/local/packages?name=${encodeURIComponent(j.recipe)}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!r.ok) return null;
+      const d = await r.json();
+      const pkg = (d.packages || []).find((p) => p.name === j.recipe);
+      if (!pkg) return null;
+      // Repo names nest ("Sandcastle/Common"); a run's stage_repo dashes them.
+      const stage = run && run.stage_repo;
+      const sizes = new Map();
+      for (const sub of pkg.subpackages || []) {
+        for (const v of sub.versions || []) {
+          if (v.version !== j.version || String(v.release) !== String(j.release)) continue;
+          const key = `${sub.name}|${v.arch}`;
+          const isStage = stage && v.repo.replace(/\//g, "-") === stage;
+          if (!sizes.has(key) || isStage) sizes.set(key, v);
+        }
+      }
+      return sizes.size ? sizes : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function renderJobOutputs(j, scratchAttempt, repoSizes, onSubpkgClick) {
     const artifacts = j && Array.isArray(j.artifacts) ? j.artifacts : [];
-    const sizes = new Map();
+    const sizes = new Map(repoSizes || []);
     if (scratchAttempt && Array.isArray(scratchAttempt.packages)) {
       for (const p of scratchAttempt.packages) {
         sizes.set(`${p.subpkg}|${p.arch}`, p);
@@ -4163,7 +4198,7 @@
             : null,
         };
       });
-    } else if (sizes.size) {
+    } else if (scratchAttempt && (scratchAttempt.packages || []).length) {
       rows = scratchAttempt.packages.map((p) => ({
         subpkg: p.subpkg,
         arch: p.arch,

@@ -1149,6 +1149,10 @@ struct PackagesQuery {
     /// the legacy `--stage-repo` override flow, which already pins
     /// to a single repo.
     repo: Option<String>,
+    /// Narrow to the one package of this name; the job view reads its
+    /// output sizes this way instead of pulling a whole repo.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 async fn serve_local_packages(
@@ -1186,7 +1190,7 @@ async fn serve_local_packages(
             })
             .collect();
         return match load_packages_view(&specs) {
-            Ok(v) => json_ok(&v),
+            Ok(v) => json_ok(&narrow_packages(v, q.name.as_deref())),
             Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
         };
     }
@@ -1202,9 +1206,16 @@ async fn serve_local_packages(
         name: &repo_name,
         metadata_dir,
     }]) {
-        Ok(v) => json_ok(&v),
+        Ok(v) => json_ok(&narrow_packages(v, q.name.as_deref())),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
     }
+}
+
+fn narrow_packages(mut v: crate::packages::PackagesView, name: Option<&str>) -> crate::packages::PackagesView {
+    if let Some(name) = name {
+        v.retain_name(name);
+    }
+    v
 }
 
 /// State for `/local/supply-chain`: the stage repos the `rustlib:` graph
@@ -2207,7 +2218,7 @@ mod tests {
         write_empty_repo(d.path(), "bootstrap-stage0");
         let r = serve_local_packages(
             State(lp_with_root(arc(d.path()))),
-            Query(PackagesQuery { repo: Some("nope".into()) }),
+            Query(PackagesQuery { repo: Some("nope".into()), name: None }),
         )
         .await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
@@ -2217,7 +2228,7 @@ mod tests {
     async fn local_packages_unreadable_root_is_422() {
         let r = serve_local_packages(
             State(lp_with_root(Some(Arc::new("/no/such/repo/root".into())))),
-            Query(PackagesQuery { repo: None }),
+            Query(PackagesQuery { repo: None, name: None }),
         )
         .await;
         assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -2442,7 +2453,7 @@ mod tests {
         write_repo_with_package(d.path(), "bootstrap-stage0");
         let r = serve_local_packages(
             State(lp_with_root(arc(d.path()))),
-            Query(PackagesQuery { repo: None }),
+            Query(PackagesQuery { repo: None, name: None }),
         )
         .await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -2451,6 +2462,23 @@ mod tests {
             !v["packages"].as_array().unwrap().is_empty(),
             "non-empty enumeration must surface packages, got {v}"
         );
+    }
+
+    #[tokio::test]
+    async fn local_packages_name_filter_keeps_one_package() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo_with_package(d.path(), "bootstrap-stage0");
+        for (name, want) in [("hello", 1), ("nope", 0)] {
+            let r = serve_local_packages(
+                State(lp_with_root(arc(d.path()))),
+                Query(PackagesQuery { repo: None, name: Some(name.into()) }),
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::OK);
+            let v = body_json(r).await;
+            assert_eq!(v["packages"].as_array().unwrap().len(), want, "{name}: {v}");
+            assert_eq!(v["totals"]["packages"], want, "{name}: {v}");
+        }
     }
 
     const SCRATCH_JOB: &str = "01KSZPWW6CYB0K53MC1QRTWEQ2";
