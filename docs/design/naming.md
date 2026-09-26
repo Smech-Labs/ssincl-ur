@@ -59,7 +59,7 @@ Default subpackages emitted by the autobuilder:
 | `server` | optional, by classify override: the listening daemons and their units, config and accounts |
 | `tests` | optional, when a probe declares them separable |
 
-When a package emits both `bin` and `data`, the autobuilder adds an implicit same-version `Requires` from `bin` to `data`: a program's non-code payload (`/usr/share`, `/etc`, ...) always installs with it, while data-only consumers can still take `data` alone.
+When a package emits `data`, the autobuilder adds an implicit same-version `Requires` from `bin` and from `lib` to `data`: a program's or library's non-code payload (`/usr/share`, `/etc`, ...) always installs with it, while data-only consumers can still take `data` alone. The package's license texts (`/usr/share/pkg-licenses/<name>/`) always ship in `data`, which is created license-only when the build produced no other `data` content, so every runtime install carries the texts its manifests name. A crate package whose only subpackage is `rustlib` keeps its texts in `rustlib` instead.
 
 Per-package classify overrides can introduce new subpackages or reassign files.
 

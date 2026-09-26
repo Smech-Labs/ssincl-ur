@@ -62,7 +62,7 @@ Default classify rules turn the staging tree into subpackages:
 default                           -> <name>/data
 ```
 
-Per-package overrides can replace specific rules. Nested subpackages (`lang/de_DE`, `tests/integration`) fall out of the path-component scheme for free. Empty subpackages are dropped. When a package emits both `bin` and `data`, classify adds an implicit same-version `Requires` from `bin` to `data` so a program never installs without its non-code payload.
+Per-package overrides can replace specific rules. Nested subpackages (`lang/de_DE`, `tests/integration`) fall out of the path-component scheme for free. Empty subpackages are dropped. When a package emits `data`, the autobuilder adds an implicit same-version `Requires` from `bin` and `lib` to `data` so neither installs without its non-code payload or its license texts, which always ship in `data` (see `docs/design/naming.md`).
 
 ## Patches
 
