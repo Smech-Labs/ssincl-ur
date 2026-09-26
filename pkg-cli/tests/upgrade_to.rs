@@ -150,6 +150,14 @@ impl World {
                 requires_soname("libx.so.1"),
             ),
         );
+        builds.insert(
+            "needy-1",
+            pkg_with("needy", "1.0", 1, "needy one", |m: &mut Manifest| {
+                m.deps
+                    .requires
+                    .insert(Capability::package("extra/bin"), ">= 2.0".into());
+            }),
+        );
         let w = Self {
             _tmp: tmp,
             base,
@@ -174,6 +182,7 @@ impl World {
             "libx-1",
             "libx-2",
             "consumer-1",
+            "needy-1",
         ] {
             w.publish(&w.base, k);
         }
@@ -188,6 +197,7 @@ impl World {
                 ("extra", "2.0"),
                 ("libx", "2.0"),
                 ("consumer", "1.0"),
+                ("needy", "1.0"),
             ],
         );
         pin(&w.common, &[("same", "1.0")]);
@@ -732,4 +742,17 @@ fn a_file_that_is_neither_format_is_refused() {
     std::fs::write(&p, "this is not toml at all [").unwrap();
     let msg = failed(&w.dry_run_json(&p, &[]));
     assert!(msg.contains("pins file"), "{msg}");
+}
+
+#[test]
+fn a_plan_that_would_move_a_package_the_file_does_not_name_is_refused() {
+    let w = World::new();
+    // `needy` requires extra >= 2.0, and extra is installed at 1.0. Resolving
+    // that would upgrade extra, which the build never named.
+    let file = w.pins_file("needy.pins.toml", vec![w.entry("needy-1")]);
+    for force in [&[][..], &["--force"][..]] {
+        let msg = failed(&w.dry_run_json(&file, force));
+        assert!(msg.contains("extra/bin 1.0-1 -> 2.0-1"), "{msg}");
+        assert!(msg.contains("does not name"), "{msg}");
+    }
 }
