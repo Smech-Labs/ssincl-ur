@@ -643,14 +643,15 @@ pub fn closure(
 /// This is the closed-subset invariant from
 /// `docs/design/bootstrap-rebuild.md`: "the rebuild of every recipe in
 /// the subset must be possible using only artifacts produced by recipes
-/// in the subset (plus the seed for stage1)". The check runs over the
+/// in the subset (plus `Seed` for the first round of the first
+/// generation)". The check runs over the
 /// *resolved* closure, so it catches both a declared build-dep no
 /// registry recipe produces and a transitive runtime dependency, dragged
 /// into the sandbox by the resolver, that only the seed produces.
 ///
 /// A manifest is registry-produced iff some recipe's name equals the
 /// manifest's `name` field. Subpackages share their source recipe's name
-/// (the attestation example in `bootstrap-rebuild.md` lists `gcc`/`lib`,
+/// (the attestation example in `buildroot-attestation.md` lists `gcc/lib`,
 /// produced by the `gcc` recipe), so membership is by `name` alone.
 /// Whether a given `glibc` manifest is the seed build or a native
 /// rebuild is an orchestration concern, not a closed-set one -- the
