@@ -55,7 +55,7 @@ pub enum Error {
     InvalidPublicKeyEncoding, InvalidPublicKeyLength, InvalidPublicKey,
     InvalidSeedEncoding, InvalidSeedLength,
     InvalidSignatureEncoding, InvalidSignatureLength,
-    UnsupportedAlgorithm, VerificationFailed,
+    UnsupportedAlgorithm, VerificationFailed, SignerKeyMismatch,
 }
 ```
 
@@ -65,6 +65,7 @@ The crate also ships an example, `examples/verify_dir.rs`, that verifies every m
 
 - Verification is always over the canonical bytes pkg-format produces; `verify` re-canonicalizes the manifest itself rather than trusting input bytes.
 - `verify` rejects a manifest whose `[signature].algorithm` is not `ed25519` (`UnsupportedAlgorithm`) before touching the signature.
+- `verify` also requires `[signature].public_key` to decode to the verifying key (`SignerKeyMismatch`); callers take `pubkey` from a trust anchor, never from the manifest being verified.
 - `verify_bytes` uses `verify_strict`: small-order public keys and non-canonical signature encodings are refused, closing the cofactorless-verify forgery (an identity key with R = identity, s = 0).
 - Private key material never appears in `Debug` or error output: `PrivateKey`'s `Debug` is redacted, and every `Error` message is static and never echoes input bytes. The crate does no logging of its own.
 - Private key bytes live only inside `Zeroizing` wrappers: `generate` and `from_seed_hex` move the seed wrapper straight into the key (no unprotected `[u8; 32]` temporary), and `to_bytes` returns `Zeroizing`, so dropping out of protection requires an explicit deref at the call site.
