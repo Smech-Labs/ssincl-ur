@@ -267,7 +267,10 @@ Remove installed packages, or drop a set root. Aliases:
 Remove installed packages no selection root still reaches.
 .TP
 .BR pkg-upgrade (1)
-Converge the installed set onto what the repository chain pins.
+Converge the installed set onto what the repository chain pins, or with
+.B \-\-to
+onto one published build's pins file or
+.IR image.json .
 .TP
 .BR pkg-check-update (1)
 Report whether updates are available, changing nothing. Cheap enough for a

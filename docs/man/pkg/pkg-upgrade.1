@@ -1,10 +1,15 @@
-.TH PKG\-UPGRADE 1 "2026-08-02" "Ur Project" "Ur Project Manual"
+.TH PKG\-UPGRADE 1 "2026-09-25" "Ur Project" "Ur Project Manual"
 .SH NAME
 pkg-upgrade \- converge the installed set onto what the chain pins
 .SH SYNOPSIS
 .B pkg upgrade
 .RI [ options ]
 .RI [ name ...]
+.br
+.B pkg upgrade
+.RI [ options ]
+.B \-\-to
+.I file
 .SH DESCRIPTION
 Converges the installed set onto the artifacts the repository chain pins.
 .PP
@@ -17,6 +22,11 @@ scoped
 .B upgrade
 never installs a fresh name. A bare name means the package, not one guessed
 subpackage of it.
+.PP
+With
+.BR \-\-to ,
+the target is one published build rather than the chain's pins; see
+.BR "CONVERGING ONTO A BUILD" .
 .PP
 .B update
 is an undocumented alias with identical behaviour.
@@ -105,6 +115,68 @@ held (no repo in the chain pins these): foo/bin, foo/lib
 A repository that cannot answer for the name
 .I at all
 is a reason to hold, never to remove.
+.SH CONVERGING ONTO A BUILD
+.B pkg upgrade \-\-to
+.I file
+converges onto the entries of one build instead of onto whatever the chain pins
+when it runs. This is how a host that updates in place lands on the build it
+was told to test.
+.I file
+is either a pins file
+.RI ( name .pins.toml,
+as a
+.B pins
+composition publishes it and
+.B pkg offline export\-pins
+writes it) or a published build's
+.IR image.json ,
+whose
+.B closure
+lists the same entries. Which one it is is decided by content, not by name.
+.PP
+In one transaction, every
+.IR name / subpkg
+the file names ends up installed at exactly the payload digest it names:
+upgraded, downgraded, moved to another build at the same version-release, or
+installed fresh. An entry installed fresh is recorded as a
+.IR name / subpkg
+selection root, so
+.BR pkg-autoremove (1)
+does not take back what the build put there.
+.PP
+Installed packages the file does not name are left alone:
+.IP \(bu 3
+A plan that would upgrade or remove one is refused, naming it, with or without
+.BR \-\-force .
+A build that needs it changed has to name it.
+.IP \(bu 3
+A plan that would leave one with a requirement nothing satisfies is refused,
+naming it and the requirement. With
+.B \-\-force
+the plan proceeds and reports the requirement with the rest of what force
+overrode. A requirement that was already unsatisfied before the plan is not
+counted against it.
+.PP
+The digests only select. Every manifest the transaction uses comes from the
+configured repository chain and verifies exactly as it would for a plain
+upgrade; the file's
+.B repos
+and
+.B trust_keys
+are not consulted. Entries are looked up in the chain's current sets first, and
+only the ones those do not serve are looked up in the superseded history of
+their names. An entry no configured repository serves at all is refused,
+naming each one:
+.IP
+.EX
+error: resolve: 1 entr(ies) name a digest no configured repo serves, current or superseded; refusing rather than converging onto another build:
+  NetworkManager/bin 1.51.4-1 ffff...ffff
+.EE
+.PP
+After the transaction commits, the installed state is checked against every
+entry, so a successful run means
+.B pkg offline export\-pins
+carries the file's digest for each entry the file names.
 .SH OPTIONS
 .TP
 .B \-\-dry\-run
@@ -117,6 +189,14 @@ instead of the blessed ones
 .RI ( metadata/pins.json ).
 This is how a staged promotion is tested before it is blessed. See
 .BR pkg-chain (7).
+.TP
+.BI \-\-to " file"
+Converge onto the build
+.I file
+describes; see
+.BR "CONVERGING ONTO A BUILD" .
+Cannot be combined with package names or
+.BR \-\-provisional .
 .TP
 .B \-\-keep\-staged
 Keep payloads staged by
@@ -151,6 +231,30 @@ to be asked every time.
 .SH OUTPUT
 The plan uses the shape described in
 .BR pkg-install (1).
+With
+.BR \-\-to ,
+a line before it names the file, its format, how many entries came from
+superseded history, and how many installed packages the file leaves alone, and
+a line after a committed transaction confirms every entry is at its digest.
+Under
+.BR \-\-json ,
+the plan document gains
+.B target
+.RB ( file ,
+.BR format ,
+.BR entries ,
+.BR composition ,
+.BR build_id ),
+.B from_history
+and
+.BR untouched ;
+the result document gains
+.BR target ,
+.B converged
+and
+.BR roots_added .
+See
+.IR pkg-cli/JSON.md .
 Rebuild-in-place and repository moves are shown with their digests:
 .PP
 .EX
@@ -199,6 +303,24 @@ pkg upgrade openssl/lib
 .EX
 pkg upgrade \-\-provisional \-\-dry\-run
 pkg upgrade \-\-provisional
+.EE
+.SS Converging onto a published build
+.PP
+.EX
+curl \-O "$build/baremetal.pins.toml"
+pkg upgrade \-\-to baremetal.pins.toml \-\-dry\-run
+pkg \-\-yes upgrade \-\-to baremetal.pins.toml
+pkg offline export\-pins
+.EE
+.PP
+The build's
+.I image.json
+works the same way, and its
+.B build_id
+is echoed in the plan:
+.PP
+.EX
+pkg \-\-json upgrade \-\-to image.json \-\-dry\-run | jq .target
 .EE
 .SS Understanding a "held" report
 .PP
@@ -254,8 +376,12 @@ pkg \-\-repo\-url http://staging:8082/Common \e
 pkg \-\-json \-\-yes upgrade | jq \-r '.needs_restart[] | "\e(.pid) \e(.command)"'
 .EE
 .SH EXIT STATUS
-0 on success, 1 on any failure or a declined confirmation. Held names are not a
-failure.
+0 on success, including a plan with nothing to do, and 1 on any failure or a
+declined confirmation. Held names are not a failure. With
+.BR \-\-to ,
+every refusal (an entry no repository serves, a package the file does not name
+that the plan would change or break, a file that is neither format) is a
+failure, and nothing is applied.
 .SH SEE ALSO
 .BR pkg (1),
 .BR pkg-install (1),

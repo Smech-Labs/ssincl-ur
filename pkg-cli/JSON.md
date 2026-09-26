@@ -582,6 +582,54 @@ Note: stdout therefore contains two JSON documents back-to-back when an
 apply runs. Consumers should use a streaming parser or split on top-level
 braces. (Open question: pin to a single envelope. Tracked in STATUS notes.)
 
+### `pkg upgrade --to <FILE>`
+
+The same two documents, with fields added and none changed, so a consumer of
+the plain `upgrade` shapes reads these unchanged. The plan document gains:
+
+```
+{
+  ...the plan fields above...,
+  "target": {
+    "file":        "<path as given>",
+    "format":      "pins" | "image",
+    "entries":     <usize>,
+    "composition": "<name>" | null,
+    "build_id":    "<ulid>" | null
+  },
+  "from_history": [ {"name": ..., "subpkg": ..., "version": ..., "release": ..., "digest": ...}, ... ],
+  "untouched":    <usize>
+}
+```
+
+`composition` and `build_id` are what an `image.json` states; a pins file
+names neither. `from_history` lists the entries only superseded history
+served (empty when the file equals the repos' current state). `untouched`
+counts the installed `name/subpkg` the file does not name, which the plan
+leaves alone. Under `--force`, a requirement of one of those that the plan
+leaves unsatisfied is listed in `relaxed` with everything else force gave up.
+
+After a committed transaction, the `tx-result` document gains:
+
+```
+{
+  ...the tx-result fields above...,
+  "target":      { ...as in the plan... },
+  "converged":   <usize>,
+  "roots_added": [ "<name>/<subpkg>", ... ]
+}
+```
+
+`converged` is the number of entries the installed state was checked against
+after the commit, all of them at their digest; a mismatch is an error envelope
+instead. `roots_added` names the entries installed fresh and recorded as
+selection roots.
+
+A refusal (an entry no configured repo serves, a package outside the file the
+plan would change or break, a file that is neither a pins file nor an
+`image.json`) is the error envelope, exit 1, and nothing is applied. A plan
+with nothing to do is a plan document with empty lists, exit 0.
+
 ## `pkg autoremove`
 
 The converge orphan sweep, `remove = installed - closure(roots)`. Its output
