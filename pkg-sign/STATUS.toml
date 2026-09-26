@@ -4,6 +4,16 @@ spec = "docs/components/pkg-sign.md"
 progress_pct = 90
 last_updated = "2026-09-26"
 notes = """
+2026-09-26 (review close-out): the rest of the 2026-09-25 review is
+done. T4: the corpus runner asserts the exact error per vector, corpus
+pubkeys must decode. F4, P1, P2: lib.rs rustfmt-clean, generate()
+reuses PrivateKey::public_key, one decode_hex_into helper (always
+Zeroizing). F3: verify_dir requires an Ed25519 SPKI. Component doc
+acceptance box for stored vectors ticked (fe4cced5). cargo-mutants:
+41 mutants, 28 caught, 0 missed, 13 unviable. Test totals: 63.
+Open, out of lane, for pkg-cli: verify_sig checks self-consistency
+only; keys_of trusts the public_key field of --no-verify installs.
+
 2026-09-26 (tests, review T1-T3, T5): new tests pin an off-curve key
 (InvalidPublicKey is reachable), non-canonical S (S + L), an order-two
 key, and RFC 8032 TEST 1/2 seed derivation and signing byte-exact
