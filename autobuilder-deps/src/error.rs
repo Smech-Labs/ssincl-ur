@@ -2,9 +2,6 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("not implemented")]
-    NotImplemented,
-
     #[error("read {path}: {source}")]
     Read {
         path: String,
