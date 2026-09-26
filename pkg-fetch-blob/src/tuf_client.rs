@@ -1391,4 +1391,28 @@ mod tests {
             Err(Error::InvalidBaseUrl(..))
         ));
     }
+
+    // The sha256 is the only thing binding a streamed target to the signed
+    // metadata. A target without one must be refused, never streamed on a
+    // weaker check, even when it carries another algorithm.
+    #[test]
+    fn a_target_without_a_sha256_is_refused_before_any_fetch() {
+        let key = "pkgs/foo/bin/1.0.0/1/x86_64/pkg-meta";
+        let exp = "2099-01-01T00:00:00Z".to_string();
+        let client = TufClient::new("http://127.0.0.1:1", Root::new(1, exp)).unwrap();
+        let view = view_with_keys(&[key]);
+        assert!(matches!(
+            client.open_target(&view, key),
+            Err(Error::TargetNoSha256 { .. })
+        ));
+        let sha512_only = TargetFile {
+            length: 3,
+            hashes: BTreeMap::from([("sha512".to_string(), "00".repeat(64))]),
+            custom: None,
+        };
+        assert!(matches!(
+            client.fetch_target_entry(key, &sha512_only),
+            Err(Error::TargetNoSha256 { .. })
+        ));
+    }
 }
