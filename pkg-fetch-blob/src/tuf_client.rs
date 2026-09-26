@@ -1150,34 +1150,8 @@ impl TufClient {
 
     fn fetch_metadata(&self, name: &str) -> Result<Vec<u8>, Error> {
         let url = format!("{}/metadata/{}", self.base_url, name);
-        let mut reader =
-            http_get_streaming(self.agent(), &url, self.retries, self.retry_backoff)?;
-        let mut buf = Vec::new();
-        let mut total: u64 = 0;
-        let mut tmp = [0u8; 64 * 1024];
-        loop {
-            let n = reader.read(&mut tmp).map_err(|source| Error::Io {
-                url: url.clone(),
-                source,
-            })?;
-            if n == 0 {
-                break;
-            }
-            total = total
-                .checked_add(n as u64)
-                .ok_or_else(|| Error::BodyTooLarge {
-                    url: url.clone(),
-                    limit: self.metadata_max_bytes,
-                })?;
-            if total > self.metadata_max_bytes {
-                return Err(Error::BodyTooLarge {
-                    url,
-                    limit: self.metadata_max_bytes,
-                });
-            }
-            buf.extend_from_slice(&tmp[..n]);
-        }
-        Ok(buf)
+        let reader = http_get_streaming(self.agent(), &url, self.retries, self.retry_backoff)?;
+        read_capped(reader, url, self.metadata_max_bytes)
     }
 }
 
@@ -1237,24 +1211,23 @@ pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error> {
     let base = crate::normalize_base_url(base_url)?;
     let url = format!("{base}/metadata/1.root.json");
     let agent = crate::build_agent(DEFAULT_READ_TIMEOUT_SECS);
-    let mut reader = http_get_streaming(&agent, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF)?;
+    let reader = http_get_streaming(&agent, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF)?;
+    read_capped(reader, url, DEFAULT_METADATA_MAX_BYTES)
+}
+
+/// Read a body the server has not been authenticated for yet, refusing it
+/// past `limit` rather than buffering whatever it sends.
+fn read_capped(reader: impl Read, url: String, limit: u64) -> Result<Vec<u8>, Error> {
     let mut buf = Vec::new();
-    let mut tmp = [0u8; 64 * 1024];
-    loop {
-        let n = reader.read(&mut tmp).map_err(|source| Error::Io {
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|source| Error::Io {
             url: url.clone(),
             source,
         })?;
-        if n == 0 {
-            break;
-        }
-        if buf.len() as u64 + n as u64 > DEFAULT_METADATA_MAX_BYTES {
-            return Err(Error::BodyTooLarge {
-                url,
-                limit: DEFAULT_METADATA_MAX_BYTES,
-            });
-        }
-        buf.extend_from_slice(&tmp[..n]);
+    if buf.len() as u64 > limit {
+        return Err(Error::BodyTooLarge { url, limit });
     }
     Ok(buf)
 }
