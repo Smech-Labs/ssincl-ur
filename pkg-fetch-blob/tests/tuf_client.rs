@@ -656,12 +656,8 @@ fn tampered_target_body_surfaces_as_sha_mismatch() {
     let url_path = format!("/{}", key);
     server.override_route(&url_path, tampered);
 
-    let err = match client.fetch_mapped_bytes(&cur, CUR, &key) {
-        Ok(_) => panic!("expected sha mismatch"),
-        Err(e) => e,
-    };
-    let msg = format!("{err}");
-    assert!(msg.contains("sha256 mismatch") || msg.contains("InvalidData"), "{msg}");
+    let err = client.fetch_mapped_bytes(&cur, CUR, &key).unwrap_err();
+    assert!(matches!(err, pkg_fetch_blob::Error::Sha256Mismatch { .. }), "{err:?}");
 }
 
 #[test]
@@ -1873,7 +1869,7 @@ fn a_target_body_longer_than_its_signed_length_is_cut_off() {
     server.override_route(&format!("/{key}"), padded);
 
     let err = client.fetch_mapped_bytes(&cur, CUR, &key).unwrap_err();
-    assert!(format!("{err}").contains("max_bytes"), "{err}");
+    assert!(matches!(err, pkg_fetch_blob::Error::BodyTooLarge { .. }), "{err:?}");
 }
 
 // A rotation hop that errors is not the end of the chain. Treating a 500 like

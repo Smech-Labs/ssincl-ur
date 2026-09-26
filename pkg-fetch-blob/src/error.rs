@@ -71,7 +71,20 @@ impl Error {
             Error::Io { source, .. } => source.kind(),
             _ => ErrorKind::Other,
         };
-        std::io::Error::new(kind, self.to_string())
+        std::io::Error::new(kind, self)
+    }
+
+    /// Undo [`Self::into_io`] for a failed read: the typed error it carried,
+    /// else [`Error::Io`]. Without this a tampered body reads to a caller as
+    /// an I/O failure, which is what "the repo is unreachable" looks like.
+    pub(crate) fn from_read(url: String, source: std::io::Error) -> Error {
+        if source.get_ref().is_some_and(|e| e.is::<Error>()) {
+            if let Some(Ok(e)) = source.into_inner().map(|e| e.downcast::<Error>()) {
+                return *e;
+            }
+            unreachable!("checked to carry an Error");
+        }
+        Error::Io { url, source }
     }
 }
 
@@ -102,5 +115,29 @@ mod tests {
             Error::TufChain("bad".into()).into_io().kind(),
             std::io::ErrorKind::Other
         );
+    }
+
+    #[test]
+    fn from_read_recovers_the_typed_error_into_io_carried() {
+        let io = Error::Sha256Mismatch {
+            url: "u".into(),
+            expected: "a".into(),
+            actual: "b".into(),
+        }
+        .into_io();
+        assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
+        assert!(matches!(
+            Error::from_read("u".into(), io),
+            Error::Sha256Mismatch { .. }
+        ));
+    }
+
+    #[test]
+    fn from_read_keeps_a_plain_io_error_as_io() {
+        let io = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset");
+        assert!(matches!(
+            Error::from_read("u".into(), io),
+            Error::Io { source, .. } if source.kind() == std::io::ErrorKind::ConnectionReset
+        ));
     }
 }

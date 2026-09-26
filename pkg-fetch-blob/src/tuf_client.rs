@@ -1119,10 +1119,9 @@ impl TufClient {
         let expected_len = target.length;
         let mut reader = self.open_target_verified(key, target)?;
         let mut buf = Vec::with_capacity(expected_len as usize);
-        reader.read_to_end(&mut buf).map_err(|source| Error::Io {
-            url: format!("{}/{}", self.base_url, key),
-            source,
-        })?;
+        reader
+            .read_to_end(&mut buf)
+            .map_err(|e| Error::from_read(format!("{}/{}", self.base_url, key), e))?;
         if (buf.len() as u64) != expected_len {
             return Err(Error::TargetLengthMismatch {
                 key: key.to_string(),
