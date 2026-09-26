@@ -62,9 +62,10 @@ pub struct RecipeRef {
 /// `require_pins` is set, and enforce `required_in_closure` when set.
 pub fn load(root: &Path) -> Result<Registry, Error>;
 
-/// One recipe's identity card without the registry walk (the
-/// dispatcher's scratch-build and publish paths).
-pub fn read_recipe_toml(recipe_dir: &Path) -> Result<RecipeToml, Error>;
+/// One recipe directory as a `RecipeRef`, without the registry walk
+/// or its pin checks: the per-recipe step of `load()`, for the
+/// dispatcher's scratch-build and publish paths.
+pub fn recipe_ref_from_dir(recipe_dir: &Path) -> Result<RecipeRef, Error>;
 
 /// The registry's `sets/*.toml`, validated: unique set names, no
 /// collision with a recipe name, no local reference cycle. A member no
