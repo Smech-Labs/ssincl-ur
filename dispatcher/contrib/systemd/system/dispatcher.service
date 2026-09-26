@@ -3,6 +3,10 @@ Description=Ur Project dispatcher (build orchestrator, UDS API)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service
+# Wants, not Requires: without the client socket the daemon still serves
+# its peers on /run/dispatcher/api.sock.
+Wants=dispatcher.socket
+After=dispatcher.socket
 
 [Service]
 Type=simple

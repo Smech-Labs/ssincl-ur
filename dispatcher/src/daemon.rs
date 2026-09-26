@@ -304,6 +304,7 @@ impl Daemon {
             "dispatch: serving on unix:{}",
             socket_path.display()
         );
+        let client_listener = client_listener()?;
 
         // Background builder GC. Reaps stale work dirs and logs on an
         // interval so completed-but-uncollected build trees can't fill
@@ -425,6 +426,14 @@ impl Daemon {
         }
 
         let router = routes(self.app_state.clone());
+        if let Some(l) = client_listener {
+            let router = router.clone();
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(l, router).await {
+                    eprintln!("dispatch: client socket: {e}");
+                }
+            });
+        }
         let serve_result = axum::serve(listener, router)
             .with_graceful_shutdown(shutdown_signal())
             .await
@@ -457,6 +466,29 @@ impl Daemon {
         let _ = std::fs::remove_file(&socket_path);
         serve_result
     }
+}
+
+/// The socket dispatcher.socket passes in, if any: the same API at
+/// `/run/dispatch-api/dispatch-api.sock`, which systemd binds with
+/// `SocketGroup=dispatch-client` so an operator account can reach it without
+/// joining `dispatch`. The daemon's own socket stays where its peers expect it.
+fn client_listener() -> Result<Option<UnixListener>, Error> {
+    let activation = |e: std::io::Error| Error::State {
+        message: format!("activation socket: {e}"),
+    };
+    let Some(l) = uds_http::listener_from_env().map_err(|e| Error::State {
+        message: format!("activation socket: {e}"),
+    })?
+    else {
+        return Ok(None);
+    };
+    // systemd hands the descriptor over without CLOEXEC; every build worker
+    // this daemon forks would otherwise inherit a listening API socket.
+    rustix::io::fcntl_setfd(&l, rustix::io::FdFlags::CLOEXEC)
+        .map_err(|e| activation(e.into()))?;
+    l.set_nonblocking(true).map_err(activation)?;
+    eprintln!("dispatch: serving on a systemd-passed client socket");
+    UnixListener::from_std(l).map(Some).map_err(activation)
 }
 
 /// Periodic builder GC. Ticks every `gc.sweep_interval_secs`; the

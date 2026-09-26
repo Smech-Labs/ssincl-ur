@@ -24,6 +24,8 @@ dispatch-token = { path = "../dispatch-token" }
 # root resolving like the systemd units (UR_DATA_ROOT /
 # ~/.config/ur/deploy.env).
 deploy-env = { path = "../deploy-env" }
+# systemd socket activation for the dispatch-client socket.
+uds-http = { path = "../uds-http" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

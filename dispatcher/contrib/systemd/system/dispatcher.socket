@@ -1,0 +1,21 @@
+[Unit]
+Description=Ur Project dispatcher client socket (dispatch-cli, dispatch-tui)
+Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
+PartOf=dispatcher.service
+
+[Socket]
+# The daemon still binds /run/dispatcher/api.sock for its peers. This is a
+# second door onto the same API for operator accounts: its own directory,
+# because /run/dispatcher is 0750 dispatch and must stay that way, and a
+# group that grants connect(2) and nothing else. What a caller may then do
+# is its token's role. Same shape as designer-api.socket.
+RuntimeDirectory=dispatch-api
+RuntimeDirectoryMode=0755
+ListenStream=/run/dispatch-api/dispatch-api.sock
+SocketUser=dispatch
+SocketGroup=dispatch-client
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

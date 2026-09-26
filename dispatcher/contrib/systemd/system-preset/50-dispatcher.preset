@@ -1,3 +1,4 @@
 # The umbrella daemon and its first-run provisioning.
 enable dispatcher.service
+enable dispatcher.socket
 enable dispatcher-init.service
