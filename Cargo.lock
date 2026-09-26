@@ -3064,7 +3064,6 @@ dependencies = [
  "pkg-format",
  "pkg-tuf",
  "repo-layout",
- "serde_json",
  "sha2",
  "tar",
  "tempfile",
