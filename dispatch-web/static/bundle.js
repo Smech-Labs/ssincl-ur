@@ -1918,7 +1918,8 @@
   }
 
   // Walk every registry to build a {recipe-name -> {version,
-  // release}} map. Failures degrade to an empty map rather than
+  // release, registries}} map; `registries` names every registry
+  // carrying the recipe. Failures degrade to an empty map rather than
   // breaking the page -- callers handle null v/r gracefully.
   async function fetchRecipeNvrMap() {
     const map = new Map();
@@ -1938,7 +1939,10 @@
           if (!Array.isArray(recipes)) return;
           for (const r of recipes) {
             if (r && r.name && r.version && r.release != null) {
-              map.set(r.name, { version: r.version, release: r.release });
+              const prev = map.get(r.name);
+              const registries = prev && prev.registries ? prev.registries : new Set();
+              registries.add(reg.name);
+              map.set(r.name, { version: r.version, release: r.release, registries });
             }
           }
         } catch (_e) {
@@ -3511,7 +3515,8 @@
       { class: "meta build-meta" },
       h("tbody", null, rows),
     );
-    return withRecipeInspector(table, run);
+    if (!(run && run.recipe_path)) return table;
+    return h("div", null, table, renderRecipeInspector(run.recipe_path));
   }
 
   // The Run-level rows shared by the build header and the job view:
@@ -3565,11 +3570,6 @@
         h("span", { class: "sha", title: run.recipe_path }, run.recipe_path),
       ),
     ];
-  }
-
-  function withRecipeInspector(table, run) {
-    if (!(run && run.recipe_path)) return table;
-    return h("div", null, table, renderRecipeInspector(run.recipe_path));
   }
 
   // Lazy recipe.toml inspector for scratch / designer dispatches.
@@ -4067,7 +4067,7 @@
     } else {
       recipeCell = label;
     }
-    const table = h(
+    return h(
       "table",
       { class: "meta" },
       h("tbody", null,
@@ -4080,12 +4080,36 @@
         metaRow("finished", j.finished_at ? `${fmtAgo(j.finished_at)} (${j.finished_at})` : "--"),
         metaRow("duration", fmtDuration(j.duration_s)),
         ...runMetaRows(run, closure, j.kind === "compose" ? j.recipe : null),
+        registryRecipeRow(j, recipeMap, run, closure),
         // Cancel acts on the parent run, so it stops the whole build,
         // not just this job -- the button + its confirm say so.
         isCancellableState(j.state) && metaRow("actions", cancelBuildBtn(j.id)),
       ),
     );
-    return withRecipeInspector(table, run);
+  }
+
+  // Link to the recipe as its registry carries it today. The closure's
+  // registry wins (a designer run's own registry is `_scratch`), then
+  // the run's, then any registry that has it. A recipe no registry
+  // carries yet -- a brand-new package -- gets no row.
+  function registryRecipeRow(j, recipeMap, run, closure) {
+    if (j.kind === "compose") return null;
+    const entry = recipeMap && recipeMap.get(j.recipe);
+    const have = entry && entry.registries;
+    if (!have || have.size === 0) return null;
+    const prefer = [closure && closure.registry, run && run.registry];
+    const reg = prefer.find((r) => r && have.has(r)) || Array.from(have).sort()[0];
+    return metaRow(
+      "registry recipe",
+      h(
+        "a",
+        {
+          class: "id-registry",
+          href: `#/registries/${encodeURIComponent(reg)}/recipes/${encodeURIComponent(j.recipe)}`,
+        },
+        `${reg} / ${j.recipe}`,
+      ),
+    );
   }
   function metaRow(k, v) {
     return h("tr", null, h("th", null, k), h("td", null, v));

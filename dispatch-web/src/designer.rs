@@ -310,6 +310,8 @@ pub struct RunClosureView {
     pub closure_name: String,
     pub target_id: String,
     pub target_name: String,
+    /// The closure's registry; a scratch run's own registry is `_scratch`.
+    pub registry: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -607,14 +609,19 @@ pub fn load_run_index(journal_path: &Path) -> Result<RunIndexView, String> {
 }
 
 fn load_run_closures(conn: &Connection) -> rusqlite::Result<Vec<RunClosureView>> {
-    let mut stmt = conn.prepare(
-        "SELECT a.run_id, c.id, c.name, t.id, t.name
+    let reg_col = if column_exists(conn, "closures", "registry")? {
+        "c.registry"
+    } else {
+        "NULL"
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.run_id, c.id, c.name, t.id, t.name, {reg_col}
          FROM attempts a
          JOIN targets t ON t.id = a.target_id
          JOIN closures c ON c.id = t.closure_id
          WHERE a.run_id IS NOT NULL
-         ORDER BY a.created_at DESC",
-    )?;
+         ORDER BY a.created_at DESC"
+    ))?;
     let rows = stmt.query_map([], |row| {
         Ok(RunClosureView {
             run_id: row.get(0)?,
@@ -622,6 +629,7 @@ fn load_run_closures(conn: &Connection) -> rusqlite::Result<Vec<RunClosureView>>
             closure_name: row.get(2)?,
             target_id: row.get(3)?,
             target_name: row.get(4)?,
+            registry: row.get(5)?,
         })
     })?;
     let mut seen = std::collections::HashSet::new();
@@ -3065,6 +3073,25 @@ root = "/srv/recipes/khufu-common"
         let v = load_run_index(&p).unwrap();
         assert_eq!(v.runs.len(), 1, "one row per run_id");
         assert_eq!(v.runs[0].run_id, "r-dup");
+    }
+
+    #[test]
+    fn load_run_index_carries_the_closure_registry() {
+        let (_tmp, p) = empty_target_detail_journal();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE closures ADD COLUMN registry TEXT;
+                 INSERT INTO closures VALUES ('c1', 'fix', 'active', 't0', 't0', NULL, 'common');
+                 INSERT INTO targets (id, closure_id, name, state)
+                     VALUES ('t1', 'c1', 'clang', 'proposed');
+                 INSERT INTO attempts (id, target_id, run_id, created_at)
+                     VALUES ('a1', 't1', 'r-clang', '2026-06-03T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        let v = load_run_index(&p).unwrap();
+        assert_eq!(v.runs[0].registry.as_deref(), Some("common"));
     }
 
     #[test]
