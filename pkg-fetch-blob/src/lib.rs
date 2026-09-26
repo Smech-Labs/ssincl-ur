@@ -202,8 +202,7 @@ impl HttpStore {
     }
 
     pub fn blob_url(&self, sha256: &str) -> Result<String, Error> {
-        let key = repo_layout::data_target_key(sha256)
-            .map_err(|_| Error::InvalidSha256(sha256.to_string()))?;
+        let key = ContentStore::Data.target_key(sha256)?;
         Ok(format!("{}/{}", self.base_url, key))
     }
 
@@ -267,21 +266,19 @@ pub enum ContentStore {
 
 impl ContentStore {
     fn target_key(self, sha256: &str) -> Result<String, Error> {
-        let bad = || Error::InvalidSha256(sha256.to_string());
         match self {
             ContentStore::Data => repo_layout::data_target_key(sha256),
             ContentStore::Sources => repo_layout::sources_target_key(sha256),
             ContentStore::Recipes => repo_layout::recipes_target_key(sha256),
             ContentStore::Provenance => repo_layout::provenance_target_key(sha256),
         }
-        .map_err(|_| bad())
+        .map_err(|_| Error::InvalidSha256(sha256.to_string()))
     }
 }
 
 impl PayloadStore for HttpStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
-        let url = self.blob_url(sha256).map_err(|e| e.into_io())?;
-        self.open_url(url, sha256)
+        self.open_content(ContentStore::Data, sha256)
     }
 }
 
