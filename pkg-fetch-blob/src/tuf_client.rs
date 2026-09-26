@@ -1118,7 +1118,10 @@ impl TufClient {
     pub fn fetch_target_entry(&self, key: &str, target: &TargetFile) -> Result<Vec<u8>, Error> {
         let expected_len = target.length;
         let mut reader = self.open_target_verified(key, target)?;
-        let mut buf = Vec::with_capacity(expected_len as usize);
+        // The signed length is only capped at target_max_bytes (4 GiB by
+        // default); reserving that before a byte arrives aborts on a strict
+        // overcommit host instead of returning an error.
+        let mut buf = Vec::with_capacity(expected_len.min(1 << 20) as usize);
         reader
             .read_to_end(&mut buf)
             .map_err(|e| Error::from_read(format!("{}/{}", self.base_url, key), e))?;
