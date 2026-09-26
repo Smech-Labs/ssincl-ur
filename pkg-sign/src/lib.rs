@@ -153,8 +153,6 @@ pub fn sign_bytes(privkey: &PrivateKey, bytes: &[u8]) -> Signature {
     Signature(sk.sign(bytes).to_bytes())
 }
 
-
-
 pub fn verify_bytes(pubkey: &PublicKey, bytes: &[u8], sig: &Signature) -> Result<(), Error> {
     let vk = VerifyingKey::from_bytes(&pubkey.0).map_err(|_| Error::InvalidPublicKey)?;
     let dalek_sig = DalekSig::from_bytes(&sig.0);

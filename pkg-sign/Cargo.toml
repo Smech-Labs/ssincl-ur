@@ -7,8 +7,6 @@ authors.workspace = true
 rust-version.workspace = true
 description = "Ed25519 signing and verification over pkg-format canonical bytes."
 
-[lib]
-
 [dependencies]
 pkg-format = { path = "../pkg-format" }
 ed25519-dalek = { workspace = true }
@@ -18,6 +16,6 @@ zeroize = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# For the `verify_dir` example only: payload sha-256 cross-check.
+# sha2: verify_dir example; toml: tests/corpus.rs
 sha2 = { workspace = true }
 toml = { workspace = true }
