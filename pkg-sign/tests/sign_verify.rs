@@ -293,12 +293,20 @@ fn neg_pubkey_wrong_length() {
     ));
 }
 
-// No `neg_pubkey_invalid_curve_point` test: ed25519-dalek 2.x's
-// `VerifyingKey::from_bytes` is permissive -- `[0xFF; 32]`, `y = p`, and
-// `y = 1` all decompress successfully. `Error::InvalidPublicKey` is wired up
-// but unreachable in practice today. Defense against small-subgroup / identity
-// keys lives in `verify()`, not in decode. If a future dalek release tightens
-// `from_bytes`, add a test here.
+#[test]
+fn neg_pubkey_not_on_curve() {
+    // y = 2 has no x on the curve, so it fails to decompress.
+    let mut b = [0u8; 32];
+    b[0] = 2;
+    assert!(matches!(
+        pkg_sign::PublicKey::from_bytes(b),
+        Err(Error::InvalidPublicKey)
+    ));
+    assert!(matches!(
+        decode_pubkey(&format!("02{}", "00".repeat(31))),
+        Err(Error::InvalidPublicKey)
+    ));
+}
 
 // ---- negative cases: manifest tampering ----
 
