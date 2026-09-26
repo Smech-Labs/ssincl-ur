@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -258,6 +258,7 @@ pub fn read_bundle_with<R: Read>(
         manifests.push(m);
     }
 
+    let mut referenced: HashSet<Sha256> = HashSet::with_capacity(manifests.len());
     for m in &manifests {
         let key = payload_key_from_validated_manifest(&m.payload.sha256);
         let blob = blob_bytes.get(&key).ok_or_else(|| Error::MissingBlob {
@@ -271,6 +272,14 @@ pub fn read_bundle_with<R: Read>(
                 actual: actual_len,
             });
         }
+        referenced.insert(key);
+    }
+    // min() rather than first-found so the reported orphan does not
+    // depend on HashMap order.
+    if let Some(orphan) = blob_bytes.keys().filter(|k| !referenced.contains(*k)).min() {
+        return Err(Error::OrphanBlob {
+            sha256_hex: hex::encode(orphan),
+        });
     }
 
     Ok(BundleReader {

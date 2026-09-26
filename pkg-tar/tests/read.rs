@@ -751,6 +751,29 @@ fn manifest_referencing_missing_blob_rejected() {
 }
 
 #[test]
+fn orphan_blob_rejected() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let snap = read_bundle(Cursor::new(&bytes)).unwrap().tuf_snapshot().clone();
+    let extras: [&[u8]; 2] = [b"smuggled-one", b"smuggled-two"];
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (manifest_path(&m), pkg_format::canonical_bytes(&m)),
+        (blob_path(&sha256_of(&blob)), blob),
+        ("metadata/targets.json".into(), snap.targets),
+        ("metadata/snapshot.json".into(), snap.snapshot),
+        ("metadata/timestamp.json".into(), snap.timestamp),
+    ];
+    for extra in extras {
+        entries.push((blob_path(&sha256_of(extra)), extra.to_vec()));
+    }
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let expected = extras.iter().map(|e| hex::encode(sha256_of(e))).min().unwrap();
+    match read_bundle(Cursor::new(build_tar_zst(&refs))) {
+        Err(Error::OrphanBlob { sha256_hex }) => assert_eq!(sha256_hex, expected),
+        other => panic!("expected OrphanBlob, got {other:?}"),
+    }
+}
+
+#[test]
 fn manifest_payload_size_lying_rejected() {
     // Manifest claims a different size than the blob's actual length.
     let blob = b"hello-payload-bytes".to_vec();
