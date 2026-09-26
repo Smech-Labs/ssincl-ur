@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
-last_updated = "2026-09-24"
+last_updated = "2026-09-26"
 notes = """
+2026-09-26 (review 2026-09-25, SEC-1, SEC-2, FIX-2): the release-gate
+MAJOR is closed. SEC-1 (d4349bdb): the root floor and root expiry moved
+into update_root, before the walk is memoized, so the cached path
+enforces them too. A server that 404'd the next rotation hop used to
+leave the client on v1, where a revoked timestamp key still signed and
+got a cache hit. SEC-2 (73038997): a metadata-cache hit goes through
+refresh() and is served only when the verified targets.json carries the
+entry's hash. A self-consistent forged entry used to be served, and
+reached check-update/list/search. With a role cache this is local, and a
+warm live `pkg check-update` timed the same (~1.59s). A client without a
+role cache now pays snapshot+targets on a hit. FIX-2 (b7b89797): a cache
+write failure no longer fails the fetch. +5 tests, 91 green.
+cargo-mutants on update_root|fetch_target_cached: 17, 14 caught,
+1 unviable, 2 missed, both on the pre-existing MAX_ROOT_ROTATIONS bound
+(== is equivalent; >= needs a 1024-hop fixture).
+Open, out of lane, for pkg-cli: persist the root the walk ends on as
+the anchor, so a withheld hop cannot drop a client back to v1 at all.
+Rest of the review (FIX-1,3-9, SIM-*, TST-*, SEC-3) still open.
+
 2026-09-24: TUF 5.3.11 fast-forward recovery. update_root rebases the
 caller's floor onto the newest root: a role whose keys a followed
 rotation replaced loses its floor, and the metadata cache's timestamp
