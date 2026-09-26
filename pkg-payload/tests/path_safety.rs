@@ -211,6 +211,27 @@ fn root_path_for_regular_or_symlink_rejected() {
 }
 
 #[test]
+fn reader_refuses_regular_or_symlink_at_root() {
+    // No tar entry is ever read for "/", so a non-directory there
+    // would be owned without a byte of it being checked.
+    let empty_tar = {
+        let mut out = Vec::new();
+        let tar = tar::Builder::new(Vec::new()).into_inner().unwrap();
+        zstd::stream::copy_encode(&tar[..], &mut out, 0).unwrap();
+        out
+    };
+    for fe in [regular("/", 0o644, b"secret content"), common::symlink("/", "anything")] {
+        let mut manifest = make_manifest(vec![fe]);
+        finalize_outer(&mut manifest, &empty_tar);
+        let err = open(&empty_tar[..], &manifest).verify_only().unwrap_err();
+        assert!(matches!(err, Error::InvalidManifestPath(ref p) if p == "/"), "{err:?}");
+        let dest = tempdir().unwrap();
+        let err = open(&empty_tar[..], &manifest).extract_to(dest.path()).unwrap_err();
+        assert!(matches!(err, Error::InvalidManifestPath(ref p) if p == "/"), "{err:?}");
+    }
+}
+
+#[test]
 fn extraction_does_not_follow_symlinks() {
     let outside = tempdir().unwrap();
     std::fs::write(outside.path().join("victim"), b"untouched").unwrap();

@@ -325,7 +325,9 @@ fn process<R: Read>(
     // error and at the earliest possible point, without ever
     // allocating the OuterHasher or zstd decoder.
     for fe in &manifest.files {
-        manifest_to_relative(fe.path())?;
+        if manifest_to_relative(fe.path())?.is_empty() && !matches!(fe, FileEntry::Directory(_)) {
+            return Err(Error::InvalidManifestPath(fe.path().to_string()));
+        }
     }
 
     let outer = OuterHasher::new(reader, manifest.payload.size);
