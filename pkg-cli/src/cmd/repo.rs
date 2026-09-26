@@ -160,14 +160,14 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
 
     let pin = pin_decision(ctx, args.fingerprint.as_deref(), &fingerprint)?;
 
-    if ctx.json {
-        emit_add_json(&cfg, &fingerprint, &pin, &live, &config_path, !args.dry_run);
-    } else {
+    if !ctx.json {
         print_add_plan(&cfg, &url, &root, &fingerprint, &live, &pin, &config_path);
     }
 
     if args.dry_run {
-        if !ctx.json {
+        if ctx.json {
+            emit_add_json(&cfg, &fingerprint, &pin, &live, &config_path, false);
+        } else {
             println!("\nDry run -- nothing written.");
         }
         verbose::log(1, "dry run: nothing written");
@@ -193,7 +193,9 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     })?;
 
     verbose::log(1, format!("wrote {} and {}", config_path.display(), anchor_path.display()));
-    if !ctx.json {
+    if ctx.json {
+        emit_add_json(&cfg, &fingerprint, &pin, &live, &config_path, true);
+    } else {
         println!("\nAdded repo {name} at priority {priority}.");
     }
     Ok(())
@@ -249,17 +251,7 @@ pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {
                 .any(|d| d.path != target.path && d.config.tuf_root.as_deref() == Some(a.as_path()))
     });
 
-    if ctx.json {
-        let v = serde_json::json!({
-            "ok": true,
-            "kind": "repo-remove",
-            "name": args.name,
-            "config_path": target.path.display().to_string(),
-            "anchor_removed": anchor.map(|a| a.display().to_string()),
-            "dependents": dependents,
-        });
-        println!("{}", serde_json::to_string_pretty(&v).unwrap());
-    } else {
+    if !ctx.json {
         println!("Will remove repo {}:", args.name);
         println!("  {}", target.path.display());
         match anchor {
@@ -293,7 +285,17 @@ pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {
         std::fs::remove_file(a).map_err(|source| Error::Io { path: a.clone(), source })?;
     }
     verbose::log(1, format!("removed {}", target.path.display()));
-    if !ctx.json {
+    if ctx.json {
+        let v = serde_json::json!({
+            "ok": true,
+            "kind": "repo-remove",
+            "name": args.name,
+            "config_path": target.path.display().to_string(),
+            "anchor_removed": anchor.map(|a| a.display().to_string()),
+            "dependents": dependents,
+        });
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+    } else {
         println!("\nRemoved repo {}.", args.name);
     }
     Ok(())

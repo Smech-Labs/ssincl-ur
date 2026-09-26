@@ -692,6 +692,22 @@ fn remove_without_yes_and_without_a_tty_refuses() {
 }
 
 #[test]
+fn remove_json_without_yes_reports_nothing_on_stdout() {
+    let fx = Fixture::with_repos(&["Common"]);
+    assert!(fx.add("Common").status.success());
+    let out = fx.pkg(&["repo", "remove", "Common", "--json"]);
+    assert!(!out.status.success());
+    assert!(stdout(&out).is_empty(), "refused remove reported a result: {}", stdout(&out));
+    assert!(fx.repos_dir.join("10-common.toml").exists(), "declined remove deleted it");
+
+    let out = fx.pkg(&["repo", "remove", "Common", "--json", "--yes"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["kind"], "repo-remove");
+}
+
+#[test]
 fn remove_of_an_unknown_repo_names_what_is_configured() {
     let fx = Fixture::with_repos(&["Common"]);
     assert!(fx.add("Common").status.success());
@@ -879,6 +895,7 @@ fn add_json_requires_a_fingerprint_and_reports_the_write() {
     // --json cannot prompt, so the unauthenticated path must refuse.
     let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--json"]);
     assert!(!out.status.success());
+    assert!(!stdout(&out).contains("\"ok\""), "refused add reported a result: {}", stdout(&out));
 
     let sha = fx.anchor_sha("Common");
     let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &sha, "--json"]);
