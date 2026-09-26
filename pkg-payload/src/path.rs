@@ -1,3 +1,4 @@
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::Error;
@@ -131,7 +132,9 @@ pub fn create_dir_all_beneath(dest: &Path, dir: &Path) -> Result<(), Error> {
                 // genuine dir; mirrors std::fs::create_dir_all's own
                 // EEXIST re-check while keeping the symlink-safety
                 // guarantee of the Ok arm above.
-                match std::fs::create_dir(&cur) {
+                // Fixed, not umask-derived: an undeclared parent gets no
+                // later chmod, so this is its final mode.
+                match std::fs::DirBuilder::new().mode(0o755).create(&cur) {
                     Ok(()) => {}
                     Err(e2) if e2.kind() == std::io::ErrorKind::AlreadyExists => {
                         if !std::fs::symlink_metadata(&cur)?.file_type().is_dir() {

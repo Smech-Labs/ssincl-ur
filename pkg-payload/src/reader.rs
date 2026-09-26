@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use pkg_format::{FileEntry, Manifest};
@@ -744,9 +744,12 @@ fn extract_regular<R: Read>(
             create_dir_all_beneath(dest, parent)?;
         }
         let tmp = tmp_sibling(&final_path, tmp_tag, counter);
+        // Owner-only until verified: under a permissive umask another
+        // local user could hold a write fd across the check and chmod.
         let f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&tmp)
             .map_err(|e| translate_stale_tmp(&tmp, e))?;
         tmp_state = Some((tmp, final_path, f));

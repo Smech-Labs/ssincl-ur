@@ -2965,6 +2965,7 @@ name = "pkg-payload"
 version = "0.0.0"
 dependencies = [
  "hex",
+ "libc",
  "pkg-format",
  "serde",
  "sha2",
