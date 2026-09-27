@@ -240,9 +240,8 @@ pub fn plan(
         return Err(Error::refused(format!(
             "{repo} has no archive.json entry for {nvra} ({}). The repo predates \
              the current/archive split, and a retraction matches archive.json \
-             only, so it would refuse after this plan. Migrate the repo first -- \
-             `repo-backfill-archive {} <seed-file>`, as the repo's owner -- then \
-             retract.",
+             only, so it would refuse after this plan. The one-time migration \
+             for {} has been retired; this repo needs it by hand.",
             unarchived.join(", "),
             t.root.display()
         )));

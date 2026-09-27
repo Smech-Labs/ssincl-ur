@@ -392,7 +392,7 @@ fn a_build_missing_from_archive_json_is_refused_with_the_migration() {
         why.contains("no archive.json entry for openssl-3.5.7-1.x86_64"),
         "{why}"
     );
-    assert!(why.contains("repo-backfill-archive"), "{why}");
+    assert!(why.contains("predates the current/archive split"), "{why}");
 }
 
 #[test]
