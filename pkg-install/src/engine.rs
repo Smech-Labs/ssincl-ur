@@ -322,8 +322,12 @@ impl<'r, 's> Engine<'r, 's> {
 
         maybe_crash_at("after-commit-before-unlink");
 
-        for (_, manifest) in &to_remove {
-            self.unlink_files_for(manifest, &displaced);
+        if !to_remove.is_empty() {
+            let mut physical = Physical::new(&self.rootfs);
+            let aliased = self.aliased_paths(&mut physical);
+            for (_, manifest) in &to_remove {
+                self.unlink_files_for(manifest, &displaced, &aliased, &mut physical);
+            }
         }
 
         maybe_crash_at("after-unlink-before-triggers");
@@ -401,12 +405,19 @@ impl<'r, 's> Engine<'r, 's> {
 
     /// Walk `manifest.files` deepest-first and unlink each path on
     /// the rootfs. Skip paths that another installed package owns
-    /// after the commit (install-vs-remove collisions, or shared
-    /// directories like `/usr/bin`). Errors are swallowed -- we are
+    /// after the commit, under this spelling or through a directory
+    /// alias (install-vs-remove collisions, or shared directories like
+    /// `/usr/bin`). Errors are swallowed -- we are
     /// post-commit, the package is gone from the state, and a
     /// failed unlink leaves an orphan file but does not break the
     /// transaction's invariants.
-    fn unlink_files_for(&self, manifest: &Manifest, displaced: &BTreeSet<PathBuf>) {
+    fn unlink_files_for(
+        &self,
+        manifest: &Manifest,
+        displaced: &BTreeSet<PathBuf>,
+        aliased: &HashSet<PathBuf>,
+        physical: &mut Physical,
+    ) {
         let mut entries: Vec<&FileEntry> = manifest.files.iter().collect();
         // Reverse path sort = deepest-first, so directories empty
         // out before we attempt rmdir on them.
@@ -422,14 +433,24 @@ impl<'r, 's> Engine<'r, 's> {
             // unlink walk must not trust that: validate independently so
             // a path that escaped rootfs can never reach remove_file /
             // remove_dir. Skip (do not unlink) on rejection.
-            let Some(abs) = safe_rootfs_join(&self.rootfs, fe.path()) else {
+            let Some(rel) = confined_rel(fe.path()) else {
                 continue;
             };
-            // Below a path that changed type the old entries went with it,
-            // and a symlink there now would carry the unlink onto its target.
-            if abs.ancestors().skip(1).any(|a| displaced.contains(a)) {
+            // The same file under another spelling (`/usr/lib64 -> lib`) is
+            // still installed if the post-state ships either spelling.
+            let Some(phys) = physical.of(&rel) else {
+                continue;
+            };
+            if aliased.contains(&phys) || self.state.owner_of(&Path::new("/").join(&phys)).is_some()
+            {
                 continue;
             }
+            // Below a path that changed type the old entries went with it,
+            // and a symlink there now would carry the unlink onto its target.
+            if below_displaced(&self.rootfs, &rel, displaced) {
+                continue;
+            }
+            let abs = self.rootfs.join(phys);
             match fe {
                 FileEntry::Regular(_) | FileEntry::Symlink(_) => {
                     let _ = std::fs::remove_file(&abs);
@@ -439,6 +460,26 @@ impl<'r, 's> Engine<'r, 's> {
                 }
             }
         }
+    }
+
+    /// The physical spelling of every installed path that reaches the disk
+    /// through a directory symlink. A leaving package's file at one of these
+    /// is the file another package now ships under the alias.
+    fn aliased_paths(&self, physical: &mut Physical) -> HashSet<PathBuf> {
+        let mut out = HashSet::new();
+        for (_, m) in self.state.list() {
+            for fe in &m.files {
+                let Some(rel) = confined_rel(fe.path()) else {
+                    continue;
+                };
+                if let Some(phys) = physical.of(&rel)
+                    && phys != rel
+                {
+                    out.insert(phys);
+                }
+            }
+        }
+        out
     }
 
     fn scan_remove_blockers(&self, closure: &Closure) -> RemovalScan {
@@ -793,7 +834,10 @@ fn plan_displacements(
             let Ok(rel) = staged.strip_prefix(staging_root) else {
                 continue;
             };
-            let target = rootfs_root.join(rel);
+            let Some(physical) = resolve_in_root(rootfs_root, rel, false) else {
+                continue;
+            };
+            let target = rootfs_root.join(&physical);
             let Ok(on_disk) = std::fs::symlink_metadata(&target) else {
                 continue;
             };
@@ -806,12 +850,16 @@ fn plan_displacements(
                     out.insert(target);
                 }
                 (true, false) => {
-                    let leaving = matches!(
-                        owners.claim(&manifest_path(rootfs_root, &target)),
-                        Claim::Leaving
-                    );
+                    let leaving = [
+                        format!("/{}", rel.display()),
+                        manifest_path(rootfs_root, &target),
+                    ]
+                    .iter()
+                    .any(|p| matches!(owners.claim(p), Claim::Leaving));
                     let into_dir = on_disk.is_symlink()
-                        && std::fs::metadata(&target).is_ok_and(|m| m.is_dir());
+                        && resolve_in_root(rootfs_root, &physical, true).is_some_and(|p| {
+                            std::fs::symlink_metadata(rootfs_root.join(p)).is_ok_and(|m| m.is_dir())
+                        });
                     if into_dir && !leaving {
                         walk(staging_root, rootfs_root, &staged, owners, out)?;
                     } else {
@@ -879,7 +927,7 @@ impl Drop for StagingGuard {
     }
 }
 
-/// Join a manifest entry path onto `rootfs`, rejecting any path that
+/// A manifest entry path relative to the root, rejecting any path that
 /// would not stay confined under it. Manifest paths are absolute; after
 /// stripping leading slashes every component must be `Normal` -- a `..`
 /// (`ParentDir`), a `.` (`CurDir`), a residual `RootDir`, or an empty
@@ -888,7 +936,7 @@ impl Drop for StagingGuard {
 /// unlink walk cannot dereference an out-of-rootfs path on the strength of a
 /// check some other crate is believed to have made. The two are not identical:
 /// an interior `.` normalizes away here and is a hard error there.
-fn safe_rootfs_join(rootfs: &Path, manifest_path: &str) -> Option<PathBuf> {
+fn confined_rel(manifest_path: &str) -> Option<PathBuf> {
     let rel = Path::new(manifest_path.trim_start_matches('/'));
     let mut any = false;
     for c in rel.components() {
@@ -897,7 +945,98 @@ fn safe_rootfs_join(rootfs: &Path, manifest_path: &str) -> Option<PathBuf> {
             _ => return None,
         }
     }
-    any.then(|| rootfs.join(rel))
+    any.then(|| rel.components().collect())
+}
+
+/// Whether some proper ancestor of `rel` is a path whose type the promote
+/// changed. Each ancestor is located without following it, since the one
+/// that changed may be a symlink either side of the transaction.
+fn below_displaced(rootfs: &Path, rel: &Path, displaced: &BTreeSet<PathBuf>) -> bool {
+    !displaced.is_empty()
+        && rel.ancestors().skip(1).any(|a| {
+            !a.as_os_str().is_empty()
+                && resolve_in_root(rootfs, a, false)
+                    .is_some_and(|p| displaced.contains(&rootfs.join(p)))
+        })
+}
+
+/// [`resolve_in_root`] for manifest paths, memoized by parent directory:
+/// the unlink walk asks for every installed path, and they share few
+/// directories.
+struct Physical<'a> {
+    rootfs: &'a Path,
+    dirs: HashMap<PathBuf, Option<PathBuf>>,
+}
+
+impl<'a> Physical<'a> {
+    fn new(rootfs: &'a Path) -> Self {
+        Self {
+            rootfs,
+            dirs: HashMap::new(),
+        }
+    }
+
+    fn of(&mut self, rel: &Path) -> Option<PathBuf> {
+        let (parent, name) = (rel.parent()?, rel.file_name()?);
+        let rootfs = self.rootfs;
+        self.dirs
+            .entry(parent.to_path_buf())
+            .or_insert_with(|| resolve_in_root(rootfs, parent, true))
+            .as_ref()
+            .map(|dir| dir.join(name))
+    }
+}
+
+/// Where `rel` lands under `rootfs` once every symlink along it is followed
+/// as the kernel would inside a chroot there: an absolute target restarts at
+/// `rootfs` and `..` stops at it, so the answer never leaves the root. The
+/// last component is followed only with `follow_last`. A component that does
+/// not exist yet is taken as the directory promote will create. `None` for a
+/// symlink loop, a non-directory in the middle, or an unreadable component.
+fn resolve_in_root(rootfs: &Path, rel: &Path, follow_last: bool) -> Option<PathBuf> {
+    let mut pending: Vec<std::ffi::OsString> = rel
+        .components()
+        .rev()
+        .map(|c| c.as_os_str().to_os_string())
+        .collect();
+    let mut out = PathBuf::new();
+    let mut links = 0;
+    while let Some(name) = pending.pop() {
+        match Path::new(&name).components().next() {
+            Some(Component::ParentDir) => {
+                out.pop();
+                continue;
+            }
+            Some(Component::Normal(_)) => {}
+            _ => continue,
+        }
+        let candidate = out.join(&name);
+        if pending.is_empty() && !follow_last {
+            return Some(candidate);
+        }
+        match std::fs::symlink_metadata(rootfs.join(&candidate)) {
+            Ok(m) if m.is_symlink() => {
+                links += 1;
+                if links > 40 {
+                    return None;
+                }
+                let target = std::fs::read_link(rootfs.join(&candidate)).ok()?;
+                if target.is_absolute() {
+                    out = PathBuf::new();
+                }
+                pending.extend(
+                    target
+                        .components()
+                        .rev()
+                        .map(|c| c.as_os_str().to_os_string()),
+                );
+            }
+            Ok(m) if m.is_dir() || pending.is_empty() => out = candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => out = candidate,
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 /// Divert every staged `/etc` file whose rootfs copy is not the one
@@ -983,14 +1122,13 @@ fn divert_edited_config(
             let Ok(rel) = staged.strip_prefix(staging) else {
                 continue;
             };
-            let rootfs_path = rootfs.join(rel);
-            if rootfs_path
-                .ancestors()
-                .skip(1)
-                .any(|a| displaced.contains(a))
-            {
+            if below_displaced(rootfs, rel, displaced) {
                 continue; // a parent changes type -- nothing on disk below it survives
             }
+            let Some(physical) = resolve_in_root(rootfs, rel, false) else {
+                continue;
+            };
+            let rootfs_path = rootfs.join(physical);
             // symlink_metadata: a dangling symlink on rootfs still
             // counts as something we did not put there.
             let Ok(meta) = std::fs::symlink_metadata(&rootfs_path) else {
@@ -1201,7 +1339,14 @@ fn promote_staging_to_rootfs(
                     path: staging_path.clone(),
                     source: std::io::Error::other("entry escaped staging root"),
                 })?;
-            let rootfs_path = rootfs_root.join(rel);
+            let rootfs_path = resolve_in_root(rootfs_root, rel, false)
+                .map(|p| rootfs_root.join(p))
+                .ok_or_else(|| Error::Promote {
+                    path: rootfs_root.join(rel),
+                    source: std::io::Error::other(
+                        "does not resolve to a directory inside the root",
+                    ),
+                })?;
             let ft = entry.file_type().map_err(at(&staging_path))?;
             let replacing = displaced.contains(&rootfs_path);
             if ft.is_dir() {
@@ -1212,7 +1357,7 @@ fn promote_staging_to_rootfs(
                     }
                     std::fs::remove_file(&rootfs_path).map_err(at(&rootfs_path))?;
                 }
-                if replacing || !rootfs_path.exists() {
+                if replacing || std::fs::symlink_metadata(&rootfs_path).is_err() {
                     std::fs::create_dir(&rootfs_path).map_err(at(&rootfs_path))?;
                     let mode = entry
                         .metadata()
@@ -1288,24 +1433,23 @@ mod tests {
     }
 
     #[test]
-    fn safe_rootfs_join_confines_and_rejects_traversal() {
-        use std::path::{Path, PathBuf};
-        let root = Path::new("/var/lib/pkg/rootfs");
+    fn confined_rel_confines_and_rejects_traversal() {
+        use std::path::PathBuf;
 
-        // Normal absolute manifest paths re-root under rootfs.
+        // Normal absolute manifest paths come back relative.
         assert_eq!(
-            super::safe_rootfs_join(root, "/usr/bin/foo"),
-            Some(PathBuf::from("/var/lib/pkg/rootfs/usr/bin/foo"))
+            super::confined_rel("/usr/bin/foo"),
+            Some(PathBuf::from("usr/bin/foo"))
         );
         assert_eq!(
-            super::safe_rootfs_join(root, "/usr/lib64"),
-            Some(PathBuf::from("/var/lib/pkg/rootfs/usr/lib64"))
+            super::confined_rel("/usr/lib64"),
+            Some(PathBuf::from("usr/lib64"))
         );
         // An interior `.` is normalized away by Path::components, so the
         // path is still confined and joins cleanly.
         assert_eq!(
-            super::safe_rootfs_join(root, "/usr/./bin"),
-            Some(PathBuf::from("/var/lib/pkg/rootfs/usr/bin"))
+            super::confined_rel("/usr/./bin"),
+            Some(PathBuf::from("usr/bin"))
         );
 
         // Anything that would escape rootfs is rejected (-> no unlink).
@@ -1319,7 +1463,7 @@ mod tests {
             "//", // strips to empty
         ] {
             assert_eq!(
-                super::safe_rootfs_join(root, bad),
+                super::confined_rel(bad),
                 None,
                 "expected rejection for {bad:?}"
             );

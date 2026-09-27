@@ -574,6 +574,160 @@ fn a_directory_merges_through_a_symlink_no_package_owns() {
     merges_through_lib64(false);
 }
 
+/// A file that moves across a directory alias the rootfs already has
+/// (`/usr/lib64 -> lib`, `/bin -> usr/bin`) is the same file on disk under
+/// both spellings. The post-commit unlink of the old spelling must not take
+/// the one the transaction just installed.
+fn moves_across_an_alias(alias: &str, real: &str, from: &str, to: &str, handoff: Handoff) {
+    let what = format!("{from} -> {to} ({handoff:?}, {alias} -> {real})");
+    let mut rig = Rig::new();
+    let target = Path::new(real)
+        .strip_prefix(Path::new(alias).parent().unwrap())
+        .unwrap()
+        .display()
+        .to_string();
+    rig.installed(
+        "filesystem",
+        "1.0.0",
+        &Tree::from([
+            (real.to_string(), Node::Dir),
+            (alias.to_string(), Node::Link(target.clone())),
+        ]),
+    );
+    let (old_name, new_name) = match handoff {
+        Handoff::Upgrade => ("mx", "mx"),
+        Handoff::Replace => ("mx-old", "mx-new"),
+    };
+    rig.installed(
+        old_name,
+        "1.0.0",
+        &Tree::from([(from.to_string(), file("old", from))]),
+    );
+    let new = rig.publish(
+        new_name,
+        "2.0.0",
+        &Tree::from([(to.to_string(), file("new", to))]),
+    );
+    let goals = match handoff {
+        Handoff::Upgrade => vec![Goal::Converge(Selected::from_manifest(&new))],
+        Handoff::Replace => vec![
+            Goal::Install(PackageSpec::any(PackageId::new(new_name, "bin"))),
+            Goal::Remove(PackageId::new(old_name, "bin")),
+        ],
+    };
+    if let Err(e) = rig.apply(&goals) {
+        panic!("{what}: {e}");
+    }
+
+    let on_disk = read_tree(rig.rootfs.path());
+    let name = Path::new(to).file_name().unwrap().to_str().unwrap();
+    let physical = format!("{real}/{name}");
+    assert_eq!(on_disk.get(alias), Some(&Node::Link(target)), "{what}");
+    assert_eq!(on_disk.get(&physical), Some(&file("new", to)), "{what}");
+}
+
+#[test]
+fn an_upgrade_moving_a_file_out_of_an_alias_keeps_it() {
+    moves_across_an_alias(
+        "/usr/lib64",
+        "/usr/lib",
+        "/usr/lib64/libmx.so.1",
+        "/usr/lib/libmx.so.1",
+        Handoff::Upgrade,
+    );
+}
+
+#[test]
+fn a_hand_off_moving_a_file_out_of_an_alias_keeps_it() {
+    moves_across_an_alias(
+        "/usr/lib64",
+        "/usr/lib",
+        "/usr/lib64/libmx.so.1",
+        "/usr/lib/libmx.so.1",
+        Handoff::Replace,
+    );
+}
+
+#[test]
+fn an_upgrade_moving_a_file_into_an_alias_keeps_it() {
+    moves_across_an_alias(
+        "/usr/lib64",
+        "/usr/lib",
+        "/usr/lib/libmx.so.1",
+        "/usr/lib64/libmx.so.1",
+        Handoff::Upgrade,
+    );
+}
+
+#[test]
+fn a_move_across_a_top_level_alias_keeps_it() {
+    moves_across_an_alias(
+        "/bin",
+        "/usr/bin",
+        "/bin/mx",
+        "/usr/bin/mx",
+        Handoff::Upgrade,
+    );
+}
+
+/// A composed tree can hold an absolute directory symlink. Under an
+/// alternate root it means a path inside that root, never the host's.
+fn outside_link(rig: &Rig, outside: &Path) -> String {
+    let link = "/etc/ssl/certs".to_string();
+    rig.installed(
+        "ca-links",
+        "1.0.0",
+        &Tree::from([(link.clone(), Node::Link(outside.display().to_string()))]),
+    );
+    link
+}
+
+#[test]
+fn an_absolute_directory_symlink_does_not_carry_a_write_out_of_the_root() {
+    let outside = tempdir().unwrap();
+    let mut rig = Rig::new();
+    outside_link(&rig, outside.path());
+    let pem = "/etc/ssl/certs/x.pem";
+    rig.publish(
+        "certs-x",
+        "1.0.0",
+        &Tree::from([(pem.to_string(), file("new", pem))]),
+    );
+
+    let (obstruction, reason) = obstruction_of(rig.apply(&[Goal::Install(PackageSpec::any(
+        PackageId::new("certs-x", "bin"),
+    ))]));
+
+    assert_eq!(obstruction, rig.rootfs.path().join("etc/ssl/certs"));
+    assert!(reason.contains("ca-links"), "{reason}");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn an_absolute_directory_symlink_does_not_carry_an_unlink_out_of_the_root() {
+    let outside = tempdir().unwrap();
+    let rig = Rig::new();
+    outside_link(&rig, outside.path());
+    let host_file = outside.path().join("x.pem");
+    std::fs::write(&host_file, b"host").unwrap();
+    let pem = "/etc/ssl/certs/x.pem";
+    let mut state = pkg_state::open(rig.state.path()).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(manifest_for(
+        "certs-x",
+        "1.0.0",
+        &Tree::from([(pem.to_string(), file("old", pem))]),
+    ))
+    .unwrap();
+    txn.commit().unwrap();
+    drop(state);
+
+    rig.apply(&[Goal::Remove(PackageId::new("certs-x", "bin"))])
+        .unwrap();
+
+    assert_eq!(std::fs::read(&host_file).unwrap(), b"host");
+}
+
 #[test]
 fn matrix_covers_every_pair() {
     for old in ALL {
