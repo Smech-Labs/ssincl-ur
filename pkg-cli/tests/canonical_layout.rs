@@ -465,7 +465,9 @@ fn publish_subpkg(repo_root: &std::path::Path, name: &str, subpkg: &str, content
             release: 1,
         },
     );
-    let (_, key) = pkg_sign::generate();
+    // One key across calls: the root enrolls the first publish's key and
+    // refuses any other.
+    let key = pkg_sign::PrivateKey::from_seed_hex(&"42".repeat(32)).unwrap();
     let signer = pkg_tuf::Signer::new(key).unwrap();
     repo_server::Repo::open(repo_root)
         .unwrap()
