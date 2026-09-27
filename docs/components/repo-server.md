@@ -50,8 +50,8 @@ the difference.
 - **Depends on:** [`repo-layout`](repo-layout.md) (path + target-key
   helpers, `atomic_write`), `pkg-format` (manifest parse, the
   resolution-index format), `pkg-tuf` (roles, `Signer`, `current_set`),
-  `pkg-set` (`SetsJson` for `sets.json`), `pkg-sign` (the backfill
-  binaries' seed loading), `version-stamp` (`--version`). Notable
+  `pkg-set` (`SetsJson` for `sets.json`), `version-stamp`
+  (`--version`). Notable
   externals: `rustix` (`flock`), `sha2`, `serde_json`, `toml`. The
   mirror shells out to `rsync` (and `ssh` via `-e`) at runtime.
 - **Depended on by:** `dispatcher` (`publisher_fs.rs` is a thin
@@ -99,15 +99,10 @@ impl Repo {
     /// Write metadata/sets.json and re-roll; Ok(false) if unchanged.
     pub fn publish_sets(&self, sets: &pkg_set::SetsJson,
                         signer: &pkg_tuf::Signer) -> Result<bool, Error>;
-
-    /// One-time migrations, each with a CLI wrapper.
-    pub fn backfill_payload_custom(&self, signer: &pkg_tuf::Signer,
-                                   dry_run: bool)
-        -> Result<BackfillOutcome, Error>;
-    pub fn backfill_archive(&self, signer: &pkg_tuf::Signer,
-                            dry_run: bool)
-        -> Result<ArchiveBackfill, Error>;
 }
+
+/// The newest root, walked 1..N.root.json as a client walks it.
+pub fn latest_trusted_root(meta_dir: &Path) -> Result<pkg_tuf::Root, Error>;
 
 pub struct PublishItem {
     pub name: String, pub subpkg: String, pub version: String,
@@ -151,7 +146,8 @@ pub const DEFAULT_SOURCES_OTHER: Duration;    // ~6 months
 pub enum Error { Io, Manifest, RootMissing, MissingDataBlob,
                  DataBlobShaMismatch, PayloadShaMismatch,
                  UnsafePathComponent, TufMetadataMissing,
-                 RetractNoMatch, Tuf, SignerNotEnrolled, TufFormat }
+                 RetractNoMatch, Tuf, SignerNotEnrolled, GcRefused,
+                 TufFormat }
 ```
 
 `pub mod mirror` implements the push procedure: `Mirror { src, dst,
@@ -161,10 +157,10 @@ individual steps `lock`, `freeze` (-> `FrozenChain`), `push_content`,
 for the TOML config; `check_push_order` and `repo_identity` to refuse
 pushing a repo before one it consumes; `MirrorError`.
 
-Binaries: `dispatch-repo-mirror` (the mirror CLI and timer entry;
-`contrib/` carries an example config and systemd units),
-`repo-backfill-custom` and `repo-backfill-archive` (dry-run by
-default, `--commit` to write).
+Binary: `dispatch-repo-mirror` (the mirror CLI and timer entry;
+`contrib/` carries an example config and systemd units). The one-time
+`repo-backfill-custom` and `repo-backfill-archive` migrations were
+retired on 2026-09-27, once every repo had been migrated.
 
 Not implemented: `TrustConfig` (the signer is a per-call argument and
 `1.root.json` is always self-signed on first roll), `promote_from`,
@@ -187,7 +183,9 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
 - **Pass-1 checks run before any write.** Payload must hash to
   `claimed_sha256` (`PayloadShaMismatch`); an existing `data/` blob
   must hash to its sha (`DataBlobShaMismatch`); a divergent same-path
-  `pkg-meta` returns `Rejected` and writes nothing.
+  `pkg-meta`, on disk or earlier in the same layer, returns `Rejected`
+  and writes nothing. Pass 2 hashes the payload again as it copies it,
+  so bytes changed since pass 1 never land under the claimed name.
 - **`data/` deduplication holds across packages.** Two manifests
   that reference the same `sha256` share one blob; refcount is
   derived by walking `pkgs/` (and provenance records) on every gc,
@@ -195,8 +193,8 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
 - **Path immutability.** Same name-addressed path with different
   bytes is rejected. Re-publishing a byte-identical manifest is a
   no-op (idempotent).
-- **One repo lock.** Publish, retract, gc, `publish_sets` and the
-  backfills all take an exclusive `flock` on `<root>/.repo.lock`, so
+- **One repo lock.** Publish, retract, gc and `publish_sets` all
+  take an exclusive `flock` on `<root>/.repo.lock`, so
   concurrent writers (including gc against publish) serialise.
 - **TUF metadata is the only signed surface.** `pkg-meta`
   contents carry their own signature (pkg-sign), but the repo's
@@ -214,7 +212,9 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
   unbuilt N-V-R; this crate never picks a version by max-over-repo
   and never gates on built-ness. An unbuilt pin simply contributes
   nothing to `current.json`. A roll without a `PinSet` rebuilds the
-  current set from the pins already on disk.
+  current set from the pins already on disk, or carries it forward
+  unchanged when the repo has no pins file; a pins file that does not
+  parse fails the roll.
 - **The resolution index is derived from the current set.**
   `metadata/resolve-index` is rebuilt on every roll, reusing entries
   whose target hash did not move; an unreadable manifest costs its
@@ -231,11 +231,15 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
   new chain does not pin and that were last written or superseded
   more than `METADATA_RETENTION` ago. Never the current chain, a
   root, a legacy name or a tmp file. Pruning never fails the roll.
-- **Signer enrollment is checked on re-sign paths only.**
-  `publish_sets` and both backfills refuse a signer not enrolled for
-  the targets role in `1.root.json` (`SignerNotEnrolled`).
-  `publish_layer` and `retract_package_nvra` do not check; the
-  caller must pass the repo's own key.
+- **Every signing path checks enrollment.** Once a repo has a root,
+  publish, retract and `publish_sets` refuse, before any write, a
+  signer the newest root (walked `1..N.root.json`, each verifying
+  against its predecessor) does not enroll for targets, snapshot and
+  timestamp (`SignerNotEnrolled`). A fresh repo is still bootstrapped
+  by its first roll.
+- **gc fails closed.** While `validate` reports an unreadable
+  provenance record or stub, gc reaps nothing (`GcRefused`): what they
+  pin would otherwise look unreferenced.
 - **Trust roots stay separate.** The signer is a per-call argument;
   this crate does not see across repos.
 
@@ -266,7 +270,7 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
 
 Today: unit and integration tests under `tests/` cover publish,
 retract, pins, sets, current/archive, resolve-index, consistent
-snapshots, validate/gc, backfills, concurrent publishes and the
+snapshots, validate/gc, concurrent publishes and the
 mirror (to a local-path destination). No property-based or
 crash-recovery tests exist yet, and nothing exercises promotion.
 
@@ -335,8 +339,8 @@ inline. Steps, smallest first:
    `retract_package_nvra`, TUF roll-forward). Done.
 2a. **Current/archive split + provisional pins.** Done, and carried
    further: the current set moved out of `targets.json` into
-   `current.json`, with `repo-backfill-archive` migrating pre-split
-   repos.
+   `current.json`; pre-split repos were migrated by a one-time
+   backfill, since retired.
 3. **Dispatcher cutover.** Done. The `StageRepoPublisher` trait
    stays in dispatcher.
 4. **`Repo::gc` + `Repo::validate`.** Done (see the `validate`
