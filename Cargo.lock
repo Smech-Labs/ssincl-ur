@@ -2910,6 +2910,7 @@ dependencies = [
 name = "pkg-format"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "repo-layout",
  "serde",
  "serde_json",
