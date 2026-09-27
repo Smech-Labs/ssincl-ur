@@ -50,8 +50,12 @@ Deferred, outside this lane:
   - pkg-cli license.rs:418 marks a `--match` hit optional per term; for
     `GPL-2.0-only OR GPL-3.0-only` with `--match 'gpl*'` no choice avoids
     GPL. The check is `satisfying_set(&|t| !hits.contains(t)).is_some()`.
-  - In lane, not done: index::decode builds manifests without the
-    validate::check_* shape checks parse() runs (SEC-1's follow-up).
+
+Declined: running parse()'s shape checks inside index::decode (SEC-1's
+"consider" follow-up). The codec carries bytes, not a schema -- it is also
+pkg-cli's on-disk cache form and must not change a value
+(exotic_strings_survive_the_codec pins that). A consumer that needs schema
+guarantees gets them from the TUF hash pin and the full parse at install.
 
 2026-09-23 (`spdx` is public, as the spec always said it was): the module was
 `mod spdx;` while docs/components/pkg-format.md listed `pub mod spdx;  // SPDX
