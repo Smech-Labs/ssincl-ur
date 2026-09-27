@@ -10,14 +10,6 @@ description = "Static-files writer for the canonical repo layout in docs/design/
 [lib]
 
 [[bin]]
-name = "repo-backfill-custom"
-path = "src/bin/repo-backfill-custom.rs"
-
-[[bin]]
-name = "repo-backfill-archive"
-path = "src/bin/repo-backfill-archive.rs"
-
-[[bin]]
 name = "dispatch-repo-mirror"
 path = "src/bin/dispatch-repo-mirror.rs"
 
@@ -32,9 +24,9 @@ repo-layout = { path = "../repo-layout" }
 pkg-format = { path = "../pkg-format" }
 pkg-set = { path = "../pkg-set" }
 pkg-tuf = { path = "../pkg-tuf" }
-pkg-sign = { path = "../pkg-sign" }
 version-stamp = { path = "../version-stamp" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+pkg-sign = { path = "../pkg-sign" }
 filetime = "0.2"
