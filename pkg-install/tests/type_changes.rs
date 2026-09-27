@@ -215,9 +215,20 @@ impl Rig {
     }
 
     fn publish(&mut self, name: &str, version: &str, tree: &Tree) -> Manifest {
+        self.publish_with(name, version, tree, |_| {})
+    }
+
+    fn publish_with(
+        &mut self,
+        name: &str,
+        version: &str,
+        tree: &Tree,
+        edit: impl FnOnce(&mut Manifest),
+    ) -> Manifest {
         let staging = tempdir().unwrap();
         lay(staging.path(), tree);
         let mut manifest = manifest_for(name, version, tree);
+        edit(&mut manifest);
         let mut buf = Vec::new();
         pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
         manifest.payload.size = buf.len() as u64;
@@ -726,6 +737,67 @@ fn an_absolute_directory_symlink_does_not_carry_an_unlink_out_of_the_root() {
         .unwrap();
 
     assert_eq!(std::fs::read(&host_file).unwrap(), b"host");
+}
+
+fn mode_of(rig: &Rig, path: &str) -> u32 {
+    std::fs::symlink_metadata(rig.rootfs.path().join(path.trim_start_matches('/')))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777
+}
+
+fn set_dir_mode(m: &mut Manifest, path: &str, mode: u32) {
+    for f in &mut m.files {
+        if let FileEntry::Directory(d) = f
+            && d.path == path
+        {
+            d.mode = mode;
+        }
+    }
+}
+
+#[test]
+fn an_upgrade_that_tightens_its_own_directory_lands_the_new_mode() {
+    let dir = "/var/lib/mx";
+    let tree = Tree::from([
+        (dir.to_string(), Node::Dir),
+        (format!("{dir}/db"), file("x", "db")),
+    ]);
+    let mut rig = Rig::new();
+    rig.installed("mx", "1.0.0", &tree);
+    assert_eq!(mode_of(&rig, dir), 0o755);
+    let new = rig.publish_with("mx", "2.0.0", &tree, |m| set_dir_mode(m, dir, 0o700));
+
+    rig.apply(&[Goal::Converge(Selected::from_manifest(&new))])
+        .unwrap();
+
+    assert_eq!(mode_of(&rig, dir), 0o700);
+}
+
+#[test]
+fn a_shared_directory_an_install_does_not_list_keeps_its_mode() {
+    let mut rig = Rig::new();
+    rig.installed(
+        "filesystem",
+        "1.0.0",
+        &Tree::from([("/usr/bin".to_string(), Node::Dir)]),
+    );
+    std::fs::set_permissions(
+        rig.rootfs.path().join("usr/bin"),
+        std::fs::Permissions::from_mode(0o751),
+    )
+    .unwrap();
+    rig.publish(
+        "mx",
+        "1.0.0",
+        &Tree::from([("/usr/bin/mx".to_string(), file("new", "/usr/bin/mx"))]),
+    );
+
+    rig.apply(&[Goal::Install(PackageSpec::any(PackageId::new("mx", "bin")))])
+        .unwrap();
+
+    assert_eq!(mode_of(&rig, "/usr/bin"), 0o751);
 }
 
 #[test]

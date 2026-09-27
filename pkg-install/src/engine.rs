@@ -292,7 +292,15 @@ impl<'r, 's> Engine<'r, 's> {
         // shipped, so an edited config survives the promote.
         let pkg_new = divert_edited_config(&staging, &self.rootfs, &to_remove, &displaced)?;
 
-        promote_staging_to_rootfs(&staging, &self.rootfs, &displaced)?;
+        let listed_dirs: HashMap<&str, u32> = incoming
+            .iter()
+            .flat_map(|(_, m)| m.files.iter())
+            .filter_map(|f| match f {
+                FileEntry::Directory(d) => Some((d.path.as_str(), d.mode)),
+                _ => None,
+            })
+            .collect();
+        promote_staging_to_rootfs(&staging, &self.rootfs, &displaced, &listed_dirs)?;
 
         if opts.sync == crate::SyncPolicy::Once {
             // Covers every file and rename above, so it must precede the
@@ -1216,9 +1224,10 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
 /// Walk `staging` top-down, recreate any missing parent directories
 /// on `rootfs`, and rename every file/symlink from staging onto its
 /// final rootfs path. Directories in staging are mirrored as
-/// `create_dir` + mode-copy on rootfs when missing; an existing
-/// rootfs directory is left untouched so co-owned shared dirs
-/// (`/usr/bin`, `/usr/lib`) don't bounce on every install.
+/// `create_dir` + mode-copy on rootfs when missing. An existing rootfs
+/// directory takes a new mode only from an incoming manifest that lists
+/// it, so a package can tighten its own directory while co-owned shared
+/// dirs (`/usr/bin`, `/usr/lib`) don't bounce on every install.
 ///
 /// `rename(2)` is POSIX-atomic per file when source and destination
 /// share a filesystem. Staging lives under rootfs, which makes that
@@ -1242,8 +1251,9 @@ fn promote_staging_to_rootfs(
     staging: &Path,
     rootfs: &Path,
     displaced: &BTreeSet<PathBuf>,
+    listed_dirs: &HashMap<&str, u32>,
 ) -> Result<(), Error> {
-    promote_dir(staging, rootfs, staging, displaced)?;
+    promote_dir(staging, rootfs, staging, displaced, listed_dirs)?;
     // The walk removes every staging directory after draining it; a
     // final remove_dir on the now-empty root catches the top.
     let _ = std::fs::remove_dir(staging);
@@ -1364,6 +1374,7 @@ fn promote_staging_to_rootfs(
         rootfs_root: &Path,
         current: &Path,
         displaced: &BTreeSet<PathBuf>,
+        listed_dirs: &HashMap<&str, u32>,
     ) -> Result<(), Error> {
         use std::os::unix::fs::PermissionsExt;
         // Sorted for a deterministic promote order: parents-before-children
@@ -1394,16 +1405,33 @@ fn promote_staging_to_rootfs(
                     }
                     std::fs::remove_file(&rootfs_path).map_err(at(&rootfs_path))?;
                 }
-                if replacing || std::fs::symlink_metadata(&rootfs_path).is_err() {
-                    std::fs::create_dir(&rootfs_path).map_err(at(&rootfs_path))?;
-                    let mode = entry
-                        .metadata()
-                        .map_err(at(&staging_path))?
-                        .permissions()
-                        .mode();
-                    apply_mode(&rootfs_path, mode)?;
+                match std::fs::symlink_metadata(&rootfs_path) {
+                    Err(_) => {
+                        std::fs::create_dir(&rootfs_path).map_err(at(&rootfs_path))?;
+                        let mode = entry
+                            .metadata()
+                            .map_err(at(&staging_path))?
+                            .permissions()
+                            .mode();
+                        apply_mode(&rootfs_path, mode)?;
+                    }
+                    Ok(m) if m.is_dir() => {
+                        let listed = listed_dirs.get(format!("/{}", rel.display()).as_str());
+                        if let Some(&mode) = listed
+                            && m.permissions().mode() & 0o7777 != mode & 0o7777
+                        {
+                            apply_mode(&rootfs_path, mode)?;
+                        }
+                    }
+                    Ok(_) => {}
                 }
-                promote_dir(staging_root, rootfs_root, &staging_path, displaced)?;
+                promote_dir(
+                    staging_root,
+                    rootfs_root,
+                    &staging_path,
+                    displaced,
+                    listed_dirs,
+                )?;
                 // Drained: remove the staging dir so the final cleanup
                 // doesn't have to walk again.
                 let _ = std::fs::remove_dir(&staging_path);
