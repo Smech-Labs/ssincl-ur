@@ -368,6 +368,7 @@ fn a_dry_run_writes_nothing() {
     assert!(sent > 0);
     f.mirror.delete(&chain, SystemTime::now(), true).unwrap();
     assert!(!f.dst.exists());
+    assert_eq!(f.mirror.push_content(&chain, false).unwrap(), sent, "the dry run miscounted");
 }
 
 fn flipped(p: Pushed) -> (FrozenChain, DeleteReport) {

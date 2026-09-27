@@ -534,20 +534,40 @@ impl Mirror {
                 }
             ),
         );
-        if dry_run {
-            let meta = self.rsync(
-                "metadata",
-                &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD]]
-                    .concat(),
-                &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
-            )?;
-            return Ok(missing.len() + file_lines(&meta).len());
+        let sent = if dry_run {
+            missing.len()
+        } else {
+            self.send_content(chain, &src, &dst, &missing, total, began)?
+        };
+        let at = Instant::now();
+        let meta = self.rsync(
+            "metadata",
+            &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD]].concat(),
+            &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
+        )?;
+        let meta = file_lines(&meta).len();
+        if !dry_run {
+            self.say(began, format_args!("metadata: {meta} file(s) in {}", human(at.elapsed())));
         }
+        Ok(sent + meta)
+    }
+
+    /// The content half of step 2: `missing` in chunks over parallel streams.
+    fn send_content(
+        &self,
+        chain: &FrozenChain,
+        src: &str,
+        dst: &str,
+        missing: &[(String, u64)],
+        total: u64,
+        began: Instant,
+    ) -> Result<usize, MirrorError> {
+        let step = Instant::now();
         // Chunks of similar weight over a shared queue: a stream that
         // finishes takes the next one, so none idles while work is left.
         let weight: BTreeMap<&str, u64> =
             missing.iter().map(|(f, b)| (f.as_str(), *b)).collect();
-        let chunks = chunk_files(missing.clone(), self.streams);
+        let chunks = chunk_files(missing.to_vec(), self.streams);
         let mut lists = Vec::new();
         for (i, chunk) in chunks.iter().enumerate() {
             let list = chain.staging.join(format!("content-{i}.list"));
@@ -605,7 +625,7 @@ impl Mirror {
                     &[from.as_str()],
                 ]
                 .concat();
-                let out = self.rsync("content", &args, &[&src, &dst]);
+                let out = self.rsync("content", &args, &[src, dst]);
                 live.fetch_sub(1, Relaxed);
                 inflight.lock().expect("inflight").remove(&name);
                 let out = out?;
@@ -634,15 +654,7 @@ impl Mirror {
                 human_rate(total, step.elapsed())
             ),
         );
-        let at = Instant::now();
-        let meta = self.rsync(
-            "metadata",
-            &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD]].concat(),
-            &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
-        )?;
-        let meta = file_lines(&meta).len();
-        self.say(began, format_args!("metadata: {meta} file(s) in {}", human(at.elapsed())));
-        Ok(sent + meta)
+        Ok(sent)
     }
 
     /// Step 3: ask rsync what it would still send. Anything at all means the
