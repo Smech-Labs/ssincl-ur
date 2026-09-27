@@ -171,7 +171,7 @@ pub fn parse(spdx: &str) -> Result<Expr, Error> {
     if let Some(t) = tokens.next() {
         return Err(Error::InvalidPackageField {
             field: "license.spdx",
-            message: format!("unexpected trailing token {t:?}"),
+            message: format!("unexpected trailing {}", describe(Some(&t))),
         });
     }
     Ok(expr)
@@ -194,6 +194,23 @@ enum Tok {
     Or,
     With,
     Id(String),
+}
+
+impl std::fmt::Display for Tok {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Tok::LParen => "(",
+            Tok::RParen => ")",
+            Tok::And => "AND",
+            Tok::Or => "OR",
+            Tok::With => "WITH",
+            Tok::Id(id) => id,
+        })
+    }
+}
+
+fn describe(t: Option<&Tok>) -> String {
+    t.map_or_else(|| "end of expression".into(), |t| format!("'{t}'"))
 }
 
 fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
@@ -339,7 +356,7 @@ fn parse_term(tokens: &mut Toks, depth: usize) -> Result<Expr, Error> {
         Some(Tok::Id(exc)) => Ok(with_exception(atom, &exc)),
         other => Err(Error::InvalidPackageField {
             field: "license.spdx",
-            message: format!("expected exception after WITH, got {other:?}"),
+            message: format!("expected exception after WITH, got {}", describe(other.as_ref())),
         }),
     }
 }
@@ -367,13 +384,13 @@ fn parse_atom(tokens: &mut Toks, depth: usize) -> Result<Expr, Error> {
                 Some(Tok::RParen) => Ok(inner),
                 other => Err(Error::InvalidPackageField {
                     field: "license.spdx",
-                    message: format!("expected ')', got {other:?}"),
+                    message: format!("expected ')', got {}", describe(other.as_ref())),
                 }),
             }
         }
         other => Err(Error::InvalidPackageField {
             field: "license.spdx",
-            message: format!("expected identifier or '(', got {other:?}"),
+            message: format!("expected identifier or '(', got {}", describe(other.as_ref())),
         }),
     }
 }
@@ -644,6 +661,20 @@ mod tests {
 
     // Below the length cap, so it drives the parser directly: popping the
     // front of a Vec made this chain take minutes.
+    #[test]
+    fn errors_name_the_token_as_written() {
+        let msg = |s: &str| check(s).unwrap_err().to_string();
+        assert!(msg("MIT AND").contains("expected identifier or '(', got end of expression"));
+        assert!(msg("(MIT").contains("expected ')', got end of expression"));
+        assert!(msg("MIT WITH (").contains("expected exception after WITH, got '('"));
+        assert!(msg("MIT) GPL").contains("unexpected trailing ')'"));
+        assert!(msg("(MIT OR GPL AND").contains("got end of expression"));
+        for s in ["MIT AND", "(MIT", "MIT WITH (", "MIT) GPL", "MIT WITH AND"] {
+            let m = msg(s);
+            assert!(!m.contains("Some(") && !m.contains("None") && !m.contains("Id("), "{m}");
+        }
+    }
+
     #[test]
     fn a_long_flat_chain_parses_in_linear_time() {
         use super::{parse_or, Tok};
