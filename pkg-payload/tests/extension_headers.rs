@@ -240,3 +240,28 @@ fn directory_body_within_the_framing_slack_is_skipped() {
     let manifest = manifest_for(vec![directory("/d", 0o755)], &payload);
     open(&payload[..], &manifest).verify_only().unwrap();
 }
+
+#[test]
+fn extension_bodies_exactly_at_their_caps_are_read() {
+    // Long name of 4095 bytes plus its NUL, and a PAX body of exactly
+    // 16 KiB: "16384 comment=<16369 bytes>\n".
+    let name = format!("a{}", "/b".repeat(2047));
+    assert_eq!(name.len() + 1, 4096);
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = Header::new_gnu();
+    h.as_gnu_mut().unwrap().name[..13].copy_from_slice(b"././@LongLink");
+    h.set_entry_type(EntryType::GNULongName);
+    h.set_size(4096);
+    h.set_cksum();
+    let mut body = name.as_bytes().to_vec();
+    body.push(0);
+    b.append(&h, &body[..]).unwrap();
+    let pad = vec![b'x'; 16369];
+    b.append_pax_extensions([("comment", pad.as_slice())]).unwrap();
+    b.append(&header("truncated", EntryType::Regular, 5), &b"hello"[..]).unwrap();
+    let tar = b.into_inner().unwrap();
+    assert_eq!(&tar[1024 + 4096..1024 + 4096 + 6], b"16384 ");
+    let payload = zst(&tar);
+    let manifest = manifest_for(vec![regular(&format!("/{name}"), 0o644, b"hello")], &payload);
+    open(&payload[..], &manifest).verify_only().unwrap();
+}

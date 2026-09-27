@@ -351,3 +351,26 @@ fn invalid_manifest_path_message_names_the_rule() {
     assert!(msg.contains("canonical") && msg.contains("trailing '/'"), "{msg}");
     assert!(!msg.contains("not absolute or is empty"), "{msg}");
 }
+
+#[test]
+fn extract_names_the_component_it_could_not_stat() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[("/usr/bin/x", b"x")]);
+    let mut manifest = make_manifest(vec![regular("/usr/bin/x", 0o755, b"x")]);
+    let mut buf = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+
+    // An unsearchable parent makes the stat fail EACCES, not NotFound; it
+    // must not be taken for "absent, create it".
+    let dest = tempdir().unwrap();
+    let usr = dest.path().join("usr");
+    std::fs::create_dir(&usr).unwrap();
+    std::fs::set_permissions(&usr, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let err = open(&buf[..], &manifest).extract_to(dest.path()).unwrap_err();
+    std::fs::set_permissions(&usr, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(matches!(err, Error::IoAt { op: "stat", ref path, .. } if *path == usr.join("bin")), "{err:?}");
+}

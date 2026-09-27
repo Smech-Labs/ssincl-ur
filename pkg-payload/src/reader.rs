@@ -851,8 +851,10 @@ fn decode_sha256(hex_str: &str) -> Result<[u8; 32], Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommittedRename, Error, decode_sha256, rollback_error, symlink_targets_equivalent, unwind,
+        BudgetReader, CommittedRename, Error, decode_sha256, decoded_budget, rollback_error,
+        symlink_targets_equivalent, unwind,
     };
+    use std::io::Read;
     use std::path::Path;
 
     fn committed(dir: &Path, name: &str, backup: Option<&str>) -> CommittedRename {
@@ -907,6 +909,47 @@ mod tests {
         assert!(matches!(clean, Error::CommitRolledBack { .. }), "{clean:?}");
         let partial = rollback_error("/d/f".into(), "/d".into(), e(), 2);
         assert!(matches!(partial, Error::CommitRollbackIncomplete { unrestored: 2, .. }), "{partial:?}");
+    }
+
+    #[test]
+    fn decoded_budget_is_padded_bodies_plus_framing_and_slack() {
+        let file = |path: &str, size| {
+            pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+                path: path.into(),
+                mode: 0o644,
+                sha256: String::new(),
+                size,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            })
+        };
+        let link = pkg_format::FileEntry::Symlink(pkg_format::SymlinkEntry {
+            path: "/l".into(),
+            target: "a".into(),
+            uid: 0,
+            gid: 0,
+        });
+        let mut m =
+            pkg_format::parse(include_bytes!("../../test-corpus/manifests/happy/01-minimal.toml")).unwrap();
+        m.files = vec![file("/a", 1), file("/b", 512), link];
+        // 512 + 512 bodies; per member 4 headers + two 4096 names + 16 KiB PAX.
+        let framing = 4 * 512 + 2 * 4096 + 16 * 1024;
+        assert_eq!(decoded_budget(&m), 1024 + 3 * framing + 1024 + 64 * 1024);
+    }
+
+    #[test]
+    fn budget_reader_allows_exactly_its_budget() {
+        let data = [7u8; 10];
+        let mut exact = BudgetReader { inner: &data[..], remaining: 10, exceeded: false };
+        let mut out = Vec::new();
+        exact.read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), 10);
+        assert!(!exact.exceeded);
+
+        let mut short = BudgetReader { inner: &data[..], remaining: 9, exceeded: false };
+        assert!(short.read_to_end(&mut Vec::new()).is_err());
+        assert!(short.exceeded);
     }
 
     #[test]
