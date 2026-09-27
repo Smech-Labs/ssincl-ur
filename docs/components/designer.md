@@ -437,7 +437,9 @@ seeded as an unbuildable target.
 publish to; when set it overrides the global `scratch_stage_repo`
 for that registry's closures, so the dispatcher can recover the
 build's registry from its publish target and layer that repo's
-floor-chain overlays. Defaults off (the global stage repo).
+floor-chain overlays. With the dispatcher reachable, both are taken
+from the topology instead (below); the config values matter only
+offline, or for a registry with no primary repo.
 
 `Config::registry_set()` resolves either form into a `RegistrySet`
 (an empty `registries` list synthesizes a one-entry set from
@@ -452,8 +454,13 @@ above is a fallback for when the dispatcher is unreachable.
 `Config::registry_set_with(topology)` builds the live set: its
 entries are exactly the topology's registries, each rooted at its
 `local_path`, and a config entry the topology does not list is
-dropped. Per-registry `stage_repo`, `stage_repo_root` and `git`
-still come from a config entry of the same name. The default is the
+dropped. Each registry publishes into its primary realizing repo
+(`realizes` + `primary`) at that repo's `root`, which wins over the
+config's `stage_repo` / `stage_repo_root`; a registry with no primary
+repo falls back to them, then to the global `scratch_stage_repo`. So a
+registry and repo created in the topology editor need no designer
+config at all. Per-registry `git` still comes from a config entry of
+the same name. The default is the
 first of `default_registry`, then the legacy `canonical_registry_name`
 / `canonical_recipes_root` basename, that the topology still lists;
 failing both, the only registry when there is exactly one; otherwise
@@ -466,7 +473,7 @@ closure resolves to it, so a same-named recipe proposed in two
 registries is reconciled against the right one (the reconcile never
 promotes -- see [Autonomy tiers](#autonomy-tiers); it only
 auto-abandons an obsolete target or leaves it proposed). A closure naming a registry
-with no config entry is refused at approve time, and
+the live set does not list is refused at approve time, and
 `closure_create`'s optional `registry` is validated against the
 set on the way in.
 
