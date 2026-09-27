@@ -103,19 +103,10 @@ pub const PROVISIONAL_PINS_FILE: &str = "metadata/provisional_pins.json";
 /// docs/design/repo.md "`targets.json` (current) vs `archive.json` (history)".
 pub const ARCHIVE_FILE: &str = "metadata/archive.json";
 
-/// The bounded CURRENT set, as a single hash-pinned target.
-///
-/// Same demotion `archive.json` performed for history, applied to the current
-/// set: `targets.json` sits on the update hot path, and a client resolving a
-/// pin reads four of its entries while carrying 20,139 `pkg-meta` hashes it
-/// never looks at (4.25 MiB against Common, 2026-09-21). Those hashes live
-/// here instead. See docs/design/repo.md, "`current.json`".
-///
-/// Transitional: the entries are written to BOTH this file and `targets.json`
-/// until no deployed client resolves a `pkg-meta` key against `targets.json`.
-/// Until they come out of `targets.json` the hot path still carries them, so
-/// publishing this file enables the saving rather than banking it.
-pub const CURRENT_FILE: &str = "metadata/current.json";
+/// The bounded current set, as a single hash-pinned target: the only statement
+/// of it, since `targets.json` carries no `pkgs/` keys. See docs/design/repo.md,
+/// "`current.json`".
+pub const CURRENT_FILE: &str = pkg_tuf::CURRENT_TARGET_KEY;
 
 /// Root-relative path (and TUF target key) of the registry-authored package
 /// sets pointer: `set name -> members`, hash-pinned inside `targets.json`
@@ -704,19 +695,7 @@ impl Repo {
         };
         out.entries = entries.len();
 
-        let mut by_key: BTreeMap<String, Manifest> = entries
-            .into_iter()
-            .map(|m| {
-                let key = repo_layout::pkgs_target_key(
-                    &m.package.name,
-                    &m.package.subpkg,
-                    &m.package.version,
-                    m.package.release.into(),
-                    &m.package.arch,
-                );
-                (key, m)
-            })
-            .collect();
+        let mut by_key = index_by_key(entries);
 
         for key in current {
             match by_key.remove(&key) {
@@ -1946,23 +1925,10 @@ fn build_resolve_index(
     current: &BTreeMap<String, TargetFile>,
     previous_current: &BTreeMap<String, String>,
 ) -> Result<Vec<u8>, Error> {
-    let mut reusable: BTreeMap<String, Manifest> = std::fs::read(root.join(RESOLVE_INDEX_FILE))
+    let mut reusable = std::fs::read(root.join(RESOLVE_INDEX_FILE))
         .ok()
         .and_then(|b| pkg_format::index::decode(&b))
-        .map(|ms| {
-            ms.into_iter()
-                .map(|m| {
-                    let key = repo_layout::pkgs_target_key(
-                        &m.package.name,
-                        &m.package.subpkg,
-                        &m.package.version,
-                        m.package.release.into(),
-                        &m.package.arch,
-                    );
-                    (key, m)
-                })
-                .collect()
-        })
+        .map(index_by_key)
         .unwrap_or_default();
 
     let mut entries = Vec::with_capacity(current.len());
@@ -1990,6 +1956,24 @@ fn build_resolve_index(
     // roll that changed nothing does not churn the artifact's hash.
     pkg_format::index::canonical_order(&mut entries);
     Ok(pkg_format::index::encode(&entries))
+}
+
+/// Resolve-index entries by the `pkgs/` target key they summarize. Both the
+/// builder and the validator key by this, so they cannot disagree about it.
+fn index_by_key(entries: Vec<Manifest>) -> BTreeMap<String, Manifest> {
+    entries
+        .into_iter()
+        .map(|m| {
+            let key = repo_layout::pkgs_target_key(
+                &m.package.name,
+                &m.package.subpkg,
+                &m.package.version,
+                m.package.release.into(),
+                &m.package.arch,
+            );
+            (key, m)
+        })
+        .collect()
 }
 
 fn pinset_to_map(pins: &PinSet) -> BTreeMap<String, (String, u64)> {
