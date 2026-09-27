@@ -134,26 +134,17 @@ fn happy_vectors_verify_and_extract() {
     }
 }
 
-fn fails_where_declared(fails_at: &str, e: &Error) -> bool {
-    let outer = matches!(
+fn is_outer(e: &Error) -> bool {
+    matches!(
         e,
         Error::OuterSha256Mismatch { .. }
             | Error::OuterSizeMismatch { .. }
             | Error::OuterSizeExceeded { .. }
-    );
-    match fails_at {
-        "outer-sha-or-zstd-decode" => outer || matches!(e, Error::Io(_)),
-        "zstd-magic-check" | "zstd-frame-incomplete" | "empty-input" => matches!(e, Error::Io(_)),
-        "per-file-sha256" => outer || matches!(e, Error::Sha256Mismatch { .. }),
-        // tar treats a clean EOF as the end, so only the outer binding
-        // catches a missing end-of-archive marker.
-        "tar-eof-marker-missing" => outer,
-        other => panic!("unknown fails_at {other}"),
-    }
+    )
 }
 
 #[test]
-fn reject_vectors_fail_against_the_manifest_a_victim_holds() {
+fn reject_vectors_fail_the_outer_check_against_the_manifest_a_victim_holds() {
     let (hdir, hidx) = load_index("happy");
     let v02 = hidx.vector.iter().find(|v| v.file.starts_with("02-")).unwrap();
     let victim = happy_manifest(&v02.file, &std::fs::read(hdir.join(&v02.file)).unwrap());
@@ -161,25 +152,37 @@ fn reject_vectors_fail_against_the_manifest_a_victim_holds() {
         let (dir, idx) = load_index(cat);
         for v in idx.vector {
             assert_eq!(v.expect, "reject");
-            let fails_at = v.fails_at.as_deref().unwrap();
             let bytes = std::fs::read(dir.join(&v.file)).unwrap();
             let e = open(&bytes[..], &victim).verify_only().unwrap_err();
-            assert!(fails_where_declared(fails_at, &e), "{cat}/{}: {e:?}", v.file);
+            assert!(is_outer(&e), "{cat}/{}: {e:?}", v.file);
             let dest = tempfile::tempdir().unwrap();
             let e = open(&bytes[..], &victim).extract_to(dest.path()).unwrap_err();
-            assert!(fails_where_declared(fails_at, &e), "{cat}/{}: {e:?}", v.file);
+            assert!(is_outer(&e), "{cat}/{}: {e:?}", v.file);
             assert_eq!(non_dirs(dest.path()), 0, "{cat}/{} left files behind", v.file);
         }
     }
 }
 
+// With a vector's own outer hash bound, the layer its fails_at names
+// must still refuse it.
 #[test]
-fn content_mutation_fails_the_per_file_check_even_with_its_outer_hash_bound() {
-    let (dir, _) = load_index("tampered");
-    let bytes = std::fs::read(dir.join("03-content-mutation.tar.zst")).unwrap();
-    let manifest = happy_manifest("02-single-file.tar.zst", &bytes);
-    let dest = tempfile::tempdir().unwrap();
-    let e = open(&bytes[..], &manifest).extract_to(dest.path()).unwrap_err();
-    assert!(matches!(e, Error::Sha256Mismatch { ref path, .. } if path == "/usr/bin/hello"), "{e:?}");
-    assert_eq!(non_dirs(dest.path()), 0);
+fn reject_vectors_fail_where_declared_with_their_own_outer_hash_bound() {
+    for cat in ["tampered", "truncated"] {
+        let (dir, idx) = load_index(cat);
+        for v in idx.vector {
+            let bytes = std::fs::read(dir.join(&v.file)).unwrap();
+            let bound = happy_manifest("02-single-file.tar.zst", &bytes);
+            let res = open(&bytes[..], &bound).verify_only();
+            let ok = match (v.fails_at.as_deref().unwrap(), &res) {
+                ("outer-sha-or-zstd-decode" | "zstd-magic-check" | "zstd-frame-incomplete"
+                | "empty-input", Err(Error::Io(_))) => true,
+                ("per-file-sha256", Err(Error::Sha256Mismatch { .. })) => true,
+                // tar takes a clean EOF as the end and every file is there,
+                // so only the outer hash catches a dropped end marker.
+                ("tar-eof-marker-missing", Ok(())) => true,
+                _ => false,
+            };
+            assert!(ok, "{cat}/{} ({:?}): {res:?}", v.file, v.fails_at);
+        }
+    }
 }

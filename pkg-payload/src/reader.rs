@@ -316,25 +316,28 @@ fn process<R: Read>(
         });
     }
 
+    // A complete drain means the digest covers every byte, so a payload
+    // that is not the signed one says so before whatever it broke in the walk.
+    if drain_result.is_ok() {
+        if count != manifest.payload.size {
+            return Err(Error::OuterSizeMismatch {
+                expected: manifest.payload.size,
+                actual: count,
+            });
+        }
+        let actual_hex = hex::encode(digest);
+        if actual_hex != manifest.payload.sha256 {
+            return Err(Error::OuterSha256Mismatch {
+                expected: manifest.payload.sha256.clone(),
+                actual: actual_hex,
+            });
+        }
+    }
     if over_budget {
         return Err(Error::DecompressedSizeExceeded { max: budget });
     }
     iter_result?;
     drain_result?;
-
-    if count != manifest.payload.size {
-        return Err(Error::OuterSizeMismatch {
-            expected: manifest.payload.size,
-            actual: count,
-        });
-    }
-    let actual_hex = hex::encode(digest);
-    if actual_hex != manifest.payload.sha256 {
-        return Err(Error::OuterSha256Mismatch {
-            expected: manifest.payload.sha256.clone(),
-            actual: actual_hex,
-        });
-    }
 
     guard.commit_all()?;
 
