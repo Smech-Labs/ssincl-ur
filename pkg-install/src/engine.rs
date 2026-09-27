@@ -1177,7 +1177,10 @@ fn divert_edited_config(
             if !meta.is_file() {
                 continue; // a dir or symlink is promote's problem, not ours
             }
-            let on_disk = sha256_file(&rootfs_path).map_err(at(&rootfs_path))?;
+            let on_disk = sha256_file(&rootfs_path).map_err(|source| Error::Promote {
+                path: rootfs_path.clone(),
+                source,
+            })?;
             let manifest_path = format!("/{}", rel.to_string_lossy());
             if shipped.get(manifest_path.as_str()) == Some(&on_disk.as_str()) {
                 continue; // untouched since install

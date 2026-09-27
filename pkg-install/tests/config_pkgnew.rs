@@ -243,3 +243,56 @@ fn an_etc_file_no_package_claims_is_never_clobbered() {
     );
     assert_eq!(result.pkg_new.len(), 1, "{:?}", result.pkg_new);
 }
+
+/// A live /etc file that cannot be read is reported against the target
+/// root, not the scratch staging tree.
+#[test]
+fn an_unreadable_etc_file_is_reported_as_a_rootfs_error() {
+    let abs_path = "/etc/cfg/cfg.toml";
+    let (state_root, rootfs, proc_dir) =
+        (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        abs_path,
+        b"listen = 80\n",
+        manifest_with_one_file("cfg", "1.0.0", abs_path, b"listen = 80\n"),
+    );
+    let live = rootfs.path().join("etc/cfg/cfg.toml");
+    let set_mode = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&live, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    set_mode(0o000);
+    if std::fs::read(&live).is_ok() {
+        eprintln!("skipping: running with DAC override, a 0000 file stays readable");
+        return;
+    }
+    let (v2, payload) = build_payload(
+        manifest_with_one_file("cfg", "2.0.0", abs_path, b"listen = 443\n"),
+        abs_path,
+        b"listen = 443\n",
+    );
+    let store = MapStore::new();
+    store.insert(v2.payload.sha256.clone(), payload);
+    let repo = RepoIndex::from_manifests([v2.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Converge(Selected::from_manifest(&v2))])
+        .unwrap();
+
+    let err = engine.apply(plan).unwrap_err();
+    set_mode(0o644);
+
+    assert!(
+        matches!(err, pkg_install::Error::Promote { ref path, .. } if *path == live),
+        "{err}"
+    );
+}
