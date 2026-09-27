@@ -1118,6 +1118,23 @@ fn a_path_that_is_not_in_canonical_form_is_rejected() {
 }
 
 #[test]
+fn only_a_directory_may_stand_at_the_root() {
+    let mut m = sample_manifest();
+    m.files.push(FileEntry::Directory(DirectoryEntry {
+        path: "/".into(),
+        mode: 0o755,
+        uid: 0,
+        gid: 0,
+    }));
+    pkg_format::parse(&pkg_format::write(&m)).expect("a filesystem package owns /");
+    let err = parse_with(|m| match &mut m.files[0] {
+        FileEntry::Symlink(s) => s.path = "/".into(),
+        _ => panic!("sample file 0 is a symlink"),
+    });
+    assert!(matches!(err, pkg_format::Error::InvalidPath { .. }), "{err:?}");
+}
+
+#[test]
 fn dots_inside_a_component_are_an_ordinary_name() {
     let mut m = sample_manifest();
     set_regular(&mut m, |r| r.path = "/usr/lib64/..hidden/.x/a..b".into());

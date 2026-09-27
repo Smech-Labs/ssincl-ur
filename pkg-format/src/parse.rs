@@ -368,7 +368,10 @@ impl RawFileEntry {
                 uid,
                 gid,
             } => {
-                validate::check_absolute_path(&format!("files[{path}].path"), &path)?;
+                // "/" is the install root itself, which a filesystem package owns.
+                if path != "/" {
+                    validate::check_absolute_path(&format!("files[{path}].path"), &path)?;
+                }
                 let mode_n = validate::parse_mode(&format!("files[{path}].mode"), &mode)?;
                 Ok(FileEntry::Directory(DirectoryEntry {
                     path,
