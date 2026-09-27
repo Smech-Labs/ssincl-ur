@@ -41,3 +41,20 @@ impl<R: Read> Read for OuterHasher<R> {
         Ok(n)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passes_bytes_through_and_counts_them() {
+        let data: Vec<u8> = (0..10).collect();
+        let mut h = OuterHasher::new(&data[..], 10);
+        let mut out = [0u8; 10];
+        h.read_exact(&mut out).unwrap();
+        assert_eq!(out.to_vec(), data);
+        let (digest, count, overflow) = h.finalize();
+        assert_eq!(digest, <[u8; 32]>::from(Sha256::digest(&data)));
+        assert_eq!((count, overflow), (10, None));
+    }
+}

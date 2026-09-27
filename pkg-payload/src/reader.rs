@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -636,7 +636,7 @@ fn extract_regular<R: Read>(
             }
             hasher.update(chunk);
             if let Some((tmp, _, f)) = tmp_state.as_mut() {
-                f.write_all(chunk).map_err(io_at("write", tmp))?;
+                staged_io::write(f, chunk).map_err(io_at("write", tmp))?;
             }
         }
         if copied != r.size {
@@ -662,7 +662,7 @@ fn extract_regular<R: Read>(
             let staged = match tmp_state {
                 Some((tmp, final_path, f)) => {
                     if ctx.fsync == Fsync::Each {
-                        f.sync_all().map_err(io_at("fsync", &tmp))?;
+                        staged_io::sync(&f).map_err(io_at("fsync", &tmp))?;
                     }
                     drop(f);
                     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(r.mode))
@@ -831,6 +831,29 @@ fn extract_directory(
     Ok(())
 }
 
+/// Staging-file writes and syncs, counted per thread under test: neither
+/// the chunking nor an fsync is otherwise observable.
+mod staged_io {
+    use std::io::Write;
+
+    #[cfg(test)]
+    thread_local! {
+        pub static COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    }
+
+    pub fn write(f: &mut std::fs::File, chunk: &[u8]) -> std::io::Result<()> {
+        #[cfg(test)]
+        COUNTS.with(|c| c.set((c.get().0 + 1, c.get().1)));
+        f.write_all(chunk)
+    }
+
+    pub fn sync(f: &std::fs::File) -> std::io::Result<()> {
+        #[cfg(test)]
+        COUNTS.with(|c| c.set((c.get().0, c.get().1 + 1)));
+        f.sync_all()
+    }
+}
+
 /// A staging tmp that already exists is a crashed extraction's leftover.
 fn translate_stale_tmp(tmp: &Path, e: std::io::Error) -> Error {
     if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -940,7 +963,13 @@ mod tests {
 
     #[test]
     fn budget_reader_allows_exactly_its_budget() {
-        let data = [7u8; 10];
+        let data: Vec<u8> = (0..10).collect();
+        let mut head = [0u8; 4];
+        BudgetReader { inner: &data[..], remaining: 10, exceeded: false }
+            .read_exact(&mut head)
+            .unwrap();
+        assert_eq!(head, [0, 1, 2, 3]);
+
         let mut exact = BudgetReader { inner: &data[..], remaining: 10, exceeded: false };
         let mut out = Vec::new();
         exact.read_to_end(&mut out).unwrap();
@@ -950,6 +979,61 @@ mod tests {
         let mut short = BudgetReader { inner: &data[..], remaining: 9, exceeded: false };
         assert!(short.read_to_end(&mut Vec::new()).is_err());
         assert!(short.exceeded);
+    }
+
+    fn staged_io_for(fsync: super::Fsync) -> (usize, usize) {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let big: Vec<u8> = (0..1 << 20)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        let staging = tempfile::tempdir().unwrap();
+        std::fs::write(staging.path().join("big"), &big).unwrap();
+        std::fs::write(staging.path().join("small"), b"x").unwrap();
+        let entry = |path: &str, content: &[u8]| {
+            use sha2::Digest;
+            pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+                path: path.into(),
+                mode: 0o644,
+                sha256: hex::encode(sha2::Sha256::digest(content)),
+                size: content.len() as u64,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            })
+        };
+        let mut m =
+            pkg_format::parse(include_bytes!("../../test-corpus/manifests/happy/01-minimal.toml")).unwrap();
+        m.files = vec![entry("/big", &big), entry("/small", b"x")];
+        let mut buf = Vec::new();
+        crate::write_payload(staging.path(), &m, &mut buf).unwrap();
+        m.payload.size = buf.len() as u64;
+        m.payload.sha256 = {
+            use sha2::Digest;
+            hex::encode(sha2::Sha256::digest(&buf))
+        };
+        let dest = tempfile::tempdir().unwrap();
+        super::staged_io::COUNTS.with(|c| c.set((0, 0)));
+        super::open(&buf[..], &m).extract_to_with(dest.path(), fsync).unwrap();
+        super::staged_io::COUNTS.with(|c| c.get())
+    }
+
+    #[test]
+    fn staging_writes_go_in_large_chunks() {
+        // 1 MiB in 64 KiB chunks is 16 writes; allow short reads at zstd
+        // block edges, but not the ~1000 a 1 KiB buffer would make.
+        let (writes, _) = staged_io_for(super::Fsync::Skip);
+        assert!((17..=40).contains(&writes), "{writes} writes");
+    }
+
+    #[test]
+    fn fsync_policy_decides_whether_staged_files_sync() {
+        assert_eq!(staged_io_for(super::Fsync::Each).1, 2);
+        assert_eq!(staged_io_for(super::Fsync::Skip).1, 0);
     }
 
     #[test]
