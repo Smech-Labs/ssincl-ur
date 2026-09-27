@@ -1,35 +1,14 @@
-//! Resolve a target's published artifact file tables for operator
-//! review. Walks `<stage_root>/pkgs/<target_name>/` for `pkg-meta`
-//! files, parses each, and renders a unified listing the review
-//! TUI's contents overlay displays:
-//!
-//! ```text
-//! [<subpkg>]  <mode>  <size>  <path>[ -> <target>]
-//! ```
-//!
-//! When the caller passes `filter = Some((version, release))` the
-//! walk only collects pkg-meta files under
-//! `pkgs/<name>/<sub>/<version>/<release>/` -- this pins the
-//! listing to the proposal's winning attempt so iterative
-//! rebuilds (release=1, 2, 3, ...) on disk don't pollute one
-//! proposal's review. `filter = None` keeps the legacy behaviour
-//! (every version + release of the target shows up); callers
-//! without a proposal context use that form.
+//! Plain-text `[[files]]` listings of a target's staged pkg-meta, for
+//! operator review in dispatch-web and designer.
 
 use std::path::{Path, PathBuf};
 
 use crate::{FileEntry, Manifest};
 
-/// Render the contents overlay body for `target_name`. Returns
-/// `(title, body)`. Never panics; filesystem and parse failures
-/// surface as inline placeholders so the operator can still read
-/// past them.
-pub fn build_contents_view(stage_root: &Path, target_name: &str) -> (String, String) {
-    build_contents_view_filtered(stage_root, target_name, None)
-}
-
-/// Filtered variant. `filter = Some((version, release))` shows only
-/// the pkg-meta files matching exactly that coordinate.
+/// Render the listing for `target_name` as `(title, body)`. `filter =
+/// Some((version, release))` shows only that coordinate, so earlier
+/// rebuilds on disk stay out of one proposal's review. Filesystem and parse
+/// failures surface inline so the operator can still read past them.
 pub fn build_contents_view_filtered(
     stage_root: &Path,
     target_name: &str,
@@ -336,13 +315,9 @@ fn shown(s: &str) -> String {
         .collect()
 }
 
-/// Render a Unix mode word in `drwxrwxrwx` form. The first char
-/// is the type indicator the caller supplies (`-` for regular,
-/// `d` for directory). Setuid / setgid / sticky bits replace
-/// the relevant `x` slots with their conventional letters. This is
-/// the single mode renderer for both the review TUI and the web
-/// contents views; consumers must not carry their own copy.
-pub fn format_mode(mode: u32, kind: char) -> String {
+/// `drwxrwxrwx` form, `kind` first; setuid, setgid and sticky take the
+/// `x` slots as `s`/`S`/`t`/`T`.
+fn format_mode(mode: u32, kind: char) -> String {
     let mut s = String::with_capacity(10);
     s.push(kind);
     let setuid = mode & 0o4000 != 0;
@@ -495,7 +470,8 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     #[test]
     fn build_contents_view_returns_placeholder_when_no_pkgs_dir() {
         let tmp = tempfile::tempdir().unwrap();
-        let (title, body) = build_contents_view(tmp.path(), "nonexistent");
+        let (title, body) =
+            build_contents_view_filtered(tmp.path(), "nonexistent", Some(("1.0.0", 1)));
         assert!(title.contains("contents view -- nonexistent"));
         assert!(
             body.contains("does not exist or is not a directory"),
@@ -537,7 +513,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     fn build_contents_view_lists_regular_directory_and_symlink() {
         let tmp = tempfile::tempdir().unwrap();
         write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
-        let (title, body) = build_contents_view(tmp.path(), "hello");
+        let (title, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
         assert!(title.contains("hello"));
         // Header line with subpkg, version, file count.
         assert!(body.contains("[bin ]"), "{body}");
@@ -581,7 +557,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             write_meta_release(tmp.path(), "dev", "4.5.2", r);
         }
         // Unfiltered: all 6 (3 releases x 2 subpkgs) subpackages.
-        let (_, all_body) = build_contents_view(tmp.path(), "hello");
+        let (_, all_body) = build_contents_view_filtered(tmp.path(), "hello", None);
         assert!(all_body.contains("6 subpackages"), "got: {all_body}");
 
         // Filtered to release=2: exactly 2 subpackages, both at -2.
@@ -611,7 +587,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         // "0 entries".
         let tmp = tempfile::tempdir().unwrap();
         write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
-        let (_, body) = build_contents_view(tmp.path(), "hello");
+        let (_, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
         assert!(body.contains("3 entries"), "{body}");
     }
 
@@ -625,7 +601,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let tmp = tempfile::tempdir().unwrap();
         write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
         write_meta(tmp.path(), "broken", "1.0.0", "not valid TOML !!");
-        let (_, body) = build_contents_view(tmp.path(), "hello");
+        let (_, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
         assert!(body.contains("[bin "), "{body}");
         assert!(body.contains("errors:"), "{body}");
         assert!(body.contains("parse "), "{body}");
@@ -633,7 +609,8 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         // A fully clean view carries no errors section at all.
         let clean = tempfile::tempdir().unwrap();
         write_meta(clean.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
-        let (_, clean_body) = build_contents_view(clean.path(), "hello");
+        let (_, clean_body) =
+            build_contents_view_filtered(clean.path(), "hello", Some(("1.0.0", 1)));
         assert!(!clean_body.contains("errors:"), "{clean_body}");
     }
 
@@ -676,7 +653,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let tmp = tempfile::tempdir().unwrap();
         write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
         write_meta(tmp.path(), "doc", "1.0.0", &minimal_meta("doc", "1.0.0"));
-        let (_, body) = build_contents_view(tmp.path(), "hello");
+        let (_, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
         // Both subpackages appear.
         assert!(body.contains("[bin "), "{body}");
         assert!(body.contains("[doc "), "{body}");
@@ -696,7 +673,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             "1.0.0",
             &minimal_meta("lang/ca", "1.0.0"),
         );
-        let (_, body) = build_contents_view(tmp.path(), "hello");
+        let (_, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
         assert!(body.contains("[lang/ca"), "{body}");
         assert!(body.contains("1 subpackage"), "{body}");
     }
@@ -705,7 +682,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     fn build_contents_view_surfaces_parse_errors_inline() {
         let tmp = tempfile::tempdir().unwrap();
         write_meta(tmp.path(), "bin", "1.0.0", "this is not valid TOML !!");
-        let (_, body) = build_contents_view(tmp.path(), "hello");
+        let (_, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
         assert!(body.contains("no parseable pkg-meta"), "{body}");
         assert!(body.contains("parse "), "{body}");
     }
@@ -909,7 +886,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let line = render_entry("b\tin", &r, 4);
         assert!(!line.contains('\n'), "{line}");
         assert!(line.starts_with("[b\\tin]"), "{line}");
-        assert!(line.ends_with("/usr/share/doc/x\\n[bin]  -rw-r--r-- 0:0         12  /usr/share/doc/README"), "{line}");
+        assert!(line.ends_with(&forged.replace('\n', "\\n")), "{line}");
         let line = render_entry("bin", &s, 4);
         assert!(line.ends_with("/usr/bin/a\\u{1b}[2K\\rb -> t\\u{2028}"), "{line}");
         assert!(!line.chars().any(char::is_control), "{line}");
@@ -918,7 +895,8 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     #[test]
     fn a_control_character_in_a_capability_is_escaped_in_the_meta_block() {
         let mut m = crate::parse(minimal_meta("bin", "1.0.0").as_bytes()).unwrap();
-        m.deps.requires.insert(crate::Capability::soname("libx.so\n  forged: yes"), ">=1\x1b".into());
+        let cap = crate::Capability::soname("libx.so\n  forged: yes");
+        m.deps.requires.insert(cap, ">=1\x1b".into());
         let block = render_meta_block(&m);
         assert_eq!(block.lines().count(), 4, "{block}");
         assert!(block.contains("soname:libx.so\\n  forged: yes >=1\\u{1b}"), "{block}");
