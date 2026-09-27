@@ -45,7 +45,7 @@ pub(crate) fn check_subpkg(s: &str) -> Result<(), Error> {
         });
     }
     for c in s.chars() {
-        if c == '\0' || c.is_control() {
+        if c.is_control() {
             return Err(Error::InvalidPackageField {
                 field: "subpkg",
                 message: format!("disallowed control character {:?}", c as u32),
@@ -136,13 +136,11 @@ pub(crate) fn check_sha256(context: &str, value: &str) -> Result<(), Error> {
             value: value.into(),
         });
     }
-    for ch in value.chars() {
-        if !matches!(ch, '0'..='9' | 'a'..='f') {
-            return Err(Error::InvalidSha256 {
-                context: context.into(),
-                value: value.into(),
-            });
-        }
+    if !is_lower_hex(value) {
+        return Err(Error::InvalidSha256 {
+            context: context.into(),
+            value: value.into(),
+        });
     }
     Ok(())
 }
@@ -162,6 +160,10 @@ pub(crate) fn check_absolute_path(context: &str, value: &str) -> Result<(), Erro
     Ok(())
 }
 
+fn is_lower_hex(s: &str) -> bool {
+    s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub(crate) fn check_signature_hex(
     algorithm: &str,
     field: &'static str,
@@ -177,14 +179,12 @@ pub(crate) fn check_signature_hex(
             actual_len: value.len(),
         });
     }
-    for ch in value.chars() {
-        if !matches!(ch, '0'..='9' | 'a'..='f') {
-            return Err(Error::InvalidSignatureHexChars {
-                algorithm: algorithm.to_string(),
-                field,
-                value: value.to_string(),
-            });
-        }
+    if !is_lower_hex(value) {
+        return Err(Error::InvalidSignatureHexChars {
+            algorithm: algorithm.to_string(),
+            field,
+            value: value.to_string(),
+        });
     }
     Ok(())
 }
@@ -196,13 +196,11 @@ pub(crate) fn check_build_id(context: &str, value: &str) -> Result<(), Error> {
             value: value.into(),
         });
     }
-    for ch in value.chars() {
-        if !matches!(ch, '0'..='9' | 'a'..='f') {
-            return Err(Error::InvalidBuildId {
-                context: context.into(),
-                value: value.into(),
-            });
-        }
+    if !is_lower_hex(value) {
+        return Err(Error::InvalidBuildId {
+            context: context.into(),
+            value: value.into(),
+        });
     }
     Ok(())
 }

@@ -277,24 +277,8 @@ fn is_idstring(s: &str) -> bool {
 }
 
 fn is_license_id(s: &str) -> bool {
-    if s.is_empty() {
-        return false;
-    }
-    let bytes = s.as_bytes();
-    if !bytes[0].is_ascii_alphanumeric() {
-        return false;
-    }
-    let body_end = if bytes[bytes.len() - 1] == b'+' {
-        bytes.len() - 1
-    } else {
-        bytes.len()
-    };
-    if body_end == 0 {
-        return false;
-    }
-    bytes[..body_end]
-        .iter()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && is_idstring(s.strip_suffix('+').unwrap_or(s))
 }
 
 /// `or := and (OR and)*` -- the loosest binding, per the SPDX grammar.
