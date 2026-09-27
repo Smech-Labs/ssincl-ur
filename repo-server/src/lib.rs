@@ -685,9 +685,7 @@ impl Repo {
     fn check_resolve_index(&self) -> Option<ResolveIndexCheck> {
         let root = self.root.as_path();
         let bytes = std::fs::read(root.join(RESOLVE_INDEX_FILE)).ok()?;
-        let doc: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("metadata/targets.json")).ok()?).ok()?;
-        let signed: Targets = serde_json::from_value(doc.get("signed")?.clone()).ok()?;
+        let signed: Targets = read_signed(&root.join("metadata/targets.json")).ok()?;
         // Through the same rule a client reads by: current.json holds the set,
         // and comparing the index against targets.json instead would find it
         // disagreeing with an empty set on every published repo.
@@ -921,8 +919,7 @@ impl Repo {
         }
         let _lock = lock_repo(root)?;
         ensure_signer_enrolled(&meta_dir, signer)?;
-        let mut targets =
-            read_signed_or_init::<Targets>(&targets_path, |v| Targets::new(v, far_future_expires()))?;
+        let mut targets = read_targets_or_init(&targets_path)?;
         // The pkg-meta lives in the history index (archive.json); it is ALSO in
         // the current set if it is the current pinned N-V-R. Match over the
         // archive (the authoritative full set) and remove from both.
@@ -954,41 +951,8 @@ impl Repo {
             targets.targets.remove(key); // only on a repo mid-transition
         }
 
-        // Rewrite archive.json and re-hash its target so targets.json pins the
-        // post-retraction history.
-        let archive_json = archive_bytes(&archive)?;
-        let archive_path = root.join(ARCHIVE_FILE);
-        repo_layout::atomic_write(&archive_path, &archive_json).map_err(|source| Error::Io {
-            path: archive_path.clone(),
-            source,
-        })?;
-        let mut archive_hashes = BTreeMap::new();
-        archive_hashes.insert("sha256".to_string(), sha256_hex(&archive_json));
-        targets.targets.insert(
-            ARCHIVE_FILE.to_string(),
-            TargetFile {
-                length: archive_json.len() as u64,
-                hashes: archive_hashes,
-                custom: None,
-            },
-        );
-
-        targets.version = next_version(&targets_path)?;
-        targets.expires = far_future_expires();
-        sync_current_index(root, &mut targets, &current)?;
-        sync_resolve_index(root, &mut targets, &current, &previous_current)?;
-        let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
-        let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
-        repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
-            path: targets_path.clone(),
-            source,
-        })?;
-        roll_snapshot_and_timestamp(
-            &meta_dir,
-            signer,
-            &signed_targets.signed,
-            &targets_bytes,
-        )?;
+        write_pinned(root, &mut targets, ARCHIVE_FILE, &archive_bytes(&archive)?)?;
+        commit_targets(root, signer, targets, &current, &previous_current)?;
 
         // After the commit: a failed roll must leave the live chain's pkg-meta
         // in place, or it pins files that 404.
@@ -1240,9 +1204,7 @@ impl Repo {
         if !targets_path.exists() {
             return Err(Error::TufMetadataMissing { path: targets_path });
         }
-        let mut targets = read_signed_or_init::<Targets>(&targets_path, |v| {
-            Targets::new(v, far_future_expires())
-        })?;
+        let mut targets = read_targets_or_init(&targets_path)?;
         let mut out = ArchiveBackfill::default();
         if targets.targets.contains_key(ARCHIVE_FILE) {
             out.already_split = true;
@@ -1260,22 +1222,7 @@ impl Repo {
         }
 
         ensure_signer_enrolled(&meta_dir, signer)?;
-        let archive_json = archive_bytes(&archive)?;
-        let archive_path = root.join(ARCHIVE_FILE);
-        repo_layout::atomic_write(&archive_path, &archive_json).map_err(|source| Error::Io {
-            path: archive_path.clone(),
-            source,
-        })?;
-        let mut archive_hashes = BTreeMap::new();
-        archive_hashes.insert("sha256".to_string(), sha256_hex(&archive_json));
-        targets.targets.insert(
-            ARCHIVE_FILE.to_string(),
-            TargetFile {
-                length: archive_json.len() as u64,
-                hashes: archive_hashes,
-                custom: None,
-            },
-        );
+        write_pinned(root, &mut targets, ARCHIVE_FILE, &archive_bytes(&archive)?)?;
 
         // A pre-split repo has no pins, so the only statement of its current
         // set is the keys it already carries. They move to current.json rather
@@ -1285,21 +1232,7 @@ impl Repo {
             targets.targets.remove(key);
         }
 
-        targets.version = next_version(&targets_path)?;
-        targets.expires = far_future_expires();
-        sync_current_index(root, &mut targets, &archive)?;
-        let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
-        let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
-        repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
-            path: targets_path.clone(),
-            source,
-        })?;
-        roll_snapshot_and_timestamp(
-            &meta_dir,
-            signer,
-            &signed_targets.signed,
-            &targets_bytes,
-        )?;
+        commit_targets(root, signer, targets, &archive, &current_hashes(&archive))?;
         out.rolled = true;
         Ok(out)
     }
@@ -1880,23 +1813,7 @@ fn sync_current_index(
     targets: &mut Targets,
     current: &BTreeMap<String, TargetFile>,
 ) -> Result<(), Error> {
-    let bytes = target_map_bytes(current, CURRENT_FILE)?;
-    let path = root.join(CURRENT_FILE);
-    repo_layout::atomic_write(&path, &bytes).map_err(|source| Error::Io {
-        path: path.clone(),
-        source,
-    })?;
-    let mut hashes = BTreeMap::new();
-    hashes.insert("sha256".to_string(), sha256_hex(&bytes));
-    targets.targets.insert(
-        CURRENT_FILE.to_string(),
-        TargetFile {
-            length: bytes.len() as u64,
-            hashes,
-            custom: None,
-        },
-    );
-    Ok(())
+    write_pinned(root, targets, CURRENT_FILE, &target_map_bytes(current, CURRENT_FILE)?)
 }
 
 /// Rebuild [`RESOLVE_INDEX_FILE`] for `current`, write it, and hash-pin it.
@@ -1909,22 +1826,57 @@ fn sync_resolve_index(
     previous_current: &BTreeMap<String, String>,
 ) -> Result<(), Error> {
     let bytes = build_resolve_index(root, current, previous_current)?;
-    let path = root.join(RESOLVE_INDEX_FILE);
-    repo_layout::atomic_write(&path, &bytes).map_err(|source| Error::Io {
-        path: path.clone(),
-        source,
-    })?;
+    write_pinned(root, targets, RESOLVE_INDEX_FILE, &bytes)
+}
+
+/// Hash-pin `bytes` as the `metadata/` target `key`.
+fn pin_target(targets: &mut Targets, key: &str, bytes: &[u8]) {
     let mut hashes = BTreeMap::new();
-    hashes.insert("sha256".to_string(), sha256_hex(&bytes));
+    hashes.insert("sha256".to_string(), sha256_hex(bytes));
     targets.targets.insert(
-        RESOLVE_INDEX_FILE.to_string(),
+        key.to_string(),
         TargetFile {
             length: bytes.len() as u64,
             hashes,
             custom: None,
         },
     );
+}
+
+/// Write `bytes` to `root/key` and hash-pin them as that target.
+fn write_pinned(root: &Path, targets: &mut Targets, key: &str, bytes: &[u8]) -> Result<(), Error> {
+    let path = root.join(key);
+    repo_layout::atomic_write(&path, bytes).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    pin_target(targets, key, bytes);
     Ok(())
+}
+
+/// Pin `current` and its resolution index, then sign `targets.json` and roll
+/// snapshot and timestamp over it. Every signing site ends here, so none can
+/// sign a `targets.json` that pins a stale current set.
+fn commit_targets(
+    root: &Path,
+    signer: &pkg_tuf::Signer,
+    mut targets: Targets,
+    current: &BTreeMap<String, TargetFile>,
+    previous_current: &BTreeMap<String, String>,
+) -> Result<(), Error> {
+    let meta_dir = root.join("metadata");
+    let targets_path = meta_dir.join("targets.json");
+    targets.version += 1;
+    targets.expires = far_future_expires();
+    sync_current_index(root, &mut targets, current)?;
+    sync_resolve_index(root, &mut targets, current, previous_current)?;
+    let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
+    let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
+    repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
+        path: targets_path.clone(),
+        source,
+    })?;
+    roll_snapshot_and_timestamp(&meta_dir, signer, &signed_targets.signed, &targets_bytes)
 }
 
 fn current_hashes(current: &BTreeMap<String, TargetFile>) -> BTreeMap<String, String> {
@@ -2193,10 +2145,7 @@ fn roll_tuf_metadata(
     ensure_root_json(&meta_dir, signer)?;
 
     let targets_path = meta_dir.join("targets.json");
-    let mut targets =
-        read_signed_or_init::<Targets>(&targets_path, |v| Targets::new(v, far_future_expires()))?;
-    targets.version = next_version(&targets_path)?;
-    targets.expires = far_future_expires();
+    let mut targets = read_targets_or_init(&targets_path)?;
 
     // One-time migration for the root -> metadata/ pins move: an already-
     // deployed repo carries a stale, no-longer-updated root-level
@@ -2264,21 +2213,7 @@ fn roll_tuf_metadata(
     // Record the current-version pointer as a hash-pinned target when supplied.
     if let Some(pins) = pins {
         let bytes = provisional_pins_bytes(pins, &resolve_facts(root, pins));
-        let pins_path = root.join(PROVISIONAL_PINS_FILE);
-        repo_layout::atomic_write(&pins_path, &bytes).map_err(|source| Error::Io {
-            path: pins_path.clone(),
-            source,
-        })?;
-        let mut hashes = BTreeMap::new();
-        hashes.insert("sha256".to_string(), sha256_hex(&bytes));
-        targets.targets.insert(
-            PROVISIONAL_PINS_FILE.to_string(),
-            TargetFile {
-                length: bytes.len() as u64,
-                hashes,
-                custom: None,
-            },
-        );
+        write_pinned(root, &mut targets, PROVISIONAL_PINS_FILE, &bytes)?;
     }
 
     // Rebuild the bounded current pkg-meta set from the pins. It goes to
@@ -2288,60 +2223,20 @@ fn roll_tuf_metadata(
     // targets.json from 4.25 MiB to its handful of metadata entries.
     let current = current_targets_from_pins(&archive, &pin_map);
 
-    sync_resolve_index(root, &mut targets, &current, &previous_current)?;
-
-    // Write archive.json and hash-pin it as a single cold target inside the
-    // signed targets.json, so it inherits integrity + freshness from the roll.
-    let archive_json = archive_bytes(&archive)?;
-    let archive_path = root.join(ARCHIVE_FILE);
-    repo_layout::atomic_write(&archive_path, &archive_json).map_err(|source| Error::Io {
-        path: archive_path.clone(),
-        source,
-    })?;
-    let mut archive_hashes = BTreeMap::new();
-    archive_hashes.insert("sha256".to_string(), sha256_hex(&archive_json));
-    targets.targets.insert(
-        ARCHIVE_FILE.to_string(),
-        TargetFile {
-            length: archive_json.len() as u64,
-            hashes: archive_hashes,
-            custom: None,
-        },
-    );
+    // archive.json is a single cold target inside the signed targets.json, so
+    // it inherits integrity + freshness from the roll.
+    write_pinned(root, &mut targets, ARCHIVE_FILE, &archive_bytes(&archive)?)?;
 
     // Preserve the registry-authored sets pointer as a hash-pinned target
     // across every roll, so a later pkg-meta/pins roll that does not restate
     // sets never drops it from targets.json. Its contents are written by
     // publish_sets (registry-sourced, ungated); re-hashing the on-disk file
     // keeps it signed and current without repo-server owning what it says.
-    let sets_path = root.join(SETS_FILE);
-    if let Ok(bytes) = std::fs::read(&sets_path) {
-        let mut hashes = BTreeMap::new();
-        hashes.insert("sha256".to_string(), sha256_hex(&bytes));
-        targets.targets.insert(
-            SETS_FILE.to_string(),
-            TargetFile {
-                length: bytes.len() as u64,
-                hashes,
-                custom: None,
-            },
-        );
+    if let Ok(bytes) = std::fs::read(root.join(SETS_FILE)) {
+        pin_target(&mut targets, SETS_FILE, &bytes);
     }
 
-    sync_current_index(root, &mut targets, &current)?;
-    let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
-    let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
-    repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
-        path: targets_path.clone(),
-        source,
-    })?;
-
-    roll_snapshot_and_timestamp(
-        &meta_dir,
-        signer,
-        &signed_targets.signed,
-        &targets_bytes,
-    )
+    commit_targets(root, signer, targets, &current, &previous_current)
 }
 
 /// Ensure `metadata/1.root.json` exists. If missing, write a
@@ -2398,10 +2293,9 @@ fn roll_snapshot_and_timestamp(
     current.insert(versioned_targets);
 
     let snapshot_path = meta_dir.join("snapshot.json");
-    let mut snapshot = read_signed_or_init::<Snapshot>(&snapshot_path, |v| {
-        Snapshot::new(v, far_future_expires())
-    })?;
-    snapshot.version = next_version(&snapshot_path)?;
+    let mut snapshot =
+        read_signed_or_init::<Snapshot>(&snapshot_path, || Snapshot::new(0, far_future_expires()))?;
+    snapshot.version += 1;
     snapshot.expires = far_future_expires();
     let mut targets_hashes = BTreeMap::new();
     targets_hashes.insert("sha256".to_string(), sha256_hex(targets_bytes));
@@ -2427,10 +2321,10 @@ fn roll_snapshot_and_timestamp(
     current.insert(versioned_snapshot);
 
     let timestamp_path = meta_dir.join("timestamp.json");
-    let mut timestamp = read_signed_or_init::<Timestamp>(&timestamp_path, |v| {
-        Timestamp::new(v, far_future_expires())
+    let mut timestamp = read_signed_or_init::<Timestamp>(&timestamp_path, || {
+        Timestamp::new(0, far_future_expires())
     })?;
-    timestamp.version = next_version(&timestamp_path)?;
+    timestamp.version += 1;
     timestamp.expires = far_future_expires();
     let mut snapshot_hashes = BTreeMap::new();
     snapshot_hashes.insert("sha256".to_string(), sha256_hex(&snapshot_bytes));
@@ -2475,9 +2369,7 @@ pub const METADATA_RETENTION: Duration = Duration::from_secs(60 * 60);
 /// consistent snapshots; best effort, since it only feeds pruning.
 fn chain_files(meta_dir: &Path) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let Ok(ts) = read_signed_or_init::<Timestamp>(&meta_dir.join("timestamp.json"), |v| {
-        Timestamp::new(v, far_future_expires())
-    }) else {
+    let Ok(ts) = read_signed::<Timestamp>(&meta_dir.join("timestamp.json")) else {
         return out;
     };
     let Some(snap_meta) = ts.meta.get("snapshot.json") else {
@@ -2489,9 +2381,7 @@ fn chain_files(meta_dir: &Path) -> BTreeSet<String> {
         return out;
     }
     out.insert(snapshot_name);
-    let Ok(snapshot) = read_signed_or_init::<Snapshot>(&snapshot_path, |v| {
-        Snapshot::new(v, far_future_expires())
-    }) else {
+    let Ok(snapshot) = read_signed::<Snapshot>(&snapshot_path) else {
         return out;
     };
     let Some(targets_meta) = snapshot.meta.get("targets.json") else {
@@ -2503,9 +2393,7 @@ fn chain_files(meta_dir: &Path) -> BTreeSet<String> {
         return out;
     }
     out.insert(targets_name);
-    let Ok(targets) = read_signed_or_init::<Targets>(&targets_path, |v| {
-        Targets::new(v, far_future_expires())
-    }) else {
+    let Ok(targets) = read_signed::<Targets>(&targets_path) else {
         return out;
     };
     for (key, tf) in &targets.targets {
@@ -2623,13 +2511,7 @@ fn prune_superseded_metadata(
     }
 }
 
-fn read_signed_or_init<T>(path: &Path, init: impl Fn(u64) -> T) -> Result<T, Error>
-where
-    T: pkg_tuf::Role,
-{
-    if !path.exists() {
-        return Ok(init(1));
-    }
+fn read_signed<T: pkg_tuf::Role>(path: &Path) -> Result<T, Error> {
     let bytes = std::fs::read(path).map_err(|source| Error::Io {
         path: path.to_path_buf(),
         source,
@@ -2638,27 +2520,17 @@ where
     Ok(signed.signed)
 }
 
-fn next_version(path: &Path) -> Result<u64, Error> {
+/// The role at `path`, or `init()` (version 0) when absent; the caller bumps
+/// the version before signing.
+fn read_signed_or_init<T: pkg_tuf::Role>(path: &Path, init: impl Fn() -> T) -> Result<T, Error> {
     if !path.exists() {
-        return Ok(1);
+        return Ok(init());
     }
-    let bytes = std::fs::read(path).map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| Error::TufFormat {
-        path: path.to_path_buf(),
-        message: format!("parse json: {e}"),
-    })?;
-    let cur = v
-        .get("signed")
-        .and_then(|s| s.get("version"))
-        .and_then(|n| n.as_u64())
-        .ok_or_else(|| Error::TufFormat {
-            path: path.to_path_buf(),
-            message: "no signed.version".into(),
-        })?;
-    Ok(cur + 1)
+    read_signed(path)
+}
+
+fn read_targets_or_init(path: &Path) -> Result<Targets, Error> {
+    read_signed_or_init(path, || Targets::new(0, far_future_expires()))
 }
 
 /// Expires field for the v0 demo: 10 years in the future. Real
@@ -2670,7 +2542,19 @@ fn far_future_expires() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::is_copyleft;
+    use super::*;
+
+    #[test]
+    fn write_pinned_pins_the_bytes_it_wrote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut targets = Targets::new(1, far_future_expires());
+        write_pinned(tmp.path(), &mut targets, SETS_FILE, b"{}").unwrap();
+        let on_disk = std::fs::read(tmp.path().join(SETS_FILE)).unwrap();
+        let tf = &targets.targets[SETS_FILE];
+        assert_eq!(tf.length, on_disk.len() as u64);
+        assert_eq!(tf.hashes["sha256"], sha256_hex(&on_disk));
+        assert!(tf.custom.is_none());
+    }
 
     #[test]
     fn is_copyleft_classifies_families_and_expressions() {
