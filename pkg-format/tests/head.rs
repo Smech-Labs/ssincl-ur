@@ -574,3 +574,28 @@ fn soak_timing() {
         "head parse accepted a different set than the full parse"
     );
 }
+
+/// A multi-line string can hold a newline followed by `[[files]]`, which the
+/// byte framing would otherwise split into an entry the full parse never saw.
+#[test]
+fn a_multi_line_string_cannot_smuggle_in_a_file_entry() {
+    let bytes = fs::read(corpus_dir("happy").join("03-symlink.toml")).expect("fixture");
+    let canonical = pkg_format::write(&pkg_format::parse(&bytes).expect("fixture parses"));
+    let text = String::from_utf8(canonical).expect("utf-8");
+    let usr_bin = |p: &str| p.starts_with("/usr/bin/");
+    for (open, close) in [("\"\"\"", "\"\"\""), ("'''", "'''")] {
+        for tail in [" #", ""] {
+            let smuggled = format!(
+                "{open}x\n[[files]]\npath = \"/usr/bin/evil\"\ntarget = \"/bin/sh\"{tail}{close}"
+            );
+            let forged = text.replacen("\"libfoo.so.2\"\n", &format!("{smuggled}\n"), 1);
+            assert_ne!(forged, text, "the target must have been replaced");
+            let head = pkg_format::parse_head(forged.as_bytes(), &usr_bin);
+            let full = pkg_format::parse(forged.as_bytes());
+            assert_eq!(head.is_ok(), full.is_ok(), "{open}{tail}: head {head:?} full {full:?}");
+            if let (Ok(h), Ok(f)) = (head, full) {
+                assert!(h.files.iter().all(|e| f.files.contains(e)), "{open}{tail}");
+            }
+        }
+    }
+}

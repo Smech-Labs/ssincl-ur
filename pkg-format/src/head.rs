@@ -60,13 +60,16 @@ struct Framing {
     sig_start: usize,
 }
 
-/// `\n` anchors both markers to a line start. The canonical writer escapes
-/// every control character inside a string (`write_string`), so a newline
-/// followed by `[` can only ever be a table header, never string content.
+/// `\n` anchors both markers to a line start. Only a multi-line string can
+/// carry a raw newline, so without one a newline followed by `[` is always a
+/// table header, never string content. The canonical writer never emits one.
 const FILES_HDR: &[u8] = b"\n[[files]]\n";
 const SIG_HDR: &[u8] = b"\n[signature]\n";
 
 fn framing(bytes: &[u8]) -> Option<Framing> {
+    if find(bytes, 0, b"\"\"\"").is_some() || find(bytes, 0, b"'''").is_some() {
+        return None;
+    }
     let files_start = find(bytes, 0, FILES_HDR)? + 1;
     let sig_start = rfind(bytes, SIG_HDR)? + 1;
     if sig_start <= files_start {
@@ -197,8 +200,8 @@ fn splice(bytes: &[u8], f: &Framing, keep: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// Both needles begin with `\n`, so this hunts newlines and compares the
-/// rest -- a `windows()` scan over a 17 MiB manifest is not free.
+/// Hunts the needle's first byte and compares the rest -- a `windows()` scan
+/// over a 17 MiB manifest is not free.
 fn find(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     let mut at = from;
     while at < hay.len() {
