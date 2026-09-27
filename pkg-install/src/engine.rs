@@ -691,24 +691,15 @@ impl<'r, 's> Engine<'r, 's> {
             pkg_gc::RemoveBlocker::ScanUnavailable { .. } => false,
         };
 
-        // A second, broader exemption: an upgrade-old is forgiven the two
-        // userspace blocker kinds outright, whatever the post-state says. It
-        // predates `still_supplied` and DIVERGES FROM THE SPEC --
-        // docs/design/install.md: "The line is drawn by path, not by 'is this
-        // an upgrade'." Kept only because deleting it widens what refuses on a
-        // live system, which is a maintainer call; the docs are authoritative,
-        // so this is drift to close, not a rule to build on. What it catches
-        // that `still_supplied` does not: an upgrade that genuinely drops a
-        // soname a retained binary still needs, or that stops shipping a path
-        // a process has mapped. Both are real breakages it currently hides.
+        // A process mapping a file the old side of an upgrade ships is
+        // needs-restart whatever the post-state says: /proc maps names the
+        // versioned file, which nearly every library release renames, and the
+        // process keeps its inode. A dropped soname a retained binary needs is
+        // not exempt (docs/design/install.md, "Replacement is not removal").
         let mut scan = RemovalScan::default();
         for (package, reason) in raw {
             let replaced_not_removed = upgrade_old_candidates.contains(&package)
-                && matches!(
-                    reason,
-                    pkg_gc::RemoveBlocker::InstalledBinaryNeeds { .. }
-                        | pkg_gc::RemoveBlocker::RunningProcessHolds { .. }
-                );
+                && matches!(reason, pkg_gc::RemoveBlocker::RunningProcessHolds { .. });
             if replaced_not_removed || still_supplied(&package, &reason) {
                 if let pkg_gc::RemoveBlocker::KernelModuleHolds { module, path } = reason {
                     scan.needs_reboot.push(NeedsReboot { module, path });

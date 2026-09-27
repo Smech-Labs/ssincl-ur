@@ -1995,3 +1995,152 @@ fn a_file_the_unlink_walk_cannot_remove_is_reported() {
         std::io::ErrorKind::PermissionDenied
     );
 }
+
+/// libfoo 1 installed at `old_so` with soname `old_soname`, a retained
+/// consumer that DT_NEEDs it, and libfoo 2 shipping `new_so` with
+/// `new_soname`, published. Returns the engine dirs and v2.
+fn soname_upgrade(
+    old_so: &str,
+    old_soname: &str,
+    new_so: &str,
+    new_soname: &str,
+) -> (
+    (tempfile::TempDir, tempfile::TempDir, tempfile::TempDir),
+    Manifest,
+    MapStore,
+) {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let v1 = elf_read::fixtures::build_elf64(Some(old_soname), &[]);
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        old_so,
+        &v1,
+        manifest_with_one_file("libfoo", "1.0.0", old_so, &v1),
+    );
+    let consumer = elf_read::fixtures::build_elf64(None, &[old_soname]);
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/bin/consumer",
+        &consumer,
+        manifest_with_one_file("consumer", "1.0.0", "/usr/bin/consumer", &consumer),
+    );
+    let v2 = elf_read::fixtures::build_elf64(Some(new_soname), &[]);
+    let (m2, payload) = build_payload(
+        manifest_with_one_file("libfoo", "2.0.0", new_so, &v2),
+        new_so,
+        &v2,
+    );
+    let store = MapStore::new();
+    store.insert(m2.payload.sha256.clone(), payload);
+    ((state_root, rootfs, proc_dir), m2, store)
+}
+
+/// An upgrade that bumps the soname strands a retained consumer. Being an
+/// upgrade does not forgive that; --force does, on the record.
+#[test]
+fn an_upgrade_dropping_a_needed_soname_blocks() {
+    let ((state_root, rootfs, proc_dir), v2, store) = soname_upgrade(
+        "/usr/lib/libfoo.so.1",
+        "libfoo.so.1",
+        "/usr/lib/libfoo.so.2",
+        "libfoo.so.2",
+    );
+    let repo = RepoIndex::from_manifests([v2.clone()]);
+    let open = || {
+        pkg_install::Engine::open_with(
+            state_root.path(),
+            &repo,
+            &store,
+            rootfs.path().to_path_buf(),
+            proc_dir.path().to_path_buf(),
+        )
+        .unwrap()
+    };
+    let goal = [Goal::Converge(Selected::from_manifest(&v2))];
+
+    let mut engine = open();
+    let plan = engine.plan(&goal).unwrap();
+    assert!(
+        matches!(
+            plan.gc_checks.as_slice(),
+            [b] if matches!(&b.reason, BlockerReason::InstalledBinaryNeeds { soname, .. } if soname == "libfoo.so.1")
+        ),
+        "{:?}",
+        plan.gc_checks
+    );
+    assert!(matches!(engine.apply(plan), Err(Error::Blocked(_))));
+    assert!(rootfs.path().join("usr/lib/libfoo.so.1").exists());
+
+    let mut engine = open();
+    let plan = engine.plan(&goal).unwrap();
+    let result = engine
+        .apply_with(
+            plan,
+            ApplyOptions {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(result.overridden_blockers.len(), 1);
+}
+
+/// The ordinary upgrade: same soname at the same path, new bytes.
+#[test]
+fn an_upgrade_keeping_the_soname_does_not_block() {
+    let ((state_root, rootfs, proc_dir), v2, store) = soname_upgrade(
+        "/usr/lib/libfoo.so.1",
+        "libfoo.so.1",
+        "/usr/lib/libfoo.so.1",
+        "libfoo.so.1",
+    );
+    let repo = RepoIndex::from_manifests([v2.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Converge(Selected::from_manifest(&v2))])
+        .unwrap();
+    assert!(plan.gc_checks.is_empty(), "{:?}", plan.gc_checks);
+    engine.apply(plan).unwrap();
+}
+
+/// /proc maps names the versioned file, which a point release renames. The
+/// process keeps its inode: needs-restart, not a refusal.
+#[test]
+fn an_upgrade_renaming_a_mapped_library_does_not_block() {
+    let ((state_root, rootfs, proc_dir), v2, store) = soname_upgrade(
+        "/usr/lib/libfoo.so.1.0.0",
+        "libfoo.so.1",
+        "/usr/lib/libfoo.so.1.1.0",
+        "libfoo.so.1",
+    );
+    spawn_fake_pid(proc_dir.path(), 4343, "desktop", "/usr/lib/libfoo.so.1.0.0");
+    let repo = RepoIndex::from_manifests([v2.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Converge(Selected::from_manifest(&v2))])
+        .unwrap();
+    assert!(
+        !plan
+            .gc_checks
+            .iter()
+            .any(|b| matches!(b.reason, BlockerReason::RunningProcessHolds { .. })),
+        "{:?}",
+        plan.gc_checks
+    );
+}
