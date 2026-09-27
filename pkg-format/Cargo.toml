@@ -18,8 +18,5 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-repo-layout = { path = "../repo-layout" }
 serde_json = { workspace = true }
-zstd = { workspace = true }
-sha2 = { workspace = true }
 tempfile = { workspace = true }
