@@ -1,7 +1,7 @@
 //! One-time migration of a repo that predates the current/archive split:
 //! write `metadata/archive.json` from the pkg-meta entries `targets.json`
-//! still carries, hash-pin it, and re-roll the chain. Every `targets.json`
-//! entry stays where it is. See `Repo::backfill_archive`.
+//! still carries, hash-pin it, move the same entries to `current.json`, and
+//! re-roll the chain. See `Repo::backfill_archive`.
 //!
 //!   repo-backfill-archive <repo-root> <seed-hex-file> [--commit]
 //!

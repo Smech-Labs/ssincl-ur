@@ -97,9 +97,9 @@ pub const PROVISIONAL_PINS_FILE: &str = "metadata/provisional_pins.json";
 
 /// Root-relative path (and TUF target key) of the cold full-history index: the
 /// complete `pkgs/.../pkg-meta` target map ever published, demoted to a single
-/// hash-pinned target inside `targets.json`. `targets.json` itself carries only
-/// the current pinned set (bounded); history-spanning reads fetch this and
-/// verify it against its pinned hash. Not a signed TUF role. See
+/// hash-pinned target inside `targets.json`, as [`CURRENT_FILE`] is for the
+/// current set; history-spanning reads fetch this and verify it against its
+/// pinned hash. Not a signed TUF role. See
 /// docs/design/repo.md "`targets.json` (current) vs `archive.json` (history)".
 pub const ARCHIVE_FILE: &str = "metadata/archive.json";
 
@@ -409,7 +409,7 @@ pub enum PublishOutcome {
 
 #[derive(Debug, Clone)]
 pub struct RetractOutcome {
-    /// `targets.json` keys removed (each is a
+    /// Target keys removed from the archive and the current set (each is a
     /// `pkgs/<n>/<s>/<v>/<r>/<a>/pkg-meta` path-key).
     pub removed_target_keys: Vec<String>,
     /// Files removed from `pkgs/` on disk.
@@ -763,9 +763,7 @@ impl Repo {
     /// never derives a version by max-over-repo. An empty `items` with a
     /// non-`None` `pins` is a valid call: the registry-pin-change reconcile
     /// (re-point the pointer with no new artifact), symmetric for upgrade and
-    /// downgrade. NOTE: this records the pin pointer additively; `targets.json`
-    /// still enumerates every published pkg-meta (the current-set / archive
-    /// split in docs/design/repo.md is a separate, later slice).
+    /// downgrade.
     pub fn publish_layer(
         &self,
         items: &[PublishItem],
@@ -877,10 +875,11 @@ impl Repo {
     }
 
     /// Retract every pkg-meta target whose key matches
-    /// `pkgs/<name>/.../<version>/<release>/<arch>/pkg-meta`,
-    /// drop those entries from `targets.json`, re-roll
-    /// `snapshot.json` + `timestamp.json` under `signer`. The
-    /// `timestamp.json` rename is the visible commit point.
+    /// `pkgs/<name>/.../<version>/<release>/<arch>/pkg-meta`:
+    /// drop them from `archive.json`, `current.json` and the
+    /// resolve-index, re-roll the chain under `signer`, then unlink
+    /// the pkg-meta files. The `timestamp.json` rename is the
+    /// visible commit point.
     ///
     /// Content-addressed `data/` blobs are NOT removed: blobs
     /// are shared across manifests and a [`Repo::gc`] pass can
@@ -1110,19 +1109,19 @@ impl Repo {
 
     /// One-time backfill of the denormalized payload-size `custom`
     /// (see [`repo_layout::TARGET_CUSTOM_PAYLOAD_SIZE`]) onto every
-    /// `targets.json` entry published before the denormalization landed.
+    /// `archive.json` entry published before the denormalization landed;
+    /// the roll copies it into `current.json`.
     ///
     /// A target key *is* its pkg-meta's repo-relative path, so each
     /// missing entry's manifest is read from `root.join(key)` and run
     /// through the same `target_payload_custom` the publisher uses. When
-    /// anything was filled the targets role is re-signed and the
-    /// snapshot/timestamp chain re-rolled, all under the publish lock.
+    /// anything was filled the metadata is re-rolled under the publish lock.
     ///
     /// Idempotent: entries already carrying `payload_size` are skipped,
     /// so a second run fills nothing and performs no roll. `dry_run`
     /// computes the counts without touching metadata. Refuses to write
-    /// unless `signer` is the key enrolled for the targets role in
-    /// `1.root.json` -- a wrong key would strand the metadata unverifiable.
+    /// unless `signer` is enrolled by the newest root -- a wrong key would
+    /// strand the metadata unverifiable.
     pub fn backfill_payload_custom(
         &self,
         signer: &pkg_tuf::Signer,
@@ -2190,7 +2189,7 @@ fn roll_tuf_metadata(
     let mut targets = read_targets_or_init(&targets_path)?;
 
     // --- current/archive split (docs/design/repo.md) ---
-    // History (archive.json) accumulates every pkg-meta; targets.json carries
+    // History (archive.json) accumulates every pkg-meta; current.json carries
     // only the pinned CURRENT set. Fold any pkg-meta still sitting in
     // targets.json (the pre-split unbounded format, on an existing repo's first
     // roll under this code) plus the new items into the archive, then rebuild
@@ -2568,9 +2567,7 @@ fn read_targets_or_init(path: &Path) -> Result<Targets, Error> {
     read_signed_or_init(path, || Targets::new(0, far_future_expires()))
 }
 
-/// Expires field for the v0 demo: 10 years in the future. Real
-/// production rotates metadata far more aggressively (per
-/// docs/design/stage-repo.md: 1-hour timestamp.json TTL).
+/// Fixed 2099-01-01; see docs/design/stage-repo.md for the intended TTLs.
 fn far_future_expires() -> String {
     "2099-01-01T00:00:00Z".to_string()
 }

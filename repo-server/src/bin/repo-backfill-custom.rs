@@ -1,5 +1,5 @@
 //! One-time backfill of denormalized payload-size `custom` onto every
-//! `targets.json` entry published before the denormalization landed
+//! `archive.json` entry published before the denormalization landed
 //! (commit ae771fc). Run with all services offline so nothing publishes
 //! into the same repo while the metadata chain is re-rolled.
 //!
@@ -9,9 +9,9 @@
 //! writes nothing. Pass `--commit` to fill the `custom` fields, re-sign
 //! the targets role, and re-roll snapshot + timestamp.
 //!
-//! Example (stage-dev on the live host):
-//!   repo-backfill-custom /data/repo/stage-dev /data/keys/stage-dev.seed.hex
-//!   repo-backfill-custom /data/repo/stage-dev /data/keys/stage-dev.seed.hex --commit
+//! Example:
+//!   repo-backfill-custom /var/lib/dispatcher/repos/Buildroot-1.5 <seed-file>
+//!   repo-backfill-custom /var/lib/dispatcher/repos/Buildroot-1.5 <seed-file> --commit
 
 use std::process::ExitCode;
 
