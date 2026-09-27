@@ -1,9 +1,55 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
-progress_pct = 92
-last_updated = "2026-09-12"
+progress_pct = 95
+last_updated = "2026-09-26"
 notes = """
+2026-09-26 (complete): the 2026-09-25 review
+(review-reports/2026-09-25/pkg-payload) is closed out; every
+pkg-payload-lane item is fixed, one commit each with its regression
+test. 120 tests green, 95.7% lines (every file >= 94%; run
+`cargo llvm-cov clean --workspace` first, stale artifacts read ~60%),
+clippy --all-targets clean. cargo mutants: 199 mutants, 168 caught,
+16 missed, 1 timeout, 14 unviable; 13 survivors on the new bounds then
+got boundary tests and die. The 3 left are tolerated: the 64 KiB read
+buffer size, whether fsync runs, and the zstd JobSize value (only its
+consistency across worker counts is tested).
+
+  - Tar extension headers are read by pkg-payload (raw iteration),
+    capped before the body: 4096 bytes long name/link, 16 KiB PAX
+    (Error::OversizedTarMetadata; malformed ones MalformedTarMetadata).
+    The decoded stream is budgeted from the manifest
+    (Error::DecompressedSizeExceeded). S1: a 33 KB payload no longer
+    drives 1.5 GB RSS. All 220 bootstrap-assets payloads (GNU tar
+    --format=pax) still verify.
+  - Staging tmps 0600, new directories 0755, whatever the umask. S2.
+  - Hardlinks: the target must have streamed and verified, in
+    verify_only too (F1), and match in mode (F3). A Regular or Symlink
+    at "/" is refused on read (F2).
+  - Error::IoAt { op, path, source } on filesystem failures (F4);
+    InvalidManifestPath names the canonical-path rule (F5).
+  - Tests: unwind and rollback_error pinned, closing the 09-02
+    survivors (T1); settle_created_dir split and tested (T2); the
+    test-corpus vectors run through both entry points (T3, and the
+    pkg-payload half of T4: the fuzz seeds are byte copies of them);
+    failure-path tests assert exact variants (T5).
+  - Cleanups P1-P7 (ExtractCtx, extract_to_with via the deferred path,
+    borrowed `seen` keys, ...), comment essays cut (F6), duplicate
+    dev-deps dropped (F9), component doc synced (F7). libc is a new
+    dev-dependency (umask and geteuid in tests).
+
+Deferred, outside this lane:
+
+  - test-fuzz (T4 harness half): harnesses/pkg-payload-open only fuzzes
+    verify_only, and its fixture manifest's regular entry (size 8000,
+    sha256 of "0") can never verify, so no valid iteration is reachable.
+    Regenerate it from the happy-03 vector, add a Directory and a
+    Link-able second regular, and add an extract target.
+  - Failed extractions still leave empty directories behind (documented
+    in the component doc); not changed.
+  - The pkg-tar staged-rename duplication noted in July is still there,
+    cross-lane.
+
 2026-09-12: `extract_to_with(dest, Fsync)` -- `extract_to` with durability
 left to the caller; `extract_to` is now `extract_to_with(dest, Fsync::Each)`.
 Consumer: pkg-install's `SyncPolicy::Once`, which extracts with
