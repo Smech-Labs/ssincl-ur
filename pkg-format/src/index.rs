@@ -195,13 +195,7 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Manifest>> {
     let (frame, rest) = rest.split_first()?;
     let body = match frame {
         f if *f == Frame::Stored as u8 => std::borrow::Cow::Borrowed(rest),
-        f if *f == Frame::Zstd as u8 => {
-            // Bounded so a corrupt or hostile frame cannot be a decompression
-            // bomb. Generous against any real repo: Common inflates to 25 MiB.
-            std::borrow::Cow::Owned(
-                zstd::decode_all(rest).ok().filter(|b| b.len() <= MAX_INFLATED)?,
-            )
-        }
+        f if *f == Frame::Zstd as u8 => std::borrow::Cow::Owned(inflate(rest, MAX_INFLATED)?),
         _ => return None,
     };
     let mut r = Reader { b: &body, at: 0 };
@@ -217,6 +211,19 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Manifest>> {
 
 /// Inflated-size ceiling. A repo ten times the size of Common still fits.
 const MAX_INFLATED: usize = 1 << 30;
+
+// The cap is enforced while inflating: the digest only covers the compressed
+// bytes, so whoever writes the blob chooses how large the frame claims to be.
+fn inflate(frame: &[u8], cap: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    zstd::stream::read::Decoder::new(frame)
+        .ok()?
+        .take(cap as u64 + 1)
+        .read_to_end(&mut out)
+        .ok()?;
+    (out.len() <= cap).then_some(out)
+}
 
 fn put_u16(out: &mut Vec<u8>, v: u16) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -494,5 +501,22 @@ impl<'a> Reader<'a> {
             files,
             signature,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inflate;
+
+    #[test]
+    fn inflate_stops_at_the_cap_instead_of_after_the_frame() {
+        let frame = zstd::encode_all(vec![0u8; 4097].as_slice(), 3).unwrap();
+        assert_eq!(inflate(&frame, 4096), None);
+        assert_eq!(inflate(&frame, 4097).map(|b| b.len()), Some(4097));
+    }
+
+    #[test]
+    fn inflate_rejects_a_frame_that_is_not_zstd() {
+        assert_eq!(inflate(b"not a zstd frame", 4096), None);
     }
 }
