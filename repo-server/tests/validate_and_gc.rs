@@ -866,3 +866,76 @@ fn walk_stubs(root: &Path) -> PathBuf {
     }
     panic!("no stub under {}", root.display());
 }
+
+// A legacy record pins its source only through [recipe].source_sha256.
+#[test]
+fn a_primary_source_sha_alone_roots_its_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (ssha, src_blob) = write_source_blob(root, b"legacy-tarball");
+    set_mtime_seconds_ago(&src_blob, 100_000);
+    let mut rec = fixture_record("in");
+    rec.recipe.source_sha256 = ssha;
+    publish_record(root, &rec);
+
+    let repo = Repo::open(root).unwrap();
+    let report = repo.validate().unwrap();
+    assert_eq!(report.referenced_sources, 1);
+    assert!(report.orphan_sources.is_empty(), "{:?}", report.orphan_sources);
+    assert!(report.missing_sources.is_empty(), "{:?}", report.missing_sources);
+    repo.gc(Duration::ZERO).unwrap();
+    assert!(src_blob.is_file());
+}
+
+fn retracted_record(root: &Path, spdx: &str, published: u64) -> (PathBuf, PathBuf) {
+    let (ssha, src_blob) = write_source_blob(root, format!("src-{spdx}-{published}").as_bytes());
+    set_mtime_seconds_ago(&src_blob, 100_000);
+    let (rsha, meta) = publish_record_pinning_source(root, &ssha, spdx, published);
+    std::fs::remove_file(meta.with_file_name("provenance.toml")).unwrap();
+    let rec_blob = provenance_blob_path(root, &rsha);
+    set_mtime_seconds_ago(&rec_blob, 100_000);
+    (rec_blob, src_blob)
+}
+
+#[test]
+fn a_non_copyleft_record_inside_its_window_holds_its_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rec_blob, src_blob) = retracted_record(tmp.path(), "MIT", now_secs() - 90 * 86_400);
+    let repo = Repo::open(tmp.path()).unwrap();
+    for _ in 0..2 {
+        let stats = repo.gc(Duration::ZERO).unwrap();
+        assert!(stats.kept_recent >= 1);
+    }
+    assert!(rec_blob.is_file() && src_blob.is_file());
+}
+
+// published = 0 anchors the window on the record blob's mtime.
+#[test]
+fn an_unset_published_time_falls_back_to_the_record_mtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (recent, _) = retracted_record(root, "GPL-3.0-only", 0);
+    set_mtime_seconds_ago(&recent, 30 * 86_400);
+    let repo = Repo::open(root).unwrap();
+    repo.gc(Duration::ZERO).unwrap();
+    assert!(recent.is_file(), "held: 30 days into a 2-year window");
+
+    set_mtime_seconds_ago(&recent, 3 * 365 * 86_400);
+    repo.gc(Duration::ZERO).unwrap();
+    assert!(!recent.exists(), "reaped: 3 years is past the window");
+}
+
+#[test]
+fn explicit_retention_windows_are_honoured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (gpl, _) = retracted_record(tmp.path(), "GPL-3.0-only", now_secs() - 210 * 86_400);
+    let (mixed, _) =
+        retracted_record(tmp.path(), "MIT AND GPL-2.0-only", now_secs() - 210 * 86_400);
+    let repo = Repo::open(tmp.path()).unwrap();
+    repo.gc(Duration::ZERO).unwrap();
+    assert!(mixed.is_file(), "a mixed expression is copyleft");
+
+    let day = Duration::from_secs(86_400);
+    repo.gc_with_source_retention(Duration::ZERO, day, day).unwrap();
+    assert!(!gpl.exists() && !mixed.exists(), "a 1-day window reaps a 7-month record");
+}
