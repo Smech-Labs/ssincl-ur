@@ -6,20 +6,14 @@ use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
 };
+use common::{fresh_signer, sha256_hex};
 use pkg_tuf::{Signed, Signer, Snapshot, Targets, Timestamp};
 use repo_server::{ARCHIVE_FILE, Nvr, PinSet, PublishItem, Repo};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
+mod common;
 
-fn fresh_signer() -> Signer {
-    let (_, priv_key) = pkg_sign::generate();
-    Signer::new(priv_key).expect("tuf signer")
-}
 
 fn build_item(dir: &Path, version: &str) -> PublishItem {
     let payload = format!("zstd-{version}").into_bytes();

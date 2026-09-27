@@ -6,19 +6,13 @@ use pkg_format::{
     Capability, Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader,
     PayloadRef, RegularFile, Signature, SymlinkEntry,
 };
+use common::{fresh_signer, sha256_hex};
 use pkg_tuf::Signer;
 use repo_server::{Nvr, PinSet, PublishItem, Repo, RESOLVE_INDEX_FILE};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
+mod common;
 
-fn fresh_signer() -> Signer {
-    let (_, priv_key) = pkg_sign::generate();
-    Signer::new(priv_key).expect("tuf signer")
-}
 
 /// A manifest with the two things resolution reads out of a file list: an
 /// interpreter under a canonical PATH dir, and a soname realname that is not.

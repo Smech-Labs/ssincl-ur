@@ -5,96 +5,13 @@
 
 use std::path::Path;
 
-use pkg_format::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    RegularFile, Signature,
-};
+use common::{fresh_signer, sha256_hex};
 use repo_server::{Nvr, PinSet, PublishItem, PublishOutcome, Repo, PROVISIONAL_PINS_FILE};
-use sha2::{Digest, Sha256};
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
+mod common;
 
-fn fixture_manifest(
-    name: &str,
-    subpkg: &str,
-    version: &str,
-    payload_sha: &str,
-    payload_size: u64,
-) -> Manifest {
-    Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: name.into(),
-            subpkg: subpkg.into(),
-            version: version.into(),
-            release: 1,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: payload_sha.into(),
-            size: payload_size,
-        },
-        deps: Deps::default(),
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Drops::default(),
-        license: License {
-            spdx: "MIT".into(),
-            files: Vec::new(),
-        },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: format!("/usr/share/{name}/marker"),
-            mode: 0o644,
-            sha256: "11".repeat(32),
-            size: 0,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    }
-}
-
-fn build_item(name: &str, version: &str, payload: &[u8]) -> PublishItem {
-    build_subpkg_item(name, "bin", version, payload)
-}
-
-fn build_subpkg_item(name: &str, subpkg: &str, version: &str, payload: &[u8]) -> PublishItem {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let sha = sha256_hex(payload);
-    let m = fixture_manifest(name, subpkg, version, &sha, payload.len() as u64);
-    let manifest_bytes = pkg_format::canonical_bytes(&m);
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let payload_path = std::env::temp_dir().join(format!(
-        "ur-reposrv-test-{}-{n}.pkg-data",
-        std::process::id()
-    ));
-    std::fs::write(&payload_path, payload).unwrap();
-    PublishItem {
-        name: m.package.name.clone(),
-        subpkg: m.package.subpkg.clone(),
-        version: m.package.version.clone(),
-        release: m.package.release as u64,
-        arch: m.package.arch.clone(),
-        claimed_sha256: sha,
-        manifest_bytes,
-        payload_path,
-    }
-}
-
-fn fresh_signer() -> pkg_tuf::Signer {
-    // A per-test private key. Deterministic seed -- tests don't
-    // need rotation surface, and a fixed seed makes failures
-    // reproducible.
-    let (_, priv_key) = pkg_sign::generate();
-    pkg_tuf::Signer::new(priv_key).expect("tuf signer")
+fn build_item(dir: &Path, name: &str, version: &str, payload: &[u8]) -> PublishItem {
+    common::build_item(dir, name, "bin", version, payload)
 }
 
 fn canonical_blob_path(root: &Path, sha: &str) -> std::path::PathBuf {
@@ -124,7 +41,7 @@ fn publish_writes_data_and_pkg_meta_in_canonical_layout() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
 
-    let item = build_item("libfoo", "1.0.0", b"foo-payload");
+    let item = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload");
     let claimed_sha = item.claimed_sha256.clone();
 
     let outcome = repo.publish_layer(&[item.clone()], None, None).unwrap();
@@ -151,7 +68,7 @@ fn publish_denormalizes_payload_sizes_into_target_custom() {
     // Known payload length -> payload_size; the fixture manifest's single
     // file has size 0, so uncompressed_size sums to 0.
     let payload = b"zlib-payload-bytes";
-    let item = build_item("zlib", "1.3", payload);
+    let item = build_item(tmp.path(), "zlib", "1.3", payload);
     // Pin it so it is the current target that carries the custom.
     repo.publish_layer(&[item], Some(&pins(&[("zlib", "1.3", 1)])), Some(&signer))
         .unwrap();
@@ -176,7 +93,7 @@ fn publish_rejects_payload_claim_mismatch() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
 
-    let mut item = build_item("libbar", "1.0.0", b"actual-bytes");
+    let mut item = build_item(tmp.path(), "libbar", "1.0.0", b"actual-bytes");
     item.claimed_sha256 = "00".repeat(32); // does not match actual
 
     let err = repo.publish_layer(&[item.clone()], None, None).unwrap_err();
@@ -198,7 +115,7 @@ fn publish_is_idempotent_for_byte_identical_repeats() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
 
-    let item = build_item("libfoo", "1.0.0", b"foo-payload");
+    let item = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload");
     let outcome1 = repo.publish_layer(&[item.clone()], None, None).unwrap();
     assert!(matches!(outcome1, PublishOutcome::Committed { artefacts: 1 }));
 
@@ -213,13 +130,13 @@ fn publish_rejects_divergent_same_path_pkg_meta() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
 
-    let item = build_item("libfoo", "1.0.0", b"foo-payload");
+    let item = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload");
     repo.publish_layer(&[item.clone()], None, None).unwrap();
 
     // Build a second item with the same n-v-r-arch but different
     // manifest bytes (different payload sha -> different
     // PayloadRef -> different canonical bytes).
-    let mut tampered = build_item("libfoo", "1.0.0", b"foo-payload-v2");
+    let mut tampered = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload-v2");
     tampered.subpkg = item.subpkg.clone();
     let outcome = repo.publish_layer(&[tampered], None, None).unwrap();
     match outcome {
@@ -244,8 +161,8 @@ fn concurrent_divergent_publishes_never_both_commit() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
 
-    let item_a = build_item("librace", "1.0.0", b"race-payload-a");
-    let mut item_b = build_item("librace", "1.0.0", b"race-payload-b");
+    let item_a = build_item(tmp.path(), "librace", "1.0.0", b"race-payload-a");
+    let mut item_b = build_item(tmp.path(), "librace", "1.0.0", b"race-payload-b");
     item_b.subpkg = item_a.subpkg.clone();
     assert_ne!(item_a.manifest_bytes, item_b.manifest_bytes);
 
@@ -291,8 +208,8 @@ fn publish_dedups_data_blob_across_two_packages_sharing_payload() {
     let repo = Repo::open(tmp.path()).unwrap();
 
     let shared = b"shared-payload";
-    let one = build_item("libone", "1.0.0", shared);
-    let two = build_item("libtwo", "1.0.0", shared);
+    let one = build_item(tmp.path(), "libone", "1.0.0", shared);
+    let two = build_item(tmp.path(), "libtwo", "1.0.0", shared);
     assert_eq!(one.claimed_sha256, two.claimed_sha256);
 
     repo.publish_layer(&[one.clone(), two.clone()], None, None).unwrap();
@@ -309,7 +226,7 @@ fn publish_with_signer_writes_signed_tuf_metadata() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
 
-    let item = build_item("libfoo", "1.0.0", b"foo-payload");
+    let item = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload");
     repo.publish_layer(&[item], None, Some(&signer)).unwrap();
 
     let meta_dir = tmp.path().join("metadata");
@@ -331,14 +248,14 @@ fn publish_with_signer_bumps_targets_version_on_second_call() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
 
-    repo.publish_layer(&[build_item("a", "1.0.0", b"a")], None, Some(&signer)).unwrap();
+    repo.publish_layer(&[build_item(tmp.path(), "a", "1.0.0", b"a")], None, Some(&signer)).unwrap();
     let v1: serde_json::Value = serde_json::from_slice(
         &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
     )
     .unwrap();
     let version1 = v1["signed"]["version"].as_u64().unwrap();
 
-    repo.publish_layer(&[build_item("b", "1.0.0", b"b")], None, Some(&signer)).unwrap();
+    repo.publish_layer(&[build_item(tmp.path(), "b", "1.0.0", b"b")], None, Some(&signer)).unwrap();
     let v2: serde_json::Value = serde_json::from_slice(
         &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
     )
@@ -354,7 +271,7 @@ fn retract_removes_pkg_meta_and_target_entry() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
 
-    let item = build_item("libfoo", "1.0.0", b"foo-payload");
+    let item = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload");
     // Pin it so it is BOTH current (current.json) and in history (archive.json).
     repo.publish_layer(
         &[item.clone()],
@@ -424,7 +341,7 @@ fn retract_with_no_matching_target_errors() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
 
-    repo.publish_layer(&[build_item("libfoo", "1.0.0", b"x")], None, Some(&signer))
+    repo.publish_layer(&[build_item(tmp.path(), "libfoo", "1.0.0", b"x")], None, Some(&signer))
         .unwrap();
 
     let err = repo
@@ -440,7 +357,7 @@ fn publish_rejects_traversal_in_name() {
     std::fs::create_dir(&repo_root).unwrap();
     let repo = Repo::open(&repo_root).unwrap();
 
-    let mut item = build_item("libfoo", "1.0.0", b"x");
+    let mut item = build_item(tmp.path(), "libfoo", "1.0.0", b"x");
     item.name = "..".into();
 
     let err = repo.publish_layer(&[item], None, None).unwrap_err();
@@ -464,7 +381,7 @@ fn publish_rejects_traversal_in_version_arch_and_subpkg() {
         ((|i: &mut PublishItem| i.subpkg = "lang/..".into()) as fn(&mut PublishItem), "subpkg"),
         ((|i: &mut PublishItem| i.name = "a\0b".into()) as fn(&mut PublishItem), "name"),
     ] {
-        let mut item = build_item("libfoo", "1.0.0", b"x");
+        let mut item = build_item(tmp.path(), "libfoo", "1.0.0", b"x");
         mutate(&mut item);
         let err = repo.publish_layer(&[item], None, None).unwrap_err();
         assert!(
@@ -481,7 +398,7 @@ fn publish_accepts_locale_modifier_subpkg_with_dots() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
 
-    let item = build_subpkg_item("gettext", "lang/en_US.UTF-8@boldquot", "0.22", b"po");
+    let item = common::build_item(tmp.path(), "gettext", "lang/en_US.UTF-8@boldquot", "0.22", b"po");
 
     let outcome = repo.publish_layer(&[item], None, None).unwrap();
     assert!(matches!(outcome, PublishOutcome::Committed { artefacts: 1 }));
@@ -515,7 +432,7 @@ fn publish_with_pins_writes_provisional_pins_and_targets_it() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
 
-    let item = build_item("acl", "2.3.2", b"acl-payload");
+    let item = build_item(tmp.path(), "acl", "2.3.2", b"acl-payload");
     let pinset = pins(&[("acl", "2.3.2", 7), ("attr", "2.5.2", 3)]);
     repo.publish_layer(&[item], Some(&pinset), Some(&signer))
         .unwrap();
@@ -721,7 +638,7 @@ fn publish_without_pins_writes_no_provisional_pins_file() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
 
-    repo.publish_layer(&[build_item("acl", "2.3.2", b"p")], None, Some(&signer))
+    repo.publish_layer(&[build_item(tmp.path(), "acl", "2.3.2", b"p")], None, Some(&signer))
         .unwrap();
     assert!(!tmp.path().join(PROVISIONAL_PINS_FILE).exists());
 }
@@ -734,7 +651,7 @@ fn empty_layer_with_pins_is_a_reconcile_not_a_noop() {
 
     // Seed a build + initial pin.
     repo.publish_layer(
-        &[build_item("acl", "2.3.2", b"p")],
+        &[build_item(tmp.path(), "acl", "2.3.2", b"p")],
         Some(&pins(&[("acl", "2.3.2", 7)])),
         Some(&signer),
     )
@@ -770,7 +687,7 @@ fn pin_naming_an_unbuilt_nvr_is_recorded_verbatim() {
 
     // Publish 2.3.2-7 but pin the (unbuilt) 2.4.0-1.
     repo.publish_layer(
-        &[build_item("acl", "2.3.2", b"p")],
+        &[build_item(tmp.path(), "acl", "2.3.2", b"p")],
         Some(&pins(&[("acl", "2.4.0", 1)])),
         Some(&signer),
     )
@@ -788,10 +705,10 @@ fn targets_carries_only_current_pin_history_goes_to_archive() {
     let signer = fresh_signer();
 
     // Two releases of acl; pin the newer.
-    repo.publish_layer(&[build_item("acl", "2.3.2", b"old")], None, Some(&signer))
+    repo.publish_layer(&[build_item(tmp.path(), "acl", "2.3.2", b"old")], None, Some(&signer))
         .unwrap();
     repo.publish_layer(
-        &[build_item("acl", "2.4.0", b"new")],
+        &[build_item(tmp.path(), "acl", "2.4.0", b"new")],
         Some(&pins(&[("acl", "2.4.0", 1)])),
         Some(&signer),
     )
@@ -860,13 +777,13 @@ fn current_json_holds_the_current_set_and_is_pinned() {
     let signer = fresh_signer();
 
     repo.publish_layer(
-        &[build_item("acl", "2.3.2", b"old")],
+        &[build_item(tmp.path(), "acl", "2.3.2", b"old")],
         Some(&pins(&[("acl", "2.3.2", 1)])),
         Some(&signer),
     )
     .unwrap();
     repo.publish_layer(
-        &[build_item("acl", "2.4.0", b"new")],
+        &[build_item(tmp.path(), "acl", "2.4.0", b"new")],
         Some(&pins(&[("acl", "2.4.0", 1)])),
         Some(&signer),
     )
@@ -924,7 +841,7 @@ fn retract_removes_the_entry_from_current_json() {
     let signer = fresh_signer();
 
     repo.publish_layer(
-        &[build_item("acl", "2.4.0", b"bytes")],
+        &[build_item(tmp.path(), "acl", "2.4.0", b"bytes")],
         Some(&pins(&[("acl", "2.4.0", 1)])),
         Some(&signer),
     )
@@ -958,7 +875,7 @@ fn retract_rebuilds_the_resolve_index() {
     let signer = fresh_signer();
 
     repo.publish_layer(
-        &[build_item("acl", "2.4.0", b"acl"), build_item("attr", "2.5.2", b"attr")],
+        &[build_item(tmp.path(), "acl", "2.4.0", b"acl"), build_item(tmp.path(), "attr", "2.5.2", b"attr")],
         Some(&pins(&[("acl", "2.4.0", 1), ("attr", "2.5.2", 1)])),
         Some(&signer),
     )
@@ -983,7 +900,7 @@ fn a_retract_whose_roll_fails_keeps_the_pkg_meta() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
 
-    let item = build_item("acl", "2.4.0", b"acl");
+    let item = build_item(tmp.path(), "acl", "2.4.0", b"acl");
     repo.publish_layer(
         std::slice::from_ref(&item),
         Some(&pins(&[("acl", "2.4.0", 1)])),
@@ -1040,7 +957,7 @@ fn publish_and_retract_refuse_a_signer_the_root_does_not_enroll() {
     let b = fresh_signer();
 
     repo.publish_layer(
-        &[build_item("acl", "2.4.0", b"acl")],
+        &[build_item(tmp.path(), "acl", "2.4.0", b"acl")],
         Some(&pins(&[("acl", "2.4.0", 1)])),
         Some(&a),
     )
@@ -1049,7 +966,7 @@ fn publish_and_retract_refuse_a_signer_the_root_does_not_enroll() {
 
     let err = repo
         .publish_layer(
-            &[build_item("attr", "2.5.2", b"attr")],
+            &[build_item(tmp.path(), "attr", "2.5.2", b"attr")],
             Some(&pins(&[("acl", "2.4.0", 1), ("attr", "2.5.2", 1)])),
             Some(&b),
         )
@@ -1072,7 +989,7 @@ fn a_rotated_root_enrolls_the_new_key_and_retires_the_old_one() {
     let a = fresh_signer();
     let b = fresh_signer();
 
-    repo.publish_layer(&[build_item("acl", "2.4.0", b"acl")], None, Some(&a))
+    repo.publish_layer(&[build_item(tmp.path(), "acl", "2.4.0", b"acl")], None, Some(&a))
         .unwrap();
 
     let mut root = pkg_tuf::Root::new(2, "2099-01-01T00:00:00Z".into());
@@ -1088,13 +1005,13 @@ fn a_rotated_root_enrolls_the_new_key_and_retires_the_old_one() {
     .unwrap();
 
     let err = repo
-        .publish_layer(&[build_item("attr", "2.5.2", b"attr")], None, Some(&a))
+        .publish_layer(&[build_item(tmp.path(), "attr", "2.5.2", b"attr")], None, Some(&a))
         .unwrap_err();
     assert!(
         matches!(err, repo_server::Error::SignerNotEnrolled { root_version: 2, .. }),
         "{err:?}"
     );
-    repo.publish_layer(&[build_item("attr", "2.5.2", b"attr")], None, Some(&b))
+    repo.publish_layer(&[build_item(tmp.path(), "attr", "2.5.2", b"attr")], None, Some(&b))
         .unwrap();
 }
 
@@ -1106,10 +1023,10 @@ fn retract_takes_every_subpkg_of_the_nvr_and_nothing_else() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
 
-    let bin = build_item("libfoo", "1.0.0", b"bin");
-    let lib = build_subpkg_item("libfoo", "lib", "1.0.0", b"lib");
-    let newer = build_item("libfoo", "1.0.1", b"newer");
-    let extra = build_item("libfoo-extra", "1.0.0", b"extra");
+    let bin = build_item(tmp.path(), "libfoo", "1.0.0", b"bin");
+    let lib = common::build_item(tmp.path(), "libfoo", "lib", "1.0.0", b"lib");
+    let newer = build_item(tmp.path(), "libfoo", "1.0.1", b"newer");
+    let extra = build_item(tmp.path(), "libfoo-extra", "1.0.0", b"extra");
     repo.publish_layer(&[bin, lib, newer, extra], None, Some(&signer))
         .unwrap();
 
@@ -1147,10 +1064,10 @@ fn nothing_written(root: &Path) {
 fn a_bad_payload_second_in_a_layer_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
-    let mut bad = build_item("libbar", "1.0.0", b"bar");
+    let mut bad = build_item(tmp.path(), "libbar", "1.0.0", b"bar");
     bad.claimed_sha256 = "00".repeat(32);
     let err = repo
-        .publish_layer(&[build_item("liba", "1.0.0", b"a"), bad], None, None)
+        .publish_layer(&[build_item(tmp.path(), "liba", "1.0.0", b"a"), bad], None, None)
         .unwrap_err();
     assert!(matches!(err, repo_server::Error::PayloadShaMismatch { .. }), "{err:?}");
     nothing_written(tmp.path());
@@ -1160,11 +1077,11 @@ fn a_bad_payload_second_in_a_layer_writes_nothing() {
 fn a_divergent_pkg_meta_second_in_a_layer_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
-    repo.publish_layer(&[build_item("libfoo", "1.0.0", b"foo")], None, None)
+    repo.publish_layer(&[build_item(tmp.path(), "libfoo", "1.0.0", b"foo")], None, None)
         .unwrap();
 
-    let new = build_item("libnew", "1.0.0", b"new");
-    let tampered = build_item("libfoo", "1.0.0", b"foo-v2");
+    let new = build_item(tmp.path(), "libnew", "1.0.0", b"new");
+    let tampered = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-v2");
     let outcome = repo
         .publish_layer(&[new.clone(), tampered], None, None)
         .unwrap();
@@ -1177,8 +1094,8 @@ fn a_divergent_pkg_meta_second_in_a_layer_writes_nothing() {
 fn a_corrupt_blob_on_disk_is_refused_before_anything_is_written() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
-    let new = build_item("liba", "1.0.0", b"a");
-    let b = build_item("libb", "1.0.0", b"b");
+    let new = build_item(tmp.path(), "liba", "1.0.0", b"a");
+    let b = build_item(tmp.path(), "libb", "1.0.0", b"b");
     let blob = canonical_blob_path(tmp.path(), &b.claimed_sha256);
     std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
     std::fs::write(&blob, b"not b").unwrap();
@@ -1199,7 +1116,7 @@ fn two_items_at_one_path_with_different_bytes_are_rejected() {
     let repo = Repo::open(tmp.path()).unwrap();
     let outcome = repo
         .publish_layer(
-            &[build_item("libfoo", "1.0.0", b"one"), build_item("libfoo", "1.0.0", b"two")],
+            &[build_item(tmp.path(), "libfoo", "1.0.0", b"one"), build_item(tmp.path(), "libfoo", "1.0.0", b"two")],
             None,
             None,
         )
@@ -1210,7 +1127,7 @@ fn two_items_at_one_path_with_different_bytes_are_rejected() {
     }
     nothing_written(tmp.path());
 
-    let same = build_item("libfoo", "1.0.0", b"one");
+    let same = build_item(tmp.path(), "libfoo", "1.0.0", b"one");
     let outcome = repo.publish_layer(&[same.clone(), same], None, None).unwrap();
     assert!(matches!(outcome, PublishOutcome::Committed { artefacts: 2 }), "{outcome:?}");
 }

@@ -3,23 +3,11 @@
 //! preserved across later rolls, and guarded by signer enrollment.
 //! See docs/design/repo.md "`sets.json`" and docs/design/package-sets.md.
 
-use pkg_format::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    RegularFile, Signature,
-};
 use pkg_set::SetsJson;
-use pkg_tuf::Signer;
-use repo_server::{PublishItem, Repo, SETS_FILE};
-use sha2::{Digest, Sha256};
+use common::{fresh_signer, sha256_hex};
+use repo_server::{Repo, SETS_FILE};
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn fresh_signer() -> Signer {
-    let (_, priv_key) = pkg_sign::generate();
-    Signer::new(priv_key).expect("tuf signer")
-}
+mod common;
 
 fn sets(defs: &[&str]) -> SetsJson {
     SetsJson::from_defs(defs.iter().map(|d| pkg_set::parse_set_toml(d).unwrap()))
@@ -37,59 +25,6 @@ fn sets_target_sha(targets: &serde_json::Value) -> Option<String> {
     targets["signed"]["targets"][SETS_FILE]["hashes"]["sha256"]
         .as_str()
         .map(str::to_string)
-}
-
-fn build_item(name: &str, payload: &[u8]) -> PublishItem {
-    let sha = sha256_hex(payload);
-    let m = Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: name.into(),
-            subpkg: "bin".into(),
-            version: "1.0.0".into(),
-            release: 1,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: sha.clone(),
-            size: payload.len() as u64,
-        },
-        deps: Deps::default(),
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Drops::default(),
-        license: License {
-            spdx: "MIT".into(),
-            files: Vec::new(),
-        },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: format!("/usr/share/{name}/marker"),
-            mode: 0o644,
-            sha256: "11".repeat(32),
-            size: 0,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    };
-    let manifest_bytes = pkg_format::canonical_bytes(&m);
-    let payload_path = std::env::temp_dir().join(format!("sets-test-{name}-{sha}.payload"));
-    std::fs::write(&payload_path, payload).unwrap();
-    PublishItem {
-        name: name.into(),
-        subpkg: "bin".into(),
-        version: "1.0.0".into(),
-        release: 1,
-        arch: "x86_64".into(),
-        claimed_sha256: sha,
-        payload_path,
-        manifest_bytes,
-    }
 }
 
 #[test]
@@ -185,7 +120,8 @@ fn sets_target_survives_a_later_pkgmeta_roll() {
     let sha_before = sets_target_sha(&targets_doc(tmp.path())).unwrap();
 
     // A later pkg-meta publish rolls targets.json without restating sets.
-    repo.publish_layer(&[build_item("zlib", b"zp")], None, Some(&signer))
+    let item = common::build_item(tmp.path(), "zlib", "bin", "1.0.0", b"zp");
+    repo.publish_layer(&[item], None, Some(&signer))
         .unwrap();
 
     // The sets target is preserved (re-hashed from the untouched file).

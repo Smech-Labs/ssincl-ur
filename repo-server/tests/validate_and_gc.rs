@@ -8,54 +8,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use filetime::FileTime;
-use pkg_format::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    RegularFile, Signature,
-};
+use pkg_format::Manifest;
+use common::sha256_hex;
 use repo_server::Repo;
-use sha2::{Digest, Sha256};
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
+mod common;
 
 fn fixture_manifest(name: &str, version: &str, payload_sha: &str, payload_size: u64) -> Manifest {
-    Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: name.into(),
-            subpkg: "bin".into(),
-            version: version.into(),
-            release: 1,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: payload_sha.into(),
-            size: payload_size,
-        },
-        deps: Deps::default(),
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Drops::default(),
-        license: License {
-            spdx: "MIT".into(),
-            files: Vec::new(),
-        },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: format!("/usr/share/{name}/marker"),
-            mode: 0o644,
-            sha256: "11".repeat(32),
-            size: 0,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    }
+    common::manifest(name, "bin", version, payload_sha, payload_size)
 }
 
 fn write_pkg_meta(root: &Path, m: &Manifest) -> PathBuf {

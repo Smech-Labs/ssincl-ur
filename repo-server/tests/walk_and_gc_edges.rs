@@ -7,11 +7,10 @@ use std::time::{Duration, SystemTime};
 
 use filetime::FileTime;
 use repo_server::Repo;
-use sha2::{Digest, Sha256};
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
+use common::sha256_hex;
+
+mod common;
 
 fn write_data_blob(root: &Path, sha: &str, bytes: &[u8]) -> PathBuf {
     let dir = root.join("data").join(&sha[..2]).join(&sha[2..4]);

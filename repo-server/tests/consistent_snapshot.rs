@@ -6,98 +6,14 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use pkg_format::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    RegularFile, Signature,
-};
-use repo_server::{Nvr, PinSet, PublishItem, Repo, METADATA_RETENTION};
-use sha2::{Digest, Sha256};
+use repo_server::{Repo, METADATA_RETENTION};
+use common::{fresh_signer, pins, sha256_hex};
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn build_item(name: &str, version: &str, payload: &[u8]) -> PublishItem {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let sha = sha256_hex(payload);
-    let m = Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: name.into(),
-            subpkg: "bin".into(),
-            version: version.into(),
-            release: 1,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: sha.clone(),
-            size: payload.len() as u64,
-        },
-        deps: Deps::default(),
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Drops::default(),
-        license: License {
-            spdx: "MIT".into(),
-            files: Vec::new(),
-        },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: format!("/usr/share/{name}/marker"),
-            mode: 0o644,
-            sha256: "11".repeat(32),
-            size: 0,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    };
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let payload_path =
-        std::env::temp_dir().join(format!("ur-reposrv-cs-{}-{n}.pkg-data", std::process::id()));
-    std::fs::write(&payload_path, payload).unwrap();
-    PublishItem {
-        name: m.package.name.clone(),
-        subpkg: m.package.subpkg.clone(),
-        version: m.package.version.clone(),
-        release: m.package.release as u64,
-        arch: m.package.arch.clone(),
-        claimed_sha256: sha,
-        manifest_bytes: pkg_format::canonical_bytes(&m),
-        payload_path,
-    }
-}
-
-fn fresh_signer() -> pkg_tuf::Signer {
-    let (_, priv_key) = pkg_sign::generate();
-    pkg_tuf::Signer::new(priv_key).expect("tuf signer")
-}
-
-fn pins(entries: &[(&str, &str)]) -> PinSet {
-    PinSet {
-        current: entries
-            .iter()
-            .map(|(n, v)| {
-                (
-                    (*n).to_string(),
-                    Nvr {
-                        version: (*v).to_string(),
-                        release: 1,
-                    },
-                )
-            })
-            .collect(),
-        ..Default::default()
-    }
-}
+mod common;
 
 fn publish(repo: &Repo, signer: &pkg_tuf::Signer, name: &str, version: &str) {
-    let item = build_item(name, version, format!("{name}-{version}").as_bytes());
+    let payload = format!("{name}-{version}");
+    let item = common::build_item(repo.root(), name, "bin", version, payload.as_bytes());
     repo.publish_layer(&[item], Some(&pins(&[(name, version)])), Some(signer))
         .unwrap();
 }
@@ -285,7 +201,7 @@ fn a_divergent_versioned_file_is_refused_not_overwritten() {
     let planted = meta.join(format!("{next}.targets.json"));
     std::fs::write(&planted, b"not this roll").unwrap();
 
-    let item = build_item("xz", "5.6", b"xz");
+    let item = common::build_item(repo.root(), "xz", "bin", "5.6", b"xz");
     let err = repo
         .publish_layer(&[item], Some(&pins(&[("xz", "5.6")])), Some(&signer))
         .unwrap_err();
