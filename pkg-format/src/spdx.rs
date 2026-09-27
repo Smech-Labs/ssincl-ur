@@ -8,6 +8,7 @@
 //! already green-lit would hard-fail a manifest over valid SPDX.
 
 use std::collections::BTreeSet;
+use std::iter::Peekable;
 
 use crate::Error;
 
@@ -153,23 +154,37 @@ pub fn parse(spdx: &str) -> Result<Expr, Error> {
             message: "must be non-empty".into(),
         });
     }
-    let mut tokens = tokenize(trimmed).map_err(|m| Error::InvalidPackageField {
-        field: "license.spdx",
-        message: m,
-    })?;
-    let expr = parse_or(&mut tokens, 0)?;
-    if !tokens.is_empty() {
+    if trimmed.len() > MAX_LEN {
         return Err(Error::InvalidPackageField {
             field: "license.spdx",
-            message: format!("unexpected trailing token {:?}", tokens.remove(0)),
+            message: "expression too long".into(),
+        });
+    }
+    let mut tokens = tokenize(trimmed)
+        .map_err(|m| Error::InvalidPackageField {
+            field: "license.spdx",
+            message: m,
+        })?
+        .into_iter()
+        .peekable();
+    let expr = parse_or(&mut tokens, 0)?;
+    if let Some(t) = tokens.next() {
+        return Err(Error::InvalidPackageField {
+            field: "license.spdx",
+            message: format!("unexpected trailing token {t:?}"),
         });
     }
     Ok(expr)
 }
 
+// The longest published expression is under 300 bytes.
+const MAX_LEN: usize = 4096;
+
 pub(crate) fn check(spdx: &str) -> Result<(), Error> {
     parse(spdx).map(|_| ())
 }
+
+type Toks = Peekable<std::vec::IntoIter<Tok>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
@@ -276,7 +291,7 @@ fn is_license_id(s: &str) -> bool {
 }
 
 /// `or := and (OR and)*` -- the loosest binding, per the SPDX grammar.
-fn parse_or(tokens: &mut Vec<Tok>, depth: usize) -> Result<Expr, Error> {
+fn parse_or(tokens: &mut Toks, depth: usize) -> Result<Expr, Error> {
     if depth > 16 {
         return Err(Error::InvalidPackageField {
             field: "license.spdx",
@@ -284,18 +299,16 @@ fn parse_or(tokens: &mut Vec<Tok>, depth: usize) -> Result<Expr, Error> {
         });
     }
     let mut parts = vec![parse_and(tokens, depth)?];
-    while matches!(tokens.first(), Some(Tok::Or)) {
-        tokens.remove(0);
+    while tokens.next_if_eq(&Tok::Or).is_some() {
         parts.push(parse_and(tokens, depth)?);
     }
     Ok(flatten(Expr::Or, parts))
 }
 
 /// `and := term (AND term)*`.
-fn parse_and(tokens: &mut Vec<Tok>, depth: usize) -> Result<Expr, Error> {
+fn parse_and(tokens: &mut Toks, depth: usize) -> Result<Expr, Error> {
     let mut parts = vec![parse_term(tokens, depth)?];
-    while matches!(tokens.first(), Some(Tok::And)) {
-        tokens.remove(0);
+    while tokens.next_if_eq(&Tok::And).is_some() {
         parts.push(parse_term(tokens, depth)?);
     }
     Ok(flatten(Expr::And, parts))
@@ -317,19 +330,13 @@ fn flatten(ctor: fn(Vec<Expr>) -> Expr, mut parts: Vec<Expr>) -> Expr {
 /// `(A OR B) WITH e` is `(A WITH e) OR (B WITH e)`. Tightening it would
 /// reject an expression the publisher-side validator lets through, which is
 /// the one thing this parser must never do.
-fn parse_term(tokens: &mut Vec<Tok>, depth: usize) -> Result<Expr, Error> {
+fn parse_term(tokens: &mut Toks, depth: usize) -> Result<Expr, Error> {
     let atom = parse_atom(tokens, depth)?;
-    if !matches!(tokens.first(), Some(Tok::With)) {
+    if tokens.next_if_eq(&Tok::With).is_none() {
         return Ok(atom);
     }
-    tokens.remove(0);
-    match tokens.first() {
-        Some(Tok::Id(_)) => {
-            let Some(Tok::Id(exc)) = Some(tokens.remove(0)) else {
-                unreachable!("matched as an id")
-            };
-            Ok(with_exception(atom, &exc))
-        }
+    match tokens.next() {
+        Some(Tok::Id(exc)) => Ok(with_exception(atom, &exc)),
         other => Err(Error::InvalidPackageField {
             field: "license.spdx",
             message: format!("expected exception after WITH, got {other:?}"),
@@ -351,22 +358,13 @@ fn with_exception(e: Expr, exc: &str) -> Expr {
 }
 
 /// `atom := id | '(' or ')'`.
-fn parse_atom(tokens: &mut Vec<Tok>, depth: usize) -> Result<Expr, Error> {
-    match tokens.first() {
-        Some(Tok::Id(_)) => {
-            let Some(Tok::Id(id)) = Some(tokens.remove(0)) else {
-                unreachable!("matched as an id")
-            };
-            Ok(Expr::License { id, exception: None })
-        }
+fn parse_atom(tokens: &mut Toks, depth: usize) -> Result<Expr, Error> {
+    match tokens.next() {
+        Some(Tok::Id(id)) => Ok(Expr::License { id, exception: None }),
         Some(Tok::LParen) => {
-            tokens.remove(0);
             let inner = parse_or(tokens, depth + 1)?;
-            match tokens.first() {
-                Some(Tok::RParen) => {
-                    tokens.remove(0);
-                    Ok(inner)
-                }
+            match tokens.next() {
+                Some(Tok::RParen) => Ok(inner),
                 other => Err(Error::InvalidPackageField {
                     field: "license.spdx",
                     message: format!("expected ')', got {other:?}"),
@@ -642,5 +640,28 @@ mod tests {
     #[test]
     fn rejects_with_at_end() {
         assert!(check("GPL-3.0-or-later WITH").is_err());
+    }
+
+    // Below the length cap, so it drives the parser directly: popping the
+    // front of a Vec made this chain take minutes.
+    #[test]
+    fn a_long_flat_chain_parses_in_linear_time() {
+        use super::{parse_or, Tok};
+        let mut toks = vec![Tok::Id("MIT".into())];
+        for _ in 0..200_000 {
+            toks.extend([Tok::And, Tok::Id("MIT".into())]);
+        }
+        let start = std::time::Instant::now();
+        let e = parse_or(&mut toks.into_iter().peekable(), 0).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(matches!(e, Expr::And(parts) if parts.len() == 200_001));
+    }
+
+    #[test]
+    fn an_expression_past_the_length_cap_is_refused_up_front() {
+        let at_cap = format!("{}MIT", "M".repeat(super::MAX_LEN - 3));
+        check(&at_cap).unwrap();
+        let err = check(&format!("{at_cap}T")).unwrap_err().to_string();
+        assert!(err.contains("expression too long"), "{err}");
     }
 }
