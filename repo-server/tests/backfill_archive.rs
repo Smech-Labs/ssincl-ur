@@ -408,3 +408,22 @@ fn a_pins_file_that_does_not_parse_fails_the_roll() {
     assert!(matches!(err, repo_server::Error::TufFormat { .. }), "{err:?}");
     assert_eq!(f.meta("targets.json"), before);
 }
+
+// A missing "targets" key used to read as an empty history, which the next
+// roll then signed.
+#[test]
+fn an_archive_a_client_would_refuse_fails_the_roll() {
+    let f = pre_split();
+    f.repo.backfill_archive(&f.signer, false).unwrap();
+    let archive = f.repo.root().join(ARCHIVE_FILE);
+    for bad in [&br#"{"schema":1}"#[..], br#"{"schema":2,"targets":{}}"#] {
+        std::fs::write(&archive, bad).unwrap();
+        let item = build_item(f._tmp.path(), "1.5.8");
+        let err = f
+            .repo
+            .publish_layer(&[item], None, Some(&f.signer))
+            .unwrap_err();
+        assert!(matches!(err, repo_server::Error::TufFormat { .. }), "{err:?}");
+        assert_eq!(std::fs::read(&archive).unwrap(), bad);
+    }
+}

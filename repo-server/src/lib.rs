@@ -1735,21 +1735,11 @@ fn load_archive(root: &Path) -> Result<BTreeMap<String, TargetFile>, Error> {
         path: path.clone(),
         source,
     })?;
-    let doc: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| Error::TufFormat {
-        path: path.clone(),
+    // The client's parser, so the producer never accepts what a client refuses.
+    pkg_tuf::parse_target_map(&bytes).map_err(|e| Error::TufFormat {
+        path,
         message: format!("parse archive.json: {e}"),
-    })?;
-    let mut out = BTreeMap::new();
-    if let Some(obj) = doc.get("targets").and_then(|t| t.as_object()) {
-        for (k, v) in obj {
-            let tf: TargetFile = serde_json::from_value(v.clone()).map_err(|e| Error::TufFormat {
-                path: path.clone(),
-                message: format!("archive target {k}: {e}"),
-            })?;
-            out.insert(k.clone(), tf);
-        }
-    }
-    Ok(out)
+    })
 }
 
 /// Serialize the history index to `archive.json` bytes:
@@ -1763,7 +1753,7 @@ fn archive_bytes(archive: &BTreeMap<String, TargetFile>) -> Result<Vec<u8>, Erro
 ///
 /// One shape for `archive.json` and `current.json` because they ARE one
 /// shape: a target map demoted out of `targets.json` behind a single hash.
-/// `load_archive` reads it back for either.
+/// [`pkg_tuf::parse_target_map`] reads it back for either.
 fn target_map_bytes(map: &BTreeMap<String, TargetFile>, file: &str) -> Result<Vec<u8>, Error> {
     let mut targets = serde_json::Map::new();
     for (k, tf) in map {
