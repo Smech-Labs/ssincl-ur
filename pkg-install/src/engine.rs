@@ -1206,22 +1206,11 @@ fn divert_edited_config(
     }
 }
 
-/// sha256 of a file's contents, streamed. Deliberately not
-/// `std::io::copy` into the hasher: that needs sha2's `std` feature,
-/// and this crate does not otherwise depend on it being on.
 fn sha256_file(path: &Path) -> std::io::Result<String> {
     use sha2::Digest;
-    use std::io::Read;
     let mut file = std::fs::File::open(path)?;
     let mut hasher = sha2::Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
+    std::io::copy(&mut file, &mut hasher)?;
     Ok(hex::encode(hasher.finalize()))
 }
 
