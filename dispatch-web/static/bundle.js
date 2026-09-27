@@ -7511,14 +7511,8 @@
       slot.appendChild(h("p", { class: "empty" }, `closure ${name} not found`));
       return root;
     }
-    slot.appendChild(
-      h(
-        "p",
-        { class: "closure-state" },
-        "state: ",
-        h("span", { class: stateClass(c.state) }, c.state),
-      ),
-    );
+    const stateEl = h("span", { class: stateClass(c.state) }, c.state);
+    slot.appendChild(h("p", { class: "closure-state" }, "state: ", stateEl));
     if (c.registry) {
       slot.appendChild(
         h(
@@ -7562,21 +7556,40 @@
     // designer read; only the newest one paints.
     let tableEl = null;
     let refreshGen = 0;
-    const refresh = async () => {
+    let shown = closureFingerprint(c);
+    const refresh = async (pre) => {
       const gen = ++refreshGen;
-      const next = fetchDesigner();
+      const next = pre || fetchDesigner();
       await refreshProposalGates(name, next);
       const r = await next;
       if (gen !== refreshGen || !tableEl.isConnected) return;
       const fresh = r.ok && (r.data.closures || []).find((x) => x.name === name);
       if (!fresh) return;
       hideGateTip();
+      stateEl.className = stateClass(fresh.state);
+      stateEl.textContent = fresh.state;
       clear(barSlot);
       barSlot.appendChild(stageModeBar(fresh));
       const t = renderClosureTargetsTable(fresh, opts);
       tableEl.replaceWith(t);
       tableEl = t;
+      shown = closureFingerprint(fresh);
     };
+    // The designer moves targets on its own -- blocked to building to
+    // proposed -- so the table polls too, and repaints only on a change.
+    const poll = () => {
+      const handle = setTimeout(async () => {
+        if (!tableEl.isConnected) return;
+        if (!document.hidden && !document.querySelector(".modal-backdrop")) {
+          const r = await fetchDesigner();
+          const fresh = r.ok && (r.data.closures || []).find((x) => x.name === name);
+          if (fresh && closureFingerprint(fresh) !== shown) await refresh(Promise.resolve(r));
+        }
+        if (tableEl.isConnected) poll();
+      }, CLOSURE_POLL_MS);
+      pollTimers.push(handle);
+    };
+    poll();
     const opts = {
       afterDecide: (t, decision) => {
         if (decision === "approve") {
@@ -7589,6 +7602,21 @@
     tableEl = renderClosureTargetsTable(c, opts);
     slot.appendChild(tableEl);
     return root;
+  }
+
+  const CLOSURE_POLL_MS = 15000;
+
+  // What the closure page draws from a target, flattened for change
+  // detection.
+  function closureFingerprint(c) {
+    return JSON.stringify([
+      c.state,
+      c.stage_mode,
+      (c.targets || []).map((t) => [
+        t.id, t.state, t.pending_proposal_id, t.blocked_on, t.version, t.release,
+        t.attempts_used, t.topo_rank, t.has_recipe_path,
+      ]),
+    ]);
   }
 
   // Server order for a closure's targets: state band, then name. Keep in
@@ -13038,6 +13066,8 @@
     const key = parts.length === 0 ? "activity" : parts[0];
     // #/builds/<id> renders the job view, which is live over SSE.
     if (key === "builds" && parts.length > 1) return;
+    // #/closures/<name> polls its own table.
+    if (key === "closures" && parts.length > 1) return;
     const ms = VIEW_REFRESH_MS[key];
     if (!ms) return;
     const handle = setTimeout(() => {

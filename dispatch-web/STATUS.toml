@@ -15,6 +15,13 @@ on the gates as they stand. Overlapping refreshes: newest paints.
 Withdraw/reject and block actions take the same table-only refresh.
 Parse-checked with esbuild; not clicked in a browser (accepting is the
 maintainer's). Needs a rebuild + restart to go live.
+Follow-up: the page also polls /local/designer every 15s (skipped while
+hidden or a modal is open) and repaints the table, stage bar and state
+line only when the closure's fingerprint changes, so designer-driven
+moves (blocked -> building -> proposed) show without a click. The 180s
+whole-page soft refresh no longer applies to #/closures/<name>. The job
+view passes the job's N-V-R to /local/scratch so a closure build's
+outputs show sizes from its closure store.
 
 2026-09-24 (recipe [stage] pin removed, maintainer-approved):
 contrib/recipe-schema.json regenerated with `make schema` (RawStage and
