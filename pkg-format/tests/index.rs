@@ -401,15 +401,17 @@ fn either_frame_decodes() {
     assert_eq!(index::decode(&cache).unwrap(), want);
 }
 
-/// An unknown frame is a miss, not a panic or a guess.
+/// An unknown frame is a miss, not a panic or a guess -- not even when its
+/// body would inflate as zstd.
 #[test]
 fn an_unknown_frame_is_refused() {
-    let good = index::encode_uncompressed(&[minimal()]);
-    let mut body = good[..good.len() - 32].to_vec();
-    body[10] = 9;
-    let digest = <sha2::Sha256 as sha2::Digest>::digest(&body);
-    body.extend_from_slice(&digest);
-    assert!(index::decode(&body).is_none());
+    for good in [index::encode_uncompressed(&[minimal()]), index::encode(&[minimal()])] {
+        let mut body = good[..good.len() - 32].to_vec();
+        body[10] = 9;
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(&body);
+        body.extend_from_slice(&digest);
+        assert!(index::decode(&body).is_none());
+    }
 }
 
 /// The published format against a real repo: build the index the publisher
