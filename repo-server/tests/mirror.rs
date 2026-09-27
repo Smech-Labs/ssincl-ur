@@ -11,7 +11,9 @@ use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
 };
-use repo_server::mirror::{DeleteReport, FrozenChain, Mirror, MirrorError, Pushed};
+use repo_server::mirror::{
+    check_push_order, repo_identity, DeleteReport, FrozenChain, Mirror, MirrorError, Pushed,
+};
 use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use sha2::{Digest, Sha256};
 
@@ -623,4 +625,47 @@ fn a_lock_it_cannot_create_says_why_once() {
     assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
     let shown = err.to_string();
     assert_eq!(shown.matches(&*path.display().to_string()).count(), 1, "{shown}");
+}
+
+// The push-order check is only as good as the identity it is handed; read it
+// from what the publisher really writes.
+#[test]
+fn push_order_refuses_a_consumer_ahead_of_what_it_consumes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    let mut roots = Vec::new();
+    for (dir, name, consumes) in [("c", "Common", vec!["Base".to_string()]), ("b", "Base", vec![])] {
+        let root = tmp.path().join(dir);
+        std::fs::create_dir(&root).unwrap();
+        let mut p = pins(&[("zlib", "1.3")]);
+        p.name = Some(name.into());
+        p.consumes = Some(consumes);
+        Repo::open(&root)
+            .unwrap()
+            .publish_layer(&[], Some(&p), Some(&signer))
+            .unwrap();
+        roots.push(root);
+    }
+
+    let ids: Vec<_> = roots.iter().map(|r| repo_identity(r)).collect();
+    assert_eq!(ids[0], ("Common".to_string(), vec!["Base".to_string()]));
+    assert_eq!(ids[1], ("Base".to_string(), vec![]));
+    let err = check_push_order(&ids).unwrap_err();
+    assert!(matches!(err, MirrorError::Order(_)), "{err}");
+    check_push_order(&[ids[1].clone(), ids[0].clone()]).unwrap();
+}
+
+#[test]
+fn repo_identity_falls_back_to_the_directory_and_prefers_pins_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Extra");
+    std::fs::create_dir_all(root.join("metadata")).unwrap();
+    assert_eq!(repo_identity(&root), ("Extra".to_string(), vec![]));
+
+    let provisional = root.join("metadata/provisional_pins.json");
+    std::fs::write(&provisional, br#"{"name":"","consumes":["Base"]}"#).unwrap();
+    assert_eq!(repo_identity(&root), ("Extra".to_string(), vec!["Base".to_string()]));
+
+    std::fs::write(root.join("metadata/pins.json"), br#"{"name":"Release","consumes":[]}"#).unwrap();
+    assert_eq!(repo_identity(&root), ("Release".to_string(), vec![]));
 }
