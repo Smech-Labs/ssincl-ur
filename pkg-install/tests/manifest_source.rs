@@ -248,7 +248,7 @@ fn a_source_answering_with_another_artifact_is_refused() {
     .unwrap();
     assert!(matches!(
         engine.plan(&goal()),
-        Err(pkg_install::Error::ManifestMissing(_))
+        Err(pkg_install::Error::ManifestDigestMismatch { .. })
     ));
 }
 

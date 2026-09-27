@@ -1833,9 +1833,8 @@ fn stale_staging_that_cannot_be_wiped_refuses_the_apply() {
     let sealed = rootfs.path().join(".pkg-install-staging/usr/bin");
     std::fs::create_dir_all(&sealed).unwrap();
     std::fs::write(sealed.join("stale"), b"from a killed apply").unwrap();
-    let seal = |mode| {
-        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(mode)).unwrap()
-    };
+    let seal =
+        |mode| std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(mode)).unwrap();
     seal(0o555);
     if std::fs::write(sealed.join("probe"), b"").is_ok() {
         eprintln!("skipping: running with DAC override, a 0555 dir does not seal");
@@ -1871,4 +1870,58 @@ fn stale_staging_that_cannot_be_wiped_refuses_the_apply() {
     assert!(matches!(result, Err(Error::Staging { .. })), "{result:?}");
     assert!(!rootfs.path().join("usr/bin/stale").exists());
     assert!(!rootfs.path().join("usr/bin/hello").exists());
+}
+
+/// A precomputed closure whose upgrade-old side is no longer what is
+/// installed names the installed state, not the repo, as what disagrees.
+#[test]
+fn a_closure_naming_an_old_side_that_is_not_installed_is_refused() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let content = b"old binary";
+    let installed = manifest_with_one_file("legacy", "1.0.0", "/usr/bin/legacy", content);
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/bin/legacy",
+        content,
+        installed.clone(),
+    );
+    let mut rebuilt = installed.clone();
+    rebuilt.payload.sha256 = "11".repeat(32);
+    let new_content = b"new binary";
+    let (new, payload) = build_payload(
+        manifest_with_one_file("legacy", "2.0.0", "/usr/bin/legacy", new_content),
+        "/usr/bin/legacy",
+        new_content,
+    );
+    let store = MapStore::new();
+    store.insert(new.payload.sha256.clone(), payload);
+    let repo = RepoIndex::from_manifests([new.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let closure = pkg_resolve::Closure {
+        upgrade: vec![(
+            Selected::from_manifest(&rebuilt),
+            Selected::from_manifest(&new),
+        )],
+        ..Default::default()
+    };
+    let plan = engine.plan_from_closure(closure).unwrap();
+
+    let err = engine.apply(plan).unwrap_err();
+
+    assert!(
+        matches!(err, Error::NotInstalled(ref s) if s.version == "1.0.0"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read(rootfs.path().join("usr/bin/legacy")).unwrap(),
+        content
+    );
 }

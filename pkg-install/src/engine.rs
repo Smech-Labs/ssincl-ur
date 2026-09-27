@@ -206,14 +206,9 @@ impl<'r, 's> Engine<'r, 's> {
             .iter()
             .chain(plan.closure.upgrade.iter().map(|(old, _)| old))
         {
-            let id = state_id_for(&self.state, sel)
-                .ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
-            let manifest = self
-                .state
-                .get(&id)
-                .cloned()
-                .ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
-            to_remove.push((id, manifest));
+            let (id, manifest) = state_entry_for(&self.state, sel)
+                .ok_or_else(|| Error::NotInstalled(sel.clone()))?;
+            to_remove.push((id.clone(), manifest.clone()));
         }
 
         // Each is a fresh read and parse under a remote ManifestSource, so
@@ -515,12 +510,14 @@ impl<'r, 's> Engine<'r, 's> {
             .upgrade
             .iter()
             .filter(|(old, new)| !is_relabel(old, new))
-            .filter_map(|(old, _)| state_id_for(&self.state, old))
+            .filter_map(|(old, _)| state_entry_for(&self.state, old))
+            .map(|(id, _)| id.clone())
             .collect();
         let mut all_candidates: BTreeSet<pkg_state::PackageId> = closure
             .remove
             .iter()
-            .filter_map(|sel| state_id_for(&self.state, sel))
+            .filter_map(|sel| state_entry_for(&self.state, sel))
+            .map(|(id, _)| id.clone())
             .collect();
         all_candidates.extend(upgrade_old_candidates.iter().cloned());
 
@@ -722,8 +719,9 @@ fn fetch_for(manifests: &dyn ManifestSource, selected: &Selected) -> Result<Fetc
 }
 
 /// The complete manifest for `selected`, or the same loud failure a package
-/// missing from the index gets. The digest re-check is the guard against a
-/// source that answers with the wrong artifact: `Selected` identifies a
+/// missing from the index gets. The digest re-check, failing as
+/// `ManifestDigestMismatch`, is the guard against a source that answers with
+/// the wrong artifact: `Selected` identifies a
 /// package by payload content, so a manifest carrying another payload is not
 /// the thing the resolver picked, whatever its name says.
 fn full_manifest<'m>(
@@ -734,7 +732,10 @@ fn full_manifest<'m>(
         .full(selected)
         .ok_or_else(|| Error::ManifestMissing(selected.clone()))?;
     if m.payload.sha256 != selected.digest {
-        return Err(Error::ManifestMissing(selected.clone()));
+        return Err(Error::ManifestDigestMismatch {
+            selected: selected.clone(),
+            got: m.payload.sha256.clone(),
+        });
     }
     Ok(m)
 }
@@ -750,15 +751,15 @@ pub(crate) fn sum_fetch_bytes(fetches: &[FetchSpec]) -> u64 {
         .fold(0u64, |total, f| total.saturating_add(f.data_size))
 }
 
-fn state_id_for(state: &State, sel: &Selected) -> Option<pkg_state::PackageId> {
-    state
-        .list()
-        .find(|(_, m)| {
-            m.package.name == sel.id.name
-                && m.package.subpkg == sel.id.subpkg
-                && m.payload.sha256 == sel.digest
-        })
-        .map(|(id, _)| id.clone())
+fn state_entry_for<'a>(
+    state: &'a State,
+    sel: &Selected,
+) -> Option<(&'a pkg_state::PackageId, &'a Manifest)> {
+    state.list().find(|(_, m)| {
+        m.package.name == sel.id.name
+            && m.package.subpkg == sel.id.subpkg
+            && m.payload.sha256 == sel.digest
+    })
 }
 
 fn canonical_sha256_hex(manifest: &pkg_format::Manifest) -> String {

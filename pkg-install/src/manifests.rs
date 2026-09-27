@@ -21,7 +21,8 @@ use pkg_resolve::{RepoIndex, Selected};
 /// here, and an implementation that cannot produce the whole manifest must
 /// return `None` rather than a partial one -- the engine turns that into
 /// `Error::ManifestMissing`, which is the same loud failure as a package the
-/// index does not carry at all.
+/// index does not carry at all. A manifest for another payload is
+/// `Error::ManifestDigestMismatch`.
 ///
 /// [`RepoIndex`] implements this by handing back what it already holds, so a
 /// caller that built a full index passes it as both and nothing changes.

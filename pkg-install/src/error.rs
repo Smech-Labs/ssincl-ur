@@ -71,6 +71,16 @@ pub enum Error {
     ManifestMissing(Selected),
 
     #[error(
+        "manifest source returned payload {got} for {selected}, which names a different payload"
+    )]
+    ManifestDigestMismatch { selected: Selected, got: String },
+
+    #[error(
+        "{0} is not in the installed state (was it removed or rebuilt since the closure was computed?)"
+    )]
+    NotInstalled(Selected),
+
+    #[error(
         "{} removal(s) are blocked; use --force to override:{}",
         _0.len(),
         crate::plan::describe_blockers(_0)
