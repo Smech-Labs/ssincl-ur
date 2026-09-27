@@ -77,6 +77,9 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> MirrorError + '_ {
     }
 }
 
+/// Every `N.root.json` as (file name, bytes), and the newest root they verify to.
+type RootChain = (Vec<(String, Vec<u8>)>, Root);
+
 /// Held for the length of one push to one destination.
 pub struct PushLock(#[allow(dead_code)] MetadataLock);
 
@@ -441,7 +444,7 @@ impl Mirror {
 
     /// Every `<N>.root.json` in order, and the root the rotation chain ends
     /// at, each hop verified against the one before it.
-    fn root_chain(&self, meta: &Path) -> Result<(Vec<(String, Vec<u8>)>, Root), MirrorError> {
+    fn root_chain(&self, meta: &Path) -> Result<RootChain, MirrorError> {
         let mut roots = Vec::new();
         let mut trusted: Option<Root> = None;
         for n in 1u64.. {
@@ -1312,11 +1315,6 @@ mod tests {
         let keep: BTreeSet<String> = ["data/cc/dd/live".to_string()].into();
         let (args, _) = deletion_args(src.path(), due, &mut ledger, &keep);
         assert!(args.is_empty(), "never through a directory the live chain needs");
-    }
-
-    fn write(path: &Path, bytes: usize) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, vec![0u8; bytes]).unwrap();
     }
 
     fn rsync_err(code: i32) -> MirrorError {

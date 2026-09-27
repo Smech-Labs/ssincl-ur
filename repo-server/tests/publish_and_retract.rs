@@ -44,7 +44,7 @@ fn publish_writes_data_and_pkg_meta_in_canonical_layout() {
     let item = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload");
     let claimed_sha = item.claimed_sha256.clone();
 
-    let outcome = repo.publish_layer(&[item.clone()], None, None).unwrap();
+    let outcome = repo.publish_layer(std::slice::from_ref(&item), None, None).unwrap();
     assert!(matches!(outcome, PublishOutcome::Committed { artefacts: 1 }));
 
     let data_p = canonical_blob_path(tmp.path(), &claimed_sha);
@@ -96,7 +96,7 @@ fn publish_rejects_payload_claim_mismatch() {
     let mut item = build_item(tmp.path(), "libbar", "1.0.0", b"actual-bytes");
     item.claimed_sha256 = "00".repeat(32); // does not match actual
 
-    let err = repo.publish_layer(&[item.clone()], None, None).unwrap_err();
+    let err = repo.publish_layer(std::slice::from_ref(&item), None, None).unwrap_err();
     match err {
         repo_server::Error::PayloadShaMismatch { label, claimed, actual } => {
             assert!(label.contains("libbar"), "{label}");
@@ -116,12 +116,12 @@ fn publish_is_idempotent_for_byte_identical_repeats() {
     let repo = Repo::open(tmp.path()).unwrap();
 
     let item = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload");
-    let outcome1 = repo.publish_layer(&[item.clone()], None, None).unwrap();
+    let outcome1 = repo.publish_layer(std::slice::from_ref(&item), None, None).unwrap();
     assert!(matches!(outcome1, PublishOutcome::Committed { artefacts: 1 }));
 
     // Second publish with the same bytes succeeds; nothing on disk
     // changed (data + pkg-meta byte-identity check passes silently).
-    let outcome2 = repo.publish_layer(&[item.clone()], None, None).unwrap();
+    let outcome2 = repo.publish_layer(std::slice::from_ref(&item), None, None).unwrap();
     assert!(matches!(outcome2, PublishOutcome::Committed { artefacts: 1 }));
 }
 
@@ -131,7 +131,7 @@ fn publish_rejects_divergent_same_path_pkg_meta() {
     let repo = Repo::open(tmp.path()).unwrap();
 
     let item = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload");
-    repo.publish_layer(&[item.clone()], None, None).unwrap();
+    repo.publish_layer(std::slice::from_ref(&item), None, None).unwrap();
 
     // Build a second item with the same n-v-r-arch but different
     // manifest bytes (different payload sha -> different
@@ -274,7 +274,7 @@ fn retract_removes_pkg_meta_and_target_entry() {
     let item = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload");
     // Pin it so it is BOTH current (current.json) and in history (archive.json).
     repo.publish_layer(
-        &[item.clone()],
+        std::slice::from_ref(&item),
         Some(&pins(&[("libfoo", "1.0.0", 1)])),
         Some(&signer),
     )

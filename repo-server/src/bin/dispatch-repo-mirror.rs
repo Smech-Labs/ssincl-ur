@@ -126,7 +126,7 @@ fn run() -> Result<(), String> {
     // An operator whose v6 is permanently dead can still add it to `rsh`.
     let rsh = rsh.or_else(|| {
         Some(
-            "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30              -o ServerAliveCountMax=4"
+            "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=4"
                 .to_string(),
         )
     });

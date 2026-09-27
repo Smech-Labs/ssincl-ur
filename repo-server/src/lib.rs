@@ -1878,11 +1878,14 @@ fn current_hashes(current: &BTreeMap<String, TargetFile>) -> BTreeMap<String, St
         .collect()
 }
 
+/// `name -> (version, release)`.
+type PinMap = BTreeMap<String, (String, u64)>;
+
 /// Read the current pins from `provisional_pins.json` on disk as
 /// `name -> (version, release)`, for a roll that carries no explicit
 /// `PinSet`. `None` when the file is absent; a file that is there but does not
 /// parse is an error, not an empty pin set.
-fn read_disk_pins(root: &Path) -> Result<Option<BTreeMap<String, (String, u64)>>, Error> {
+fn read_disk_pins(root: &Path) -> Result<Option<PinMap>, Error> {
     let path = root.join(PROVISIONAL_PINS_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
@@ -1918,7 +1921,7 @@ fn read_disk_pins(root: &Path) -> Result<Option<BTreeMap<String, (String, u64)>>
 /// contributes nothing -- it is simply not current here.
 fn current_targets_from_pins(
     archive: &BTreeMap<String, TargetFile>,
-    pins: &BTreeMap<String, (String, u64)>,
+    pins: &PinMap,
 ) -> BTreeMap<String, TargetFile> {
     let mut current = BTreeMap::new();
     for (key, tf) in archive {
@@ -2001,7 +2004,7 @@ fn index_by_key(entries: Vec<Manifest>) -> BTreeMap<String, Manifest> {
         .collect()
 }
 
-fn pinset_to_map(pins: &PinSet) -> BTreeMap<String, (String, u64)> {
+fn pinset_to_map(pins: &PinSet) -> PinMap {
     pins.current
         .iter()
         .map(|(n, nvr)| (n.clone(), (nvr.version.clone(), nvr.release)))
