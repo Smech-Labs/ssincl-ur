@@ -345,7 +345,7 @@ fn retract_removes_pkg_meta_and_target_entry() {
     let signer = fresh_signer();
 
     let item = build_item("libfoo", "1.0.0", b"foo-payload");
-    // Pin it so it is BOTH current (targets.json) and in history (archive.json).
+    // Pin it so it is BOTH current (current.json) and in history (archive.json).
     repo.publish_layer(
         &[item.clone()],
         Some(&pins(&[("libfoo", "1.0.0", 1)])),
@@ -373,13 +373,10 @@ fn retract_removes_pkg_meta_and_target_entry() {
     let data_p = canonical_blob_path(tmp.path(), &item.claimed_sha256);
     assert!(data_p.exists(), "data blob must survive retract");
 
-    // Gone from BOTH the current set (targets.json) and history (archive.json).
-    let targets: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
-    )
-    .unwrap();
+    // Gone from BOTH the current set (current.json) and history (archive.json).
+    let current = read_json(&tmp.path().join(repo_server::CURRENT_FILE));
     assert!(
-        !targets["signed"]["targets"]
+        !current["targets"]
             .as_object()
             .unwrap()
             .keys()
@@ -1144,4 +1141,43 @@ fn a_rotated_root_enrolls_the_new_key_and_retires_the_old_one() {
     );
     repo.publish_layer(&[build_item("attr", "2.5.2", b"attr")], None, Some(&b))
         .unwrap();
+}
+
+// The key match is a prefix and a suffix; a sibling name, a sibling version
+// and every subpkg of the retracted N-V-R must each land on the right side.
+#[test]
+fn retract_takes_every_subpkg_of_the_nvr_and_nothing_else() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let bin = build_item("libfoo", "1.0.0", b"bin");
+    let mut lib = build_item("libfoo", "1.0.0", b"lib");
+    lib.subpkg = "lib".into();
+    let newer = build_item("libfoo", "1.0.1", b"newer");
+    let extra = build_item("libfoo-extra", "1.0.0", b"extra");
+    repo.publish_layer(&[bin, lib, newer, extra], None, Some(&signer))
+        .unwrap();
+
+    let mut removed = repo
+        .retract_package_nvra(&signer, "libfoo", "1.0.0", 1, "x86_64")
+        .unwrap()
+        .removed_target_keys;
+    removed.sort();
+    assert_eq!(
+        removed,
+        [
+            "pkgs/libfoo/bin/1.0.0/1/x86_64/pkg-meta",
+            "pkgs/libfoo/lib/1.0.0/1/x86_64/pkg-meta",
+        ]
+    );
+    let archive = read_json(&tmp.path().join("metadata/archive.json"));
+    let left: Vec<&String> = archive["targets"].as_object().unwrap().keys().collect();
+    assert_eq!(
+        left,
+        [
+            "pkgs/libfoo-extra/bin/1.0.0/1/x86_64/pkg-meta",
+            "pkgs/libfoo/bin/1.0.1/1/x86_64/pkg-meta",
+        ]
+    );
 }
