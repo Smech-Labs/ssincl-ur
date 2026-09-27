@@ -143,7 +143,7 @@ pub const METADATA_RETENTION: Duration;       // 1 h
 pub const DEFAULT_SOURCES_COPYLEFT: Duration; // ~2 y
 pub const DEFAULT_SOURCES_OTHER: Duration;    // ~6 months
 
-pub enum Error { Io, Manifest, RootMissing, MissingDataBlob,
+pub enum Error { Io, Manifest, RootMissing,
                  DataBlobShaMismatch, PayloadShaMismatch,
                  UnsafePathComponent, TufMetadataMissing,
                  RetractNoMatch, Tuf, SignerNotEnrolled, GcRefused,
