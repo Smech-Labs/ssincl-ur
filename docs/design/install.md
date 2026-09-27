@@ -112,7 +112,7 @@ The same scan answers `needs-restart` after upgrade -- if a process maps an old 
 
 **Replacement is not removal.** All three roots are asked about a *removal*, and the old side of an upgrade only looks like one. A blocker whose subject the post-state still supplies has lost nothing: the soname is still provided, the mapped path is still owned, the loaded module's `.ko` is still shipped at the same path. Those turn into the needs-restart class of signal rather than a refusal -- `needs-restart` for a process on a replaced library, `needs-reboot` for a loaded kernel module whose file was overwritten under it. A kernel *version* bump is the case that still blocks: it moves `/usr/lib/modules/<ver>/` wholesale, so the running kernel's modules really are being taken away.
 
-The line is drawn by path, not by "is this an upgrade". Keeping every in-use upgrade a refusal is what trains an operator to type `--force` by reflex, and that costs the mechanism the removals it exists to catch.
+The line is drawn by path, not by "is this an upgrade", with one exception: a running process that maps a file the old side of an upgrade ships is always needs-restart. `/proc/<pid>/maps` names the versioned file (`libglib-2.0.so.0.9000.0`), which nearly every library release renames, and the process keeps executing the old inode either way. An installed binary that still needs a soname the upgrade drops is not exempt; that is a binary that fails at its next start. Keeping every in-use upgrade a refusal is what trains an operator to type `--force` by reflex, and that costs the mechanism the removals it exists to catch.
 
 ## The one override
 
