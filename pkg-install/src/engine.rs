@@ -216,6 +216,17 @@ impl<'r, 's> Engine<'r, 's> {
             to_remove.push((id, manifest));
         }
 
+        // Each is a fresh read and parse under a remote ManifestSource, so
+        // fetched once here for both extraction and the commit below.
+        let manifests = self.manifests;
+        let incoming = plan
+            .closure
+            .install
+            .iter()
+            .chain(plan.closure.upgrade.iter().map(|(_, new)| new))
+            .map(|sel| Ok((sel, full_manifest(manifests, sel)?)))
+            .collect::<Result<Vec<_>, Error>>()?;
+
         // Every payload extracts into scratch first and promotes only once
         // the whole closure has been hashed and accepted, so a mismatch on
         // payload N leaves payloads 1..N-1 in the scratch tree rather than
@@ -248,7 +259,10 @@ impl<'r, 's> Engine<'r, 's> {
             crate::SyncPolicy::Once => pkg_payload::Fsync::Skip,
         };
         for fetch in &plan.fetches {
-            let manifest = full_manifest(self.manifests, &fetch.selected)?;
+            let manifest = match incoming.iter().find(|(sel, _)| **sel == fetch.selected) {
+                Some((_, m)) => std::borrow::Cow::Borrowed(&**m),
+                None => full_manifest(manifests, &fetch.selected)?,
+            };
             let reader = self
                 .store
                 .open(&fetch.data_sha256)
@@ -305,15 +319,8 @@ impl<'r, 's> Engine<'r, 's> {
             removed.push(id.clone());
         }
 
-        let mut installed =
-            Vec::with_capacity(plan.closure.install.len() + plan.closure.upgrade.len());
-        for sel in plan
-            .closure
-            .install
-            .iter()
-            .chain(plan.closure.upgrade.iter().map(|(_, new)| new))
-        {
-            let manifest = full_manifest(self.manifests, sel)?;
+        let mut installed = Vec::with_capacity(incoming.len());
+        for (_, manifest) in incoming {
             installed.push(pkg_state::PackageId::from_manifest(&manifest));
             txn.add(manifest.into_owned())
                 .map_err(|e| Error::state(&state_root, e))?;

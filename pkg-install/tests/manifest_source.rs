@@ -138,7 +138,8 @@ fn a_head_only_index_installs_identically() {
 
     let heads = RepoIndex::from_manifests([headless(&full)]);
     let source = Source::of(std::slice::from_ref(&full));
-    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let (state_root, rootfs, proc_dir) =
+        (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
     let mut engine = pkg_install::Engine::open_full(
         state_root.path(),
         &heads,
@@ -195,7 +196,8 @@ fn a_source_that_cannot_answer_fails_the_plan_loudly() {
         content,
     );
     let heads = RepoIndex::from_manifests([headless(&full)]);
-    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let (state_root, rootfs, proc_dir) =
+        (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
     let store = MapStore::new();
     let engine = pkg_install::Engine::open_full(
         state_root.path(),
@@ -231,7 +233,8 @@ fn a_source_answering_with_another_artifact_is_refused() {
     assert_ne!(full.payload.sha256, impostor.payload.sha256);
 
     let heads = RepoIndex::from_manifests([headless(&full)]);
-    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let (state_root, rootfs, proc_dir) =
+        (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
     let store = MapStore::new();
     let wrong = WrongArtifact(impostor);
     let engine = pkg_install::Engine::open_full(
@@ -259,7 +262,8 @@ fn a_source_answering_with_another_artifact_is_refused() {
 #[test]
 fn post_state_suppression_survives_a_head_only_index() {
     let ko = "/usr/lib/modules/7.1.5-stable/kernel/arch/x86/kvm/kvm-intel.ko";
-    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let (state_root, rootfs, proc_dir) =
+        (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
 
     let old_content = b"module rel 4";
     let old = manifest_at("linux-kernel-stable", "7.1.5", ko, old_content);
@@ -312,4 +316,47 @@ fn post_state_suppression_survives_a_head_only_index() {
     assert_eq!(std::fs::read(&staged).unwrap(), new_content);
     assert_eq!(result.needs_reboot.len(), 1);
     assert_eq!(result.needs_reboot[0].module, "kvm_intel");
+}
+
+/// Counts every `full` call, to hold apply to one fetch per package.
+struct Counting<'a>(&'a Source, std::cell::Cell<usize>);
+
+impl ManifestSource for Counting<'_> {
+    fn full(&self, selected: &Selected) -> Option<Cow<'_, Manifest>> {
+        self.1.set(self.1.get() + 1);
+        self.0.full(selected)
+    }
+}
+
+#[test]
+fn apply_asks_the_source_once_per_incoming_package() {
+    let content = b"#!/bin/sh\necho hello\n";
+    let (full, payload) = build_payload(
+        manifest("hello", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let store = MapStore::new();
+    store.insert(full.payload.sha256.clone(), payload);
+    let heads = RepoIndex::from_manifests([headless(&full)]);
+    let source = Source::of(std::slice::from_ref(&full));
+    let counting = Counting(&source, std::cell::Cell::new(0));
+    let (state_root, rootfs, proc_dir) =
+        (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let mut engine = pkg_install::Engine::open_full(
+        state_root.path(),
+        &heads,
+        &counting,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine.plan(&goal()).unwrap();
+    counting.1.set(0);
+    engine.apply(plan).unwrap();
+
+    assert_eq!(counting.1.get(), 1);
+    assert!(rootfs.path().join("usr/bin/hello").exists());
 }
