@@ -1,6 +1,6 @@
 # Status protocol
 
-Each component reports its current status via a `STATUS.toml` file at the component directory root. Status is committed to git; updates are intentional changes that show up in the history.
+Each component reports its current status via a `STATUS.toml` file at the component directory root. Status is local working state: `STATUS.toml` is gitignored, and each clone keeps its own.
 
 This is the cross-component coordination surface: when component A depends on B, A's developer (or AI agent) checks B's `STATUS.toml` to know if it's safe to consume B's API.
 
@@ -62,7 +62,7 @@ What this guarantees:
 
 What this does NOT guarantee:
 
-- **Lost updates** between concurrent writers. Two writers reading the same old state and racing to write still produce a last-writer-wins outcome at the rename step. The atomic-rename protocol ensures consistency, not coordination. Coordination is handled by the single-writer convention (one logical writer per component at a time) and ultimately by git when commits are pushed and merged.
+- **Lost updates** between concurrent writers. Two writers reading the same old state and racing to write still produce a last-writer-wins outcome at the rename step. The atomic-rename protocol ensures consistency, not coordination. Coordination is handled by the single-writer convention (one logical writer per component at a time).
 
 ### Shell
 
@@ -119,6 +119,6 @@ A dedicated aggregator tool (writing a Markdown dashboard to `docs/STATUS.md`) c
 
 Status is structured data: an enum, a boolean, a percentage, a date, lists. Markdown invites freeform drift; TOML constrains the shape so every component reports comparably. The `notes` field stays freeform.
 
-## Why committed (not gitignored like CLAUDE.md)
+## Why untracked
 
-`STATUS.toml` reports objective project state visible to all contributors and consumers. Updates are intentional; the git log is a useful changelog. `CLAUDE.md` is per-developer working notes; `STATUS.toml` is shared project state.
+`STATUS.toml` changes on nearly every piece of work, and committing it put a status-only commit beside most real ones and made every agent's history collide on the same files. It is read by the agents and tools working in a clone, which see the working tree; the git log of the code and docs is the changelog. `STATUS.toml` is gitignored, so `git add <component>/` never sweeps it in.
