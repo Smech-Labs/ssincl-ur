@@ -2097,21 +2097,13 @@ struct MetadataLock {
 }
 
 impl MetadataLock {
-    fn acquire(lock_path: &Path) -> Result<Self, Error> {
+    fn acquire(lock_path: &Path) -> std::io::Result<Self> {
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(lock_path)
-            .map_err(|source| Error::Io {
-                path: lock_path.to_path_buf(),
-                source,
-            })?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(|e| Error::Io {
-                path: lock_path.to_path_buf(),
-                source: std::io::Error::from(e),
-            })?;
+            .open(lock_path)?;
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
         Ok(MetadataLock { _file: file })
     }
 }
@@ -2120,7 +2112,8 @@ impl MetadataLock {
 /// Publish, retract, and gc all take this one lock so their data/ and
 /// pkgs/ mutations cannot interleave. The repo root already exists.
 fn lock_repo(root: &Path) -> Result<MetadataLock, Error> {
-    MetadataLock::acquire(&root.join(".repo.lock"))
+    let path = root.join(".repo.lock");
+    MetadataLock::acquire(&path).map_err(|source| Error::Io { path, source })
 }
 
 /// Roll the repo's TUF metadata forward to include the items'

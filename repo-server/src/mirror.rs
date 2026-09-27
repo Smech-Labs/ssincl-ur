@@ -309,12 +309,7 @@ impl Mirror {
     pub fn lock(&self) -> Result<PushLock, MirrorError> {
         std::fs::create_dir_all(&self.state_dir).map_err(io(&self.state_dir))?;
         let path = self.state_dir.join(format!("{}.lock", self.key()));
-        MetadataLock::acquire(&path)
-            .map(PushLock)
-            .map_err(|e| MirrorError::Io {
-                path,
-                source: std::io::Error::other(e.to_string()),
-            })
+        MetadataLock::acquire(&path).map(PushLock).map_err(io(&path))
     }
 
     /// Step 1: read `timestamp.json`, check the chain it pins, and copy that

@@ -607,3 +607,20 @@ fn a_dry_run_waits_for_a_push_in_flight() {
     assert!(!staged, "the dry run restaged under a held lock");
     assert!(status.success());
 }
+
+#[test]
+fn a_lock_it_cannot_create_says_why_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    std::fs::create_dir_all(&f.mirror.state_dir).unwrap();
+    std::fs::set_permissions(&f.mirror.state_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let err = f.mirror.lock().err().expect("a read-only state dir");
+    std::fs::set_permissions(&f.mirror.state_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let MirrorError::Io { path, source } = &err else {
+        panic!("{err}");
+    };
+    assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+    let shown = err.to_string();
+    assert_eq!(shown.matches(&*path.display().to_string()).count(), 1, "{shown}");
+}
