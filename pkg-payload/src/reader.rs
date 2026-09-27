@@ -255,7 +255,8 @@ fn process<R: Read>(
         }
     }
 
-    let outer = OuterHasher::new(reader, manifest.payload.size);
+    // One byte past the declared size is enough to know it was exceeded.
+    let outer = OuterHasher::new(reader).take(manifest.payload.size.saturating_add(1));
     let mut decoder = zstd::stream::read::Decoder::new(outer)?;
 
     let mut seen: HashSet<&str> = HashSet::with_capacity(manifest.files.len());
@@ -273,8 +274,8 @@ fn process<R: Read>(
         conflict,
     };
 
-    // Errors are held so the typed size-cap flags, which can trip in
-    // either the walk or the drain, are reported ahead of their io::Error.
+    // Errors are held: a size cap shows up in the walk only as a cut-off or
+    // failing stream, and must be reported ahead of that io::Error.
     let budget = decoded_budget(manifest);
     let mut budgeted = BudgetReader { inner: &mut decoder, remaining: budget, exceeded: false };
     let iter_result: Result<(), Error> = (|| {
@@ -306,12 +307,12 @@ fn process<R: Read>(
 
     // Drain past the zstd frame so trailing bytes are covered by payload.sha256.
     let drain_result = std::io::copy(&mut outer, &mut std::io::sink());
-    let (digest, count, overflow) = outer.finalize();
+    let (digest, count) = outer.into_inner().finalize();
 
-    if let Some(observed) = overflow {
+    if count > manifest.payload.size {
         return Err(Error::OuterSizeExceeded {
             declared: manifest.payload.size,
-            observed,
+            observed: count,
         });
     }
 
