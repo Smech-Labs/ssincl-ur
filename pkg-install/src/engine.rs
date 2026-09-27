@@ -1225,6 +1225,12 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// A filesystem that could not take `requested` may still hand back
+/// `got`, provided it grants nothing `requested` withheld.
+fn mode_acceptable(requested: u32, got: u32) -> bool {
+    got & !requested == 0
+}
+
 /// Walk `staging` top-down, recreate any missing parent directories
 /// on `rootfs`, and rename every file/symlink from staging onto its
 /// final rootfs path. Directories in staging are mirrored as
@@ -1290,7 +1296,7 @@ fn promote_staging_to_rootfs(
             .permissions()
             .mode()
             & 0o7777;
-        if got & !mode != 0 {
+        if !mode_acceptable(mode, got) {
             return Err(Error::Promote {
                 path: path.to_path_buf(),
                 source: std::io::Error::other(format!(
@@ -1499,6 +1505,18 @@ mod tests {
         // (see tests/crash_recovery.rs); coverage of those lines is
         // measured by-design only out-of-process.
         super::maybe_crash_at("any-arbitrary-point");
+    }
+
+    #[test]
+    fn a_mode_the_filesystem_narrows_is_accepted_and_one_it_widens_is_not() {
+        use super::mode_acceptable;
+        assert!(mode_acceptable(0o644, 0o644));
+        assert!(mode_acceptable(0o755, 0o700));
+        assert!(mode_acceptable(0o600, 0o000));
+        assert!(!mode_acceptable(0o600, 0o644));
+        assert!(!mode_acceptable(0o755, 0o4755));
+        assert!(!mode_acceptable(0o755, 0o1755));
+        assert!(mode_acceptable(0o4755, 0o755));
     }
 
     #[test]
