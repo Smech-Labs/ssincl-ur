@@ -252,40 +252,24 @@ impl RawPayload {
 impl RawDeps {
     fn into_typed(self) -> Result<Deps, Error> {
         Ok(Deps {
-            requires: flatten_constraints(self.requires, "deps.requires")?,
-            provides: flatten_provides(self.provides)?,
-            conflicts: flatten_constraints(self.conflicts, "deps.conflicts")?,
+            requires: flatten(self.requires, "deps.requires", |c| c)?,
+            provides: flatten(self.provides, "deps.provides", |a| ProvideAttrs { abi: a.abi })?,
+            conflicts: flatten(self.conflicts, "deps.conflicts", |c| c)?,
         })
     }
 }
 
-fn flatten_constraints(
-    raw: BTreeMap<String, BTreeMap<String, String>>,
+fn flatten<V, W>(
+    raw: BTreeMap<String, BTreeMap<String, V>>,
     context: &str,
-) -> Result<BTreeMap<Capability, String>, Error> {
+    value: impl Fn(V) -> W,
+) -> Result<BTreeMap<Capability, W>, Error> {
     let mut out = BTreeMap::new();
     for (ns, inner) in raw {
-        let namespace = Namespace::new(ns.clone())?;
-        for (name, constraint) in inner {
-            validate::check_capability_name(context, &ns, &name)?;
-            out.insert(Capability::new(namespace.clone(), name), constraint);
-        }
-    }
-    Ok(out)
-}
-
-fn flatten_provides(
-    raw: BTreeMap<String, BTreeMap<String, RawProvide>>,
-) -> Result<BTreeMap<Capability, ProvideAttrs>, Error> {
-    let mut out = BTreeMap::new();
-    for (ns, inner) in raw {
-        let namespace = Namespace::new(ns.clone())?;
-        for (name, attrs) in inner {
-            validate::check_capability_name("deps.provides", &ns, &name)?;
-            out.insert(
-                Capability::new(namespace.clone(), name),
-                ProvideAttrs { abi: attrs.abi },
-            );
+        let namespace = Namespace::new(ns)?;
+        for (name, v) in inner {
+            validate::check_capability_name(context, namespace.as_str(), &name)?;
+            out.insert(Capability::new(namespace.clone(), name), value(v));
         }
     }
     Ok(out)
