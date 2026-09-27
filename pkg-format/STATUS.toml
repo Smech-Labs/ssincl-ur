@@ -33,12 +33,13 @@ other five are head.rs scanner boundaries no input can reach.
     half; proptest is a new dev-dependency).
   - Cleanups SIM-2..7, doc essays cut (FIX-7), duplicate dev-deps dropped
     (FIX-8).
+  - Docs follow: design/format.md states the path rules and the SPDX
+    length cap; the component doc describes `contents` as the review
+    listing (FIX-3) and ticks the coverage/mutation box; foundations.md
+    notes format_mode is private again.
 
 Deferred, outside this lane:
 
-  - docs/components/pkg-format.md misdescribes `pub mod contents` (FIX-3),
-    and foundations.md still says the web views call format_mode, now
-    private.
   - dispatch-web: build_contents_view_filtered(.., release: u32) -> String,
     dropping the Option, the title and the None arm (SIM-2).
   - test-fuzz: a round-trip oracle in the parse harness (TST-2), a
