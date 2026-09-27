@@ -1179,12 +1179,8 @@ impl Repo {
     /// One-time migration of a repo that predates the current/archive split:
     /// `targets.json` still carries every pkg-meta ever published and pins no
     /// `archive.json`. Writes an archive holding exactly those `pkgs/` entries
-    /// and hash-pins it, leaving every entry in `targets.json` where it is, so
-    /// each reader of the current set sees the keys it saw before.
-    ///
-    /// Not a [`roll_tuf_metadata`]: that roll folds `targets.json` into the
-    /// archive and rebuilds the current set from the pins, and a pre-split repo
-    /// has no pins file, so the set it rebuilt would be empty. What this buys is
+    /// and hash-pins it, and moves the same keys to `current.json`, so each
+    /// reader of the current set sees the keys it saw before. What this buys is
     /// an archive [`Repo::retract_package_nvra`] can match against.
     ///
     /// Done is judged by the pin, not the file, so a run interrupted between
@@ -1886,30 +1882,37 @@ fn current_hashes(current: &BTreeMap<String, TargetFile>) -> BTreeMap<String, St
 }
 
 /// Read the current pins from `provisional_pins.json` on disk as
-/// `name -> (version, release)`. Used to derive the current set on a roll that
-/// carries no explicit `PinSet` (a plain pkg-meta publish). Absent / malformed
-/// -> empty (no current pkg-meta targets until pins land).
-fn read_disk_pins(root: &Path) -> BTreeMap<String, (String, u64)> {
+/// `name -> (version, release)`, for a roll that carries no explicit
+/// `PinSet`. `None` when the file is absent; a file that is there but does not
+/// parse is an error, not an empty pin set.
+fn read_disk_pins(root: &Path) -> Result<Option<BTreeMap<String, (String, u64)>>, Error> {
+    let path = root.join(PROVISIONAL_PINS_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(Error::Io { path, source }),
+    };
+    let malformed = |message: String| Error::TufFormat {
+        path: path.clone(),
+        message,
+    };
+    let doc: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| malformed(e.to_string()))?;
+    let pins = doc
+        .get("pins")
+        .and_then(|p| p.as_object())
+        .ok_or_else(|| malformed("no \"pins\" object".into()))?;
     let mut out = BTreeMap::new();
-    let Ok(bytes) = std::fs::read(root.join(PROVISIONAL_PINS_FILE)) else {
-        return out;
-    };
-    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return out;
-    };
-    let Some(pins) = doc.get("pins").and_then(|p| p.as_object()) else {
-        return out;
-    };
     for (name, entry) in pins {
         let (Some(v), Some(r)) = (
             entry.get("version").and_then(|x| x.as_str()),
             entry.get("release").and_then(|x| x.as_u64()),
         ) else {
-            continue;
+            return Err(malformed(format!("pin {name:?} has no version and release")));
         };
         out.insert(name.clone(), (v.to_string(), r));
     }
-    out
+    Ok(Some(out))
 }
 
 /// The current pkg-meta target set = every `archive` entry whose parsed key
@@ -2209,7 +2212,8 @@ fn roll_tuf_metadata(
     // lives elsewhere, and the index would then carry nothing over: every
     // manifest would be re-read on every roll, and one whose pkg-meta is gone
     // from disk would silently drop out of the index.
-    let previous_current = current_hashes(&load_current(root, &targets)?);
+    let previous = load_current(root, &targets)?;
+    let previous_current = current_hashes(&previous);
     let existing_pkgs: Vec<String> = targets
         .targets
         .keys()
@@ -2240,8 +2244,8 @@ fn roll_tuf_metadata(
     // one (a pins reconcile), else the last-published pins on disk (a plain
     // pkg-meta publish keeps the current set consistent with the standing pins).
     let pin_map = match pins {
-        Some(p) => pinset_to_map(p),
-        None => read_disk_pins(root),
+        Some(p) => Some(pinset_to_map(p)),
+        None => read_disk_pins(root)?,
     };
 
     // Record the current-version pointer as a hash-pinned target when supplied.
@@ -2255,7 +2259,12 @@ fn roll_tuf_metadata(
     // targets.json into the archive and nothing puts them back, so the first
     // roll under this code is what drops the transitional duplicates and takes
     // targets.json from 4.25 MiB to its handful of metadata entries.
-    let current = current_targets_from_pins(&archive, &pin_map);
+    // No pins at all (a backfilled pre-split repo) carries the set forward;
+    // rebuilding it from nothing would publish an empty repo.
+    let current = match &pin_map {
+        Some(m) => current_targets_from_pins(&archive, m),
+        None => previous,
+    };
 
     // archive.json is a single cold target inside the signed targets.json, so
     // it inherits integrity + freshness from the roll.

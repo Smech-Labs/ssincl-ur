@@ -368,3 +368,43 @@ fn retract_matches_nothing_before_the_backfill_and_works_after_it() {
     assert!(archive["targets"].get(OLD).is_none());
     f.verify_chain();
 }
+
+/// Drop the pins file and its target, as on the live Buildroot-1.5.
+fn without_pins(f: &Fx) {
+    let meta = f.repo.root().join("metadata");
+    let mut targets = f.targets();
+    targets.targets.remove(repo_server::PROVISIONAL_PINS_FILE);
+    std::fs::remove_file(f.repo.root().join(repo_server::PROVISIONAL_PINS_FILE)).unwrap();
+    reseal(&meta, &f.signer, targets);
+}
+
+// A backfilled repo has no pins, so its current set is only what the backfill
+// moved to current.json; a later pins-less roll must carry it, not empty it.
+#[test]
+fn a_pins_less_roll_after_the_backfill_keeps_the_current_set() {
+    let f = pre_split();
+    without_pins(&f);
+    f.repo.backfill_archive(&f.signer, false).unwrap();
+    let backfilled = f.current();
+    assert_eq!(backfilled.len(), 2);
+
+    let sets = pkg_set::SetsJson::default();
+    assert!(f.repo.publish_sets(&sets, &f.signer).unwrap());
+    assert_eq!(f.current(), backfilled);
+    f.verify_chain();
+}
+
+#[test]
+fn a_pins_file_that_does_not_parse_fails_the_roll() {
+    let f = pre_split();
+    f.repo.backfill_archive(&f.signer, false).unwrap();
+    std::fs::write(f.repo.root().join(repo_server::PROVISIONAL_PINS_FILE), b"{\"pins\":").unwrap();
+    let before = f.meta("targets.json");
+
+    let err = f
+        .repo
+        .publish_sets(&pkg_set::SetsJson::default(), &f.signer)
+        .unwrap_err();
+    assert!(matches!(err, repo_server::Error::TufFormat { .. }), "{err:?}");
+    assert_eq!(f.meta("targets.json"), before);
+}
