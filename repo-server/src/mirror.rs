@@ -221,7 +221,7 @@ impl Mirror {
     pub fn run(&self, force: bool) -> Result<Pushed, MirrorError> {
         let began = Instant::now();
         self.say(began, format_args!("push to {} ({} streams)", self.dst, self.streams));
-        let _lock = self.lock()?;
+        let lock = self.lock()?;
         let now = SystemTime::now();
         let ts_path = self.src.join("metadata/timestamp.json");
         let ts_sha = sha256_hex(&std::fs::read(&ts_path).map_err(io(&ts_path))?);
@@ -233,7 +233,7 @@ impl Mirror {
         }
 
         let step = Instant::now();
-        let chain = self.freeze()?;
+        let chain = self.freeze(&lock)?;
         self.say(
             began,
             format_args!(
@@ -318,8 +318,9 @@ impl Mirror {
     }
 
     /// Step 1: read `timestamp.json`, check the chain it pins, and copy that
-    /// chain aside. Reads the source only; safe to run any time.
-    pub fn freeze(&self) -> Result<FrozenChain, MirrorError> {
+    /// chain aside. Rewrites `<key>.staging`, which a running push reads until
+    /// its flip, so it takes the push lock as proof the caller holds it.
+    pub fn freeze(&self, _held: &PushLock) -> Result<FrozenChain, MirrorError> {
         let meta = self.src.join("metadata");
         let read = |name: &str| {
             let p = meta.join(name);

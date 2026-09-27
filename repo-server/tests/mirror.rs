@@ -238,7 +238,7 @@ fn a_destination_missing_a_payload_is_not_flipped() {
     let before = f.dst_timestamp();
 
     publish(&f.repo, &f.signer, "xz", "5.6");
-    let chain = f.mirror.freeze().unwrap();
+    let chain = f.mirror.freeze(&f.mirror.lock().unwrap()).unwrap();
     f.mirror.push_content(&chain, false).unwrap();
     let blob = chain.content.iter().find(|p| p.starts_with("data/")).unwrap();
     let lost = chain
@@ -264,7 +264,7 @@ fn a_destination_missing_a_payload_is_not_flipped() {
 fn a_tampered_destination_metadata_file_is_caught_by_checksum() {
     let f = fixture();
     publish(&f.repo, &f.signer, "zlib", "1.3");
-    let chain = f.mirror.freeze().unwrap();
+    let chain = f.mirror.freeze(&f.mirror.lock().unwrap()).unwrap();
     f.mirror.push_content(&chain, false).unwrap();
     let name = chain.write_once.iter().find(|n| n.ends_with(".targets.json")).unwrap();
     let path = f.dst.join("metadata").join(name);
@@ -363,7 +363,7 @@ fn a_root_file_declaring_another_version_is_refused() {
 fn a_dry_run_writes_nothing() {
     let f = fixture();
     publish(&f.repo, &f.signer, "zlib", "1.3");
-    let chain = f.mirror.freeze().unwrap();
+    let chain = f.mirror.freeze(&f.mirror.lock().unwrap()).unwrap();
     let sent = f.mirror.push_content(&chain, true).unwrap();
     assert!(sent > 0);
     f.mirror.delete(&chain, SystemTime::now(), true).unwrap();
@@ -385,7 +385,7 @@ fn an_unrolled_repo_is_skipped_until_forced() {
 
     // Nothing rolled: the scheduled run does not touch the destination, so
     // it cannot notice a payload that went missing there either.
-    let chain = f.mirror.freeze().unwrap();
+    let chain = f.mirror.freeze(&f.mirror.lock().unwrap()).unwrap();
     let blob = chain.content.iter().find(|p| p.starts_with("data/")).unwrap();
     std::fs::remove_file(f.dst.join(blob)).unwrap();
     assert!(matches!(f.mirror.run(false).unwrap(), Pushed::Unchanged));
@@ -497,7 +497,7 @@ fn the_destination_is_world_readable_whatever_the_source_modes() {
     check(&f);
 
     // Files already on the destination with the wrong mode are corrected.
-    let blob = f.dst.join(f.mirror.freeze().unwrap().content.iter().find(|p| p.starts_with("data/")).unwrap());
+    let blob = f.dst.join(f.mirror.freeze(&f.mirror.lock().unwrap()).unwrap().content.iter().find(|p| p.starts_with("data/")).unwrap());
     set_mode(&blob, 0o600);
     set_mode(blob.parent().unwrap(), 0o700);
     flipped(f.mirror.run(true).unwrap());
@@ -552,7 +552,7 @@ fn a_current_destination_sends_no_content_at_all() {
     publish(&f.repo, &f.signer, "zlib", "1.3");
     flipped(f.mirror.run(false).unwrap());
 
-    let chain = f.mirror.freeze().unwrap();
+    let chain = f.mirror.freeze(&f.mirror.lock().unwrap()).unwrap();
     assert_eq!(f.mirror.push_content(&chain, false).unwrap(), 0, "resent content");
     // And a mode broken on the destination is still work the plan finds.
     let blob = chain.content.iter().find(|p| p.starts_with("data/")).unwrap();
@@ -573,4 +573,36 @@ fn a_push_reports_each_step() {
     };
     flipped(loud.run(false).unwrap());
     assert!(matches!(loud.run(false).unwrap(), Pushed::Unchanged));
+}
+
+// A dry run restages <key>.staging, which a running push reads until its flip,
+// so it has to wait for the push lock rather than restage under the push.
+#[test]
+fn a_dry_run_waits_for_a_push_in_flight() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    let base = f.dst.parent().unwrap();
+    let held = f.mirror.lock().unwrap();
+
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_dispatch-repo-mirror"))
+        .arg("--dry-run")
+        .arg("--state-dir")
+        .arg(&f.mirror.state_dir)
+        .arg(base)
+        .arg(format!("{}=Common", f.src.display()))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let still_waiting = child.try_wait().unwrap().is_none();
+    let staged = std::fs::read_dir(&f.mirror.state_dir)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().ends_with(".staging"));
+    drop(held);
+    let status = child.wait().unwrap();
+
+    assert!(still_waiting, "the dry run did not wait for the lock");
+    assert!(!staged, "the dry run restaged under a held lock");
+    assert!(status.success());
 }

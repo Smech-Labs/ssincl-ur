@@ -155,7 +155,9 @@ fn run() -> Result<(), String> {
     for m in &mirrors {
         let label = m.src.display();
         if dry_run {
-            let chain = m.freeze().map_err(|e| format!("{label}: {e}"))?;
+            // Waits out a running push: freeze restages what that push reads.
+            let lock = m.lock().map_err(|e| format!("{label}: {e}"))?;
+            let chain = m.freeze(&lock).map_err(|e| format!("{label}: {e}"))?;
             let sent = m.push_content(&chain, true).map_err(|e| format!("{label}: {e}"))?;
             let del = m
                 .delete(&chain, SystemTime::now(), true)
