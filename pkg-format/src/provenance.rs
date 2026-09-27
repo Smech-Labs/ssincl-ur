@@ -59,41 +59,19 @@ pub struct OutputRef {
     pub payload_sha256: String,
 }
 
-/// One upstream source archive this build consumed (schema 3), pinned by
-/// content hash. The `sha256` is the recipe `[[source]].sha256` and doubles
-/// as the content address of the published `sources/<sha>` blob, so a
-/// consumer resolving a package's provenance can fetch the exact source it
-/// was built from (offline repro, GPL corresponding-source). `name` is the
-/// recipe's logical source name (e.g. `main`). Only remote-fetched sources
-/// appear here; in-tree recipe files are not published to `sources/`.
-///
-/// `spdx` is the built package's license expression, carried here so the
-/// source store's GC can classify a source's retention window (copyleft ->
-/// long, else -> short) even after every package built from it is gone (see
-/// `docs/design/repo.md` "Sources tree"). Empty on records that predate the
-/// field; a classifier treats empty/unparseable as the short (non-copyleft)
-/// window.
+/// One remote upstream source archive this build consumed (schema 3);
+/// `sha256` is also the address of the published `sources/<sha>` blob.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceEntry {
     pub name: String,
     pub sha256: String,
-    ///
-    /// Skip-serialized when empty, for the reason [`Header::published`]
-    /// documents: a schema-3 record written before this field existed has no
-    /// such line, and re-serializing one into it breaks the byte equality
-    /// `verify` requires. Empty already means "absent" here -- the GC
-    /// classifier reads empty and unparseable alike as the short window.
+    /// The package's license, so the source GC can pick a retention window
+    /// after every package built from it is gone. Skipped when empty for the
+    /// reason on [`Header::published`].
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub spdx: String,
-    /// Schema 4: pin-time upstream signature attestation for this source.
-    /// Set only when designer verified this source's detached signature
-    /// against its `upstream-key.asc` at pin time (the fact is carried to
-    /// the dispatcher on the build job, out of designer's journal). The
-    /// build path never re-verifies -- re-checking a signature reads the
-    /// wall clock for key expiry and would break hermetic offline rebuild.
-    /// All three fields skip-serialize when empty/absent, so a source with
-    /// no attestation -- and every schema<4 record -- keeps byte-identical
-    /// canonical bytes (the record is signed, so this must hold). See
+    /// Schema 4: designer's pin-time signature check; never re-verified at
+    /// build, since key expiry reads the wall clock. See
     /// docs/design/upstream-signature-attestation.md.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub verified_by: String,
@@ -130,54 +108,22 @@ pub struct Header {
     pub registry_sha: String,
     pub buildroot_repo: String,
     pub source_date_epoch: u64,
-    /// Wall-clock publish time (unix epoch seconds) -- distinct from
-    /// `source_date_epoch`, which is the canonical/artificial epoch pinned for
-    /// reproducibility. This is the real time the build was published, the
-    /// anchor the source-store GC uses to age a retracted build's sources out
-    /// of the retention window. Zero on records that predate the field (GC
-    /// falls back to the record blob's mtime).
-    ///
-    /// Skip-serialized when zero, which is what makes a record written before
-    /// this field existed round-trip. `pkg provenance verify` re-serializes a
-    /// parsed record and requires byte equality with the stored blob, because
-    /// the signature covers the re-serialization; without the skip, every such
-    /// record gains a `published = 0` line it never had and fails that check,
-    /// closed, unverifiable. Zero is not a publish time anyway -- it means
-    /// "absent". `SourceEntry::spdx` had the identical defect and the
-    /// identical fix; any field added here needs the same guard.
+    /// Wall-clock publish time, the source GC's age anchor. Skip-serialized
+    /// at zero so records predating the field re-serialize byte-identically
+    /// for verify; every field added here needs the same guard.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub published: u64,
     pub env_fingerprint: String,
     pub winning_probe: String,
-    /// Schema 6: the tool tree that produced this record (`ur`). A stable
-    /// identifier, not a version -- it names the producing implementation so a
-    /// record from some other builder is distinguishable at a glance.
+    /// Schema 6: the producing tool tree (`ur`), an identifier, not a version.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub builder: String,
-    /// Schema 6: that tool tree's version -- `version_stamp::VERSION`, the
-    /// release tag or `git describe` of the workspace that built this.
-    /// `env_fingerprint` hashes pkg-build's canonical base env but not
-    /// pkg-build itself, so without this the builder's own code is the one
-    /// input present in every build that the record does not name. Diagnostic,
-    /// not a replay gate: an operator reading a divergence uses it to tell tool
-    /// skew from a genuine reproducibility failure, and `sbom-core` projects it
-    /// into the per-component tool name/version the CISA minimum elements want.
+    /// Schema 6: `version_stamp::VERSION`, the one input `env_fingerprint`
+    /// does not cover. Diagnostic, not a replay gate.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub builder_version: String,
-    /// Schema 6: sha256 (bare hex) of the `probes.toml` flag policy this build
-    /// ran under -- `ProbePolicy::fingerprint()`. The policy file is per-distro
-    /// and deliberately not in version control, so unlike the recipe and the
-    /// sources there is no external record of what it said; the text is
-    /// published content-addressed under `policies/<sha>` so this pins bytes a
-    /// consumer can actually fetch rather than a hash they can only compare.
-    ///
-    /// Schema 7 pins every policy, the compiled-in default included. Schema 6
-    /// left this empty for a builtin-equal policy on the grounds that its text
-    /// was in version control at the recorded `builder_version`; that only held
-    /// while `builder_version` named a rebuildable tree, and the default itself
-    /// is not fixed -- a flag *reorder* alone changes `DW_AT_producer` and
-    /// breaks byte equality. Empty is therefore legacy: the schema-6 meaning on
-    /// a schema 1-6 record, and impossible on schema 7.
+    /// `ProbePolicy::fingerprint()`, published under `policies/<sha>` since
+    /// the policy is not in version control. Empty only before schema 7.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub probe_policy_sha256: String,
 }

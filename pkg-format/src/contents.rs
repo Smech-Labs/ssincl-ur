@@ -234,11 +234,6 @@ fn join_constraints(m: &std::collections::BTreeMap<crate::Capability, String>) -
 /// file-entry renderer for both the review TUI and the web contents
 /// views; consumers must not carry their own copy.
 pub fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String {
-    // Show `uid:gid` (numeric, `ls -ln` form) from the FileEntry.
-    // The captured values reflect the staging tree's actual inode
-    // ownership; today the install-phase userns is single-range so
-    // every entry is "0:0", but the renderer reads what's in
-    // pkg-meta rather than hardcoding any assumption.
     let subpkg = shown(subpkg);
     match e {
         FileEntry::Regular(r) => format!(

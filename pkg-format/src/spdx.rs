@@ -1,7 +1,7 @@
 //! SPDX license expressions: the syntax check the manifest parser runs, and
 //! the parsed form a consumer evaluates.
 //!
-//! [`check`] and [`parse`] accept exactly the same language -- `check` is
+//! `check` and [`parse`] accept exactly the same language -- `check` is
 //! `parse` with the tree dropped. Acceptance is deliberately lenient about id
 //! *spelling* (no SPDX-list membership test, see `docs/design/format.md`) and
 //! must stay that way: a consumer that rejected an expression the autobuilder

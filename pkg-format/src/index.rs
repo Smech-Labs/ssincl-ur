@@ -43,23 +43,8 @@ pub const VERSION: u16 = 1;
 /// Length of the trailing digest over the compressed body.
 const DIGEST: usize = 32;
 
-/// zstd level, fixed because the bytes are hash-pinned: two publishers
-/// compressing the same set differently would produce two hashes for one
-/// index.
-///
-/// Measured over Common's 19,329-manifest current set (21.43 MiB stored):
-///
-/// ```text
-/// -1    2.74 MiB   encode 0.02s
-/// -3    2.84 MiB   encode 0.04s
-/// -9    2.86 MiB   encode 0.12s
-/// -19   2.50 MiB   encode 2.86s
-/// ```
-///
-/// The shape of the data does the compressing, not the level. 19 buys 0.34
-/// MiB for 2.8 seconds on every roll, and a repo rolls on every publish, so
-/// the default wins: a third of a megabyte across a fleet is not worth three
-/// seconds per publish on the publisher.
+/// Fixed, since the bytes are hash-pinned. On Common, 19 saves 0.34 MiB of
+/// 2.84 for 2.8 s on every publish.
 const ZSTD_LEVEL: i32 = 3;
 
 /// The file entries a resolution index keeps.

@@ -94,51 +94,30 @@ impl Namespace {
         Namespace("package".to_string())
     }
 
-    /// The script-interpreter namespace (shebang autodep). Requires-only:
-    /// resolution matches the interpreter against shipped file manifests,
-    /// so there is no `provides` side. See docs/design/autobuilder.md.
+    /// Shebang autodep; requires-only, satisfied by shipped files.
     pub fn interp() -> Self {
         Namespace("interp".to_string())
     }
 
-    /// The compiled Rust crate namespace. A crate package provides
-    /// `rustlib:<crate>` with an `abi` attribute carrying rustc's metadata
-    /// hash; a consumer requires it at that exact hash. Build-provenance
-    /// only -- honored by the build closure, skipped by the install
-    /// resolver. See docs/design/rustlib-capability.md.
+    /// Compiled Rust crates at rustc's metadata hash; build-only. See
+    /// docs/design/rustlib-capability.md.
     pub fn rustlib() -> Self {
         Namespace("rustlib".to_string())
     }
 
-    /// The perl module-ABI namespace. The capability is the interpreter
-    /// version scoping `@INC`: the package shipping `/usr/lib/perl5/<V>/`
-    /// provides `perlapi:<V>`, and one installing under `site_perl/<V>` or
-    /// `vendor_perl/<V>` requires it. Build-provenance only -- honored by
-    /// the build closure, skipped by the install resolver. Named after
-    /// Debian's `perlapi-<version>` virtual package.
-    /// See docs/design/abi-rebuild.md.
+    /// The perl version scoping `@INC`, after Debian's `perlapi-<version>`;
+    /// build-only. See docs/design/abi-rebuild.md.
     pub fn perlapi() -> Self {
         Namespace("perlapi".to_string())
     }
 
-    /// The perl module namespace: one capability per loadable module, named
-    /// as perl names it (`perl:XML::Parser::Expat`). The package shipping
-    /// `<tree>/XML/Parser/Expat.pm` provides it; a package whose shipped
-    /// source says `use XML::Parser::Expat` requires it.
-    ///
-    /// Distinct from [`perlapi`](Self::perlapi), which is one capability per
-    /// *interpreter* and exists to seed rebuilds. This is a real runtime
-    /// edge -- a pure-perl module leaves no ELF and no shebang, so without
-    /// it a module's dependencies are invisible to every other generator --
-    /// and it resolves in every mode, unlike the build-provenance set.
+    /// One per perl module; a runtime edge, since a pure-perl module leaves
+    /// no ELF and no shebang for any other generator to see.
     pub fn perl() -> Self {
         Namespace("perl".to_string())
     }
 
-    /// The pkg-config module namespace. A package ships a `<module>.pc` under
-    /// a pkgconfig dir and provides `pkgconfig:<module>`; a `-sys` crate build
-    /// requires it (build-provenance -- the buildroot stages the provider's
-    /// `dev`, the install resolver skips it). See docs/design (SYS-SYSTEMDEPS).
+    /// pkg-config modules, required by `-sys` crate builds; build-only.
     pub fn pkgconfig() -> Self {
         Namespace("pkgconfig".to_string())
     }
@@ -175,33 +154,27 @@ impl Capability {
         Capability::new(Namespace::package(), name)
     }
 
-    /// A capability in the script-interpreter namespace. `name` is either
-    /// an absolute path (`/usr/bin/perl`) or a bare basename (`perl`, the
-    /// `#!/usr/bin/env` indirection).
+    /// `name` is an absolute path or a bare `#!/usr/bin/env` basename.
     pub fn interp(name: impl Into<String>) -> Self {
         Capability::new(Namespace::interp(), name)
     }
 
-    /// A capability in the compiled Rust crate namespace. `name` is the
-    /// crate name; the metadata hash lives in the provide's `ProvideAttrs.abi`.
+    /// See [`Namespace::rustlib`]; the hash is in `ProvideAttrs.abi`.
     pub fn rustlib(name: impl Into<String>) -> Self {
         Capability::new(Namespace::rustlib(), name)
     }
 
-    /// A capability in the pkg-config module namespace. `name` is the module
-    /// (a `.pc` basename without the extension, e.g. `glib-2.0`).
+    /// See [`Namespace::pkgconfig`].
     pub fn pkgconfig(name: impl Into<String>) -> Self {
         Capability::new(Namespace::pkgconfig(), name)
     }
 
-    /// A capability in the perl module-ABI namespace. `name` is the perl
-    /// version scoping `@INC` (`5.44.0`), lifted from the install path.
+    /// See [`Namespace::perlapi`].
     pub fn perlapi(name: impl Into<String>) -> Self {
         Capability::new(Namespace::perlapi(), name)
     }
 
-    /// A capability in the perl module namespace. `name` is the module as
-    /// perl spells it (`File::ShareDir`), not a path.
+    /// See [`Namespace::perl`].
     pub fn perl(name: impl Into<String>) -> Self {
         Capability::new(Namespace::perl(), name)
     }
@@ -277,23 +250,8 @@ impl FileEntry {
     }
 }
 
-/// Regular file entry: path, octal mode, sha256 over the file's
-/// contents in the payload, size, owning uid/gid, and an optional
-/// ELF build-id.
-///
-/// `uid` and `gid` are numeric (resolved at staging time against
-/// the assembled sysroot's `sysusers.d` registry). Default `0` is
-/// accurate today: pkg-sandbox's install phase maps the operator
-/// to namespace-root only, so every file in the staging tree is
-/// `0:0`. When pkg-sandbox grows multi-range uid maps (driven by
-/// `sysusers`-style recipes), staging captures the real values
-/// from inode and they land here verbatim.
-///
-/// `build_id` is the lowercase-hex GNU build-id read from the ELF
-/// `.note.gnu.build-id` note, `None` for non-ELF files or ELF
-/// without the note. Unlike uid/gid it is not defaulted on the
-/// wire -- the canonical writer emits the key only when present.
-/// See `docs/design/debuginfo.md`.
+/// A regular file; `build_id` is the ELF GNU build-id, emitted only when
+/// present (see `docs/design/debuginfo.md`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegularFile {
     pub path: String,
