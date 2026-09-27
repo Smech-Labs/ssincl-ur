@@ -65,8 +65,12 @@ pub enum Error {
     #[error("tuf: {0}")]
     Tuf(String),
 
-    #[error("signer keyid {keyid} is not enrolled for the targets role in 1.root.json; refusing to write metadata the repo's trust root cannot verify")]
-    SignerNotEnrolled { keyid: String },
+    #[error("signer keyid {keyid} is not enrolled for the {role} role in root v{root_version}; refusing to write metadata the repo's trust root cannot verify")]
+    SignerNotEnrolled {
+        keyid: String,
+        role: &'static str,
+        root_version: u64,
+    },
 
     #[error("malformed TUF metadata at {path}: {message}")]
     TufFormat { path: PathBuf, message: String },

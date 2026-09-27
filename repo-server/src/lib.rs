@@ -797,6 +797,9 @@ impl Repo {
         // before pass 3/4 reference it. The pass-4 TUF roll runs under
         // this same lock (roll_tuf_metadata assumes the caller holds it).
         let _lock = lock_repo(root)?;
+        if let Some(signer) = signer {
+            ensure_signer_enrolled_if_rooted(root, signer)?;
+        }
 
         for item in items {
             check_item_components(item)?;
@@ -917,6 +920,7 @@ impl Repo {
             return Err(Error::TufMetadataMissing { path: targets_path });
         }
         let _lock = lock_repo(root)?;
+        ensure_signer_enrolled(&meta_dir, signer)?;
         let mut targets =
             read_signed_or_init::<Targets>(&targets_path, |v| Targets::new(v, far_future_expires()))?;
         // The pkg-meta lives in the history index (archive.json); it is ALSO in
@@ -1334,12 +1338,7 @@ impl Repo {
             path: meta_dir.clone(),
             source,
         })?;
-        // On a fresh repo the roll's ensure_root_json enrolls this signer; only
-        // check enrollment once a root already exists (else there is nothing to
-        // check against yet).
-        if meta_dir.join("1.root.json").exists() {
-            ensure_signer_enrolled(&meta_dir, signer)?;
-        }
+        ensure_signer_enrolled_if_rooted(root, signer)?;
         repo_layout::atomic_write(&sets_path, &bytes).map_err(|source| Error::Io {
             path: sets_path.clone(),
             source,
@@ -1377,24 +1376,64 @@ fn custom_has_payload_size(custom: Option<&serde_json::Value>) -> bool {
         .is_some_and(|o| o.contains_key(repo_layout::TARGET_CUSTOM_PAYLOAD_SIZE))
 }
 
+/// The newest trusted root, walked from `1.root.json` the way a client walks
+/// it: each `N.root.json` must verify against its predecessor and declare
+/// version N.
+pub fn latest_trusted_root(meta_dir: &Path) -> Result<Root, Error> {
+    let mut trusted: Option<Root> = None;
+    for n in 1u64.. {
+        let path = meta_dir.join(format!("{n}.root.json"));
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(source) => return Err(Error::Io { path, source }),
+        };
+        let root = pkg_tuf::verify_root(&bytes, trusted.as_ref()).map_err(|e| Error::TufFormat {
+            path: path.clone(),
+            message: e.to_string(),
+        })?;
+        // verify_root checks succession only from hop 2 on.
+        if root.version != n {
+            return Err(Error::TufFormat {
+                path,
+                message: format!("declares version {}", root.version),
+            });
+        }
+        trusted = Some(root);
+    }
+    trusted.ok_or_else(|| Error::TufMetadataMissing {
+        path: meta_dir.join("1.root.json"),
+    })
+}
+
+/// Refuse a signer the newest trusted root does not enroll for every role a
+/// roll re-signs: signing under it would leave the repo unverifiable.
 fn ensure_signer_enrolled(meta_dir: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
-    let root_path = meta_dir.join("1.root.json");
-    let bytes = std::fs::read(&root_path).map_err(|source| Error::Io {
-        path: root_path.clone(),
-        source,
-    })?;
-    let root: Signed<Root> = Signed::parse(&bytes).map_err(Error::tuf)?;
-    let enrolled = root
-        .signed
-        .role(RoleName::Targets)
-        .map_err(Error::tuf)?
-        .keyids
-        .iter()
-        .any(|k| k == signer.keyid());
-    if !enrolled {
-        return Err(Error::SignerNotEnrolled {
-            keyid: signer.keyid().to_string(),
-        });
+    let root = latest_trusted_root(meta_dir)?;
+    for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        let enrolled = root
+            .role(role)
+            .map_err(Error::tuf)?
+            .keyids
+            .iter()
+            .any(|k| k == signer.keyid());
+        if !enrolled {
+            return Err(Error::SignerNotEnrolled {
+                keyid: signer.keyid().to_string(),
+                role: role.as_str(),
+                root_version: root.version,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// [`ensure_signer_enrolled`] once the repo has a root; a fresh repo has
+/// nothing to check against and the roll bootstraps one.
+fn ensure_signer_enrolled_if_rooted(root: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
+    let meta_dir = root.join("metadata");
+    if meta_dir.join("1.root.json").exists() {
+        ensure_signer_enrolled(&meta_dir, signer)?;
     }
     Ok(())
 }

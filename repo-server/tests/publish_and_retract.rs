@@ -1052,3 +1052,96 @@ fn a_retract_whose_roll_fails_keeps_the_pkg_meta() {
     assert!(err.to_string().contains("write-once"), "{err}");
     assert!(canonical_meta_path(tmp.path(), &item).exists());
 }
+
+fn metadata_snapshot(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for sub in ["metadata", "pkgs", "data"] {
+        for e in walkdir(&root.join(sub)) {
+            out.push((e.clone(), std::fs::read(&e).unwrap()));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn walkdir(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walkdir(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+// A dispatcher configured with the wrong seed would otherwise sign a chain the
+// root does not vouch for, and every client of the repo stops verifying it.
+#[test]
+fn publish_and_retract_refuse_a_signer_the_root_does_not_enroll() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let a = fresh_signer();
+    let b = fresh_signer();
+
+    repo.publish_layer(
+        &[build_item("acl", "2.4.0", b"acl")],
+        Some(&pins(&[("acl", "2.4.0", 1)])),
+        Some(&a),
+    )
+    .unwrap();
+    let before = metadata_snapshot(tmp.path());
+
+    let err = repo
+        .publish_layer(
+            &[build_item("attr", "2.5.2", b"attr")],
+            Some(&pins(&[("acl", "2.4.0", 1), ("attr", "2.5.2", 1)])),
+            Some(&b),
+        )
+        .unwrap_err();
+    assert!(matches!(err, repo_server::Error::SignerNotEnrolled { .. }), "{err:?}");
+    let err = repo
+        .retract_package_nvra(&b, "acl", "2.4.0", 1, "x86_64")
+        .unwrap_err();
+    assert!(matches!(err, repo_server::Error::SignerNotEnrolled { .. }), "{err:?}");
+
+    assert!(metadata_snapshot(tmp.path()) == before, "a refused signer wrote something");
+}
+
+// After a rotation the newest root decides, not 1.root.json.
+#[test]
+fn a_rotated_root_enrolls_the_new_key_and_retires_the_old_one() {
+    use pkg_tuf::RoleName;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let a = fresh_signer();
+    let b = fresh_signer();
+
+    repo.publish_layer(&[build_item("acl", "2.4.0", b"acl")], None, Some(&a))
+        .unwrap();
+
+    let mut root = pkg_tuf::Root::new(2, "2099-01-01T00:00:00Z".into());
+    pkg_tuf::enroll(&mut root, RoleName::Root, &a).unwrap();
+    for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut root, role, &b).unwrap();
+    }
+    let signed = a.sign_role(root).unwrap();
+    std::fs::write(
+        tmp.path().join("metadata/2.root.json"),
+        signed.to_json_bytes().unwrap(),
+    )
+    .unwrap();
+
+    let err = repo
+        .publish_layer(&[build_item("attr", "2.5.2", b"attr")], None, Some(&a))
+        .unwrap_err();
+    assert!(
+        matches!(err, repo_server::Error::SignerNotEnrolled { root_version: 2, .. }),
+        "{err:?}"
+    );
+    repo.publish_layer(&[build_item("attr", "2.5.2", b"attr")], None, Some(&b))
+        .unwrap();
+}
