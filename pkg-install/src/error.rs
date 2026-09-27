@@ -23,6 +23,13 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[error("locking {path} for install: {source}")]
+    Lock {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("staging tree at {path}: {source}")]
     Staging {
         path: PathBuf,

@@ -1778,3 +1778,49 @@ fn stale_staging_from_a_crashed_apply_is_discarded() {
     assert!(!rootfs.path().join("usr/bin/stale").exists());
     assert!(!rootfs.path().join(".pkg-install-staging").exists());
 }
+
+/// Two applies against one rootfs share its staging directory, so the
+/// second waits for the first rather than wiping its staged files.
+#[test]
+fn apply_waits_for_another_apply_on_the_same_rootfs() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let content = b"#!/bin/sh\necho hello\n";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let store = MapStore::new();
+    store.insert(manifest.payload.sha256.clone(), payload_bytes);
+    let repo = RepoIndex::from_manifests([manifest]);
+
+    let held = std::fs::File::open(rootfs.path()).unwrap();
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let apply = s.spawn(|| {
+            let mut engine = pkg_install::Engine::open_with(
+                state_root.path(),
+                &repo,
+                &store,
+                rootfs.path().to_path_buf(),
+                proc_dir.path().to_path_buf(),
+            )
+            .unwrap();
+            let plan = engine
+                .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
+                    "hello", "bin",
+                )))])
+                .unwrap();
+            let result = engine.apply(plan);
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            result
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!rootfs.path().join(".pkg-install-staging").exists());
+        drop(held);
+        apply.join().unwrap().unwrap();
+    });
+    assert!(rootfs.path().join("usr/bin/hello").exists());
+}

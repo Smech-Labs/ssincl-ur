@@ -179,6 +179,7 @@ impl<'r, 's> Engine<'r, 's> {
     /// which a process can map an outgoing library or a module can be loaded.
     /// Plan previews; apply verifies.
     pub fn apply_with(&mut self, plan: Plan, opts: ApplyOptions) -> Result<TxResult, Error> {
+        let _lock = lock_rootfs(&self.rootfs)?;
         // Decide on what is true now, not on what the operator reviewed
         // however long ago. The /proc side (mapped libraries, loaded
         // modules) and the on-disk ELF side are both re-read here; the
@@ -911,6 +912,20 @@ fn plan_displacements(
             path.strip_prefix(rootfs_root).unwrap_or(path).display()
         )
     }
+}
+
+/// Serializes applies against one rootfs, which share its staging directory.
+/// The flock is on the rootfs directory itself, so nothing is left in `/`.
+/// Not pkg-state's store lock: `begin_transaction` takes that on its own fd,
+/// and a second flock from this process would wait on itself.
+fn lock_rootfs(rootfs: &Path) -> Result<std::fs::File, Error> {
+    let at = |source| Error::Lock {
+        path: rootfs.to_path_buf(),
+        source,
+    };
+    let dir = std::fs::File::open(rootfs).map_err(at)?;
+    rustix::fs::flock(&dir, rustix::fs::FlockOperation::LockExclusive).map_err(|e| at(e.into()))?;
+    Ok(dir)
 }
 
 /// Wipes the staging directory on Drop, so an early return from the extract
