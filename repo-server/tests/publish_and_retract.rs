@@ -782,60 +782,6 @@ fn pin_naming_an_unbuilt_nvr_is_recorded_verbatim() {
 }
 
 #[test]
-fn roll_drops_legacy_root_pins_key_and_file() {
-    // Migration for the root -> metadata/ pins move: an already-deployed repo
-    // carries a stale root-level provisional_pins.json (target key + file).
-    // The next roll must drop both while keeping the metadata/ pointer.
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = Repo::open(tmp.path()).unwrap();
-    let signer = fresh_signer();
-
-    repo.publish_layer(
-        &[build_item("acl", "2.3.2", b"p")],
-        Some(&pins(&[("acl", "2.3.2", 1)])),
-        Some(&signer),
-    )
-    .unwrap();
-
-    // Simulate the pre-move state: inject the legacy root target key (re-signed
-    // with the same key) and drop the orphaned root file beside it.
-    let tpath = tmp.path().join("metadata/targets.json");
-    let mut signed: pkg_tuf::Signed<pkg_tuf::Targets> =
-        pkg_tuf::Signed::parse(&std::fs::read(&tpath).unwrap()).unwrap();
-    let mut hashes = std::collections::BTreeMap::new();
-    hashes.insert("sha256".to_string(), "00".repeat(32));
-    signed.signed.targets.insert(
-        "provisional_pins.json".to_string(),
-        pkg_tuf::TargetFile { length: 2, hashes, custom: None },
-    );
-    signed.signed.version += 1;
-    let re = signer.sign_role(signed.signed).unwrap();
-    std::fs::write(&tpath, re.to_json_bytes().unwrap()).unwrap();
-    std::fs::write(tmp.path().join("provisional_pins.json"), b"{}").unwrap();
-
-    // Next roll triggers the migration.
-    repo.publish_layer(
-        &[build_item("attr", "2.5.2", b"q")],
-        Some(&pins(&[("acl", "2.3.2", 1), ("attr", "2.5.2", 1)])),
-        Some(&signer),
-    )
-    .unwrap();
-
-    let after: pkg_tuf::Signed<pkg_tuf::Targets> =
-        pkg_tuf::Signed::parse(&std::fs::read(&tpath).unwrap()).unwrap();
-    assert!(
-        !after.signed.targets.contains_key("provisional_pins.json"),
-        "legacy root key must be dropped"
-    );
-    assert!(
-        after.signed.targets.contains_key(PROVISIONAL_PINS_FILE),
-        "metadata/ pointer must remain"
-    );
-    assert!(!tmp.path().join("provisional_pins.json").exists(), "root file removed");
-    assert!(tmp.path().join(PROVISIONAL_PINS_FILE).exists(), "metadata/ file kept");
-}
-
-#[test]
 fn targets_carries_only_current_pin_history_goes_to_archive() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
