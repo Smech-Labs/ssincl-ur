@@ -206,7 +206,13 @@ alone would make writing one a way to promote.
 
 The observable result is all-or-nothing: either every member is in
 canonical and `Promoted`, or the tree and the journal are as they were
-before the flush. The rollback staging directory is removed on
+before the flush. Outside stage mode an approve drives this write itself,
+and the same holds for the approve: when the write fails before a commit
+exists, the approval is taken back in one transaction -- the proposal is
+`pending` again with no decision recorded, the target `Proposed` -- and
+the curator approves again once the cause is fixed. Only a promotion row
+still `committing` keeps the approval, because a commit may exist and the
+startup recovery above owns that case. The rollback staging directory is removed on
 success and left in place on a rollback that itself fails, so a
 double failure is recoverable by hand rather than silently lossy.
 

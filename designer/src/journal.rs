@@ -2594,6 +2594,51 @@ impl Journal {
         ))
     }
 
+    /// Undo [`Journal::accept_proposal_advancing_target`] for a promotion
+    /// that failed before it landed: the same proposal back to `pending`
+    /// with its decision cleared, the target back to `proposed`, so the
+    /// curator's approve can simply be retried. Returns `false`, changing
+    /// nothing, when a promotion for the target is `committing` -- a commit
+    /// may exist, and recovery owns that case -- or when the pair is no
+    /// longer approved + accepted.
+    pub fn undo_acceptance(&self, proposal_id: &ProposalId) -> Result<bool, Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        let target_id: Option<TargetId> = tx
+            .query_row(
+                "SELECT target_id FROM proposals WHERE id = ?1 AND state = 'approved'",
+                params![proposal_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(target_id) = target_id else {
+            return Ok(false);
+        };
+        let committing: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM promotions WHERE target_id = ?1 AND state = 'committing'",
+            params![&target_id],
+            |r| r.get(0),
+        )?;
+        if committing > 0 {
+            return Ok(false);
+        }
+        let now = now_rfc3339();
+        let reverted = tx.execute(
+            "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3 AND state = 'accepted'",
+            params![TargetState::Proposed.as_str(), &now, &target_id],
+        )?;
+        if reverted == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE proposals SET state = ?1, decided_at = NULL, decided_by = NULL, \
+                                  decision_note = NULL \
+             WHERE id = ?2",
+            params![ProposalState::Pending.as_str(), proposal_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Withdraw every still-`pending` proposal for `target_id` inside
     /// an open transaction, stamping `decided_by`/`note`. Returns the
     /// withdrawn ids. Shared by the two supersede paths below; mirrors

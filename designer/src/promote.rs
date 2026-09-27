@@ -402,7 +402,28 @@ pub fn accept_or_flush<'a>(
             commit: None,
         });
     }
-    match try_flush(journal, canonical_root, &target, ctx.git)? {
+    let flush = match try_flush(journal, canonical_root, &target, ctx.git) {
+        Ok(f) => f,
+        // The flush rolled canonical back, so the approval must not stand
+        // alone: a target left accepted in a closure that is not staging
+        // offers no way forward but a hand-crafted flush.
+        Err(e) => {
+            let outcome = match journal.undo_acceptance(proposal_id) {
+                Ok(true) => "nothing was promoted and the approval was not recorded; \
+                             the proposal is pending again"
+                    .to_string(),
+                Ok(false) => "the approval stands: a promotion commit may exist, and \
+                              designer-run's reconcile resolves it"
+                    .to_string(),
+                Err(undo) => format!("the approval stands: taking it back failed ({undo})"),
+            };
+            return Err(Error::ConfigInvalid {
+                field: "promote",
+                reason: format!("{e}; {outcome}"),
+            });
+        }
+    };
+    match flush {
         FlushResult::Staged(reason) => Ok(PromoteOutcome {
             promoted_name: target.name.clone(),
             dest_dir: PathBuf::new(),
@@ -3011,9 +3032,10 @@ mod tests {
         assert!(!canon.join("recipes/zlib").exists(), "nothing was written");
         assert_eq!(
             j.get_target(&tid).unwrap().unwrap().state,
-            TargetState::Accepted,
-            "the acceptance stands; the promotion can be retried"
+            TargetState::Proposed,
+            "the approval is taken back; approving again retries"
         );
+        assert_eq!(j.get_proposal(&pid).unwrap().unwrap().state, ProposalState::Pending);
         assert!(j.promotion_for_target(&tid).unwrap().is_none());
     }
 
@@ -3052,6 +3074,56 @@ mod tests {
         .unwrap_err();
         assert!(format!("{err}").contains("not inside a git repository"), "{err}");
         assert!(!canon.join("recipes/curl").exists(), "nothing was written");
+    }
+
+    #[test]
+    fn a_promotion_that_fails_takes_the_approval_back_and_can_be_retried() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let fx = GitFixture::new();
+        let cand = write_candidate(tmp.path(), "curl");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _, _) = seed_journal(&j, "curl", &cand);
+
+        let err = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Required)),
+        )
+        .unwrap_err();
+        assert!(format!("{err}").contains("the proposal is pending again"), "{err}");
+        let p = j.get_proposal(&pid).unwrap().unwrap();
+        assert_eq!(p.state, ProposalState::Pending);
+        assert!(p.decided_by.is_none() && p.decided_at.is_none());
+        assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Proposed);
+
+        let out = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Auto)),
+        )
+        .unwrap();
+        assert!(out.target_promoted, "the same proposal promotes once the cause is fixed");
+    }
+
+    #[test]
+    fn an_acceptance_with_a_commit_in_flight_is_not_undone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = write_candidate(tmp.path(), "zlib");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _, _) = seed_journal(&j, "zlib", &cand);
+        j.accept_proposal_advancing_target(&pid, "auke", None).unwrap();
+        j.begin_promotions(&[(tid.clone(), pid.clone())], "dev", "0000").unwrap();
+
+        assert!(!j.undo_acceptance(&pid).unwrap());
+        assert_eq!(j.get_proposal(&pid).unwrap().unwrap().state, ProposalState::Approved);
+        assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Accepted);
     }
 
     #[test]
@@ -5286,14 +5358,20 @@ mod tests {
             promote_proposal(&j, &canon, &dep_pid, "auke", None, AbiGate::default()).unwrap_err();
         assert!(format!("{err}").contains("shadow"), "{err}");
 
-        for (name, tid) in [("libxcrypt", &dep_tid), ("perl", &good_tid), ("shadow", &doomed_tid)] {
+        // The consumers keep the acceptances they already had; the
+        // dependency's approve, which drove the failed write, is taken back.
+        for (name, tid, state) in [
+            ("libxcrypt", &dep_tid, TargetState::Proposed),
+            ("perl", &good_tid, TargetState::Accepted),
+            ("shadow", &doomed_tid, TargetState::Accepted),
+        ] {
             assert!(
                 !canon.join("recipes").join(name).exists(),
                 "{name} reached canonical from a set that failed"
             );
             assert_eq!(
                 j.get_target(tid).unwrap().unwrap().state,
-                TargetState::Accepted,
+                state,
                 "{name} advanced from a set that failed"
             );
         }
