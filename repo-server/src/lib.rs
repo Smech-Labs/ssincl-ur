@@ -926,6 +926,7 @@ impl Repo {
         // The current set is current.json's now, so removing it from
         // targets.json no longer removes it from anywhere a client looks.
         let mut current = load_current(root, &targets)?;
+        let previous_current = current_hashes(&current);
 
         let prefix = format!("pkgs/{name}/");
         let suffix = format!("/{version}/{release}/{arch}/pkg-meta");
@@ -980,6 +981,7 @@ impl Repo {
         targets.version = next_version(&targets_path)?;
         targets.expires = far_future_expires();
         sync_current_index(root, &mut targets, &current)?;
+        sync_resolve_index(root, &mut targets, &current, &previous_current)?;
         let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
         let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
         repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
@@ -1853,6 +1855,41 @@ fn sync_current_index(
     Ok(())
 }
 
+/// Rebuild [`RESOLVE_INDEX_FILE`] for `current`, write it, and hash-pin it.
+/// `previous_current` is the set going in (key -> sha256), so unchanged entries
+/// are carried over instead of re-parsed.
+fn sync_resolve_index(
+    root: &Path,
+    targets: &mut Targets,
+    current: &BTreeMap<String, TargetFile>,
+    previous_current: &BTreeMap<String, String>,
+) -> Result<(), Error> {
+    let bytes = build_resolve_index(root, current, previous_current)?;
+    let path = root.join(RESOLVE_INDEX_FILE);
+    repo_layout::atomic_write(&path, &bytes).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let mut hashes = BTreeMap::new();
+    hashes.insert("sha256".to_string(), sha256_hex(&bytes));
+    targets.targets.insert(
+        RESOLVE_INDEX_FILE.to_string(),
+        TargetFile {
+            length: bytes.len() as u64,
+            hashes,
+            custom: None,
+        },
+    );
+    Ok(())
+}
+
+fn current_hashes(current: &BTreeMap<String, TargetFile>) -> BTreeMap<String, String> {
+    current
+        .iter()
+        .filter_map(|(k, tf)| tf.hashes.get("sha256").map(|h| (k.clone(), h.clone())))
+        .collect()
+}
+
 /// Read the current pins from `provisional_pins.json` on disk as
 /// `name -> (version, release)`. Used to derive the current set on a roll that
 /// carries no explicit `PinSet` (a plain pkg-meta publish). Absent / malformed
@@ -2145,10 +2182,7 @@ fn roll_tuf_metadata(
     // lives elsewhere, and the index would then carry nothing over: every
     // manifest would be re-read on every roll, and one whose pkg-meta is gone
     // from disk would silently drop out of the index.
-    let previous_current: BTreeMap<String, String> = load_current(root, &targets)?
-        .into_iter()
-        .filter_map(|(k, tf)| tf.hashes.get("sha256").map(|h| (k, h.clone())))
-        .collect();
+    let previous_current = current_hashes(&load_current(root, &targets)?);
     let existing_pkgs: Vec<String> = targets
         .targets
         .keys()
@@ -2210,23 +2244,7 @@ fn roll_tuf_metadata(
     // targets.json from 4.25 MiB to its handful of metadata entries.
     let current = current_targets_from_pins(&archive, &pin_map);
 
-    // Derive the resolution index from that same current set and hash-pin it.
-    let index_bytes = build_resolve_index(root, &current, &previous_current)?;
-    let index_path = root.join(RESOLVE_INDEX_FILE);
-    repo_layout::atomic_write(&index_path, &index_bytes).map_err(|source| Error::Io {
-        path: index_path.clone(),
-        source,
-    })?;
-    let mut index_hashes = BTreeMap::new();
-    index_hashes.insert("sha256".to_string(), sha256_hex(&index_bytes));
-    targets.targets.insert(
-        RESOLVE_INDEX_FILE.to_string(),
-        TargetFile {
-            length: index_bytes.len() as u64,
-            hashes: index_hashes,
-            custom: None,
-        },
-    );
+    sync_resolve_index(root, &mut targets, &current, &previous_current)?;
 
     // Write archive.json and hash-pin it as a single cold target inside the
     // signed targets.json, so it inherits integrity + freshness from the roll.

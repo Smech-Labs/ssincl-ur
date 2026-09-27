@@ -995,3 +995,30 @@ fn retract_removes_the_entry_from_current_json() {
         "a retracted build must not stay pinned in current.json"
     );
 }
+
+// The index is derived from the current set, so a retract that shrinks the set
+// has to shrink the index with it: a client refuses an index whose entry count
+// disagrees with current.json, and a cold one then has nothing to resolve by.
+#[test]
+fn retract_rebuilds_the_resolve_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    repo.publish_layer(
+        &[build_item("acl", "2.4.0", b"acl"), build_item("attr", "2.5.2", b"attr")],
+        Some(&pins(&[("acl", "2.4.0", 1), ("attr", "2.5.2", 1)])),
+        Some(&signer),
+    )
+    .unwrap();
+    assert_eq!(repo.validate().unwrap().resolve_index.unwrap().entries, 2);
+
+    repo.retract_package_nvra(&signer, "acl", "2.4.0", 1, "x86_64")
+        .unwrap();
+
+    let check = repo.validate().unwrap().resolve_index.unwrap();
+    assert_eq!((check.entries, check.current), (1, 1), "{check:?}");
+    assert!(check.unexpected.is_empty(), "{check:?}");
+    assert!(check.missing.is_empty(), "{check:?}");
+    assert!(check.mismatched.is_empty(), "{check:?}");
+}
