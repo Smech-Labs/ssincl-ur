@@ -237,7 +237,7 @@ fn render_meta_block(m: &Manifest) -> String {
     let spdx = if m.license.spdx.is_empty() {
         "(unset)".to_string()
     } else {
-        m.license.spdx.clone()
+        shown(&m.license.spdx)
     };
     let requires = join_constraints(&m.deps.requires);
     let provides = if m.deps.provides.is_empty() {
@@ -247,8 +247,8 @@ fn render_meta_block(m: &Manifest) -> String {
             .provides
             .iter()
             .map(|(cap, attrs)| match &attrs.abi {
-                Some(abi) => format!("{cap} (abi {abi})"),
-                None => cap.to_string(),
+                Some(abi) => shown(&format!("{cap} (abi {abi})")),
+                None => shown(&cap.to_string()),
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -266,9 +266,9 @@ fn join_constraints(m: &std::collections::BTreeMap<crate::Capability, String>) -
     m.iter()
         .map(|(cap, c)| {
             if c.is_empty() {
-                cap.to_string()
+                shown(&cap.to_string())
             } else {
-                format!("{cap} {c}")
+                shown(&format!("{cap} {c}"))
             }
         })
         .collect::<Vec<_>>()
@@ -286,6 +286,7 @@ pub fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String 
     // ownership; today the install-phase userns is single-range so
     // every entry is "0:0", but the renderer reads what's in
     // pkg-meta rather than hardcoding any assumption.
+    let subpkg = shown(subpkg);
     match e {
         FileEntry::Regular(r) => format!(
             "[{:width$}]  {} {}:{} {:>10}  {}",
@@ -294,7 +295,7 @@ pub fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String 
             r.uid,
             r.gid,
             r.size,
-            r.path,
+            shown(&r.path),
             width = subpkg_width,
         ),
         FileEntry::Directory(d) => format!(
@@ -304,7 +305,7 @@ pub fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String 
             d.uid,
             d.gid,
             "-",
-            d.path,
+            shown(&d.path),
             width = subpkg_width,
         ),
         FileEntry::Symlink(s) => format!(
@@ -314,11 +315,25 @@ pub fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String 
             s.uid,
             s.gid,
             "-",
-            s.path,
-            s.target,
+            shown(&s.path),
+            shown(&s.target),
             width = subpkg_width,
         ),
     }
+}
+
+// A newline or escape sequence in a name would forge or hide rows in the
+// listing a reviewer signs off on, so each one is shown as its escape.
+fn shown(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                c.escape_debug().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// Render a Unix mode word in `drwxrwxrwx` form. The first char
@@ -871,6 +886,42 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let body = build_subpkg_contents_view(tmp.path(), "hello", "bin", "1.0.0", 1);
         assert!(body.contains("no parseable pkg-meta"), "{body}");
         assert!(body.contains("parse "), "{body}");
+    }
+
+    #[test]
+    fn a_control_character_in_a_name_cannot_forge_a_row() {
+        let forged = "/usr/share/doc/x\n[bin]  -rw-r--r-- 0:0         12  /usr/share/doc/README";
+        let r = FileEntry::Regular(crate::RegularFile {
+            path: forged.into(),
+            mode: 0o644,
+            sha256: "00".repeat(32),
+            size: 1,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        });
+        let s = FileEntry::Symlink(crate::SymlinkEntry {
+            path: "/usr/bin/a\u{1b}[2K\rb".into(),
+            target: "t\u{2028}".into(),
+            uid: 0,
+            gid: 0,
+        });
+        let line = render_entry("b\tin", &r, 4);
+        assert!(!line.contains('\n'), "{line}");
+        assert!(line.starts_with("[b\\tin]"), "{line}");
+        assert!(line.ends_with("/usr/share/doc/x\\n[bin]  -rw-r--r-- 0:0         12  /usr/share/doc/README"), "{line}");
+        let line = render_entry("bin", &s, 4);
+        assert!(line.ends_with("/usr/bin/a\\u{1b}[2K\\rb -> t\\u{2028}"), "{line}");
+        assert!(!line.chars().any(char::is_control), "{line}");
+    }
+
+    #[test]
+    fn a_control_character_in_a_capability_is_escaped_in_the_meta_block() {
+        let mut m = crate::parse(minimal_meta("bin", "1.0.0").as_bytes()).unwrap();
+        m.deps.requires.insert(crate::Capability::soname("libx.so\n  forged: yes"), ">=1\x1b".into());
+        let block = render_meta_block(&m);
+        assert_eq!(block.lines().count(), 4, "{block}");
+        assert!(block.contains("soname:libx.so\\n  forged: yes >=1\\u{1b}"), "{block}");
     }
 
     #[test]
