@@ -29,6 +29,10 @@ into a Take around it.
   - Hardlinks: the target must have streamed and verified, in
     verify_only too (F1), and match in mode (F3). A Regular or Symlink
     at "/" is refused on read (F2).
+  - A payload that is not the signed one reports OuterSizeMismatch or
+    OuterSha256Mismatch ahead of the tar/zstd error it caused (not a
+    review item; sofar asked for it). A mid-read I/O failure still
+    reports the I/O error.
   - Error::IoAt { op, path, source } on filesystem failures (F4);
     InvalidManifestPath names the canonical-path rule (F5).
   - Tests: unwind and rollback_error pinned, closing the 09-02
