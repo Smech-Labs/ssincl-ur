@@ -83,6 +83,21 @@ Either way the old entry is deleted before the metadata commit, so every change 
 - A directory landing on a symlink to a directory that is not leaving (`/usr/lib64 -> lib`) is no change: the files install through the link, as they always have.
 - Nothing below a path that changed type is touched afterwards. The post-commit unlink walk and edited-config diversion both skip it, since a symlink there now points somewhere the old manifest never meant.
 
+### Two packages, one path
+
+A package may not quietly replace a file another installed package ships. Before anything extracts, every incoming non-directory path is checked, under its own spelling and through any directory alias on the root (`/usr/lib64 -> lib`), against the packages that stay installed and against the other packages coming in. A collision refuses the transaction with rootfs and state untouched.
+
+- The old side of an upgrade is not a collision, nor is a file moving between subpackages in the same transaction: the owner is leaving.
+- Directories are shared freely; only files and symlinks collide.
+- `--force` replaces the file and records each collision on the result. Both packages then claim the path.
+
+### Edited configuration in `/etc`
+
+Default config belongs in `/usr/share/factory/`, but packages that still ship `/etc` files get a fallback. The format has no config-file flag, so the rule is the `/etc` prefix plus a hash: a file is *edited* when its bytes on disk differ from what the installed package recorded for it, or when no installed package claims the path.
+
+- **Upgrade over an edited file.** The edit stays; the incoming default lands beside it as `<path>.pkgnew`, and the pair is reported. Nothing merges them.
+- **Removal, or an upgrade that stops shipping the path.** An edited file is left in place, now unowned, and reported. An unedited one is removed as usual.
+
 ## Removal: GC-style safety
 
 Refuse to remove a package whose libraries are still referenced. Three classes of "roots":
@@ -109,12 +124,13 @@ What `--force` overrides, across every mutating verb:
 
 - **Resolution.** A dependency nothing provides, a dependency no candidate version satisfies, an explicit `Conflicts` between two members of the closure, a removal an installed dependent still needs. The unsatisfiable edge is dropped and the rest of the closure installs.
 - **Pre-flight GC.** The three reference roots above.
+- **File collisions.** An incoming package shipping a path another package owns ("Two packages, one path").
 
 What it does not override, because these are not safety refusals and forcing them yields nothing coherent: a package the repo does not have, a package the operator named that cannot be placed at all, a `Hold` (release it instead -- a standing operator instruction is not something a later flag should quietly outrank), and malformed metadata.
 
 Two invariants make the flag safe to hand to an operator:
 
-- **Overrides are reported, never silenced.** Everything bypassed is named -- resolution overrides in the plan, before the confirm prompt, so the operator approves the damage instead of discovering it; GC blockers on `TxResult.overridden_blockers`, live at apply time.
+- **Overrides are reported, never silenced.** Everything bypassed is named -- resolution overrides in the plan, before the confirm prompt, so the operator approves the damage instead of discovering it; GC blockers and file collisions on the transaction result, live at apply time.
 - **`--force` never implies `--yes`.** It is the one input that makes an otherwise-quiet command prompt: at `confirm = "dangerous"` and the default `"destructive"`, passing it is itself what triggers the confirmation. Only an explicit `--yes` or `confirm = "none"` waves it through. The flag says you already know; the prompt is where you say so.
 
 ## State store

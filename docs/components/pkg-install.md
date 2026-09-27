@@ -6,11 +6,11 @@
 
 ## Purpose
 
-The transaction engine for install / remove / upgrade. Coordinates resolver output, payload extraction, drop application (sysusers/tmpfiles/preset/factory), trigger invocation, and state commit.
+The transaction engine for install / remove / upgrade. Coordinates resolver output, payload extraction, trigger invocation, and state commit. Drops (sysusers, tmpfiles, preset, factory) are not applied here directly: they take effect through the default trigger ruleset this crate dispatches after commit.
 
 ## Position in architecture
 
-- **Depends on:** pkg-format, pkg-state, pkg-resolve, pkg-gc, pkg-payload, triggers-runner.
+- **Depends on:** pkg-format, pkg-state, pkg-resolve, pkg-gc, pkg-payload, triggers-core, triggers-runner.
 - **Depended on by:** compose-fhs, pkg-cli.
 
 ## Public API surface
@@ -19,18 +19,47 @@ The transaction engine for install / remove / upgrade. Coordinates resolver outp
 pub struct Engine<'r, 's> {
     state: State,
     repo: &'r RepoIndex,
+    manifests: &'r dyn ManifestSource,
     store: &'s dyn PayloadStore,
     rootfs: PathBuf,
     proc_dir: PathBuf,
 }
 
+/// Online: rootfs `/`, proc `/proc`, complete manifests from `repo`.
 pub fn open<'r, 's>(
     state_root: &Path,
     repo: &'r RepoIndex,
     store: &'s dyn PayloadStore,
 ) -> Result<Engine<'r, 's>, Error>;
 
+/// `open`, for a caller that resolved against a head-only index
+/// (`Facet::Resolve`) and fetches complete manifests elsewhere.
+pub fn open_with_manifests<'r, 's>(
+    state_root: &Path,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+    manifests: &'r dyn ManifestSource,
+) -> Result<Engine<'r, 's>, Error>;
+
+/// Where the engine gets a complete manifest (file list included) for a
+/// package it acts on: the canonical hash, payload verification and the
+/// state record all need one, so it never reads a file list off the
+/// resolution index. `None` when it cannot produce the whole manifest,
+/// never a partial one. `RepoIndex` implements it.
+pub trait ManifestSource {
+    fn full(&self, selected: &Selected) -> Option<Cow<'_, Manifest>>;
+}
+
 impl<'r, 's> Engine<'r, 's> {
+    /// Explicit rootfs and proc paths (an alternate root, tests).
+    pub fn open_with(state_root: &Path, repo: &'r RepoIndex,
+        store: &'s dyn PayloadStore, rootfs: PathBuf, proc_dir: PathBuf)
+        -> Result<Self, Error>;
+    /// `open_with` with an explicit `ManifestSource`.
+    pub fn open_full(state_root: &Path, repo: &'r RepoIndex,
+        manifests: &'r dyn ManifestSource, store: &'s dyn PayloadStore,
+        rootfs: PathBuf, proc_dir: PathBuf) -> Result<Self, Error>;
+
     pub fn plan(&self, goals: &[Goal]) -> Result<Plan, Error>;
 
     /// `plan` with resolution knobs. `PlanOptions { force: true }`
@@ -81,8 +110,12 @@ impl Plan {
     /// Intended consumer: the composition backends. compose-core
     /// hands them a Closure, not Goals; re-resolving would risk
     /// drift and invalidate compose-core's signature verification.
-    pub fn from_closure(repo: &RepoIndex, closure: Closure) -> Plan;
+    pub fn from_closure(repo: &RepoIndex, closure: Closure) -> Result<Plan, Error>;
 }
+
+/// The blocker list as operator prose, capped, for an error message or
+/// a confirm prompt.
+pub fn describe_blockers(blockers: &[RemoveBlocker]) -> String;
 
 #[derive(Default)]
 pub struct PlanOptions {
@@ -96,9 +129,9 @@ pub struct PlanOptions {
 
 #[derive(Default)]
 pub struct ApplyOptions {
-    /// Override `Plan.gc_checks` -- proceed even if the GC scan
-    /// flagged removals as unsafe. Bypassed blockers are recorded on
-    /// `TxResult.overridden_blockers`, never silently dropped.
+    /// Proceed past the apply-time GC blockers and file collisions.
+    /// What was bypassed is recorded on `TxResult.overridden_blockers`
+    /// and `TxResult.overridden_conflicts`, never silently dropped.
     pub force: bool,
 
     /// Skip the post-commit trigger dispatch entirely. Metadata
@@ -142,7 +175,30 @@ pub struct TxResult {
     /// Blockers that `apply_with(force=true)` overrode. Empty when
     /// strict `apply` was called or when there were none.
     pub overridden_blockers: Vec<RemoveBlocker>,
+    /// File collisions `apply_with(force=true)` overrode: an incoming
+    /// package replaced a file another package ships.
+    pub overridden_conflicts: Vec<FileConflict>,
+    /// Edited `/etc` files an upgrade kept, each with the `.pkgnew`
+    /// path the incoming default landed at instead.
+    pub pkg_new: Vec<PkgNew>,
+    /// Edited `/etc` files a removal (or an upgrade that stopped
+    /// shipping them) left in place, now unowned.
+    pub config_kept: Vec<PathBuf>,
+    /// Post-commit unlinks that failed for a reason other than the file
+    /// already being gone (EPERM on an immutable file, EROFS). The
+    /// transaction stands; each is an orphan the operator should know of.
+    pub unlink_failures: Vec<UnlinkFailure>,
 }
+
+pub struct PkgNew { pub path: PathBuf, pub pkgnew: PathBuf }
+
+pub struct FileConflict {
+    pub path: String,          // manifest spelling of the incoming entry
+    pub incoming: PackageId,
+    pub owner: PackageId,      // staying package, or another incoming one
+}
+
+pub struct UnlinkFailure { pub path: PathBuf, pub source: std::io::Error }
 
 pub trait PayloadStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>>;
@@ -196,6 +252,31 @@ two-phase-install contract.
   everything below it. A staged directory over a symlink to a directory
   that is not leaving merges through the link. Rationale in
   [`install.md`](../design/install.md) "A path that changes type".
+- **One apply per rootfs at a time.** `apply` takes an exclusive `flock` on
+  the rootfs directory before anything else and holds it until it returns:
+  every apply stages under `<rootfs>/.pkg-install-staging`, and a second
+  one would wipe the first's staged files. It is not pkg-state's store
+  lock, which the commit takes on its own fd. The plan and the engine's
+  installed-state snapshot are still read before the lock.
+- **Every rootfs path resolves inside the root.** Promote, divert and the
+  unlink walk follow directory symlinks with chroot semantics -- an
+  absolute target restarts at rootfs, `..` stops there -- so an alternate
+  root's `etc/ssl/certs -> /etc/pki/tls/certs` never reaches the host.
+  The unlink walk skips a file the post-state ships under either spelling
+  of a directory alias (`/usr/lib64 -> lib`).
+- **A file another package ships is a collision.** Before extraction,
+  apply checks every incoming non-directory path against the staying
+  packages and the other incoming ones, through directory aliases.
+  Without `--force` it returns `Error::FileConflicts`; with it, the
+  collisions land on `TxResult.overridden_conflicts`. Rule in
+  [`install.md`](../design/install.md) "Two packages, one path".
+- **Edited `/etc` files survive.** An upgrade diverts the incoming default
+  to `<path>.pkgnew` (`TxResult.pkg_new`); a removal, or an upgrade that
+  stops shipping the path, leaves the edited file in place
+  (`TxResult.config_kept`). Rule in [`install.md`](../design/install.md)
+  "Edited configuration in `/etc`".
+- **A directory an incoming manifest lists takes its mode**, even when it
+  already exists; unlisted and shared directories keep theirs.
 - Triggers run after commit; trigger failures are surfaced as warnings but don't roll back.
 - `--force` (via `apply_with` + `ApplyOptions { force: true }`) is the only way to override GC blockers; overridden blockers are recorded on `TxResult.overridden_blockers`, never silenced.
 - **`--force` spans both phases.** It is one operator flag with one meaning (["The one override"](../design/install.md)), and the two phases refuse for different reasons: resolution refuses over the dependency graph, apply refuses over live GC state. A caller passing `ApplyOptions { force }` must pass the same `PlanOptions { force }`, or the operator gets a refusal their flag was supposed to cover. Both halves report what they overrode -- `Plan.relaxed` before the prompt, `TxResult.overridden_blockers` after the fact.
@@ -215,14 +296,15 @@ two-phase-install contract.
   left over, nothing lost. A guard test fails when a shape pair has no
   cell. Plus the refusals (rootfs and state untouched) and merge-through
   for a staying and an unowned symlink.
-- **VM integration:** real install/remove/upgrade on a Fedora VM with hand-rolled packages.
+- **Image integration** (ur-test): real install/remove/upgrade on a published image.
 - **Crash recovery:** SIGKILL at every transition point; verify state recovers to a coherent point.
-- **Property-based:** random goal sequences preserve invariants (no orphaned files, no dangling state).
+- **Property-based:** random goal sequences, upgrades and downgrades included, over a shared directory and a directory alias: the whole rootfs equals the installed manifests, and `owner_of` stays consistent.
 
 ## Acceptance criteria for MVP
 
-- [x] End-to-end install of a hand-rolled `.pkg-meta` + `.pkg-data` works on a Fedora VM.
+- [x] End-to-end install of a hand-rolled `.pkg-meta` + `.pkg-data` works on a real system.
 - [x] Remove with GC checks blocks correctly; `--force` overrides.
 - [x] Upgrade preserves invariants; needs-restart reports correctly.
 - [x] Crash mid-transaction recovers cleanly.
-- [x] Coverage >=90%; VM integration in CI.
+- [x] Coverage >=90% (engine.rs 90.1% of lines, 2026-09-27).
+- [ ] Image integration through ur-test (test-vm is retired).
