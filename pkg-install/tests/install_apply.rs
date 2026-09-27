@@ -1739,3 +1739,42 @@ fn upgrade_that_moves_the_module_tree_still_blocks() {
     assert!(msg.contains("kvm_intel"), "names the module: {msg}");
     assert!(rootfs.path().join(old_ko.trim_start_matches('/')).exists());
 }
+
+/// A staging tree left by an apply that was killed mid-extract holds files
+/// no manifest accounts for. The next apply discards it rather than
+/// promoting it alongside its own payload.
+#[test]
+fn stale_staging_from_a_crashed_apply_is_discarded() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let leftover = rootfs.path().join(".pkg-install-staging/usr/bin/stale");
+    std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
+    std::fs::write(&leftover, b"from a killed apply").unwrap();
+
+    let content = b"#!/bin/sh\necho hello\n";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let store = MapStore::new();
+    store.insert(manifest.payload.sha256.clone(), payload_bytes);
+    let repo = RepoIndex::from_manifests([manifest]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
+            "hello", "bin",
+        )))])
+        .unwrap();
+    engine.apply(plan).unwrap();
+
+    assert!(rootfs.path().join("usr/bin/hello").exists());
+    assert!(!rootfs.path().join("usr/bin/stale").exists());
+    assert!(!rootfs.path().join(".pkg-install-staging").exists());
+}
