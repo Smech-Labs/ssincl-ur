@@ -86,6 +86,13 @@ pub enum Error {
         crate::plan::describe_blockers(_0)
     )]
     Blocked(Vec<RemoveBlocker>),
+
+    #[error(
+        "{} file(s) another package ships; use --force to replace:{}",
+        _0.len(),
+        crate::result::describe_conflicts(_0)
+    )]
+    FileConflicts(Vec<crate::FileConflict>),
 }
 
 impl Error {

@@ -218,6 +218,29 @@ impl<'r, 's> Engine<'r, 's> {
             .map(|sel| Ok((sel, full_manifest(manifests, sel)?)))
             .collect::<Result<Vec<_>, Error>>()?;
 
+        let owners = Owners::new(&self.state, &to_remove);
+        // A relabel moves no bytes, so it cannot collide with anything.
+        let relabels: HashSet<&Selected> = plan
+            .closure
+            .upgrade
+            .iter()
+            .filter(|(old, new)| is_relabel(old, new))
+            .map(|(_, new)| new)
+            .collect();
+        let conflicts = self.file_conflicts(
+            incoming
+                .iter()
+                .filter(|(sel, _)| !relabels.contains(sel))
+                .map(|(_, m)| &**m),
+            &owners,
+            &to_remove,
+        );
+        let overridden_conflicts = if conflicts.is_empty() || opts.force {
+            conflicts
+        } else {
+            return Err(Error::FileConflicts(conflicts));
+        };
+
         // Every payload extracts into scratch first and promotes only once
         // the whole closure has been hashed and accepted, so a mismatch on
         // payload N leaves payloads 1..N-1 in the scratch tree rather than
@@ -271,11 +294,7 @@ impl<'r, 's> Engine<'r, 's> {
         }
 
         // A refusal here leaves rootfs as it was: nothing has moved yet.
-        let displaced = plan_displacements(
-            &staging,
-            &self.rootfs,
-            &Owners::new(&self.state, &to_remove),
-        )?;
+        let displaced = plan_displacements(&staging, &self.rootfs, &owners)?;
 
         // All payloads extracted and hashed against their manifests.
         // Before anything lands, pull aside the staged /etc files whose
@@ -362,6 +381,7 @@ impl<'r, 's> Engine<'r, 's> {
             needs_restart,
             needs_reboot,
             overridden_blockers,
+            overridden_conflicts,
             pkg_new,
             config_kept: unlinked.config_kept,
             unlink_failures: unlinked.failures,
@@ -494,6 +514,67 @@ impl<'r, 's> Engine<'r, 's> {
                 }
             }
         }
+    }
+
+    /// Every incoming file or symlink another package ships: a package that
+    /// stays installed, under either spelling of a directory alias, or
+    /// another incoming package. A leaving owner is no collision -- that is
+    /// an upgrade, or a file moving between subpackages.
+    fn file_conflicts<'m>(
+        &self,
+        incoming: impl Iterator<Item = &'m Manifest>,
+        owners: &Owners,
+        leaving: &[(pkg_state::PackageId, Manifest)],
+    ) -> Vec<crate::FileConflict> {
+        let mut physical = Physical::new(&self.rootfs);
+        let leaving: HashSet<&pkg_state::PackageId> = leaving.iter().map(|(id, _)| id).collect();
+        fn non_dirs(m: &Manifest) -> impl Iterator<Item = (&str, PathBuf)> {
+            m.files
+                .iter()
+                .filter(|f| !matches!(f, FileEntry::Directory(_)))
+                .filter_map(|f| Some((f.path(), confined_rel(f.path())?)))
+        }
+        let mut staying_aliased: HashMap<PathBuf, &pkg_state::PackageId> = HashMap::new();
+        for (id, m) in self.state.list().filter(|(id, _)| !leaving.contains(id)) {
+            for (_, rel) in non_dirs(m) {
+                if let Some(phys) = physical.of(&rel)
+                    && phys != rel
+                {
+                    staying_aliased.insert(phys, id);
+                }
+            }
+        }
+
+        let mut seen: HashMap<PathBuf, pkg_state::PackageId> = HashMap::new();
+        let mut out = Vec::new();
+        for m in incoming {
+            let id = pkg_state::PackageId::from_manifest(m);
+            for (path, rel) in non_dirs(m) {
+                let Some(phys) = physical.of(&rel) else {
+                    continue;
+                };
+                let spelled = format!("/{}", phys.display());
+                let staying = [path, spelled.as_str()]
+                    .into_iter()
+                    .find_map(|p| match owners.claim(p) {
+                        Claim::Staying(owner) => Some(owner),
+                        _ => None,
+                    })
+                    .or_else(|| staying_aliased.get(&phys).copied());
+                let owner = match staying {
+                    Some(owner) => Some(owner.clone()),
+                    None => seen.insert(phys, id.clone()),
+                };
+                if let Some(owner) = owner.filter(|owner| *owner != id) {
+                    out.push(crate::FileConflict {
+                        path: path.to_string(),
+                        incoming: id.clone(),
+                        owner,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// The physical spelling of every installed path that reaches the disk

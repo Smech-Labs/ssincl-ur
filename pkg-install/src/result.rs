@@ -21,6 +21,7 @@ pub struct TxResult {
     pub needs_restart: Vec<NeedsRestart>,
     pub needs_reboot: Vec<NeedsReboot>,
     pub overridden_blockers: Vec<RemoveBlocker>,
+    pub overridden_conflicts: Vec<FileConflict>,
     pub pkg_new: Vec<PkgNew>,
     /// Edited `/etc` files a removal, or an upgrade that stopped shipping
     /// them, left in place. Nothing owns them now.
@@ -35,6 +36,31 @@ pub struct TxResult {
 pub struct UnlinkFailure {
     pub path: std::path::PathBuf,
     pub source: std::io::Error,
+}
+
+/// A file or symlink two packages ship. `owner` is a package that stays
+/// installed, or another package in the same transaction; `path` is the
+/// incoming manifest's spelling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileConflict {
+    pub path: String,
+    pub incoming: PackageId,
+    pub owner: PackageId,
+}
+
+/// The collision list as operator prose, capped like
+/// [`crate::describe_blockers`].
+pub(crate) fn describe_conflicts(conflicts: &[FileConflict]) -> String {
+    const SHOWN: usize = 10;
+    let mut out: String = conflicts
+        .iter()
+        .take(SHOWN)
+        .map(|c| format!("\n  {}: {} would replace {}'s", c.path, c.incoming, c.owner))
+        .collect();
+    if conflicts.len() > SHOWN {
+        out.push_str(&format!("\n  ... and {} more", conflicts.len() - SHOWN));
+    }
+    out
 }
 
 /// An `/etc` file this transaction refused to overwrite.
