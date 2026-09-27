@@ -655,6 +655,9 @@ impl Config {
     /// config. `None`, or a topology listing no registries (a dispatcher
     /// too old to report them), falls back to [`Self::registry_set`].
     ///
+    /// Each registry publishes into its primary realizing repo, so a
+    /// registry created in the topology editor needs no config entry.
+    ///
     /// A default that names a registry the topology no longer lists is
     /// skipped rather than honoured: routing unscoped closures into a
     /// deleted registry is the failure this exists to prevent. With no
@@ -676,10 +679,31 @@ impl Config {
                 [(only, _)] => Some(only.clone()),
                 _ => None,
             });
+        // A registry's primary realizing repo is where its builds publish; the
+        // config's `stage_repo` / `stage_repo_root` are the offline mirror.
+        let primary = |n: &str| crate::decision::primary_repo_for_registry(view, n);
+        let stage_repos = entries
+            .iter()
+            .filter_map(|(n, _)| {
+                let repo = primary(n).map(|r| r.name.clone()).or_else(|| {
+                    fallback.stage_repos.iter().find(|(c, _)| c == n).map(|(_, s)| s.clone())
+                })?;
+                Some((n.clone(), repo))
+            })
+            .collect();
+        let stage_repo_roots = entries
+            .iter()
+            .filter_map(|(n, _)| {
+                let root = primary(n).map(|r| r.root.display().to_string()).or_else(|| {
+                    fallback.stage_repo_roots.iter().find(|(c, _)| c == n).map(|(_, p)| p.clone())
+                })?;
+                Some((n.clone(), root))
+            })
+            .collect();
         RegistrySet {
             default,
-            stage_repos: fallback.stage_repos.into_iter().filter(|(n, _)| live(n)).collect(),
-            stage_repo_roots: fallback.stage_repo_roots.into_iter().filter(|(n, _)| live(n)).collect(),
+            stage_repos,
+            stage_repo_roots,
             git_modes: entries
                 .iter()
                 .map(|(n, _)| {
@@ -1317,6 +1341,36 @@ mod tests {
         assert_eq!(set.stage_repo_for(None), Some("Staging"));
         assert_eq!(set.git_mode_for(Some("staging")), GitMode::Off);
         assert_eq!(set.git_mode_for(Some("new")), GitMode::Required, "instance default");
+    }
+
+    #[test]
+    fn a_registry_publishes_into_its_primary_repo_not_the_scratch_default() {
+        let cfg = Config::default_for_init();
+        let mut view = topology(&[("foo", "/r/recipes/foo")]);
+        view.repos = serde_json::from_str(
+            r#"[{"name":"FooMirror","root":"/r/repos/FooMirror","realizes":"foo"},
+                {"name":"Foo","root":"/r/repos/Foo","realizes":"foo","primary":true}]"#,
+        )
+        .unwrap();
+        let set = cfg.registry_set_with(Some(&view));
+        assert_eq!(set.stage_repo_for(None), Some("Foo"));
+        assert_eq!(set.stage_repo_root_for("foo"), Some("/r/repos/Foo"));
+    }
+
+    #[test]
+    fn the_primary_repo_wins_over_a_stale_configured_stage_repo() {
+        let mut cfg = two_registry_config();
+        cfg.registries[0].stage_repo = Some("Dev".into());
+        cfg.registries[0].stage_repo_root = Some("/old/Dev".into());
+        let mut view = topology(&[("dev", "/live/dev"), ("staging", "/live/staging")]);
+        view.repos = serde_json::from_str(
+            r#"[{"name":"Dev2","root":"/r/repos/Dev2","realizes":"dev","primary":true}]"#,
+        )
+        .unwrap();
+        let set = cfg.registry_set_with(Some(&view));
+        assert_eq!(set.stage_repo_for(Some("dev")), Some("Dev2"));
+        assert_eq!(set.stage_repo_root_for("dev"), Some("/r/repos/Dev2"));
+        assert_eq!(set.stage_repo_for(Some("staging")), None, "no primary, no config entry");
     }
 
     #[test]
