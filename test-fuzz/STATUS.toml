@@ -2,8 +2,26 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-fuzz.md"
 progress_pct = 75
-last_updated = "2026-09-26"
+last_updated = "2026-09-27"
 notes = """
+2026-09-27: 24h AFL run of the five pkg-tuf harnesses, 2026-09-26
+11:06 to 2026-09-27 11:07 PDT, one core each, 0 crashes:
+
+  harness            execs    paths  bitmap  hangs
+  parse_root         1168M    3116   8.06%   2
+  parse_timestamp     596M    2655   7.96%   2
+  parse_snapshot      752M    2804   8.34%   1
+  parse_targets       434M    3194   8.98%   2
+  parse_target_map    708M    2925   7.31%   0
+
+  The 7 hangs are AFL's 20 ms exec_timeout tripping on 14-21 KB inputs
+  while ur-build was busy, not slow parses: each replays in 15-41 us in
+  a release build and under 1 ms warm under ASAN. Not filed as corpus.
+  Engine: cargo-bolero 0.13.4 with its bundled AFL 2.57b (not the AFL++
+  cargo-afl builds), system rustc 1.98.1 via --rustc-bootstrap, on
+  ur-build, not a CI runner. No rustup needed: system rustc ships the
+  asan runtime. AFL 2.57b has no -V; bound runs with timeout -s INT.
+
 2026-09-26: four more pkg-tuf harnesses, from the 2026-09-24 pkg-tuf
 review (TESTS T3): pkg-tuf-parse-{timestamp,snapshot,targets} call
 Signed::<T>::parse and, on Ok, signing_bytes (for targets that walks
