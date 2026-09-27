@@ -7,13 +7,17 @@ notes = """
 2026-09-26 (complete): the 2026-09-25 review
 (review-reports/2026-09-25/pkg-payload) is closed out; every
 pkg-payload-lane item is fixed, one commit each with its regression
-test. 120 tests green, 95.7% lines (every file >= 94%; run
+test. 123 tests green, 95.7% lines (every file >= 94%; run
 `cargo llvm-cov clean --workspace` first, stale artifacts read ~60%),
-clippy --all-targets clean. cargo mutants: 199 mutants, 168 caught,
-16 missed, 1 timeout, 14 unviable; 13 survivors on the new bounds then
-got boundary tests and die. The 3 left are tolerated: the 64 KiB read
-buffer size, whether fsync runs, and the zstd JobSize value (only its
-consistency across worker counts is tested).
+clippy --all-targets clean. cargo mutants: 0 missed (200 mutants: 184
+caught, 14 unviable, 2 timeouts before the last pass). The first run
+left 16 survivors: 13 on the new bounds got boundary tests; the copy
+buffer size and the fsync condition are now observed through
+staged_io's test-only counters; JobSize proved equivalent (zstd 1.5.7's
+level-3 default is also 8 MiB, byte-identical output) and is written as
+a literal. The one timeout left is OuterHasher::read -> Ok(1): its unit
+test fails at once, but other tests in the same binary loop on the
+mutant first, so the harness sees a hang.
 
   - Tar extension headers are read by pkg-payload (raw iteration),
     capped before the body: 4096 bytes long name/link, 16 KiB PAX
