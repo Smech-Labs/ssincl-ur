@@ -179,6 +179,38 @@ fn snapshot_byte_substitution_caught_by_hash_when_versions_collide() {
 }
 
 #[test]
+fn snapshot_byte_substitution_caught_by_length_when_no_hashes_are_pinned() {
+    let signer = signer_from_seed(8);
+    let (root, _ts, ss_orig, tg) = build_chain(&signer, 1, 1, 1);
+    let mut pin = Timestamp::new(1, future_expires());
+    pin.meta.insert(
+        "snapshot.json".to_string(),
+        MetaFile {
+            version: 1,
+            length: Some(ss_orig.len() as u64),
+            hashes: None,
+        },
+    );
+    let ts = signer.sign_role(pin).unwrap().to_json_bytes().unwrap();
+
+    let bad_ss = signer
+        .sign_role(Snapshot::new(1, future_expires()))
+        .unwrap()
+        .to_json_bytes()
+        .unwrap();
+    assert_ne!(bad_ss.len(), ss_orig.len());
+    match verify_chain(&root, &ts, &bad_ss, &tg).unwrap_err() {
+        Error::MetaLengthMismatch {
+            role: "timestamp",
+            filename: "snapshot.json",
+            expected,
+            got,
+        } => assert_eq!((expected, got), (ss_orig.len() as u64, bad_ss.len() as u64)),
+        other => panic!("substituted snapshot of another length: {other:?}"),
+    }
+}
+
+#[test]
 fn timestamp_missing_snapshot_meta_entry() {
     let signer = signer_from_seed(9);
     let (root, _ts_orig, ss, tg) = build_chain(&signer, 1, 1, 1);
