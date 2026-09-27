@@ -277,3 +277,102 @@ fn an_unreadable_etc_file_is_reported_as_a_rootfs_error() {
         "{err}"
     );
 }
+
+/// Remove `cfg` v1, which shipped `shipped` at /etc/cfg/cfg.toml, while
+/// rootfs holds `on_disk` there.
+fn remove_over(shipped: &[u8], on_disk: &[u8]) -> (tempfile::TempDir, pkg_install::TxResult) {
+    let abs_path = "/etc/cfg/cfg.toml";
+    let (state_root, rootfs, proc_dir) =
+        (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        abs_path,
+        on_disk,
+        manifest_with_one_file("cfg", "1.0.0", abs_path, shipped),
+    );
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Remove(pkg_resolve::PackageId::new("cfg", "bin"))])
+        .unwrap();
+    let result = engine.apply(plan).unwrap();
+    assert!(
+        pkg_state::open(state_root.path())
+            .unwrap()
+            .list()
+            .next()
+            .is_none()
+    );
+    (rootfs, result)
+}
+
+#[test]
+fn removing_a_package_leaves_its_edited_etc_file_in_place() {
+    let edited = b"listen = 8080  # mine\n";
+    let (rootfs, result) = remove_over(b"listen = 80\n", edited);
+
+    let live = rootfs.path().join("etc/cfg/cfg.toml");
+    assert_eq!(std::fs::read(&live).unwrap(), edited);
+    assert_eq!(result.config_kept, vec![live]);
+}
+
+#[test]
+fn removing_a_package_deletes_its_unedited_etc_file() {
+    let shipped = b"listen = 80\n";
+    let (rootfs, result) = remove_over(shipped, shipped);
+
+    assert!(!rootfs.path().join("etc/cfg/cfg.toml").exists());
+    assert!(result.config_kept.is_empty(), "{:?}", result.config_kept);
+}
+
+/// v2 moves its default to /usr/share/factory, the migration install.md
+/// asks for; the admin's edit to the /etc copy must not go with it.
+#[test]
+fn an_upgrade_that_drops_an_edited_etc_path_leaves_it_in_place() {
+    let etc = "/etc/cfg/cfg.toml";
+    let factory = "/usr/share/factory/etc/cfg/cfg.toml";
+    let edited = b"listen = 8080  # mine\n";
+    let (state_root, rootfs, proc_dir) =
+        (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        etc,
+        edited,
+        manifest_with_one_file("cfg", "1.0.0", etc, b"listen = 80\n"),
+    );
+    let (v2, payload) = build_payload(
+        manifest_with_one_file("cfg", "2.0.0", factory, b"listen = 443\n"),
+        factory,
+        b"listen = 443\n",
+    );
+    let store = MapStore::new();
+    store.insert(v2.payload.sha256.clone(), payload);
+    let repo = RepoIndex::from_manifests([v2.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Converge(Selected::from_manifest(&v2))])
+        .unwrap();
+    let result = engine.apply(plan).unwrap();
+
+    let live = rootfs.path().join("etc/cfg/cfg.toml");
+    assert_eq!(std::fs::read(&live).unwrap(), edited);
+    assert_eq!(result.config_kept, vec![live]);
+    assert!(rootfs.path().join(factory.trim_start_matches('/')).exists());
+}

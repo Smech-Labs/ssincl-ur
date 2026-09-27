@@ -22,6 +22,9 @@ pub struct TxResult {
     pub needs_reboot: Vec<NeedsReboot>,
     pub overridden_blockers: Vec<RemoveBlocker>,
     pub pkg_new: Vec<PkgNew>,
+    /// Edited `/etc` files a removal, or an upgrade that stopped shipping
+    /// them, left in place. Nothing owns them now.
+    pub config_kept: Vec<std::path::PathBuf>,
 }
 
 /// An `/etc` file this transaction refused to overwrite.

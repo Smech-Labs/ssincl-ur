@@ -338,11 +338,18 @@ impl<'r, 's> Engine<'r, 's> {
 
         maybe_crash_at("after-commit-before-unlink");
 
+        let mut config_kept = Vec::new();
         if !to_remove.is_empty() {
             let mut physical = Physical::new(&self.rootfs);
             let aliased = self.aliased_paths(&mut physical);
             for (_, manifest) in &to_remove {
-                self.unlink_files_for(manifest, &displaced, &aliased, &mut physical);
+                self.unlink_files_for(
+                    manifest,
+                    &displaced,
+                    &aliased,
+                    &mut physical,
+                    &mut config_kept,
+                );
             }
         }
 
@@ -362,6 +369,7 @@ impl<'r, 's> Engine<'r, 's> {
             needs_reboot,
             overridden_blockers,
             pkg_new,
+            config_kept,
         })
     }
 
@@ -423,16 +431,18 @@ impl<'r, 's> Engine<'r, 's> {
     /// the rootfs. Skip paths that another installed package owns
     /// after the commit, under this spelling or through a directory
     /// alias (install-vs-remove collisions, or shared directories like
-    /// `/usr/bin`). Errors are swallowed -- we are
-    /// post-commit, the package is gone from the state, and a
-    /// failed unlink leaves an orphan file but does not break the
-    /// transaction's invariants.
+    /// `/usr/bin`). An `/etc` file that no longer hashes to what the
+    /// package shipped was edited and stays, onto `config_kept`. Errors
+    /// are swallowed -- we are post-commit, the package is gone from the
+    /// state, and a failed unlink leaves an orphan file but does not
+    /// break the transaction's invariants.
     fn unlink_files_for(
         &self,
         manifest: &Manifest,
         displaced: &BTreeSet<PathBuf>,
         aliased: &HashSet<PathBuf>,
         physical: &mut Physical,
+        config_kept: &mut Vec<PathBuf>,
     ) {
         let mut entries: Vec<&FileEntry> = manifest.files.iter().collect();
         // Reverse path sort = deepest-first, so directories empty
@@ -467,6 +477,14 @@ impl<'r, 's> Engine<'r, 's> {
                 continue;
             }
             let abs = self.rootfs.join(phys);
+            if let FileEntry::Regular(r) = fe
+                && r.path.starts_with("/etc/")
+                && std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_file())
+                && sha256_file(&abs).ok().as_deref() != Some(r.sha256.as_str())
+            {
+                config_kept.push(abs);
+                continue;
+            }
             match fe {
                 FileEntry::Regular(_) | FileEntry::Symlink(_) => {
                     let _ = std::fs::remove_file(&abs);
