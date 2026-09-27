@@ -9,7 +9,11 @@ designer-api run `designer init` as ExecStartPre, so a packaged node no
 longer crash-loops on a missing journal. A promotion whose canonical
 write fails now takes its approval back (Journal::undo_acceptance): the
 proposal is pending again and the target proposed, unless a promotion row
-is still committing (guide Bug 20).
+is still committing (guide Bug 20). A registry's scratch publish repo
+and its root now also come from the topology (its primary realizing
+repo), not config.toml: replacing dev/Dev with foo/Foo left foo builds
+publishing to the deleted Dev. Config stage_repo / stage_repo_root and
+scratch_stage_repo apply only to a registry with no primary repo.
 
 2026-09-25 (registry list follows the dispatcher topology, maintainer-
 approved): Config::registry_set_with(topology) builds the registry set
