@@ -30,22 +30,11 @@ pub struct Plan {
 
 impl Plan {
     /// Build a `Plan` from a pre-resolved `Closure` without re-running
-    /// resolution. `fetches` and `estimated_disk` are derived from
-    /// `closure` against `repo`; `gc_checks` is left empty -- the
-    /// scanner needs a live `State`, which this constructor does not
-    /// take. Callers that need pre-flight removal-safety reporting on
-    /// a closure-side plan should compute it separately (e.g. by
-    /// running `Engine::plan` against the same goals, or scanning the
-    /// removes via `pkg_gc::Scanner` directly).
-    ///
-    /// Intended consumer: the composition backends (`compose-fhs`,
-    /// `compose-slice`, `compose-oci`, `compose-disk`), which receive
-    /// a closure from `compose-core` and must not re-resolve.
-    /// Re-resolution against a different state view could drift,
-    /// invalidating `compose-core`'s already-performed signature
-    /// verification. The buildroot use case is the load-bearing one:
-    /// the closure is pinned at recipe-build time and there is no
-    /// `Goal` to re-derive from.
+    /// resolution, for the composition backends: re-resolving could drift
+    /// from the closure compose-core already verified, and a buildroot's
+    /// closure has no `Goal` to re-derive from. `gc_checks` stays empty, as
+    /// the scanner needs a live `State`; [`crate::Engine::plan_from_closure`]
+    /// is the same thing with the scan.
     pub fn from_closure(repo: &RepoIndex, closure: Closure) -> Result<Self, crate::Error> {
         let fetches = crate::engine::derive_fetches(repo, &closure)?;
         let estimated_disk = crate::engine::sum_fetch_bytes(&fetches);

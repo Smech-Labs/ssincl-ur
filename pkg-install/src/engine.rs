@@ -13,14 +13,9 @@ use crate::plan::{FetchSpec, Plan, PlanOptions, RemoveBlocker};
 use crate::result::{NeedsReboot, TxResult};
 use crate::store::PayloadStore;
 
-/// Transaction engine. Holds the live `pkg-state::State`, a borrowed
-/// `RepoIndex`, a borrowed `PayloadStore`, and the rootfs / proc-dir
-/// paths used by the pkg-gc scanner and (eventually) the triggers
-/// runner.
-///
-/// Lifetime `'r` is the borrow of the repo index; `'s` is the borrow
-/// of the payload store. The engine is meant to be opened, used for
-/// one transaction, and dropped.
+/// Transaction engine over the live `State`, a borrowed `RepoIndex` (`'r`)
+/// and `PayloadStore` (`'s`), and the rootfs and proc paths the GC scanner
+/// and triggers runner use. Open it for one transaction and drop it.
 pub struct Engine<'r, 's> {
     state: State,
     repo: &'r RepoIndex,
@@ -171,7 +166,8 @@ impl<'r, 's> Engine<'r, 's> {
     /// the old side the remove set, so both travel the machinery below.
     /// pkg-state's commit applies removes before adds, which is what lets a
     /// single-installable upgrade reuse one PackageId for both sides. A
-    /// relabel pair (see [`is_relabel`]) travels it too, minus the bytes.
+    /// relabel pair (same payload digest, a new label) travels it too, minus
+    /// the bytes.
     ///
     /// `plan.gc_checks` is the reviewable preview and deliberately not what
     /// the blocker check below reads: every mutating pkg-cli command puts an
@@ -1079,34 +1075,12 @@ fn resolve_in_root(rootfs: &Path, rel: &Path, follow_last: bool) -> Option<PathB
     Some(out)
 }
 
-/// Divert every staged `/etc` file whose rootfs copy is not the one
-/// the outgoing version shipped, writing the incoming default to
-/// `<path>.pkgnew` and leaving the edited file alone.
-///
-/// pkg-format carries no config-file flag -- `RegularFile` is path,
-/// mode, sha256, size, uid, gid, build_id and nothing else -- so the
-/// `/etc` prefix is the whole rule. Renaming inside the staging tree
-/// is the entire mechanism: `promote_staging_to_rootfs` then lands
-/// `<path>.pkgnew` and never learns there was a `<path>` to replace.
-///
-/// "Not the one that shipped" means the rootfs bytes do not hash to
-/// the sha256 the OUTGOING manifest recorded for that path. Three
-/// cases fall out of that:
-///
-/// - no rootfs file at all: nothing to lose, install normally;
-/// - hashes agree: untouched since it was installed, overwrite;
-/// - hashes differ, or the outgoing version shipped no such path:
-///   divert. The second half of that is deliberate -- a file on
-///   rootfs that no outgoing manifest claims has no shipped version
-///   to have diverged from, and clobbering it is exactly the data
-///   loss this exists to prevent.
-///
-/// A staged file whose content already equals what is on rootfs is
-/// left to promote normally: the rename is a no-op either way, and a
-/// `.pkgnew` identical to its neighbour is only noise.
-///
-/// Symlinks and directories are never diverted. Only `Regular`
-/// entries carry a sha256, so only they can be compared at all.
+/// Divert every staged `/etc` regular file whose rootfs copy does not hash
+/// to what the outgoing manifest recorded, by renaming it to `<name>.pkgnew`
+/// inside staging so promote lands the default beside the edit. pkg-format
+/// has no config-file flag, so the `/etc` prefix is the whole rule. A rootfs
+/// file no outgoing manifest claims counts as edited: it has no shipped
+/// version to have diverged from.
 fn divert_edited_config(
     staging: &Path,
     rootfs: &Path,
@@ -1220,32 +1194,14 @@ fn mode_acceptable(requested: u32, got: u32) -> bool {
     got & !requested == 0
 }
 
-/// Walk `staging` top-down, recreate any missing parent directories
-/// on `rootfs`, and rename every file/symlink from staging onto its
-/// final rootfs path. Directories in staging are mirrored as
-/// `create_dir` + mode-copy on rootfs when missing. An existing rootfs
-/// directory takes a new mode only from an incoming manifest that lists
-/// it, so a package can tighten its own directory while co-owned shared
-/// dirs (`/usr/bin`, `/usr/lib`) don't bounce on every install.
-///
-/// `rename(2)` is POSIX-atomic per file when source and destination
-/// share a filesystem. Staging lives under rootfs, which makes that
-/// true for every path on the rootfs filesystem -- but not for one on
-/// a mount *below* rootfs, and a real image has those: the ESP on
-/// `/boot`. Such a path takes `promote_across_devices`, which keeps
-/// the per-file atomicity by copying into the destination directory
-/// and renaming there. Cross-file atomicity is not promised either
-/// way -- a crash partway through the walk leaves rootfs with the
-/// prefix of files already promoted; the remaining staging is cleaned
-/// up by the next apply_with (which wipes the staging dir up front).
-///
-/// A path in `displaced` changes type and cannot be renamed over: a
-/// directory becoming a symlink, as xkeyboard-config 2.45 did to
-/// `/usr/share/X11/xkb`, or the reverse. It is swapped in with
-/// RENAME_EXCHANGE and what came back is deleted from staging; where the
-/// filesystem cannot exchange, the old entry is cleared first and the path
-/// is briefly absent. [`plan_displacements`] has already vouched that the
-/// old entry is the leaving packages' to give up.
+/// Rename every staged file and symlink onto rootfs, top-down, creating
+/// missing directories. An existing directory takes a new mode only from an
+/// incoming manifest that lists it, so shared dirs (`/usr/bin`) don't bounce.
+/// Each rename is atomic; the walk is not, and a crash leaves a promoted
+/// prefix. A path on a mount below rootfs (the ESP on `/boot`) goes through
+/// `promote_across_devices`. A path in `displaced` changes type and is
+/// swapped in with RENAME_EXCHANGE; where the filesystem cannot exchange, the
+/// old entry is cleared first and the path is briefly absent.
 fn promote_staging_to_rootfs(
     staging: &Path,
     rootfs: &Path,
@@ -1435,8 +1391,6 @@ fn promote_staging_to_rootfs(
                 // doesn't have to walk again.
                 let _ = std::fs::remove_dir(&staging_path);
             } else {
-                // File or symlink: atomic rename. Auto-replaces if a
-                // file is already at the dest path (upgrade case).
                 if let Some(parent) = rootfs_path.parent() {
                     std::fs::create_dir_all(parent).map_err(at(parent))?;
                 }

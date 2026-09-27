@@ -3,29 +3,14 @@ use std::borrow::Cow;
 use pkg_format::Manifest;
 use pkg_resolve::{RepoIndex, Selected};
 
-/// Where the engine gets a *complete* manifest for a package it is about to
-/// act on.
-///
-/// A caller may resolve against an index built without file lists -- see
-/// `pkg_format::parse_head`; on the live Common repo that is 113 MiB of TOML
-/// down to about 5 MiB, and resolution reads none of the difference. But
-/// everything past resolution does:
-///
-/// - `FetchSpec::meta_sha256` is the manifest's canonical-bytes hash, which
-///   is its identity;
-/// - `pkg_payload` verifies each extracted file against the file list;
-/// - the file list is what goes into `pkg-state`, and is what `pkg verify`,
-///   `pkg repair` and the removal unlink walk read back later.
-///
-/// So the engine never reads a file list off the resolution index. It asks
-/// here, and an implementation that cannot produce the whole manifest must
-/// return `None` rather than a partial one -- the engine turns that into
-/// `Error::ManifestMissing`, which is the same loud failure as a package the
-/// index does not carry at all. A manifest for another payload is
-/// `Error::ManifestDigestMismatch`.
-///
-/// [`RepoIndex`] implements this by handing back what it already holds, so a
-/// caller that built a full index passes it as both and nothing changes.
+/// Where the engine gets a *complete* manifest for a package it acts on. A
+/// caller may resolve against a head-only index (`pkg_format::parse_head`,
+/// 113 MiB of TOML down to 5 MiB on Common), but the canonical hash, payload
+/// verification and the state record all need the file list, so the engine
+/// never reads one off the resolution index. An implementation that cannot
+/// produce the whole manifest returns `None` (`Error::ManifestMissing`), never
+/// a partial one; one for another payload is `Error::ManifestDigestMismatch`.
+/// [`RepoIndex`] hands back what it holds, for a caller with a full index.
 pub trait ManifestSource {
     /// The complete manifest for `selected`, or `None` if this source cannot
     /// produce one. Implementations must check that what they return really
