@@ -227,8 +227,17 @@ impl<'r, 's> Engine<'r, 's> {
         let staging = self.rootfs.join(".pkg-install-staging");
         let _staging_guard = StagingGuard(staging.clone());
         // Whatever a previously-crashed apply left behind is not ours to
-        // promote.
-        let _ = std::fs::remove_dir_all(&staging);
+        // promote, and promote walks the whole tree: a wipe that failed
+        // partway must stop here.
+        match std::fs::remove_dir_all(&staging) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Error::Staging {
+                    path: staging.clone(),
+                    source: e,
+                });
+            }
+            _ => {}
+        }
         std::fs::create_dir_all(&staging).map_err(|source| Error::Staging {
             path: staging.clone(),
             source,
