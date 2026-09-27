@@ -1,9 +1,57 @@
 phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
-progress_pct = 95
-last_updated = "2026-09-23"
+progress_pct = 96
+last_updated = "2026-09-26"
 notes = """
+2026-09-26 (complete): the 2026-09-26 review
+(review-reports/2026-09-26/pkg-format) is closed out; every
+pkg-format-lane item is fixed, one commit each with its regression test.
+98.97% lines (validate.rs 100%), clippy --all-targets and cargo doc clean,
+workspace tests green. cargo mutants: 603 mutants, 538 caught, 10 timeouts
+(infinite loops), 49 unviable, 6 missed; one got a test (5865eb31), the
+other five are head.rs scanner boundaries no input can reach.
+
+  - index::decode caps the zstd inflate while it runs (SEC-1).
+  - SPDX parses from a cursor, linear, and expressions over 4096 bytes are
+    refused (SEC-2; the longest of 117k published pkg-meta is 276). Errors
+    name tokens as written (FIX-6). satisfying_set is documented as greedy
+    per OR (FIX-5): an exact minimum is exponential.
+  - Parse-rejecting, after a scan of every pkg-meta under
+    /var/lib/dispatcher/repos found no instance: file and license paths
+    must be canonical (no '.', '..' or empty component), and paths and
+    symlink targets may not hold control characters (FIX-2, SEC-3). A
+    directory entry at "/" stays legal -- the stage0 filesystem manifest
+    carries one and pkg-payload takes it as the install root; the review
+    had that one wrong (4694bbbf).
+  - Review listings escape control characters (SEC-3 step 1); the contents
+    walk reports read_dir failures and no longer follows symlinked
+    directories (FIX-4), and both views share one loader (SIM-1).
+  - parse_head falls back to a full parse on a multi-line string (FIX-1).
+  - Tests: every untested rejection branch (TST-1); a proptest round trip
+    over generated manifests (tests/round_trip_prop.rs, TST-2's in-lane
+    half; proptest is a new dev-dependency).
+  - Cleanups SIM-2..7, doc essays cut (FIX-7), duplicate dev-deps dropped
+    (FIX-8).
+
+Deferred, outside this lane:
+
+  - docs/components/pkg-format.md misdescribes `pub mod contents` (FIX-3),
+    and foundations.md still says the web views call format_mode, now
+    private.
+  - dispatch-web: build_contents_view_filtered(.., release: u32) -> String,
+    dropping the Option, the title and the None arm (SIM-2).
+  - test-fuzz: a round-trip oracle in the parse harness (TST-2), a
+    parse_head differential harness (TST-3), and the index-decode harness
+    appending the right sha256 so it reaches the frames (TST-4).
+  - pkg-build: refuse control characters in staged names, so the build
+    fails where the name is made rather than at the next parse (SEC-3).
+  - pkg-cli license.rs:418 marks a `--match` hit optional per term; for
+    `GPL-2.0-only OR GPL-3.0-only` with `--match 'gpl*'` no choice avoids
+    GPL. The check is `satisfying_set(&|t| !hits.contains(t)).is_some()`.
+  - In lane, not done: index::decode builds manifests without the
+    validate::check_* shape checks parse() runs (SEC-1's follow-up).
+
 2026-09-23 (`spdx` is public, as the spec always said it was): the module was
 `mod spdx;` while docs/components/pkg-format.md listed `pub mod spdx;  // SPDX
 expression parsing and comparison`. It now exports what it describes.
