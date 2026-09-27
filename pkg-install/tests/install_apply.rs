@@ -1941,3 +1941,57 @@ fn a_closure_naming_an_old_side_that_is_not_installed_is_refused() {
         content
     );
 }
+
+/// Past the commit a failed unlink cannot undo anything, but the orphan it
+/// leaves is reported instead of dropped.
+#[test]
+fn a_file_the_unlink_walk_cannot_remove_is_reported() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let content = b"old binary";
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/share/legacy/data",
+        content,
+        manifest_with_one_file("legacy", "1.0.0", "/usr/share/legacy/data", content),
+    );
+    let sealed = rootfs.path().join("usr/share/legacy");
+    let seal =
+        |mode| std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(mode)).unwrap();
+    seal(0o555);
+    if std::fs::write(sealed.join("probe"), b"").is_ok() {
+        eprintln!("skipping: running with DAC override, a 0555 dir does not seal");
+        seal(0o755);
+        return;
+    }
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Remove(PackageId::new("legacy", "bin"))])
+        .unwrap();
+
+    let result = engine.apply(plan);
+    seal(0o755);
+
+    let result = result.unwrap();
+    assert_eq!(result.removed.len(), 1);
+    assert_eq!(
+        result.unlink_failures.len(),
+        1,
+        "{:?}",
+        result.unlink_failures
+    );
+    assert_eq!(result.unlink_failures[0].path, sealed.join("data"));
+    assert_eq!(
+        result.unlink_failures[0].source.kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+}

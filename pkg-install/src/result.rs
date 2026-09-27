@@ -25,6 +25,16 @@ pub struct TxResult {
     /// Edited `/etc` files a removal, or an upgrade that stopped shipping
     /// them, left in place. Nothing owns them now.
     pub config_kept: Vec<std::path::PathBuf>,
+    pub unlink_failures: Vec<UnlinkFailure>,
+}
+
+/// A file the post-commit unlink walk could not remove, for a reason other
+/// than it already being gone: an immutable file, a read-only sub-mount.
+/// The transaction stands; the file is an orphan the operator should know of.
+#[derive(Debug)]
+pub struct UnlinkFailure {
+    pub path: std::path::PathBuf,
+    pub source: std::io::Error,
 }
 
 /// An `/etc` file this transaction refused to overwrite.

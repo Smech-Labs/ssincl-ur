@@ -24,7 +24,7 @@ pub use manifests::ManifestSource;
 pub use error::Error;
 pub use options::{ApplyOptions, SyncPolicy};
 pub use plan::{BlockerReason, FetchSpec, Plan, PlanOptions, RemoveBlocker, describe_blockers};
-pub use result::{NeedsReboot, NeedsRestart, PkgNew, TxResult};
+pub use result::{NeedsReboot, NeedsRestart, PkgNew, TxResult, UnlinkFailure};
 pub use store::PayloadStore;
 
 // Re-export the resolver-side vocabulary callers need to construct goals

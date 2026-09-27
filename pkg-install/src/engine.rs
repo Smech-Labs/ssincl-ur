@@ -338,18 +338,12 @@ impl<'r, 's> Engine<'r, 's> {
 
         maybe_crash_at("after-commit-before-unlink");
 
-        let mut config_kept = Vec::new();
+        let mut unlinked = Unlinked::default();
         if !to_remove.is_empty() {
             let mut physical = Physical::new(&self.rootfs);
             let aliased = self.aliased_paths(&mut physical);
             for (_, manifest) in &to_remove {
-                self.unlink_files_for(
-                    manifest,
-                    &displaced,
-                    &aliased,
-                    &mut physical,
-                    &mut config_kept,
-                );
+                self.unlink_files_for(manifest, &displaced, &aliased, &mut physical, &mut unlinked);
             }
         }
 
@@ -369,7 +363,8 @@ impl<'r, 's> Engine<'r, 's> {
             needs_reboot,
             overridden_blockers,
             pkg_new,
-            config_kept,
+            config_kept: unlinked.config_kept,
+            unlink_failures: unlinked.failures,
         })
     }
 
@@ -432,17 +427,16 @@ impl<'r, 's> Engine<'r, 's> {
     /// after the commit, under this spelling or through a directory
     /// alias (install-vs-remove collisions, or shared directories like
     /// `/usr/bin`). An `/etc` file that no longer hashes to what the
-    /// package shipped was edited and stays, onto `config_kept`. Errors
-    /// are swallowed -- we are post-commit, the package is gone from the
-    /// state, and a failed unlink leaves an orphan file but does not
-    /// break the transaction's invariants.
+    /// package shipped was edited and stays. We are post-commit, so a
+    /// failed unlink is an orphan to report, not a transaction failure; a
+    /// directory that will not go is usually still shared and says nothing.
     fn unlink_files_for(
         &self,
         manifest: &Manifest,
         displaced: &BTreeSet<PathBuf>,
         aliased: &HashSet<PathBuf>,
         physical: &mut Physical,
-        config_kept: &mut Vec<PathBuf>,
+        report: &mut Unlinked,
     ) {
         let mut entries: Vec<&FileEntry> = manifest.files.iter().collect();
         // Reverse path sort = deepest-first, so directories empty
@@ -482,13 +476,19 @@ impl<'r, 's> Engine<'r, 's> {
                 && std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_file())
                 && sha256_file(&abs).ok().as_deref() != Some(r.sha256.as_str())
             {
-                config_kept.push(abs);
+                report.config_kept.push(abs);
                 continue;
             }
             match fe {
-                FileEntry::Regular(_) | FileEntry::Symlink(_) => {
-                    let _ = std::fs::remove_file(&abs);
-                }
+                FileEntry::Regular(_) | FileEntry::Symlink(_) => match std::fs::remove_file(&abs) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        report.failures.push(crate::UnlinkFailure {
+                            path: abs,
+                            source: e,
+                        });
+                    }
+                    _ => {}
+                },
                 FileEntry::Directory(_) => {
                     let _ = std::fs::remove_dir(&abs);
                 }
@@ -638,6 +638,13 @@ impl<'r, 's> Engine<'r, 's> {
         }
         scan
     }
+}
+
+/// What the post-commit unlink walk could not, or would not, delete.
+#[derive(Default)]
+struct Unlinked {
+    config_kept: Vec<PathBuf>,
+    failures: Vec<crate::UnlinkFailure>,
 }
 
 /// What one pre-flight removal scan concluded: the removals that are
