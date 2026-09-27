@@ -944,19 +944,10 @@ impl Repo {
             });
         }
 
-        let mut removed_files: Vec<PathBuf> = Vec::with_capacity(matching.len());
         for key in &matching {
             archive.remove(key);
             current.remove(key); // present only if it was current
             targets.targets.remove(key); // only on a repo mid-transition
-            let path = root.join(key);
-            if path.exists() {
-                std::fs::remove_file(&path).map_err(|source| Error::Io {
-                    path: path.clone(),
-                    source,
-                })?;
-                removed_files.push(path);
-            }
         }
 
         // Rewrite archive.json and re-hash its target so targets.json pins the
@@ -994,6 +985,20 @@ impl Repo {
             &signed_targets.signed,
             &targets_bytes,
         )?;
+
+        // After the commit: a failed roll must leave the live chain's pkg-meta
+        // in place, or it pins files that 404.
+        let mut removed_files: Vec<PathBuf> = Vec::with_capacity(matching.len());
+        for key in &matching {
+            let path = root.join(key);
+            if path.exists() {
+                std::fs::remove_file(&path).map_err(|source| Error::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                removed_files.push(path);
+            }
+        }
 
         Ok(RetractOutcome {
             removed_target_keys: matching,

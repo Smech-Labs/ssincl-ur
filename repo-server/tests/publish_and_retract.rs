@@ -1022,3 +1022,33 @@ fn retract_rebuilds_the_resolve_index() {
     assert!(check.missing.is_empty(), "{check:?}");
     assert!(check.mismatched.is_empty(), "{check:?}");
 }
+
+// Until timestamp.json moves, the live chain still pins the retracted
+// pkg-meta; a roll that fails must not have deleted it already.
+#[test]
+fn a_retract_whose_roll_fails_keeps_the_pkg_meta() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let item = build_item("acl", "2.4.0", b"acl");
+    repo.publish_layer(
+        std::slice::from_ref(&item),
+        Some(&pins(&[("acl", "2.4.0", 1)])),
+        Some(&signer),
+    )
+    .unwrap();
+    let targets = read_json(&tmp.path().join("metadata/targets.json"));
+    let next = targets["signed"]["version"].as_u64().unwrap() + 1;
+    std::fs::write(
+        tmp.path().join(format!("metadata/{next}.targets.json")),
+        b"not this roll",
+    )
+    .unwrap();
+
+    let err = repo
+        .retract_package_nvra(&signer, "acl", "2.4.0", 1, "x86_64")
+        .unwrap_err();
+    assert!(err.to_string().contains("write-once"), "{err}");
+    assert!(canonical_meta_path(tmp.path(), &item).exists());
+}
