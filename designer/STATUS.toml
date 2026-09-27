@@ -6,9 +6,10 @@ last_updated = "2026-09-26"
 notes = """
 2026-09-26 (first-deploy wrinkles, maintainer-approved): designer-run and
 designer-api run `designer init` as ExecStartPre, so a packaged node no
-longer crash-loops on a missing journal. Open: a promote that fails after
-the decision is recorded leaves the proposal approved and the target
-accepted but unpromoted (guide Bug 20).
+longer crash-loops on a missing journal. A promotion whose canonical
+write fails now takes its approval back (Journal::undo_acceptance): the
+proposal is pending again and the target proposed, unless a promotion row
+is still committing (guide Bug 20).
 
 2026-09-25 (registry list follows the dispatcher topology, maintainer-
 approved): Config::registry_set_with(topology) builds the registry set

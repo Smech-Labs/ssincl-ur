@@ -14,8 +14,7 @@ dispatch, and an unknown flag on a user-facing subcommand is a usage
 error (worker is unchecked). `dispatch init` git-inits recipes/dev and
 commits registry.toml; a missing git is a warning. Open, not in this
 lane: git is not a requirement of the dispatch/designer packages
-(guide Bug 19), and a failed promote still records the approval
-(designer, Bug 20).
+(guide Bug 19).
 
 2026-09-26 (scratch RecipeRef from autobuilder-deps, maintainer-approved,
 cross-lane): build_scratch_recipe_ref is deleted. It restated
