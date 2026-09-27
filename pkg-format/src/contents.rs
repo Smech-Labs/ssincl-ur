@@ -29,50 +29,22 @@ pub fn build_contents_view_filtered(
         );
     }
 
-    let mut manifests: Vec<Manifest> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut paths: Vec<PathBuf> = Vec::new();
     match filter {
-        Some((version, release)) => {
-            // Only collect pkg-meta at
-            // pkgs/<name>/<sub...>/<version>/<release>/<arch>/pkg-meta.
-            // Walking the whole pkgs/<name>/ subtree would pull in
-            // stale releases the operator isn't reviewing. The subpkg
-            // is variable-depth on disk (`bin` is one segment,
-            // `lang/en` is two), so descend until a directory carries
-            // the <version>/<release> coordinate.
-            collect_filtered_meta_paths(
-                &pkgs_root,
-                version,
-                &release.to_string(),
-                MAX_SUBPKG_SEGMENTS,
-                &mut paths,
-            );
-        }
-        None => {
-            collect_pkg_meta_paths(&pkgs_root, &mut paths);
-        }
+        Some((version, release)) => collect_filtered_meta_paths(
+            &pkgs_root,
+            version,
+            &release.to_string(),
+            MAX_SUBPKG_SEGMENTS,
+            &mut paths,
+            &mut errors,
+        ),
+        None => collect_pkg_meta_paths(&pkgs_root, &mut paths, &mut errors),
     }
-    paths.sort();
-    for p in &paths {
-        match std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display())) {
-            Ok(bytes) => match crate::parse(&bytes) {
-                Ok(m) => manifests.push(m),
-                Err(e) => errors.push(format!("parse {}: {e}", p.display())),
-            },
-            Err(e) => errors.push(e),
-        }
-    }
-
+    let mut manifests = load(&mut paths, &mut errors);
     if manifests.is_empty() {
-        let mut body = format!(
-            "(no parseable pkg-meta found under {})\n",
-            pkgs_root.display()
-        );
-        for e in &errors {
-            body.push_str(&format!("  {e}\n"));
-        }
-        return (title, body);
+        return (title, placeholder(&pkgs_root, &errors));
     }
 
     manifests.sort_by(|a, b| {
@@ -94,18 +66,7 @@ pub fn build_contents_view_filtered(
     let mut total_files = 0usize;
     let mut total_bytes: u64 = 0;
     for m in &manifests {
-        let header = format!(
-            "[{:width$}]  {} {}-{}.{}  ({} files, {} payload bytes)\n",
-            m.package.subpkg,
-            m.package.name,
-            m.package.version,
-            m.package.release,
-            m.package.arch,
-            m.files.len(),
-            m.payload.size,
-            width = subpkg_width,
-        );
-        body.push_str(&header);
+        body.push_str(&header_line(m, subpkg_width));
         for entry in &m.files {
             body.push_str(&render_entry(&m.package.subpkg, entry, subpkg_width));
             body.push('\n');
@@ -124,10 +85,8 @@ pub fn build_contents_view_filtered(
         total_bytes,
     ));
     if !errors.is_empty() {
-        body.push_str("\nerrors:\n");
-        for e in &errors {
-            body.push_str(&format!("  {e}\n"));
-        }
+        body.push('\n');
+        body.push_str(&errors_block(&errors));
     }
     (title, body)
 }
@@ -157,12 +116,33 @@ pub fn build_subpkg_contents_view(
             sub_dir.display()
         );
     }
-    let mut paths: Vec<PathBuf> = Vec::new();
-    collect_pkg_meta_paths(&sub_dir, &mut paths);
-    paths.sort();
-    let mut manifests: Vec<Manifest> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
-    for p in &paths {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    collect_pkg_meta_paths(&sub_dir, &mut paths, &mut errors);
+    let mut manifests = load(&mut paths, &mut errors);
+    if manifests.is_empty() {
+        return placeholder(&sub_dir, &errors);
+    }
+    manifests.sort_by(|a, b| a.package.arch.cmp(&b.package.arch));
+    let sub_width = subpkg.len().max(4);
+    let mut body = String::new();
+    for m in &manifests {
+        body.push_str(&header_line(m, sub_width));
+        body.push_str(&render_meta_block(m));
+        for entry in &m.files {
+            body.push_str(&render_entry(&m.package.subpkg, entry, sub_width));
+            body.push('\n');
+        }
+        body.push('\n');
+    }
+    body.push_str(&errors_block(&errors));
+    body
+}
+
+fn load(paths: &mut [PathBuf], errors: &mut Vec<String>) -> Vec<Manifest> {
+    paths.sort();
+    let mut manifests = Vec::new();
+    for p in paths.iter() {
         match std::fs::read(p) {
             Ok(bytes) => match crate::parse(&bytes) {
                 Ok(m) => manifests.push(m),
@@ -171,45 +151,39 @@ pub fn build_subpkg_contents_view(
             Err(e) => errors.push(format!("read {}: {e}", p.display())),
         }
     }
-    if manifests.is_empty() {
-        let mut body = format!(
-            "(no parseable pkg-meta found under {})\n",
-            sub_dir.display()
-        );
-        for e in &errors {
-            body.push_str(&format!("  {e}\n"));
-        }
-        return body;
-    }
-    manifests.sort_by(|a, b| a.package.arch.cmp(&b.package.arch));
-    let sub_width = subpkg.len().max(4);
-    let mut body = String::new();
-    for m in &manifests {
-        body.push_str(&format!(
-            "[{:width$}]  {} {}-{}.{}  ({} files, {} payload bytes)\n",
-            m.package.subpkg,
-            m.package.name,
-            m.package.version,
-            m.package.release,
-            m.package.arch,
-            m.files.len(),
-            m.payload.size,
-            width = sub_width,
-        ));
-        body.push_str(&render_meta_block(m));
-        for entry in &m.files {
-            body.push_str(&render_entry(&m.package.subpkg, entry, sub_width));
-            body.push('\n');
-        }
-        body.push('\n');
-    }
-    if !errors.is_empty() {
-        body.push_str("errors:\n");
-        for e in &errors {
-            body.push_str(&format!("  {e}\n"));
-        }
+    manifests
+}
+
+fn placeholder(root: &Path, errors: &[String]) -> String {
+    let mut body = format!("(no parseable pkg-meta found under {})\n", root.display());
+    for e in errors {
+        body.push_str(&format!("  {e}\n"));
     }
     body
+}
+
+fn header_line(m: &Manifest, width: usize) -> String {
+    format!(
+        "[{:width$}]  {} {}-{}.{}  ({} files, {} payload bytes)\n",
+        m.package.subpkg,
+        m.package.name,
+        m.package.version,
+        m.package.release,
+        m.package.arch,
+        m.files.len(),
+        m.payload.size,
+    )
+}
+
+fn errors_block(errors: &[String]) -> String {
+    if errors.is_empty() {
+        return String::new();
+    }
+    let mut out = "errors:\n".to_string();
+    for e in errors {
+        out.push_str(&format!("  {e}\n"));
+    }
+    out
 }
 
 fn render_meta_block(m: &Manifest) -> String {
@@ -355,44 +329,45 @@ fn format_mode(mode: u32, kind: char) -> String {
 /// subpkg leaf when it carries the `<version>/<release>` coordinate;
 /// otherwise it is an intermediate subpkg namespace segment (e.g.
 /// `lang/` above `lang/en`) and the walk descends, bounded by
-/// `depth` segments.
+/// `depth` segments. Symlinked directories are not followed.
 fn collect_filtered_meta_paths(
     root: &Path,
     version: &str,
     release: &str,
     depth: usize,
     out: &mut Vec<PathBuf>,
+    errors: &mut Vec<String>,
 ) {
     if depth == 0 {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(root) else {
-        return;
+    let rd = match std::fs::read_dir(root) {
+        Ok(rd) => rd,
+        Err(e) => return errors.push(format!("read_dir {}: {e}", root.display())),
     };
-    for entry in rd.flatten() {
-        let sub_dir = entry.path();
-        if !sub_dir.is_dir() {
-            continue;
-        }
+    for entry in rd {
+        let sub_dir = match entry.and_then(|e| Ok((e.file_type()?, e.path()))) {
+            Ok((t, p)) if t.is_dir() => p,
+            Ok(_) => continue,
+            Err(e) => {
+                errors.push(format!("read_dir {}: {e}", root.display()));
+                continue;
+            }
+        };
         let ver_dir = sub_dir.join(version).join(release);
         if ver_dir.is_dir() {
-            collect_pkg_meta_paths(&ver_dir, out);
+            collect_pkg_meta_paths(&ver_dir, out, errors);
         } else {
-            collect_filtered_meta_paths(&sub_dir, version, release, depth - 1, out);
+            collect_filtered_meta_paths(&sub_dir, version, release, depth - 1, out, errors);
         }
     }
 }
 
-fn collect_pkg_meta_paths(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_pkg_meta_paths(&p, out);
-        } else if p.file_name().and_then(|n| n.to_str()) == Some("pkg-meta") {
-            out.push(p);
+fn collect_pkg_meta_paths(root: &Path, out: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
+    for p in repo_layout::pkg_meta_paths(root) {
+        match p {
+            Ok(p) => out.push(p),
+            Err(e) => errors.push(format!("read_dir under {}: {e}", root.display())),
         }
     }
 }
@@ -900,6 +875,86 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let block = render_meta_block(&m);
         assert_eq!(block.lines().count(), 4, "{block}");
         assert!(block.contains("soname:libx.so\\n  forged: yes >=1\\u{1b}"), "{block}");
+    }
+
+    #[test]
+    fn both_views_render_byte_for_byte() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
+        write_meta(tmp.path(), "doc", "1.0.0", &minimal_meta("doc", "1.0.0"));
+        write_meta(tmp.path(), "zz", "1.0.0", "not valid TOML !!");
+        let root = tmp.path().display();
+        let (title, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
+        assert_eq!(title, "contents view -- hello-1.0.0-1");
+        let bad = format!("{root}/pkgs/hello/zz/1.0.0/1/x86_64/pkg-meta");
+        let err = crate::parse(b"not valid TOML !!").unwrap_err();
+        let listing = |sub: &str| {
+            format!(
+                "[{sub:4}]  hello 1.0.0-1.x86_64  (3 files, 2907 payload bytes)\n\
+                 [{sub:4}]  drwxr-xr-x 0:0          -  /usr\n\
+                 [{sub:4}]  lrwxrwxrwx 0:0          -  /usr/bin/h -> /usr/bin/hello\n\
+                 [{sub:4}]  -rwxr-xr-x 0:0      12345  /usr/bin/hello\n\n"
+            )
+        };
+        assert_eq!(
+            body,
+            format!(
+                "{}{}-- 2 subpackages, 6 entries, 24690 bytes total --\n\n\
+                 errors:\n  parse {bad}: {err}\n",
+                listing("bin"),
+                listing("doc")
+            )
+        );
+
+        let good = tmp.path().join("pkgs/hello/bin/1.0.0/1/badarch");
+        std::fs::create_dir_all(&good).unwrap();
+        std::fs::write(good.join("pkg-meta"), "not valid TOML !!").unwrap();
+        let body = build_subpkg_contents_view(tmp.path(), "hello", "bin", "1.0.0", 1);
+        let bad = format!("{root}/pkgs/hello/bin/1.0.0/1/badarch/pkg-meta");
+        let listing = listing("bin");
+        let (head, files) = listing.split_once('\n').unwrap();
+        assert_eq!(
+            body,
+            format!(
+                "{head}\n  license:   NOASSERTION\n  requires:  (none)\n  provides:  (none)\n  \
+                 conflicts: (none)\n{files}errors:\n  parse {bad}: {err}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn an_unreadable_subpkg_directory_is_reported_not_dropped() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
+        write_meta(tmp.path(), "doc", "1.0.0", &minimal_meta("doc", "1.0.0"));
+        let locked = tmp.path().join("pkgs/hello/doc");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&locked).is_ok() {
+            // root reads through a 000 mode; nothing to test.
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let (_, filtered) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
+        let (_, all) = build_contents_view_filtered(tmp.path(), "hello", None);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for body in [filtered, all] {
+            assert!(body.contains("[bin ]"), "{body}");
+            assert!(body.contains("errors:\n  read_dir"), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_symlink_loop_in_the_stage_tree_is_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
+        std::os::unix::fs::symlink("..", tmp.path().join("pkgs/hello/bin/loop")).unwrap();
+        std::os::unix::fs::symlink("..", tmp.path().join("pkgs/hello/loop")).unwrap();
+        for filter in [Some(("1.0.0", 1)), None] {
+            let (_, body) = build_contents_view_filtered(tmp.path(), "hello", filter);
+            assert!(body.contains("1 subpackage,"), "{body}");
+            assert!(!body.contains("errors:"), "{body}");
+        }
     }
 
     #[test]
