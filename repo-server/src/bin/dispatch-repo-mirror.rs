@@ -1,9 +1,11 @@
 //! Push repos to a plain static-files server over rsync, in the order
 //! docs/design/repo.md "Mirroring" requires. See `repo_server::mirror`.
 //!
-//!   dispatch-repo-mirror --config FILE [--force] [--dry-run]
-//!   dispatch-repo-mirror [--force] [--dry-run] [--rsh CMD] [--retention SECS] [--streams N]
-//!                        <dest-base> <repo-root>=<dest-rel> ...
+//! ```text
+//! dispatch-repo-mirror --config FILE [--force] [--dry-run]
+//! dispatch-repo-mirror [--force] [--dry-run] [--rsh CMD] [--retention SECS] [--streams N]
+//!                      <dest-base> <repo-root>=<dest-rel> ...
+//! ```
 //!
 //! The first form is what the timer runs: the config names the remote and
 //! the repos to push, in order. The second pushes whatever is named on the
