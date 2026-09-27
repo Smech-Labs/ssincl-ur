@@ -178,8 +178,12 @@ pub struct ValidateReport {
     pub orphan_records: Vec<OrphanBlob>,
     /// Record blobs that could not be read or parsed. Non-fatal (their
     /// input shas can't be folded into the payload roots, so they are
-    /// surfaced rather than silently trusted).
+    /// surfaced rather than silently trusted); gc refuses while any remain.
     pub malformed_records: Vec<PathBuf>,
+    /// `provenance.toml` stubs that exist but could not be read or parsed.
+    /// The record they point at looks unreferenced, so gc refuses while any
+    /// remain.
+    pub malformed_stubs: Vec<PathBuf>,
     /// Stubs that point at a record sha with no blob in `provenance/` --
     /// a dangling pointer, the package's provenance is unreadable.
     pub missing_records: Vec<MissingRecord>,
@@ -557,19 +561,26 @@ impl Repo {
         // pointing at a sha with no record blob is a missing-record gap.
         let mut referenced_records: BTreeSet<String> = BTreeSet::new();
         let mut missing_records = Vec::new();
+        let mut malformed_stubs = Vec::new();
         for (mpath, _) in &manifests {
             let stub_path = mpath.with_file_name("provenance.toml");
-            if let Ok(s) = std::fs::read_to_string(&stub_path) {
-                if let Ok(stub) = pkg_format::provenance::parse_stub(&s) {
-                    if let Some(sha) = stub.provenance.record_sha() {
-                        referenced_records.insert(sha.to_string());
-                        if !provenance_shas.contains(sha) {
-                            missing_records.push(MissingRecord {
-                                record_sha: sha.to_string(),
-                                stub_path: stub_path.clone(),
-                            });
-                        }
-                    }
+            let stub = match std::fs::read_to_string(&stub_path) {
+                // Legacy outputs carry no stub.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => None,
+                Ok(s) => pkg_format::provenance::parse_stub(&s).ok(),
+            };
+            let Some(stub) = stub else {
+                malformed_stubs.push(stub_path);
+                continue;
+            };
+            if let Some(sha) = stub.provenance.record_sha() {
+                referenced_records.insert(sha.to_string());
+                if !provenance_shas.contains(sha) {
+                    missing_records.push(MissingRecord {
+                        record_sha: sha.to_string(),
+                        stub_path: stub_path.clone(),
+                    });
                 }
             }
         }
@@ -654,6 +665,7 @@ impl Repo {
             referenced_records: referenced_records.len(),
             orphan_records,
             malformed_records,
+            malformed_stubs,
             missing_records,
             missing_outputs,
             record_inputs_total,
@@ -1011,7 +1023,8 @@ impl Repo {
     /// min_age` is left alone so an in-flight client can finish a
     /// download started just before retraction.
     ///
-    /// Idempotent. Never touches a referenced blob. Walks `pkgs/` +
+    /// Idempotent. Never touches a referenced blob, and refuses with
+    /// [`Error::GcRefused`] while a record or stub is unreadable. Walks `pkgs/` +
     /// `provenance/` fresh on every call -- refcount drift is impossible
     /// because there is no persistent refcount file.
     pub fn gc(&self, min_age: Duration) -> Result<GcStats, Error> {
@@ -1043,6 +1056,18 @@ impl Repo {
         // so scanning and deleting without the lock can corrupt it.
         let _lock = lock_repo(self.root.as_path())?;
         let report = self.validate()?;
+        // An unreadable record's inputs and sources, and an unreadable stub's
+        // record, would all look unreferenced; reaping on that would delete
+        // what they pin, copyleft sources included.
+        let malformed: Vec<PathBuf> = report
+            .malformed_records
+            .iter()
+            .chain(&report.malformed_stubs)
+            .cloned()
+            .collect();
+        if !malformed.is_empty() {
+            return Err(Error::GcRefused { malformed });
+        }
         let now = SystemTime::now();
         let mut stats = GcStats::default();
 

@@ -72,6 +72,9 @@ pub enum Error {
         root_version: u64,
     },
 
+    #[error("gc refused: {} provenance record(s) or stub(s) could not be read, first {}", malformed.len(), malformed[0].display())]
+    GcRefused { malformed: Vec<PathBuf> },
+
     #[error("malformed TUF metadata at {path}: {message}")]
     TufFormat { path: PathBuf, message: String },
 }

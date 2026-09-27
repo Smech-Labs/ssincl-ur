@@ -816,3 +816,53 @@ fn stubless_non_copyleft_record_reaps_after_the_short_window() {
     assert!(!rec_blob.exists(), "non-copyleft record past 6mo reaped");
     assert!(s1.deleted >= 1);
 }
+
+// An unreadable record roots nothing, so its copyleft source looked orphaned
+// and reaped on the short window.
+#[test]
+fn gc_refuses_while_a_record_is_unreadable_and_the_source_survives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (ssha, src_blob) = write_source_blob(root, b"gpl-src");
+    set_mtime_seconds_ago(&src_blob, 100_000);
+    let (rsha, _) = publish_record_pinning_source(root, &ssha, "GPL-3.0-only", now_secs());
+    std::fs::write(provenance_blob_path(root, &rsha), [0xff, 0xfe, 0x00]).unwrap();
+
+    let repo = Repo::open(root).unwrap();
+    assert_eq!(repo.validate().unwrap().malformed_records.len(), 1);
+    let err = repo.gc(Duration::ZERO).unwrap_err();
+    assert!(matches!(err, repo_server::Error::GcRefused { .. }), "{err:?}");
+    assert!(src_blob.is_file(), "a source an unreadable record pins was reaped");
+}
+
+// An unreadable stub made its record look unreferenced.
+#[test]
+fn gc_refuses_while_a_stub_is_unreadable_and_the_record_survives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let rec_blob = publish_record(root, &fixture_record("in"));
+    set_mtime_seconds_ago(&rec_blob, 100_000);
+    let stub = walk_stubs(root);
+    std::fs::write(&stub, b"not = [a stub").unwrap();
+
+    let repo = Repo::open(root).unwrap();
+    let report = repo.validate().unwrap();
+    assert_eq!(report.malformed_stubs, vec![stub]);
+    assert!(repo.gc(Duration::ZERO).is_err());
+    assert!(rec_blob.is_file(), "a record behind an unreadable stub was reaped");
+}
+
+fn walk_stubs(root: &Path) -> PathBuf {
+    let mut stack = vec![root.join("pkgs")];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.file_name().is_some_and(|n| n == "provenance.toml") {
+                return p;
+            }
+        }
+    }
+    panic!("no stub under {}", root.display());
+}
