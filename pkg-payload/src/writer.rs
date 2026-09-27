@@ -9,8 +9,10 @@ use crate::error::io_at;
 use crate::path::manifest_to_relative;
 
 /// Pinned zstd framing, so the bytes do not depend on the worker count
-/// (tests/mt_determinism.rs).
-const PAYLOAD_JOB_SIZE: u32 = 8 << 20;
+/// (tests/mt_determinism.rs). 8 MiB equals zstd 1.5.7's own level-3
+/// default, so output cannot tell the pin from the default; it guards
+/// against that default moving.
+const PAYLOAD_JOB_SIZE: u32 = 8_388_608;
 const PAYLOAD_OVERLAP_LOG: u32 = 6;
 
 /// Knobs for [`write_payload_with`]. `workers` is the zstd worker count
