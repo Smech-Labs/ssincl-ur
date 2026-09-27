@@ -438,11 +438,9 @@ fn upgrade_unlinks_files_dropped_by_new_version() {
 #[test]
 fn install_of_lib_path_matches_ldconfig_rule_and_records_result() {
     // Install /usr/lib/libfoo.so.1 -- matches the default ldconfig
-    // rule. The trigger dispatch will attempt to spawn ldconfig
-    // under our tmpdir rootfs (which has no /usr/sbin/ldconfig);
-    // we don't care whether the spawn succeeds, only that the
-    // integration computed the affected rule and recorded *some*
-    // result for it. Real trigger execution is VM-test territory.
+    // rule. The tmpdir rootfs has no /usr/sbin/ldconfig, so the rule
+    // is dispatched and comes back Skipped. Real trigger execution is
+    // ur-test territory.
     let (state_root, rootfs, proc_dir) = dirs_for_engine();
     let lib_bytes = b"\x7fELF\x02\x01\x01\x00mock";
     let lib_path = "/usr/lib/libfoo.so.1";
@@ -477,11 +475,8 @@ fn install_of_lib_path_matches_ldconfig_rule_and_records_result() {
             .exists()
     );
 
-    // ldconfig rule was identified and dispatched. Status may be any
-    // exec failure (program-not-found, sandbox-denied, etc.) -- the
-    // important property is that the integration recorded a result
-    // for the rule. Trigger failures are warnings, not transaction
-    // failures, so apply() returned Ok regardless.
+    // Trigger outcomes are warnings, not transaction failures, so
+    // apply() returned Ok regardless.
     let ldconfig_results: Vec<_> = result
         .triggers_run
         .iter()
@@ -493,6 +488,51 @@ fn install_of_lib_path_matches_ldconfig_rule_and_records_result() {
         "expected one ldconfig result, got: {:?}",
         result.triggers_run
     );
+    assert!(
+        matches!(
+            &ldconfig_results[0].status,
+            triggers_runner::ExecStatus::Skipped(why) if why.contains("ldconfig")
+        ),
+        "{:?}",
+        ldconfig_results[0]
+    );
+}
+
+#[test]
+fn removing_a_library_dispatches_ldconfig() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let lib_bytes = b"not an ELF, so the removal scan has nothing to read";
+    let lib_path = "/usr/lib/libfoo.so.1";
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        lib_path,
+        lib_bytes,
+        manifest_with_one_file("foo", "1.0.0", lib_path, lib_bytes),
+    );
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Remove(PackageId::new("foo", "bin"))])
+        .unwrap();
+    let result = engine.apply(plan).unwrap();
+
+    assert!(!rootfs.path().join("usr/lib/libfoo.so.1").exists());
+    let ldconfig: Vec<_> = result
+        .triggers_run
+        .iter()
+        .filter(|r| r.rule_name == "ldconfig")
+        .collect();
+    assert_eq!(ldconfig.len(), 1, "{:?}", result.triggers_run);
 }
 
 // Parameterized rules take an argument derived from the matched paths.
