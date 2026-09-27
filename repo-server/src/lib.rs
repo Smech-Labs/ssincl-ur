@@ -288,6 +288,7 @@ pub struct MissingOutput {
     pub output: String,
 }
 
+/// One blob in a sharded store: `<store>/<sha[:2]>/<sha[2:4]>/<sha>`.
 #[derive(Debug, Clone)]
 pub struct OrphanBlob {
     pub sha256: String,
@@ -442,7 +443,7 @@ impl Repo {
     /// callers can decide whether to treat them as fatal.
     pub fn validate(&self) -> Result<ValidateReport, Error> {
         let manifests = walk_pkg_metas(&self.root)?;
-        let blobs_on_disk = walk_data_blobs(&self.root)?;
+        let blobs_on_disk = walk_sharded_blobs(&self.root, "data")?;
 
         let mut referenced: BTreeMap<String, PathBuf> = BTreeMap::new();
         for (path, m) in &manifests {
@@ -479,7 +480,7 @@ impl Repo {
         //       property single-repo gc cannot enforce.
         //   (b) record blobs are themselves rooted on the per-output stubs;
         //       a record no stub points at is a provenance-orphan.
-        let provenance_blobs = walk_provenance_blobs(&self.root)?;
+        let provenance_blobs = walk_sharded_blobs(&self.root, "provenance")?;
         let provenance_shas: BTreeSet<String> =
             provenance_blobs.iter().map(|b| b.sha256.clone()).collect();
 
@@ -505,19 +506,11 @@ impl Repo {
 
         // A payload is an orphan only if NO manifest and NO local record
         // input references it.
-        let mut orphan_blobs = Vec::new();
-        for blob in &blobs_on_disk {
-            if !referenced.contains_key(&blob.sha256)
-                && !record_input_shas.contains(&blob.sha256)
-            {
-                orphan_blobs.push(OrphanBlob {
-                    sha256: blob.sha256.clone(),
-                    path: blob.path.clone(),
-                    mtime: blob.mtime,
-                    size: blob.size,
-                });
-            }
-        }
+        let orphan_blobs: Vec<OrphanBlob> = blobs_on_disk
+            .iter()
+            .filter(|b| !referenced.contains_key(&b.sha256) && !record_input_shas.contains(&b.sha256))
+            .cloned()
+            .collect();
 
         // Completeness: each record's claimed outputs must resolve to a
         // pkg-meta in this repo, and we report how much of its input set is
@@ -584,17 +577,11 @@ impl Repo {
                 }
             }
         }
-        let mut orphan_records = Vec::new();
-        for blob in &provenance_blobs {
-            if !referenced_records.contains(&blob.sha256) {
-                orphan_records.push(OrphanBlob {
-                    sha256: blob.sha256.clone(),
-                    path: blob.path.clone(),
-                    mtime: blob.mtime,
-                    size: blob.size,
-                });
-            }
-        }
+        let orphan_records: Vec<OrphanBlob> = provenance_blobs
+            .iter()
+            .filter(|b| !referenced_records.contains(&b.sha256))
+            .cloned()
+            .collect();
 
         // Source-archive store (sources/). GC-rooted on the provenance
         // records' declared source shas: each record's primary
@@ -603,7 +590,7 @@ impl Repo {
         // Missing-source is reported only for schema-3 [[source]] entries --
         // records that promised to publish a source; a legacy record's
         // primary source predates the store and is not a gap here.
-        let source_blobs = walk_sources_blobs(&self.root)?;
+        let source_blobs = walk_sharded_blobs(&self.root, "sources")?;
         let source_on_disk: BTreeSet<&String> =
             source_blobs.iter().map(|b| &b.sha256).collect();
         let mut source_roots: BTreeSet<String> = BTreeSet::new();
@@ -622,17 +609,11 @@ impl Repo {
                 }
             }
         }
-        let mut orphan_sources = Vec::new();
-        for blob in &source_blobs {
-            if !source_roots.contains(&blob.sha256) {
-                orphan_sources.push(OrphanBlob {
-                    sha256: blob.sha256.clone(),
-                    path: blob.path.clone(),
-                    mtime: blob.mtime,
-                    size: blob.size,
-                });
-            }
-        }
+        let orphan_sources: Vec<OrphanBlob> = source_blobs
+            .iter()
+            .filter(|b| !source_roots.contains(&b.sha256))
+            .cloned()
+            .collect();
 
         // Record-rooted auxiliary stores. Same shape three times, so the roots
         // are the only thing that differs: a recipe bundle, the license
@@ -998,12 +979,7 @@ impl Repo {
         let orphans = blobs
             .iter()
             .filter(|b| !referenced.contains(&b.sha256))
-            .map(|b| OrphanBlob {
-                sha256: b.sha256.clone(),
-                path: b.path.clone(),
-                mtime: b.mtime,
-                size: b.size,
-            })
+            .cloned()
             .collect();
 
         Ok(AuxStoreReport {
@@ -1402,31 +1378,6 @@ fn walk_pkg_metas(root: &Path) -> Result<Vec<(PathBuf, Manifest)>, Error> {
     Ok(out)
 }
 
-/// On-disk record of a single `data/<sha[:2]>/<sha[2:4]>/<sha>` blob.
-#[derive(Debug, Clone)]
-struct DataBlob {
-    sha256: String,
-    path: PathBuf,
-    mtime: SystemTime,
-    size: u64,
-}
-
-/// Walk `<root>/data/<aa>/<bb>/<sha>` (the payload blob store).
-fn walk_data_blobs(root: &Path) -> Result<Vec<DataBlob>, Error> {
-    walk_sharded_blobs(root, "data")
-}
-
-/// Walk `<root>/provenance/<aa>/<bb>/<sha>` -- the content-addressed
-/// buildroot-attestation record store, a sibling of `data/` with the
-/// identical shard shape.
-fn walk_provenance_blobs(root: &Path) -> Result<Vec<DataBlob>, Error> {
-    walk_sharded_blobs(root, "provenance")
-}
-
-fn walk_sources_blobs(root: &Path) -> Result<Vec<DataBlob>, Error> {
-    walk_sharded_blobs(root, "sources")
-}
-
 /// Reap `orphan` if it has been on disk at least `min_age`; otherwise count it
 /// as kept-recent. The min-age window protects a blob a publish is mid-writing.
 fn reap_orphan(
@@ -1505,7 +1456,7 @@ fn is_copyleft(spdx: &str) -> bool {
 /// Missing `<subdir>/` -> empty vec. Entries that don't fit the
 /// `<2hex>/<2hex>/<64hex>` shape are skipped (the canonical layout
 /// writers never emit them, but we don't crash on a stray file).
-fn walk_sharded_blobs(root: &Path, subdir: &str) -> Result<Vec<DataBlob>, Error> {
+fn walk_sharded_blobs(root: &Path, subdir: &str) -> Result<Vec<OrphanBlob>, Error> {
     let data_root = root.join(subdir);
     if !data_root.is_dir() {
         return Ok(Vec::new());
@@ -1567,7 +1518,7 @@ fn walk_sharded_blobs(root: &Path, subdir: &str) -> Result<Vec<DataBlob>, Error>
                     source,
                 })?;
                 let mtime = meta.modified().unwrap_or_else(|_| SystemTime::now());
-                out.push(DataBlob {
+                out.push(OrphanBlob {
                     sha256: blob_name.to_string(),
                     path: blob_path,
                     mtime,
