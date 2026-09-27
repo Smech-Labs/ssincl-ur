@@ -3803,15 +3803,16 @@
     root.appendChild(logSlot);
 
     try {
+      const jobP = api(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
       const [job, recipeMap, run, scratchAttempt, runIndex] = await Promise.all([
-        api(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
+        jobP,
         fetchRecipeNvrMap(),
         // Fetch the Run to learn if this job's build is a scratch
         // dispatch (so the breadcrumb ULID renders amber, matching
         // every other view that exposes the same build).
         // Best-effort -- breadcrumb degrades to default-blue
         // id-build on any error rather than blocking the job view.
-        api(`/api/v1/jobs/${encodeURIComponent(jobId)}`)
+        jobP
           .then((j) => j && j.run_id
             ? api(`/api/v1/runs/${encodeURIComponent(j.run_id)}`).catch(() => null)
             : null)
@@ -3821,7 +3822,7 @@
         // so the outputs table shows the same columns as the package
         // and designer-target views. Best-effort -- sizes degrade to
         // "--" when the scratch dir was swept.
-        fetchScratchAttempt(jobId),
+        jobP.then((j) => fetchScratchAttempt(jobId, j)).catch(() => null),
         // Designer run-index: a scratch job's recipe link should land
         // on its designer target (the view with the recipe, attempts,
         // and contents), not the unrelated published-package page.
@@ -4130,8 +4131,15 @@
   // configured, the read fails, or the job's outputs were swept.
   // ?job= keeps the server walk to that one attempt's directory
   // instead of the whole scratch tree.
-  function fetchScratchAttempt(jobId) {
-    return fetch(`/local/scratch?job=${encodeURIComponent(jobId)}`, {
+  // The job's n-v-r lets the server fall back to the per-closure store:
+  // a closure member never has a per-job scratch dir.
+  function fetchScratchAttempt(jobId, job) {
+    const nvr = job && job.recipe && job.version && job.release != null
+      ? `&name=${encodeURIComponent(job.recipe)}` +
+        `&version=${encodeURIComponent(job.version)}` +
+        `&release=${encodeURIComponent(job.release)}`
+      : "";
+    return fetch(`/local/scratch?job=${encodeURIComponent(jobId)}${nvr}`, {
       headers: { Accept: "application/json" },
     })
       .then((r) => (r.ok ? r.json() : null))
