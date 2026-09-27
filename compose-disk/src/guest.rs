@@ -325,6 +325,9 @@ pub fn apply(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
         RootShape::ReadOnlyErofs => write_persist_repart_drop(staging)?,
         _ => write_root_repart_drop(staging)?,
     }
+    if cfg.root == RootShape::WritableBtrfs && cfg.initrd == Initrd::None {
+        write_btrfs_root_device_wait(staging, &cfg.root_partuuid)?;
+    }
     if cfg.dhcp {
         bake_dhcp_network(staging)?;
     }
@@ -587,6 +590,59 @@ fn write_root_repart_drop(staging: &Path) -> Result<(), Error> {
          [Partition]\n\
          Type=root\n",
     )
+}
+
+/// Hold repart and growfs back until udev has seen the btrfs root.
+///
+/// With no initramfs the kernel mounts the root through its own `/dev/root`,
+/// and btrfs reports that name as the device behind `/` until udev's `btrfs
+/// ready` rescans the partition and the kernel swaps in the real node.
+/// systemd-repart and systemd-growfs-root are ordered after nothing udev
+/// does, so both ran 0.3 s before the rescan and failed on `/dev/root` on
+/// every boot. The partition's device unit goes active only once udev has
+/// processed it, `64-btrfs.rules` included.
+///
+/// gpt-auto-generator asks the same question before udev exists, so on this
+/// shape it can never answer; it is masked rather than left to fail. fstab
+/// names `/`, `/home` and `/boot`, which leaves it nothing to add.
+fn write_btrfs_root_device_wait(staging: &Path, root_partuuid: &str) -> Result<(), Error> {
+    let device = partuuid_device_unit(root_partuuid);
+    for unit in ["systemd-repart.service", "systemd-growfs-root.service"] {
+        write(
+            &staging
+                .join("etc/systemd/system")
+                .join(format!("{unit}.d"))
+                .join("50-btrfs-root-device.conf"),
+            &format!("[Unit]\nWants={device}\nAfter={device}\n"),
+        )?;
+    }
+    let dir = staging.join("etc/systemd/system-generators");
+    std::fs::create_dir_all(&dir).map_err(|source| Error::Io {
+        path: dir.clone(),
+        source,
+    })?;
+    let link = dir.join("systemd-gpt-auto-generator");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink("/dev/null", &link).map_err(|source| Error::Io {
+        path: link.clone(),
+        source,
+    })
+}
+
+/// The `.device` unit for `/dev/disk/by-partuuid/<partuuid>`, escaped as
+/// `systemd-escape --path` does. Lowercased because udev names the link from
+/// blkid's lowercase spelling, while the kernel and fstab accept either.
+fn partuuid_device_unit(partuuid: &str) -> String {
+    let mut unit = String::from("dev-disk-by\\x2dpartuuid-");
+    for b in partuuid.to_ascii_lowercase().bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':') {
+            unit.push(b as char);
+        } else {
+            unit.push_str(&format!("\\x{b:02x}"));
+        }
+    }
+    unit.push_str(".device");
+    unit
 }
 
 /// systemd-repart policy: extend the persistence partition onto the medium.
@@ -1371,6 +1427,55 @@ mod tests {
         // Order is load-bearing: /home cannot mount before / exists.
         let slash = fstab.find("\t/\t").expect("root entry");
         assert!(slash < fstab.find("\t/home\t").expect("home entry"), "{fstab}");
+    }
+
+    /// Without these, repart and growfs-root raced udev's btrfs rescan and
+    /// failed on `/dev/root` on every boot of a btrfs install.
+    #[test]
+    fn a_btrfs_root_without_an_initrd_waits_for_its_device_and_masks_gpt_auto() {
+        let s = Scratch::new("btrfswait");
+        let cfg = GuestConfig {
+            root_partuuid: "BEE54428-A818-486C-A00C-CF25AF90CCFB".into(),
+            ..GuestConfig::for_root(RootShape::WritableBtrfs)
+        };
+        apply(&s.0, &cfg).expect("apply");
+        // What systemd-escape printed for the installed disk the fix was
+        // proven on.
+        let device = "dev-disk-by\\x2dpartuuid-bee54428\\x2da818\\x2d486c\\x2da00c\\x2dcf25af90ccfb.device";
+        for unit in ["systemd-repart.service", "systemd-growfs-root.service"] {
+            let drop = s.read(&format!("etc/systemd/system/{unit}.d/50-btrfs-root-device.conf"));
+            assert!(drop.contains(&format!("\nWants={device}\n")), "{unit}: {drop}");
+            assert!(drop.contains(&format!("\nAfter={device}\n")), "{unit}: {drop}");
+        }
+        let mask = std::fs::read_link(s.0.join("etc/systemd/system-generators/systemd-gpt-auto-generator"))
+            .expect("gpt-auto masked");
+        assert_eq!(mask, Path::new("/dev/null"));
+    }
+
+    /// ext4 and xfs report their real device, and an initrd mounts btrfs
+    /// through one, so none of them needs the wait or loses gpt-auto.
+    #[test]
+    fn only_a_btrfs_root_without_an_initrd_gets_the_device_wait() {
+        for (shape, initrd) in [
+            (RootShape::WritableExt4, Initrd::None),
+            (RootShape::WritableXfs, Initrd::None),
+            (RootShape::WritableBtrfs, Initrd::Dracut),
+        ] {
+            let s = Scratch::new("nowait");
+            let cfg = GuestConfig {
+                initrd,
+                ..GuestConfig::for_root(shape)
+            };
+            apply(&s.0, &cfg).expect("apply");
+            assert!(
+                !s.0.join("etc/systemd/system/systemd-repart.service.d").exists(),
+                "{shape:?} {initrd:?}"
+            );
+            assert!(
+                !s.0.join("etc/systemd/system-generators").exists(),
+                "{shape:?} {initrd:?}"
+            );
+        }
     }
 
     #[test]
