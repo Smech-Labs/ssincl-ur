@@ -117,7 +117,6 @@ fn write_str_map_section(out: &mut String, header: &str, map: &BTreeMap<String, 
     out.push('\n');
 }
 
-
 fn write_multi_installable(out: &mut String, m: &MultiInstallable) {
     out.push_str("[multi-installable]\n");
     out.push_str("enabled = ");
@@ -184,13 +183,11 @@ fn write_files(out: &mut String, files: &[FileEntry]) {
         // build_id is omitted entirely when absent (Option::None).
         match f {
             FileEntry::Regular(r) => {
-                let mut mode = String::with_capacity(4);
-                let _ = write!(mode, "{:04o}", r.mode);
                 if let Some(id) = &r.build_id {
                     write_kv_string(out, "build_id", id);
                 }
                 write_kv_int(out, "gid", r.gid as u64);
-                write_kv_string(out, "mode", &mode);
+                write_kv_string(out, "mode", &format!("{:04o}", r.mode));
                 write_kv_string(out, "path", &r.path);
                 write_kv_string(out, "sha256", &r.sha256);
                 write_kv_int(out, "size", r.size);
@@ -205,10 +202,8 @@ fn write_files(out: &mut String, files: &[FileEntry]) {
                 write_kv_int(out, "uid", s.uid as u64);
             }
             FileEntry::Directory(d) => {
-                let mut mode = String::with_capacity(4);
-                let _ = write!(mode, "{:04o}", d.mode);
                 write_kv_int(out, "gid", d.gid as u64);
-                write_kv_string(out, "mode", &mode);
+                write_kv_string(out, "mode", &format!("{:04o}", d.mode));
                 write_kv_string(out, "path", &d.path);
                 write_kv_string(out, "type", "directory");
                 write_kv_int(out, "uid", d.uid as u64);

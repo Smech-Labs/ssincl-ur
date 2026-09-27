@@ -182,7 +182,7 @@ fn abi_realname_prefixes(head: &Manifest) -> Vec<&str> {
 /// True for a path `provided_abi_token` would inspect for `soname`: the
 /// realname (`libfoo.so.1.2.3`) or the symlink standing at the soname.
 fn abi_relevant(path: &str, soname: &str) -> bool {
-    let base = path.rsplit('/').next().unwrap_or(path);
+    let base = crate::basename(path);
     base == soname
         || base
             .strip_prefix(soname)

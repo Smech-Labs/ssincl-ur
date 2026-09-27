@@ -166,9 +166,6 @@ fn encode_framed<M: std::borrow::Borrow<Manifest>>(manifests: &[M], frame: Frame
     put_u16(&mut out, VERSION);
     out.push(frame as u8);
     match frame {
-        // Level is fixed rather than a parameter: the bytes are hash-pinned,
-        // so two publishers compressing the same set differently would
-        // produce two hashes for one index.
         Frame::Zstd => out
             .extend_from_slice(&zstd::encode_all(body.as_slice(), ZSTD_LEVEL).expect("zstd encode")),
         Frame::Stored => out.extend_from_slice(&body),
@@ -225,6 +222,14 @@ fn inflate(frame: &[u8], cap: usize) -> Option<Vec<u8>> {
     (out.len() <= cap).then_some(out)
 }
 
+fn put_constraints(out: &mut Vec<u8>, m: &BTreeMap<Capability, String>) {
+    put_u32(out, m.len() as u32);
+    for (c, v) in m {
+        put_cap(out, c);
+        put_str(out, v);
+    }
+}
+
 fn put_u16(out: &mut Vec<u8>, v: u16) {
     out.extend_from_slice(&v.to_le_bytes());
 }
@@ -276,21 +281,13 @@ fn put_manifest(out: &mut Vec<u8>, m: &Manifest) {
     put_str(out, &m.payload.sha256);
     put_u64(out, m.payload.size);
 
-    put_u32(out, m.deps.requires.len() as u32);
-    for (c, v) in &m.deps.requires {
-        put_cap(out, c);
-        put_str(out, v);
-    }
+    put_constraints(out, &m.deps.requires);
     put_u32(out, m.deps.provides.len() as u32);
     for (c, a) in &m.deps.provides {
         put_cap(out, c);
         put_opt_str(out, a.abi.as_deref());
     }
-    put_u32(out, m.deps.conflicts.len() as u32);
-    for (c, v) in &m.deps.conflicts {
-        put_cap(out, c);
-        put_str(out, v);
-    }
+    put_constraints(out, &m.deps.conflicts);
 
     out.push(u8::from(m.multi_installable.enabled));
 
@@ -397,6 +394,15 @@ impl<'a> Reader<'a> {
         Some(Capability::new(ns, self.string()?))
     }
 
+    fn constraints(&mut self) -> Option<BTreeMap<Capability, String>> {
+        let mut out = BTreeMap::new();
+        for _ in 0..self.u32()? {
+            let c = self.cap()?;
+            out.insert(c, self.string()?);
+        }
+        Some(out)
+    }
+
     fn manifest(&mut self) -> Option<Manifest> {
         let package = PackageHeader {
             name: self.string()?,
@@ -411,21 +417,13 @@ impl<'a> Reader<'a> {
             size: self.u64()?,
         };
 
-        let mut requires = BTreeMap::new();
-        for _ in 0..self.u32()? {
-            let c = self.cap()?;
-            requires.insert(c, self.string()?);
-        }
+        let requires = self.constraints()?;
         let mut provides = BTreeMap::new();
         for _ in 0..self.u32()? {
             let c = self.cap()?;
             provides.insert(c, ProvideAttrs { abi: self.opt_string()? });
         }
-        let mut conflicts = BTreeMap::new();
-        for _ in 0..self.u32()? {
-            let c = self.cap()?;
-            conflicts.insert(c, self.string()?);
-        }
+        let conflicts = self.constraints()?;
 
         let multi_installable = MultiInstallable {
             enabled: match self.u8()? {

@@ -225,9 +225,9 @@ pub struct Signature {
 pub struct Record {
     pub buildroot: Header,
     pub recipe: RecipeSection,
-    #[serde(default, rename = "input")]
+    #[serde(default)]
     pub input: Vec<InputRef>,
-    #[serde(default, rename = "output")]
+    #[serde(default)]
     pub output: Vec<OutputRef>,
     /// Schema 3: the upstream source archives this build consumed, each
     /// published content-addressed under `sources/<sha>`. Absent on schema
@@ -325,11 +325,7 @@ impl Record {
     pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut c = self.sorted();
         c.signature = None;
-        // All tables/arrays at the top level (no root scalars), so the
-        // serializer cannot hit toml's "scalar after table" hazard.
-        toml::to_string(&c)
-            .expect("buildroot record serializes to TOML")
-            .into_bytes()
+        to_toml(&c)
     }
 
     /// The stored blob: the canonical body WITH the `[signature]` block
@@ -337,10 +333,14 @@ impl Record {
     /// `signature` must be set; an unsigned record serializes the body
     /// only (callers sign before storing).
     pub fn signed_bytes(&self) -> Vec<u8> {
-        toml::to_string(&self.sorted())
-            .expect("buildroot record serializes to TOML")
-            .into_bytes()
+        to_toml(&self.sorted())
     }
+}
+
+// All tables/arrays at the top level (no root scalars), so the serializer
+// cannot hit toml's "scalar after table" hazard.
+fn to_toml(r: &Record) -> Vec<u8> {
+    toml::to_string(r).expect("buildroot record serializes to TOML").into_bytes()
 }
 
 #[cfg(test)]

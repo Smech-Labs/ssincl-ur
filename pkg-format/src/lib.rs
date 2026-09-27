@@ -355,9 +355,6 @@ pub fn provided_abi_token(manifest: &Manifest, soname: &str) -> Option<String> {
             return Some(abi.clone());
         }
     }
-    fn basename(p: &str) -> &str {
-        p.rsplit('/').next().unwrap_or(p)
-    }
     let prefix = format!("{soname}.");
     for entry in &manifest.files {
         match entry {
@@ -377,6 +374,10 @@ pub fn provided_abi_token(manifest: &Manifest, soname: &str) -> Option<String> {
         }
     }
     None
+}
+
+pub(crate) fn basename(p: &str) -> &str {
+    p.rsplit('/').next().unwrap_or(p)
 }
 
 /// Strict TOML parse with full schema validation; rejects unknown keys and bad shapes with line+column.
