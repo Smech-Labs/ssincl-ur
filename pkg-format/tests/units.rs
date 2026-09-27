@@ -1032,3 +1032,68 @@ fn spdx_documentref_licenseref_pair_accepted() {
     let bytes = pkg_format::write(&m);
     pkg_format::parse(&bytes).expect("a well-formed DocumentRef:LicenseRef pair must parse");
 }
+
+// ---------- strict-validation rejection branches ----------
+
+fn parse_edited(edit: impl FnOnce(String) -> String) -> pkg_format::Error {
+    let text = String::from_utf8(pkg_format::write(&sample_manifest())).unwrap();
+    pkg_format::parse(edit(text).as_bytes()).expect_err("must reject")
+}
+
+fn set_regular(m: &mut Manifest, f: impl FnOnce(&mut RegularFile)) {
+    match &mut m.files[1] {
+        FileEntry::Regular(r) => f(r),
+        _ => panic!("sample file 1 is regular"),
+    }
+}
+
+#[test]
+fn a_full_length_sha256_that_is_not_lowercase_hex_is_rejected() {
+    for bad in ["A".repeat(64), "g".repeat(64)] {
+        let err = parse_with(|m| set_regular(m, |r| r.sha256 = bad.clone()));
+        assert!(matches!(err, pkg_format::Error::InvalidSha256 { .. }), "file {bad}: {err:?}");
+        let err = parse_with(|m| m.payload.sha256 = bad.clone());
+        assert!(matches!(err, pkg_format::Error::InvalidSha256 { .. }), "payload {bad}: {err:?}");
+    }
+}
+
+#[test]
+fn a_four_digit_mode_with_a_non_octal_digit_is_rejected() {
+    let err = parse_edited(|t| t.replacen("mode = \"0755\"", "mode = \"0789\"", 1));
+    assert!(matches!(err, pkg_format::Error::InvalidMode { ref value, .. } if value == "0789"), "{err:?}");
+}
+
+#[test]
+fn a_nul_in_a_path_is_rejected() {
+    let err = parse_with(|m| set_regular(m, |r| r.path = "/usr/bin/a\0b".into()));
+    assert!(matches!(err, pkg_format::Error::InvalidPath { .. }), "{err:?}");
+}
+
+#[test]
+fn an_empty_version_or_arch_is_rejected() {
+    let err = parse_with(|m| m.package.version = String::new());
+    assert!(matches!(err, pkg_format::Error::InvalidPackageField { field: "version", .. }), "{err:?}");
+    let err = parse_with(|m| m.package.arch = String::new());
+    assert!(matches!(err, pkg_format::Error::InvalidPackageField { field: "arch", .. }), "{err:?}");
+}
+
+#[test]
+fn an_invalid_per_file_license_spdx_is_rejected_under_its_own_field() {
+    let err = parse_with(|m| m.license.files[0].spdx = "NOT A LICENSE (".into());
+    assert!(
+        matches!(err, pkg_format::Error::InvalidPackageField { field: "license.files.spdx", .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_license_file_listed_twice_is_rejected() {
+    let err = parse_with(|m| {
+        let dup = m.license.files[0].clone();
+        m.license.files.push(dup);
+    });
+    assert!(
+        matches!(err, pkg_format::Error::DuplicateFile(ref p) if p == "/usr/lib64/libgcc_s.so.1"),
+        "{err:?}"
+    );
+}
