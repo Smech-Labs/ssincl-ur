@@ -84,6 +84,17 @@ public_key  = "..."
 value       = "..."   # over canonical-form bytes of the rest of the document
 ```
 
+## File paths
+
+A `[[files]]` `path` and a `[license].files` path are absolute and
+canonical: they start with `/`, and no component is empty, `.` or `..`
+(so no `//` and no trailing `/`). A directory entry may be the bare `/`,
+the install root a filesystem package owns; nothing else may. Paths and
+symlink `target`s may not contain a control character. `target` is
+otherwise free: a relative target with `..` is an ordinary symlink.
+The parser rejects anything else, so a manifest fails at parse rather
+than at install, and every consumer compares paths as they land on disk.
+
 ## Dependency capabilities
 
 `requires`, `provides`, and `conflicts` are keyed on namespaced
@@ -180,7 +191,9 @@ concern (the recipe lint and the autobuilder's build-time cross-check
 run the strict `spdx`-crate check); the consumer must never reject a
 manifest over an id the autobuilder already accepted. The parser must
 accept every expression the strict validator does -- a syntactically
-well-formed expression is never an install-time hard failure.
+well-formed expression is never an install-time hard failure. The one
+limit is length: an expression over 4096 bytes is refused (the longest
+published one is under 300).
 
 ## Human-facing metadata (`[meta]`)
 
