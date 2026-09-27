@@ -2940,6 +2940,7 @@ dependencies = [
  "hex",
  "pkg-format",
  "pkg-gc",
+ "pkg-install",
  "pkg-payload",
  "pkg-resolve",
  "pkg-state",

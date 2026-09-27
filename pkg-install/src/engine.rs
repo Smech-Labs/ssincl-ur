@@ -1467,7 +1467,11 @@ fn promote_staging_to_rootfs(
 
 // Test-only fail-point hook. At the matching PKG_INSTALL_CRASH_AT, writes
 // the PKG_INSTALL_CRASH_READY marker and parks so the parent can SIGKILL a
-// known point. Unset, it is one env::var call. Same shape as pkg-state's.
+// known point. Same shape as pkg-state's.
+#[cfg(not(feature = "crash-points"))]
+fn maybe_crash_at(_: &str) {}
+
+#[cfg(feature = "crash-points")]
 fn maybe_crash_at(point: &str) {
     let Ok(target) = std::env::var("PKG_INSTALL_CRASH_AT") else {
         return;
