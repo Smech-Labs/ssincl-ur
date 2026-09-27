@@ -147,14 +147,13 @@ pub(crate) fn check_sha256(context: &str, value: &str) -> Result<(), Error> {
     Ok(())
 }
 
+// The only form pkg-payload will install: rejecting the rest here fails at
+// parse what would otherwise fail at install, or be compared unnormalised.
 pub(crate) fn check_absolute_path(context: &str, value: &str) -> Result<(), Error> {
-    if value.is_empty() || !value.starts_with('/') || value.contains("//") {
-        return Err(Error::InvalidPath {
-            context: context.into(),
-            value: value.into(),
-        });
-    }
-    if value.contains('\0') {
+    let canonical = value
+        .strip_prefix('/')
+        .is_some_and(|rest| rest.split('/').all(|c| !matches!(c, "" | "." | "..")));
+    if !canonical || value.contains('\0') {
         return Err(Error::InvalidPath {
             context: context.into(),
             value: value.into(),

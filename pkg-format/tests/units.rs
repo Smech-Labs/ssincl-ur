@@ -1097,3 +1097,29 @@ fn a_license_file_listed_twice_is_rejected() {
         "{err:?}"
     );
 }
+
+#[test]
+fn a_path_that_is_not_in_canonical_form_is_rejected() {
+    for bad in [
+        "/",
+        "/usr/../etc/shadow",
+        "/usr/lib64/./libfoo.so",
+        "/usr/lib64/libfoo.so/",
+        "/usr//bin/x",
+        "/..",
+        "usr/bin/x",
+        "",
+    ] {
+        let err = parse_with(|m| set_regular(m, |r| r.path = bad.into()));
+        assert!(matches!(err, pkg_format::Error::InvalidPath { .. }), "{bad:?}: {err:?}");
+        let err = parse_with(|m| m.license.files[0].path = bad.into());
+        assert!(matches!(err, pkg_format::Error::InvalidPath { .. }), "license {bad:?}: {err:?}");
+    }
+}
+
+#[test]
+fn dots_inside_a_component_are_an_ordinary_name() {
+    let mut m = sample_manifest();
+    set_regular(&mut m, |r| r.path = "/usr/lib64/..hidden/.x/a..b".into());
+    pkg_format::parse(&pkg_format::write(&m)).expect("only whole '.' and '..' components are refused");
+}
