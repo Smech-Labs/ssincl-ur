@@ -10,11 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use common::MapStore;
+use common::{MapStore, sha256_hex};
 use pkg_format::{DirectoryEntry, FileEntry, Manifest, RegularFile, SymlinkEntry};
 use pkg_install::{ApplyOptions, Error, Goal, PackageSpec, TxResult};
 use pkg_resolve::{PackageId, RepoIndex, Selected};
-use sha2::{Digest, Sha256};
 use tempfile::{TempDir, tempdir};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,10 +94,6 @@ fn package_tree(name: &str, shape: Shape, base: &str, tag: &str) -> Tree {
     let anchor = format!("/usr/lib/{name}/anchor");
     t.insert(anchor.clone(), file(tag, &anchor));
     t
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
 }
 
 fn manifest_for(name: &str, version: &str, tree: &Tree) -> Manifest {

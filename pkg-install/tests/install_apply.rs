@@ -3,21 +3,14 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use common::MapStore;
+use common::{MapStore, build_payload, sha256_hex};
 use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
 };
 use pkg_install::{ApplyOptions, BlockerReason, Error, Goal, PackageSpec};
 use pkg_resolve::{PackageId, RepoIndex, Selected};
-use sha2::{Digest, Sha256};
 use tempfile::tempdir;
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    hex::encode(h.finalize())
-}
 
 fn manifest_with_one_file(name: &str, version: &str, abs_path: &str, content: &[u8]) -> Manifest {
     Manifest {
@@ -56,23 +49,6 @@ fn manifest_with_one_file(name: &str, version: &str, abs_path: &str, content: &[
             value: "00".repeat(64),
         },
     }
-}
-
-/// Build a real .pkg-data payload from a manifest + a single file's
-/// bytes. Returns (manifest with finalized payload outer sha/size,
-/// payload bytes).
-fn build_payload(mut manifest: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
-    let staging = tempdir().unwrap();
-    let rel = abs_path.trim_start_matches('/');
-    let staged = staging.path().join(rel);
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-
-    let mut buf: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
-    manifest.payload.size = buf.len() as u64;
-    manifest.payload.sha256 = sha256_hex(&buf);
-    (manifest, buf)
 }
 
 fn dirs_for_engine() -> (tempfile::TempDir, tempfile::TempDir, tempfile::TempDir) {

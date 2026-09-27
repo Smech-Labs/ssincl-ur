@@ -107,3 +107,26 @@ pub fn requires(mut m: Manifest, key: &str, constraint: &str) -> Manifest {
     m.deps.requires.insert(pkg_format::Capability::package(key), constraint.into());
     m
 }
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+/// A real .pkg-data payload holding one file, and the manifest with its
+/// payload digest and size filled in to match.
+pub fn build_payload(
+    mut manifest: Manifest,
+    abs_path: &str,
+    content: &[u8],
+) -> (Manifest, Vec<u8>) {
+    let staging = tempfile::tempdir().unwrap();
+    let staged = staging.path().join(abs_path.trim_start_matches('/'));
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::write(&staged, content).unwrap();
+    let mut buf: Vec<u8> = Vec::new();
+    pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    manifest.payload.size = buf.len() as u64;
+    manifest.payload.sha256 = sha256_hex(&buf);
+    (manifest, buf)
+}

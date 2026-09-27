@@ -6,18 +6,11 @@
 
 mod common;
 
-use common::{MapStore, manifest};
+use common::{MapStore, manifest, sha256_hex};
 use pkg_format::Capability;
 use pkg_install::{Goal, PackageSpec, PlanOptions};
 use pkg_resolve::{Closure, PackageId, RepoIndex};
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    hex::encode(h.finalize())
-}
 
 struct Env {
     _state_root: TempDir,

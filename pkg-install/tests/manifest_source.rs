@@ -7,21 +7,14 @@ mod common;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use common::MapStore;
+use common::{MapStore, build_payload, sha256_hex};
 use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
 };
 use pkg_install::{Goal, ManifestSource, PackageSpec, Selected};
 use pkg_resolve::{PackageId, RepoIndex};
-use sha2::{Digest, Sha256};
 use tempfile::tempdir;
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    hex::encode(h.finalize())
-}
 
 fn manifest(name: &str, abs_path: &str, content: &[u8]) -> Manifest {
     Manifest {
@@ -66,18 +59,6 @@ fn manifest_at(name: &str, version: &str, abs_path: &str, content: &[u8]) -> Man
     let mut m = manifest(name, abs_path, content);
     m.package.version = version.into();
     m
-}
-
-fn build_payload(mut m: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
-    let staging = tempdir().unwrap();
-    let staged = staging.path().join(abs_path.trim_start_matches('/'));
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-    let mut buf: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &m, &mut buf).unwrap();
-    m.payload.size = buf.len() as u64;
-    m.payload.sha256 = sha256_hex(&buf);
-    (m, buf)
 }
 
 /// What a head-only index looks like: the manifest with its file list gone.

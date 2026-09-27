@@ -20,14 +20,13 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-use common::MapStore;
+use common::{MapStore, sha256_hex};
 use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature, SymlinkEntry,
 };
 use pkg_install::{Goal, PackageSpec};
 use pkg_resolve::{PackageId, RepoIndex};
-use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
 /// Set on the re-executed child. The two tests below are one test split
@@ -36,12 +35,6 @@ const INNER: &str = "PKG_INSTALL_PROMOTE_SUBMOUNT_INNER";
 
 const KERNEL: &[u8] = b"\x7fELF not really a kernel\n";
 const TOOL: &[u8] = b"#!/bin/sh\necho tool\n";
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    hex::encode(h.finalize())
-}
 
 fn regular(path: &str, mode: u32, content: &[u8]) -> FileEntry {
     FileEntry::Regular(RegularFile {
