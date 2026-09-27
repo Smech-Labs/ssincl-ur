@@ -27,3 +27,7 @@
 *.swo
 *~
 .DS_Store
+
+# Per-clone component status; see docs/design/status.md.
+STATUS.toml
+STATUS.toml.tmp
