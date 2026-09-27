@@ -22,15 +22,6 @@ pub enum Error {
     RootMissing { path: PathBuf },
 
     #[error(
-        "data blob {sha256} referenced by {referenced_by} is missing from data/ at {expected_path}"
-    )]
-    MissingDataBlob {
-        sha256: String,
-        referenced_by: PathBuf,
-        expected_path: PathBuf,
-    },
-
-    #[error(
         "data blob at {path} hashes to {actual} but the canonical layout puts it at sha {expected}"
     )]
     DataBlobShaMismatch {
