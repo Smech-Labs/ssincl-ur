@@ -1255,10 +1255,13 @@ impl Repo {
 
         let bytes = sets_bytes(sets);
         let sets_path = root.join(SETS_FILE);
-        if let Ok(existing) = std::fs::read(&sets_path) {
-            if existing == bytes {
-                return Ok(false);
-            }
+        // Judged by what the live timestamp pins, not by the file: a roll that
+        // failed after the write left the file current and the chain stale.
+        let base = SETS_FILE.trim_start_matches("metadata/");
+        let committed = chain_files(&root.join("metadata"))
+            .contains(&format!("{}.{base}", sha256_hex(&bytes)));
+        if committed && std::fs::read(&sets_path).is_ok_and(|existing| existing == bytes) {
+            return Ok(false);
         }
 
         let meta_dir = root.join("metadata");

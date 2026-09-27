@@ -213,3 +213,25 @@ fn refuses_unenrolled_signer() {
         "expected SignerNotEnrolled, got {err:?}"
     );
 }
+
+// publish_sets writes sets.json before it rolls, so after a failed roll the
+// file already matches; a retry must still roll, or the new sets stay unpinned.
+#[test]
+fn a_retry_after_a_failed_roll_pins_the_sets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+    repo.publish_sets(&sets(&["[set]\nname = \"a\"\nmembers = [\"x\"]\n"]), &signer)
+        .unwrap();
+
+    let next = targets_doc(tmp.path())["signed"]["version"].as_u64().unwrap() + 1;
+    let planted = tmp.path().join(format!("metadata/{next}.targets.json"));
+    std::fs::write(&planted, b"not this roll").unwrap();
+    let changed = sets(&["[set]\nname = \"a\"\nmembers = [\"y\"]\n"]);
+    repo.publish_sets(&changed, &signer).unwrap_err();
+    std::fs::remove_file(&planted).unwrap();
+
+    assert!(repo.publish_sets(&changed, &signer).unwrap(), "the retry did not roll");
+    let on_disk = std::fs::read(tmp.path().join(SETS_FILE)).unwrap();
+    assert_eq!(sets_target_sha(&targets_doc(tmp.path())).unwrap(), sha256_hex(&on_disk));
+}
