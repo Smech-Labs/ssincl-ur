@@ -1638,18 +1638,20 @@
     return btn;
   }
 
+  // `afterDecide` is handed the decision that landed.
   function proposalDecideButtons(proposalId, afterDecide, titles) {
     const t = titles || {};
     const gate = proposalGates.get(proposalId) || null;
     const decide = (body) =>
       apiPost(`/designer/v1/proposals/${encodeURIComponent(proposalId)}/decide`, body);
+    const after = (d) => afterDecide && (() => afterDecide(d));
     return [
       // withdraw and reject stay live: neither writes to the canonical
       // tree, so a gated candidate is still one an operator may drop.
       gate
         ? gatedBtn("approve", "ok", gate)
-        : decideBtn("approve", "ok", () => decide({ decision: "approve" }), afterDecide, t.approve),
-      decideBtn("withdraw", "mid", () => decide({ decision: "withdraw" }), afterDecide, t.withdraw),
+        : decideBtn("approve", "ok", () => decide({ decision: "approve" }), after("approve"), t.approve),
+      decideBtn("withdraw", "mid", () => decide({ decision: "withdraw" }), after("withdraw"), t.withdraw),
       decideBtn("reject", "no", async () => {
         const v = await modalForm({
           title: "reject proposal",
@@ -1665,7 +1667,7 @@
         });
         if (!v) return false;
         return decide({ decision: "reject", note: v.note || null });
-      }, afterDecide, t.reject),
+      }, after("reject"), t.reject),
     ];
   }
 
@@ -7526,7 +7528,8 @@
         ),
       );
     }
-    slot.appendChild(stageModeBar(c));
+    const barSlot = h("div", null, stageModeBar(c));
+    slot.appendChild(barSlot);
     slot.appendChild(
       h(
         "div",
@@ -7539,12 +7542,78 @@
         ),
       ),
     );
-    if (c.targets && c.targets.length) {
-      slot.appendChild(renderClosureTargetsTable(c));
-    } else {
+    if (!c.targets || !c.targets.length) {
       slot.appendChild(h("p", { class: "empty" }, "no targets in this closure"));
+      return root;
     }
+    // Reviewing a closure is a hundred clicks in a row, so a decision
+    // repaints only the stage bar and the table, never the page: the
+    // decided row drops out of the proposed band at once, and the re-read
+    // then re-sorts it and re-greys every approve on the gates as they
+    // stand after it. Refreshes overlap when clicks come faster than the
+    // designer read; only the newest one paints.
+    let tableEl = null;
+    let refreshGen = 0;
+    const refresh = async () => {
+      const gen = ++refreshGen;
+      const next = fetchDesigner();
+      await refreshProposalGates(name, next);
+      const r = await next;
+      if (gen !== refreshGen || !tableEl.isConnected) return;
+      const fresh = r.ok && (r.data.closures || []).find((x) => x.name === name);
+      if (!fresh) return;
+      hideGateTip();
+      clear(barSlot);
+      barSlot.appendChild(stageModeBar(fresh));
+      const t = renderClosureTargetsTable(fresh, opts);
+      tableEl.replaceWith(t);
+      tableEl = t;
+    };
+    const opts = {
+      afterDecide: (t, decision) => {
+        if (decision === "approve") {
+          moveDecidedRow(tableEl, t.id, c.stage_mode ? "accepted" : "promoted");
+        }
+        refresh();
+      },
+      afterResolve: () => refresh(),
+    };
+    tableEl = renderClosureTargetsTable(c, opts);
+    slot.appendChild(tableEl);
     return root;
+  }
+
+  // Server order for a closure's targets: state band, then name. Keep in
+  // step with load_targets_grouped in src/designer.rs.
+  const TARGET_STATE_BANDS = [
+    "pending", "building", "blocked", "proposed", "accepted", "promoted", "abandoned",
+  ];
+
+  function targetBand(state) {
+    const i = TARGET_STATE_BANDS.indexOf(state);
+    return i < 0 ? TARGET_STATE_BANDS.length : i;
+  }
+
+  // The optimistic half of a closure-page decision: the row takes its new
+  // state and moves to where the server will sort it, with its buttons
+  // gone, before the re-read lands.
+  function moveDecidedRow(table, targetId, state) {
+    const tbody = table && table.tBodies[0];
+    const row = tbody && [...tbody.rows].find((r) => r.dataset.targetId === targetId);
+    if (!row) return;
+    hideGateTip();
+    clear(row.cells[0]);
+    const cell = row.querySelector("td.target-state");
+    cell.className = `target-state ${stateClass(state)}`;
+    cell.textContent = state;
+    row.dataset.state = state;
+    const key = [targetBand(state), row.dataset.name];
+    const before = [...tbody.rows].find((r) => {
+      if (r === row) return false;
+      const b = targetBand(r.dataset.state);
+      return b > key[0] || (b === key[0] && r.dataset.name > key[1]);
+    });
+    tbody.insertBefore(row, before || null);
   }
 
   // The closures page: the token bar (closure actions need it), the
@@ -8253,7 +8322,10 @@
   // The per-closure targets table. Multi-column, one row per target,
   // linking each to its target page. Rendered standalone on the closure
   // detail page (#/closures/<name>).
-  function renderClosureTargetsTable(closure) {
+  // `opts.afterDecide(t, decision)` and `opts.afterResolve(t)` replace the
+  // default whole-page re-render after a row's buttons act.
+  function renderClosureTargetsTable(closure, opts) {
+    const o = opts || {};
     return h(
       "table",
       { class: "designer-targets" },
@@ -8298,7 +8370,7 @@
             : t.name;
           return h(
             "tr",
-            null,
+            { "data-target-id": t.id, "data-name": t.name, "data-state": t.state },
             h(
               "td",
               { class: "actions" },
@@ -8309,11 +8381,13 @@
               t.pending_proposal_id
                 ? proposalDecideButtons(
                     t.pending_proposal_id,
-                    undefined,
+                    o.afterDecide && ((d) => o.afterDecide(t, d)),
                     PROPOSAL_DECIDE_TITLES,
                   )
                 : t.blocked_on
-                  ? blockResolveButtons(t.blocked_on)
+                  ? blockResolveButtons(t.blocked_on, {
+                      after: o.afterResolve && (() => o.afterResolve(t)),
+                    })
                   : null,
             ),
             h(
@@ -8322,7 +8396,7 @@
               h("a", { class: "id-target", href: targetHref(t.id) }, label),
             ),
             recipeCell,
-            h("td", { class: stateClass(t.state) }, t.state),
+            h("td", { class: `target-state ${stateClass(t.state)}` }, t.state),
             h("td", null, fmtAgo(t.updated_at)),
             h("td", null, String(t.topo_rank)),
             h("td", null, String(t.attempts_used)),

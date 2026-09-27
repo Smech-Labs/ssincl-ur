@@ -3,8 +3,19 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-09-24"
+last_updated = "2026-09-26"
 notes = """
+2026-09-26 (closure review without page repaints): a decision on the
+closure detail page's targets table no longer re-routes the whole page.
+An approve moves its row at once to where the server sorts it (accepted
+in stage mode, promoted otherwise) with its buttons gone; then the page
+re-reads /local/designer and the closure's proposal-gates and swaps in
+only the stage bar and the table, so every other row's approve re-greys
+on the gates as they stand. Overlapping refreshes: newest paints.
+Withdraw/reject and block actions take the same table-only refresh.
+Parse-checked with esbuild; not clicked in a browser (accepting is the
+maintainer's). Needs a rebuild + restart to go live.
+
 2026-09-24 (recipe [stage] pin removed, maintainer-approved):
 contrib/recipe-schema.json regenerated with `make schema` (RawStage and
 the stage property gone); the recipe editor's section order in
