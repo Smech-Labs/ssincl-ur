@@ -1286,7 +1286,13 @@ fn promote_staging_to_rootfs(
                 .permissions()
                 .mode();
             let mut from = std::fs::File::open(src).map_err(at(src))?;
-            let mut to = std::fs::File::create(&tmp).map_err(at(&tmp))?;
+            // create_new is O_EXCL: a symlink planted at the tmp name after the
+            // remove above is refused, not written through.
+            let mut to = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(at(&tmp))?;
             let copied = std::io::copy(&mut from, &mut to)
                 .and_then(|_| to.sync_all())
                 .map_err(at(&tmp));
