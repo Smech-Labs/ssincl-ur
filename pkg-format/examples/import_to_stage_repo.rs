@@ -30,19 +30,10 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    let src = match args.next() {
-        Some(s) => PathBuf::from(s),
-        None => {
-            eprintln!("usage: import_to_stage_repo <src-dir> <stage-repo-root> [--hardlink]");
-            return ExitCode::from(2);
-        }
-    };
-    let dst = match args.next() {
-        Some(s) => PathBuf::from(s),
-        None => {
-            eprintln!("usage: import_to_stage_repo <src-dir> <stage-repo-root> [--hardlink]");
-            return ExitCode::from(2);
-        }
+    let (Some(src), Some(dst)) = (args.next().map(PathBuf::from), args.next().map(PathBuf::from))
+    else {
+        eprintln!("usage: import_to_stage_repo <src-dir> <stage-repo-root> [--hardlink]");
+        return ExitCode::from(2);
     };
     let hardlink = args.any(|a| a == "--hardlink");
 
@@ -99,19 +90,21 @@ fn main() -> ExitCode {
             continue;
         }
 
-        let sha = &m.payload.sha256;
-        if sha.len() < 4 {
-            errors.push(format!("{name}: payload sha {sha:?} too short to shard"));
-            continue;
-        }
-        let payload_dst = data_dir.join(&sha[..2]).join(&sha[2..4]).join(sha);
-        let pkg_meta_dst = pkgs_dir
-            .join(&m.package.name)
-            .join(&m.package.subpkg)
-            .join(&m.package.version)
-            .join(m.package.release.to_string())
-            .join(&m.package.arch)
-            .join("pkg-meta");
+        let payload_dst = match repo_layout::data_path(&dst, &m.payload.sha256) {
+            Ok(p) => p,
+            Err(e) => {
+                errors.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let pkg_meta_dst = repo_layout::pkgs_path(
+            &dst,
+            &m.package.name,
+            &m.package.subpkg,
+            &m.package.version,
+            u64::from(m.package.release),
+            &m.package.arch,
+        );
 
         if let Err(e) = fs::create_dir_all(payload_dst.parent().unwrap()) {
             errors.push(format!("{name}: mkdir data shard: {e}"));
@@ -152,20 +145,15 @@ fn main() -> ExitCode {
         } else {
             None
         };
-        match existing {
-            Some(cur) if cur == bytes => skipped_existing += 1,
-            Some(_) => {
-                if let Err(e) = fs::write(&pkg_meta_dst, &bytes) {
-                    errors.push(format!("{name}: overwrite pkg-meta {pkg_meta_dst:?}: {e}"));
-                    continue;
-                }
-                updated += 1;
+        if existing.as_ref() == Some(&bytes) {
+            skipped_existing += 1;
+        } else {
+            if let Err(e) = fs::write(&pkg_meta_dst, &bytes) {
+                errors.push(format!("{name}: write pkg-meta {pkg_meta_dst:?}: {e}"));
+                continue;
             }
-            None => {
-                if let Err(e) = fs::write(&pkg_meta_dst, &bytes) {
-                    errors.push(format!("{name}: place pkg-meta {pkg_meta_dst:?}: {e}"));
-                    continue;
-                }
+            if existing.is_some() {
+                updated += 1;
             }
         }
 
