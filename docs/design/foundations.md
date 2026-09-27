@@ -172,7 +172,7 @@ upstream-resolver, upstream-watcher, bump-watcher.
 | Owner | Promotion | Copies deleted |
 |---|---|---|
 | pkg-sign | zeroizing `signing_key_from_seed_hex` (seed bytes zeroized after key construction) | dispatcher publisher_fs + worker_pipeline |
-| pkg-format | `format_mode` / `render_entry` made pub; contents view handles multi-segment subpkgs | dispatch-web server.rs renderer mirror |
+| pkg-format | `render_entry` made pub (`format_mode` too, private again since no caller outside `contents` used it); contents view handles multi-segment subpkgs | dispatch-web server.rs renderer mirror |
 | pkg-tuf | single `validate_snapshot` (three-role envelope) | pkg-tar read.rs + write.rs copies |
 | autobuilder-license | `aggregate_spdx` owned here; output format is the bare form (`A AND B`, no parens -- it is already a valid SPDX expression) | license-mcp aggregate copy adapts |
 | pkg-build | per-entry canonical digest encoding made pub | test-repro entry_digest re-derivation (KAT stays as a drift guard) |

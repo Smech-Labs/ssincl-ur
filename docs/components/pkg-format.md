@@ -58,8 +58,9 @@ pub mod index;       // retains_file, facet, canonical_order, encode, encode_unc
 /// Buildroot attestation records and their discovery stubs.
 pub mod provenance;  // Record, Stub, parse_record, parse_stub, stub_bytes
 
-/// The `[[files]]` model and subpackage path encoding.
-pub mod contents;
+/// Plain-text `[[files]]` listings for operator review (dispatch-web,
+/// designer), including the stage-tree walk that finds pkg-meta.
+pub mod contents;    // build_contents_view_filtered, build_subpkg_contents_view, render_entry
 
 /// SPDX expression parsing and comparison.
 pub mod spdx;
@@ -85,7 +86,8 @@ to; the gap is in the types, not the intent.
 ## Test requirements
 
 - **Unit:** every parser branch, every writer branch, every error path.
-- **Round-trip:** parse -> write -> parse, byte-identical for canonical input.
+- **Round-trip:** parse -> write -> parse, byte-identical for canonical input,
+  over the corpus and over generated manifests (`tests/round_trip_prop.rs`).
 - **cargo-fuzz:** fuzz target for parser, fed by `test-corpus`. Run continuously in CI.
 - **Conformance vectors:** maintained in `test-corpus`. Anchor cross-implementation correctness.
 
@@ -101,8 +103,6 @@ to; the gap is in the types, not the intent.
 - [ ] cargo-fuzz runs 24h without crashes. Harnesses exist for
       `parse`, `index::decode` and `provenance::parse_record`; running them
       continuously is blocked on `test-fuzz`'s CI runners, not on this crate.
-- [ ] Coverage >=90%; mutation kill rate >=80%. Mutation is met and current
-      (100%, 255 mutants, 2026-06-14). Coverage was last measured 2026-05-10
-      at 94.03% line / 96.46% region -- before `head`, `index` and
-      `provenance` landed, so roughly 1,500 lines are unmeasured. Re-measure
-      before ticking.
+- [x] Coverage >=90%; mutation kill rate >=80%. 98.97% line / 97.48%
+      region (2026-09-26, every module included). cargo mutants: 603
+      mutants, 5 survivors, all unreachable scanner boundaries in `head`.
