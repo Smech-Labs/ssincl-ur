@@ -153,7 +153,7 @@ pub(crate) fn check_absolute_path(context: &str, value: &str) -> Result<(), Erro
     let canonical = value
         .strip_prefix('/')
         .is_some_and(|rest| rest.split('/').all(|c| !matches!(c, "" | "." | "..")));
-    if !canonical || value.contains('\0') {
+    if !canonical || value.chars().any(char::is_control) {
         return Err(Error::InvalidPath {
             context: context.into(),
             value: value.into(),
@@ -292,7 +292,7 @@ pub(crate) fn check_meta_summary(s: &str) -> Result<(), Error> {
 }
 
 pub(crate) fn check_symlink_target(context: &str, value: &str) -> Result<(), Error> {
-    if value.is_empty() || value.contains('\0') {
+    if value.is_empty() || value.chars().any(char::is_control) {
         return Err(Error::InvalidPath {
             context: context.into(),
             value: value.into(),

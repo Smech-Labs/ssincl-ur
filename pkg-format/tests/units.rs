@@ -1123,3 +1123,18 @@ fn dots_inside_a_component_are_an_ordinary_name() {
     set_regular(&mut m, |r| r.path = "/usr/lib64/..hidden/.x/a..b".into());
     pkg_format::parse(&pkg_format::write(&m)).expect("only whole '.' and '..' components are refused");
 }
+
+// A name that carries a newline or an escape sequence forges rows in every
+// operator-facing listing of the manifest.
+#[test]
+fn a_control_character_in_a_path_or_symlink_target_is_rejected() {
+    for bad in ["\n", "\r", "\x1b[2K", "\t", "\x7f", "\u{85}"] {
+        let err = parse_with(|m| set_regular(m, |r| r.path = format!("/usr/bin/a{bad}b")));
+        assert!(matches!(err, pkg_format::Error::InvalidPath { .. }), "path {bad:?}: {err:?}");
+        let err = parse_with(|m| match &mut m.files[0] {
+            FileEntry::Symlink(s) => s.target = format!("libgcc{bad}.so.1"),
+            _ => panic!("sample file 0 is a symlink"),
+        });
+        assert!(matches!(err, pkg_format::Error::InvalidPath { .. }), "target {bad:?}: {err:?}");
+    }
+}
