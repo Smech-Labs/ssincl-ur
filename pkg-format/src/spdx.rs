@@ -79,9 +79,10 @@ impl Expr {
     /// expression spells them (`GPL-3.0-or-later WITH GCC-exception-3.1`), so
     /// a caller can print the branch it landed on.
     ///
-    /// Among satisfying choices the smallest set wins, ties broken by sort
-    /// order: deterministic, and it reports the fewest obligations that
-    /// actually suffice rather than whichever branch happened to be first.
+    /// Each `OR` takes its smallest satisfying branch, ties broken by sort
+    /// order, so the answer does not depend on how the branches were written.
+    /// That is greedy per `OR`, not a global minimum: the exact one is
+    /// exponential in the number of `OR`s under an `AND`.
     pub fn satisfying_set(&self, permitted: &impl Fn(&str) -> bool) -> Option<BTreeSet<String>> {
         match self {
             Expr::License { id, exception } => {
@@ -524,6 +525,14 @@ mod tests {
         // Equal sizes fall back to sort order, so the choice is still stable.
         let tie = parse("Zlib OR MIT").unwrap();
         assert_eq!(tie.satisfying_set(&deny(&[])), Some(set(&["MIT"])));
+    }
+
+    // {MIT} alone would do; each OR is minimised on its own and the first
+    // one's tie goes to Apache-2.0.
+    #[test]
+    fn the_choice_is_greedy_per_or_not_a_global_minimum() {
+        let e = parse("(Apache-2.0 OR MIT) AND (MIT OR Zlib)").unwrap();
+        assert_eq!(e.satisfying_set(&deny(&[])), Some(set(&["Apache-2.0", "MIT"])));
     }
 
     #[test]
