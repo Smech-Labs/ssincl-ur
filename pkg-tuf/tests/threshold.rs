@@ -52,6 +52,21 @@ fn threshold_two_of_two_only_one_signed_fails() {
 }
 
 #[test]
+fn an_unsigned_envelope_names_no_rejected_signatures() {
+    let s1 = signer_from_seed(11);
+    let root = root_with_role(&s1, RoleName::Targets, &[&s1], 1);
+    let env = Signed {
+        signed: sample_targets(),
+        signatures: Vec::new(),
+    };
+    let err = verify_role::<Targets>(&root, &env).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "threshold not met for role targets: have 0 valid signatures, need 1"
+    );
+}
+
+#[test]
 fn threshold_two_of_three_meets_with_two_signers() {
     let default_s = signer_from_seed(40);
     let s1 = signer_from_seed(41);
