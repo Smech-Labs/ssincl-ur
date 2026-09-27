@@ -149,30 +149,15 @@ pub fn base_id(id: &str) -> &str {
 pub fn parse(spdx: &str) -> Result<Expr, Error> {
     let trimmed = spdx.trim();
     if trimmed.is_empty() {
-        return Err(Error::InvalidPackageField {
-            field: "license.spdx",
-            message: "must be non-empty".into(),
-        });
+        return Err(err("must be non-empty"));
     }
     if trimmed.len() > MAX_LEN {
-        return Err(Error::InvalidPackageField {
-            field: "license.spdx",
-            message: "expression too long".into(),
-        });
+        return Err(err("expression too long"));
     }
-    let mut tokens = tokenize(trimmed)
-        .map_err(|m| Error::InvalidPackageField {
-            field: "license.spdx",
-            message: m,
-        })?
-        .into_iter()
-        .peekable();
+    let mut tokens = tokenize(trimmed).map_err(err)?.into_iter().peekable();
     let expr = parse_or(&mut tokens, 0)?;
     if let Some(t) = tokens.next() {
-        return Err(Error::InvalidPackageField {
-            field: "license.spdx",
-            message: format!("unexpected trailing {}", describe(Some(&t))),
-        });
+        return Err(err(format!("unexpected trailing {}", describe(Some(&t)))));
     }
     Ok(expr)
 }
@@ -207,6 +192,10 @@ impl std::fmt::Display for Tok {
             Tok::Id(id) => id,
         })
     }
+}
+
+fn err(message: impl Into<String>) -> Error {
+    Error::InvalidPackageField { field: "license.spdx", message: message.into() }
 }
 
 fn describe(t: Option<&Tok>) -> String {
@@ -310,10 +299,7 @@ fn is_license_id(s: &str) -> bool {
 /// `or := and (OR and)*` -- the loosest binding, per the SPDX grammar.
 fn parse_or(tokens: &mut Toks, depth: usize) -> Result<Expr, Error> {
     if depth > 16 {
-        return Err(Error::InvalidPackageField {
-            field: "license.spdx",
-            message: "expression nested too deep".into(),
-        });
+        return Err(err("expression nested too deep"));
     }
     let mut parts = vec![parse_and(tokens, depth)?];
     while tokens.next_if_eq(&Tok::Or).is_some() {
@@ -354,10 +340,10 @@ fn parse_term(tokens: &mut Toks, depth: usize) -> Result<Expr, Error> {
     }
     match tokens.next() {
         Some(Tok::Id(exc)) => Ok(with_exception(atom, &exc)),
-        other => Err(Error::InvalidPackageField {
-            field: "license.spdx",
-            message: format!("expected exception after WITH, got {}", describe(other.as_ref())),
-        }),
+        other => Err(err(format!(
+            "expected exception after WITH, got {}",
+            describe(other.as_ref())
+        ))),
     }
 }
 
@@ -382,16 +368,16 @@ fn parse_atom(tokens: &mut Toks, depth: usize) -> Result<Expr, Error> {
             let inner = parse_or(tokens, depth + 1)?;
             match tokens.next() {
                 Some(Tok::RParen) => Ok(inner),
-                other => Err(Error::InvalidPackageField {
-                    field: "license.spdx",
-                    message: format!("expected ')', got {}", describe(other.as_ref())),
-                }),
+                other => Err(err(format!(
+                    "expected ')', got {}",
+                    describe(other.as_ref())
+                ))),
             }
         }
-        other => Err(Error::InvalidPackageField {
-            field: "license.spdx",
-            message: format!("expected identifier or '(', got {}", describe(other.as_ref())),
-        }),
+        other => Err(err(format!(
+            "expected identifier or '(', got {}",
+            describe(other.as_ref())
+        ))),
     }
 }
 
