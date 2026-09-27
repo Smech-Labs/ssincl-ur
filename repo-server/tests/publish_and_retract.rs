@@ -16,12 +16,18 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn fixture_manifest(name: &str, version: &str, payload_sha: &str, payload_size: u64) -> Manifest {
+fn fixture_manifest(
+    name: &str,
+    subpkg: &str,
+    version: &str,
+    payload_sha: &str,
+    payload_size: u64,
+) -> Manifest {
     Manifest {
         meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
-            subpkg: "bin".into(),
+            subpkg: subpkg.into(),
             version: version.into(),
             release: 1,
             arch: "x86_64".into(),
@@ -56,10 +62,14 @@ fn fixture_manifest(name: &str, version: &str, payload_sha: &str, payload_size: 
 }
 
 fn build_item(name: &str, version: &str, payload: &[u8]) -> PublishItem {
+    build_subpkg_item(name, "bin", version, payload)
+}
+
+fn build_subpkg_item(name: &str, subpkg: &str, version: &str, payload: &[u8]) -> PublishItem {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let sha = sha256_hex(payload);
-    let m = fixture_manifest(name, version, &sha, payload.len() as u64);
+    let m = fixture_manifest(name, subpkg, version, &sha, payload.len() as u64);
     let manifest_bytes = pkg_format::canonical_bytes(&m);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let payload_path = std::env::temp_dir().join(format!(
@@ -471,8 +481,7 @@ fn publish_accepts_locale_modifier_subpkg_with_dots() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
 
-    let mut item = build_item("gettext", "0.22", b"po");
-    item.subpkg = "lang/en_US.UTF-8@boldquot".into();
+    let item = build_subpkg_item("gettext", "lang/en_US.UTF-8@boldquot", "0.22", b"po");
 
     let outcome = repo.publish_layer(&[item], None, None).unwrap();
     assert!(matches!(outcome, PublishOutcome::Committed { artefacts: 1 }));
@@ -1152,8 +1161,7 @@ fn retract_takes_every_subpkg_of_the_nvr_and_nothing_else() {
     let signer = fresh_signer();
 
     let bin = build_item("libfoo", "1.0.0", b"bin");
-    let mut lib = build_item("libfoo", "1.0.0", b"lib");
-    lib.subpkg = "lib".into();
+    let lib = build_subpkg_item("libfoo", "lib", "1.0.0", b"lib");
     let newer = build_item("libfoo", "1.0.1", b"newer");
     let extra = build_item("libfoo-extra", "1.0.0", b"extra");
     repo.publish_layer(&[bin, lib, newer, extra], None, Some(&signer))
@@ -1180,4 +1188,83 @@ fn retract_takes_every_subpkg_of_the_nvr_and_nothing_else() {
             "pkgs/libfoo/bin/1.0.1/1/x86_64/pkg-meta",
         ]
     );
+}
+
+fn nothing_written(root: &Path) {
+    assert!(!root.join("data").exists(), "data/ was written");
+    assert!(!root.join("pkgs").exists(), "pkgs/ was written");
+}
+
+// Pass 1 checks every item before pass 2 writes any; a bad item second in the
+// layer must not leave the first one's files behind.
+#[test]
+fn a_bad_payload_second_in_a_layer_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let mut bad = build_item("libbar", "1.0.0", b"bar");
+    bad.claimed_sha256 = "00".repeat(32);
+    let err = repo
+        .publish_layer(&[build_item("liba", "1.0.0", b"a"), bad], None, None)
+        .unwrap_err();
+    assert!(matches!(err, repo_server::Error::PayloadShaMismatch { .. }), "{err:?}");
+    nothing_written(tmp.path());
+}
+
+#[test]
+fn a_divergent_pkg_meta_second_in_a_layer_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    repo.publish_layer(&[build_item("libfoo", "1.0.0", b"foo")], None, None)
+        .unwrap();
+
+    let new = build_item("libnew", "1.0.0", b"new");
+    let tampered = build_item("libfoo", "1.0.0", b"foo-v2");
+    let outcome = repo
+        .publish_layer(&[new.clone(), tampered], None, None)
+        .unwrap();
+    assert!(matches!(outcome, PublishOutcome::Rejected { .. }), "{outcome:?}");
+    assert!(!canonical_meta_path(tmp.path(), &new).exists());
+    assert!(!canonical_blob_path(tmp.path(), &new.claimed_sha256).exists());
+}
+
+#[test]
+fn a_corrupt_blob_on_disk_is_refused_before_anything_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let new = build_item("liba", "1.0.0", b"a");
+    let b = build_item("libb", "1.0.0", b"b");
+    let blob = canonical_blob_path(tmp.path(), &b.claimed_sha256);
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::write(&blob, b"not b").unwrap();
+
+    let err = repo
+        .publish_layer(&[new.clone(), b.clone()], None, None)
+        .unwrap_err();
+    assert!(matches!(err, repo_server::Error::DataBlobShaMismatch { .. }), "{err:?}");
+    assert!(!canonical_blob_path(tmp.path(), &new.claimed_sha256).exists());
+    assert!(!tmp.path().join("pkgs").exists());
+}
+
+// Pass 1 checks each item against disk, so two items at one path used to both
+// pass; the second's hash was pinned over the first's bytes.
+#[test]
+fn two_items_at_one_path_with_different_bytes_are_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let outcome = repo
+        .publish_layer(
+            &[build_item("libfoo", "1.0.0", b"one"), build_item("libfoo", "1.0.0", b"two")],
+            None,
+            None,
+        )
+        .unwrap();
+    match outcome {
+        PublishOutcome::Rejected { reason } => assert!(reason.contains("path-immutability"), "{reason}"),
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    nothing_written(tmp.path());
+
+    let same = build_item("libfoo", "1.0.0", b"one");
+    let outcome = repo.publish_layer(&[same.clone(), same], None, None).unwrap();
+    assert!(matches!(outcome, PublishOutcome::Committed { artefacts: 2 }), "{outcome:?}");
 }

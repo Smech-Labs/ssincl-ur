@@ -743,19 +743,19 @@ impl Repo {
 
     /// Publish a layer atomically.
     ///
-    /// Per the design doc, the call enforces three invariants
+    /// Per the design doc, the call enforces these invariants
     /// before any write:
     ///
     /// 1. Each item's payload file (`payload_path`) must hash to its
     ///    `claimed_sha256`. A mismatch surfaces as
     ///    [`Error::PayloadShaMismatch`].
-    /// 2. Name-addressed path immutability: if a `pkg-meta`
-    ///    already exists at the item's path, its bytes must
+    /// 2. Name-addressed path immutability: a `pkg-meta` already on
+    ///    disk, or earlier in the same layer, at the item's path must
     ///    byte-match `manifest_bytes`. Divergent same-path
     ///    content is the "recipe must bump release" case and
     ///    surfaces as [`PublishOutcome::Rejected`].
     /// 3. Existing `data/<sha>` blobs must hash to the claimed
-    ///    sha (sanity check; collisions should never happen).
+    ///    sha ([`Error::DataBlobShaMismatch`]).
     ///
     /// Failing any of pass-1 leaves the on-disk state unchanged.
     /// After pass-1, data blobs are written (idempotent on
@@ -799,6 +799,9 @@ impl Repo {
             ensure_signer_enrolled_if_rooted(root, signer)?;
         }
 
+        // Pass 1: every check, before any write.
+        let mut in_layer: BTreeMap<PathBuf, &[u8]> = BTreeMap::new();
+        let mut blobs_checked: BTreeSet<&str> = BTreeSet::new();
         for item in items {
             check_item_components(item)?;
             let computed = sha256_file(&item.payload_path).map_err(|source| Error::Io {
@@ -813,30 +816,29 @@ impl Repo {
                 });
             }
             let pkgs_p = pkgs_path_for(root, item);
+            let immutability = || PublishOutcome::Rejected {
+                reason: format!(
+                    "path-immutability violation at {} (recipe must bump release)",
+                    repo_layout::relative_to_root(root, &pkgs_p)
+                ),
+            };
+            if in_layer
+                .insert(pkgs_p.clone(), &item.manifest_bytes)
+                .is_some_and(|prev| prev != item.manifest_bytes.as_slice())
+            {
+                return Ok(immutability());
+            }
             if pkgs_p.exists() {
                 let existing = std::fs::read(&pkgs_p).map_err(|source| Error::Io {
                     path: pkgs_p.clone(),
                     source,
                 })?;
                 if existing != item.manifest_bytes {
-                    return Ok(PublishOutcome::Rejected {
-                        reason: format!(
-                            "path-immutability violation at {} (recipe must bump release)",
-                            repo_layout::relative_to_root(root, &pkgs_p)
-                        ),
-                    });
+                    return Ok(immutability());
                 }
             }
-        }
-
-        for item in items {
-            let data_p = repo_layout::data_path(root, &item.claimed_sha256).map_err(|_| {
-                Error::UnsafePathComponent {
-                    field: "sha256".to_string(),
-                    value: item.claimed_sha256.clone(),
-                }
-            })?;
-            if data_p.exists() {
+            let data_p = data_path_for(root, item)?;
+            if blobs_checked.insert(&item.claimed_sha256) && data_p.exists() {
                 let actual = sha256_file(&data_p).map_err(|source| Error::Io {
                     path: data_p.clone(),
                     source,
@@ -848,17 +850,14 @@ impl Repo {
                         actual,
                     });
                 }
-            } else {
-                let payload_path = item.payload_path.clone();
-                repo_layout::atomic_write_streamed(&data_p, |f| {
-                    let mut src = std::fs::File::open(&payload_path)?;
-                    std::io::copy(&mut src, f)?;
-                    Ok(())
-                })
-                .map_err(|source| Error::Io {
-                    path: data_p.clone(),
-                    source,
-                })?;
+            }
+        }
+
+        // Pass 2: data blobs (content-addressed, so an existing one is done).
+        for item in items {
+            let data_p = data_path_for(root, item)?;
+            if !data_p.exists() {
+                copy_verified(&item.payload_path, &data_p, &item.claimed_sha256)?;
             }
         }
 
@@ -2068,6 +2067,48 @@ fn check_item_components(item: &PublishItem) -> Result<(), Error> {
     Ok(())
 }
 
+fn data_path_for(root: &Path, item: &PublishItem) -> Result<PathBuf, Error> {
+    repo_layout::data_path(root, &item.claimed_sha256).map_err(|_| Error::UnsafePathComponent {
+        field: "sha256".to_string(),
+        value: item.claimed_sha256.clone(),
+    })
+}
+
+/// Copy `src` into the blob at `dst`, hashing what is copied: a payload
+/// rewritten after pass 1 hashed it must not land under the old name.
+fn copy_verified(src: &Path, dst: &Path, sha256: &str) -> Result<(), Error> {
+    struct Hashing<R> {
+        inner: R,
+        hash: Sha256,
+    }
+    impl<R: std::io::Read> std::io::Read for Hashing<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.hash.update(&buf[..n]);
+            Ok(n)
+        }
+    }
+    repo_layout::atomic_write_streamed(dst, |f| {
+        let mut r = Hashing {
+            inner: std::fs::File::open(src)?,
+            hash: Sha256::new(),
+        };
+        std::io::copy(&mut r, f)?;
+        let got = hex::encode(r.hash.finalize());
+        if got != sha256 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} changed while it was copied: now hashes to {got}", src.display()),
+            ));
+        }
+        Ok(())
+    })
+    .map_err(|source| Error::Io {
+        path: dst.to_path_buf(),
+        source,
+    })
+}
+
 fn pkgs_path_for(root: &Path, item: &PublishItem) -> PathBuf {
     repo_layout::pkgs_path(
         root,
@@ -2536,6 +2577,37 @@ fn far_future_expires() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_verified_refuses_bytes_that_do_not_hash_to_the_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("payload");
+        std::fs::write(&src, b"rewritten after pass 1").unwrap();
+        let claimed = sha256_hex(b"what pass 1 hashed");
+        let dst = repo_layout::data_path(tmp.path(), &claimed).unwrap();
+
+        let err = copy_verified(&src, &dst, &claimed).unwrap_err();
+        assert!(err.to_string().contains("changed while it was copied"), "{err}");
+        assert!(!dst.exists());
+        let left: Vec<_> = std::fs::read_dir(dst.parent().unwrap()).unwrap().flatten().collect();
+        assert!(left.is_empty(), "tmp left behind: {left:?}");
+
+        let good = repo_layout::data_path(tmp.path(), &sha256_hex(b"rewritten after pass 1")).unwrap();
+        copy_verified(&src, &good, &sha256_hex(b"rewritten after pass 1")).unwrap();
+        assert_eq!(std::fs::read(&good).unwrap(), b"rewritten after pass 1");
+    }
+
+    #[test]
+    fn write_hashed_target_refuses_bytes_that_miss_their_pin() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("sets.json"), b"{}").unwrap();
+        let mut targets = Targets::new(1, far_future_expires());
+        pin_target(&mut targets, SETS_FILE, b"{\"other\":1}");
+
+        let err = write_hashed_target(tmp.path(), SETS_FILE, &targets.targets[SETS_FILE]).unwrap_err();
+        assert!(err.to_string().contains("do not hash to the pinned"), "{err}");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn write_pinned_pins_the_bytes_it_wrote() {
