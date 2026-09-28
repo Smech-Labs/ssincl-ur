@@ -528,3 +528,15 @@ fn non_string_name_and_spdx_are_rejected() {
     let h = host.borrow();
     assert!(h.packages.is_empty() && h.licenses.is_empty());
 }
+
+#[test]
+fn empty_capability_names_are_rejected() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    for field in ["requires", "conflicts", "provides"] {
+        let script = format!("emit_package('foo', {{}}, {{{field} = {{[''] = '1'}}}})");
+        let err = sb.run(&script).unwrap_err();
+        assert!(matches!(err, pkg_lua::Error::Runtime), "{field}: got {err:?}");
+    }
+    assert!(host.borrow().packages.is_empty());
+}

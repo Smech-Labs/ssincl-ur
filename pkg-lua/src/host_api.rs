@@ -265,6 +265,9 @@ fn read_map_field<V>(
         while sys::lua_next(state, -2) != 0 {
             // key at -2, value at -1.
             let key = require_utf8_at(ctx, -2).map_err(|e| format!("deps.{field} key: {e}"))?;
+            if key.is_empty() {
+                return Err(format!("deps.{field}: capability name must not be empty"));
+            }
             let val = read_value(ctx, &field, &key)?;
             out.insert(key, val);
             sys::lua_pop(state, 1); // pop value, keep key for next iteration
