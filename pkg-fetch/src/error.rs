@@ -1,6 +1,7 @@
 use std::io;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("io error: {0}")]
     Io(#[from] io::Error),
@@ -40,9 +41,6 @@ pub enum Error {
 
     #[error("URL host {host:?} is not on the allowed-hosts list")]
     HostNotAllowed { host: String },
-
-    #[error("not implemented: {0}")]
-    NotImplemented(&'static str),
 
     #[error("manifest sha256 hex {0:?} could not be parsed")]
     BadSha256Hex(String),
