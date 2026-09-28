@@ -89,13 +89,15 @@ pub(crate) fn derive(
 /// enablement link to a unit the package may not own, and `foo.service.d/`
 /// holds drop-ins. Sorted, which is load-bearing for prebake: sysusers
 /// allocates uids in processing order, and `/etc/passwd` must reproduce.
+/// A name starting with `-` would parse as an option (`-Hroot@host.service`
+/// is systemctl's remote host) and no such name is valid, so it is dropped.
 fn names_in(matched: &[&Path], dir: &str, suffixes: &[&str]) -> Vec<ParamInvocation> {
     let dir = Path::new(dir);
     let names: BTreeSet<String> = matched
         .iter()
         .filter(|p| p.parent() == Some(dir))
         .filter_map(|p| p.file_name()?.to_str())
-        .filter(|n| suffixes.iter().any(|s| n.ends_with(s)))
+        .filter(|n| !n.starts_with('-') && suffixes.iter().any(|s| n.ends_with(s)))
         .map(str::to_owned)
         .collect();
     if names.is_empty() {
@@ -126,10 +128,11 @@ fn depmod_kernels(matched: &[&Path]) -> Option<Vec<ParamInvocation>> {
         // The first component under /usr/lib/modules is the version dir;
         // a bare file directly in it (modules.dep and friends) is not.
         let Some(kver) = rest.components().next() else { continue };
-        if rest.components().count() < 2 {
+        let kver = kver.as_os_str().to_string_lossy();
+        if rest.components().count() < 2 || kver.starts_with('-') {
             continue;
         }
-        kvers.insert(kver.as_os_str().to_string_lossy().to_string());
+        kvers.insert(kver.into_owned());
     }
     if kvers.is_empty() {
         return None;
@@ -630,6 +633,19 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    // Appended with no `--`, a leading dash is parsed as an option.
+    #[test]
+    fn a_name_starting_with_a_dash_is_never_derived() {
+        let unit = p("/usr/lib/systemd/system/-Hroot@somehost.service");
+        assert!(derive("systemctl-preset", &[&unit], no_root()).unwrap().is_empty());
+        let conf = p("/usr/lib/sysusers.d/-x.conf");
+        assert!(derive("systemd-sysusers", &[&conf], no_root()).unwrap().is_empty());
+        let conf = p("/usr/lib/tmpfiles.d/--remove.conf");
+        assert!(derive("systemd-tmpfiles", &[&conf], no_root()).unwrap().is_empty());
+        let module = p("/usr/lib/modules/-C/kernel/x.ko");
+        assert!(derive("depmod", &[&module], no_root()).is_none());
     }
 
     #[test]
