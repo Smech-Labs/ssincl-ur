@@ -51,9 +51,49 @@ fn sample_artifact(name: &str, subpkg: &str, ver: &str, rel: u64) -> ArtifactRef
     }
 }
 
-fn item(name: &str, subpkg: &str, ver: &str, rel: u64, manifest: &[u8]) -> PublishItem {
+/// Canonical manifest bytes for the coordinates; `tag` names its one file,
+/// so two tags at one path are two different manifests.
+fn manifest(name: &str, subpkg: &str, ver: &str, rel: u64, tag: &[u8]) -> Vec<u8> {
+    use pkg_format::{FileEntry, Manifest, PackageHeader, PayloadRef, RegularFile};
+    let m = Manifest {
+        meta: Default::default(),
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: subpkg.into(),
+            version: ver.into(),
+            release: rel.try_into().unwrap(),
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: SAMPLE_PAYLOAD_SHA.into(),
+            size: sample_payload().len() as u64,
+        },
+        deps: Default::default(),
+        multi_installable: pkg_format::MultiInstallable { enabled: false },
+        drops: Default::default(),
+        license: pkg_format::License { spdx: "MIT".into(), files: Vec::new() },
+        files: vec![FileEntry::Regular(RegularFile {
+            path: format!("/usr/share/{name}/{}", String::from_utf8_lossy(tag)),
+            mode: 0o644,
+            sha256: "11".repeat(32),
+            size: 0,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })],
+        signature: pkg_format::Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    };
+    pkg_format::canonical_bytes(&m)
+}
+
+fn item(name: &str, subpkg: &str, ver: &str, rel: u64, tag: &[u8]) -> PublishItem {
     PublishItem {
-        manifest_bytes: manifest.to_vec(),
+        manifest_bytes: manifest(name, subpkg, ver, rel, tag),
         payload_path: sample_payload_file(),
         artifact: sample_artifact(name, subpkg, ver, rel),
     }
@@ -105,7 +145,7 @@ fn publish_layer_writes_data_and_pkg_meta() {
         .join("x86_64")
         .join("pkg-meta");
     assert!(pkg_meta.exists());
-    assert_eq!(fs::read(&pkg_meta).unwrap(), b"---manifest---");
+    assert_eq!(fs::read(&pkg_meta).unwrap(), it.manifest_bytes);
 }
 
 #[test]
@@ -181,7 +221,7 @@ fn republish_same_content_is_idempotent() {
     // Manifest content unchanged.
     let pkg_meta = root
         .join("pkgs/m4/bin/1.0/1/x86_64/pkg-meta");
-    assert_eq!(fs::read(&pkg_meta).unwrap(), b"manifest-v1");
+    assert_eq!(fs::read(&pkg_meta).unwrap(), manifest("m4", "bin", "1.0", 1, b"manifest-v1"));
 }
 
 #[test]
@@ -208,7 +248,7 @@ fn republish_different_manifest_at_same_path_is_rejected() {
     }
     // Original content preserved.
     let pkg_meta = root.join("pkgs/m4/bin/1.0/1/x86_64/pkg-meta");
-    assert_eq!(fs::read(&pkg_meta).unwrap(), b"first");
+    assert_eq!(fs::read(&pkg_meta).unwrap(), manifest("m4", "bin", "1.0", 1, b"first"));
 }
 
 #[test]
@@ -450,10 +490,10 @@ fn tuf_targets_contains_pkgs_path_with_sha256() {
     let root = dir.path().to_path_buf();
     let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
         .with_tuf_signer("test", make_signer(7));
-    let manifest = b"manifest-v1";
+    let it = item("m4", "bin", "1.0", 1, b"manifest-v1");
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "bin", "1.0", 1, manifest)],
+        &[it.clone()],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -462,7 +502,7 @@ fn tuf_targets_contains_pkgs_path_with_sha256() {
     // current targets.json.
     let doc = archive(&root);
     let entry = &doc["targets"]["pkgs/m4/bin/1.0/1/x86_64/pkg-meta"];
-    assert_eq!(entry["length"].as_u64(), Some(manifest.len() as u64));
+    assert_eq!(entry["length"].as_u64(), Some(it.manifest_bytes.len() as u64));
     assert!(entry["hashes"]["sha256"].is_string());
 }
 
