@@ -1873,35 +1873,8 @@ mod tests {
         key: &pgp::composed::SignedPublicKey,
         signer: &impl pgp::types::SecretKeyTrait,
     ) -> Result<FetchResult, Error> {
-        use pgp::composed::ArmorOptions;
-        let tmp = tempdir().unwrap();
         let body = b"subkey-signed release\n";
-        let src = write_payload(tmp.path(), "src.bin", body);
-        let keyring = tmp.path().join("keyring.asc");
-        std::fs::write(
-            &keyring,
-            key.to_armored_string(ArmorOptions::default()).unwrap(),
-        )
-        .unwrap();
-        let sig_path = write_payload(
-            tmp.path(),
-            "src.bin.sig",
-            sign_detached(signer, body).as_bytes(),
-        );
-        let dest = tmp.path().join("dest.bin");
-        let req = FetchRequest {
-            url: &file_url(&src),
-            verification: Verification::GpgSig {
-                sig_url: &file_url(&sig_path),
-                keyring: &keyring,
-            },
-            destination: &dest,
-            max_bytes: None,
-            allowed_hosts: None,
-        };
-        let out = fetch(&req);
-        assert_eq!(dest.exists(), out.is_ok());
-        out
+        gpg_fetch_raw(key, body, &sign_detached(signer, body))
     }
 
     #[test]
@@ -2037,17 +2010,30 @@ mod tests {
         sig_armored: &str,
     ) -> Result<FetchResult, Error> {
         use pgp::composed::ArmorOptions;
+        let armored = key.to_armored_string(ArmorOptions::default()).unwrap();
+        gpg_fetch_files(armored.as_bytes(), false, body, sig_armored.as_bytes())
+    }
+
+    /// The keyring bytes go in a single file, or into a directory of keys.
+    fn gpg_fetch_files(
+        keyring_bytes: &[u8],
+        keyring_in_dir: bool,
+        body: &[u8],
+        sig: &[u8],
+    ) -> Result<FetchResult, Error> {
         let tmp = tempdir().unwrap();
         let src = write_payload(tmp.path(), "src.bin", body);
-        let keyring = tmp.path().join("keyring.asc");
-        std::fs::write(
-            &keyring,
-            key.to_armored_string(ArmorOptions::default()).unwrap(),
-        )
-        .unwrap();
-        let sig_path = write_payload(tmp.path(), "src.bin.sig", sig_armored.as_bytes());
+        let keyring = if keyring_in_dir {
+            let dir = tmp.path().join("keys");
+            std::fs::create_dir(&dir).unwrap();
+            write_payload(&dir, "upstream.gpg", keyring_bytes);
+            dir
+        } else {
+            write_payload(tmp.path(), "keyring.gpg", keyring_bytes)
+        };
+        let sig_path = write_payload(tmp.path(), "src.bin.sig", sig);
         let dest = tmp.path().join("dest.bin");
-        fetch(&FetchRequest {
+        let out = fetch(&FetchRequest {
             url: &file_url(&src),
             verification: Verification::GpgSig {
                 sig_url: &file_url(&sig_path),
@@ -2056,7 +2042,44 @@ mod tests {
             destination: &dest,
             max_bytes: None,
             allowed_hosts: None,
-        })
+        });
+        assert_eq!(dest.exists(), out.is_ok());
+        out
+    }
+
+    fn binary_detached_sig(signing_key: &impl pgp::types::SecretKeyTrait, data: &[u8]) -> Vec<u8> {
+        use pgp::composed::{Deserializable, StandaloneSignature};
+        use pgp::ser::Serialize;
+        let armored = sign_detached(signing_key, data);
+        let (sig, _) = StandaloneSignature::from_armor_single(armored.as_bytes()).unwrap();
+        sig.to_bytes().unwrap()
+    }
+
+    #[test]
+    fn binary_signature_and_binary_keyring_verify() {
+        use pgp::ser::Serialize;
+        let (secret, public) = make_test_key_with_subkey(true);
+        let body = b"binary formats\n";
+        let sig = binary_detached_sig(&secret.secret_subkeys[0].key, body);
+        let keyring = public.to_bytes().unwrap();
+        assert_ne!(sig.first(), Some(&b'-'), "fixture must not be armored");
+        for in_dir in [false, true] {
+            let out = gpg_fetch_files(&keyring, in_dir, body, &sig).unwrap();
+            assert!(matches!(out.verification, VerificationOutcome::Verified { .. }));
+        }
+    }
+
+    #[test]
+    fn unparseable_signature_is_invalid() {
+        use pgp::ser::Serialize;
+        let (_, public) = make_test_key_with_subkey(true);
+        let keyring = public.to_bytes().unwrap();
+        match gpg_fetch_files(&keyring, false, b"body", b"\x00\xffnot a signature") {
+            Err(Error::GpgSignatureInvalid { reason }) => {
+                assert!(reason.contains("could not parse"), "{reason}")
+            }
+            other => panic!("expected GpgSignatureInvalid, got {other:?}"),
+        }
     }
 
     /// rpgp hashes only the first data byte for these types, so one such
