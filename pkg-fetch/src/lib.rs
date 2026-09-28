@@ -18,24 +18,15 @@
 //!   surfaces as [`Error::Sha256Mismatch`] *before* the destination
 //!   rename, so on error the destination is untouched.
 //!
-//! - **`Auto`**: probe host-specific patterns for a sibling
-//!   checksum. v0 covers `<url>.sha256` (single-line hex or
-//!   `<hex>  <filename>` form) and a sibling `SHA256SUMS` file.
-//!   Auto fails (rather than silently downgrading to `None`) when
-//!   no checksum source is found, so a build of an unfamiliar
-//!   upstream gets a loud "tell me how to verify this" surface
-//!   rather than a quiet trust.
+//! - **`Auto`**: a sibling `<name>.sha256` (a bare digest, or a GNU or
+//!   BSD `--tag` line for this file), then a sibling `SHA256SUMS`.
+//!   Fails, rather than downgrading to `None`, when neither lists it.
 //!
-//! - **`GpgSig`**: fetch the detached `.sig` / `.asc`, verify it
-//!   against a caller-supplied keyring via rpgp, and reject revoked
-//!   or expired signing keys. Returns `Verified { method: "gpg_sig",
-//!   sig_created: Some(<rfc3339>) }`
-//!   or a typed GPG error.
+//! - **`GpgSig`**: a detached Binary signature, checked against a
+//!   caller-supplied keyring; revoked, expired, unbound or non-signing
+//!   keys are refused.
 //!
-//! - **`None`**: fetch, hash, return [`VerificationOutcome::NotVerified`].
-//!   Callers (designer) are expected to refuse to *use* the result
-//!   unless the URL host is on an allowed-hosts list AND the
-//!   operator explicitly opted in.
+//! - **`None`**: fetch and hash only; [`VerificationOutcome::NotVerified`].
 //!
 //! See `docs/components/pkg-fetch.md` for the rationale + the
 //! trust-model picture.
@@ -51,24 +42,14 @@ use std::path::{Path, PathBuf};
 pub use error::Error;
 use sha2::{Digest, Sha256};
 
-/// Read-side cap on downloaded bytes. 4GiB. Sources larger than
-/// this should be rare in the Ur Project corpus; the cap mostly exists
-/// to bound tar-bomb / runaway-server risk.
+/// Payload cap when the request sets none: a runaway-server guard.
 pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Per-request HTTP read timeout. Matches dispatcher's defaults so
-/// designer's overall budget is predictable.
+/// Per read, not per transfer: a slow large download is fine.
 pub const DEFAULT_READ_TIMEOUT_SECS: u64 = 60;
 
-/// How many times [`fetch`] attempts the transfer before giving up.
-///
-/// A large source over a lossy link is not an edge case: kernel.org drops
-/// the body mid-transfer on a majority of ~650 MB `linux-firmware` fetches,
-/// and a single-shot fetch turned that into a hard `license_unclear` block
-/// on every dispatch. Retrying is safe precisely because verification lives
-/// inside the write closure -- a truncated or substituted body fails its
-/// sha256 and is deleted rather than renamed onto the destination, so an
-/// extra attempt can never widen what is accepted, only what is completed.
+/// Safe to retry: verification runs before the rename, so a truncated or
+/// substituted body is never committed.
 pub const DEFAULT_FETCH_ATTEMPTS: u32 = 4;
 
 /// Caller-supplied fetch request.
@@ -76,21 +57,13 @@ pub const DEFAULT_FETCH_ATTEMPTS: u32 = 4;
 pub struct FetchRequest<'a> {
     pub url: &'a str,
     pub verification: Verification<'a>,
-    /// Absolute path to write the verified bytes to. Written via
-    /// `repo_layout::atomic_write_streamed` (tmp+rename; parent dir
-    /// created if missing) so a failed verification never lands at
-    /// this path.
+    /// Written by tmp + rename, so a failed fetch leaves it untouched.
     pub destination: &'a Path,
     pub max_bytes: Option<u64>,
-    /// Hosts this request may talk to. `None` means no policy: every
-    /// URL is fetched and redirects go wherever the server points,
-    /// which is only safe when the verification mode itself pins the
-    /// bytes. `Some(list)` makes pkg-fetch enforce the policy rather
-    /// than trusting the caller to have pre-checked -- the request URL
-    /// and, critically, the URL each response actually ended up at
-    /// after redirects must both be in `list`. Applies to the sibling
-    /// `.sha256` / `SHA256SUMS` probes and the detached-signature
-    /// fetch too, since those feed the verification decision.
+    /// `None`: no policy; redirects go wherever the server points.
+    /// `Some(list)`: every request URL and final URL, sidecars and the
+    /// signature included, must be on `list`; no https->http redirect,
+    /// no file://.
     pub allowed_hosts: Option<&'a [String]>,
 }
 
@@ -98,21 +71,10 @@ pub struct FetchRequest<'a> {
 pub enum Verification<'a> {
     /// Operator (or upstream-watcher) provided the expected sha256.
     KnownSha256 { sha256: &'a str },
-    /// Probe `<url>.sha256` and sibling `SHA256SUMS` for our file's
-    /// hash; use whichever returns a usable hex. GPG is NOT part
-    /// of the Auto chain -- per-recipe trust lives on the caller's
-    /// side, so GPG verification is always an explicit `GpgSig`.
+    /// Never tries GPG: that trust is per recipe, so always explicit.
     Auto,
-    /// Detached GPG signature verification. The caller supplies a
-    /// path to a key (single ASCII-armored / binary public-key
-    /// file, OR a directory of them). The path is a per-recipe
-    /// concept -- the Ur Project stores trust artifacts inside each
-    /// recipe directory, not in a central operator keyring.
+    /// `keyring` is a key file (armored or binary) or a directory of them.
     GpgSig { sig_url: &'a str, keyring: &'a Path },
-    /// Fetch + hash, no verification. Returns
-    /// [`VerificationOutcome::NotVerified`]; designer refuses to
-    /// dispatch results in this mode unless the host is on the
-    /// allowed-hosts list AND the operator opted in.
     None,
 }
 
@@ -126,17 +88,9 @@ pub struct FetchResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerificationOutcome {
-    /// The bytes matched a trusted source's claim of their sha256,
-    /// or carried a good detached signature.
-    /// `method` is one of: `"operator"`, `"sibling_sha256"`,
-    /// `"sha256sums"`, `"gpg_sig"`. `source` is human-readable
-    /// provenance (for `gpg_sig` it is `"gpg:<fingerprint>"`).
-    /// `sig_created` is the RFC3339 signature creation time, present
-    /// only for `gpg_sig` (and only when the signature packet carried
-    /// a creation-time subpacket). It is the timestamp a re-verifier
-    /// checks key validity against, so it is recorded and carried
-    /// forward as a provenance fact -- see
-    /// `docs/design/upstream-signature-attestation.md`.
+    /// `method`: "operator", "sibling_sha256", "sha256sums" or "gpg_sig";
+    /// `source` is `gpg:<primary fingerprint>` for gpg_sig. `sig_created`
+    /// (gpg_sig only) is when a re-verifier checks key validity.
     Verified {
         method: &'static str,
         source: String,
@@ -153,10 +107,7 @@ fn fetch_with_sleep(
     req: &FetchRequest<'_>,
     sleep: impl Fn(std::time::Duration),
 ) -> Result<FetchResult, Error> {
-    // Bounded `for`, not `loop`: the attempt budget is then structural
-    // rather than a condition that could be mutated away into an infinite
-    // retry, and the non-retryable early return is observable as "the
-    // server saw exactly one request".
+    // A bounded `for`, so no mutated guard can make the retry infinite.
     let mut last: Option<Error> = None;
     for attempt in 1..=DEFAULT_FETCH_ATTEMPTS {
         match fetch_once(req) {
@@ -175,9 +126,8 @@ fn fetch_with_sleep(
     Err(last.expect("the attempt budget is at least one"))
 }
 
-/// Transport faults and server-side transient statuses only. The bytes,
-/// the policy, the size cap and the local filesystem answer the same way
-/// on every attempt, and retrying a wrong body would mask a substitution.
+/// Everything else answers the same way on every attempt, and retrying a
+/// wrong body would mask a substitution.
 fn is_retryable(err: &Error) -> bool {
     match err {
         Error::Http(_) => true,
@@ -186,11 +136,7 @@ fn is_retryable(err: &Error) -> bool {
     }
 }
 
-/// Backoff before retry `attempt` (1-based): 2s, 4s, 8s.
-///
-/// Short on purpose. These transfers already take minutes, so the delay is
-/// only there to let a transient server-side condition clear, not to pace a
-/// polite crawl.
+/// 2s, 4s, 8s: room for a transient server fault to clear, no more.
 fn retry_delay(attempt: u32) -> std::time::Duration {
     std::time::Duration::from_secs(1u64 << attempt.clamp(1, 6))
 }
@@ -198,21 +144,14 @@ fn retry_delay(attempt: u32) -> std::time::Duration {
 fn fetch_once(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
     let max_bytes = req.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
 
-    // Stream bytes through sha256 into atomic_write_streamed's tmp
-    // file and verify INSIDE the closure: a verification failure is
-    // an Err from the closure, so the helper removes the tmp and the
-    // rename onto destination never happens. Typed errors tunnel
-    // through io::Error and are recovered below.
     let keys = match &req.verification {
         Verification::GpgSig { keyring, .. } => load_signing_keys(keyring)?,
         _ => Vec::new(),
     };
+    // Verify inside the closure: its Err removes the tmp before the rename.
     let mut staged: Option<(String, u64, VerificationOutcome)> = None;
     let write_result = repo_layout::atomic_write_streamed(req.destination, |file| {
-        // GpgSig is the one mode that needs the body again after
-        // hashing (rpgp verifies over a contiguous slice; the old
-        // code re-read the tmp file from disk, buffering the whole
-        // body anyway). Tee into memory only in that mode.
+        // GpgSig needs the body again, and the tmp is opened write-only.
         let mut tee: Option<Vec<u8>> =
             matches!(req.verification, Verification::GpgSig { .. }).then(Vec::new);
         let inner = (|| -> Result<(String, u64, VerificationOutcome), Error> {
@@ -416,9 +355,6 @@ fn verify_gpg_sig(
         }
     };
 
-    // Try ASCII-armored first; on parse failure fall back to raw
-    // binary. GNU mirrors ship armored .sig files (-----BEGIN PGP
-    // SIGNATURE-----); some projects ship binary .sig.
     let sig = match StandaloneSignature::from_armor_single(std::io::Cursor::new(&sig_bytes)) {
         Ok((s, _)) => s,
         Err(_) => {
@@ -472,9 +408,8 @@ fn verify_gpg_sig(
     Err(rejected.unwrap_or(Error::GpgKeyMissing))
 }
 
-/// Reject a matched primary key that is revoked or expired. rpgp checks
-/// no self-signature at parse time, so only signatures that verify
-/// against the primary count; anyone can append a packet to a keyring.
+/// rpgp checks no self-signature at parse time, and anyone can append a
+/// packet to a keyring, so only signatures that verify count.
 fn check_key_validity(
     key: &pgp::composed::SignedPublicKey,
     fingerprint: &str,
@@ -574,11 +509,7 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Load every transferable public-key block findable under
-/// `path`. `path` may be a file or a directory; in directory mode
-/// we attempt every regular file and silently skip ones that
-/// don't parse (so the operator can drop README.md / .gitkeep /
-/// etc. into the keyring dir without breaking everything).
+/// Runs before the download, so a bad keyring costs no transfer.
 fn load_signing_keys(keyring: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Error> {
     let keys = load_keyring(keyring)?;
     if keys.is_empty() {
@@ -589,6 +520,7 @@ fn load_signing_keys(keyring: &Path) -> Result<Vec<pgp::composed::SignedPublicKe
     Ok(keys)
 }
 
+/// Files in a keyring directory that hold no key (a README) are skipped.
 fn load_keyring(path: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Error> {
     let meta = std::fs::metadata(path).map_err(path_io("gpg keyring", path))?;
     let files = if meta.is_dir() {
@@ -713,18 +645,15 @@ fn try_fetch_bytes(url: &str, allowed_hosts: Option<&[String]>) -> Result<Option
     try_fetch_sidecar(url, allowed_hosts, |s| s == 404)
 }
 
-/// Any 4xx is absent, not just 404: object stores that deny listing answer
-/// a missing key with 403 (crates.io's S3 bucket), and a hard error there
-/// would end the Auto chain before SHA256SUMS and the "pass --sha256" hint.
-/// A body that is not UTF-8 is not a checksum listing, so it is absent too.
+/// Any 4xx is absent: object stores that deny listing answer a missing key
+/// with 403 (crates.io's S3 bucket). Non-UTF-8 is not a listing either.
 fn try_fetch_text(url: &str, allowed_hosts: Option<&[String]>) -> Result<Option<String>, Error> {
     let body = try_fetch_sidecar(url, allowed_hosts, |s| (400..500).contains(&s))?;
     Ok(body.and_then(|b| String::from_utf8(b).ok()))
 }
 
-/// The hash for `filename` in a `sha256sum` listing: GNU lines
-/// (`<hex>  <name>`, `*` marking binary mode) or BSD `--tag` lines
-/// (`SHA256 (<name>) = <hex>`). Lines that fit neither are skipped.
+/// GNU (`<hex>  [*]<name>`) or BSD `--tag` (`SHA256 (<name>) = <hex>`)
+/// lines; lines that fit neither are skipped.
 fn lookup_in_sha256sums(body: &str, filename: &str) -> Option<String> {
     for line in body.lines() {
         let line = line.trim();
@@ -788,13 +717,8 @@ fn check_host(url: &str, allowed: Option<&[String]>) -> Result<(), Error> {
     Err(Error::HostNotAllowed { host })
 }
 
-/// The same policy against the URL the response actually came from.
-/// ureq follows up to five redirects by default and re-applies no
-/// caller policy on the way, so without this a host on the allow-list
-/// can 30x a request onto an attacker's host and the bytes would be
-/// streamed, hashed and committed as if they came from the host that
-/// was checked. Runs before the body is read, so nothing from a
-/// disallowed host is ever consumed.
+/// ureq follows redirects without re-applying our policy; this runs
+/// before any body byte is read.
 fn check_final_host(
     request_url: &str,
     final_url: &str,
