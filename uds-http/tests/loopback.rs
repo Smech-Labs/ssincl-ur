@@ -241,6 +241,28 @@ fn a_head_torn_by_eof_is_protocol_error_not_an_empty_200() {
 }
 
 #[test]
+fn a_malformed_or_conflicting_content_length_is_refused() {
+    for (cl, want) in [
+        (&b"Content-Length: 5x\r\n"[..], "invalid content-length"),
+        (b"Content-Length: -1\r\n", "invalid content-length"),
+        (b"Content-Length:\r\n", "invalid content-length"),
+        (b"Content-Length: 5\r\nContent-Length: 9\r\n", "conflicting content-length"),
+    ] {
+        let response = [&b"HTTP/1.1 200 OK\r\n"[..], cl, b"\r\nhello"].concat();
+        let err = request_against(&response).unwrap_err();
+        assert!(matches!(&err, Error::Protocol(m) if m.contains(want)), "got {err:?}");
+    }
+}
+
+#[test]
+fn a_repeated_identical_content_length_is_accepted() {
+    let resp =
+        request_against(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello")
+            .unwrap();
+    assert_eq!(resp.body, b"hello");
+}
+
+#[test]
 fn a_head_torn_by_eof_is_protocol_error_in_sse_too() {
     let tmp = tempdir().unwrap();
     let socket = tmp.path().join("s.sock");

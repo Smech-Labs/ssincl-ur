@@ -248,7 +248,13 @@ impl Client {
                 let k = k.trim().to_ascii_lowercase();
                 let v = v.trim().to_string();
                 if k == "content-length" {
-                    content_length = v.parse().ok();
+                    let n: usize = v
+                        .parse()
+                        .map_err(|_| Error::Protocol(format!("invalid content-length {v:?}")))?;
+                    if content_length.is_some_and(|prev| prev != n) {
+                        return Err(Error::Protocol("conflicting content-length".into()));
+                    }
+                    content_length = Some(n);
                 }
                 if k == "transfer-encoding" && v.eq_ignore_ascii_case("chunked") {
                     chunked = true;
