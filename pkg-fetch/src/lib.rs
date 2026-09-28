@@ -349,7 +349,7 @@ fn verify_known(
     method: &'static str,
 ) -> Result<VerificationOutcome, Error> {
     let expected_norm = expected.trim().to_ascii_lowercase();
-    if expected_norm.len() != 64 || !expected_norm.chars().all(|c| c.is_ascii_hexdigit()) {
+    if !is_sha256_hex(&expected_norm) {
         return Err(Error::BadSha256Hex(expected.to_string()));
     }
     if expected_norm == *actual {
@@ -372,33 +372,23 @@ fn verify_auto(
     max_bytes: u64,
     allowed_hosts: Option<&[String]>,
 ) -> Result<VerificationOutcome, Error> {
-    // Try `<url>.sha256` first -- some upstreams ship a single-line
-    // hex of just our file. Then fall back to a sibling `SHA256SUMS`
-    // (or `sha256sums`) listing many files; we look up our filename.
-    // GPG is NOT part of this chain -- the per-recipe pubkey lives
-    // on the caller side and routes through Verification::GpgSig.
-    let sha256_url = format!("{url}.sha256");
-    if let Some(hex) = try_fetch_text(&sha256_url, max_bytes, allowed_hosts)? {
-        // Accept either `<hex>` or `<hex>  <filename>` (GNU coreutils
-        // sha256sum output).
-        let candidate = hex.split_ascii_whitespace().next().unwrap_or("").trim();
-        if !candidate.is_empty() {
-            return verify_known(candidate, actual, "sibling_sha256");
+    let (parent_url, filename) =
+        split_url_filename(url).ok_or_else(|| Error::VerificationFailed {
+            reason: format!("Auto mode could not derive a sibling URL from {url}"),
+        })?;
+    // A body that is not a checksum for this file (a soft-404 page, a
+    // listing for other files) is absent, not an error: keep probing.
+    let sha256_url = format!("{parent_url}/{filename}.sha256");
+    if let Some(body) = try_fetch_text(&sha256_url, max_bytes, allowed_hosts)? {
+        if let Some(hex) = lookup_in_sha256sums(&body, filename).or_else(|| bare_sha256(&body)) {
+            return verify_known(&hex, actual, "sibling_sha256");
         }
     }
 
-    let (parent_url, filename) = match split_url_filename(url) {
-        Some(v) => v,
-        None => {
-            return Err(Error::VerificationFailed {
-                reason: "Auto mode could not derive sibling URL from input".into(),
-            });
-        }
-    };
     for sums_name in &["SHA256SUMS", "sha256sums"] {
         let sums_url = format!("{parent_url}/{sums_name}");
         if let Some(body) = try_fetch_text(&sums_url, max_bytes, allowed_hosts)? {
-            if let Some(hex) = lookup_in_sha256sums(&body, &filename) {
+            if let Some(hex) = lookup_in_sha256sums(&body, filename) {
                 return verify_known(&hex, actual, "sha256sums");
             }
         }
@@ -714,10 +704,7 @@ fn try_fetch_text(
             match agent.get(url).call() {
                 Ok(resp) => {
                     check_final_host(url, resp.get_url(), allowed_hosts)?;
-                    let buf = read_body(resp, max_bytes)?;
-                    String::from_utf8(buf)
-                        .map(Some)
-                        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+                    Ok(String::from_utf8(read_body(resp, max_bytes)?).ok())
                 }
                 // Any 4xx means "this sibling is not fetchable" -- keep
                 // probing. Object stores that deny listing answer a
@@ -732,8 +719,8 @@ fn try_fetch_text(
         "file" => {
             refuse_file_under_policy(url, allowed_hosts)?;
             let path = file_url_to_path(url)?;
-            match std::fs::read_to_string(&path) {
-                Ok(s) => Ok(Some(s)),
+            match std::fs::read(&path) {
+                Ok(b) => Ok(String::from_utf8(b).ok()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(path_io("sidecar file", &path)(e)),
             }
@@ -742,36 +729,48 @@ fn try_fetch_text(
     }
 }
 
-/// Parse a coreutils-style `sha256sum` listing, return the hash for
-/// `filename` if present.
-///
-/// Recognized line shape (per file): `<64-hex>  <filename>` with two
-/// spaces between fields; the second space may be `*` for binary
-/// mode. Lines starting with `#` and blank lines are skipped.
+/// The hash for `filename` in a `sha256sum` listing: GNU lines
+/// (`<hex>  <name>`, `*` marking binary mode) or BSD `--tag` lines
+/// (`SHA256 (<name>) = <hex>`). Lines that fit neither are skipped.
 fn lookup_in_sha256sums(body: &str, filename: &str) -> Option<String> {
     for line in body.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((hex, rest)) = line.split_once(char::is_whitespace) else {
-            continue;
+        let entry = match line.strip_prefix("SHA256 (") {
+            Some(tagged) => tagged.rsplit_once(") = "),
+            None => line.split_once(char::is_whitespace).map(|(hex, rest)| {
+                (rest.trim_start_matches(|c: char| c.is_whitespace() || c == '*'), hex)
+            }),
         };
-        let name = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '*');
-        if name == filename && hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let Some((name, hex)) = entry else { continue };
+        if name == filename && is_sha256_hex(hex) {
             return Some(hex.to_ascii_lowercase());
         }
     }
     None
 }
 
-fn split_url_filename(url: &str) -> Option<(String, String)> {
-    let q = url.split_once('?').map(|(a, _)| a).unwrap_or(url);
-    let (parent, file) = q.rsplit_once('/')?;
-    if file.is_empty() {
-        return None;
+/// A sidecar holding nothing but the digest.
+fn bare_sha256(body: &str) -> Option<String> {
+    let mut tokens = body.split_ascii_whitespace();
+    match (tokens.next(), tokens.next()) {
+        (Some(hex), None) if is_sha256_hex(hex) => Some(hex.to_ascii_lowercase()),
+        _ => None,
     }
-    Some((parent.to_string(), file.to_string()))
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn split_url_filename(url: &str) -> Option<(&str, &str)> {
+    let url = &url[..url.find(['?', '#']).unwrap_or(url.len())];
+    let path_start = url.find("://")? + 3;
+    url[path_start..].find('/')?;
+    let (parent, file) = url.rsplit_once('/')?;
+    (!file.is_empty()).then_some((parent, file))
 }
 
 /// A local path has no host to check, so a policy that names hosts
@@ -1629,6 +1628,98 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), BODY);
     }
 
+    const P_BODY: &[u8] = b"payload\n";
+    const P_SUM: &str = "d4e4877bac978b7952f0d544fc52ebff5411d351d129f1f056fa43f11da9af2b";
+
+    fn auto_over(routes: Vec<(&'static str, u16, &'static [u8])>, path: &str) -> Result<&'static str, Error> {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let requests = routes.len() + 3;
+        let base = stub_http(routes, requests);
+        let out = fetch(&FetchRequest {
+            url: &format!("{base}{path}"),
+            verification: Verification::Auto,
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: None,
+        })?;
+        match out.verification {
+            VerificationOutcome::Verified { method, .. } => Ok(method),
+            other => panic!("expected Verified, got {other:?}"),
+        }
+    }
+
+    fn leak(s: String) -> &'static [u8] {
+        Box::leak(s.into_boxed_str()).as_bytes()
+    }
+
+    #[test]
+    fn auto_soft_404_sidecar_falls_through_to_sha256sums() {
+        let sums = leak(format!("{P_SUM}  p.tar.gz\n"));
+        let method = auto_over(
+            vec![
+                ("/p.tar.gz", 200, P_BODY),
+                ("/p.tar.gz.sha256", 200, b"<!DOCTYPE html><html>Not Found</html>"),
+                ("/SHA256SUMS", 200, sums),
+            ],
+            "/p.tar.gz",
+        )
+        .unwrap();
+        assert_eq!(method, "sha256sums");
+    }
+
+    #[test]
+    fn auto_non_utf8_sidecar_is_absent() {
+        let sums = leak(format!("{P_SUM}  p.tar.gz\n"));
+        let method = auto_over(
+            vec![
+                ("/p.tar.gz", 200, P_BODY),
+                ("/p.tar.gz.sha256", 200, b"\xff\xfe\x00binary"),
+                ("/SHA256SUMS", 200, sums),
+            ],
+            "/p.tar.gz",
+        )
+        .unwrap();
+        assert_eq!(method, "sha256sums");
+    }
+
+    #[test]
+    fn auto_reads_a_bsd_tag_sidecar() {
+        let tagged = leak(format!("SHA256 (p.tar.gz) = {P_SUM}\n"));
+        let method = auto_over(
+            vec![("/p.tar.gz", 200, P_BODY), ("/p.tar.gz.sha256", 200, tagged)],
+            "/p.tar.gz",
+        )
+        .unwrap();
+        assert_eq!(method, "sibling_sha256");
+    }
+
+    /// The stub routes on the raw request path, so `.sha256` is only found
+    /// if it was built without the query.
+    #[test]
+    fn auto_builds_the_sidecar_url_without_the_query() {
+        let method = auto_over(
+            vec![
+                ("/p.tar.gz?raw=1", 200, P_BODY),
+                ("/p.tar.gz.sha256", 200, P_SUM.as_bytes()),
+            ],
+            "/p.tar.gz?raw=1",
+        )
+        .unwrap();
+        assert_eq!(method, "sibling_sha256");
+    }
+
+    #[test]
+    fn auto_sidecar_for_another_file_is_absent() {
+        let other = leak(format!("{P_SUM}  other.tar.gz\n"));
+        let err = auto_over(
+            vec![("/p.tar.gz", 200, P_BODY), ("/p.tar.gz.sha256", 200, other)],
+            "/p.tar.gz",
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::VerificationFailed { .. }), "got {err:?}");
+    }
+
     /// Generate a fresh OpenPGP signing keypair at test time.
     /// Self-contained: no checked-in fixtures, no system gpg
     /// dependency. Returns (signed_secret_for_signing,
@@ -2361,6 +2452,24 @@ mod tests {
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::TooLarge { max_bytes: 8 }), "got {err:?}");
         assert!(!dest.exists());
+    }
+
+    #[test]
+    fn split_url_filename_edges() {
+        assert_eq!(split_url_filename("https://h/a/f.tgz#frag"), Some(("https://h/a", "f.tgz")));
+        assert_eq!(split_url_filename("https://h/f.tgz?x=/y"), Some(("https://h", "f.tgz")));
+        assert_eq!(split_url_filename("https://host"), None);
+        assert_eq!(split_url_filename("https://host/dir/"), None);
+        assert_eq!(split_url_filename("no-scheme/f.tgz"), None);
+    }
+
+    #[test]
+    fn lookup_in_sha256sums_reads_bsd_tag_lines() {
+        let body = "SHA256 (a.tgz) = 00000000000000000000000000000000000000000000000000000000000000AA\n\
+                    SHA256 (b (1).tgz) = 00000000000000000000000000000000000000000000000000000000000000bb\n";
+        assert!(lookup_in_sha256sums(body, "a.tgz").unwrap().ends_with("aa"));
+        assert!(lookup_in_sha256sums(body, "b (1).tgz").unwrap().ends_with("bb"));
+        assert_eq!(lookup_in_sha256sums("SHA256 (a.tgz) = nothex", "a.tgz"), None);
     }
 
     #[test]
