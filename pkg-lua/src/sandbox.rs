@@ -887,6 +887,7 @@ mod tests {
     fn an_unbounded_memory_cap_still_refuses_rather_than_panicking() {
         let mut sb = LuaSandbox::create(usize::MAX, ONE_BILLION).expect("create");
         assert_eq!(unsafe { sb.sandbox_state.as_ref() }.memory_cap, MAX_MEMORY_CAP);
+        assert!(std::alloc::Layout::from_size_align(MAX_MEMORY_CAP, 16).is_ok());
         sb.open_safe_stdlib().unwrap();
         let err = sb.run("local s = string.rep('x', 1 << 62)").unwrap_err();
         assert!(matches!(err, Error::MemoryDuringRun | Error::Runtime), "got {err:?}");
@@ -1360,6 +1361,40 @@ mod tests {
         .unwrap();
         sb.run("if str(42) ~= '42' or str(3.5) ~= '3.5' or str(true) ~= nil then (nil)() end")
             .unwrap();
+        sb.register("second", |ctx| {
+            let owned = ctx.arg_string(2).map(<[u8]>::to_vec).unwrap_or_default();
+            ctx.push_string(&owned);
+            Ok(1)
+        })
+        .unwrap();
+        sb.run("if second('first', 7) ~= '7' then (nil)() end")
+            .expect("the coerced value lands in its own slot");
+    }
+
+    #[test]
+    fn a_refusal_that_is_not_memory_is_a_runtime_error() {
+        // Nested gsub callbacks climb the C-call limit until a host
+        // push's protected call is the one refused, with a plain
+        // runtime error rather than LUA_ERRMEM.
+        let mut sb = LuaSandbox::create(8 * ONE_MIB, ONE_BILLION).expect("create");
+        sb.open_safe_stdlib().unwrap();
+        sb.register("give", |ctx| {
+            ctx.push_string(b"x");
+            Ok(1)
+        })
+        .unwrap();
+        for depth in 150..260 {
+            let script = format!(
+                "local function f(n)\n\
+                   if n == 0 then return give() end\n\
+                   return (string.gsub('a', 'a', function() return f(n - 1) end))\n\
+                 end\n\
+                 f({depth})"
+            );
+            if let Err(e) = sb.run(&script) {
+                assert!(matches!(e, Error::Runtime), "depth {depth}: got {e:?}");
+            }
+        }
     }
 
     #[test]
