@@ -232,12 +232,12 @@ pub enum ExecError {
     /// zero times rather than reaching outside the tree being composed.
     /// The wrapped string is the offending raw path, for diagnostics.
     PathEscape(String),
-    /// Confined dispatch was asked for, but the tree at `root` has no
-    /// `usr` to bind. Without that bind the child would see the host's
-    /// `/usr` and `/etc` and a trigger would regenerate the *host's*
-    /// caches. docs/design/triggers.md requires erroring loudly here
-    /// rather than silently operating on the wrong tree. The wrapped
-    /// string is the offending root.
+    /// Confined dispatch was asked for, but a `SYSROOT_BINDS` entry of the
+    /// tree at `root` is missing (`usr`) or is not a real directory. The
+    /// child would then see the host's copy, or wherever a symlink points,
+    /// and a trigger would regenerate the *host's* caches.
+    /// docs/design/triggers.md requires erroring loudly here. The wrapped
+    /// string is the offending subtree.
     SysrootIncomplete(String),
 }
 
@@ -250,7 +250,7 @@ impl std::fmt::Display for ExecError {
                 write!(f, "path is outside the sandboxed view: {p}")
             }
             ExecError::SysrootIncomplete(r) => {
-                write!(f, "staged tree has no usr/ to present as /: {r}")
+                write!(f, "staged tree cannot be presented as /: {r}")
             }
         }
     }
@@ -387,7 +387,11 @@ impl Runner {
             v.extend(cmd.args.iter().cloned());
             v
         };
-        if !self.staged(&cmd.program).exists() {
+        let installed = match self.resolve(&cmd.program) {
+            Ok((_, exists)) => exists,
+            Err(e) => return escape_result(name, argv, e, start),
+        };
+        if !installed {
             return result(
                 name,
                 argv,
@@ -482,9 +486,9 @@ impl Runner {
         path: &str,
         access: FsAccess,
     ) -> Result<(), ExecError> {
-        let canonical = self.canonical(path)?;
-        if self.staged(&canonical).exists() {
-            push_or_upgrade(fs, canonical, access);
+        let (resolved, exists) = self.resolve(&self.canonical(path)?)?;
+        if exists {
+            push_or_upgrade(fs, resolved, access);
         }
         Ok(())
     }
@@ -508,14 +512,13 @@ impl Runner {
     /// generated cache to ship at all. A creation failure is left to
     /// surface as the tool's own error rather than pre-empting it.
     fn push_write(&self, fs: &mut Vec<FsRule>, path: &str) -> Result<(), ExecError> {
-        let canonical = self.canonical(path)?;
-        let staged = self.staged(&canonical);
-        let (grant, staged_dir) = if staged.is_dir() {
-            (canonical, staged)
+        let (resolved, exists) = self.resolve(&self.canonical(path)?)?;
+        let grant = if exists && self.staged(&resolved).is_dir() {
+            resolved
         } else {
-            match (canonical.parent(), staged.parent()) {
-                (Some(c), Some(st)) => (c.to_path_buf(), st.to_path_buf()),
-                _ => return Err(ExecError::PathEscape(path.to_string())),
+            match resolved.parent() {
+                Some(c) => c.to_path_buf(),
+                None => return Err(ExecError::PathEscape(path.to_string())),
             }
         };
         // The parent of a top-level entry is `/` itself, which is the
@@ -523,6 +526,9 @@ impl Runner {
         if !is_under_bind(&grant) {
             return Err(ExecError::PathEscape(path.to_string()));
         }
+        // `resolve` left no symlink in the part that exists and the rest
+        // does not exist yet, so this creates inside the stage only.
+        let staged_dir = self.staged(&grant);
         let _ = std::fs::create_dir_all(&staged_dir);
         if staged_dir.is_dir() {
             push_or_upgrade(fs, grant, FsAccess::RW);
@@ -557,19 +563,79 @@ impl Runner {
     /// Refuse to dispatch when the tree at `root` cannot actually be
     /// presented as `/`.
     ///
-    /// The bind is what makes a confined run operate on the staged tree.
-    /// `pkg_sandbox` skips a bind whose source is missing, so a stage
-    /// with no `usr/` yields a child looking straight at the host: the
-    /// trigger would then rewrite the host's `/etc/ld.so.cache` rather
-    /// than the image's. Failing here is the "error loudly if that
-    /// assumption does not hold" clause of docs/design/triggers.md.
+    /// `pkg_sandbox` skips a bind whose source is missing, and a source
+    /// that is a symlink binds wherever it points on the host. Either way
+    /// the child sees a host subtree and a trigger rewrites the host's
+    /// caches -- a missing `run/` let systemctl reach the host manager.
+    /// An absent `etc`, `var` or `run` is created empty, which is the
+    /// truth about a tree that has never booted; an absent `usr` means
+    /// this is not a staged tree at all.
     fn check_sysroot(&self) -> Result<(), ExecError> {
-        if self.root.join("usr").is_dir() {
-            return Ok(());
+        for sub in SYSROOT_BINDS {
+            let p = self.root.join(sub);
+            if *sub != "usr" && std::fs::symlink_metadata(&p).is_err() {
+                let _ = std::fs::create_dir(&p);
+            }
+            if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                return Err(ExecError::SysrootIncomplete(p.to_string_lossy().into_owned()));
+            }
         }
-        Err(ExecError::SysrootIncomplete(
-            self.root.to_string_lossy().into_owned(),
-        ))
+        Ok(())
+    }
+
+    /// Resolve `canonical`'s symlinks inside the stage the way the child
+    /// will see them, re-anchoring an absolute target at the stage root
+    /// instead of following it onto the host. Returns the resolved path and
+    /// whether it exists; past the first absent component the rest is
+    /// appended as written. Confined, a result outside `SYSROOT_BINDS` is a
+    /// `PathEscape`: the child would resolve it to the host's tree.
+    pub(crate) fn resolve(&self, canonical: &Path) -> Result<(PathBuf, bool), ExecError> {
+        const MAX_LINKS: usize = 40;
+        let escape = || ExecError::PathEscape(canonical.display().to_string());
+        // Next component last; `None` is a `..` from a link target.
+        fn steps(p: &Path) -> impl DoubleEndedIterator<Item = Option<std::ffi::OsString>> + '_ {
+            p.components().filter_map(|c| match c {
+                Component::Normal(n) => Some(Some(n.to_owned())),
+                Component::ParentDir => Some(None),
+                _ => None,
+            })
+        }
+        let mut resolved = PathBuf::from("/");
+        let mut pending: Vec<_> = steps(canonical).rev().collect();
+        let mut links = 0;
+        let mut exists = true;
+        while let Some(step) = pending.pop() {
+            let Some(name) = step else {
+                resolved.pop();
+                continue;
+            };
+            let next = resolved.join(name);
+            let md = exists
+                .then(|| std::fs::symlink_metadata(self.staged(&next)).ok())
+                .flatten();
+            let Some(md) = md else {
+                exists = false;
+                resolved = next;
+                continue;
+            };
+            if !md.file_type().is_symlink() {
+                resolved = next;
+                continue;
+            }
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(escape());
+            }
+            let target = std::fs::read_link(self.staged(&next)).map_err(|_| escape())?;
+            if target.is_absolute() {
+                resolved = PathBuf::from("/");
+            }
+            pending.extend(steps(&target).rev());
+        }
+        if self.confined() && !is_under_bind(&resolved) {
+            return Err(escape());
+        }
+        Ok((resolved, exists))
     }
 
     /// Validate a rule path for the child's view and return it
@@ -810,6 +876,171 @@ mod tests {
         let _ = std::fs::remove_dir_all(&stage);
     }
 
+    // A check_sysroot dropped from build_spec used to pass every test: the
+    // integration fixture stopped at "command not installed" first.
+    #[test]
+    fn build_spec_refuses_a_stage_with_no_usr() {
+        let stage = stage_dir("specnousr");
+        std::fs::remove_dir(stage.join("usr")).unwrap();
+        let r = open(RunMode::Prebake, &stage);
+        assert_eq!(
+            r.build_spec(&stage_rule(vec![], vec![])).unwrap_err(),
+            ExecError::SysrootIncomplete(stage.join("usr").display().to_string())
+        );
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    // Without run/ the bind is skipped and the host's /run shows through,
+    // where sd_booted() is true and systemctl reaches the host manager.
+    #[test]
+    fn absent_etc_var_and_run_are_created_empty() {
+        let stage = stage_dir("sysrootcreate");
+        let r = open(RunMode::Prebake, &stage);
+        r.build_spec(&stage_rule(vec![], vec![])).unwrap();
+        for sub in ["etc", "var", "run"] {
+            assert!(stage.join(sub).is_dir(), "{sub} not created");
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    // A symlinked bind source binds wherever it points on the host.
+    #[test]
+    fn a_symlinked_bind_source_is_refused() {
+        let outside = stage_dir("sysrootlink-host");
+        for sub in SYSROOT_BINDS {
+            let stage = stage_dir(&format!("sysrootlink-{sub}"));
+            let _ = std::fs::remove_dir(stage.join(sub));
+            std::os::unix::fs::symlink(&outside, stage.join(sub)).unwrap();
+            let r = open(RunMode::Prebake, &stage);
+            assert_eq!(
+                r.check_sysroot(),
+                Err(ExecError::SysrootIncomplete(stage.join(sub).display().to_string())),
+                "{sub}"
+            );
+            let _ = std::fs::remove_dir_all(&stage);
+        }
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    // A package shipping /var/cache/man -> <host dir> must not widen the
+    // grant onto the host, nor get the parent to create directories there.
+    #[test]
+    fn a_write_path_through_a_link_out_of_the_stage_escapes() {
+        let stage = stage_dir("writelink");
+        let outside = stage_dir("writelink-host");
+        std::fs::create_dir_all(stage.join("var")).unwrap();
+        std::os::unix::fs::symlink(&outside, stage.join("var/cache")).unwrap();
+        let r = open(RunMode::Prebake, &stage);
+        for w in ["/var/cache/man", "/var/cache/fontconfig/x"] {
+            assert!(
+                matches!(
+                    r.build_spec(&stage_rule(vec![], vec![w.into()])),
+                    Err(ExecError::PathEscape(_))
+                ),
+                "{w}"
+            );
+        }
+        assert!(!outside.join("fontconfig").exists(), "created on the host side");
+
+        // A link to / is the fontconfig-cache shape from the review.
+        std::fs::remove_file(stage.join("var/cache")).unwrap();
+        std::fs::create_dir_all(stage.join("var/cache")).unwrap();
+        std::os::unix::fs::symlink("/", stage.join("var/cache/man")).unwrap();
+        assert!(matches!(
+            r.build_spec(&stage_rule(vec![], vec!["/var/cache/man".into()])),
+            Err(ExecError::PathEscape(_))
+        ));
+        assert!(matches!(
+            r.build_spec(&stage_rule(vec!["/var/cache/man".into()], vec![])),
+            Err(ExecError::PathEscape(_))
+        ));
+        let _ = std::fs::remove_dir_all(&stage);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    // Real layouts carry intermediate links that stay inside the bound
+    // view; refusing every link would break /usr/lib64 and /var/run.
+    #[test]
+    fn links_that_stay_inside_the_bound_view_resolve_and_are_granted() {
+        let stage = stage_dir("innerlinks");
+        std::fs::create_dir_all(stage.join("usr/lib/fontconfig")).unwrap();
+        std::os::unix::fs::symlink("lib", stage.join("usr/lib64")).unwrap();
+        std::fs::create_dir_all(stage.join("var")).unwrap();
+        std::fs::create_dir_all(stage.join("run/lock")).unwrap();
+        std::os::unix::fs::symlink("../run", stage.join("var/run")).unwrap();
+        std::fs::create_dir_all(stage.join("etc")).unwrap();
+        std::os::unix::fs::symlink("/usr/lib", stage.join("etc/abs")).unwrap();
+        let r = open(RunMode::Prebake, &stage);
+
+        let spec = r
+            .build_spec(&stage_rule(
+                vec!["/usr/lib64/fontconfig".into(), "/etc/abs/fontconfig".into()],
+                vec!["/var/run/lock".into()],
+            ))
+            .unwrap();
+        assert_eq!(access_for(&spec, Path::new("/usr/lib/fontconfig")), Some(FsAccess::RO));
+        assert_eq!(access_for(&spec, Path::new("/run/lock")), Some(FsAccess::RW));
+        assert_eq!(
+            r.resolve(Path::new("/usr/lib64/absent/x")).unwrap(),
+            (PathBuf::from("/usr/lib/absent/x"), false)
+        );
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn a_link_loop_is_refused_not_followed_forever() {
+        let stage = stage_dir("linkloop");
+        std::os::unix::fs::symlink("b", stage.join("usr/a")).unwrap();
+        std::os::unix::fs::symlink("a", stage.join("usr/b")).unwrap();
+        let r = open(RunMode::Prebake, &stage);
+        assert!(matches!(
+            r.resolve(Path::new("/usr/a/x")),
+            Err(ExecError::PathEscape(_))
+        ));
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    // A program linked out of the view would exec the host's binary.
+    #[test]
+    fn a_program_linked_out_of_the_view_is_not_dispatched() {
+        let stage = stage_dir("proglink");
+        std::fs::create_dir_all(stage.join("usr/bin")).unwrap();
+        std::os::unix::fs::symlink("/bin/true", stage.join("usr/bin/tool")).unwrap();
+        let mut rule = stage_rule(vec![], vec![]);
+        rule.command = triggers_core::Command::new("/usr/bin/tool", vec![]);
+        let out = open(RunMode::Prebake, &stage).run(&[&rule]);
+        assert!(
+            matches!(out[0].status, ExecStatus::Error(ExecError::PathEscape(_))),
+            "{:?}",
+            out[0].status
+        );
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    // The guard that stops an RW grant on the child's `/`, which is the
+    // host's root: a write path whose parent is `/` itself.
+    #[test]
+    fn a_write_grant_on_the_view_root_is_refused() {
+        let stage = stage_dir("writeroot");
+        let r = open(RunMode::Prebake, &stage);
+        std::fs::remove_dir(stage.join("usr")).unwrap();
+        std::fs::write(stage.join("usr"), b"").unwrap();
+        // usr is a file now, so /usr is granted by its parent: `/`.
+        let mut fs = Vec::new();
+        assert_eq!(
+            r.push_write(&mut fs, "/usr"),
+            Err(ExecError::PathEscape("/usr".into()))
+        );
+        assert!(fs.is_empty());
+
+        let online = open(RunMode::Online, Path::new("/"));
+        assert_eq!(
+            online.push_write(&mut fs, "/"),
+            Err(ExecError::PathEscape("/".into()))
+        );
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
     #[test]
     fn build_command_rejects_parent_in_derived_path() {
         use std::time::Duration;
@@ -899,8 +1130,8 @@ mod tests {
             "path is outside the sandboxed view: /usr/../etc"
         );
         assert_eq!(
-            ExecError::SysrootIncomplete("/stage".to_string()).to_string(),
-            "staged tree has no usr/ to present as /: /stage"
+            ExecError::SysrootIncomplete("/stage/usr".to_string()).to_string(),
+            "staged tree cannot be presented as /: /stage/usr"
         );
     }
 

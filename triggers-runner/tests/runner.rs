@@ -14,7 +14,7 @@ use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
-use triggers_runner::{ExecStatus, RunMode, TriggerResult, open};
+use triggers_runner::{ExecError, ExecStatus, RunMode, TriggerResult, open};
 
 fn userns_available() -> bool {
     StdCommand::new("/usr/bin/unshare")
@@ -238,14 +238,20 @@ fn prebake_does_not_touch_the_host_cache() {
 // tree and regenerate the host's caches. Refuse instead.
 #[test]
 fn prebake_refuses_a_stage_it_cannot_present_as_root() {
+    // The program is installed, so the run gets past "command not
+    // installed" and it is the sysroot check that has to refuse it.
     let stage = tempdir_unique();
-    let rule = rule_for("/usr/bin/true", &[], Duration::from_secs(5));
+    std::fs::create_dir_all(stage.join("var/bin")).unwrap();
+    std::fs::write(stage.join("var/bin/tool"), b"").unwrap();
+    let rule = rule_for("/var/bin/tool", &[], Duration::from_secs(5));
     let mut runner = open(RunMode::Prebake, &stage);
     let status = runner.run(&[&rule]).remove(0).status;
     let _ = std::fs::remove_dir_all(&stage);
-    assert!(
-        matches!(status, ExecStatus::Skipped(_) | ExecStatus::Error(_)),
-        "expected a refusal, got {status:?}"
+    assert_eq!(
+        status,
+        ExecStatus::Error(ExecError::SysrootIncomplete(
+            stage.join("usr").display().to_string()
+        ))
     );
 }
 
