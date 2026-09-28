@@ -664,11 +664,6 @@ fn split_url_filename(url: &str) -> Option<(String, String)> {
     Some((parent.to_string(), file.to_string()))
 }
 
-/// Whether `host` is in `allowed`. Caller pulls `allowed` from
-/// `data/designer/upstream/policy.toml` (or wherever the trust
-/// policy lives) and decides whether a `NotVerified` outcome is
-/// acceptable. pkg-fetch never enforces this itself -- the caller
-/// owns the policy decision.
 /// Enforce a request-URL host policy. No-op when the caller set no
 /// policy.
 fn check_host(url: &str, allowed: Option<&[String]>) -> Result<(), Error> {
@@ -694,6 +689,8 @@ fn check_final_host(resp: &ureq::Response, allowed: Option<&[String]>) -> Result
     check_host(resp.get_url(), allowed)
 }
 
+/// Whether the host of `url` is in `allowed`. [`fetch`] enforces the
+/// same policy itself via [`FetchRequest::allowed_hosts`].
 pub fn host_allowed(url: &str, allowed: &[String]) -> Result<bool, Error> {
     let host = url_host(url)?;
     Ok(allowed.iter().any(|h| h == &host))
