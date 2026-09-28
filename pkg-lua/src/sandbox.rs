@@ -257,6 +257,12 @@ impl LuaSandbox {
     /// runs finalizers with hooks off, so a looping `__gc` would hang
     /// `run` or `Drop` past the instruction cap.
     ///
+    /// The instruction cap counts VM instructions, not time: a single
+    /// C library call (`string.rep`, `table.concat`, a pattern match)
+    /// runs as one step. The vendored `lstrlib.c` bounds pattern
+    /// backtracking by a step count, but callers that need a hard
+    /// wall-clock bound must still keep an external timeout.
+    ///
     /// Order: open the stdlib before the first `run` if you want it
     /// visible to that run. Mixing with `install_host_api` is fine in
     /// either order; the host-API names don't collide with stdlib

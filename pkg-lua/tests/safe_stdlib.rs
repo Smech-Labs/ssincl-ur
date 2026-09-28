@@ -331,3 +331,34 @@ fn nested_wrapped_coroutines_share_one_budget() {
     .unwrap_err();
     assert!(matches!(err, Error::InstructionLimit), "got {err:?}");
 }
+
+#[test]
+fn backtracking_pattern_fails_instead_of_hanging() {
+    for f in ["string.find", "string.match", "string.gsub"] {
+        let script: &'static str = Box::leak(
+            format!("{f}(string.rep('a', 300), '.-.-.-.-b', 1)").into_boxed_str(),
+        );
+        let err = run_with_watchdog(100_000, script).unwrap_err();
+        assert!(matches!(err, Error::Runtime), "{f}: got {err:?}");
+    }
+    let err = run_with_watchdog(
+        100_000,
+        "for _ in string.gmatch(string.rep('a', 300), '.-.-.-.-b') do end",
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Runtime), "gmatch: got {err:?}");
+}
+
+#[test]
+fn ordinary_patterns_are_unaffected_by_the_step_bound() {
+    run_with_watchdog(
+        1_000_000,
+        "local s = string.rep('lib/foo.so.1 ', 20000)\n\
+         local n = 0\n\
+         for w in s:gmatch('%S+') do n = n + 1 end\n\
+         assert(n == 20000)\n\
+         assert(s:find('foo%.so%.(%d+)') == 5)\n\
+         assert(select(2, s:gsub('%.so', '')) == 20000)",
+    )
+    .expect("linear patterns over a 260 KB subject");
+}
