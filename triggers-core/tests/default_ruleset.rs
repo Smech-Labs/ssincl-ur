@@ -1,17 +1,56 @@
-//! Default ruleset structural checks. The acceptance criterion is "matches
-//! the documented table"; these tests pin the rule names, watch patterns,
-//! and command programs so accidental drift fails CI rather than silently
-//! changing what runs after every transaction.
+//! Default ruleset checks: every rule's name, watch, program and static args are
+//! pinned here, so drift from the triggers.md table fails CI.
 
 use std::path::Path;
 
-use triggers_core::{Priority, default_ruleset};
+use triggers_core::{Priority, TriggerRule, default_ruleset};
+
+fn by_name<'a>(r: &'a [TriggerRule], n: &str) -> &'a TriggerRule {
+    r.iter().find(|x| x.name == n).unwrap_or_else(|| panic!("no {n} rule"))
+}
 
 #[test]
 fn ruleset_has_expected_count() {
     let r = default_ruleset();
     // 20 rules per docs/design/triggers.md.
     assert_eq!(r.len(), 20);
+}
+
+// Args are the static prefix only; triggers-runner appends per-match operands.
+const TABLE: &[(&str, &[&str], &str, &[&str])] = &[
+    ("systemctl-daemon-reexec", &["/usr/lib/systemd/systemd"], "/usr/bin/systemctl", &["daemon-reexec"]),
+    ("ldconfig", &["/usr/lib*/lib*.so*"], "/usr/sbin/ldconfig", &[]),
+    ("depmod", &["/usr/lib/modules/**"], "/usr/sbin/depmod", &["-a"]),
+    ("boot-manager-update", &["/usr/lib/kernels/**"], "/usr/bin/systemctl", &["start", "boot-manager-update.service"]),
+    ("systemd-sysusers", &["/usr/lib/sysusers.d/**"], "/usr/bin/systemd-sysusers", &[]),
+    ("systemd-tmpfiles", &["/usr/lib/tmpfiles.d/**"], "/usr/bin/systemd-tmpfiles", &["--create"]),
+    ("gdk-pixbuf-query-loaders", &["/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/**"], "/usr/bin/gdk-pixbuf-query-loaders", &["--update-cache"]),
+    ("gtk-update-icon-cache", &["/usr/share/icons/**"], "/usr/bin/gtk-update-icon-cache", &[]),
+    ("update-desktop-database", &["/usr/share/applications/**"], "/usr/bin/update-desktop-database", &[]),
+    ("update-mime-database", &["/usr/share/mime/**"], "/usr/bin/update-mime-database", &["/usr/share/mime"]),
+    ("glib-compile-schemas", &["/usr/share/glib-2.0/schemas/**"], "/usr/bin/glib-compile-schemas", &["/usr/share/glib-2.0/schemas"]),
+    ("mandb", &["/usr/share/man/**"], "/usr/bin/mandb", &["-q"]),
+    ("fc-cache", &["/usr/share/fonts/**"], "/usr/bin/fc-cache", &["-f"]),
+    ("ca-trust-generate", &["/usr/share/ca-certs/**"], "/usr/bin/ca-trust", &["generate"]),
+    ("dconf-update", &["/usr/lib/dconf/db/**"], "/usr/bin/dconf", &["update"]),
+    ("semodule", &["/usr/share/selinux/packages/*.pp"], "/usr/sbin/semodule", &["-i"]),
+    ("systemctl-daemon-reload", &["/usr/lib/systemd/system/**"], "/usr/bin/systemctl", &["daemon-reload"]),
+    ("systemctl-preset", &["/usr/lib/systemd/system/**"], "/usr/bin/systemctl", &["preset", "--preset-mode=enable-only"]),
+    ("install-info", &["/usr/share/info/**"], "/usr/bin/install-info", &[]),
+    ("texhash", &["/var/lib/texmf/**"], "/usr/bin/texhash", &[]),
+];
+
+#[test]
+fn every_rule_matches_the_table() {
+    let r = default_ruleset();
+    assert_eq!(r.len(), TABLE.len());
+    for (rule, (name, watch, program, args)) in r.iter().zip(TABLE) {
+        assert_eq!(rule.name, *name);
+        let got: Vec<&str> = rule.watch.iter().map(|p| p.as_str()).collect();
+        assert_eq!(got, *watch, "{name} watch");
+        assert_eq!(rule.command.program, *program, "{name} program");
+        assert_eq!(rule.command.args, *args, "{name} args");
+    }
 }
 
 /// A systemd upgrade replaces PID 1's binary, and since systemd 254 the
@@ -24,10 +63,7 @@ fn ruleset_has_expected_count() {
 #[test]
 fn a_systemd_upgrade_re_execs_pid_one() {
     let r = default_ruleset();
-    let reexec = r
-        .iter()
-        .find(|x| x.name == "systemctl-daemon-reexec")
-        .expect("systemctl-daemon-reexec rule");
+    let reexec = by_name(&r, "systemctl-daemon-reexec");
     assert_eq!(reexec.command.program, "/usr/bin/systemctl");
     assert_eq!(reexec.command.args, vec!["daemon-reexec".to_string()]);
     assert!(
@@ -37,10 +73,7 @@ fn a_systemd_upgrade_re_execs_pid_one() {
     );
     // The unit-file rule stays keyed on the unit directory; the two are
     // different triggers on different paths and neither subsumes the other.
-    let reload = r
-        .iter()
-        .find(|x| x.name == "systemctl-daemon-reload")
-        .expect("systemctl-daemon-reload rule");
+    let reload = by_name(&r, "systemctl-daemon-reload");
     assert!(
         reload.watch.iter().all(|p| p.as_str() != "/usr/lib/systemd/systemd"),
         "daemon-reload must not claim the binary"
@@ -69,13 +102,11 @@ fn only_the_re_exec_runs_first() {
 #[test]
 fn declared_users_and_files_are_realized_by_a_rule() {
     let r = default_ruleset();
-    let by_name = |n: &str| r.iter().find(|x| x.name == n).unwrap_or_else(|| panic!("no {n} rule"));
-
-    let sysusers = by_name("systemd-sysusers");
+    let sysusers = by_name(&r, "systemd-sysusers");
     assert!(sysusers.matches_path(Path::new("/usr/lib/sysusers.d/openssh.conf")));
     assert!(sysusers.sandbox.write_paths.iter().any(|p| p == "/etc"));
 
-    let tmpfiles = by_name("systemd-tmpfiles");
+    let tmpfiles = by_name(&r, "systemd-tmpfiles");
     assert!(tmpfiles.matches_path(Path::new("/usr/lib/tmpfiles.d/openssh.conf")));
     assert_eq!(tmpfiles.command.args, vec!["--create".to_string()]);
 }
@@ -124,40 +155,10 @@ fn timeouts_are_nonzero() {
 }
 
 #[test]
-fn pinned_rules_present() {
-    let r = default_ruleset();
-    let names: Vec<&str> = r.iter().map(|x| x.name.as_str()).collect();
-    for required in [
-        "ldconfig",
-        "depmod",
-        "gdk-pixbuf-query-loaders",
-        "gtk-update-icon-cache",
-        "update-desktop-database",
-        "update-mime-database",
-        "glib-compile-schemas",
-        "mandb",
-        "fc-cache",
-        "ca-trust-generate",
-        "dconf-update",
-        "semodule",
-        "boot-manager-update",
-        "systemctl-daemon-reload",
-        "systemctl-preset",
-        "install-info",
-        "texhash",
-    ] {
-        assert!(
-            names.contains(&required),
-            "missing required rule: {required}"
-        );
-    }
-}
-
-#[test]
 fn ldconfig_pattern_matches_a_real_library_path() {
     use std::path::PathBuf;
     let r = default_ruleset();
-    let ldc = r.iter().find(|x| x.name == "ldconfig").unwrap();
+    let ldc = by_name(&r, "ldconfig");
     assert!(ldc.matches_path(&PathBuf::from("/usr/lib/libc.so.6")));
     assert!(ldc.matches_path(&PathBuf::from("/usr/lib64/libpthread.so.0")));
     assert!(!ldc.matches_path(&PathBuf::from("/usr/share/foo")));
@@ -171,7 +172,7 @@ fn ldconfig_pattern_matches_a_real_library_path() {
 fn ca_trust_rule_names_the_binary_the_project_actually_ships() {
     use std::path::PathBuf;
     let r = default_ruleset();
-    let ct = r.iter().find(|x| x.name == "ca-trust-generate").unwrap();
+    let ct = by_name(&r, "ca-trust-generate");
 
     assert_eq!(ct.command.program, "/usr/bin/ca-trust");
     assert_eq!(ct.command.args, vec!["generate".to_string()]);
@@ -189,17 +190,13 @@ fn ca_trust_rule_names_the_binary_the_project_actually_ships() {
 }
 
 // gdk-pixbuf reaches its loader modules only through loaders.cache, which
-// nothing else writes. The watch must cover the module directory without
-// covering the cache file itself: the rule's own output sits one level up,
-// and watching it would make every fire re-trigger the next one.
+// nothing else writes. The watch covers the module directory, not the cache
+// one level up: a package shipping the cache is a ghost-path error, not a fire.
 #[test]
 fn gdk_pixbuf_query_loaders_watches_modules_not_its_own_output() {
     use std::path::PathBuf;
     let r = default_ruleset();
-    let q = r
-        .iter()
-        .find(|x| x.name == "gdk-pixbuf-query-loaders")
-        .unwrap();
+    let q = by_name(&r, "gdk-pixbuf-query-loaders");
 
     assert!(q.matches_path(&PathBuf::from(
         "/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
@@ -208,7 +205,7 @@ fn gdk_pixbuf_query_loaders_watches_modules_not_its_own_output() {
         !q.matches_path(&PathBuf::from(
             "/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
         )),
-        "watching the generated cache would re-trigger the rule on its own output"
+        "the generated cache is not a loader module"
     );
 
     // --update-cache rescans the whole module directory, so the rule carries
@@ -227,7 +224,7 @@ fn gdk_pixbuf_query_loaders_watches_modules_not_its_own_output() {
 fn dconf_carries_the_bare_update_prefix_and_watches_the_dir_it_writes() {
     use std::path::PathBuf;
     let r = default_ruleset();
-    let d = r.iter().find(|x| x.name == "dconf-update").unwrap();
+    let d = by_name(&r, "dconf-update");
 
     assert_eq!(d.command.program, "/usr/bin/dconf");
     assert_eq!(d.command.args, vec!["update".to_string()]);
@@ -251,7 +248,7 @@ fn dconf_carries_the_bare_update_prefix_and_watches_the_dir_it_writes() {
 fn boot_manager_update_starts_the_unit_for_a_kernel_image() {
     use std::path::PathBuf;
     let r = default_ruleset();
-    let bm = r.iter().find(|x| x.name == "boot-manager-update").unwrap();
+    let bm = by_name(&r, "boot-manager-update");
 
     assert!(bm.matches_path(&PathBuf::from("/usr/lib/kernels/7.1.10-stable.erofs")));
     assert!(bm.matches_path(&PathBuf::from("/usr/lib/kernels/7.1.10-stable.meta")));
@@ -284,7 +281,7 @@ fn boot_manager_update_starts_the_unit_for_a_kernel_image() {
 fn loader_modules_do_not_fire_ldconfig() {
     use std::path::PathBuf;
     let r = default_ruleset();
-    let ldc = r.iter().find(|x| x.name == "ldconfig").unwrap();
+    let ldc = by_name(&r, "ldconfig");
     assert!(!ldc.matches_path(&PathBuf::from(
         "/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
     )));
@@ -299,7 +296,7 @@ fn loader_modules_do_not_fire_ldconfig() {
 fn systemctl_preset_names_units_rather_than_presetting_everything() {
     use std::path::PathBuf;
     let r = default_ruleset();
-    let preset = r.iter().find(|x| x.name == "systemctl-preset").unwrap();
+    let preset = by_name(&r, "systemctl-preset");
     assert_eq!(
         preset.command.args,
         vec!["preset".to_string(), "--preset-mode=enable-only".to_string()],
