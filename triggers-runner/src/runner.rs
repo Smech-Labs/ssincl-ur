@@ -138,16 +138,43 @@ pub enum RunMode {
 /// live on the root filesystem, not on an ESP.
 const STAGED_EPOCH_SECS: u64 = 1;
 
-/// Set every entry under `dir`, and `dir` itself, to `secs`.
-fn pin_mtimes(dir: &Path, secs: u64) -> std::io::Result<()> {
-    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-    let times = std::fs::FileTimes::new().set_accessed(when).set_modified(when);
-    if dir.is_dir() {
-        for e in std::fs::read_dir(dir)? {
-            pin_mtimes(&e?.path(), secs)?;
+/// Set `path`, and everything beneath it when it is a real directory, to
+/// `secs`. This runs in the parent, where an absolute symlink in the stage
+/// resolves against the host, so links are pinned themselves and never
+/// followed, and nothing is opened. A failing entry is skipped rather than
+/// abandoning the rest of the walk.
+fn pin_mtimes(path: &Path, secs: u64) {
+    let Ok(md) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if md.is_dir() {
+        for e in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            pin_mtimes(&e.path(), secs);
         }
     }
-    std::fs::File::open(dir).and_then(|f| f.set_times(times))
+    set_times_nofollow(path, secs);
+}
+
+#[allow(unsafe_code)]
+fn set_times_nofollow(path: &Path, secs: u64) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return;
+    };
+    let t = libc::timespec {
+        tv_sec: secs as libc::time_t,
+        tv_nsec: 0,
+    };
+    let times = [t, t];
+    // SAFETY: a NUL-terminated path and the two-element array utimensat(2) reads.
+    unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
 }
 
 #[derive(Debug, Clone)]
@@ -291,7 +318,7 @@ impl Runner {
                     // Best effort by design: a rule may declare a read path
                     // this tree does not carry, which is not a fault -- the
                     // rule itself is about to be skipped or to find nothing.
-                    let _ = pin_mtimes(&under, STAGED_EPOCH_SECS);
+                    pin_mtimes(&under, STAGED_EPOCH_SECS);
                 }
             }
         }
@@ -1141,6 +1168,89 @@ mod tests {
         // Minimal has no rename/mkdirat/symlinkat, so every
         // temp-file-plus-rename cache regenerator died with SIGSYS.
         assert_eq!(spec.syscall_allow, SyscallProfile::Build);
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    fn mtime(p: &Path) -> std::time::SystemTime {
+        std::fs::symlink_metadata(p).unwrap().modified().unwrap()
+    }
+
+    fn pinned() -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + Duration::from_secs(STAGED_EPOCH_SECS)
+    }
+
+    #[test]
+    fn pin_mtimes_pins_the_tree_and_the_links_themselves() {
+        let stage = stage_dir("pintree");
+        let d = stage.join("usr/share/fonts");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("sub/a.ttf"), b"a").unwrap();
+        std::os::unix::fs::symlink("sub/a.ttf", d.join("rel")).unwrap();
+
+        pin_mtimes(&d, STAGED_EPOCH_SECS);
+
+        for p in [d.clone(), d.join("sub"), d.join("sub/a.ttf"), d.join("rel")] {
+            assert_eq!(mtime(&p), pinned(), "{}", p.display());
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    // An absolute link resolves against the host in the parent: following
+    // one re-dated the host's /usr/bin/ntfs-3g through mount.ntfs-3g.
+    #[test]
+    fn pin_mtimes_never_reaches_through_a_link_out_of_the_stage() {
+        let stage = stage_dir("pinescape");
+        let outside = stage_dir("pinescape-host");
+        std::fs::create_dir_all(outside.join("dir")).unwrap();
+        std::fs::write(outside.join("file"), b"host").unwrap();
+        std::fs::write(outside.join("dir/inner"), b"host").unwrap();
+        let before = [
+            mtime(&outside.join("file")),
+            mtime(&outside.join("dir")),
+            mtime(&outside.join("dir/inner")),
+        ];
+
+        let d = stage.join("usr/share");
+        std::fs::create_dir_all(&d).unwrap();
+        std::os::unix::fs::symlink(outside.join("file"), d.join("to-file")).unwrap();
+        std::os::unix::fs::symlink(outside.join("dir"), d.join("to-dir")).unwrap();
+        pin_mtimes(&d, STAGED_EPOCH_SECS);
+
+        let after = [
+            mtime(&outside.join("file")),
+            mtime(&outside.join("dir")),
+            mtime(&outside.join("dir/inner")),
+        ];
+        assert_eq!(before, after, "host-side times were rewritten");
+        let _ = std::fs::remove_dir_all(&stage);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    // One bad entry used to abort the walk, leaving an arbitrary read_dir
+    // prefix pinned; a loop re-walked until ELOOP; a FIFO blocked on open.
+    #[test]
+    fn pin_mtimes_survives_dangling_links_loops_and_fifos() {
+        let stage = stage_dir("pinodd");
+        let d = stage.join("usr/share/x");
+        std::fs::create_dir_all(&d).unwrap();
+        std::os::unix::fs::symlink("/nonexistent/target", d.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(".", d.join("loop")).unwrap();
+        let fifo = std::process::Command::new("mkfifo")
+            .arg(d.join("fifo"))
+            .status()
+            .is_ok_and(|s| s.success());
+        for n in 0..8 {
+            std::fs::write(d.join(format!("f{n}")), b"x").unwrap();
+        }
+
+        pin_mtimes(&d, STAGED_EPOCH_SECS);
+
+        for n in 0..8 {
+            assert_eq!(mtime(&d.join(format!("f{n}"))), pinned());
+        }
+        if fifo {
+            assert_eq!(mtime(&d.join("fifo")), pinned());
+        }
         let _ = std::fs::remove_dir_all(&stage);
     }
 
