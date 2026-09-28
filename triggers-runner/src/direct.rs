@@ -1,7 +1,7 @@
 //! Unsandboxed Online execution: fixed environment, no stdin, captured output, timeout.
 
 use std::io::Read;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -34,7 +34,8 @@ pub(crate) fn run(
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     for (k, v) in ENV {
         cmd.env(k, v);
     }
@@ -49,7 +50,7 @@ pub(crate) fn run(
         let polled = match child.try_wait() {
             Ok(p) => p,
             Err(e) => {
-                let _ = child.kill();
+                kill_group(&child);
                 let _ = child.wait();
                 return Err(e);
             }
@@ -58,10 +59,7 @@ pub(crate) fn run(
             break s;
         }
         if start.elapsed() >= timeout {
-            // Only the child itself, not its process group: without the
-            // sandbox's PID namespace there is no group to reap safely,
-            // and killing one would reach processes we did not start.
-            let _ = child.kill();
+            kill_group(&child);
             timed_out = true;
             break child.wait()?;
         }
@@ -78,6 +76,18 @@ pub(crate) fn run(
         collect(out, deadline),
         collect(err, deadline),
     ))
+}
+
+/// The child leads its own group, so this reaches it and what it forked but
+/// never `pkg`; a unit it asked PID 1 to start is not in the group. Called
+/// before the child is reaped, while its pid still names the group.
+#[allow(unsafe_code)]
+fn kill_group(child: &std::process::Child) {
+    let Ok(pgid) = libc::pid_t::try_from(child.id()) else {
+        return;
+    };
+    // SAFETY: kill(2) takes plain integers; a negative pid names a group.
+    unsafe { libc::kill(-pgid, libc::SIGKILL) };
 }
 
 type Drain = (Arc<Mutex<Vec<u8>>>, JoinHandle<()>);
@@ -170,6 +180,38 @@ mod tests {
             "blocked on the helper: {:?}",
             started.elapsed()
         );
+    }
+
+    fn gone(pid: &str) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return true;
+        };
+        stat.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z'))
+    }
+
+    // A timed-out trigger's helpers kept writing after pkg moved on.
+    #[test]
+    fn a_timeout_kills_the_helpers_the_trigger_forked() {
+        let (st, out, _) = sh("sleep 30 & echo $!; sleep 30", Duration::from_millis(300));
+        assert!(st.timed_out);
+        let pid = String::from_utf8(out).unwrap().trim().to_string();
+        assert!(!pid.is_empty(), "helper pid not reported");
+        let until = Instant::now() + Duration::from_secs(5);
+        while !gone(&pid) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone(&pid), "helper {pid} survived the timeout");
+    }
+
+    // The trigger's group is its own: the test process is not in it.
+    #[test]
+    fn the_trigger_leads_a_new_process_group() {
+        let (_, out, _) = sh("ps -o pgid= -p $$", Duration::from_secs(10));
+        let pgid: i32 = String::from_utf8(out).unwrap().trim().parse().unwrap();
+        #[allow(unsafe_code)]
+        // SAFETY: getpgrp(2) takes no arguments.
+        let ours = unsafe { libc::getpgrp() };
+        assert_ne!(pgid, ours);
     }
 
     #[test]
