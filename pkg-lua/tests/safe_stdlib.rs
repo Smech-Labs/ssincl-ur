@@ -6,7 +6,8 @@
 //!    `string`, `math`, `table`, `utf8`, `coroutine`) is reachable
 //!    from script land after the call.
 //! 2. Every denylisted name (`load`, `loadfile`, `dofile`, `pcall`,
-//!    `xpcall`, `print`) is still nil even AFTER the stdlib opens.
+//!    `xpcall`, `print`, `coroutine.resume`) is still nil even AFTER
+//!    the stdlib opens.
 //! 3. The two caps (memory + instruction) still fire when the stdlib
 //!    is open -- including against scripts that try to use pcall to
 //!    swallow the abort, which the denylist exists to prevent.
@@ -95,7 +96,7 @@ fn utf8_library_reachable_after_opening() {
 #[test]
 fn coroutine_library_reachable_after_opening() {
     for name in [
-        "coroutine", "coroutine.create", "coroutine.resume",
+        "coroutine", "coroutine.create",
         "coroutine.yield", "coroutine.wrap", "coroutine.status",
     ] {
         assert_reachable_after_opening(name);
@@ -120,6 +121,12 @@ fn pcall_and_xpcall_remain_unreachable_after_opening() {
     // end`. The denylist keeps them nil even with lbaselib open.
     assert_unreachable_after_opening("pcall");
     assert_unreachable_after_opening("xpcall");
+}
+
+#[test]
+fn coroutine_resume_remains_unreachable_after_opening() {
+    // resume catches the instruction-cap error the way pcall does.
+    assert_unreachable_after_opening("coroutine.resume");
 }
 
 #[test]
@@ -299,4 +306,28 @@ fn reopening_the_stdlib_does_not_rewrap_setmetatable() {
     sb.run("F = setmetatable").unwrap();
     sb.open_safe_stdlib().expect("second open");
     sb.run("assert(F == setmetatable)").expect("same function after reopening");
+}
+
+#[test]
+fn instruction_cap_fires_inside_a_wrapped_coroutine() {
+    let err = run_with_watchdog(
+        100_000,
+        "while true do coroutine.wrap(function() while true do end end)() end",
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::InstructionLimit), "got {err:?}");
+}
+
+#[test]
+fn nested_wrapped_coroutines_share_one_budget() {
+    let err = run_with_watchdog(
+        100_000,
+        "local function nest(d)\n\
+           if d == 0 then while true do end end\n\
+           while true do coroutine.wrap(function() nest(d - 1) end)() end\n\
+         end\n\
+         nest(3)",
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::InstructionLimit), "got {err:?}");
 }

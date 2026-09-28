@@ -236,7 +236,7 @@ impl LuaSandbox {
     /// into `liblua.a`): `lbaselib`, `lcorolib`, `lmathlib`,
     /// `lstrlib`, `ltablib`, `lutf8lib`.
     ///
-    /// After opening lbaselib, six names are nil'd back out:
+    /// After opening the libs, seven names are nil'd back out:
     ///
     /// - `load`, `loadfile`, `dofile` -- arbitrary code / file
     ///   loading is the highest-impact escape route; bytecode
@@ -248,6 +248,8 @@ impl LuaSandbox {
     ///   hot loop (`while true do pcall(function() while true do
     ///   end end) end`). The cap fires per pcall iteration, the
     ///   pcall swallows it, the script never exits.
+    ///   `coroutine.resume` catches errors the same way and is nil'd
+    ///   for the same reason; `coroutine.wrap` re-raises and stays.
     /// - `print` -- bypasses `emit_warning` as the canonical
     ///   host-mediated output channel.
     ///
@@ -352,6 +354,10 @@ impl LuaSandbox {
         }
 
         let call_status = unsafe { sys::lua_pcall(l, 0, sys::LUA_MULTRET, 0) };
+        if call_status == sys::LUA_OK && state.instruction_limit_exceeded.get() {
+            unsafe { sys::lua_settop(l, 0) };
+            return Err(Error::InstructionLimit);
+        }
         if call_status != sys::LUA_OK {
             unsafe { sys::lua_pop(l, 1) };
             if state.instruction_limit_exceeded.get() {
@@ -420,10 +426,10 @@ unsafe extern "C" fn register_bootstrap(l: *mut sys::lua_State) -> c_int {
 /// Bootstrap for [`LuaSandbox::open_safe_stdlib`], called via
 /// `lua_pcall` from the outer Rust shim. Opens the six safe libs via
 /// `luaL_requiref`, wraps `setmetatable` (idempotently), then nils out
-/// the denylist (`load`, `loadfile`,
-/// `dofile`, `pcall`, `xpcall`, `print`). Allocation failures along
-/// the way surface to the surrounding pcall as `LUA_ERRMEM` rather
-/// than firing lua's default panic handler.
+/// the denylist (`load`, `loadfile`, `dofile`, `pcall`, `xpcall`,
+/// `print`, `coroutine.resume`). Allocation failures along the way
+/// surface to the surrounding pcall as `LUA_ERRMEM` rather than firing
+/// lua's default panic handler.
 unsafe extern "C" fn open_safe_stdlib_bootstrap(l: *mut sys::lua_State) -> c_int {
     unsafe {
         for &(modname, openf) in &[
@@ -459,6 +465,11 @@ unsafe extern "C" fn open_safe_stdlib_bootstrap(l: *mut sys::lua_State) -> c_int
             sys::lua_pushnil(l);
             sys::lua_setglobal(l, name);
         }
+
+        sys::lua_getglobal(l, c"coroutine".as_ptr());
+        sys::lua_pushnil(l);
+        sys::lua_setfield(l, -2, c"resume".as_ptr());
+        sys::lua_pop(l, 1);
     }
     0
 }
@@ -676,6 +687,23 @@ mod tests {
         let mut sb = LuaSandbox::create(ONE_MIB, 10_000).expect("create");
         let err = sb.run("while true do end").unwrap_err();
         assert!(matches!(err, Error::InstructionLimit), "got {err:?}");
+    }
+
+    #[test]
+    fn a_caught_instruction_limit_still_fails_the_run() {
+        // open_safe_stdlib nils coroutine.resume; open the raw library
+        // so a catch path exists and run() must fail closed on the flag.
+        let mut sb = LuaSandbox::create(ONE_MIB, 10_000).expect("create");
+        unsafe {
+            let l = sb.state.as_ptr();
+            sys::luaL_requiref(l, c"coroutine".as_ptr(), sys::luaopen_coroutine, 1);
+            sys::lua_pop(l, 1);
+        }
+        let err = sb
+            .run("local ok = coroutine.resume(coroutine.create(function() while true do end end))")
+            .unwrap_err();
+        assert!(matches!(err, Error::InstructionLimit), "got {err:?}");
+        sb.run("local x = 1").expect("the flag resets for the next run");
     }
 
     #[test]
