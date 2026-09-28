@@ -321,13 +321,9 @@ impl BodyStream {
                 }
                 let n = (*remaining).min(FRAME_READ);
                 let mut buf = vec![0u8; n];
-                match self.reader.read_exact(&mut buf) {
-                    Ok(()) => {}
-                    Err(e) if self.lenient_eof && is_graceful(&e) => {
-                        self.mode = Mode::Done;
-                        return Ok(None);
-                    }
-                    Err(e) => return Err(Error::Io(e)),
+                if let Err(e) = self.reader.read_exact(&mut buf) {
+                    self.tolerate(e)?;
+                    return Ok(None);
                 }
                 *remaining -= n;
                 Ok(Some(buf))
@@ -343,11 +339,7 @@ impl BodyStream {
                         buf.truncate(n);
                         Ok(Some(buf))
                     }
-                    Err(e) if self.lenient_eof && is_graceful(&e) => {
-                        self.mode = Mode::Done;
-                        Ok(None)
-                    }
-                    Err(e) => Err(Error::Io(e)),
+                    Err(e) => self.tolerate(e).map(|()| None),
                 }
             }
             Mode::Chunked => self.next_chunk(),
@@ -372,8 +364,8 @@ impl BodyStream {
                 ));
             }
             Ok(_) => {}
-            Err(Error::Io(e)) if self.lenient_eof && is_graceful(&e) => {
-                self.mode = Mode::Done;
+            Err(Error::Io(e)) => {
+                self.tolerate(e)?;
                 return Ok(None);
             }
             Err(e) => return Err(e),
@@ -415,13 +407,9 @@ impl BodyStream {
             return Err(Error::BodyTooLarge { limit: self.cap });
         }
         let mut buf = vec![0u8; size];
-        match self.reader.read_exact(&mut buf) {
-            Ok(()) => {}
-            Err(e) if self.lenient_eof && is_graceful(&e) => {
-                self.mode = Mode::Done;
-                return Ok(None);
-            }
-            Err(e) => return Err(Error::Io(e)),
+        if let Err(e) = self.reader.read_exact(&mut buf) {
+            self.tolerate(e)?;
+            return Ok(None);
         }
         let mut crlf = [0u8; 2];
         match self.reader.read_exact(&mut crlf) {
@@ -429,12 +417,20 @@ impl BodyStream {
                 return Err(Error::Protocol("chunk not terminated by CRLF".into()));
             }
             Ok(()) => {}
-            Err(e) if self.lenient_eof && is_graceful(&e) => {
-                self.mode = Mode::Done;
-            }
-            Err(e) => return Err(Error::Io(e)),
+            Err(e) => self.tolerate(e)?,
         }
         Ok(Some(buf))
+    }
+
+    /// Streaming mode ends the stream on a timeout or torn read; request
+    /// mode surfaces it.
+    fn tolerate(&mut self, e: std::io::Error) -> Result<(), Error> {
+        if self.lenient_eof && is_graceful(&e) {
+            self.mode = Mode::Done;
+            Ok(())
+        } else {
+            Err(Error::Io(e))
+        }
     }
 }
 
