@@ -223,14 +223,13 @@ fn fetch_once(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
                     verify_known(expected, &sha256, "operator")?
                 }
                 Verification::Auto => {
-                    verify_auto(req.url, &sha256, max_bytes, req.allowed_hosts)?
+                    verify_auto(req.url, &sha256, req.allowed_hosts)?
                 }
                 Verification::GpgSig { sig_url, .. } => {
                     verify_gpg_sig(
                         sig_url,
                         &keys,
                         tee.as_deref().unwrap_or(&[]),
-                        max_bytes,
                         req.allowed_hosts,
                     )?
                 }
@@ -369,7 +368,6 @@ fn verify_known(
 fn verify_auto(
     url: &str,
     actual: &str,
-    max_bytes: u64,
     allowed_hosts: Option<&[String]>,
 ) -> Result<VerificationOutcome, Error> {
     let (parent_url, filename) =
@@ -379,7 +377,7 @@ fn verify_auto(
     // A body that is not a checksum for this file (a soft-404 page, a
     // listing for other files) is absent, not an error: keep probing.
     let sha256_url = format!("{parent_url}/{filename}.sha256");
-    if let Some(body) = try_fetch_text(&sha256_url, max_bytes, allowed_hosts)? {
+    if let Some(body) = try_fetch_text(&sha256_url, allowed_hosts)? {
         if let Some(hex) = lookup_in_sha256sums(&body, filename).or_else(|| bare_sha256(&body)) {
             return verify_known(&hex, actual, "sibling_sha256");
         }
@@ -387,7 +385,7 @@ fn verify_auto(
 
     for sums_name in &["SHA256SUMS", "sha256sums"] {
         let sums_url = format!("{parent_url}/{sums_name}");
-        if let Some(body) = try_fetch_text(&sums_url, max_bytes, allowed_hosts)? {
+        if let Some(body) = try_fetch_text(&sums_url, allowed_hosts)? {
             if let Some(hex) = lookup_in_sha256sums(&body, filename) {
                 return verify_known(&hex, actual, "sha256sums");
             }
@@ -407,13 +405,12 @@ fn verify_gpg_sig(
     sig_url: &str,
     keys: &[pgp::composed::SignedPublicKey],
     data: &[u8],
-    max_bytes: u64,
     allowed_hosts: Option<&[String]>,
 ) -> Result<VerificationOutcome, Error> {
     use pgp::composed::{Deserializable, StandaloneSignature};
     use pgp::types::PublicKeyTrait;
 
-    let sig_bytes = match try_fetch_bytes(sig_url, max_bytes, allowed_hosts)? {
+    let sig_bytes = match try_fetch_bytes(sig_url, allowed_hosts)? {
         Some(b) => b,
         None => {
             return Err(Error::GpgSignatureInvalid {
@@ -648,18 +645,44 @@ fn http_error(url: &str, e: ureq::Error) -> Error {
     }
 }
 
-fn read_body(resp: ureq::Response, max_bytes: u64) -> Result<Vec<u8>, Error> {
+/// Checksum listings and signatures are small: 4x the largest listing
+/// seen upstream (kernel.org's v6.x sha256sums.asc, 250 KB).
+const SIDECAR_MAX_BYTES: u64 = 1 << 20;
+
+fn read_capped(
+    reader: impl Read,
+    on_err: impl FnOnce(std::io::Error) -> Error,
+) -> Result<Vec<u8>, Error> {
     let mut buf = Vec::new();
-    resp.into_reader()
-        .take(max_bytes)
+    reader
+        .take(SIDECAR_MAX_BYTES + 1)
         .read_to_end(&mut buf)
-        .map_err(|e| Error::Http(format!("reading body: {e}")))?;
+        .map_err(on_err)?;
+    if buf.len() as u64 > SIDECAR_MAX_BYTES {
+        return Err(Error::TooLarge {
+            max_bytes: SIDECAR_MAX_BYTES,
+        });
+    }
     Ok(buf)
+}
+
+fn read_body(resp: ureq::Response) -> Result<Vec<u8>, Error> {
+    read_capped(resp.into_reader(), |e| {
+        Error::Http(format!("reading body: {e}"))
+    })
+}
+
+fn read_sidecar_file(url: &str) -> Result<Option<Vec<u8>>, Error> {
+    let path = file_url_to_path(url)?;
+    match File::open(&path) {
+        Ok(f) => read_capped(f, path_io("sidecar file", &path)).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(path_io("sidecar file", &path)(e)),
+    }
 }
 
 fn try_fetch_bytes(
     url: &str,
-    max_bytes: u64,
     allowed_hosts: Option<&[String]>,
 ) -> Result<Option<Vec<u8>>, Error> {
     match scheme_of(url)? {
@@ -671,7 +694,7 @@ fn try_fetch_bytes(
             match agent.get(url).call() {
                 Ok(resp) => {
                     check_final_host(url, resp.get_url(), allowed_hosts)?;
-                    read_body(resp, max_bytes).map(Some)
+                    read_body(resp).map(Some)
                 }
                 Err(ureq::Error::Status(404, _)) => Ok(None),
                 Err(e) => Err(http_error(url, e)),
@@ -679,12 +702,7 @@ fn try_fetch_bytes(
         }
         "file" => {
             refuse_file_under_policy(url, allowed_hosts)?;
-            let path = file_url_to_path(url)?;
-            match std::fs::read(&path) {
-                Ok(b) => Ok(Some(b)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(path_io("sidecar file", &path)(e)),
-            }
+            read_sidecar_file(url)
         }
         other => Err(Error::UnsupportedScheme(other.to_string())),
     }
@@ -692,7 +710,6 @@ fn try_fetch_bytes(
 
 fn try_fetch_text(
     url: &str,
-    max_bytes: u64,
     allowed_hosts: Option<&[String]>,
 ) -> Result<Option<String>, Error> {
     match scheme_of(url)? {
@@ -704,7 +721,7 @@ fn try_fetch_text(
             match agent.get(url).call() {
                 Ok(resp) => {
                     check_final_host(url, resp.get_url(), allowed_hosts)?;
-                    Ok(String::from_utf8(read_body(resp, max_bytes)?).ok())
+                    Ok(String::from_utf8(read_body(resp)?).ok())
                 }
                 // Any 4xx means "this sibling is not fetchable" -- keep
                 // probing. Object stores that deny listing answer a
@@ -718,12 +735,7 @@ fn try_fetch_text(
         }
         "file" => {
             refuse_file_under_policy(url, allowed_hosts)?;
-            let path = file_url_to_path(url)?;
-            match std::fs::read(&path) {
-                Ok(b) => Ok(String::from_utf8(b).ok()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(path_io("sidecar file", &path)(e)),
-            }
+            Ok(read_sidecar_file(url)?.and_then(|b| String::from_utf8(b).ok()))
         }
         other => Err(Error::UnsupportedScheme(other.to_string())),
     }
@@ -1172,6 +1184,35 @@ mod tests {
         assert_eq!(hits, 0);
     }
 
+    /// The counting stub serves the same oversized body for the tarball
+    /// and the sidecar: the tarball fits its own cap, the sidecar does not.
+    #[test]
+    fn an_oversized_http_sidecar_is_refused_once() {
+        let big: &'static [u8] = vec![b'a'; SIDECAR_MAX_BYTES as usize + 1].leak();
+        let (out, hits, slept) = counted_fetch(200, big, None, Verification::Auto);
+        match out {
+            Err(Error::TooLarge { max_bytes }) => assert_eq!(max_bytes, SIDECAR_MAX_BYTES),
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+        assert_eq!((hits, slept.len()), (2, 0));
+    }
+
+    #[test]
+    fn an_oversized_file_sidecar_is_refused() {
+        let tmp = tempdir().unwrap();
+        let at_cap = write_payload(tmp.path(), "ok.sha256", &vec![b' '; SIDECAR_MAX_BYTES as usize]);
+        let over = write_payload(tmp.path(), "big.sha256", &vec![b' '; SIDECAR_MAX_BYTES as usize + 1]);
+        assert!(try_fetch_text(&file_url(&at_cap), None).unwrap().is_some());
+        assert!(matches!(
+            try_fetch_text(&file_url(&over), None),
+            Err(Error::TooLarge { .. })
+        ));
+        assert!(matches!(
+            try_fetch_bytes(&file_url(&over), None),
+            Err(Error::TooLarge { .. })
+        ));
+    }
+
     /// HTTP server that lies about Content-Length for the first
     /// `bad_responses` connections -- it announces the full body then
     /// closes after a few bytes, which is exactly how kernel.org fails a
@@ -1556,14 +1597,14 @@ mod tests {
             format!("file://{}", sums.display()),
         ] {
             assert!(matches!(
-                try_fetch_bytes(&u, 1024, Some(&allowed)),
+                try_fetch_bytes(&u, Some(&allowed)),
                 Err(Error::FileUrlNotAllowed { .. })
             ));
             assert!(matches!(
-                try_fetch_text(&u, 1024, Some(&allowed)),
+                try_fetch_text(&u, Some(&allowed)),
                 Err(Error::FileUrlNotAllowed { .. })
             ));
-            assert!(try_fetch_bytes(&u, 1024, None).unwrap().is_some());
+            assert!(try_fetch_bytes(&u, None).unwrap().is_some());
         }
     }
 
