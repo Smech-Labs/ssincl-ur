@@ -33,6 +33,9 @@ pub enum Error {
     #[error("gpg signing key {fingerprint} is revoked")]
     GpgKeyRevoked { fingerprint: String },
 
+    #[error("gpg key {fingerprint} is not bound for signing")]
+    GpgKeyNotSigning { fingerprint: String },
+
     #[error("gpg signing key {fingerprint} expired at {expired_at} (unix)")]
     GpgKeyExpired {
         fingerprint: String,

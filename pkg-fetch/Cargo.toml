@@ -30,3 +30,6 @@ tempfile = { workspace = true }
 # generates keys; operators install them out-of-band.
 rand = "0.8"
 smallvec = "1"
+# Timestamps for test keys and signatures; pgp already pulls it with
+# these features, so the graph does not grow.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

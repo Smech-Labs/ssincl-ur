@@ -451,21 +451,24 @@ fn verify_gpg_sig(
         });
     }
 
-    // Try the primary key + every subkey of every transferable
-    // public-key block. First match wins. `sig.verify` checks only
-    // the signature math, so once a key matches we gate it on key
-    // validity (revocation + expiration) before reporting Verified --
-    // otherwise a revoked or expired upstream key would still pass.
-    // Validity is keyed off the primary block: a revoked or expired
-    // primary invalidates its subkeys too. (Subkey-granular revocation
-    // /expiration under a still-valid primary is a further refinement.)
+    // A subkey whose math matches but which is unusable is remembered,
+    // so the operator sees "revoked" or "expired" rather than "missing".
+    let mut rejected: Option<Error> = None;
     for key in &keys {
-        let matched = sig.verify(&key.primary_key, data).is_ok()
-            || key
+        let by_primary = sig.verify(&key.primary_key, data).is_ok();
+        let by_subkey = !by_primary
+            && key
                 .public_subkeys
                 .iter()
-                .any(|sk| sig.verify(&sk.key, data).is_ok());
-        if !matched {
+                .filter(|sk| sig.verify(&sk.key, data).is_ok())
+                .any(|sk| match check_subkey_validity(key, sk) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        rejected.get_or_insert(e);
+                        false
+                    }
+                });
+        if !by_primary && !by_subkey {
             continue;
         }
         let fpr = hex::encode(key.primary_key.fingerprint().as_bytes());
@@ -479,26 +482,93 @@ fn verify_gpg_sig(
             sig_created,
         });
     }
-    Err(Error::GpgKeyMissing)
+    Err(rejected.unwrap_or(Error::GpgKeyMissing))
 }
 
-/// Reject a matched signing key that is revoked or expired. `sig.verify`
-/// proves only that the bytes were signed by the key, not that the key
-/// is still trustworthy.
+/// Reject a matched primary key that is revoked or expired. rpgp checks
+/// no self-signature at parse time, so only signatures that verify
+/// against the primary count; anyone can append a packet to a keyring.
 fn check_key_validity(
     key: &pgp::composed::SignedPublicKey,
     fingerprint: &str,
 ) -> Result<(), Error> {
-    if !key.details.revocation_signatures.is_empty() {
+    let primary = &key.primary_key;
+    if key
+        .details
+        .revocation_signatures
+        .iter()
+        .any(|s| s.verify_key(primary).is_ok())
+    {
         return Err(Error::GpgKeyRevoked {
             fingerprint: fingerprint.to_string(),
         });
     }
-    if let Some(exp) = key.expires_at() {
-        let exp = exp.timestamp();
+    if let Some(exp) = primary_expires_at(key) {
         if is_expired(exp, unix_now()) {
             return Err(Error::GpgKeyExpired {
                 fingerprint: fingerprint.to_string(),
+                expired_at: exp,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Expiry from the newest verified self-signature, which supersedes
+/// older ones.
+fn primary_expires_at(key: &pgp::composed::SignedPublicKey) -> Option<i64> {
+    use pgp::types::{PublicKeyTrait, Tag};
+    let primary = &key.primary_key;
+    let certifications = key.details.users.iter().flat_map(|u| {
+        u.signatures.iter().filter(move |s| {
+            s.typ() != pgp::packet::SignatureType::CertRevocation
+                && s.is_certification()
+                && s.verify_certification(primary, Tag::UserId, &u.id).is_ok()
+        })
+    });
+    let direct = key
+        .details
+        .direct_signatures
+        .iter()
+        .filter(|s| s.verify_key(primary).is_ok());
+    let newest = certifications
+        .chain(direct)
+        .max_by_key(|s| s.created().copied())?;
+    let exp = newest.key_expiration_time()?;
+    Some((*primary.created_at() + *exp).timestamp())
+}
+
+/// A subkey signs for its primary only through a binding the primary
+/// made, carrying the sign flag, and not revoked or expired since.
+fn check_subkey_validity(
+    key: &pgp::composed::SignedPublicKey,
+    subkey: &pgp::composed::SignedPublicSubKey,
+) -> Result<(), Error> {
+    use pgp::packet::SignatureType;
+    use pgp::types::PublicKeyTrait;
+    let primary = &key.primary_key;
+    let verified = |typ: SignatureType| {
+        subkey
+            .signatures
+            .iter()
+            .filter(move |s| s.typ() == typ)
+            .filter(|s| s.verify_key_binding(primary, &subkey.key).is_ok())
+    };
+    let fingerprint = hex::encode(subkey.key.fingerprint().as_bytes());
+    if verified(SignatureType::SubkeyRevocation).next().is_some() {
+        return Err(Error::GpgKeyRevoked { fingerprint });
+    }
+    let binding = verified(SignatureType::SubkeyBinding)
+        .max_by_key(|s| s.created().copied())
+        .ok_or(Error::GpgKeyMissing)?;
+    if !binding.key_flags().sign() {
+        return Err(Error::GpgKeyNotSigning { fingerprint });
+    }
+    if let Some(exp) = binding.key_expiration_time() {
+        let exp = (*subkey.key.created_at() + *exp).timestamp();
+        if is_expired(exp, unix_now()) {
+            return Err(Error::GpgKeyExpired {
+                fingerprint,
                 expired_at: exp,
             });
         }
@@ -1457,11 +1527,10 @@ mod tests {
         (signed_secret, armored)
     }
 
-    fn sign_detached(signing_key: &pgp::composed::SignedSecretKey, data: &[u8]) -> String {
+    fn sign_detached(signing_key: &impl pgp::types::SecretKeyTrait, data: &[u8]) -> String {
         use pgp::composed::{ArmorOptions, StandaloneSignature};
         use pgp::crypto::hash::HashAlgorithm;
         use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
-        use pgp::types::PublicKeyTrait;
 
         let mut cfg = SignatureConfig::v4(
             SignatureType::Binary,
@@ -1698,31 +1767,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A self-issued signature packet, used here only to populate a
-    /// key's revocation_signatures vector in tests.
-    fn a_signature(signing_key: &pgp::composed::SignedSecretKey) -> pgp::packet::Signature {
-        use pgp::crypto::hash::HashAlgorithm;
-        use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
-        use pgp::types::PublicKeyTrait;
-        // SignatureType is irrelevant here: the validity check only
-        // inspects whether revocation_signatures is non-empty, and
-        // rpgp 0.14's signer rejects the KeyRevocation type on this
-        // path, so use Binary to produce a well-formed packet.
-        let mut cfg = SignatureConfig::v4(
-            SignatureType::Binary,
-            signing_key.algorithm(),
-            HashAlgorithm::SHA2_256,
-        );
-        cfg.hashed_subpackets = vec![Subpacket::regular(SubpacketData::SignatureCreationTime(
-            std::time::SystemTime::now().into(),
-        ))];
-        cfg.unhashed_subpackets = vec![Subpacket::regular(SubpacketData::Issuer(
-            signing_key.key_id(),
-        ))];
-        cfg.sign(signing_key, String::new, std::io::Cursor::new(&[][..]))
-            .unwrap()
-    }
-
     #[test]
     fn is_expired_compares_against_now() {
         assert!(is_expired(100, 200), "past expiry is expired");
@@ -1730,20 +1774,315 @@ mod tests {
         assert!(!is_expired(200, 100), "future expiry is valid");
     }
 
+    /// Primary and subkey are both created two days back, so a binding
+    /// or self-signature with a one-hour expiry is already expired.
+    fn make_test_key_with_subkey(
+        sign_flag: bool,
+    ) -> (pgp::composed::SignedSecretKey, pgp::composed::SignedPublicKey) {
+        use pgp::composed::{KeyType, SecretKeyParamsBuilder, SubkeyParamsBuilder};
+        use pgp::crypto::hash::HashAlgorithm;
+        use smallvec::smallvec;
+
+        let created = chrono::Utc::now() - chrono::Duration::days(2);
+        let created = chrono::DateTime::from_timestamp(created.timestamp(), 0).unwrap();
+        let mut rng = rand::thread_rng();
+        let params = SecretKeyParamsBuilder::default()
+            .key_type(KeyType::EdDSALegacy)
+            .can_certify(true)
+            .primary_user_id("pkg-fetch subkey test <test@example.invalid>".into())
+            .preferred_hash_algorithms(smallvec![HashAlgorithm::SHA2_256])
+            .created_at(created)
+            .subkey(
+                SubkeyParamsBuilder::default()
+                    .key_type(KeyType::EdDSALegacy)
+                    .can_sign(sign_flag)
+                    .can_authenticate(!sign_flag)
+                    .created_at(created)
+                    .build()
+                    .unwrap(),
+            )
+            .build()
+            .unwrap();
+        let secret = params.generate(&mut rng).unwrap();
+        let signed_secret = secret.sign(&mut rng, String::new).unwrap();
+        let public = signed_public(&signed_secret);
+        (signed_secret, public)
+    }
+
+    fn fpr_of(key: &impl pgp::types::PublicKeyTrait) -> String {
+        hex::encode(key.fingerprint().as_bytes())
+    }
+
+    fn sig_config(
+        typ: pgp::packet::SignatureType,
+        issuer: &pgp::composed::SignedSecretKey,
+        created: chrono::DateTime<chrono::Utc>,
+        extra: Vec<pgp::packet::SubpacketData>,
+    ) -> pgp::packet::SignatureConfig {
+        use pgp::crypto::hash::HashAlgorithm;
+        use pgp::packet::{SignatureConfig, Subpacket, SubpacketData};
+        use pgp::types::PublicKeyTrait;
+        let mut cfg = SignatureConfig::v4(typ, issuer.algorithm(), HashAlgorithm::SHA2_256);
+        let created = chrono::DateTime::from_timestamp(created.timestamp(), 0).unwrap();
+        cfg.hashed_subpackets = std::iter::once(SubpacketData::SignatureCreationTime(created))
+            .chain(extra)
+            .map(Subpacket::regular)
+            .collect();
+        cfg.unhashed_subpackets = vec![Subpacket::regular(SubpacketData::Issuer(
+            issuer.key_id(),
+        ))];
+        cfg
+    }
+
+    /// A SubkeyBinding or SubkeyRevocation over `subkey`, made by `signer`.
+    fn subkey_sig(
+        typ: pgp::packet::SignatureType,
+        signer: &pgp::composed::SignedSecretKey,
+        subkey: &pgp::packet::PublicSubkey,
+        created: chrono::DateTime<chrono::Utc>,
+        expiry: Option<chrono::Duration>,
+    ) -> pgp::packet::Signature {
+        use pgp::packet::{KeyFlags, SubpacketData};
+        let mut flags = KeyFlags::default();
+        flags.set_sign(true);
+        let mut extra = vec![SubpacketData::KeyFlags(flags.into())];
+        extra.extend(expiry.map(SubpacketData::KeyExpirationTime));
+        sig_config(typ, signer, created, extra)
+            .sign_key_binding(signer, String::new, subkey)
+            .unwrap()
+    }
+
+    /// Fetch a file signed by `signer` against a keyring holding `key`.
+    fn gpg_fetch_with(
+        key: &pgp::composed::SignedPublicKey,
+        signer: &impl pgp::types::SecretKeyTrait,
+    ) -> Result<FetchResult, Error> {
+        use pgp::composed::ArmorOptions;
+        let tmp = tempdir().unwrap();
+        let body = b"subkey-signed release\n";
+        let src = write_payload(tmp.path(), "src.bin", body);
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(
+            &keyring,
+            key.to_armored_string(ArmorOptions::default()).unwrap(),
+        )
+        .unwrap();
+        let sig_path = write_payload(
+            tmp.path(),
+            "src.bin.sig",
+            sign_detached(signer, body).as_bytes(),
+        );
+        let dest = tmp.path().join("dest.bin");
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::GpgSig {
+                sig_url: &file_url(&sig_path),
+                keyring: &keyring,
+            },
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: None,
+        };
+        let out = fetch(&req);
+        assert_eq!(dest.exists(), out.is_ok());
+        out
+    }
+
+    #[test]
+    fn gpg_sig_by_bound_signing_subkey_verifies_as_the_primary() {
+        let (secret, public) = make_test_key_with_subkey(true);
+        let out = gpg_fetch_with(&public, &secret.secret_subkeys[0].key).unwrap();
+        match out.verification {
+            VerificationOutcome::Verified { source, .. } => {
+                assert_eq!(source, format!("gpg:{}", fpr_of(&public.primary_key)));
+            }
+            other => panic!("expected Verified, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gpg_sig_by_another_keys_subkey_is_missing() {
+        let (_, public) = make_test_key_with_subkey(true);
+        let (other, _) = make_test_key_with_subkey(true);
+        let err = gpg_fetch_with(&public, &other.secret_subkeys[0].key).unwrap_err();
+        assert!(matches!(err, Error::GpgKeyMissing), "got {err:?}");
+    }
+
+    /// rpgp drops a signature-less subkey while parsing a keyring, so
+    /// this reaches the guard in memory rather than through a file.
+    #[test]
+    fn unbound_subkey_is_missing() {
+        let (_, mut public) = make_test_key_with_subkey(true);
+        public.public_subkeys[0].signatures.clear();
+        let err = check_subkey_validity(&public, &public.public_subkeys[0]).unwrap_err();
+        assert!(matches!(err, Error::GpgKeyMissing), "got {err:?}");
+    }
+
+    /// The attack: an attacker-held subkey spliced under the genuine
+    /// primary, with a binding the primary never made.
+    #[test]
+    fn gpg_sig_by_subkey_with_forged_binding_is_missing() {
+        use pgp::packet::SignatureType;
+        let (_, mut public) = make_test_key_with_subkey(true);
+        let (attacker, attacker_public) = make_test_key_with_subkey(true);
+        let mut spliced = attacker_public.public_subkeys[0].clone();
+        spliced.signatures = vec![subkey_sig(
+            SignatureType::SubkeyBinding,
+            &attacker,
+            &spliced.key,
+            chrono::Utc::now(),
+            None,
+        )];
+        public.public_subkeys = vec![spliced];
+        let err = gpg_fetch_with(&public, &attacker.secret_subkeys[0].key).unwrap_err();
+        assert!(matches!(err, Error::GpgKeyMissing), "got {err:?}");
+    }
+
+    #[test]
+    fn gpg_sig_by_revoked_subkey_is_rejected() {
+        use pgp::packet::SignatureType;
+        let (secret, mut public) = make_test_key_with_subkey(true);
+        let sk = &mut public.public_subkeys[0];
+        let revocation = subkey_sig(
+            SignatureType::SubkeyRevocation,
+            &secret,
+            &sk.key,
+            chrono::Utc::now(),
+            None,
+        );
+        sk.signatures.push(revocation);
+        let subkey_fpr = fpr_of(&sk.key);
+        match gpg_fetch_with(&public, &secret.secret_subkeys[0].key) {
+            Err(Error::GpgKeyRevoked { fingerprint }) => assert_eq!(fingerprint, subkey_fpr),
+            other => panic!("expected GpgKeyRevoked, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn forged_subkey_revocation_is_ignored() {
+        use pgp::packet::SignatureType;
+        let (secret, mut public) = make_test_key_with_subkey(true);
+        let (other, _) = make_test_key_with_subkey(true);
+        let sk = &mut public.public_subkeys[0];
+        let forged = subkey_sig(
+            SignatureType::SubkeyRevocation,
+            &other,
+            &sk.key,
+            chrono::Utc::now(),
+            None,
+        );
+        sk.signatures.push(forged);
+        gpg_fetch_with(&public, &secret.secret_subkeys[0].key).unwrap();
+    }
+
+    #[test]
+    fn gpg_sig_by_subkey_without_sign_flag_is_rejected() {
+        let (secret, public) = make_test_key_with_subkey(false);
+        let subkey_fpr = fpr_of(&public.public_subkeys[0].key);
+        match gpg_fetch_with(&public, &secret.secret_subkeys[0].key) {
+            Err(Error::GpgKeyNotSigning { fingerprint }) => assert_eq!(fingerprint, subkey_fpr),
+            other => panic!("expected GpgKeyNotSigning, got {other:?}"),
+        }
+    }
+
+    /// The newest verified binding governs: a re-binding that drops the
+    /// expiry revives the subkey, and one that adds an expiry ends it.
+    #[test]
+    fn newest_subkey_binding_decides_expiry() {
+        use pgp::packet::SignatureType;
+        let now = chrono::Utc::now();
+        let hour = Some(chrono::Duration::hours(1));
+        let (secret, public) = make_test_key_with_subkey(true);
+        let bind = |created, expiry| {
+            subkey_sig(
+                SignatureType::SubkeyBinding,
+                &secret,
+                &public.public_subkeys[0].key,
+                created,
+                expiry,
+            )
+        };
+        let yesterday = now - chrono::Duration::days(1);
+
+        let mut expired = public.clone();
+        expired.public_subkeys[0].signatures = vec![bind(yesterday, None), bind(now, hour)];
+        let err = gpg_fetch_with(&expired, &secret.secret_subkeys[0].key).unwrap_err();
+        assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
+
+        let mut renewed = public.clone();
+        renewed.public_subkeys[0].signatures = vec![bind(yesterday, hour), bind(now, None)];
+        gpg_fetch_with(&renewed, &secret.secret_subkeys[0].key).unwrap();
+    }
+
+    fn key_revocation(
+        signer: &pgp::composed::SignedSecretKey,
+        target: &pgp::composed::SignedPublicKey,
+    ) -> pgp::packet::Signature {
+        use pgp::packet::{SignatureType, Subpacket, SubpacketData};
+        use pgp::types::PublicKeyTrait;
+        let mut cfg = sig_config(SignatureType::KeyRevocation, signer, chrono::Utc::now(), vec![]);
+        cfg.unhashed_subpackets = vec![Subpacket::regular(SubpacketData::Issuer(
+            target.primary_key.key_id(),
+        ))];
+        cfg.sign_key(signer, String::new, &target.primary_key)
+            .unwrap()
+    }
+
     #[test]
     fn check_key_validity_rejects_revoked_key() {
-        let (signing_key, _armored) = make_test_key();
-        let mut pubkey = signed_public(&signing_key);
+        let (secret, mut public) = make_test_key_with_subkey(true);
         assert!(
-            check_key_validity(&pubkey, "fpr").is_ok(),
+            check_key_validity(&public, "fpr").is_ok(),
             "a fresh, unrevoked, non-expiring key must be valid"
         );
-        pubkey
+        public
             .details
             .revocation_signatures
-            .push(a_signature(&signing_key));
-        let err = check_key_validity(&pubkey, "fpr").unwrap_err();
+            .push(key_revocation(&secret, &public));
+        let err = check_key_validity(&public, "fpr").unwrap_err();
         assert!(matches!(err, Error::GpgKeyRevoked { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn forged_key_revocation_is_ignored() {
+        let (_, mut public) = make_test_key_with_subkey(true);
+        let (other, _) = make_test_key_with_subkey(true);
+        public
+            .details
+            .revocation_signatures
+            .push(key_revocation(&other, &public));
+        check_key_validity(&public, "fpr").unwrap();
+    }
+
+    /// Primary expiry comes from the newest self-certification that
+    /// verifies; a forged newer one cannot change it.
+    #[test]
+    fn primary_expiry_reads_only_verified_self_signatures() {
+        use pgp::packet::{SignatureType, SubpacketData};
+        use pgp::types::Tag;
+        let hour = SubpacketData::KeyExpirationTime(chrono::Duration::hours(1));
+        let (secret, public) = make_test_key_with_subkey(true);
+        let (other, _) = make_test_key_with_subkey(true);
+        let certify = |signer: &pgp::composed::SignedSecretKey| {
+            let mut cfg = sig_config(
+                SignatureType::CertPositive,
+                signer,
+                chrono::Utc::now() + chrono::Duration::seconds(5),
+                vec![hour.clone()],
+            );
+            cfg.unhashed_subpackets.clear();
+            cfg.sign_certification(signer, String::new, Tag::UserId, &public.details.users[0].id)
+                .unwrap()
+        };
+
+        let mut forged = public.clone();
+        forged.details.users[0].signatures.push(certify(&other));
+        check_key_validity(&forged, "fpr").unwrap();
+
+        let mut genuine = public.clone();
+        genuine.details.users[0].signatures.push(certify(&secret));
+        let err = check_key_validity(&genuine, "fpr").unwrap_err();
+        assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
     }
 
     #[test]
