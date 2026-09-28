@@ -146,6 +146,13 @@ pub enum VerificationOutcome {
 }
 
 pub fn fetch(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
+    fetch_with_sleep(req, std::thread::sleep)
+}
+
+fn fetch_with_sleep(
+    req: &FetchRequest<'_>,
+    sleep: impl Fn(std::time::Duration),
+) -> Result<FetchResult, Error> {
     // Bounded `for`, not `loop`: the attempt budget is then structural
     // rather than a condition that could be mutated away into an infinite
     // retry, and the non-retryable early return is observable as "the
@@ -159,7 +166,7 @@ pub fn fetch(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
                     return Err(e);
                 }
                 if attempt < DEFAULT_FETCH_ATTEMPTS {
-                    std::thread::sleep(retry_delay(attempt));
+                    sleep(retry_delay(attempt));
                 }
                 last = Some(e);
             }
@@ -1158,15 +1165,20 @@ mod tests {
         let base = stub_truncating(body, usize::MAX);
         let dir = tempdir().unwrap();
         let dest = dir.path().join("out.bin");
-        let err = fetch(&FetchRequest {
-            url: &format!("{base}/f.tar.xz"),
-            verification: Verification::KnownSha256 { sha256: &want },
-            destination: &dest,
-            max_bytes: None,
-            allowed_hosts: None,
-        })
+        let slept = std::cell::RefCell::new(Vec::new());
+        let err = fetch_with_sleep(
+            &FetchRequest {
+                url: &format!("{base}/f.tar.xz"),
+                verification: Verification::KnownSha256 { sha256: &want },
+                destination: &dest,
+                max_bytes: None,
+                allowed_hosts: None,
+            },
+            |d| slept.borrow_mut().push(d.as_secs()),
+        )
         .unwrap_err();
         assert!(is_retryable(&err), "expected a transport error, got {err:?}");
+        assert_eq!(*slept.borrow(), [2, 4, 8]);
         assert!(!dest.exists(), "a failed fetch must leave no destination file");
     }
 
@@ -1605,7 +1617,9 @@ mod tests {
                 // sign_detached stamps a SignatureCreationTime
                 // subpacket, so the attestation carries it forward.
                 let created = sig_created.as_deref().expect("sig_created present");
-                assert!(created.contains('T'), "not RFC3339: {created}");
+                let created = chrono::DateTime::parse_from_rfc3339(created).unwrap();
+                let age = chrono::Utc::now().signed_duration_since(created);
+                assert!(age.num_seconds().abs() < 60, "sig_created {created} is not now");
             }
             other => panic!("expected Verified, got {other:?}"),
         }
