@@ -65,7 +65,7 @@ A kernel package delivers signed per-kernel images to `/usr/lib/kernels/<kver>.e
 **The rule starts a unit, not the binary.** Two things the unit says that a rule cannot:
 
 - `RequiresMountsFor=/boot /var/lib/boot-manager`. The pass writes the keep-set to the ESP and its cache to `/var`. A rule fires when the transaction commits, mounted or not, and has no vocabulary for "wait until this is mounted"; the unit does, in one line.
-- `Type=oneshot`, which is what disables `TimeoutStartSec` (systemd.service(5)). Importing a ~90 MiB image and copying a kernel onto the ESP is bounded by the disk, not by a timeout in this table. The rule's own timeout then bounds only how long `pkg` waits for the `systemctl` client -- and the runner kills the client alone, never the process group, so the job completes under PID 1 even if the rule gives up on it.
+- `Type=oneshot`, which is what disables `TimeoutStartSec` (systemd.service(5)). Importing a ~90 MiB image and copying a kernel onto the ESP is bounded by the disk, not by a timeout in this table. The rule's own timeout then bounds only how long `pkg` waits for the `systemctl` client -- and on expiry the runner kills the trigger's own process group (the client and whatever it forked, never `pkg`'s), which does not reach the job: PID 1 forks the service, so it is in no group of ours and completes even if the rule gives up on it.
 
 It takes no per-match argument. `systemctl start` reads its operands as unit names, so appending a matched path would name a second unit; `update` reconciles against the whole of `/usr/lib/kernels` regardless of which image changed, and removals need it as much as installs.
 
