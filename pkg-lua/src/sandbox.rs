@@ -357,10 +357,13 @@ impl LuaSandbox {
     /// [`register`](Self::register) /
     /// [`install_host_api`](Self::install_host_api) to expose host
     /// functions.
+    ///
+    /// `memory_cap` is clamped to the largest size a 16-aligned
+    /// allocation layout can describe.
     pub fn create(memory_cap: usize, instruction_cap: u64) -> Result<Self, Error> {
         let state_ptr = Box::into_raw(Box::new(SandboxState {
             live_bytes: Cell::new(0),
-            memory_cap,
+            memory_cap: memory_cap.min(MAX_MEMORY_CAP),
             instructions: Cell::new(0),
             instruction_cap,
             instruction_limit_exceeded: Cell::new(false),
@@ -749,6 +752,9 @@ unsafe fn raise_static(l: *mut sys::lua_State, msg: &'static str) -> c_int {
     0
 }
 
+const MAX_MEMORY_CAP: usize = isize::MAX as usize & !15;
+
+// Cannot fail: every size reaching here is at most MAX_MEMORY_CAP.
 fn layout_for(size: usize) -> std::alloc::Layout {
     std::alloc::Layout::from_size_align(size.max(1), 16).unwrap()
 }
@@ -875,6 +881,15 @@ mod tests {
         let mut sb = LuaSandbox::create(16 * 1024, ONE_BILLION).expect("create");
         let err = sb.run(&format!("local s = '{}'", "x".repeat(64 * 1024))).unwrap_err();
         assert!(matches!(err, Error::MemoryDuringRun), "got {err:?}");
+    }
+
+    #[test]
+    fn an_unbounded_memory_cap_still_refuses_rather_than_panicking() {
+        let mut sb = LuaSandbox::create(usize::MAX, ONE_BILLION).expect("create");
+        assert_eq!(unsafe { sb.sandbox_state.as_ref() }.memory_cap, MAX_MEMORY_CAP);
+        sb.open_safe_stdlib().unwrap();
+        let err = sb.run("local s = string.rep('x', 1 << 62)").unwrap_err();
+        assert!(matches!(err, Error::MemoryDuringRun | Error::Runtime), "got {err:?}");
     }
 
     #[test]
