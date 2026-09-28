@@ -104,6 +104,7 @@ fn an_activated_server_serves_the_passed_socket() {
     assert!(child.wait().unwrap().success());
 
     assert_eq!(resp.status, 200);
+    assert!(body.contains(r#""leaked":[]"#), "{body}");
     assert!(body.contains("already adopted"), "{body}");
     assert!(!bogus.exists(), "the activated server bound its own path");
     assert!(socket.exists(), "the activated server removed systemd's socket");

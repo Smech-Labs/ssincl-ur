@@ -80,7 +80,13 @@ pub fn listener_from_env() -> Result<Option<UnixListener>, Error> {
     // descriptor, so the fd is neither closed nor duplicated
     // elsewhere.
     #[allow(unsafe_code)]
-    let listener = unsafe { UnixListener::from_raw_fd(fd) };
+    let inherited = unsafe { UnixListener::from_raw_fd(fd) };
+    // systemd passes the fd without FD_CLOEXEC; every child we spawn
+    // would inherit the listening socket. try_clone dups with CLOEXEC.
+    let listener = inherited
+        .try_clone()
+        .map_err(|e| Error::Activation(format!("dup activation socket: {e}")))?;
+    drop(inherited);
     Ok(Some(listener))
 }
 
