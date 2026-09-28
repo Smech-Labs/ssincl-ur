@@ -11,7 +11,7 @@ Hand-bound lua-5.4 sandbox for autobuilder escape hatches. Direct C API binding 
 ## Position in architecture
 
 - **Depends on:** lua-5.4 C library (statically linked or vendored).
-- **Depended on by:** autobuilder-core, autobuilder-probes (probes can use Lua for edge cases).
+- **Depended on by:** autobuilder-core (classify-time `overrides.lua`), pkg-build (`Phase::Lua`), version-line (version snippets; upstream-watcher reaches it through version-line). No probe crate depends on it.
 
 ## Public API surface
 
@@ -65,6 +65,18 @@ it. Host functions therefore return `Err(msg)` and only the trampoline
 frame adjacent to the C caller -- which has nothing live to drop -- raises
 it. See `sandbox.rs`.
 
+The same rule covers `LuaContext`. Its allocating methods (`push_string`,
+`push_new_table`, `set_field`, `raw_seti`, and `arg_string`'s
+number-to-string coercion) run inside a `lua_pcall`'d thunk that owns
+nothing, and every push reserves its stack slots first. When lua refuses
+an operation (memory cap, full stack, a target slot that is not a table),
+the method does not return: it unwinds the closure like a panic, so its
+locals drop, and the trampoline raises afterwards. A refusal caused by the
+memory cap still surfaces from `run` as `MemoryDuringRun`. `set_field` and
+`raw_seti` never run metamethods. The `arg_*` accessors see only
+`1..=arg_count`. The trampoline rejects a result count outside
+`0..=lua_gettop`.
+
 ## Key invariants
 
 - The Lua sandbox starts EMPTY: no `io`, `os`, `debug`, `package`, `require`, `loadfile` etc. Only the registered Rust functions are reachable.
@@ -76,13 +88,48 @@ it. See `sandbox.rs`.
   `luaopen_*` entry points are not even linkable -- the sandbox is closed at
   the link step, not only at runtime.
 - No `lua_error` is raised from a frame with live Rust locals. Only the
-  `extern "C"` trampoline raises, so no destructor is skipped by the longjmp.
+  `extern "C"` trampoline and the protected-call thunks, none of which own
+  anything, raise, so no destructor is skipped by the longjmp.
+- `HostApi` marshalling runs no script code: deps tables are read with
+  `lua_rawget`, so `__index` never fires. File lists must be sequences
+  (every key in `1..=#t`) and arrive in index order. Deps keys must be
+  non-empty strings.
+- String hashes use a fixed seed (`luai_makeseed` defined to 0 in
+  `build.rs`), so `pairs` order is identical across runs. Hash flooding is
+  moot under the caps; reproducible builds are not.
+
+## The safe stdlib
+
+`open_safe_stdlib` is opt-in. It opens `base`, `coroutine`, `math`,
+`string`, `table` and `utf8`, then closes the routes that would defeat the
+caps or the sealed environment:
+
+- `load`, `loadfile`, `dofile` are nil: code loading.
+- `pcall`, `xpcall`, `coroutine.resume` are nil. They catch the
+  instruction hook's error, so a loop around them never ends.
+  `coroutine.wrap` re-raises and stays. As a backstop, `run` returns
+  `InstructionLimit` whenever the hook fired, even if the script caught it.
+- `print` is nil: `emit_warning` is the output channel.
+- `setmetatable` refuses a metatable with a `__gc` field. lua runs
+  finalizers with hooks disabled, so a looping `__gc` would hang `run` or
+  the sandbox's `Drop`. Scripts cannot create userdata, so this closes the
+  only way in.
+- The vendored `lstrlib.c` carries one local patch
+  (`vendor/patches/0001-lstrlib-bound-match-steps.patch`, listed in
+  `vendor/VENDOR.toml`): pattern matching raises "pattern too complex"
+  after 1e7 steps per call or `gmatch` step. Backtracking runs in C, where
+  the instruction hook never fires.
+
+The instruction cap counts VM instructions, not time. One C library call
+is one step, so a caller that needs a hard wall-clock bound keeps an
+external timeout.
 
 ## Test requirements
 
 - **Unit:** registration, invocation, return-value marshaling.
 - **Sandbox escape tests:** attempts to access `io`, spawn processes, etc. all fail.
 - **Resource caps:** memory exhaustion and instruction-count abort tests.
+- **Cap escapes through C:** `__gc`, coroutines and pattern backtracking, each run under a watchdog so a regression fails instead of hanging.
 - **Crash safety:** Lua panics don't take down the Rust host.
 
 ## Acceptance criteria for MVP
