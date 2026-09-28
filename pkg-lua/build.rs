@@ -39,6 +39,10 @@ fn main() {
     for f in core_and_aux.iter().chain(safe_stdlibs.iter()) {
         build.file(lua_src.join(f));
     }
+    // lstate.c seeds string hashes from time(NULL) and ASLR, so pairs()
+    // order differed between identical runs. Hash flooding is moot
+    // under the sandbox caps; reproducible builds are not.
+    build.define("luai_makeseed(L)", "0u");
     build
         .warnings(false)
         .flag_if_supported("-Wno-implicit-fallthrough")

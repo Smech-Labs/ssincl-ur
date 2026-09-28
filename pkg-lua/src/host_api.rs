@@ -162,36 +162,43 @@ fn push_integer_field(ctx: &mut LuaContext<'_>, key: &std::ffi::CStr, value: i64
     ctx.set_field(-2, key);
 }
 
-/// Read a required sequence-of-strings argument as `Vec<PathBuf>`.
-/// Iterates the array part by 1-indexed `lua_rawgeti`-equivalent
-/// (via `lua_next` over the table -- ordering matches the array part
-/// for sequence-shaped tables).
+/// Read a required sequence-of-strings argument as `Vec<PathBuf>`, in
+/// index order. A table with any key outside `1..=#t` is refused: its
+/// `lua_next` order would follow the hash layout, not the script.
 fn require_path_list(
     ctx: &LuaContext<'_>,
     idx: i32,
     caller_hint: &str,
 ) -> Result<Vec<PathBuf>, String> {
     let state = ctx.state_ptr();
+    let not_a_sequence = || format!("{caller_hint}: argument {idx} must be a sequence of strings");
     if unsafe { sys::lua_type(state, idx) } != sys::LUA_TTABLE {
-        return Err(format!(
-            "{caller_hint}: argument {idx} must be a table of strings"
-        ));
+        return Err(not_a_sequence());
     }
 
-    let mut out = Vec::new();
+    let len = unsafe { sys::lua_rawlen(state, idx) };
+    let mut keys = 0u64;
     unsafe {
-        // Push nil as the first key; lua_next then pops the key and
-        // pushes the next (key, value) pair, or pushes nothing and
-        // returns 0 once the table is exhausted.
         sys::lua_pushnil(state);
         while sys::lua_next(state, idx) != 0 {
-            // value at -1, key at -2.
-            let s = require_utf8_at(ctx, -1)
-                .map_err(|e| format!("{caller_hint}: argument {idx} element: {e}"))?;
-            out.push(PathBuf::from(s));
-            // Pop value, keep key for next iteration.
+            keys += 1;
             sys::lua_pop(state, 1);
         }
+    }
+    if keys != len {
+        return Err(not_a_sequence());
+    }
+
+    let mut out = Vec::with_capacity(len as usize);
+    for i in 1..=len {
+        let s = unsafe {
+            sys::lua_rawgeti(state, idx, i as i64);
+            let s = require_utf8_at(ctx, -1);
+            sys::lua_pop(state, 1);
+            s
+        };
+        let s = s.map_err(|e| format!("{caller_hint}: argument {idx} element: {e}"))?;
+        out.push(PathBuf::from(s));
     }
     Ok(out)
 }

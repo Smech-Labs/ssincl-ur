@@ -540,3 +540,60 @@ fn empty_capability_names_are_rejected() {
     }
     assert!(host.borrow().packages.is_empty());
 }
+
+#[test]
+fn file_lists_must_be_sequences() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    for script in [
+        "emit_package('x', {a = '/p'})",
+        "emit_package('x', {'/a', x = '/b'})",
+        "emit_package('x', {[1] = '/a', [3] = '/c'})",
+        "emit_license('MIT', {[2] = '/b'})",
+    ] {
+        let err = sb.run(script).unwrap_err();
+        assert!(matches!(err, pkg_lua::Error::Runtime), "{script}: got {err:?}");
+    }
+    let h = host.borrow();
+    assert!(h.packages.is_empty() && h.licenses.is_empty());
+}
+
+#[test]
+fn file_lists_arrive_in_index_order_whatever_the_insertion_order() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    sb.run(
+        "local t = {}\n\
+         local i = 200\n\
+         while i > 0 do t[i] = '/f' .. i; i = i - 1 end\n\
+         emit_package('x', t)",
+    )
+    .unwrap();
+    let h = host.borrow();
+    let want: Vec<PathBuf> = (1..=200).map(|i| PathBuf::from(format!("/f{i}"))).collect();
+    assert_eq!(h.packages[0].1, want);
+}
+
+#[test]
+fn pairs_order_is_identical_across_fresh_sandboxes() {
+    let order = || {
+        let host = Rc::new(RefCell::new(RecordingHost::default()));
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.open_safe_stdlib().expect("open_safe_stdlib");
+        sb.install_host_api(host.clone()).expect("install_host_api");
+        sb.run(
+            "local t = {}\n\
+             for _, k in ipairs({'alpha', 'bravo', 'charlie', 'delta', 'echo',\n\
+                                 'foxtrot', 'golf', 'hotel'}) do t[k] = true end\n\
+             local seen = {}\n\
+             for k in pairs(t) do seen[#seen + 1] = k end\n\
+             emit_warning(table.concat(seen, ','))",
+        )
+        .unwrap();
+        host.borrow().warnings.clone()
+    };
+    let first = order();
+    for _ in 0..8 {
+        assert_eq!(order(), first);
+    }
+}

@@ -145,6 +145,8 @@ unsafe extern "C" {
         k: Option<lua_KFunction>,
     );
     pub fn lua_rawseti(L: *mut lua_State, idx: c_int, n: lua_Integer);
+    pub fn lua_rawgeti(L: *mut lua_State, idx: c_int, n: lua_Integer) -> c_int;
+    pub fn lua_rawlen(L: *mut lua_State, idx: c_int) -> u64;
     pub fn lua_rawset(L: *mut lua_State, idx: c_int);
     pub fn lua_error(L: *mut lua_State) -> c_int;
 
