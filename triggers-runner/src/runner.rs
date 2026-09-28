@@ -1,83 +1,13 @@
-//! Runner: turns a list of affected `TriggerRule`s into `TriggerResult`s.
+//! Turns affected `TriggerRule`s into `TriggerResult`s, in input order.
 //!
-//! There is no shared state between triggers and no implicit ordering
-//! beyond the input order -- if `affected_rules` produced them in that
-//! order, we preserve it.
-//!
-//! Confinement is per-mode, not universal (see the Sandbox section of
-//! `docs/design/triggers.md`). Prebake dispatches each rule in its own
-//! `pkg_sandbox` sandbox; Online runs it directly via `crate::direct`,
-//! because on a live system the caller is already root, the trigger
-//! binary arrived in the same verified transaction, and the two
-//! `systemctl` rules cannot reach the service manager from inside a
-//! user + PID namespace at all. `confined()` is the single decision
-//! point, and it is keyed on the root as well as the mode: an Online
-//! runner pointed anywhere but `/` is operating on a staged tree and
-//! stays sandboxed.
-//!
-//! Paths are **not** re-rooted. A confined run presents the staged tree
-//! as `/` via `pkg_sandbox`'s sysroot bind (`usr`, `etc`, `var` from the
-//! stage, mounted over the corresponding host paths in the child's own
-//! mount namespace), so `/etc/ld.so.cache` already *is* the staged one.
-//! That is the only arrangement that works for a tool computing its own
-//! output path: ldconfig, depmod, mandb and fc-cache never take the
-//! target as an argument, so no amount of argument rewriting redirects
-//! them (see docs/design/triggers.md).
-//!
-//! Two consequences the code has to respect:
-//!
-//! - Only the bound subtrees come from the stage. The rest of the
-//!   child's `/` is still the host's, so a rule naming `/tmp` or
-//!   `/root` would reach *outside* the tree being composed. `canonical`
-//!   rejects those as `ExecError::PathEscape` -- the confinement
-//!   boundary, replacing the old re-root guard.
-//! - The parent lives outside that namespace, so anything *it* checks
-//!   (does the program exist, create a write target's directory) has to
-//!   go through `staged`, which joins the canonical path under `root`.
-//!
-//! If the tree cannot be presented as `/` -- no `usr/` to bind -- the
-//! run is refused (`ExecError::SysrootIncomplete`) rather than allowed
-//! to fall through to the host, whose caches it would then rewrite.
-//!
-//! Sandbox FS rules (confined only): `read_paths` map to `FsAccess::RO`,
-//! `write_paths` to `FsAccess::RW` on the *containing directory*. A
-//! baseline of `/usr` RX and `/etc/ld.so.cache` RO is added so
-//! dynamically-linked trigger binaries can actually exec; without this
-//! every trigger would be denied at landlock load. If a rule explicitly
-//! lists one of these baseline paths in its write set, the access mode
-//! is upgraded rather than duplicated -- `pkg_sandbox::SandboxSpec::validate`
-//! rejects duplicate `fs_allow` paths.
-//!
-//! Two properties of landlock drive how `write_paths` are mapped, both
-//! learned the hard way (every rule in the default ruleset failed before
-//! this):
-//!
-//! - The child opens every `fs_allow` path with `O_PATH` before exec, so
-//!   a path that does not exist yet is not "no grant", it is a fatal
-//!   ENOENT that surfaces as a spawn failure. Trigger rules name their
-//!   *outputs*, which by definition may not exist -- `/etc/ld.so.cache~`
-//!   never does outside an ldconfig run.
-//! - A rule on a regular file is masked down to file-level rights, which
-//!   do not include `MAKE_REG`/`REMOVE_FILE`/`REFER`. Nearly every cache
-//!   regenerator writes a temp file next to its target and renames, so a
-//!   grant on the target file alone denies the tool's actual write path.
-//!
-//! Both are answered by granting the containing directory (landlock
-//! `path_beneath` is recursive, so newly created entries beneath it are
-//! covered) and creating it when absent. Read paths take the opposite
-//! treatment: an absent one is simply dropped, since there is nothing
-//! there to read and materializing it would be inventing state.
-//!
-//! Parameter substitution: four rules in the default ruleset
-//! (`gtk-update-icon-cache`, `semodule`, `install-info`,
-//! `systemctl-preset`) need an argument derived from the matched paths.
-//! `run_with_changes` consults `crate::resolver` to compute per-rule
-//! invocations; each
-//! parameterized fire produces its own `TriggerResult` with the
-//! disambiguating path appended to `rule_name` (e.g.
-//! `gtk-update-icon-cache(/usr/share/icons/hicolor)`). `run` is a
-//! shorthand for `run_with_changes(_, &[])`: parameterized rules
-//! receive no matched paths and therefore fire zero times.
+//! A confined run binds the stage's `SYSROOT_BINDS` over the child's `/`, so
+//! rule paths are canonical and pass through unchanged; the parent, outside
+//! that namespace, reaches the stage only through `resolve` and `staged`.
+//! Two landlock facts shape the grants: every `fs_allow` path is opened
+//! before exec, so an absent one is a fatal ENOENT; and a file-level grant
+//! lacks MAKE_REG/REFER, so a write path is granted as its directory.
+//! A parameterized rule fires once per argument set `resolver` derives, and
+//! each result is named `rule(path)`.
 
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -92,32 +22,14 @@ use crate::direct;
 use crate::resolver::{self, ExtraArg, ParamInvocation};
 use crate::uid::current_user_to_root;
 
-/// Subdirectories of the staged tree bound into the child's view. A
-/// declared rule path must live under one of these: everything else in
-/// the child's `/` is still the host's, so a rule naming `/tmp` or
-/// `/root` would reach the host rather than the tree being composed.
-///
-/// `run` carries no rule paths but must be bound anyway, because its
-/// *absence* is what tells a tool the tree has never booted.
-/// `sd_booted(3)` is `access("/run/systemd/system")`, so with the host's
-/// `/run` showing through, `systemctl` on a staged tree concluded a
-/// manager was running: it refused offline file-only mode and reached
-/// for the host's live `/run/systemd/private` instead -- wrong answer
-/// and a hole in the confinement boundary. The staged `/run` is empty,
-/// which is the truth about a tree that has never booted.
+/// The staged subtrees bound over the child's `/`; a rule path must lie under
+/// one. `run` holds no rule paths but is bound so the tree reads as never
+/// booted: sd_booted(3) is access("/run/systemd/system").
 const SYSROOT_BINDS: &[&str] = &["usr", "etc", "var", "run"];
 
-/// Rules that only mean anything against a live service manager or a live
-/// machine, and so are not dispatched in `Prebake`. `systemctl daemon-reload`
-/// tells a running manager to re-read its unit files; a tree that has never
-/// booted has no manager, and the manager of the eventual boot reads them
-/// fresh anyway. `systemd-tmpfiles` lines reference `/dev`, `/run` and device
-/// nodes, which do not mean in a staged tree what they mean on a running
-/// system (see docs/design/triggers.md). A composition seeds its own boot
-/// menu with `boot-manager update --offline` before the image is sealed, so
-/// `boot-manager-update` has nothing to do offline either.
-/// `systemd-sysusers` is deliberately NOT here: prebaking accounts into the
-/// image's `/etc/passwd` is the point.
+/// Rules that address a running manager or a live machine, which a staged tree
+/// does not have. `systemd-sysusers` is deliberately absent: prebaking accounts
+/// into the image is the point.
 const ONLINE_ONLY: &[&str] = &[
     "systemctl-daemon-reload",
     "systemctl-daemon-reexec",
@@ -131,11 +43,7 @@ pub enum RunMode {
     Prebake,
 }
 
-/// What a staged tree's trigger inputs are dated.
-///
-/// 1 rather than 0: a zero mtime reads as "unset" to enough tools to be worth
-/// avoiding, and nothing here needs a FAT-representable date -- these paths
-/// live on the root filesystem, not on an ESP.
+/// What a staged tree's trigger inputs are dated; 1 because tools read 0 as unset.
 const STAGED_EPOCH_SECS: u64 = 1;
 
 /// Set `path`, and everything beneath it when it is a real directory, to
@@ -189,12 +97,8 @@ pub enum ExecStatus {
     NonZero(i32),
     Signaled(i32),
     TimedOut,
-    /// The rule does not apply to this system, so nothing ran. Today the
-    /// only cause is a command that is not installed: the ruleset is
-    /// fixed and system-wide, but a minimal image carries no `dconf` or
-    /// `texhash`. The wrapped string is a short human reason for logs.
-    /// Distinct from every other variant in that it is not a failure --
-    /// consumers should count `is_failure`, not `!is_success`.
+    /// Nothing ran because the rule does not apply here, today only because its
+    /// command is not installed. Not a failure; the string is a reason for logs.
     Skipped(String),
     Error(ExecError),
 }
@@ -204,47 +108,29 @@ impl ExecStatus {
         matches!(self, ExecStatus::Success)
     }
 
-    /// A trigger that ran and did not succeed. `Skipped` is neither: a
-    /// rule naming a tool this system does not have is not a fault the
-    /// operator can act on, and reporting it as one buries the failures
-    /// that matter.
+    /// A trigger that ran and did not succeed; `Skipped` is not one.
     pub fn is_failure(&self) -> bool {
         !matches!(self, ExecStatus::Success | ExecStatus::Skipped(_))
     }
 }
 
-/// Why a trigger fire produced no exit verdict. Two cases:
-/// `Spawn` is the sandbox launcher failing before or while running the
-/// child (spec validation, userns/landlock setup, exec, wait); the
-/// wrapped string is `pkg_sandbox::Error`'s `Display` output, retained
-/// for diagnostic logging only -- consumers should match on the variant
-/// rather than parse the message. `NoExitInfo` is the unusual case
-/// where `waitpid` returns a child status with neither an exit code nor
-/// a signal; not reachable on Linux in practice, kept for completeness.
+/// Why a trigger fire produced no exit verdict. Strings are for logs only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecError {
     Spawn(String),
     NoExitInfo,
-    /// A rule or derived `ExtraArg::Path` named a path outside the
-    /// bound view -- not absolute, containing `..`, or not under one of
-    /// `SYSROOT_BINDS`. Only those subtrees come from the staged tree;
-    /// the rest of the child's `/` is the host's, so such a rule fires
-    /// zero times rather than reaching outside the tree being composed.
-    /// The wrapped string is the offending raw path, for diagnostics.
+    /// A rule path, derived path or resolved link lands outside
+    /// `SYSROOT_BINDS`, where the child sees the host. Carries the raw path.
     PathEscape(String),
-    /// Confined dispatch was asked for, but a `SYSROOT_BINDS` entry of the
-    /// tree at `root` is missing (`usr`) or is not a real directory. The
-    /// child would then see the host's copy, or wherever a symlink points,
-    /// and a trigger would regenerate the *host's* caches.
-    /// docs/design/triggers.md requires erroring loudly here. The wrapped
-    /// string is the offending subtree.
+    /// A `SYSROOT_BINDS` entry of the stage is missing or not a real directory,
+    /// so the child would see a host subtree. Carries the offending subtree.
     SysrootIncomplete(String),
 }
 
 impl std::fmt::Display for ExecError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ExecError::Spawn(s) => write!(f, "sandbox spawn failed: {s}"),
+            ExecError::Spawn(s) => write!(f, "failed to start trigger: {s}"),
             ExecError::NoExitInfo => f.write_str("process exited with no code or signal"),
             ExecError::PathEscape(p) => {
                 write!(f, "path is outside the sandboxed view: {p}")
@@ -261,12 +147,8 @@ impl std::error::Error for ExecError {}
 #[derive(Debug, Clone)]
 pub struct TriggerResult {
     pub rule_name: String,
-    /// The argv that actually ran, program first, including the arguments
-    /// the resolver derived for a parameterized rule. Reporting the rule's
-    /// static command instead hides exactly the part a reader needs --
-    /// whether `depmod` got a kernel version, which configs `systemd-sysusers`
-    /// was handed. Falls back to the static command when the run never got
-    /// as far as building one.
+    /// The argv that ran, derived arguments included; the static command when
+    /// the run never got as far as building one.
     pub argv: Vec<String>,
     pub status: ExecStatus,
     pub stdout: Vec<u8>,
@@ -282,35 +164,21 @@ pub fn open(mode: RunMode, root: &Path) -> Runner {
 }
 
 impl Runner {
-    /// `run_with_changes` with no changed paths. A parameterized rule that
-    /// needs a per-match argument (gtk-update-icon-cache, semodule,
-    /// install-info, systemctl-preset, ...) then has nothing to act on and
-    /// yields one `Skipped` result instead of running; pass the changed
-    /// paths to `run_with_changes` to dispatch it.
+    /// `run_with_changes` with no changed paths: parameterized rules report a skip.
     pub fn run(&mut self, affected: &[&TriggerRule]) -> Vec<TriggerResult> {
         self.run_with_changes(affected, &[])
     }
 
-    /// Dispatch each affected rule. Parameterized rules expand into one
-    /// invocation per derived argument set; their `TriggerResult`s carry
-    /// a disambiguating suffix on `rule_name`.
+    /// Dispatch each affected rule; see the module docs for parameterized ones.
     pub fn run_with_changes(
         &mut self,
         affected: &[&TriggerRule],
         changed: &[PathBuf],
     ) -> Vec<TriggerResult> {
         let mut out: Vec<TriggerResult> = Vec::with_capacity(affected.len());
-        // Against a staged tree this is a reproducible build step, and some
-        // tools record the mtime of what they read: fc-cache stores the
-        // scanned font directory's mtime in the cache so it can tell when the
-        // cache is stale. The tree is written fresh by every compose, so that
-        // mtime is `now` and two composes of one closure differ -- measured on
-        // live-usb 2026-09-21, where five fontconfig caches differed by
-        // exactly the four bytes holding it. Pinning the inputs first makes
-        // the output a function of the content.
-        //
-        // Not done against `/`: there the mtimes are the live system's and
-        // are not ours to rewrite.
+        // fc-cache records the mtime of the directories it scans, and a fresh
+        // stage's mtimes are `now`; pinning makes the cache reproducible. Never
+        // against `/`, whose mtimes are the live system's.
         if self.root != Path::new("/") {
             for rule in affected {
                 for r in &rule.sandbox.read_paths {
@@ -324,12 +192,7 @@ impl Runner {
         }
         for rule in affected {
             let start = Instant::now();
-            // Every rule handed in gets exactly one outcome unless it fans
-            // out, including the ones that do not run. Dropping a rule
-            // silently made the report unreconcilable: the caller announces
-            // how many rules it selected, and a run of 17 that printed 16
-            // outcomes gave a reader no way to tell which two were considered
-            // and no way to tell it had happened at all.
+            // One outcome per rule, run or not, so a caller can reconcile the count.
             if self.mode == RunMode::Prebake && ONLINE_ONLY.contains(&rule.name.as_str()) {
                 out.push(result(
                     rule.name.clone(),
@@ -379,12 +242,8 @@ impl Runner {
         out
     }
 
-    /// Whether this run gets a sandbox. Prebake always does. Online does
-    /// only when it is not actually online: `root` is the whole test --
-    /// a runner pointed at an alternate root (`pkg --root`, a test
-    /// tmpdir) is operating on a staged tree whatever its mode label
-    /// says, and running unconfined tools against one would let them
-    /// write through to the host's `/etc`.
+    /// Prebake always; Online only at `/`, since an alternate root is a staged
+    /// tree and an unconfined tool would write through to the host.
     fn confined(&self) -> bool {
         self.mode == RunMode::Prebake || self.root != Path::new("/")
     }
@@ -464,13 +323,8 @@ impl Runner {
 
         Ok(SbSpec {
             fs_allow: fs,
-            // Minimal is sized for a program that reads input, writes
-            // output and exits -- no rename, no mkdirat/symlinkat, no
-            // socket family. Every real cache regenerator writes via
-            // temp-file-plus-rename, so under Minimal they all died with
-            // SIGSYS (ldconfig and depmod verified; the systemctl rules
-            // additionally need AF_UNIX, though those only run online).
-            // Build is the profile that covers filesystem mutation.
+            // Minimal has no rename or mkdirat, which every temp-file-plus-rename
+            // cache regenerator needs.
             syscall_allow: SyscallProfile::Build,
             seccomp_deny_action: pkg_sandbox::SeccompDenyAction::Fatal,
             net: NetMode::None,
@@ -491,10 +345,7 @@ impl Runner {
         })
     }
 
-    /// Grant a read path, or drop it if it is not there. An absent read
-    /// path is not an error -- the tool has nothing to read from it --
-    /// but leaving it in `fs_allow` is, because the child opens every
-    /// entry before exec and an ENOENT there kills the whole run.
+    /// Grant a read path, or drop it when absent (an absent grant is ENOENT).
     fn push_read(
         &self,
         fs: &mut Vec<FsRule>,
@@ -508,24 +359,8 @@ impl Runner {
         Ok(())
     }
 
-    /// Grant a write path as RW on its containing directory, creating
-    /// that directory when absent.
-    ///
-    /// The declared path is where the *output* lands, and both landlock
-    /// facts in the module docs point at the directory rather than the
-    /// file: the file may not exist yet (ENOENT before exec), and a
-    /// file-level grant carries no right to create the sibling temp file
-    /// or rename over the target. A path that already is a directory
-    /// (`/usr/share/mime`, `/var/cache/man`) is granted directly; an
-    /// absent one cannot be told apart from a file, so its parent is
-    /// granted and landlock's recursion covers whatever the tool creates
-    /// beneath.
-    ///
-    /// Creating the directory is the runner's business rather than the
-    /// composer's: a trigger that fires is about to write there, and in
-    /// prebake the directory has to exist in the staged tree for the
-    /// generated cache to ship at all. A creation failure is left to
-    /// surface as the tool's own error rather than pre-empting it.
+    /// Grant a write path RW: the path itself when it is a directory, else its
+    /// parent, created when absent so the generated cache can ship.
     fn push_write(&self, fs: &mut Vec<FsRule>, path: &str) -> Result<(), ExecError> {
         let (resolved, exists) = self.resolve(&self.canonical(path)?)?;
         let grant = if exists && self.staged(&resolved).is_dir() {
@@ -575,16 +410,10 @@ impl Runner {
         })
     }
 
-    /// Refuse to dispatch when the tree at `root` cannot actually be
-    /// presented as `/`.
-    ///
-    /// `pkg_sandbox` skips a bind whose source is missing, and a source
-    /// that is a symlink binds wherever it points on the host. Either way
-    /// the child sees a host subtree and a trigger rewrites the host's
-    /// caches -- a missing `run/` let systemctl reach the host manager.
-    /// An absent `etc`, `var` or `run` is created empty, which is the
-    /// truth about a tree that has never booted; an absent `usr` means
-    /// this is not a staged tree at all.
+    /// Refuse a stage that cannot be presented as `/`. `pkg_sandbox` skips a
+    /// missing bind source and binds through a symlinked one, showing the child a
+    /// host subtree. Absent `etc`/`var`/`run` are created empty, which is true of
+    /// a never-booted tree; absent `usr` means this is not a stage.
     fn check_sysroot(&self) -> Result<(), ExecError> {
         for sub in SYSROOT_BINDS {
             let p = self.root.join(sub);
@@ -653,14 +482,8 @@ impl Runner {
         Ok((resolved, exists))
     }
 
-    /// Validate a rule path for the child's view and return it
-    /// unchanged.
-    ///
-    /// Paths are *not* re-rooted any more: the staged tree is bound over
-    /// `/usr`, `/etc` and `/var`, so `/etc/ld.so.cache` already means the
-    /// staged one. What the boundary needs instead is a check that the
-    /// path lands in a bound subtree at all -- outside those three, the
-    /// child still sees the host.
+    /// Check a rule path is absolute, has no `..` and, confined, lies under
+    /// `SYSROOT_BINDS`; return it with `.` components dropped.
     pub(crate) fn canonical(&self, p: &str) -> Result<PathBuf, ExecError> {
         let path = Path::new(p);
         let escapes = !path.is_absolute()
@@ -684,14 +507,8 @@ impl Runner {
         self.canonical(&p.to_string_lossy())
     }
 
-    /// Validate a static `command.args` entry that names an FHS path.
-    ///
-    /// A leading `/` is the whole test. Every other arg in the default
-    /// ruleset is a flag or subcommand (`-a`, `update`, `daemon-reload`,
-    /// `--preset-mode=enable-only`), none of which start with one. Unlike
-    /// the re-rooting this replaced, the path passes through byte-identical
-    /// -- inside the bound view `/usr/share/mime` is already the staged
-    /// one -- so the check is a guard, not a rewrite.
+    /// A static arg starting with `/` is a path and gets `canonical`'s check;
+    /// anything else is a flag or subcommand.
     fn canonical_arg(&self, arg: &str) -> Result<String, ExecError> {
         if !arg.starts_with('/') {
             return Ok(arg.to_string());
@@ -699,10 +516,7 @@ impl Runner {
         Ok(self.canonical(arg)?.to_string_lossy().into_owned())
     }
 
-    /// The host-side path of a canonical one: where the *parent* looks to
-    /// see what the child will see. Only the parent needs this -- to stat
-    /// a program before dispatch, or to create a write target's directory
-    /// -- since the parent is outside the mount namespace.
+    /// Where the parent, outside the mount namespace, finds a canonical path.
     pub(crate) fn staged(&self, canonical: &Path) -> PathBuf {
         staged(&self.root, canonical)
     }
@@ -743,10 +557,8 @@ fn result(name: String, argv: Vec<String>, status: ExecStatus, start: Instant) -
     }
 }
 
-/// The rule's command as written in the ruleset, with none of the resolver's
-/// per-match arguments. Used for outcomes recorded without building a real
-/// command -- a rule that never dispatched, or one that failed while
-/// canonicalizing its own arguments.
+/// The rule's command as written, for outcomes recorded before a real one
+/// was built.
 fn static_argv(rule: &TriggerRule) -> Vec<String> {
     let mut v = Vec::with_capacity(1 + rule.command.args.len());
     v.push(rule.command.program.clone());
@@ -799,10 +611,7 @@ fn result_name(base: &str, inv: &ParamInvocation) -> String {
 mod tests {
     use super::*;
 
-    // Paths are no longer re-rooted: the staged tree is bound over
-    // /usr, /etc and /var, so a canonical FHS path already means the
-    // staged one in the child's view. It passes through byte-identical
-    // in both modes.
+    // Under the bind a canonical path already names the staged one.
     #[test]
     fn canonical_paths_pass_through_unchanged_in_both_modes() {
         for r in [
@@ -852,9 +661,7 @@ mod tests {
         }
     }
 
-    // The new boundary. Only usr, etc and var come from the staged tree;
-    // everything else in the child's `/` is still the host's, so a rule
-    // naming one of those would reach outside the tree being composed.
+    // Only SYSROOT_BINDS come from the stage; anything else is the host's.
     #[test]
     fn confined_mode_rejects_a_path_outside_the_bound_subtrees() {
         let r = open(RunMode::Prebake, Path::new("/staging/x"));
@@ -1128,7 +935,7 @@ mod tests {
     fn exec_error_display_distinguishes_variants() {
         assert_eq!(
             ExecError::Spawn("clone3 EPERM".to_string()).to_string(),
-            "sandbox spawn failed: clone3 EPERM"
+            "failed to start trigger: clone3 EPERM"
         );
         assert_eq!(
             ExecError::NoExitInfo.to_string(),
@@ -1194,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    fn build_spec_threads_read_and_write_paths_through_translate() {
+    fn build_spec_grants_read_and_write_paths() {
         let stage = stage_dir("threads");
         std::fs::create_dir_all(stage.join("usr/share/icons")).unwrap();
         std::fs::create_dir_all(stage.join("var/cache/icons")).unwrap();
@@ -1584,10 +1391,8 @@ mod tests {
         );
     }
 
-    // Two default rules bake an FHS path into command.args
-    // (update-mime-database, glib-compile-schemas). Under the bind that
-    // path is already the staged one, so it passes through untouched --
-    // the re-rooting this replaced would now point outside the view.
+    // update-mime-database and glib-compile-schemas bake a path into their
+    // args; under the bind it already names the staged one.
     #[test]
     fn prebake_leaves_a_path_baked_into_static_args_alone() {
         let rule = cmd_rule("update-mime-database", "/usr/bin/update-mime-database", &["/usr/share/mime"]);
@@ -1611,8 +1416,7 @@ mod tests {
         assert_eq!(cmd.args, vec!["/usr/share/glib-2.0/schemas".to_string()]);
     }
 
-    // Flags and subcommands must survive verbatim -- re-rooting one would
-    // corrupt the invocation.
+    // Flags and subcommands pass through verbatim.
     #[test]
     fn static_args_that_are_not_paths_pass_through_untouched() {
         let rule = cmd_rule("systemctl-preset", "/usr/bin/systemctl", &["preset-all", "--preset-mode=enable-only", "-q"]);

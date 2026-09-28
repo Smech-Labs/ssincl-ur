@@ -1,16 +1,4 @@
-//! Unsandboxed execution for Online mode.
-//!
-//! On a live system a trigger is a trusted, system-owned command that the
-//! caller (already root, mid-transaction) wants to actually take effect --
-//! see the Sandbox section of `docs/design/triggers.md` for why the
-//! userns/landlock/seccomp path is a composition-time tool rather than a
-//! universal one. What survives here is the non-security half of the
-//! sandbox's discipline: a fixed minimal environment, no stdin, captured
-//! output, and a hard timeout.
-//!
-//! Output is drained by two threads for the same reason `pkg_sandbox`
-//! does it: a child writing more than a pipe buffer (~64 KiB) would block
-//! forever against a parent that only reads after `wait`.
+//! Unsandboxed Online execution: fixed environment, no stdin, captured output, timeout.
 
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
@@ -22,17 +10,12 @@ use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
-/// How long output may keep draining after the child is reaped. A helper
-/// the trigger left running (`trust` under ca-trust) can hold the pipes open
-/// indefinitely; it is not ours to kill, so it is not ours to wait for.
+/// How long output may keep draining after the child is reaped: a helper it
+/// left running (`trust` under ca-trust) can hold the pipes open for good.
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
-/// The environment a trigger sees. Deliberately fixed rather than
-/// inherited: a cache regeneration must not depend on the operator's
-/// locale or PATH. `PATH` is set because triggers exec helpers rather
-/// than doing the whole job themselves (`ca-trust generate` shells out
-/// to `trust` for the p11-kit extracts); `LC_ALL=C` keeps tool
-/// diagnostics stable in logs.
+/// Fixed, not inherited, so a cache never depends on the operator's locale;
+/// PATH because triggers exec helpers (`ca-trust` runs `trust`).
 const ENV: &[(&str, &str)] = &[
     ("PATH", "/usr/sbin:/usr/bin"),
     ("HOME", "/"),

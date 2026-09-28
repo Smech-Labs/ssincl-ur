@@ -1,44 +1,8 @@
-//! Per-matched-path parameter substitution for the parameterized rules
-//! in the default ruleset.
-//!
-//! The static commands in `triggers_core::default_ruleset` for
-//! `gtk-update-icon-cache`, `semodule`, `install-info`,
-//! `systemctl-preset` and `dconf-update` carry only the invariant
-//! prefix; the per-match argument is filled in here at dispatch time.
-//! `derive` returns one `ParamInvocation` per logical fire:
-//!
-//! - `gtk-update-icon-cache`: one fire per unique theme directory
-//!   beneath `/usr/share/icons` that carries an `index.theme`. Many icon
-//!   files can change in a single theme; the cache is regenerated once
-//!   for that theme, not once per file.
-//! - `semodule`: one fire per matched `.pp` module file. `semodule -i`
-//!   installs a single module at a time.
-//! - `install-info`: one fire per matched `.info` file, appending the
-//!   canonical `/usr/share/info/dir` as the second positional argument.
-//! - `systemctl-preset`: one fire naming every unit file the transaction
-//!   installed. `systemctl preset` takes a list, so this is one call, not
-//!   one per unit.
-//! - `dconf-update`: one fire naming the database directory the rule
-//!   watches. `dconf update` recompiles every `<name>.d` under it in a
-//!   single pass, so one call covers any number of changed fragments.
-//!
-//! `derive` returns `None` for rules that take no per-match argument --
-//! the runner dispatches those with the static command alone. It returns
-//! `Some(empty)` for parameterized rules that received no matched paths;
-//! the runner skips dispatch entirely in that case (no point firing
-//! gtk-update-icon-cache with no theme).
-//!
-//! Paths returned here are *canonical* (FHS absolute) and are passed to
-//! the program unchanged in both modes: a confined run binds the staged
-//! tree over `/usr`, `/etc` and `/var`, so `/usr/share/icons/hicolor`
-//! already names the staged one. The runner only checks that an
-//! `ExtraArg::Path` lands inside that bound view.
-//!
-//! Derivation is otherwise pure path arithmetic, with one exception:
-//! `gtk-update-icon-cache` has to know whether a candidate directory is
-//! really a theme, which only the tree can answer. `derive` therefore
-//! takes the runner's `root` and consults it for that one rule -- the
-//! staged tree in prebake, `/` online.
+//! Per-match arguments for the parameterized rules. `derive` returns `None`
+//! for a rule that takes none, `Some(empty)` when it has nothing to act on,
+//! else one `ParamInvocation` per fire. `Path` arguments are canonical and
+//! pass through unchanged under the bind; only `gtk-update-icon-cache`
+//! consults `root`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -53,9 +17,7 @@ pub(crate) enum ExtraArg {
     /// Canonical absolute path; the runner checks it lies in the bound
     /// view and passes it through unchanged.
     Path(PathBuf),
-    /// Literal string passed through unchanged. Used where the argument
-    /// is a name rather than a location -- a systemd unit name must not
-    /// be re-rooted under a staging tree.
+    /// A name, not a location; not checked against the bound view.
     Literal(String),
 }
 
@@ -80,17 +42,10 @@ pub(crate) fn derive(
     }
 }
 
-/// One fire naming every file the transaction installed directly in `dir`
-/// with one of `suffixes`: `systemd-sysusers a.conf b.conf`, `systemctl
-/// preset a.service b.socket`. The tools take names and look them up along
-/// their own search path, so `ExtraArg::Literal`.
-///
-/// Only direct children count: `foo.target.wants/bar.service` is an
-/// enablement link to a unit the package may not own, and `foo.service.d/`
-/// holds drop-ins. Sorted, which is load-bearing for prebake: sysusers
-/// allocates uids in processing order, and `/etc/passwd` must reproduce.
-/// A name starting with `-` would parse as an option (`-Hroot@host.service`
-/// is systemctl's remote host) and no such name is valid, so it is dropped.
+/// One fire naming every file installed directly in `dir` with one of
+/// `suffixes`; `.wants/` links and `.d/` drop-ins are not units. Sorted, since
+/// sysusers allocates uids in order and `/etc/passwd` must reproduce. A name
+/// starting with `-` would parse as an option, so it is dropped.
 fn names_in(matched: &[&Path], dir: &str, suffixes: &[&str]) -> Vec<ParamInvocation> {
     let dir = Path::new(dir);
     let names: BTreeSet<String> = matched
@@ -110,16 +65,9 @@ fn names_in(matched: &[&Path], dir: &str, suffixes: &[&str]) -> Vec<ParamInvocat
 
 const MODULE_DIR: &str = "/usr/lib/modules";
 
-/// One fire per kernel version whose module tree changed, naming that
-/// version: `depmod -a <kver>`.
-///
-/// Unlike the other parameterized rules this falls back to the static
-/// command (returns `None`) when nothing can be derived, because bare
-/// `depmod -a` is meaningful online -- it means "the running kernel".
-/// Offline it is not: `uname -r` there is the *build host's* kernel,
-/// which has no module tree in the staged root, so prebake's depmod
-/// always failed with "could not open directory /lib/modules/<host
-/// kver>" and no composed image ever had depmod run.
+/// One `depmod -a <kver>` per changed module tree. `None` when there is none,
+/// falling back to bare `depmod -a`, the running kernel, which only means
+/// something online.
 fn depmod_kernels(matched: &[&Path]) -> Option<Vec<ParamInvocation>> {
     let dir = Path::new(MODULE_DIR);
     let mut kvers: BTreeSet<String> = BTreeSet::new();
@@ -164,25 +112,9 @@ const UNIT_SUFFIXES: &[&str] = &[
     ".slice",
 ];
 
-/// One fire per unique directory beneath `/usr/share/icons` that carries
-/// an `index.theme`.
-///
-/// The index is what makes a directory a theme, and gtk-update-icon-cache
-/// refuses one without it: `No theme index file.`, exit 1. vim drops two
-/// PNGs into `/usr/share/icons/locolor` and ships no index, so every
-/// transaction touching any icon reported a failed trigger run for a
-/// directory that was never a theme.
-///
-/// No reference distro meets this because none of them *discover* themes:
-/// all ~47 gtk-update-icon-cache calls across Fedora's spec corpus name
-/// `hicolor` or `Adwaita` literally and swallow the exit code with `|| :`.
-/// Discovery is better -- it covers themes we have not enumerated -- but
-/// only once it agrees with them about what a theme is.
-///
-/// Filtering here rather than passing `--ignore-theme-index` is deliberate:
-/// the flag would make the tool succeed on `locolor` by *generating* a
-/// cache for it, spending the work and shipping a cache file for every
-/// stray icon drop.
+/// One fire per changed directory under `/usr/share/icons` that carries an
+/// `index.theme`: the tool exits 1 on one without (vim's `locolor`), and
+/// `--ignore-theme-index` would ship a cache for every stray icon drop.
 fn gtk_themes(matched: &[&Path], root: &Path) -> Vec<ParamInvocation> {
     let icons_root = Path::new("/usr/share/icons");
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -211,37 +143,15 @@ fn gtk_themes(matched: &[&Path], root: &Path) -> Vec<ParamInvocation> {
     out
 }
 
-/// Does `theme_dir` carry an `index.theme`, as seen from `root`?
-///
-/// `theme_dir` is canonical and this check runs in the parent, outside the
-/// child's bound view, so it is joined under `root` -- otherwise a prebake
-/// run would test the build host's `/usr/share/icons` instead of the tree
-/// it is composing.
 fn has_theme_index(root: &Path, theme_dir: &Path) -> bool {
     crate::runner::staged(root, theme_dir).join("index.theme").exists()
 }
 
 const DCONF_DB_DIR: &str = "/usr/lib/dconf/db";
 
-/// One fire naming `/usr/lib/dconf/db`, the directory the rule watches --
-/// or none, when nothing in it changed.
-///
-/// `dconf update` takes the database directory as its one optional
-/// argument and defaults to `/etc/dconf/db`. The rule watches
-/// `/usr/lib/dconf/db/**` and passed no argument, so a package dropping a
-/// keyfile fragment under `/usr` recompiled `/etc` instead -- and on a
-/// system with no `/etc/dconf/db` at all, which is every image we ship,
-/// the tool exited 1 with `Error opening directory`. Naming the watched
-/// directory is what makes the rule act on what it watched.
-///
-/// One fire, not one per fragment: `dconf update` walks the whole
-/// directory and recompiles every `<name>.d` it finds, so a second call
-/// would redo the first one's work.
-///
-/// A path equal to the directory itself does not count. Manifests list
-/// every parent directory, so the bare `/usr/lib/dconf/db` entry rides
-/// along with any package that ships a fragment -- and on its own it
-/// means an empty directory, which has nothing to compile.
+/// One `dconf update /usr/lib/dconf/db` when anything below it changed: bare
+/// `dconf update` compiles `/etc/dconf/db` instead, and one pass covers every
+/// fragment. The directory entry itself rides along in every manifest.
 fn dconf_dbdir(matched: &[&Path]) -> Vec<ParamInvocation> {
     let dir = Path::new(DCONF_DB_DIR);
     let touched = matched
@@ -312,8 +222,7 @@ mod tests {
         assert!(derive("fc-cache", &paths, no_root()).is_none());
     }
 
-    // Both tools take config *names* and look them up along their own search
-    // path; a re-rooted path would name a file outside the tree they act on.
+    // Both tools take config names and look them up along their own path.
     #[test]
     fn sysusers_and_tmpfiles_name_the_transaction_configs_in_one_fire() {
         let a = p("/usr/lib/sysusers.d/openssh.conf");
@@ -383,8 +292,7 @@ mod tests {
         );
     }
 
-    // The kver is a name, not a location: `depmod -a <kver>` must not be
-    // re-rooted under the staging dir the way a Path argument would be.
+    // The kver is a name, not a location.
     #[test]
     fn depmod_version_is_literal_not_path() {
         let a = p("/usr/lib/modules/7.1.5-stable/kernel/fs/xfs/xfs.ko.zst");

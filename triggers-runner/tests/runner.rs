@@ -142,18 +142,9 @@ fn a_missing_binary_is_skipped_in_prebake_too() {
     );
 }
 
-// The end-to-end case that has never worked: the real ldconfig rule
-// from the default ruleset, against a staged tree, producing a real
-// /etc/ld.so.cache inside that tree.
-//
-// This is what the sysroot model buys. ldconfig computes its output
-// path internally as /etc/ld.so.cache -- no argument re-rooting can
-// redirect it -- so under the old string re-rooting it wrote (or rather
-// was denied writing) outside the stage, and composed images shipped
-// with no cache at all. Under the bind, /etc IS the stage's etc.
-//
-// Uses the host's ldconfig because glibc links it static-pie, so the
-// staged tree needs no libraries for it to exec.
+// The real ldconfig rule writes a real /etc/ld.so.cache into the stage:
+// ldconfig computes its own output path, so only the bind can redirect it.
+// The host's ldconfig is static-pie, so the stage needs no libraries.
 #[test]
 fn prebake_ldconfig_writes_a_real_cache_into_the_staged_tree() {
     skip_unless_userns!();
@@ -338,9 +329,7 @@ fn echo_rule(name: &str, watches: &[&str], static_args: &[&str]) -> TriggerRule 
         name: name.to_string(),
         watch: watches.iter().map(|p| PathPattern::new(*p)).collect(),
         command: Command::new(
-            // /usr/bin, not /bin: under the bind only usr, etc and var
-            // come from the staged tree, so a confined rule must name a
-            // path inside one of them.
+            // /usr/bin, not /bin: a confined rule must name a SYSROOT_BINDS path.
             "/usr/bin/echo",
             static_args.iter().map(|s| s.to_string()).collect(),
         ),
@@ -572,9 +561,7 @@ fn prebake_leaves_parameterized_args_canonical() {
         ),
         other => panic!("expected Skipped in prebake with bare stage dir, got {other:?}"),
     }
-    // rule_name reflects the canonical matched path, not the
-    // post-translation kernel path -- it identifies the logical fire,
-    // not the sandboxed file location.
+    // rule_name identifies the logical fire by its canonical matched path.
     assert_eq!(
         results[0].rule_name,
         "semodule(/usr/share/selinux/packages/foo.pp)"
