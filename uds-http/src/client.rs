@@ -49,6 +49,28 @@ fn read_line_capped(
     Ok(n)
 }
 
+/// Refuse anything that would put a byte on the wire outside the field
+/// it came in: a space or control byte in the method or path, a
+/// malformed header name, or CR/LF/NUL in a header value.
+fn check_request_head(method: &str, path: &str, headers: &[(&str, &str)]) -> Result<(), Error> {
+    let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b > 0x20 && b != 0x7f);
+    if !token(method) {
+        return Err(Error::Protocol(format!("invalid request method {method:?}")));
+    }
+    if !token(path) {
+        return Err(Error::Protocol(format!("invalid request path {path:?}")));
+    }
+    for (k, v) in headers {
+        if !token(k) || k.contains(':') {
+            return Err(Error::Protocol(format!("invalid header name {k:?}")));
+        }
+        if v.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+            return Err(Error::Protocol(format!("invalid value for header {k}")));
+        }
+    }
+    Ok(())
+}
+
 /// One request per fresh UDS connection; no keep-alive, no
 /// compression. Response bodies are capped at `max_body`.
 pub struct Client {
@@ -167,6 +189,7 @@ impl Client {
         body: Option<&[u8]>,
         lenient_eof: bool,
     ) -> Result<OpenResponse, Error> {
+        check_request_head(method, path, headers)?;
         let stream = UnixStream::connect(&self.socket).map_err(|source| Error::Connect {
             path: self.socket.clone(),
             source,

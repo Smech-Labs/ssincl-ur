@@ -92,6 +92,25 @@ fn content_length_round_trip() {
 }
 
 #[test]
+fn a_request_head_that_would_split_is_refused_before_connecting() {
+    let cases: [(&str, &str, &[(&str, &str)], &str); 6] = [
+        ("GET", "/x HTTP/1.1\r\nAuthorization: Bearer y\r\n\r\n", &[], "request path"),
+        ("GET", "/a b", &[], "request path"),
+        ("G T", "/x", &[], "request method"),
+        ("GET", "/x", &[("x-a", "v\nx-b: w")], "value for header x-a"),
+        ("GET", "/x", &[("x-a: b", "v")], "header name"),
+        ("GET", "/x", &[("", "v")], "header name"),
+    ];
+    for (method, path, headers, want) in cases {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("s.sock");
+        // No server: a refused head must fail before connect.
+        let err = Client::new(&socket).request(method, path, headers, None).unwrap_err();
+        assert!(matches!(&err, Error::Protocol(m) if m.contains(want)), "{want}: got {err:?}");
+    }
+}
+
+#[test]
 fn post_carries_body_and_content_length() {
     let tmp = tempdir().unwrap();
     let socket = tmp.path().join("s.sock");
