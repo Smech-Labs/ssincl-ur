@@ -1,0 +1,6 @@
+# Lua's lexer, parser and VM are C built by pkg-lua's build.rs, which AFL
+# cannot see unless it is instrumented: gcc's trace-pc hook lands in
+# src/afl_trace_pc.c. A legitimate 1e7-step pattern match runs ~50 ms,
+# past AFL's 20 ms hang threshold, so the step bound is lowered too.
+[env]
+CFLAGS = "-fsanitize-coverage=trace-pc -DMAXMATCHSTEPS=100000"

@@ -192,3 +192,23 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "uds_http::fuzz::sse_events on event-stream bytes, one frame vs two chunks must agree."
+
+[[harness]]
+id              = "pkg-lua-run"
+crate           = "harnesses/pkg-lua-run"
+target          = "run"
+seed_corpus     = "harnesses/pkg-lua-run/seed_corpus/run"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_lua LuaSandbox::run on arbitrary Lua source with the safe stdlib and host API, lua's C sources instrumented via gcc trace-pc; crash, abort or hang is the bug."
+
+[[harness]]
+id              = "pkg-lua-emit"
+crate           = "harnesses/pkg-lua-emit"
+target          = "emit"
+seed_corpus     = "harnesses/pkg-lua-emit/seed_corpus/emit"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_lua emit_package marshalling on generated name/files/deps tables of every shape, checked against an oracle of the exact record or a runtime error."
