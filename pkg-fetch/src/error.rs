@@ -9,6 +9,12 @@ pub enum Error {
     #[error("http error: {0}")]
     Http(String),
 
+    #[error("http status {status} from {url}")]
+    HttpStatus { url: String, status: u16 },
+
+    #[error("response exceeded max_bytes={max_bytes}")]
+    TooLarge { max_bytes: u64 },
+
     #[error("unsupported URL scheme {0:?}; expected http, https, or file")]
     UnsupportedScheme(String),
 

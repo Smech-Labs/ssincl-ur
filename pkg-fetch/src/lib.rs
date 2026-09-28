@@ -175,16 +175,15 @@ fn fetch_with_sleep(
     Err(last.expect("the attempt budget is at least one"))
 }
 
-/// Whether a failed [`fetch`] is worth another attempt.
-///
-/// Transport faults only. Everything that describes the *bytes* -- a sha256
-/// mismatch, a bad signature, a missing key -- is deterministic: the same
-/// server will hand back the same wrong body, so retrying burns a transfer
-/// and, worse, would paper over a persistent substitution. Policy and
-/// programming errors (host not allowed, bad scheme, malformed URL) are
-/// terminal for the same reason.
+/// Transport faults and server-side transient statuses only. The bytes,
+/// the policy, the size cap and the local filesystem answer the same way
+/// on every attempt, and retrying a wrong body would mask a substitution.
 fn is_retryable(err: &Error) -> bool {
-    matches!(err, Error::Io(_) | Error::Http(_))
+    match err {
+        Error::Http(_) => true,
+        Error::HttpStatus { status, .. } => matches!(status, 408 | 429 | 500..=599),
+        _ => false,
+    }
 }
 
 /// Backoff before retry `attempt` (1-based): 2s, 4s, 8s.
@@ -204,6 +203,10 @@ fn fetch_once(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
     // an Err from the closure, so the helper removes the tmp and the
     // rename onto destination never happens. Typed errors tunnel
     // through io::Error and are recovered below.
+    let keys = match &req.verification {
+        Verification::GpgSig { keyring, .. } => load_signing_keys(keyring)?,
+        _ => Vec::new(),
+    };
     let mut staged: Option<(String, u64, VerificationOutcome)> = None;
     let write_result = repo_layout::atomic_write_streamed(req.destination, |file| {
         // GpgSig is the one mode that needs the body again after
@@ -222,10 +225,10 @@ fn fetch_once(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
                 Verification::Auto => {
                     verify_auto(req.url, &sha256, max_bytes, req.allowed_hosts)?
                 }
-                Verification::GpgSig { sig_url, keyring } => {
+                Verification::GpgSig { sig_url, .. } => {
                     verify_gpg_sig(
                         sig_url,
-                        keyring,
+                        &keys,
                         tee.as_deref().unwrap_or(&[]),
                         max_bytes,
                         req.allowed_hosts,
@@ -265,24 +268,27 @@ fn stream_into(
     mut tee: Option<&mut Vec<u8>>,
     allowed_hosts: Option<&[String]>,
 ) -> Result<(String, u64), Error> {
+    let network = matches!(scheme_of(url)?, "http" | "https");
     let mut reader: Box<dyn Read> = open_url_for_read(url, allowed_hosts)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
 
     loop {
-        let n = reader.read(&mut buf)?;
+        let n = reader.read(&mut buf).map_err(|e| {
+            if network {
+                Error::Http(format!("reading body: {e}"))
+            } else {
+                Error::Io(e)
+            }
+        })?;
         if n == 0 {
             break;
         }
         total = total
             .checked_add(n as u64)
-            .ok_or_else(|| Error::Http("body size overflow".into()))?;
-        if total > max_bytes {
-            return Err(Error::Http(format!(
-                "response exceeded max_bytes={max_bytes}"
-            )));
-        }
+            .filter(|t| *t <= max_bytes)
+            .ok_or(Error::TooLarge { max_bytes })?;
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n])?;
         if let Some(t) = tee.as_mut() {
@@ -300,10 +306,7 @@ fn open_url_for_read(url: &str, allowed_hosts: Option<&[String]>) -> Result<Box<
             let agent = ureq::AgentBuilder::new()
                 .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
                 .build();
-            let resp = agent
-                .get(url)
-                .call()
-                .map_err(|e| Error::Http(e.to_string()))?;
+            let resp = agent.get(url).call().map_err(|e| http_error(url, e))?;
             check_final_host(url, resp.get_url(), allowed_hosts)?;
             Ok(Box::new(resp.into_reader()))
         }
@@ -409,18 +412,10 @@ fn verify_auto(
     })
 }
 
-/// Verify a detached GPG signature on `data` using any public key
-/// found in `keyring`. `keyring` may be a single ASCII-armored or
-/// binary public-key file, or a directory of such files (we try
-/// every regular file in it; non-key files are silently skipped).
-///
-/// On success, returns `Verified { method: "gpg_sig", source:
-/// "<fingerprint>" }`. On no-keys-matched, returns
-/// `GpgKeyMissing` -- the operator either trusts the wrong key
-/// or hasn't installed the right one yet.
+/// `source` is `gpg:<primary fingerprint>`, even when a subkey signed.
 fn verify_gpg_sig(
     sig_url: &str,
-    keyring: &Path,
+    keys: &[pgp::composed::SignedPublicKey],
     data: &[u8],
     max_bytes: u64,
     allowed_hosts: Option<&[String]>,
@@ -459,17 +454,10 @@ fn verify_gpg_sig(
         });
     }
 
-    let keys = load_keyring(keyring)?;
-    if keys.is_empty() {
-        return Err(Error::GpgKeyringEmpty {
-            path: keyring.display().to_string(),
-        });
-    }
-
     // A subkey whose math matches but which is unusable is remembered,
     // so the operator sees "revoked" or "expired" rather than "missing".
     let mut rejected: Option<Error> = None;
-    for key in &keys {
+    for key in keys {
         let by_primary = sig.verify(&key.primary_key, data).is_ok();
         let by_subkey = !by_primary
             && key
@@ -607,6 +595,16 @@ fn unix_now() -> i64 {
 /// we attempt every regular file and silently skip ones that
 /// don't parse (so the operator can drop README.md / .gitkeep /
 /// etc. into the keyring dir without breaking everything).
+fn load_signing_keys(keyring: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Error> {
+    let keys = load_keyring(keyring)?;
+    if keys.is_empty() {
+        return Err(Error::GpgKeyringEmpty {
+            path: keyring.display().to_string(),
+        });
+    }
+    Ok(keys)
+}
+
 fn load_keyring(path: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Error> {
     use pgp::composed::{Deserializable, SignedPublicKey};
 
@@ -642,6 +640,25 @@ fn load_keyring(path: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Erro
     Ok(out)
 }
 
+fn http_error(url: &str, e: ureq::Error) -> Error {
+    match e {
+        ureq::Error::Status(status, _) => Error::HttpStatus {
+            url: url.to_string(),
+            status,
+        },
+        e => Error::Http(e.to_string()),
+    }
+}
+
+fn read_body(resp: ureq::Response, max_bytes: u64) -> Result<Vec<u8>, Error> {
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(max_bytes)
+        .read_to_end(&mut buf)
+        .map_err(|e| Error::Http(format!("reading body: {e}")))?;
+    Ok(buf)
+}
+
 fn try_fetch_bytes(
     url: &str,
     max_bytes: u64,
@@ -656,13 +673,10 @@ fn try_fetch_bytes(
             match agent.get(url).call() {
                 Ok(resp) => {
                     check_final_host(url, resp.get_url(), allowed_hosts)?;
-                    let mut reader = resp.into_reader().take(max_bytes);
-                    let mut buf = Vec::new();
-                    reader.read_to_end(&mut buf)?;
-                    Ok(Some(buf))
+                    read_body(resp, max_bytes).map(Some)
                 }
                 Err(ureq::Error::Status(404, _)) => Ok(None),
-                Err(e) => Err(Error::Http(e.to_string())),
+                Err(e) => Err(http_error(url, e)),
             }
         }
         "file" => {
@@ -692,10 +706,10 @@ fn try_fetch_text(
             match agent.get(url).call() {
                 Ok(resp) => {
                     check_final_host(url, resp.get_url(), allowed_hosts)?;
-                    let mut reader = resp.into_reader().take(max_bytes);
-                    let mut buf = String::new();
-                    reader.read_to_string(&mut buf)?;
-                    Ok(Some(buf))
+                    let buf = read_body(resp, max_bytes)?;
+                    String::from_utf8(buf)
+                        .map(Some)
+                        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
                 }
                 // Any 4xx means "this sibling is not fetchable" -- keep
                 // probing. Object stores that deny listing answer a
@@ -704,7 +718,7 @@ fn try_fetch_text(
                 // aborts the Auto chain before the SHA256SUMS probe and
                 // before the actionable "pass --sha256" message.
                 Err(ureq::Error::Status(s, _)) if (400..500).contains(&s) => Ok(None),
-                Err(e) => Err(Error::Http(e.to_string())),
+                Err(e) => Err(http_error(url, e)),
             }
         }
         "file" => {
@@ -1025,6 +1039,13 @@ mod tests {
     /// requests it saw. Lets a test assert that a non-retryable failure
     /// costs exactly one transfer.
     fn stub_counting(body: &'static [u8]) -> (String, std::sync::Arc<AtomicUsize>) {
+        stub_counting_status(200, body)
+    }
+
+    fn stub_counting_status(
+        status: u16,
+        body: &'static [u8],
+    ) -> (String, std::sync::Arc<AtomicUsize>) {
         use std::io::BufRead;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1041,7 +1062,7 @@ mod tests {
                 }
                 counter.fetch_add(1, Ordering::SeqCst);
                 let head = format!(
-                    "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = sock.write_all(head.as_bytes());
@@ -1071,6 +1092,74 @@ mod tests {
         assert!(matches!(err, Error::Sha256Mismatch { .. }), "got {err:?}");
         assert_eq!(hits.load(Ordering::SeqCst), 1, "a byte error must not be retried");
         assert!(!dest.exists());
+    }
+
+    fn counted_fetch(
+        status: u16,
+        body: &'static [u8],
+        max_bytes: Option<u64>,
+        verification: Verification<'_>,
+    ) -> (Result<FetchResult, Error>, usize, Vec<u64>) {
+        let (base, hits) = stub_counting_status(status, body);
+        let dir = tempdir().unwrap();
+        let dest = dir.path().join("out.bin");
+        let slept = std::cell::RefCell::new(Vec::new());
+        let out = fetch_with_sleep(
+            &FetchRequest {
+                url: &format!("{base}/f.tar.xz"),
+                verification,
+                destination: &dest,
+                max_bytes,
+                allowed_hosts: None,
+            },
+            |d| slept.borrow_mut().push(d.as_secs()),
+        );
+        assert_eq!(dest.exists(), out.is_ok());
+        (out, hits.load(Ordering::SeqCst), slept.into_inner())
+    }
+
+    #[test]
+    fn a_size_cap_breach_costs_exactly_one_transfer() {
+        let (out, hits, slept) =
+            counted_fetch(200, b"more than eight bytes", Some(8), Verification::None);
+        assert!(matches!(out, Err(Error::TooLarge { max_bytes: 8 })), "got {out:?}");
+        assert_eq!((hits, slept.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_payload_404_costs_exactly_one_request() {
+        let (out, hits, _) = counted_fetch(404, b"", None, Verification::None);
+        match out {
+            Err(Error::HttpStatus { url, status: 404 }) => assert!(url.ends_with("/f.tar.xz")),
+            other => panic!("expected HttpStatus 404, got {other:?}"),
+        }
+        assert_eq!(hits, 1);
+    }
+
+    #[test]
+    fn a_payload_503_is_retried_to_the_budget() {
+        let (out, hits, slept) = counted_fetch(503, b"", None, Verification::None);
+        assert!(matches!(out, Err(Error::HttpStatus { status: 503, .. })), "got {out:?}");
+        assert_eq!(hits, DEFAULT_FETCH_ATTEMPTS as usize);
+        assert_eq!(slept, [2, 4, 8]);
+    }
+
+    /// The keyring is read before anything is downloaded.
+    #[test]
+    fn a_missing_keyring_costs_no_request() {
+        let dir = tempdir().unwrap();
+        let keyring = dir.path().join("no-such-keyring.asc");
+        let (out, hits, _) = counted_fetch(
+            200,
+            b"payload",
+            None,
+            Verification::GpgSig {
+                sig_url: "http://127.0.0.1:1/never.sig",
+                keyring: &keyring,
+            },
+        );
+        assert!(matches!(out, Err(Error::Io(_))), "got {out:?}");
+        assert_eq!(hits, 0);
     }
 
     /// HTTP server that lies about Content-Length for the first
@@ -1121,7 +1210,17 @@ mod tests {
     #[test]
     fn transport_errors_retry_and_byte_errors_do_not() {
         assert!(is_retryable(&Error::Http("body closed early".into())));
-        assert!(is_retryable(&Error::Io(std::io::Error::other("reset"))));
+        for status in [408, 429, 500, 503, 599] {
+            let e = Error::HttpStatus { url: "u".into(), status };
+            assert!(is_retryable(&e), "{status}");
+        }
+        for status in [400, 403, 404, 410, 600] {
+            let e = Error::HttpStatus { url: "u".into(), status };
+            assert!(!is_retryable(&e), "{status}");
+        }
+        // Local: a missing keyring or a full disk will not heal by itself.
+        assert!(!is_retryable(&Error::Io(std::io::Error::other("ENOSPC"))));
+        assert!(!is_retryable(&Error::TooLarge { max_bytes: 1 }));
         // Deterministic: the same server returns the same wrong bytes,
         // and retrying would mask a persistent substitution.
         assert!(!is_retryable(&Error::Sha256Mismatch {
@@ -2244,7 +2343,7 @@ mod tests {
             allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
-        assert!(matches!(err, Error::Http(_)), "got {err:?}");
+        assert!(matches!(err, Error::TooLarge { max_bytes: 8 }), "got {err:?}");
         assert!(!dest.exists());
     }
 
