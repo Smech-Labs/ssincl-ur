@@ -53,6 +53,41 @@ fn every_rule_matches_the_table() {
     }
 }
 
+// Rules whose trailing operands the runner derives; the doc shows those, the rule does not.
+const RESOLVED: &[&str] = &[
+    "gtk-update-icon-cache",
+    "semodule",
+    "install-info",
+    "dconf-update",
+    "systemd-sysusers",
+    "systemd-tmpfiles",
+    "systemctl-preset",
+];
+
+#[test]
+fn every_rule_matches_the_design_doc_table() {
+    let doc = include_str!("../../docs/design/triggers.md");
+    let block = doc
+        .split("## Default ruleset")
+        .nth(1)
+        .and_then(|s| s.split("```").nth(1))
+        .expect("fenced table after ## Default ruleset");
+    let lines: Vec<&str> = block.lines().filter(|l| l.contains("->")).collect();
+    let r = default_ruleset();
+    assert_eq!(lines.len(), r.len(), "doc table and ruleset differ in length");
+    for (rule, line) in r.iter().zip(lines) {
+        let (watch, cmd) = line.split_once("->").unwrap();
+        assert_eq!(rule.watch[0].as_str(), watch.trim(), "{}: {line}", rule.name);
+        let mut toks = cmd.split_whitespace();
+        let program = Path::new(&rule.command.program).file_name().unwrap();
+        assert_eq!(program.to_str(), toks.next(), "{}: {line}", rule.name);
+        if !RESOLVED.contains(&rule.name.as_str()) {
+            let doc_args: Vec<&str> = toks.collect();
+            assert_eq!(rule.command.args, doc_args, "{}: {line}", rule.name);
+        }
+    }
+}
+
 /// A systemd upgrade replaces PID 1's binary, and since systemd 254 the
 /// manager execs a version-locked `systemd-executor` to build every service
 /// sandbox. Without a re-exec the old manager execs the new executor and
