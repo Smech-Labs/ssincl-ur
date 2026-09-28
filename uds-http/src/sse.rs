@@ -83,8 +83,7 @@ impl Parser {
             Some(b'\r') => &self.line_buf[..self.line_buf.len() - 1],
             _ => &self.line_buf[..],
         };
-        let line = std::str::from_utf8(line_bytes).unwrap_or("");
-        if line.is_empty() {
+        if line_bytes.is_empty() {
             if let Some(payload) = self.event_buf.take() {
                 if !payload.is_empty() {
                     out.push(payload);
@@ -92,6 +91,8 @@ impl Parser {
             }
             return Ok(());
         }
+        let line = String::from_utf8_lossy(line_bytes);
+        let line = &*line;
         if line.starts_with(':') {
             return Ok(());
         }
@@ -207,5 +208,19 @@ mod tests {
         let mut p = Parser::with_limits(100, 7);
         assert_eq!(p.feed(b"data: abc\ndata: def\n\n").unwrap(), vec!["abc\ndef"]);
         assert!(p.feed(b"data: abc\ndata: defg\n\n").is_err());
+    }
+
+    #[test]
+    fn a_non_utf8_line_is_decoded_lossily_not_taken_as_blank() {
+        let stream = b"data: {\"a\":\ndata: \xff\ndata: 1}\n\n";
+        let want = vec!["{\"a\":\n\u{FFFD}\n1}".to_string()];
+        assert_eq!(parse(stream), want);
+        for split in 0..=stream.len() {
+            let mut p = Parser::new();
+            let mut out = p.feed(&stream[..split]).unwrap();
+            out.extend(p.feed(&stream[split..]).unwrap());
+            out.extend(p.flush().unwrap());
+            assert_eq!(out, want, "split at {split}");
+        }
     }
 }
