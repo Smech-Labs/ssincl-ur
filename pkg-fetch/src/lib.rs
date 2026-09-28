@@ -313,7 +313,7 @@ fn open_url_for_read(url: &str, allowed_hosts: Option<&[String]>) -> Result<Box<
         "file" => {
             refuse_file_under_policy(url, allowed_hosts)?;
             let path = file_url_to_path(url)?;
-            let f = File::open(&path)?;
+            let f = File::open(&path).map_err(path_io("source file", &path))?;
             Ok(Box::new(f))
         }
         other => Err(Error::UnsupportedScheme(other.to_string())),
@@ -609,13 +609,13 @@ fn load_keyring(path: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Erro
     use pgp::composed::{Deserializable, SignedPublicKey};
 
     let mut out: Vec<SignedPublicKey> = Vec::new();
-    let meta = std::fs::metadata(path)?;
+    let meta = std::fs::metadata(path).map_err(path_io("gpg keyring", path))?;
     if meta.is_dir() {
-        for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
+        for entry in std::fs::read_dir(path).map_err(path_io("gpg keyring", path))? {
+            let entry = entry.map_err(path_io("gpg keyring", path))?;
             let p = entry.path();
             if p.is_file() {
-                let bytes = std::fs::read(&p)?;
+                let bytes = std::fs::read(&p).map_err(path_io("gpg keyring", &p))?;
                 // Each file may carry one OR many keys; try the
                 // many-armored path first, then single-binary.
                 if let Ok(iter) = SignedPublicKey::from_armor_many(std::io::Cursor::new(&bytes)) {
@@ -628,7 +628,7 @@ fn load_keyring(path: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Erro
             }
         }
     } else if meta.is_file() {
-        let bytes = std::fs::read(path)?;
+        let bytes = std::fs::read(path).map_err(path_io("gpg keyring", path))?;
         if let Ok(iter) = SignedPublicKey::from_armor_many(std::io::Cursor::new(&bytes)) {
             for k in iter.0.flatten() {
                 out.push(k);
@@ -638,6 +638,14 @@ fn load_keyring(path: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Erro
         }
     }
     Ok(out)
+}
+
+fn path_io<'a>(what: &'static str, path: &'a Path) -> impl FnOnce(std::io::Error) -> Error + 'a {
+    move |source| Error::PathIo {
+        what,
+        path: path.to_path_buf(),
+        source,
+    }
 }
 
 fn http_error(url: &str, e: ureq::Error) -> Error {
@@ -685,7 +693,7 @@ fn try_fetch_bytes(
             match std::fs::read(&path) {
                 Ok(b) => Ok(Some(b)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(e.into()),
+                Err(e) => Err(path_io("sidecar file", &path)(e)),
             }
         }
         other => Err(Error::UnsupportedScheme(other.to_string())),
@@ -727,7 +735,7 @@ fn try_fetch_text(
             match std::fs::read_to_string(&path) {
                 Ok(s) => Ok(Some(s)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(e.into()),
+                Err(e) => Err(path_io("sidecar file", &path)(e)),
             }
         }
         other => Err(Error::UnsupportedScheme(other.to_string())),
@@ -1158,7 +1166,10 @@ mod tests {
                 keyring: &keyring,
             },
         );
-        assert!(matches!(out, Err(Error::Io(_))), "got {out:?}");
+        let err = out.unwrap_err();
+        assert!(matches!(err, Error::PathIo { what: "gpg keyring", .. }), "got {err:?}");
+        let shown = err.to_string();
+        assert!(shown.contains("no-such-keyring.asc"), "{shown}");
         assert_eq!(hits, 0);
     }
 
@@ -2508,7 +2519,7 @@ mod tests {
             allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
-        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+        assert!(matches!(err, Error::PathIo { what: "sidecar file", .. }), "got {err:?}");
         assert!(!dest.exists());
     }
 
@@ -2537,6 +2548,6 @@ mod tests {
             allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
-        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+        assert!(matches!(err, Error::PathIo { what: "sidecar file", .. }), "got {err:?}");
     }
 }

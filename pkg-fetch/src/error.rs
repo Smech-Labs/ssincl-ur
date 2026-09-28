@@ -6,6 +6,14 @@ pub enum Error {
     #[error("io error: {0}")]
     Io(#[from] io::Error),
 
+    #[error("{what} {path:?}: {source}")]
+    PathIo {
+        what: &'static str,
+        path: std::path::PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
     #[error("http error: {0}")]
     Http(String),
 
