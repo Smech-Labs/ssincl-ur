@@ -84,10 +84,13 @@ fn an_activated_server_serves_the_passed_socket() {
     let dir = tempdir().unwrap();
     let socket = dir.path().join("a.sock");
     let bogus = dir.path().join("must-not-bind.sock");
-    let mut child = Command::new(ACTIVATE)
-        .arg("-l")
-        .arg(&socket)
-        .arg(format!("-E{CHILD}={}", bogus.display()))
+    let mut activate = Command::new(ACTIVATE);
+    activate.arg("-l").arg(&socket).arg(format!("-E{CHILD}={}", bogus.display()));
+    // systemd-socket-activate scrubs the environment; keep the child's coverage.
+    if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
+        activate.arg(format!("-ELLVM_PROFILE_FILE={profile}"));
+    }
+    let mut child = activate
         .arg(std::env::current_exe().unwrap())
         .args(["--exact", "activation_child", "--test-threads=1"])
         .stdout(Stdio::null())
