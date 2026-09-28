@@ -1,12 +1,12 @@
 //! Hand-written FFI declarations for the vendored lua-5.4.7 C ABI.
 //!
-//! This module is the only place in `pkg-lua` where `unsafe` is
-//! permitted (the crate root is `#![deny(unsafe_code)]`; this module
-//! re-allows it locally). Every symbol here is a deliberate audit
-//! item: it names a C entry point the safe wrappers above this layer
-//! will actually call. The set grows by addition as new wrappers
-//! land -- never speculatively. Declared but unused FFI is audit
-//! debt with no upside.
+//! The crate root is `#![deny(unsafe_code)]`; this module, `sandbox`
+//! and `host_api` re-allow it locally (see `lib.rs`). Every symbol
+//! here is a deliberate audit item: it names a C entry point the safe
+//! wrappers above this layer actually call. The set grows by addition
+//! as new wrappers land -- never speculatively. `dead_code` is not
+//! allowed, so an unused constant or helper warns; rustc does not lint
+//! unused `extern` declarations, so those are kept in step by hand.
 //!
 //! Type-defs mirror lua-5.4's `luaconf.h` defaults selected by our
 //! `build.rs` (no `LUA_32BITS`, no `LUA_C89_NUMBERS`, no
@@ -17,12 +17,6 @@
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
 #![allow(non_upper_case_globals)]
-// FFI items are consumed by the safe wrappers in `sandbox` and
-// `host_api`, both crate-internal, so the lint defaults flag as dead
-// anything only some builds reach. Audit hygiene is preserved by keeping
-// this module strictly to symbols some caller actually uses -- no
-// speculative entries.
-#![allow(dead_code)]
 
 use std::ffi::{c_char, c_int, c_longlong, c_void};
 
@@ -65,7 +59,6 @@ pub const LUA_MULTRET: c_int = -1;
 // Type tags returned by `lua_type` / `lua_getfield`.
 pub const LUA_TNONE: c_int = -1;
 pub const LUA_TNIL: c_int = 0;
-pub const LUA_TBOOLEAN: c_int = 1;
 pub const LUA_TNUMBER: c_int = 3;
 pub const LUA_TSTRING: c_int = 4;
 pub const LUA_TTABLE: c_int = 5;
