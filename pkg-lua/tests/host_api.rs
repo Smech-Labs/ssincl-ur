@@ -245,7 +245,8 @@ fn source_tree_marshals_each_variant() {
     }));
     let mut sb = fresh_sandbox(host.clone());
 
-    sb.run(
+    let sha = "abcd".repeat(16);
+    sb.run(&format!(
         "local t = source_tree()\n\
          if #t ~= 3 then (nil)() end\n\
          \n\
@@ -253,16 +254,19 @@ fn source_tree_marshals_each_variant() {
          if t[1].path ~= '/usr/bin/foo' then (nil)() end\n\
          if t[1].mode ~= 493 then (nil)() end\n\
          if t[1].size ~= 4096 then (nil)() end\n\
-         if string and t[1].sha256 == nil then (nil)() end\n\
+         if t[1].sha256 ~= '{sha}' then (nil)() end\n\
+         if t[1].target ~= nil then (nil)() end\n\
          \n\
          if t[2].type ~= 'symlink' then (nil)() end\n\
          if t[2].path ~= '/usr/bin/foo-alias' then (nil)() end\n\
          if t[2].target ~= 'foo' then (nil)() end\n\
+         if t[2].mode ~= nil or t[2].sha256 ~= nil or t[2].size ~= nil then (nil)() end\n\
          \n\
          if t[3].type ~= 'directory' then (nil)() end\n\
          if t[3].path ~= '/usr/share/foo' then (nil)() end\n\
-         if t[3].mode ~= 493 then (nil)() end",
-    )
+         if t[3].mode ~= 493 then (nil)() end\n\
+         if t[3].sha256 ~= nil or t[3].size ~= nil or t[3].target ~= nil then (nil)() end",
+    ))
     .expect("script should validate source_tree shape");
 }
 
