@@ -90,6 +90,7 @@ sets only), loading or parsing an external ruleset, and ruleset signing.
 - `/usr/share/glib-2.0/schemas/**` -> `glib-compile-schemas /usr/share/glib-2.0/schemas`
 - `/usr/share/man/**` -> `mandb -q`
 - `/usr/share/fonts/**` -> `fc-cache -f`
+- `/usr/share/fonts/X11/**` -> `mkfontdir` (runner appends each changed font directory)
 - `/usr/share/ca-certs/**` -> `ca-trust generate`
 - `/usr/lib/dconf/db/**` -> `dconf update` (runner appends `/usr/lib/dconf/db`)
 - `/usr/share/selinux/packages/*.pp` -> `semodule -i`

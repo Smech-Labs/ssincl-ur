@@ -12,8 +12,8 @@ fn by_name<'a>(r: &'a [TriggerRule], n: &str) -> &'a TriggerRule {
 #[test]
 fn ruleset_has_expected_count() {
     let r = default_ruleset();
-    // 20 rules per docs/design/triggers.md.
-    assert_eq!(r.len(), 20);
+    // 21 rules per docs/design/triggers.md.
+    assert_eq!(r.len(), 21);
 }
 
 // Args are the static prefix only; triggers-runner appends per-match operands.
@@ -31,6 +31,7 @@ const TABLE: &[(&str, &[&str], &str, &[&str])] = &[
     ("glib-compile-schemas", &["/usr/share/glib-2.0/schemas/**"], "/usr/bin/glib-compile-schemas", &["/usr/share/glib-2.0/schemas"]),
     ("mandb", &["/usr/share/man/**"], "/usr/bin/mandb", &["-q"]),
     ("fc-cache", &["/usr/share/fonts/**"], "/usr/bin/fc-cache", &["-f"]),
+    ("mkfontdir", &["/usr/share/fonts/X11/**"], "/usr/bin/mkfontdir", &[]),
     ("ca-trust-generate", &["/usr/share/ca-certs/**"], "/usr/bin/ca-trust", &["generate"]),
     ("dconf-update", &["/usr/lib/dconf/db/**"], "/usr/bin/dconf", &["update"]),
     ("semodule", &["/usr/share/selinux/packages/*.pp"], "/usr/sbin/semodule", &["-i"]),
@@ -56,6 +57,7 @@ fn every_rule_matches_the_table() {
 // Rules whose trailing operands the runner derives; the doc shows those, the rule does not.
 const RESOLVED: &[&str] = &[
     "gtk-update-icon-cache",
+    "mkfontdir",
     "semodule",
     "install-info",
     "dconf-update",
@@ -345,4 +347,18 @@ fn systemctl_preset_names_units_rather_than_presetting_everything() {
     // and is left to the first-boot regeneration path.
     assert!(preset.matches_path(&PathBuf::from("/usr/lib/systemd/system/nfs-server.service")));
     assert!(!preset.matches_path(&PathBuf::from("/usr/lib/systemd/system-preset/50-default.preset")));
+}
+
+// Each font package shipped a fonts.dir listing only its own fonts, so two
+// packages sharing /usr/share/fonts/X11/misc hid each other's fonts from the
+// X server. The index belongs to the directory, and the trigger writes it.
+#[test]
+fn mkfontdir_indexes_x11_font_directories_it_may_write() {
+    use std::path::PathBuf;
+    let r = default_ruleset();
+    let m = by_name(&r, "mkfontdir");
+
+    assert!(m.matches_path(&PathBuf::from("/usr/share/fonts/X11/misc/cursor.pcf.gz")));
+    assert!(!m.matches_path(&PathBuf::from("/usr/share/fonts/dejavu/DejaVuSans.ttf")));
+    assert_eq!(m.sandbox.write_paths, vec!["/usr/share/fonts/X11".to_string()]);
 }

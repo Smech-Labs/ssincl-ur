@@ -26,6 +26,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 /usr/share/glib-2.0/schemas/**            -> glib-compile-schemas /usr/share/glib-2.0/schemas
 /usr/share/man/**                         -> mandb -q
 /usr/share/fonts/**                       -> fc-cache -f
+/usr/share/fonts/X11/**                   -> mkfontdir <dir>
 /usr/share/ca-certs/**                    -> ca-trust generate
 /usr/lib/dconf/db/**                      -> dconf update /usr/lib/dconf/db
 /usr/share/selinux/packages/*.pp          -> semodule -i
@@ -193,6 +194,29 @@ directory. Stock dconf resolves a profile's `system-db:NAME` under a hardcoded
 fragment or a profile today, in either location, so nothing depends on the
 answer yet -- but a `/usr` vendor directory is a claim this distro has not
 actually made good on.
+
+### X core font indexes
+
+The X server finds a core font through the `fonts.dir` index in each directory
+on its font path; fontconfig's cache does not serve it. Every font package used
+to run `mkfontdir` over its own staging tree and ship the result, so each
+package's `fonts.dir` listed its own fonts only. Two packages sharing a
+directory -- `font-misc-misc` and `font-cursor-misc` both install to
+`/usr/share/fonts/X11/misc` -- shipped two different files at one path, and
+whichever installed last hid the other's fonts from the server. ur-test's
+`files.owned` flagged the clash on installed hardware.
+
+The index describes a directory, not a package, so it is regenerated where the
+directories meet: `mkfontdir <dir>`, once per directory directly under
+`/usr/share/fonts/X11/` the transaction touched, and packages no longer ship
+`fonts.dir`. `mkfontdir` is `mkfontscale -b -s -l`, which reads the directory
+in `alphasort` order, so the output is stable.
+
+Two directories are left out of the derivation. `encodings/` carries
+`encodings.dir`, which the `encodings` package builds with different
+`mkfontscale` flags and ships as its own. A directory the transaction emptied and removed has
+nothing to index; running over it would fail. The index is not a ghost path:
+`ghost_paths()` names single files, and this is one per font directory.
 
 Additional triggers added by RFC: written proposal, design rationale, security review, then maintainer-team merge.
 

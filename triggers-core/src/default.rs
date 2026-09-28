@@ -120,6 +120,15 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/share/fonts"],
             &["/usr/lib/fontconfig/cache", "/var/cache/fontconfig"],
         ),
+        // One fire per font directory; triggers.md, "X core font indexes".
+        rule(
+            "mkfontdir",
+            &["/usr/share/fonts/X11/**"],
+            "/usr/bin/mkfontdir",
+            &[],
+            &["/usr/share/fonts"],
+            &["/usr/share/fonts/X11"],
+        ),
         // Shape specified in docs/design/ca-trust.md.
         rule(
             "ca-trust-generate",

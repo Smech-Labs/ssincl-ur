@@ -31,6 +31,7 @@ A fixed set of triggers, owned by the OS, runs after any package transaction. Ea
 | `/usr/share/glib-2.0/schemas/**` change | `glib-compile-schemas` |
 | `/usr/share/man/**` change | `mandb` |
 | `/usr/share/fonts/**` change | `fc-cache` |
+| `/usr/share/fonts/X11/**` change | `mkfontdir` per font directory |
 | `/usr/share/ca-certs/**` change | `ca-trust generate` |
 | `/usr/lib/dconf/db/**` change | `dconf update /usr/lib/dconf/db` |
 | `/usr/share/selinux/packages/*.pp` change | `semodule -i` |
