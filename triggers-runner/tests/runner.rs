@@ -213,25 +213,33 @@ fn prebake_ldconfig_writes_a_real_cache_into_the_staged_tree() {
 #[test]
 fn prebake_does_not_touch_the_host_cache() {
     skip_unless_userns!();
+    if !Path::new("/usr/sbin/ldconfig").exists() {
+        eprintln!("skipping: no /usr/sbin/ldconfig on this host");
+        return;
+    }
     let host_cache = Path::new("/etc/ld.so.cache");
     let before = std::fs::metadata(host_cache).and_then(|m| m.modified()).ok();
 
     let stage = tempdir_unique();
     std::fs::create_dir_all(stage.join("usr/sbin")).unwrap();
+    std::fs::create_dir_all(stage.join("usr/lib")).unwrap();
     std::fs::create_dir_all(stage.join("etc")).unwrap();
-    if Path::new("/usr/sbin/ldconfig").exists() {
-        std::fs::copy("/usr/sbin/ldconfig", stage.join("usr/sbin/ldconfig")).unwrap();
-    }
+    std::fs::copy("/usr/sbin/ldconfig", stage.join("usr/sbin/ldconfig")).unwrap();
+    std::fs::write(stage.join("etc/ld.so.conf"), b"/usr/lib\n").unwrap();
     let rule = triggers_core::default_ruleset()
         .into_iter()
         .find(|r| r.name == "ldconfig")
         .unwrap();
     let mut runner = open(RunMode::Prebake, &stage);
-    let _ = runner.run(&[&rule]);
+    let status = runner.run(&[&rule]).remove(0).status;
+    let staged_cache = stage.join("etc/ld.so.cache").is_file();
+    let _ = std::fs::remove_dir_all(&stage);
 
+    // Otherwise an ldconfig that never ran would pass trivially.
+    assert_eq!(status, ExecStatus::Success);
+    assert!(staged_cache, "ldconfig wrote no cache into the stage");
     let after = std::fs::metadata(host_cache).and_then(|m| m.modified()).ok();
     assert_eq!(before, after, "the host's ld.so.cache was rewritten");
-    let _ = std::fs::remove_dir_all(&stage);
 }
 
 // A stage with no usr/ cannot be bound, so the child would see the host
@@ -310,39 +318,19 @@ fn multiple_rules_preserve_input_order() {
     assert_eq!(results[2].status, ExecStatus::Success);
 }
 
+// Only usr, etc, var and run come from the stage; /bin is the host's, so
+// a confined rule naming it is refused before anything is spawned.
 #[test]
-fn a_confined_dispatch_against_a_bare_stage_reaches_a_verdict() {
-    // Prebake mode with a staging dir containing a tiny shell script.
-    // The runner translates /usr -> <root>/usr, /etc/ld.so.cache ->
-    // <root>/etc/ld.so.cache, and the program path itself. We exercise
-    // path translation by pointing the program at a host binary
-    // re-rooted under a staging dir; mkstemp the dir, symlink /bin and
-    // /usr in. The point is to confirm the translate-and-spawn loop
-    // reaches landlock load without erroring out structurally.
-    skip_unless_userns!();
-
+fn a_confined_rule_outside_the_bound_view_is_refused() {
     let stage = tempdir_unique();
-    // Mirror /usr and /etc directly via symlinks so the translated
-    // paths resolve to real things on the host. Landlock checks the
-    // resolved real path, not the symlink, so an FsRule on
-    // <stage>/usr will only match files actually beneath <stage>/usr.
-    // We make <stage>/usr and <stage>/etc be the host's own /usr and
-    // /etc by bind-mount? No, that needs root. Instead: copy the
-    // single /bin/true binary into the stage tree, and don't lean on
-    // /etc/ld.so.cache. /bin/true is statically -- wait, on Fedora
-    // it's dynamic. Easier: use /bin/sh -c ':' and rely on /usr being
-    // remapped. Simplest approach for this slice: assert that with a
-    // minimal stage tree the runner produces Error rather than panic,
-    // confirming the translate path runs without crashing.
     let r = rule_for("/bin/true", &[], Duration::from_secs(5));
     let mut runner = open(RunMode::Prebake, &stage);
-    let results = runner.run(&[&r]);
-    // Either the binary is missing under the stage (Error) or, in the
-    // rare case the host has bound /usr in unusually, it could
-    // execute. Both are valid outcomes; we just assert the runner
-    // reached a verdict and didn't panic.
-    let _ = &results[0].status;
+    let status = runner.run(&[&r]).remove(0).status;
     let _ = std::fs::remove_dir_all(&stage);
+    assert!(
+        matches!(status, ExecStatus::Error(ExecError::PathEscape(_))),
+        "{status:?}"
+    );
 }
 
 fn echo_rule(name: &str, watches: &[&str], static_args: &[&str]) -> TriggerRule {
