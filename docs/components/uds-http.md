@@ -2,54 +2,136 @@
 
 **Layer:** Foundational utility
 **Sizing:** S (~1w)
-**Status:** Implemented (extracted 2026-06-06; designer, dispatch-cli, license-api, upstream-resolver migrated)
+**Status:** Implemented (extracted 2026-06-06). All consumers below are migrated; socket activation since 2026-09-01; 2026-09-26 review worked 2026-09-27.
 
 ## Purpose
 
 Synchronous HTTP/1.1 over Unix domain sockets, both directions, for
 the operator-plane services (dispatcher API, designer-api,
-license-api, upstream-resolver). Before this crate, the client
-framing (status line, headers, Content-Length and chunked decode)
-existed in designer and dispatch-cli, and the 4-worker tiny_http
-serve harness existed in designer-api, license-api, and
-upstream-resolver (see
+license-api, cve-api, malware-api, upstream-resolver). Before this
+crate, the client framing (status line, headers, Content-Length and
+chunked decode) existed in designer and dispatch-cli, and the
+4-worker tiny_http serve harness existed in designer-api,
+license-api, and upstream-resolver (see
 [`design/foundations.md`](../design/foundations.md)).
 
 ## Public API surface
 
 ```rust
-/// Client: one request over a fresh UDS connection.
-pub struct Client { /* socket path, timeouts */ }
+/// Client: one request over a fresh UDS connection. No keep-alive,
+/// no compression.
+pub struct Client { /* socket path, timeout, max_body */ }
 impl Client {
     pub fn new(socket: &Path) -> Client;
+    /// Read and write timeout (default 30 s). In `request` a timeout
+    /// is an error; in `sse` it ends the stream (idle cutoff).
     pub fn timeout(self, d: Duration) -> Client;
-    /// Body cap: responses larger than this fail closed
-    /// (default 64 MiB). Defends Content-Length/chunk-size
-    /// allocation from a malicious server.
+    /// Body cap: responses larger than this fail closed with
+    /// Error::BodyTooLarge before allocation (default 64 MiB). In
+    /// `sse` it also caps one line and one event.
     pub fn max_body(self, bytes: usize) -> Client;
     pub fn request(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>)
         -> Result<Response, Error>;
-    /// Streaming GET for SSE: yields each `data:` field payload.
+    /// Streaming GET for SSE: yields each event's joined `data:`
+    /// payload. A non-2xx status is Error::Status.
     pub fn sse(&self, path: &str, headers: &[(&str, &str)], on_event: impl FnMut(&str) -> ControlFlow<()>)
         -> Result<(), Error>;
 }
+/// Header names are lowercased; `header()` returns the first match.
 pub struct Response { pub status: u16, pub headers: Vec<(String, String)>, pub body: Vec<u8> }
+pub const DEFAULT_MAX_BODY: usize;      // 64 MiB
+pub const DEFAULT_TIMEOUT: Duration;    // 30 s
 
 /// Server: N-worker accept loop over tiny_http with per-request
 /// panic isolation (a handler panic returns 500 and the worker
-/// survives). This crate owns the workspace tiny_http pin.
+/// survives). This crate owns the workspace tiny_http pin and
+/// re-exports it as `uds_http::tiny_http`.
 pub fn serve_unix(
     socket: &Path,
     workers: usize,
     handle: impl Fn(&mut tiny_http::Request) -> HttpResponse + Send + Sync + 'static,
 ) -> Result<ServerHandle, Error>;
+pub struct HttpResponse { pub status: u16, pub content_type: String, pub body: Vec<u8> }
+/// `join` blocks until the workers exit; `shutdown` unblocks them
+/// and joins.
+pub struct ServerHandle;
+
+/// The listening socket systemd passed, if any (see Activation).
+pub fn listener_from_env() -> Result<Option<UnixListener>, Error>;
+
+/// `*-api` binary harness.
+pub mod cli {
+    /// serve / version / help / unknown subcommand dispatch. Help,
+    /// version and no argument exit 0; an unknown subcommand exits 2.
+    pub fn api_main<I, F>(bin: &str, version: &str, usage: &str, args: I, serve: F) -> ExitCode;
+    /// The `serve` preamble. Accepts only a hidden, test-only
+    /// `--root <dir>`; any other flag or a positional exits 2.
+    pub fn parse_serve_flags<I>(bin: &str, usage: &str, args: I) -> Result<ServeFlags, ExitCode>;
+    pub struct ServeFlags { pub root: Option<String> }
+    impl ServeFlags {
+        /// deploy-env's system layout, or the tree under --root.
+        pub fn layout(&self) -> deploy_env::Layout;
+    }
+}
+
+/// Only with the `fuzz` feature, which no shipped build enables:
+/// the Client response path over a byte slice, for the test-fuzz
+/// harnesses.
+pub mod fuzz {
+    pub fn response(input: &[u8], max_body: usize) -> Result<Response, Error>;
+    pub fn sse_events(input: &[u8], max_body: usize) -> Result<Vec<String>, Error>;
+}
 ```
+
+`Error` variants: Connect, Activation, Bind, Io, Protocol,
+BodyTooLarge, Status.
+
+## Client behavior
+
+- **Request head.** Method, path and header fields are checked before
+  connecting. A space or control byte in the method or path, an empty
+  header name or one with ':' or whitespace, or CR, LF or NUL in a
+  header value is Error::Protocol. Callers percent-encode path
+  segments; the client does not.
+- **Response head.** A status line or header block torn by EOF is
+  Error::Protocol in both request and SSE mode; it is never read as
+  an empty 200. A Content-Length that does not parse, or two that
+  disagree, is Error::Protocol; identical repeats are accepted.
+- **Framing caps.** Fixed, not tunable: status line 8 KiB, header
+  line 16 KiB, 128 header lines (the blank line counts), chunk-size
+  line 1 KiB, trailer line 8 KiB, 64 trailer lines. A breach is
+  Error::Protocol. Each chunk must end in CRLF.
+- **Truncated body.** An error in `request`. In `sse`, a timeout or
+  torn stream ends the stream cleanly. A torn trailer drain keeps the
+  completed body; a trailer cap breach does not.
+- **SSE.** A line that is not valid UTF-8 decodes lossily (U+FFFD);
+  only a truly empty line ends an event.
+
+## Activation
+
+When a `.socket` unit is active, `serve_unix` adopts the socket
+systemd passed and does not bind `socket`, which is then only the
+path reported in errors. This is what lets a socket carry the
+`SocketMode=` and `SocketGroup=` that systemd applies at bind time.
+
+- `LISTEN_PID` must name this process, and `LISTEN_FDS` must be 0 or
+  1; anything else is Error::Activation.
+- The fd is adopted once per process (a second `serve_unix` or
+  `listener_from_env` is Error::Activation) and re-homed
+  close-on-exec, so spawned children do not inherit it.
+- systemd owns the socket file. The server never unlinks or replaces
+  it, including on `shutdown` and `join`.
 
 ## Consumers
 
-- Client: designer (dispatcher transport), dispatch-cli,
-  dispatch-web NOT included (async hyper stack stays).
-- Server: designer-api, license-api, upstream-resolver HTTP/UDS.
+- Client: designer (dispatcher transport, license scans),
+  dispatch-cli, dispatch-tui, mcp-api-client.
+- Server and `cli`: designer-api, license-api, cve-api, malware-api,
+  upstream-resolver-api.
+- `listener_from_env` only: dispatcher (its client socket).
+- Not a consumer: dispatch-web (async hyper stack stays). Its proxy
+  to the tiny_http apis caps and times out the request body, since
+  the apis buffer it before checking the token.
 
 ## Constraints
 
@@ -57,12 +139,23 @@ pub fn serve_unix(
   divergence; this crate never grows a tokio variant.
 - Response-body allocation is bounded (max_body), closing the
   unbounded `vec![0; content_length]` finding from the scan.
-- External deps: tiny_http (server side only). Client side is
-  std-only.
+- `unsafe` is denied crate-wide, with one allow: adopting the
+  activation fd (`FromRawFd` has no safe form).
+- External deps: tiny_http (server side only), deploy-env (cli). The
+  client side is std-only.
+- Known limit: the server side keeps tiny_http's request parsing,
+  which has no cap on the request line or header count and no read
+  deadline. A local socket-group member can exhaust a daemon's memory
+  or threads before any token check. Replacing it waits on a
+  body-capped `serve_unix` handler signature.
 
 ## Testing
 
-Loopback tests over a real socketpair/UDS in a tempdir: CL body,
-chunked body, chunk extensions, oversized body fails closed,
-SSE event framing including multi-line data fields, server panic
-isolation (handler panics -> 500 + next request served).
+Loopback tests over a real UDS in a tempdir: CL body, chunked body,
+chunk extensions and trailers, oversized body fails closed, torn and
+malformed heads, the exact N/N+1 boundary of every framing cap, SSE
+event framing including multi-line data fields, request-head
+validation, server panic isolation (handler panics -> 500 + next
+request served). Socket activation is tested against the real
+`systemd-socket-activate`. Fuzzing: test-fuzz harnesses
+`uds-http-response-parse` and `uds-http-sse-parse`.

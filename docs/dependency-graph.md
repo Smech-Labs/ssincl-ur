@@ -31,7 +31,7 @@ Can all start on day one, in parallel.
 | `manifest-diff-ui` | RETIRED -- superseded by `dispatch-web` | -- |
 | `autobuilder-api` | -- | S (2w) |
 | `mcp-stdio` | serde_json | XS (2d) |
-| `uds-http` | tiny_http | S (1w) |
+| `uds-http` | tiny_http, deploy-env | S (1w) |
 | `elf-read` | object | XS (2d) |
 | `deploy-env` | -- | XS (1d) |
 | `version-stamp` | -- (build-time `git describe`) | XS (1d) |
