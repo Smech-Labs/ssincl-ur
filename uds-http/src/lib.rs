@@ -8,11 +8,7 @@
 //! Sync only by design; the async proxy in dispatch-web is the
 //! sanctioned divergence (see docs/design/foundations.md).
 
-// Narrowed from `forbid` for exactly one thing: adopting the listening
-// descriptor systemd passes. `FromRawFd` has no safe form, and the
-// alternative -- every service chmod/chgrp-ing its own socket after
-// binding -- puts the same logic in five crates. The single
-// `#[allow]` is in `activation`, with its safety argument.
+// deny, not forbid: activation adopts systemd's fd via FromRawFd.
 #![deny(unsafe_code)]
 
 mod activation;

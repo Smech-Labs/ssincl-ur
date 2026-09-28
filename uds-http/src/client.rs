@@ -12,14 +12,8 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const FRAME_READ: usize = 64 * 1024;
 
-/// Structural caps on the response *framing*, as opposed to the body
-/// (which `max_body` bounds). Every one of these guards a `read_line`
-/// that would otherwise grow a `String` for as long as a peer keeps
-/// sending bytes without a newline, or a loop that would spin for as
-/// long as it keeps sending lines. These are deliberately generous
-/// against what our own daemons emit -- a PASETO bearer token is the
-/// largest real header -- and are not tunable: a peer that needs more
-/// than this is malfunctioning, not underprovisioned.
+// Caps on response framing (the body is max_body's job); fixed, and far
+// above anything our own daemons emit.
 const MAX_STATUS_LINE: usize = 8 * 1024;
 const MAX_HEADER_LINE: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 128;
@@ -27,15 +21,7 @@ const MAX_CHUNK_SIZE_LINE: usize = 1024;
 const MAX_TRAILER_LINE: usize = 8 * 1024;
 const MAX_TRAILER_LINES: usize = 64;
 
-/// [`BufRead::read_line`] that refuses a line longer than `cap` bytes
-/// (terminator included) rather than growing `out` without bound.
-///
-/// `take` bounds what the underlying reader may hand over, so the
-/// allocation is bounded before it happens rather than checked after.
-/// A short read that stops exactly at `cap` without a terminator is
-/// the over-long case; anything shorter is a genuine EOF and stays the
-/// caller's business, since the callers differ on how tolerant of a
-/// truncated stream they are.
+/// read_line bounded by take(cap); stopping at cap without '\n' is over-long.
 fn read_line_capped<R: BufRead>(
     reader: &mut R,
     out: &mut String,
@@ -49,9 +35,7 @@ fn read_line_capped<R: BufRead>(
     Ok(n)
 }
 
-/// Refuse anything that would put a byte on the wire outside the field
-/// it came in: a space or control byte in the method or path, a
-/// malformed header name, or CR/LF/NUL in a header value.
+/// Refuse any field that could end early and put its tail on the wire.
 fn check_request_head(method: &str, path: &str, headers: &[(&str, &str)]) -> Result<(), Error> {
     let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b > 0x20 && b != 0x7f);
     if !token(method) {
@@ -165,9 +149,7 @@ impl Client {
             source,
         })?;
         stream.set_read_timeout(Some(self.timeout))?;
-        // Without this a peer that accepts the connection and then
-        // never reads leaves `write_all` below blocked forever. The
-        // read side has always been bounded; the write side was not.
+        // A peer that never reads would otherwise park write_all forever.
         stream.set_write_timeout(Some(self.timeout))?;
 
         let body = body.unwrap_or(&[]);
@@ -224,9 +206,7 @@ pub(crate) fn read_response_head<R: BufRead>(
     let mut chunked = false;
     let mut header_lines = 0usize;
     loop {
-        // Counted per line read, not per header kept: a peer
-        // streaming colon-less junk never grows `headers`, and
-        // would otherwise hold this loop open indefinitely.
+        // Per line read, not per header kept: colon-less junk is dropped.
         header_lines += 1;
         if header_lines > MAX_HEADER_LINES {
             return Err(Error::Protocol(format!(
@@ -428,10 +408,7 @@ impl<R: BufRead> BodyStream<R> {
                     Ok(0) => break,
                     Ok(_) if trailer.trim_end_matches(['\r', '\n']).is_empty() => break,
                     Ok(_) => {}
-                    // The body is already complete, so a torn trailer
-                    // drain stays tolerated -- but an over-long line is
-                    // a cap breach, not a torn stream, and fails closed
-                    // like every other cap in this client.
+                    // A torn drain is tolerated, a cap breach is not.
                     Err(e @ Error::Protocol(_)) => return Err(e),
                     Err(_) => break,
                 }

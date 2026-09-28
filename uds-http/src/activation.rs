@@ -1,13 +1,3 @@
-//! systemd socket activation.
-//!
-//! When a `.socket` unit is active systemd binds the listening socket
-//! itself, then passes it to the service as an open file descriptor.
-//! That is what lets the socket carry a mode and a group the service's
-//! own umask could never give it: `SocketMode=` and `SocketGroup=` are
-//! applied by systemd at bind time, so a client UID can be granted
-//! `connect(2)` on one socket without being granted anything on the
-//! directory holding it.
-
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,13 +11,7 @@ const LISTEN_FDS_START: RawFd = 3;
 /// descriptor would hand out two owners of one resource.
 static ADOPTED: AtomicBool = AtomicBool::new(false);
 
-/// Decide which descriptor to adopt from systemd's activation
-/// environment.
-///
-/// Pure, so the contract is testable without touching the process
-/// environment. `LISTEN_PID` must name *this* process: the variables
-/// are inherited across `fork`, so a child that does not check would
-/// happily adopt a socket belonging to its parent.
+/// LISTEN_PID must name this process: the variables survive fork.
 pub(crate) fn activation_fd(
     listen_pid: Option<&str>,
     listen_fds: Option<&str>,

@@ -22,13 +22,7 @@ where
     }
 }
 
-/// The flags every `*-api serve` accepts.
-///
-/// There is exactly one, and it is not for operators: `--root` re-roots
-/// the whole FHS tree so the integration suites can spawn a real binary
-/// against a tempdir. It is absent from every usage string, from every
-/// unit file, and from the docs. Deployed daemons pass nothing -- their
-/// paths are the compiled-in constants in `deploy-env`.
+/// Only --root, a hidden test-only re-root of the FHS tree.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ServeFlags {
     pub root: Option<String>,
