@@ -61,61 +61,101 @@ struct Registered {
 /// `&self`; the pushing methods (`push_*`) borrow `&mut self`, so the
 /// borrow checker prevents reading an argument that a subsequent
 /// `push` could invalidate.
+///
+/// When lua refuses an operation (the memory cap, a full stack, a
+/// target that is not a table) the method does not return: it unwinds
+/// the closure, dropping its locals, and the call fails as a lua error.
 pub struct LuaContext<'a> {
     state: *mut sys::lua_State,
+    nargs: c_int,
     _phantom: PhantomData<&'a mut sys::lua_State>,
+}
+
+/// Unwind payload for an operation lua refused inside a host function.
+/// [`trampoline`] raises it as a lua error once the closure's frames
+/// have dropped.
+enum Refused {
+    /// A protected call failed and left its error object on top.
+    ErrorOnTop,
+    Message(&'static str),
+}
+
+fn refuse(r: Refused) -> ! {
+    std::panic::resume_unwind(Box::new(r))
 }
 
 impl<'a> LuaContext<'a> {
     /// Number of arguments the script passed in this call.
     pub fn arg_count(&self) -> i32 {
-        unsafe { sys::lua_gettop(self.state) }
+        self.nargs
+    }
+
+    fn is_arg(&self, idx: i32) -> bool {
+        idx >= 1 && idx <= self.nargs && idx <= unsafe { sys::lua_gettop(self.state) }
     }
 
     /// Read the `idx`-th argument (1-indexed, lua convention) as a
-    /// signed 64-bit integer. Returns `None` if the slot is absent,
-    /// nil, or not coercible to an integer.
+    /// signed 64-bit integer. Returns `None` if `idx` is not an
+    /// argument, or the value is nil or not coercible to an integer.
     pub fn arg_integer(&self, idx: i32) -> Option<i64> {
+        if !self.is_arg(idx) {
+            return None;
+        }
         let mut isnum: c_int = 0;
         let v = unsafe { sys::lua_tointegerx(self.state, idx, &mut isnum) };
         if isnum != 0 { Some(v) } else { None }
     }
 
     /// Read the `idx`-th argument as a byte slice (lua strings are
-    /// 8-bit-clean and may contain non-UTF-8 bytes). The returned
-    /// slice borrows from lua's stack; the borrow checker keeps it
-    /// alive only until the next `push_*` call on this context.
-    /// Returns `None` if the slot is absent or not a string-coercible
-    /// value.
+    /// 8-bit-clean and may contain non-UTF-8 bytes). A number argument
+    /// is converted to its string form in place. The returned slice
+    /// borrows from lua's stack; the borrow checker keeps it alive
+    /// only until the next `push_*` call on this context. Returns
+    /// `None` if `idx` is not an argument or is neither a string nor
+    /// a number.
     pub fn arg_string(&self, idx: i32) -> Option<&[u8]> {
-        let mut len: usize = 0;
-        let p = unsafe { sys::lua_tolstring(self.state, idx, &mut len) };
-        if p.is_null() {
-            None
-        } else {
-            Some(unsafe { std::slice::from_raw_parts(p as *const u8, len) })
+        if !self.is_arg(idx) {
+            return None;
         }
+        let l = self.state;
+        match unsafe { sys::lua_type(l, idx) } {
+            sys::LUA_TSTRING => {}
+            sys::LUA_TNUMBER => unsafe {
+                // Number-to-string allocates, so it runs protected.
+                self.reserve(2);
+                sys::lua_pushcfunction(l, tostring_thunk);
+                sys::lua_pushvalue(l, idx);
+                self.protected(1, 1);
+                sys::lua_copy(l, -1, idx);
+                sys::lua_pop(l, 1);
+            },
+            _ => return None,
+        }
+        let mut len: usize = 0;
+        let p = unsafe { sys::lua_tolstring(l, idx, &mut len) };
+        Some(unsafe { std::slice::from_raw_parts(p as *const u8, len) })
     }
 
     /// Push an integer return value.
     pub fn push_integer(&mut self, n: i64) {
+        self.reserve(1);
         unsafe { sys::lua_pushinteger(self.state, n) };
     }
 
     /// Push a byte-string return value.
     pub fn push_string(&mut self, s: &[u8]) {
-        unsafe {
-            sys::lua_pushlstring(self.state, s.as_ptr() as *const _, s.len());
-        }
+        self.push_bytes(s);
     }
 
     /// Push a nil return value.
     pub fn push_nil(&mut self) {
+        self.reserve(1);
         unsafe { sys::lua_pushnil(self.state) };
     }
 
     /// Push a boolean return value.
     pub fn push_boolean(&mut self, b: bool) {
+        self.reserve(1);
         unsafe { sys::lua_pushboolean(self.state, b as c_int) };
     }
 
@@ -123,20 +163,64 @@ impl<'a> LuaContext<'a> {
     /// `record_hint` are advisory; lua uses them to pre-allocate the
     /// array and hash parts. Pass `0` for either if unsure.
     pub fn push_new_table(&mut self, array_hint: i32, record_hint: i32) {
-        unsafe { sys::lua_createtable(self.state, array_hint, record_hint) };
+        let l = self.state;
+        self.reserve(3);
+        unsafe {
+            sys::lua_pushcfunction(l, new_table_thunk);
+            sys::lua_pushinteger(l, array_hint.max(0) as i64);
+            sys::lua_pushinteger(l, record_hint.max(0) as i64);
+        }
+        self.protected(2, 1);
     }
 
-    /// Pop the top of the stack and assign it to `table[name]`. The
-    /// table at `table_idx` stays on the stack.
+    /// Pop the top of the stack and assign it to `table[name]` without
+    /// running any metamethod. `table_idx` must name a stack slot
+    /// holding a table; it stays on the stack.
     pub fn set_field(&mut self, table_idx: i32, name: &std::ffi::CStr) {
-        unsafe { sys::lua_setfield(self.state, table_idx, name.as_ptr()) };
+        let t = self.table_slot(table_idx);
+        let l = self.state;
+        self.reserve(4);
+        unsafe {
+            sys::lua_pushcfunction(l, set_field_thunk);
+            sys::lua_pushvalue(l, t);
+            sys::lua_pushvalue(l, -3);
+            sys::lua_pushlightuserdata(l, name.as_ptr() as *mut c_void);
+        }
+        self.protected(3, 0);
+        unsafe { sys::lua_pop(l, 1) };
     }
 
     /// Pop the top of the stack and assign it to `table[n]` (without
-    /// running any metamethod). The table at `table_idx` stays on the
-    /// stack. `n` is 1-indexed per lua convention.
+    /// running any metamethod). `table_idx` must name a stack slot
+    /// holding a table; it stays on the stack. `n` is 1-indexed per
+    /// lua convention.
     pub fn raw_seti(&mut self, table_idx: i32, n: i64) {
-        unsafe { sys::lua_rawseti(self.state, table_idx, n) };
+        let t = self.table_slot(table_idx);
+        let l = self.state;
+        self.reserve(4);
+        unsafe {
+            sys::lua_pushcfunction(l, raw_seti_thunk);
+            sys::lua_pushvalue(l, t);
+            sys::lua_pushvalue(l, -3);
+            sys::lua_pushinteger(l, n);
+        }
+        self.protected(3, 0);
+        unsafe { sys::lua_pop(l, 1) };
+    }
+
+    /// Push `table[name]` for the table at `table_idx` without running
+    /// any metamethod, returning its lua type.
+    pub(crate) fn raw_get_field(&mut self, table_idx: i32, name: &std::ffi::CStr) -> c_int {
+        let t = unsafe { sys::lua_absindex(self.state, table_idx) };
+        self.push_bytes(name.to_bytes());
+        unsafe { sys::lua_rawget(self.state, t) }
+    }
+
+    /// Guarantee `n` free stack slots, or refuse.
+    pub(crate) fn reserve(&self, n: c_int) {
+        if unsafe { sys::lua_checkstack(self.state, n) } == 0 {
+            refuse(Refused::Message("lua stack exhausted"));
+        }
     }
 
     /// Raw lua state pointer for crate-internal marshalling helpers.
@@ -145,6 +229,89 @@ impl<'a> LuaContext<'a> {
     pub(crate) fn state_ptr(&self) -> *mut sys::lua_State {
         self.state
     }
+
+    fn push_bytes(&self, s: &[u8]) {
+        let l = self.state;
+        self.reserve(2);
+        unsafe {
+            sys::lua_pushcfunction(l, push_bytes_thunk);
+            sys::lua_pushlightuserdata(l, &s as *const &[u8] as *mut c_void);
+        }
+        self.protected(1, 1);
+    }
+
+    /// Absolute index of the stack slot `idx`, which must hold a table
+    /// and sit below a value to pop.
+    fn table_slot(&self, idx: i32) -> c_int {
+        let l = self.state;
+        let top = unsafe { sys::lua_gettop(l) };
+        let abs = unsafe { sys::lua_absindex(l, idx) };
+        if top < 2 || abs < 1 || abs >= top || unsafe { sys::lua_type(l, abs) } != sys::LUA_TTABLE {
+            refuse(Refused::Message("host function: target slot is not a table"));
+        }
+        abs
+    }
+
+    /// Call the thunk and arguments the caller pushed, refusing if it
+    /// raised.
+    fn protected(&self, nargs: c_int, nresults: c_int) {
+        let status = unsafe { sys::lua_pcall(self.state, nargs, nresults, 0) };
+        if status != sys::LUA_OK {
+            if status == sys::LUA_ERRMEM {
+                sandbox_state(self.state).host_memory_exceeded.set(true);
+            }
+            refuse(Refused::ErrorOnTop);
+        }
+    }
+}
+
+// Thunks for `LuaContext::protected`: C frames that own nothing, so a
+// lua error raised inside them strands no Rust value.
+
+unsafe extern "C" fn tostring_thunk(l: *mut sys::lua_State) -> c_int {
+    unsafe { sys::lua_tolstring(l, 1, std::ptr::null_mut()) };
+    1
+}
+
+unsafe extern "C" fn push_bytes_thunk(l: *mut sys::lua_State) -> c_int {
+    unsafe {
+        let s = *(sys::lua_touserdata(l, 1) as *const &[u8]);
+        sys::lua_pushlstring(l, s.as_ptr() as *const _, s.len());
+    }
+    1
+}
+
+unsafe extern "C" fn new_table_thunk(l: *mut sys::lua_State) -> c_int {
+    unsafe {
+        let narr = sys::lua_tointegerx(l, 1, std::ptr::null_mut());
+        let nrec = sys::lua_tointegerx(l, 2, std::ptr::null_mut());
+        sys::lua_createtable(l, narr as c_int, nrec as c_int);
+    }
+    1
+}
+
+unsafe extern "C" fn set_field_thunk(l: *mut sys::lua_State) -> c_int {
+    unsafe {
+        let name = std::ffi::CStr::from_ptr(sys::lua_touserdata(l, 3) as *const std::ffi::c_char);
+        sys::lua_settop(l, 2);
+        sys::lua_pushlstring(l, name.as_ptr(), name.to_bytes().len());
+        sys::lua_pushvalue(l, 2);
+        sys::lua_rawset(l, 1);
+    }
+    0
+}
+
+unsafe extern "C" fn raw_seti_thunk(l: *mut sys::lua_State) -> c_int {
+    unsafe {
+        let n = sys::lua_tointegerx(l, 3, std::ptr::null_mut());
+        sys::lua_settop(l, 2);
+        sys::lua_rawseti(l, 1, n);
+    }
+    0
+}
+
+fn sandbox_state<'s>(l: *mut sys::lua_State) -> &'s SandboxState {
+    unsafe { &**(sys::lua_getextraspace(l) as *const *mut SandboxState) }
 }
 
 struct SandboxState {
@@ -153,6 +320,7 @@ struct SandboxState {
     instructions: Cell<u64>,
     instruction_cap: u64,
     instruction_limit_exceeded: Cell<bool>,
+    host_memory_exceeded: Cell<bool>,
 }
 
 // Granularity of instruction-cap accounting. Smaller = tighter cap
@@ -196,6 +364,7 @@ impl LuaSandbox {
             instructions: Cell::new(0),
             instruction_cap,
             instruction_limit_exceeded: Cell::new(false),
+            host_memory_exceeded: Cell::new(false),
         }));
 
         let l = unsafe { sys::lua_newstate(capping_alloc, state_ptr as *mut c_void) };
@@ -348,6 +517,7 @@ impl LuaSandbox {
         let state = unsafe { self.sandbox_state.as_ref() };
         state.instructions.set(0);
         state.instruction_limit_exceeded.set(false);
+        state.host_memory_exceeded.set(false);
 
         let load_status = unsafe { sys::luaL_loadstring(l, cstr.as_ptr()) };
         if load_status != sys::LUA_OK {
@@ -368,6 +538,9 @@ impl LuaSandbox {
             unsafe { sys::lua_pop(l, 1) };
             if state.instruction_limit_exceeded.get() {
                 return Err(Error::InstructionLimit);
+            }
+            if state.host_memory_exceeded.get() {
+                return Err(Error::MemoryDuringRun);
             }
             return Err(match call_status {
                 sys::LUA_ERRRUN => Error::Runtime,
@@ -512,58 +685,68 @@ unsafe extern "C" fn setmetatable_without_gc(l: *mut sys::lua_State) -> c_int {
 /// upvalue (a lightuserdata pointing at the `Registered`) and dispatches
 /// to the Rust `Fn`, catching panics so an unwinding closure never
 /// crosses the `extern "C"` frame.
+///
+/// This is the only frame that raises on a closure's behalf: `lua_error`
+/// longjmps past Rust frames without dropping them, and by the time it
+/// runs here the closure and its locals are gone.
 unsafe extern "C" fn trampoline(l: *mut sys::lua_State) -> c_int {
     let ud = unsafe { sys::lua_touserdata(l, sys::lua_upvalueindex(1)) };
     if ud.is_null() {
-        let msg = b"host function setup error: missing upvalue";
-        unsafe {
-            sys::lua_pushlstring(l, msg.as_ptr() as *const _, msg.len());
-            sys::lua_error(l);
-        }
-        return 0;
+        return unsafe { raise_static(l, "host function setup error: missing upvalue") };
     }
     let registered = unsafe { &*(ud as *const Registered) };
 
     let mut ctx = LuaContext {
         state: l,
+        nargs: unsafe { sys::lua_gettop(l) },
         _phantom: PhantomData,
     };
 
     let result = catch_unwind(AssertUnwindSafe(|| (registered.closure)(&mut ctx)));
     match result {
-        Ok(Ok(n)) => n,
-        Ok(Err(msg)) => {
-            // The closure reported a validation failure. Raising it is
-            // this frame's job and no one else's: `lua_error` longjmps
-            // straight back to `lua_pcall`, resetting the stack pointer
-            // past every frame in between without running a single Rust
-            // destructor. Doing that from a nested marshalling helper
-            // abandons whatever that helper had already built (a
-            // half-filled Vec<PathBuf>, a BTreeMap mid-insert) and jumps
-            // past `catch_unwind`'s own frame, which is exactly the
-            // foreign-unwind case its guarantee does not cover. Here
-            // there is nothing left to drop: lua copies the message
-            // bytes on push, so `msg` is released before the jump.
-            unsafe { sys::lua_pushlstring(l, msg.as_ptr() as *const _, msg.len()) };
+        Ok(Ok(n)) if n >= 0 && n <= unsafe { sys::lua_gettop(l) } => n,
+        Ok(Ok(_)) => unsafe { raise_static(l, "host function returned a bad result count") },
+        Ok(Err(msg)) => unsafe {
+            let bytes: &[u8] = msg.as_bytes();
+            sys::lua_settop(l, 0);
+            sys::lua_pushcfunction(l, push_bytes_thunk);
+            sys::lua_pushlightuserdata(l, &bytes as *const &[u8] as *mut c_void);
+            // Either the message or the push's own error ends up on top.
+            if sys::lua_pcall(l, 1, 1, 0) == sys::LUA_ERRMEM {
+                sandbox_state(l).host_memory_exceeded.set(true);
+            }
             drop(msg);
-            unsafe { sys::lua_error(l) };
+            sys::lua_error(l);
             0
-        }
+        },
         Err(payload) => {
-            // The closure panicked. The panic message is already
-            // formatted to stderr by the default panic hook; we surface
-            // an opaque "panicked" message to lua and abort the pcall
-            // via lua_error rather than letting unwinding cross the FFI
-            // frame.
-            let msg = b"host function panicked";
-            unsafe { sys::lua_pushlstring(l, msg.as_ptr() as *const _, msg.len()) };
-            // Same reasoning: release the panic payload before the jump
-            // rather than stranding it on the abandoned stack.
-            drop(payload);
-            unsafe { sys::lua_error(l) };
-            0
+            let refused = match payload.downcast::<Refused>() {
+                Ok(r) => Some(*r),
+                Err(_) => None,
+            };
+            match refused {
+                Some(Refused::ErrorOnTop) => unsafe {
+                    sys::lua_error(l);
+                    0
+                },
+                Some(Refused::Message(m)) => unsafe { raise_static(l, m) },
+                // The default panic hook has already reported it.
+                None => unsafe { raise_static(l, "host function panicked") },
+            }
         }
     }
+}
+
+/// Clear the frame and raise `msg`. The frame keeps at least
+/// `LUA_MINSTACK` slots, so the push has room; nothing Rust-owned is
+/// live in a caller that reaches this.
+unsafe fn raise_static(l: *mut sys::lua_State, msg: &'static str) -> c_int {
+    unsafe {
+        sys::lua_settop(l, 0);
+        sys::lua_pushlstring(l, msg.as_ptr() as *const _, msg.len());
+        sys::lua_error(l);
+    }
+    0
 }
 
 fn layout_for(size: usize) -> std::alloc::Layout {
@@ -609,8 +792,7 @@ unsafe extern "C" fn capping_alloc(
 }
 
 unsafe extern "C" fn instruction_hook(l: *mut sys::lua_State, _ar: *mut sys::lua_Debug) {
-    let state_ptr = unsafe { *(sys::lua_getextraspace(l) as *const *mut SandboxState) };
-    let state = unsafe { &*state_ptr };
+    let state = sandbox_state(l);
 
     let total = state
         .instructions
@@ -1043,6 +1225,151 @@ mod tests {
             3,
             "every registration under a name must drop, not just the last",
         );
+    }
+
+    #[test]
+    fn many_return_values_grow_the_stack_instead_of_overrunning_it() {
+        for n in [100_i64, 10_000] {
+            let mut sb = LuaSandbox::create(8 * ONE_MIB, ONE_BILLION).expect("create");
+            sb.register("many", move |ctx| {
+                for i in 0..n {
+                    ctx.push_integer(i);
+                }
+                Ok(n as i32)
+            })
+            .unwrap();
+            sb.run(&format!("local t = {{many()}}\nif #t ~= {n} or t[{n}] ~= {} then (nil)() end", n - 1))
+                .unwrap_or_else(|e| panic!("{n} values: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn raw_seti_and_set_field_refuse_a_non_table_slot() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("seti", |ctx| {
+            ctx.push_integer(7);
+            ctx.raw_seti(1, 1);
+            Ok(0)
+        })
+        .unwrap();
+        sb.register("setf", |ctx| {
+            ctx.push_integer(7);
+            ctx.set_field(1, c"x");
+            Ok(0)
+        })
+        .unwrap();
+        sb.register("pseudo", |ctx| {
+            ctx.push_integer(7);
+            ctx.set_field(sys::LUA_REGISTRYINDEX, c"x");
+            Ok(0)
+        })
+        .unwrap();
+        for script in ["seti(1)", "setf(1)", "seti()", "pseudo({})"] {
+            let err = sb.run(script).unwrap_err();
+            assert!(matches!(err, Error::Runtime), "{script}: got {err:?}");
+        }
+        sb.run("local t = {}\nseti(t)\nsetf(t)")
+            .expect("both still work on a table argument");
+    }
+
+    #[test]
+    fn set_field_skips_newindex() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.open_safe_stdlib().unwrap();
+        sb.register("setf", |ctx| {
+            ctx.push_integer(7);
+            ctx.set_field(1, c"x");
+            Ok(0)
+        })
+        .unwrap();
+        sb.run(
+            "local t = setmetatable({}, {__newindex = function() error('ran') end})\n\
+             setf(t)\n\
+             assert(rawget(t, 'x') == 7)",
+        )
+        .expect("set_field is raw");
+    }
+
+    #[test]
+    fn a_bad_result_count_is_a_runtime_error() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("too_many", |_ctx| Ok(50_000)).unwrap();
+        sb.register("negative", |_ctx| Ok(-1)).unwrap();
+        sb.register("echo_arg", |_ctx| Ok(1)).unwrap();
+        for script in ["too_many()", "too_many(1, 2)", "negative()"] {
+            let err = sb.run(script).unwrap_err();
+            assert!(matches!(err, Error::Runtime), "{script}: got {err:?}");
+        }
+        sb.run("if echo_arg(5) ~= 5 then (nil)() end")
+            .expect("returning an argument slot is a valid count");
+    }
+
+    #[test]
+    fn arg_accessors_reject_indices_outside_the_arguments() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("probe", |ctx| {
+            let outside = [-1000, -1, 0, 2, 3, sys::LUA_REGISTRYINDEX, sys::lua_upvalueindex(1)];
+            let none = outside
+                .iter()
+                .all(|&i| ctx.arg_string(i).is_none() && ctx.arg_integer(i).is_none());
+            ctx.push_integer(9);
+            let still_one_arg = ctx.arg_count() == 1 && ctx.arg_integer(2).is_none();
+            ctx.push_boolean(none && still_one_arg);
+            Ok(1)
+        })
+        .unwrap();
+        sb.run("if probe(5) ~= true then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn arg_string_still_reads_a_number_as_its_string_form() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("str", |ctx| {
+            let owned = ctx.arg_string(1).map(<[u8]>::to_vec);
+            match owned {
+                Some(b) => ctx.push_string(&b),
+                None => ctx.push_nil(),
+            }
+            Ok(1)
+        })
+        .unwrap();
+        sb.run("if str(42) ~= '42' or str(3.5) ~= '3.5' or str(true) ~= nil then (nil)() end")
+            .unwrap();
+    }
+
+    #[test]
+    fn a_refused_push_drops_the_closure_locals_and_reports_memory() {
+        use std::rc::Rc;
+        struct DropCount(Rc<Cell<usize>>);
+        impl Drop for DropCount {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        let drops = Rc::new(Cell::new(0usize));
+        let mut sb = LuaSandbox::create(256 * 1024, ONE_BILLION).expect("create");
+        let d = drops.clone();
+        sb.register("hog", move |ctx| {
+            let _guard = DropCount(d.clone());
+            let _heap = vec![0u8; 4096];
+            let chunk = vec![b'x'; 1024];
+            ctx.push_new_table(0, 0);
+            for i in 1..=i64::MAX {
+                let mut s = chunk.clone();
+                s.extend_from_slice(&i64::to_le_bytes(i));
+                ctx.push_string(&s);
+                ctx.raw_seti(-2, i);
+            }
+            Ok(1)
+        })
+        .unwrap();
+        for round in 1..=3 {
+            let err = sb.run("hog()").unwrap_err();
+            assert!(matches!(err, Error::MemoryDuringRun), "got {err:?}");
+            assert_eq!(drops.get(), round, "guard must drop on every refused call");
+        }
+        sb.run("local x = 1").expect("sandbox usable after a refused push");
     }
 
     #[test]

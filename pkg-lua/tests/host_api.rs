@@ -447,3 +447,49 @@ fn mid_iteration_validation_failure_leaves_the_sandbox_usable() {
     assert_eq!(host.borrow().packages.len(), 1);
 }
 
+
+#[test]
+fn deps_tables_are_read_raw_so_no_metamethod_runs() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+    sb.open_safe_stdlib().expect("open_safe_stdlib");
+    sb.install_host_api(host.clone()).expect("install_host_api");
+    sb.run(
+        "local boom = {__index = function() error('boom') end}\n\
+         for _ = 1, 100 do\n\
+           emit_package('n', {'/a'}, setmetatable({}, boom))\n\
+           emit_package('m', {}, {requires = setmetatable({}, boom)})\n\
+         end",
+    )
+    .expect("an __index on deps is never consulted");
+    let h = host.borrow();
+    assert_eq!(h.packages.len(), 200);
+    assert!(h.packages.iter().all(|(_, _, deps)| *deps == Deps::default()));
+}
+
+#[test]
+fn source_tree_past_the_memory_cap_fails_as_memory_and_recovers() {
+    let big: Vec<FileEntry> = (0..4096)
+        .map(|i| {
+            FileEntry::Symlink(SymlinkEntry {
+                path: format!("/usr/lib/{i:0>200}"),
+                target: "x".repeat(200),
+                uid: 0,
+                gid: 0,
+            })
+        })
+        .collect();
+    let host = Rc::new(RefCell::new(RecordingHost {
+        fixture_tree: big,
+        ..Default::default()
+    }));
+    let mut sb = LuaSandbox::create(256 * 1024, ONE_BILLION).expect("create");
+    sb.install_host_api(host.clone()).expect("install_host_api");
+    for _ in 0..3 {
+        let err = sb.run("local t = source_tree()").unwrap_err();
+        assert!(matches!(err, pkg_lua::Error::MemoryDuringRun), "got {err:?}");
+    }
+    host.borrow_mut().fixture_tree = one_of_each_variant();
+    sb.run("if #source_tree() ~= 3 then (nil)() end")
+        .expect("sandbox usable after a refused source_tree");
+}

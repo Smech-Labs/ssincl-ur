@@ -102,6 +102,9 @@ unsafe extern "C" {
     pub fn lua_close(L: *mut lua_State);
 
     pub fn lua_gettop(L: *mut lua_State) -> c_int;
+    pub fn lua_absindex(L: *mut lua_State, idx: c_int) -> c_int;
+    pub fn lua_checkstack(L: *mut lua_State, n: c_int) -> c_int;
+    pub fn lua_copy(L: *mut lua_State, fromidx: c_int, toidx: c_int);
     pub fn lua_settop(L: *mut lua_State, idx: c_int);
     pub fn lua_type(L: *mut lua_State, idx: c_int) -> c_int;
     pub fn lua_tointegerx(L: *mut lua_State, idx: c_int, isnum: *mut c_int) -> lua_Integer;
@@ -142,6 +145,7 @@ unsafe extern "C" {
         k: Option<lua_KFunction>,
     );
     pub fn lua_rawseti(L: *mut lua_State, idx: c_int, n: lua_Integer);
+    pub fn lua_rawset(L: *mut lua_State, idx: c_int);
     pub fn lua_error(L: *mut lua_State) -> c_int;
 
     pub fn luaL_requiref(

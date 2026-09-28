@@ -202,7 +202,7 @@ fn require_path_list(
 /// `{ requires = {...}, provides = {...}, conflicts = {...} }`. A
 /// missing argument (`nil` / not provided) treats every section as
 /// empty; a present non-table-shaped section is a runtime error.
-fn require_deps(ctx: &LuaContext<'_>, idx: i32) -> Result<Deps, String> {
+fn require_deps(ctx: &mut LuaContext<'_>, idx: i32) -> Result<Deps, String> {
     let state = ctx.state_ptr();
     let ty = unsafe { sys::lua_type(state, idx) };
     if ty == sys::LUA_TNIL || ty == sys::LUA_TNONE {
@@ -238,18 +238,16 @@ fn in_package_namespace<V>(map: BTreeMap<String, V>) -> BTreeMap<Capability, V> 
 /// `BTreeMap<String, String>` (string keys, string values). Missing
 /// or nil yields `None`; wrong shape raises a lua error.
 fn read_string_map_field(
-    ctx: &LuaContext<'_>,
+    ctx: &mut LuaContext<'_>,
     table_idx: i32,
     field: &std::ffi::CStr,
 ) -> Result<Option<BTreeMap<String, String>>, String> {
     let state = ctx.state_ptr();
+    // Raw: an `__index` metamethod would run script code, and a lua
+    // error from it would longjmp past this frame.
+    let ty = ctx.raw_get_field(table_idx, field);
+    ctx.reserve(3);
     unsafe {
-        // `lua_getfield` reads from `table_idx` and pushes the result
-        // onto the top of the stack; from there the iteration math
-        // (`-2` for the subtable, `pop_n(1)` to drop it) is relative
-        // to the new top, so `table_idx`'s absolute-vs-relative form
-        // is immaterial.
-        let ty = sys::lua_getfield(state, table_idx, field.as_ptr());
         if ty == sys::LUA_TNIL {
             pop_n(state, 1);
             return Ok(None);
@@ -285,16 +283,14 @@ fn read_string_map_field(
 /// whose values can be anything (currently `ProvideAttrs` is empty;
 /// we ignore the values).
 fn read_provide_map_field(
-    ctx: &LuaContext<'_>,
+    ctx: &mut LuaContext<'_>,
     table_idx: i32,
     field: &std::ffi::CStr,
 ) -> Result<Option<BTreeMap<String, ProvideAttrs>>, String> {
     let state = ctx.state_ptr();
+    let ty = ctx.raw_get_field(table_idx, field);
+    ctx.reserve(3);
     unsafe {
-        // See `read_string_map_field` for why `table_idx` is passed
-        // directly: `lua_getfield` is index-agnostic and the
-        // subsequent iteration is purely top-relative.
-        let ty = sys::lua_getfield(state, table_idx, field.as_ptr());
         if ty == sys::LUA_TNIL {
             pop_n(state, 1);
             return Ok(None);
@@ -351,10 +347,3 @@ fn is_table_at(ctx: &LuaContext<'_>, idx: i32) -> bool {
 unsafe fn pop_n(l: *mut sys::lua_State, n: c_int) {
     unsafe { sys::lua_settop(l, sys::lua_gettop(l) - n) };
 }
-
-// No `lua_error_with` here by design. `lua_error` longjmps back to
-// `lua_pcall`, resetting the stack pointer past every intervening frame
-// without running Rust destructors -- and past `catch_unwind`'s frame,
-// which its guarantee explicitly does not extend to. Marshalling helpers
-// return `Err(String)` and only `sandbox::trampoline`, the one frame
-// adjacent to the C caller, raises it.
