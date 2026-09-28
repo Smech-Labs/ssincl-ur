@@ -181,7 +181,9 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
   `<path>.tmp.<pid>`, fsync, rename, parent-dir fsync) before the
   TUF roll, and `timestamp.json` is renamed last.
 - **Pass-1 checks run before any write.** Payload must hash to
-  `claimed_sha256` (`PayloadShaMismatch`); an existing `data/` blob
+  `claimed_sha256` (`PayloadShaMismatch`); the manifest must parse
+  (`Manifest`) and name the item's package and payload (`Rejected`), a
+  sanity check since both come from one builder; an existing `data/` blob
   must hash to its sha (`DataBlobShaMismatch`); a divergent same-path
   `pkg-meta`, on disk or earlier in the same layer, returns `Rejected`
   and writes nothing. Pass 2 hashes the payload again as it copies it,
