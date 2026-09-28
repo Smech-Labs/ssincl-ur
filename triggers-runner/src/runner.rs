@@ -253,17 +253,12 @@ impl Runner {
         let name = result_name(&rule.name, inv);
         let cmd = match self.build_command(rule, inv) {
             Ok(cmd) => cmd,
-            Err(e) => return escape_result(name, static_argv(rule), e, start),
+            Err(e) => return result(name, static_argv(rule), ExecStatus::Error(e), start),
         };
-        let argv = {
-            let mut v = Vec::with_capacity(1 + cmd.args.len());
-            v.push(cmd.program.display().to_string());
-            v.extend(cmd.args.iter().cloned());
-            v
-        };
+        let argv = argv(cmd.program.display(), &cmd.args);
         let installed = match self.resolve(&cmd.program) {
             Ok((_, exists)) => exists,
-            Err(e) => return escape_result(name, argv, e, start),
+            Err(e) => return result(name, argv, ExecStatus::Error(e), start),
         };
         if !installed {
             return result(
@@ -276,7 +271,7 @@ impl Runner {
         let (status, stdout, stderr) = if self.confined() {
             let spec = match self.build_spec(rule) {
                 Ok(spec) => spec,
-                Err(e) => return escape_result(name, argv, e, start),
+                Err(e) => return result(name, argv, ExecStatus::Error(e), start),
             };
             match spawn_command(spec, cmd) {
                 Ok(o) => {
@@ -398,7 +393,7 @@ impl Runner {
         for extra in &inv.extra_args {
             match extra {
                 ExtraArg::Path(p) => {
-                    args.push(self.canonical_path(p)?.to_string_lossy().into_owned())
+                    args.push(self.canonical(&p.to_string_lossy())?.to_string_lossy().into_owned())
                 }
                 ExtraArg::Literal(s) => args.push(s.clone()),
             }
@@ -503,10 +498,6 @@ impl Runner {
         Ok(cleaned)
     }
 
-    fn canonical_path(&self, p: &Path) -> Result<PathBuf, ExecError> {
-        self.canonical(&p.to_string_lossy())
-    }
-
     /// A static arg starting with `/` is a path and gets `canonical`'s check;
     /// anything else is a flag or subcommand.
     fn canonical_arg(&self, arg: &str) -> Result<String, ExecError> {
@@ -542,10 +533,6 @@ fn is_under_bind(p: &Path) -> bool {
     }
 }
 
-fn escape_result(name: String, argv: Vec<String>, e: ExecError, start: Instant) -> TriggerResult {
-    result(name, argv, ExecStatus::Error(e), start)
-}
-
 fn result(name: String, argv: Vec<String>, status: ExecStatus, start: Instant) -> TriggerResult {
     TriggerResult {
         rule_name: name,
@@ -560,10 +547,11 @@ fn result(name: String, argv: Vec<String>, status: ExecStatus, start: Instant) -
 /// The rule's command as written, for outcomes recorded before a real one
 /// was built.
 fn static_argv(rule: &TriggerRule) -> Vec<String> {
-    let mut v = Vec::with_capacity(1 + rule.command.args.len());
-    v.push(rule.command.program.clone());
-    v.extend(rule.command.args.iter().cloned());
-    v
+    argv(&rule.command.program, &rule.command.args)
+}
+
+fn argv(program: impl std::fmt::Display, args: &[String]) -> Vec<String> {
+    std::iter::once(program.to_string()).chain(args.iter().cloned()).collect()
 }
 
 fn push_or_upgrade(fs: &mut Vec<FsRule>, path: PathBuf, access: FsAccess) {
