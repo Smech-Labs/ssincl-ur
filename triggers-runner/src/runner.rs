@@ -1062,17 +1062,7 @@ mod tests {
 
     #[test]
     fn build_command_rejects_parent_in_derived_path() {
-        use std::time::Duration;
-        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
-
-        let rule = TriggerRule {
-            name: "install-info".to_string(),
-            watch: vec![PathPattern::new("/usr/share/info/**")],
-            command: Command::new("/usr/bin/install-info", vec![]),
-            timeout: Duration::from_secs(5),
-            sandbox: SandboxSpec::default(),
-            priority: Default::default(),
-        };
+        let rule = cmd_rule("install-info", "/usr/bin/install-info", &[]);
         let inv = ParamInvocation {
             extra_args: vec![ExtraArg::Path(PathBuf::from("/usr/share/info/../../etc/shadow"))],
         };
@@ -1173,6 +1163,17 @@ mod tests {
             sandbox: SandboxSpec { read_paths, write_paths },
             priority: Default::default(),
         }
+    }
+
+    fn cmd_rule(name: &str, program: &str, args: &[&str]) -> triggers_core::TriggerRule {
+        let mut r = stage_rule(vec![], vec![]);
+        r.name = name.to_string();
+        r.command = triggers_core::Command::new(program, args.iter().map(|a| a.to_string()).collect());
+        r
+    }
+
+    fn no_extras() -> ParamInvocation {
+        ParamInvocation { extra_args: Vec::new() }
     }
 
     fn stage_dir(tag: &str) -> PathBuf {
@@ -1542,17 +1543,7 @@ mod tests {
 
     #[test]
     fn build_command_appends_derived_path_extras() {
-        use std::time::Duration;
-        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
-
-        let rule = TriggerRule {
-            name: "install-info".to_string(),
-            watch: vec![PathPattern::new("/usr/share/info/**")],
-            command: Command::new("/usr/bin/install-info", vec![]),
-            timeout: Duration::from_secs(5),
-            sandbox: SandboxSpec::default(),
-            priority: Default::default(),
-        };
+        let rule = cmd_rule("install-info", "/usr/bin/install-info", &[]);
         let inv = ParamInvocation {
             extra_args: vec![
                 ExtraArg::Path(PathBuf::from("/usr/share/info/foo.info")),
@@ -1574,17 +1565,7 @@ mod tests {
 
     #[test]
     fn build_command_preserves_static_args_then_appends_literals() {
-        use std::time::Duration;
-        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
-
-        let rule = TriggerRule {
-            name: "semodule".to_string(),
-            watch: vec![PathPattern::new("/usr/share/selinux/packages/*.pp")],
-            command: Command::new("/usr/sbin/semodule", vec!["-i".to_string()]),
-            timeout: Duration::from_secs(5),
-            sandbox: SandboxSpec::default(),
-            priority: Default::default(),
-        };
+        let rule = cmd_rule("semodule", "/usr/sbin/semodule", &["-i"]);
         let inv = ParamInvocation {
             extra_args: vec![
                 ExtraArg::Path(PathBuf::from("/usr/share/selinux/packages/foo.pp")),
@@ -1609,23 +1590,8 @@ mod tests {
     // the re-rooting this replaced would now point outside the view.
     #[test]
     fn prebake_leaves_a_path_baked_into_static_args_alone() {
-        use std::time::Duration;
-        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
-
-        let rule = TriggerRule {
-            name: "update-mime-database".to_string(),
-            watch: vec![PathPattern::new("/usr/share/mime/**")],
-            command: Command::new(
-                "/usr/bin/update-mime-database",
-                vec!["/usr/share/mime".to_string()],
-            ),
-            timeout: Duration::from_secs(5),
-            sandbox: SandboxSpec::default(),
-            priority: Default::default(),
-        };
-        let inv = ParamInvocation {
-            extra_args: Vec::new(),
-        };
+        let rule = cmd_rule("update-mime-database", "/usr/bin/update-mime-database", &["/usr/share/mime"]);
+        let inv = no_extras();
         let runner = open(RunMode::Prebake, Path::new("/stage"));
         let cmd = runner.build_command(&rule, &inv).unwrap();
         assert_eq!(cmd.program, PathBuf::from("/usr/bin/update-mime-database"));
@@ -1634,27 +1600,12 @@ mod tests {
 
     #[test]
     fn online_mode_leaves_a_static_path_arg_alone() {
-        use std::time::Duration;
-        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
-
-        let rule = TriggerRule {
-            name: "glib-compile-schemas".to_string(),
-            watch: vec![PathPattern::new("/usr/share/glib-2.0/schemas/**")],
-            command: Command::new(
-                "/usr/bin/glib-compile-schemas",
-                vec!["/usr/share/glib-2.0/schemas".to_string()],
-            ),
-            timeout: Duration::from_secs(5),
-            sandbox: SandboxSpec::default(),
-            priority: Default::default(),
-        };
+        let rule = cmd_rule("glib-compile-schemas", "/usr/bin/glib-compile-schemas", &["/usr/share/glib-2.0/schemas"]);
         let runner = open(RunMode::Online, Path::new("/"));
         let cmd = runner
             .build_command(
                 &rule,
-                &ParamInvocation {
-                    extra_args: Vec::new(),
-                },
+                &no_extras(),
             )
             .unwrap();
         assert_eq!(cmd.args, vec!["/usr/share/glib-2.0/schemas".to_string()]);
@@ -1664,31 +1615,12 @@ mod tests {
     // corrupt the invocation.
     #[test]
     fn static_args_that_are_not_paths_pass_through_untouched() {
-        use std::time::Duration;
-        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
-
-        let rule = TriggerRule {
-            name: "systemctl-preset".to_string(),
-            watch: vec![PathPattern::new("/usr/lib/systemd/system/**")],
-            command: Command::new(
-                "/usr/bin/systemctl",
-                vec![
-                    "preset-all".to_string(),
-                    "--preset-mode=enable-only".to_string(),
-                    "-q".to_string(),
-                ],
-            ),
-            timeout: Duration::from_secs(5),
-            sandbox: SandboxSpec::default(),
-            priority: Default::default(),
-        };
+        let rule = cmd_rule("systemctl-preset", "/usr/bin/systemctl", &["preset-all", "--preset-mode=enable-only", "-q"]);
         let runner = open(RunMode::Prebake, Path::new("/stage"));
         let cmd = runner
             .build_command(
                 &rule,
-                &ParamInvocation {
-                    extra_args: Vec::new(),
-                },
+                &no_extras(),
             )
             .unwrap();
         assert_eq!(
@@ -1704,24 +1636,12 @@ mod tests {
     // Static args go through the same escape guard as every other path.
     #[test]
     fn a_static_arg_that_escapes_the_root_is_rejected() {
-        use std::time::Duration;
-        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
-
-        let rule = TriggerRule {
-            name: "evil".to_string(),
-            watch: vec![PathPattern::new("/usr/share/mime/**")],
-            command: Command::new("/usr/bin/tool", vec!["/usr/../../etc/shadow".to_string()]),
-            timeout: Duration::from_secs(5),
-            sandbox: SandboxSpec::default(),
-            priority: Default::default(),
-        };
+        let rule = cmd_rule("evil", "/usr/bin/tool", &["/usr/../../etc/shadow"]);
         let runner = open(RunMode::Prebake, Path::new("/stage"));
         let err = runner
             .build_command(
                 &rule,
-                &ParamInvocation {
-                    extra_args: Vec::new(),
-                },
+                &no_extras(),
             )
             .unwrap_err();
         assert!(matches!(err, ExecError::PathEscape(_)), "got {err:?}");
@@ -1733,9 +1653,7 @@ mod tests {
     #[test]
     fn the_whole_default_ruleset_validates_inside_the_bound_view() {
         let runner = open(RunMode::Prebake, Path::new("/stage"));
-        let inv = ParamInvocation {
-            extra_args: Vec::new(),
-        };
+        let inv = no_extras();
         let mut path_args = 0;
         for rule in triggers_core::default_ruleset() {
             let cmd = runner
