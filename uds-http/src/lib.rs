@@ -19,6 +19,8 @@ mod activation;
 mod client;
 pub mod cli;
 mod error;
+#[cfg(feature = "fuzz")]
+pub mod fuzz;
 mod server;
 mod sse;
 

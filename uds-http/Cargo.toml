@@ -14,3 +14,8 @@ tiny_http = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[features]
+# Byte-slice entry points for the test-fuzz harnesses; never enabled in
+# a shipped build.
+fuzz = []
