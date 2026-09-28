@@ -2,9 +2,10 @@
 
 //! Hand-bound lua-5.4 sandbox for Ur Project autobuilder escape hatches.
 //!
-//! `pkg-lua` is the Lua sandbox used by `autobuilder-core` and the
-//! `autobuilder-probe-*` family for edge-case build recipes that fall
-//! outside what a probe can express declaratively. The crate is a thin,
+//! `pkg-lua` is the Lua sandbox behind recipe-supplied Lua:
+//! `autobuilder-core` (classify-time `overrides.lua`), `pkg-build`
+//! (`Phase::Lua`) and `version-line` (version snippets), covering the
+//! edge cases a probe cannot express declaratively. The crate is a thin,
 //! auditable Rust wrapper over a vendored lua-5.4 C library; it does
 //! not use `mlua`. The sandbox triad is: a memory cap enforced via
 //! `lua_setallocf`, an instruction cap enforced via a debug hook, and
@@ -22,8 +23,8 @@
 //! three modules. `sys` holds the hand-written `extern "C"`
 //! declarations against the vendored lua-5.4 ABI. `sandbox` calls
 //! into `sys` from a small, audited surface (the allocator, the
-//! instruction hook, the trampoline, and `Drop` for the state
-//! handle). `host_api` calls into `sys` from its marshalling
+//! instruction hook, the trampoline and its protected-call thunks,
+//! the `setmetatable` shim, and `Drop` for the state handle). `host_api` calls into `sys` from its marshalling
 //! helpers, which read argument tables off the lua stack directly
 //! rather than through the safe `LuaContext` accessors.
 //!
