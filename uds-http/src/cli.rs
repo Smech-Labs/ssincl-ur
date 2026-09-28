@@ -99,13 +99,27 @@ mod tests {
 
     #[test]
     fn api_main_version_help_unknown_skip_serve() {
-        for cmd in [vec!["version"], vec!["--help"], vec![], vec!["bogus"]] {
+        let usage_error = ExitCode::from(2);
+        for (cmd, want) in [
+            (vec!["version"], ExitCode::SUCCESS),
+            (vec!["--help"], ExitCode::SUCCESS),
+            (vec![], ExitCode::SUCCESS),
+            (vec!["bogus"], usage_error),
+        ] {
             let called = Cell::new(false);
-            api_main("b", "1", "u", argv(&cmd), |_| {
+            let got = api_main("b", "1", "u", argv(&cmd), |_| {
                 called.set(true);
-                ExitCode::SUCCESS
+                ExitCode::FAILURE
             });
             assert!(!called.get(), "serve must not run for {cmd:?}");
+            assert_eq!(got, want, "{cmd:?}");
+        }
+    }
+
+    #[test]
+    fn serve_flag_errors_are_usage_errors() {
+        for cmd in [&["/data"][..], &["--root"], &["--nope"]] {
+            assert_eq!(parse_serve_flags("b", "u", argv(cmd)), Err(ExitCode::from(2)), "{cmd:?}");
         }
     }
 
@@ -121,21 +135,6 @@ mod tests {
         let f = parse_serve_flags("b", "u", argv(&[])).unwrap();
         assert_eq!(f, ServeFlags::default());
         assert_eq!(f.layout(), deploy_env::Layout::system());
-    }
-
-    #[test]
-    fn a_bare_positional_is_refused_not_silently_taken_as_a_root() {
-        assert!(parse_serve_flags("b", "u", argv(&["/data"])).is_err());
-    }
-
-    #[test]
-    fn root_without_a_value_is_refused() {
-        assert!(parse_serve_flags("b", "u", argv(&["--root"])).is_err());
-    }
-
-    #[test]
-    fn parse_serve_flags_rejects_unknown_flag() {
-        assert!(parse_serve_flags("b", "u", argv(&["--nope"])).is_err());
     }
 
     #[test]
