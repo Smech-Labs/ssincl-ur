@@ -66,46 +66,38 @@ pub(crate) fn derive(
 ) -> Option<Vec<ParamInvocation>> {
     match rule_name {
         "depmod" => depmod_kernels(matched),
-        "systemd-sysusers" => Some(config_names(matched, "/usr/lib/sysusers.d")),
-        "systemd-tmpfiles" => Some(config_names(matched, "/usr/lib/tmpfiles.d")),
+        "systemd-sysusers" => Some(names_in(matched, "/usr/lib/sysusers.d", &[".conf"])),
+        "systemd-tmpfiles" => Some(names_in(matched, "/usr/lib/tmpfiles.d", &[".conf"])),
         "gtk-update-icon-cache" => Some(gtk_themes(matched, root)),
         "semodule" => Some(one_per_file(matched, &[])),
         "install-info" => Some(one_per_file(
             matched,
             &[ExtraArg::Path(PathBuf::from("/usr/share/info/dir"))],
         )),
-        "systemctl-preset" => Some(systemd_units(matched)),
+        "systemctl-preset" => Some(names_in(matched, UNIT_DIR, UNIT_SUFFIXES)),
         "dconf-update" => Some(dconf_dbdir(matched)),
         _ => None,
     }
 }
 
-/// One fire naming every config file the transaction installed into `dir`:
-/// `systemd-sysusers a.conf b.conf`, `systemd-tmpfiles --create a.conf`.
+/// One fire naming every file the transaction installed directly in `dir`
+/// with one of `suffixes`: `systemd-sysusers a.conf b.conf`, `systemctl
+/// preset a.service b.socket`. The tools take names and look them up along
+/// their own search path, so `ExtraArg::Literal`.
 ///
-/// Names, not paths, so `ExtraArg::Literal`: both tools take a config *name*
-/// and look it up along their own search path, and a re-rooted path would name
-/// a file outside the tree they are operating on. Only `.conf` files sitting
-/// directly in the directory count -- systemd loads nothing else from there.
-///
-/// Sorted (a `BTreeSet`), which is load-bearing for prebake: uids for fileless
-/// accounts are allocated dynamically, so a stable processing order is what
-/// makes a composed image's `/etc/passwd` byte-reproducible.
-fn config_names(matched: &[&Path], dir: &str) -> Vec<ParamInvocation> {
+/// Only direct children count: `foo.target.wants/bar.service` is an
+/// enablement link to a unit the package may not own, and `foo.service.d/`
+/// holds drop-ins. Sorted, which is load-bearing for prebake: sysusers
+/// allocates uids in processing order, and `/etc/passwd` must reproduce.
+fn names_in(matched: &[&Path], dir: &str, suffixes: &[&str]) -> Vec<ParamInvocation> {
     let dir = Path::new(dir);
-    let mut names: BTreeSet<String> = BTreeSet::new();
-    for p in matched {
-        if p.parent() != Some(dir) {
-            continue;
-        }
-        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !name.ends_with(".conf") {
-            continue;
-        }
-        names.insert(name.to_string());
-    }
+    let names: BTreeSet<String> = matched
+        .iter()
+        .filter(|p| p.parent() == Some(dir))
+        .filter_map(|p| p.file_name()?.to_str())
+        .filter(|n| suffixes.iter().any(|s| n.ends_with(s)))
+        .map(str::to_owned)
+        .collect();
     if names.is_empty() {
         return Vec::new();
     }
@@ -169,41 +161,6 @@ const UNIT_SUFFIXES: &[&str] = &[
     ".slice",
 ];
 
-/// One fire naming every unit the transaction installed.
-///
-/// A single invocation rather than one per unit: `systemctl preset`
-/// takes a list, and one call means one round trip to the manager and
-/// one enablement pass instead of N.
-///
-/// Only files sitting *directly* in the unit directory count. Everything
-/// beneath it is something else -- `foo.target.wants/bar.service` is an
-/// enablement symlink (presetting it would name a unit the package does
-/// not own), and `foo.service.d/override.conf` is a drop-in, not a unit.
-/// Names, not paths, so `ExtraArg::Literal`: `systemctl` wants a unit
-/// name and would read a re-rooted path as a file to load.
-fn systemd_units(matched: &[&Path]) -> Vec<ParamInvocation> {
-    let dir = Path::new(UNIT_DIR);
-    let mut names: BTreeSet<String> = BTreeSet::new();
-    for p in matched {
-        if p.parent() != Some(dir) {
-            continue;
-        }
-        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !UNIT_SUFFIXES.iter().any(|s| name.ends_with(s)) {
-            continue;
-        }
-        names.insert(name.to_string());
-    }
-    if names.is_empty() {
-        return Vec::new();
-    }
-    vec![ParamInvocation {
-        extra_args: names.into_iter().map(ExtraArg::Literal).collect(),
-    }]
-}
-
 /// One fire per unique directory beneath `/usr/share/icons` that carries
 /// an `index.theme`.
 ///
@@ -228,16 +185,14 @@ fn gtk_themes(matched: &[&Path], root: &Path) -> Vec<ParamInvocation> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
     for p in matched {
-        let suffix = match p.strip_prefix(icons_root) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        let theme = match suffix.iter().next() {
-            Some(t) => match t.to_str() {
-                Some(s) => s.to_string(),
-                None => continue,
-            },
-            None => continue,
+        let Some(theme) = p
+            .strip_prefix(icons_root)
+            .ok()
+            .and_then(|s| s.iter().next())
+            .and_then(|t| t.to_str())
+            .map(str::to_owned)
+        else {
+            continue;
         };
         if !seen.insert(theme.clone()) {
             continue;
