@@ -185,6 +185,15 @@ mod tests {
         );
     }
 
+    // The grace is a wait, not a cutoff: output that lands after the child
+    // exits but inside it is kept.
+    #[test]
+    fn output_arriving_within_the_grace_is_kept() {
+        let (st, out, _) = sh("(sleep 0.3; echo late) & exit 0", Duration::from_secs(10));
+        assert_eq!(st.code, Some(0));
+        assert_eq!(out, b"late\n");
+    }
+
     #[test]
     fn output_larger_than_a_pipe_buffer_does_not_deadlock() {
         let (st, out, _) = sh("exec /usr/bin/yes hello | head -c 200000", Duration::from_secs(30));

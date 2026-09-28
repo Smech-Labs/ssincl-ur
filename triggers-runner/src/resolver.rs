@@ -303,6 +303,13 @@ mod tests {
     // modules.dep and friends sit directly in the version dir. They are
     // depmod's own output, and carry no version component of their own.
     #[test]
+    fn depmod_counts_a_file_directly_in_the_version_dir() {
+        let a = p("/usr/lib/modules/7.1.5-stable/modules.order");
+        let out = derive("depmod", &[&a], no_root()).unwrap();
+        assert_eq!(out[0].extra_args, vec![ExtraArg::Literal("7.1.5-stable".into())]);
+    }
+
+    #[test]
     fn depmod_ignores_paths_with_no_version_component() {
         let bare = p("/usr/lib/modules/modules.builtin");
         assert!(derive("depmod", &[&bare], no_root()).is_none());

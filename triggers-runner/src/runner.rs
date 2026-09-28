@@ -217,9 +217,7 @@ impl Runner {
                 .filter(|p| std::fs::symlink_metadata(self.staged(p)).is_ok())
                 .collect();
             let derived = match resolver::derive(&rule.name, &present, &self.root) {
-                None if present.len() < matched.len() => {
-                    resolver::derive(&rule.name, &matched, &self.root).map(|_| Vec::new())
-                }
+                None => resolver::derive(&rule.name, &matched, &self.root).map(|_| Vec::new()),
                 d => d,
             };
             match derived {
@@ -514,10 +512,7 @@ impl Runner {
 }
 
 pub(crate) fn staged(root: &Path, canonical: &Path) -> PathBuf {
-    match canonical.strip_prefix("/") {
-        Ok(rel) if !rel.as_os_str().is_empty() => root.join(rel),
-        _ => root.to_path_buf(),
-    }
+    root.join(canonical.strip_prefix("/").unwrap_or(canonical))
 }
 
 /// Whether a canonical path lands in one of the bound subtrees. `/usr`
@@ -802,6 +797,24 @@ mod tests {
     }
 
     #[test]
+    fn a_chain_of_max_links_still_resolves() {
+        let stage = stage_dir("linkchain");
+        std::fs::create_dir_all(stage.join("usr/target")).unwrap();
+        std::os::unix::fs::symlink("target", stage.join("usr/l0")).unwrap();
+        for n in 1..40 {
+            std::os::unix::fs::symlink(format!("l{}", n - 1), stage.join(format!("usr/l{n}"))).unwrap();
+        }
+        let r = open(RunMode::Prebake, &stage);
+        assert_eq!(
+            r.resolve(Path::new("/usr/l39")).unwrap(),
+            (PathBuf::from("/usr/target"), true)
+        );
+        std::os::unix::fs::symlink("l39", stage.join("usr/l40")).unwrap();
+        assert!(r.resolve(Path::new("/usr/l40")).is_err());
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
     fn a_link_loop_is_refused_not_followed_forever() {
         let stage = stage_dir("linkloop");
         std::os::unix::fs::symlink("b", stage.join("usr/a")).unwrap();
@@ -937,6 +950,15 @@ mod tests {
             ExecError::SysrootIncomplete("/stage/usr".to_string()).to_string(),
             "staged tree cannot be presented as /: /stage/usr"
         );
+    }
+
+    #[test]
+    fn only_a_run_that_did_not_succeed_is_a_failure() {
+        assert!(ExecStatus::NonZero(1).is_failure());
+        assert!(ExecStatus::TimedOut.is_failure());
+        assert!(ExecStatus::Error(ExecError::NoExitInfo).is_failure());
+        assert!(!ExecStatus::Success.is_failure());
+        assert!(!ExecStatus::Skipped("n/a".into()).is_failure());
     }
 
     #[test]
@@ -1182,11 +1204,12 @@ mod tests {
             // Reported, not dropped -- the outcome says it was considered
             // and deliberately not run, which a missing entry cannot.
             assert_eq!(out.len(), 1, "{name} should still report");
-            assert!(
-                matches!(out[0].status, ExecStatus::Skipped(_)),
+            assert_eq!(
+                out[0].status,
+                ExecStatus::Skipped("online-only rule, not run offline".into()),
                 "{name} should not fire offline"
             );
-            assert!(out[0].stdout.is_empty(), "{name} must not have executed");
+            assert_eq!(out[0].argv, vec!["/usr/bin/true".to_string()], "{name}");
         }
 
         // The same rule still runs where the live state it addresses exists.
@@ -1195,7 +1218,9 @@ mod tests {
         let mut rule = stage_rule(vec![], vec![]);
         rule.name = "systemctl-daemon-reload".to_string();
         let mut online = open(RunMode::Online, Path::new("/"));
-        assert_eq!(online.run(&[&rule]).len(), 1);
+        let out = online.run(&[&rule]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].status, ExecStatus::Success);
         let _ = std::fs::remove_dir_all(&stage);
     }
 
@@ -1321,6 +1346,12 @@ mod tests {
         open(RunMode::Prebake, &stage).run(&[&rule]);
 
         assert_eq!(before, (mtime(&above_path), mtime(&outside.join("font"))));
+
+        std::fs::remove_file(stage.join("usr/share/fonts")).unwrap();
+        std::fs::create_dir_all(stage.join("usr/share/fonts")).unwrap();
+        std::fs::write(stage.join("usr/share/fonts/a.ttf"), b"x").unwrap();
+        open(RunMode::Prebake, &stage).run(&[&rule]);
+        assert_eq!(mtime(&stage.join("usr/share/fonts/a.ttf")), pinned());
         let _ = std::fs::remove_file(&above_path);
         let _ = std::fs::remove_dir_all(&stage);
         let _ = std::fs::remove_dir_all(&outside);
