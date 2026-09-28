@@ -871,6 +871,13 @@ mod tests {
     }
 
     #[test]
+    fn memory_cap_during_load_is_memory_during_run() {
+        let mut sb = LuaSandbox::create(16 * 1024, ONE_BILLION).expect("create");
+        let err = sb.run(&format!("local s = '{}'", "x".repeat(64 * 1024))).unwrap_err();
+        assert!(matches!(err, Error::MemoryDuringRun), "got {err:?}");
+    }
+
+    #[test]
     fn instruction_cap_aborts_infinite_loop() {
         let mut sb = LuaSandbox::create(ONE_MIB, 10_000).expect("create");
         let err = sb.run("while true do end").unwrap_err();
@@ -1069,43 +1076,46 @@ mod tests {
 
     #[test]
     fn register_under_memory_pressure_returns_error_rather_than_aborting() {
-        // Drain almost all of the memory cap, then call register.
-        // Without the pcall-protected bootstrap, the lua_setglobal
-        // allocation inside register would fire lua's default panic
-        // handler (abort()) once the cap was hit. With it, register
-        // returns Err cleanly. The load-bearing assertion is that
-        // this test simply RUNS TO COMPLETION (no SIGABRT) -- the
-        // exact pressure point varies with lua's heap layout, so we
-        // accept any reasonable terminating outcome.
+        // Without the pcall-protected bootstrap, the allocations inside
+        // register would fire lua's default panic handler (abort()) once
+        // the cap was hit.
+        use std::rc::Rc;
+        struct DropFlag(Rc<Cell<bool>>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+
         let mut sb = LuaSandbox::create(32 * 1024, ONE_BILLION).expect("create");
-        // Run a script that allocates a big string to consume most of
-        // the cap. Whatever survives in lua's heap after settop is
-        // the leftover budget.
-        let _ = sb.run(
-            "local big = string.rep and string.rep('x', 20000) \
-                              or ('x'):rep(20000) \
-                              or ('xxxxxxxxxx'):rep(2000)",
-        );
-        // string isn't open by default, so above falls back to nil
-        // calls; the script errors out. That itself proves no abort.
-        // Now hammer register until the cap fires or we cap out at a
-        // high count.
-        let mut ok = 0usize;
-        let mut last_err: Option<Error> = None;
+        let mut kept = Vec::new();
+        let mut refused = None;
         for i in 0..2000 {
-            let name = format!("f{i}");
-            match sb.register(&name, |_ctx| Ok(0)) {
-                Ok(()) => ok += 1,
+            let flag = Rc::new(Cell::new(false));
+            let held = DropFlag(flag.clone());
+            match sb.register(&format!("f{i}"), move |_ctx| {
+                let _ = &held;
+                Ok(0)
+            }) {
+                Ok(()) => kept.push(flag),
                 Err(e) => {
-                    last_err = Some(e);
+                    refused = Some((e, flag));
                     break;
                 }
             }
         }
-        // Either every register succeeded (the cap was not tight
-        // enough) or some Err appeared -- both are fine; what
-        // matters is no SIGABRT.
-        eprintln!("registered {ok} closures, terminating err = {last_err:?}");
+        let (err, flag) = refused.expect("2000 closures must not fit in 32 KiB");
+        assert!(matches!(err, Error::Memory), "got {err:?}");
+        assert!(flag.get(), "a refused closure is reclaimed at once, not at teardown");
+        assert!(kept.iter().all(|f| !f.get()), "registered closures live until teardown");
+
+        let after = sb.run("local x = 1");
+        assert!(
+            matches!(after, Ok(()) | Err(Error::MemoryDuringRun)),
+            "got {after:?}"
+        );
+        drop(sb);
+        assert!(kept.iter().all(|f| f.get()));
     }
 
     #[test]
