@@ -172,3 +172,23 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_tar::read_bundle_with on .pkgtar bytes (zstd, tar, pkg-meta TOML, TUF JSON) under fuzz-sized caps."
+
+[[harness]]
+id              = "uds-http-response-parse"
+crate           = "harnesses/uds-http-response-parse"
+target          = "response_parse"
+seed_corpus     = "harnesses/uds-http-response-parse/seed_corpus/response_parse"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "uds_http::fuzz::response on raw HTTP/1.1 response bytes: head, Content-Length/chunked/until-EOF framing, trailers."
+
+[[harness]]
+id              = "uds-http-sse-parse"
+crate           = "harnesses/uds-http-sse-parse"
+target          = "sse_parse"
+seed_corpus     = "harnesses/uds-http-sse-parse/seed_corpus/sse_parse"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "uds_http::fuzz::sse_events on event-stream bytes, one frame vs two chunks must agree."

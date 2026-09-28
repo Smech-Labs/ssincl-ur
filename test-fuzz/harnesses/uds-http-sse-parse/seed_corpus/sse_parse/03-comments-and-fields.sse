@@ -1,0 +1,6 @@
+: ping
+
+event: state
+id: 7
+data: payload
+
