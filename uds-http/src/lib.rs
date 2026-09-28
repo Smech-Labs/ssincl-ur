@@ -15,7 +15,7 @@
 // `#[allow]` is in `activation`, with its safety argument.
 #![deny(unsafe_code)]
 
-pub mod activation;
+mod activation;
 mod client;
 pub mod cli;
 mod error;
