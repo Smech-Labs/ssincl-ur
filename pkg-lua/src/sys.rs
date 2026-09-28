@@ -131,6 +131,16 @@ unsafe extern "C" {
     pub fn lua_createtable(L: *mut lua_State, narr: c_int, nrec: c_int);
     pub fn lua_setfield(L: *mut lua_State, idx: c_int, k: *const c_char);
     pub fn lua_getfield(L: *mut lua_State, idx: c_int, k: *const c_char) -> c_int;
+    pub fn lua_getglobal(L: *mut lua_State, name: *const c_char) -> c_int;
+    pub fn lua_rawget(L: *mut lua_State, idx: c_int) -> c_int;
+    pub fn lua_pushvalue(L: *mut lua_State, idx: c_int);
+    pub fn lua_callk(
+        L: *mut lua_State,
+        nargs: c_int,
+        nresults: c_int,
+        ctx: lua_KContext,
+        k: Option<lua_KFunction>,
+    );
     pub fn lua_rawseti(L: *mut lua_State, idx: c_int, n: lua_Integer);
     pub fn lua_error(L: *mut lua_State) -> c_int;
 
@@ -170,6 +180,11 @@ pub unsafe fn lua_pcall(
     msgh: c_int,
 ) -> c_int {
     unsafe { lua_pcallk(L, nargs, nresults, msgh, 0, None) }
+}
+
+#[inline]
+pub unsafe fn lua_call(L: *mut lua_State, nargs: c_int, nresults: c_int) {
+    unsafe { lua_callk(L, nargs, nresults, 0, None) };
 }
 
 #[inline]

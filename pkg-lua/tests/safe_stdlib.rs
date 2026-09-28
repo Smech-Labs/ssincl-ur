@@ -215,3 +215,88 @@ fn opening_the_stdlib_is_idempotent_within_a_sandbox() {
     sb.open_safe_stdlib().expect("second open should be a no-op");
     sb.run("assert(string.upper('hi') == 'HI')").unwrap();
 }
+
+// ---- cap escapes through C-side execution ------------------------
+
+/// Run `script` in a fresh safe sandbox on its own thread and return
+/// the result once the sandbox has also been dropped. Panics if either
+/// takes longer than 5 s: the shapes under test hang forever on a
+/// regression rather than failing.
+fn run_with_watchdog(instruction_cap: u64, script: &'static str) -> Result<(), Error> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut sb = LuaSandbox::create(ONE_MIB, instruction_cap).expect("create");
+        sb.open_safe_stdlib().expect("open_safe_stdlib");
+        let result = sb.run(script);
+        drop(sb);
+        let _ = tx.send(result);
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap_or_else(|_| panic!("run or drop hung past 5 s: {script}"))
+}
+
+#[test]
+fn setmetatable_refuses_a_gc_function() {
+    let err = run_with_watchdog(100_000, "setmetatable({}, {__gc = function() end})").unwrap_err();
+    assert!(matches!(err, Error::Runtime), "got {err:?}");
+}
+
+#[test]
+fn setmetatable_refuses_any_non_nil_gc_field() {
+    let err = run_with_watchdog(100_000, "setmetatable({}, {__gc = true})").unwrap_err();
+    assert!(matches!(err, Error::Runtime), "got {err:?}");
+}
+
+#[test]
+fn gc_added_after_setmetatable_never_runs() {
+    run_with_watchdog(
+        100_000,
+        "local mt = {}\n\
+         setmetatable({}, mt)\n\
+         mt.__gc = function() while true do end end\n\
+         collectgarbage()",
+    )
+    .expect("a late __gc is never registered for finalization");
+}
+
+#[test]
+fn a_global_held_across_teardown_cannot_hang_drop() {
+    let result = run_with_watchdog(
+        100_000,
+        "G = setmetatable({}, {__gc = function() while true do end end})",
+    );
+    assert!(matches!(result, Err(Error::Runtime)), "got {result:?}");
+}
+
+#[test]
+fn setmetatable_still_sets_and_returns_the_table() {
+    run_with_watchdog(
+        100_000,
+        "local t = {}\n\
+         local mt = {__index = function(_, k) return k .. '!' end}\n\
+         assert(setmetatable(t, mt) == t)\n\
+         assert(getmetatable(t) == mt)\n\
+         assert(t.x == 'x!')\n\
+         assert(setmetatable(t, nil) == t and getmetatable(t) == nil)",
+    )
+    .expect("plain setmetatable");
+}
+
+#[test]
+fn setmetatable_keeps_the_base_protection_check() {
+    let err = run_with_watchdog(
+        100_000,
+        "local t = setmetatable({}, {__metatable = 'locked'})\n\
+         setmetatable(t, {})",
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Runtime), "got {err:?}");
+}
+
+#[test]
+fn reopening_the_stdlib_does_not_rewrap_setmetatable() {
+    let mut sb = safe_sandbox();
+    sb.run("F = setmetatable").unwrap();
+    sb.open_safe_stdlib().expect("second open");
+    sb.run("assert(F == setmetatable)").expect("same function after reopening");
+}

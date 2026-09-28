@@ -251,6 +251,10 @@ impl LuaSandbox {
     /// - `print` -- bypasses `emit_warning` as the canonical
     ///   host-mediated output channel.
     ///
+    /// `setmetatable` refuses a metatable with a `__gc` field: lua
+    /// runs finalizers with hooks off, so a looping `__gc` would hang
+    /// `run` or `Drop` past the instruction cap.
+    ///
     /// Order: open the stdlib before the first `run` if you want it
     /// visible to that run. Mixing with `install_host_api` is fine in
     /// either order; the host-API names don't collide with stdlib
@@ -415,7 +419,8 @@ unsafe extern "C" fn register_bootstrap(l: *mut sys::lua_State) -> c_int {
 
 /// Bootstrap for [`LuaSandbox::open_safe_stdlib`], called via
 /// `lua_pcall` from the outer Rust shim. Opens the six safe libs via
-/// `luaL_requiref` then nils out the denylist (`load`, `loadfile`,
+/// `luaL_requiref`, wraps `setmetatable` (idempotently), then nils out
+/// the denylist (`load`, `loadfile`,
 /// `dofile`, `pcall`, `xpcall`, `print`). Allocation failures along
 /// the way surface to the surrounding pcall as `LUA_ERRMEM` rather
 /// than firing lua's default panic handler.
@@ -433,6 +438,16 @@ unsafe extern "C" fn open_safe_stdlib_bootstrap(l: *mut sys::lua_State) -> c_int
             sys::lua_pop(l, 1);
         }
 
+        let base_setmetatable = c"pkg-lua.base_setmetatable".as_ptr();
+        if sys::lua_getfield(l, sys::LUA_REGISTRYINDEX, base_setmetatable) == sys::LUA_TNIL {
+            sys::lua_getglobal(l, c"setmetatable".as_ptr());
+            sys::lua_pushvalue(l, -1);
+            sys::lua_setfield(l, sys::LUA_REGISTRYINDEX, base_setmetatable);
+            sys::lua_pushcclosure(l, setmetatable_without_gc, 1);
+            sys::lua_setglobal(l, c"setmetatable".as_ptr());
+        }
+        sys::lua_pop(l, 1);
+
         for &name in &[
             c"load".as_ptr(),
             c"loadfile".as_ptr(),
@@ -446,6 +461,34 @@ unsafe extern "C" fn open_safe_stdlib_bootstrap(l: *mut sys::lua_State) -> c_int
         }
     }
     0
+}
+
+/// `setmetatable` as the safe stdlib exposes it: the base function
+/// (upvalue 1) behind a refusal of any metatable carrying `__gc`. lua
+/// runs finalizers with hooks disabled (lgc.c GCTM), so a `__gc` loop
+/// escapes the instruction cap in `run` and again in `lua_close`. lua
+/// marks an object for finalization only at `setmetatable` time and
+/// scripts cannot create userdata, so this is the only way in.
+unsafe extern "C" fn setmetatable_without_gc(l: *mut sys::lua_State) -> c_int {
+    unsafe {
+        if sys::lua_type(l, 2) == sys::LUA_TTABLE {
+            sys::lua_pushlstring(l, c"__gc".as_ptr(), 4);
+            let gc = sys::lua_rawget(l, 2);
+            sys::lua_pop(l, 1);
+            if gc != sys::LUA_TNIL {
+                let msg = b"__gc metamethods are not allowed in the sandbox";
+                sys::lua_pushlstring(l, msg.as_ptr() as *const _, msg.len());
+                sys::lua_error(l);
+            }
+        }
+        let nargs = sys::lua_gettop(l).min(2);
+        sys::lua_pushvalue(l, sys::lua_upvalueindex(1));
+        for i in 1..=nargs {
+            sys::lua_pushvalue(l, i);
+        }
+        sys::lua_call(l, nargs, 1);
+    }
+    1
 }
 
 /// Single C entry point shared by every registered closure. Reads its
