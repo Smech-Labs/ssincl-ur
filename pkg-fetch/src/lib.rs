@@ -1036,39 +1036,56 @@ mod tests {
         assert!(!dest.exists());
     }
 
-    /// HTTP server that always serves `body` honestly and reports how many
-    /// requests it saw. Lets a test assert that a non-retryable failure
-    /// costs exactly one transfer.
+    /// Loopback HTTP server on `bind_ip`. `respond(conn_index, path)`
+    /// returns the raw response for each connection, which is then closed
+    /// so ureq never reuses it. A connection whose request line cannot be
+    /// read is skipped.
+    fn stub(
+        bind_ip: &str,
+        mut respond: impl FnMut(usize, &str) -> Vec<u8> + Send + 'static,
+    ) -> String {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind(format!("{bind_ip}:0")).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (conn, sock) in listener.incoming().enumerate() {
+                let Ok(mut sock) = sock else { continue };
+                let mut line = String::new();
+                if std::io::BufReader::new(&sock).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("/");
+                let _ = sock.write_all(&respond(conn, path));
+            }
+        });
+        base
+    }
+
+    fn resp(status: u16, extra_headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut r = format!(
+            "HTTP/1.1 {status} X\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        r.extend_from_slice(body);
+        r
+    }
+
     fn stub_counting(body: &'static [u8]) -> (String, std::sync::Arc<AtomicUsize>) {
         stub_counting_status(200, body)
     }
 
+    /// Reports how many requests it saw, so a test can assert that a
+    /// non-retryable failure costs exactly one transfer.
     fn stub_counting_status(
         status: u16,
         body: &'static [u8],
     ) -> (String, std::sync::Arc<AtomicUsize>) {
-        use std::io::BufRead;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
         let hits = std::sync::Arc::new(AtomicUsize::new(0));
         let counter = std::sync::Arc::clone(&hits);
-        std::thread::spawn(move || {
-            while let Ok((mut sock, _)) = listener.accept() {
-                let mut line = String::new();
-                if std::io::BufReader::new(sock.try_clone().unwrap())
-                    .read_line(&mut line)
-                    .is_err()
-                {
-                    return;
-                }
-                counter.fetch_add(1, Ordering::SeqCst);
-                let head = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = sock.write_all(head.as_bytes());
-                let _ = sock.write_all(body);
-            }
+        let base = stub("127.0.0.1", move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            resp(status, "", body)
         });
         (base, hits)
     }
@@ -1195,38 +1212,17 @@ mod tests {
         ));
     }
 
-    /// HTTP server that lies about Content-Length for the first
-    /// `bad_responses` connections -- it announces the full body then
-    /// closes after a few bytes, which is exactly how kernel.org fails a
-    /// large transfer -- and serves the body honestly thereafter.
+    /// Announces the full Content-Length but closes after a quarter of the
+    /// body for the first `bad_responses` connections -- how kernel.org
+    /// fails a large transfer -- and serves honestly thereafter.
     fn stub_truncating(body: &'static [u8], bad_responses: usize) -> String {
-        use std::io::BufRead;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let mut served = 0usize;
-            while let Ok((mut sock, _)) = listener.accept() {
-                let mut line = String::new();
-                if std::io::BufReader::new(sock.try_clone().unwrap())
-                    .read_line(&mut line)
-                    .is_err()
-                {
-                    return;
-                }
-                let head = format!(
-                    "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = sock.write_all(head.as_bytes());
-                if served < bad_responses {
-                    let _ = sock.write_all(&body[..body.len() / 4]);
-                } else {
-                    let _ = sock.write_all(body);
-                }
-                served += 1;
+        stub("127.0.0.1", move |conn, _| {
+            let mut r = resp(200, "", body);
+            if conn < bad_responses {
+                r.truncate(r.len() - (body.len() - body.len() / 4));
             }
-        });
-        base
+            r
+        })
     }
 
     #[test]
@@ -1319,78 +1315,27 @@ mod tests {
         assert!(!dest.exists(), "a failed fetch must leave no destination file");
     }
 
-    /// Minimal one-shot HTTP server: serves `routes` (path -> (status,
-    /// body)) and 404s everything else, closing each connection so
-    /// ureq does not try to reuse it. Returns the base URL; the thread
-    /// exits once `requests` connections have been handled.
-    fn stub_http(routes: Vec<(&'static str, u16, &'static [u8])>, requests: usize) -> String {
-        use std::io::BufRead;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for _ in 0..requests {
-                let Ok((mut sock, _)) = listener.accept() else { return };
-                let mut line = String::new();
-                if std::io::BufReader::new(sock.try_clone().unwrap())
-                    .read_line(&mut line)
-                    .is_err()
-                {
-                    return;
-                }
-                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let (status, body) = routes
-                    .iter()
-                    .find(|(p, _, _)| *p == path)
-                    .map(|(_, s, b)| (*s, *b))
-                    .unwrap_or((404, b"" as &[u8]));
-                let head = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = sock.write_all(head.as_bytes());
-                let _ = sock.write_all(body);
-            }
-        });
-        base
+    /// Serves `routes` (path -> (status, body)) and 404s everything else.
+    fn stub_http(routes: Vec<(&'static str, u16, &'static [u8])>) -> String {
+        stub("127.0.0.1", move |_, path| {
+            let (status, body) = routes
+                .iter()
+                .find(|(p, _, _)| *p == path)
+                .map(|(_, s, b)| (*s, *b))
+                .unwrap_or((404, b""));
+            resp(status, "", body)
+        })
     }
 
-    /// One-shot HTTP server bound to `bind_ip` that answers every
-    /// request with a 302 to `location`. Paired with `stub_http_on` to
-    /// build a cross-host redirect entirely on loopback: 127.0.0.0/8 is
-    /// all local, so 127.0.0.1 and 127.0.0.2 are two distinct host
-    /// strings with no DNS involved.
+    /// Answers every request with a 302 to `location`. Paired with
+    /// `stub_http_on`, this builds a cross-host redirect on loopback:
+    /// 127.0.0.1 and 127.0.0.2 are distinct hosts with no DNS involved.
     fn stub_redirect(bind_ip: &str, location: String) -> String {
-        use std::io::BufRead;
-        let listener = std::net::TcpListener::bind(format!("{bind_ip}:0")).unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let Ok((mut sock, _)) = listener.accept() else { return };
-            let mut line = String::new();
-            let _ = std::io::BufReader::new(sock.try_clone().unwrap()).read_line(&mut line);
-            let head = format!(
-                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            let _ = sock.write_all(head.as_bytes());
-        });
-        base
+        stub(bind_ip, move |_, _| resp(302, &format!("Location: {location}\r\n"), b""))
     }
 
     fn stub_http_on(bind_ip: &str, body: &'static [u8]) -> String {
-        use std::io::BufRead;
-        let listener = std::net::TcpListener::bind(format!("{bind_ip}:0")).unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let Ok((mut sock, _)) = listener.accept() else { return };
-            let mut line = String::new();
-            let _ = std::io::BufReader::new(sock.try_clone().unwrap()).read_line(&mut line);
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = sock.write_all(head.as_bytes());
-            let _ = sock.write_all(body);
-        });
-        base
+        stub(bind_ip, move |_, _| resp(200, "", body))
     }
 
     /// The blocker: a host on the allow-list 30x-es onto one that is
@@ -1605,7 +1550,6 @@ mod tests {
                 ("/crates/SHA256SUMS", 403, b"AccessDenied"),
                 ("/crates/sha256sums", 403, b"AccessDenied"),
             ],
-            4,
         );
 
         let req = FetchRequest {
@@ -1635,7 +1579,6 @@ mod tests {
         assert_eq!(sha256_hex(BODY).as_bytes(), SUM);
         let base = stub_http(
             vec![("/p.tar.gz", 200, BODY), ("/p.tar.gz.sha256", 200, SUM)],
-            2,
         );
         let req = FetchRequest {
             url: &format!("{base}/p.tar.gz"),
@@ -1657,8 +1600,7 @@ mod tests {
     fn auto_over(routes: Vec<(&'static str, u16, &'static [u8])>, path: &str) -> Result<&'static str, Error> {
         let tmp = tempdir().unwrap();
         let dest = tmp.path().join("dest.bin");
-        let requests = routes.len() + 3;
-        let base = stub_http(routes, requests);
+        let base = stub_http(routes);
         let out = fetch(&FetchRequest {
             url: &format!("{base}{path}"),
             verification: Verification::Auto,
