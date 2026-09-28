@@ -425,6 +425,9 @@ impl BodyStream {
         }
         let mut crlf = [0u8; 2];
         match self.reader.read_exact(&mut crlf) {
+            Ok(()) if crlf != *b"\r\n" => {
+                return Err(Error::Protocol("chunk not terminated by CRLF".into()));
+            }
             Ok(()) => {}
             Err(e) if self.lenient_eof && is_graceful(&e) => {
                 self.mode = Mode::Done;

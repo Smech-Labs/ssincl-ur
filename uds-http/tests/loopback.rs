@@ -263,6 +263,15 @@ fn a_repeated_identical_content_length_is_accepted() {
 }
 
 #[test]
+fn a_chunk_not_terminated_by_crlf_is_refused() {
+    let err = request_against(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcde\r\n0\r\n\r\n",
+    )
+    .unwrap_err();
+    assert!(matches!(&err, Error::Protocol(m) if m.contains("CRLF")), "got {err:?}");
+}
+
+#[test]
 fn a_head_torn_by_eof_is_protocol_error_in_sse_too() {
     let tmp = tempdir().unwrap();
     let socket = tmp.path().join("s.sock");
