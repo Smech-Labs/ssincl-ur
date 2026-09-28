@@ -212,3 +212,53 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_lua emit_package marshalling on generated name/files/deps tables of every shape, checked against an oracle of the exact record or a runtime error."
+
+[[harness]]
+id              = "pkg-fetch-sidecar-sha256"
+crate           = "harnesses/pkg-fetch-sidecar-sha256"
+target          = "sidecar_sha256"
+seed_corpus     = "harnesses/pkg-fetch-sidecar-sha256/seed_corpus/sidecar_sha256"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_fetch::fuzz::sidecar_sha256 on a file name plus a .sha256 / SHA256SUMS body (GNU, BSD --tag, bare); any digest returned is 64 lowercase hex the body contains."
+
+[[harness]]
+id              = "pkg-fetch-url-host"
+crate           = "harnesses/pkg-fetch-url-host"
+target          = "url_host"
+seed_corpus     = "harnesses/pkg-fetch-url-host/seed_corpus/url_host"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_fetch::fuzz::url_host differential against the url crate ureq dials: no userinfo, same host."
+
+[[harness]]
+id              = "pkg-fetch-split-url"
+crate           = "harnesses/pkg-fetch-split-url"
+target          = "split_url_filename"
+seed_corpus     = "harnesses/pkg-fetch-split-url/seed_corpus/split_url_filename"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_fetch::fuzz::split_url_filename; parent and name rebuild a query- and fragment-free prefix of the URL."
+
+[[harness]]
+id              = "pkg-fetch-detached-signature"
+crate           = "harnesses/pkg-fetch-detached-signature"
+target          = "detached_signature"
+seed_corpus     = "harnesses/pkg-fetch-detached-signature/seed_corpus/detached_signature"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_fetch::fuzz::detached_signature, the armored-then-binary .sig parse and Binary-type check GpgSig runs on upstream bytes; a panic is the bug."
+
+[[harness]]
+id              = "pkg-fetch-keyring"
+crate           = "harnesses/pkg-fetch-keyring"
+target          = "keyring"
+seed_corpus     = "harnesses/pkg-fetch-keyring/seed_corpus/keyring"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_fetch::fuzz::keyring, the armored-many-then-binary key parse GpgSig runs on each keyring file; a panic is the bug."
