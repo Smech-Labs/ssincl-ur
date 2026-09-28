@@ -314,11 +314,11 @@ impl Runner {
         if self.root != Path::new("/") {
             for rule in affected {
                 for r in &rule.sandbox.read_paths {
-                    let under = self.root.join(r.trim_start_matches('/'));
-                    // Best effort by design: a rule may declare a read path
-                    // this tree does not carry, which is not a fault -- the
-                    // rule itself is about to be skipped or to find nothing.
-                    pin_mtimes(&under, STAGED_EPOCH_SECS);
+                    // Best effort by design: a path this tree does not carry,
+                    // or one that escapes it, is left to the dispatch below.
+                    if let Ok((p, true)) = self.canonical(r).and_then(|c| self.resolve(&c)) {
+                        pin_mtimes(&self.staged(&p), STAGED_EPOCH_SECS);
+                    }
                 }
             }
         }
@@ -689,10 +689,14 @@ impl Runner {
     /// a program before dispatch, or to create a write target's directory
     /// -- since the parent is outside the mount namespace.
     pub(crate) fn staged(&self, canonical: &Path) -> PathBuf {
-        match canonical.strip_prefix("/") {
-            Ok(rel) if !rel.as_os_str().is_empty() => self.root.join(rel),
-            _ => self.root.clone(),
-        }
+        staged(&self.root, canonical)
+    }
+}
+
+pub(crate) fn staged(root: &Path, canonical: &Path) -> PathBuf {
+    match canonical.strip_prefix("/") {
+        Ok(rel) if !rel.as_os_str().is_empty() => root.join(rel),
+        _ => root.to_path_buf(),
     }
 }
 
@@ -1483,6 +1487,32 @@ mod tests {
             assert_eq!(mtime(&d.join("fifo")), pinned());
         }
         let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    // The pinning loop used to join read paths by hand, skipping both the
+    // `..` guard and the stage-anchored link resolution.
+    #[test]
+    fn pinning_starts_only_from_paths_inside_the_view() {
+        let stage = stage_dir("pinstart");
+        let outside = stage_dir("pinstart-host");
+        let above = format!("pinstart-above-{}", std::process::id());
+        let above_path = stage.parent().unwrap().join(&above);
+        std::fs::write(&above_path, b"x").unwrap();
+        std::fs::write(outside.join("font"), b"x").unwrap();
+        std::fs::create_dir_all(stage.join("usr/share")).unwrap();
+        std::os::unix::fs::symlink(&outside, stage.join("usr/share/fonts")).unwrap();
+        let before = (mtime(&above_path), mtime(&outside.join("font")));
+
+        let rule = stage_rule(
+            vec![format!("/usr/../../{above}"), "/usr/share/fonts".into()],
+            vec![],
+        );
+        open(RunMode::Prebake, &stage).run(&[&rule]);
+
+        assert_eq!(before, (mtime(&above_path), mtime(&outside.join("font"))));
+        let _ = std::fs::remove_file(&above_path);
+        let _ = std::fs::remove_dir_all(&stage);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]

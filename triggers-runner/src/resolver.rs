@@ -260,11 +260,7 @@ fn gtk_themes(matched: &[&Path], root: &Path) -> Vec<ParamInvocation> {
 /// run would test the build host's `/usr/share/icons` instead of the tree
 /// it is composing.
 fn has_theme_index(root: &Path, theme_dir: &Path) -> bool {
-    let rooted = match theme_dir.strip_prefix("/") {
-        Ok(rel) if !rel.as_os_str().is_empty() => root.join(rel),
-        _ => root.to_path_buf(),
-    };
-    rooted.join("index.theme").exists()
+    crate::runner::staged(root, theme_dir).join("index.theme").exists()
 }
 
 const DCONF_DB_DIR: &str = "/usr/lib/dconf/db";
