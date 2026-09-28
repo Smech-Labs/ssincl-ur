@@ -16,9 +16,16 @@ use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// How long output may keep draining after the child is reaped. A helper
+/// the trigger left running (`trust` under ca-trust) can hold the pipes open
+/// indefinitely; it is not ours to kill, so it is not ours to wait for.
+const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
 /// The environment a trigger sees. Deliberately fixed rather than
 /// inherited: a cache regeneration must not depend on the operator's
@@ -56,7 +63,15 @@ pub(crate) fn run(
     let start = Instant::now();
     let mut timed_out = false;
     let status = loop {
-        if let Some(s) = child.try_wait()? {
+        let polled = match child.try_wait() {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
+        if let Some(s) = polled {
             break s;
         }
         if start.elapsed() >= timeout {
@@ -70,27 +85,44 @@ pub(crate) fn run(
         std::thread::sleep(POLL_INTERVAL);
     };
 
+    let deadline = Instant::now() + DRAIN_GRACE;
     Ok((
         pkg_sandbox::ExitStatus {
             code: status.code(),
             signal: status.signal(),
             timed_out,
         },
-        join(out),
-        join(err),
+        collect(out, deadline),
+        collect(err, deadline),
     ))
 }
 
-fn drain<R: Read + Send + 'static>(mut r: R) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = r.read_to_end(&mut buf);
-        buf
-    })
+type Drain = (Arc<Mutex<Vec<u8>>>, JoinHandle<()>);
+
+/// Read in chunks into a shared buffer, so whatever arrived is still there
+/// to take when a drain is abandoned at the deadline.
+fn drain<R: Read + Send + 'static>(mut r: R) -> Drain {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&buf);
+    let handle = std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n @ 1..) = r.read(&mut chunk) {
+            if let Ok(mut b) = sink.lock() {
+                b.extend_from_slice(&chunk[..n]);
+            }
+        }
+    });
+    (buf, handle)
 }
 
-fn join(h: Option<std::thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
-    h.map(|h| h.join().unwrap_or_default()).unwrap_or_default()
+fn collect(d: Option<Drain>, deadline: Instant) -> Vec<u8> {
+    let Some((buf, handle)) = d else {
+        return Vec::new();
+    };
+    while !handle.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    buf.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -139,6 +171,33 @@ mod tests {
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "child not killed promptly: {:?}",
+            started.elapsed()
+        );
+    }
+
+    // A background helper inherits the pipes and keeps them open after the
+    // child is gone; read_to_end then waited for the helper, not the child.
+    #[test]
+    fn a_helper_holding_the_pipes_does_not_outlive_the_timeout() {
+        let started = Instant::now();
+        let (st, _, _) = sh("sleep 5 & sleep 5", Duration::from_millis(200));
+        assert!(st.timed_out);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "blocked on the helper: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_daemonized_helper_does_not_hold_up_a_clean_exit() {
+        let started = Instant::now();
+        let (st, out, _) = sh("sleep 5 & echo done", Duration::from_secs(10));
+        assert_eq!(st.code, Some(0));
+        assert_eq!(out, b"done\n", "output written before exit is kept");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "blocked on the helper: {:?}",
             started.elapsed()
         );
     }
