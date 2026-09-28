@@ -644,7 +644,9 @@ fn lookup_in_sha256sums(body: &str, filename: &str) -> Option<String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (hex, rest) = line.split_once(char::is_whitespace)?;
+        let Some((hex, rest)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
         let name = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '*');
         if name == filename && hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
             return Some(hex.to_ascii_lowercase());
@@ -1689,6 +1691,13 @@ mod tests {
         let body = "notahash  foo\n0000000000000000000000000000000000000000000000000000000000000003  foo\n";
         let hash = lookup_in_sha256sums(body, "foo").unwrap();
         assert!(hash.ends_with("3"));
+    }
+
+    #[test]
+    fn lookup_in_sha256sums_skips_single_token_lines() {
+        let body = "SHA256SUMS\n---\n0000000000000000000000000000000000000000000000000000000000000009\n0000000000000000000000000000000000000000000000000000000000000004  foo\n";
+        let hash = lookup_in_sha256sums(body, "foo").unwrap();
+        assert!(hash.ends_with("4"));
     }
 
     #[test]
