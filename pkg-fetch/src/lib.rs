@@ -1306,7 +1306,7 @@ mod tests {
         check_final_host("https://a.example/f", "http://evil/f", None).unwrap();
     }
 
-
+    /// An object store that denies listing answers a missing sibling
     /// with 403, not 404 (crates.io's S3 bucket). The Auto probe must
     /// read that as "absent" and keep going to the actionable
     /// "no checksum source" verdict, not abort on an HTTP error.
