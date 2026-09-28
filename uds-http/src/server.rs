@@ -111,17 +111,19 @@ pub fn serve_unix(
                             r#"{"error":"internal error: request handler panicked"}"#,
                         )
                     });
-                let header = tiny_http::Header::from_bytes(
-                    &b"Content-Type"[..],
-                    resp.content_type.as_bytes(),
-                )
-                .unwrap_or_else(|_| {
-                    tiny_http::Header::from_bytes(
-                        &b"Content-Type"[..],
-                        &b"application/octet-stream"[..],
-                    )
-                    .expect("static header")
-                });
+                // tiny_http accepts any ASCII, CR and LF included, and
+                // writes it verbatim.
+                let visible = resp
+                    .content_type
+                    .bytes()
+                    .all(|b| b == b'\t' || (0x20..0x7f).contains(&b));
+                let value = if visible {
+                    resp.content_type.as_bytes()
+                } else {
+                    b"application/octet-stream"
+                };
+                let header = tiny_http::Header::from_bytes(&b"Content-Type"[..], value)
+                    .expect("visible ASCII is a valid header value");
                 let response = tiny_http::Response::from_data(resp.body)
                     .with_status_code(resp.status)
                     .with_header(header);

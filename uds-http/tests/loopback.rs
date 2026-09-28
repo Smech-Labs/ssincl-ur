@@ -705,3 +705,21 @@ fn serve_unix_reports_a_bind_failure() {
         Ok(_) => panic!("bound under a missing directory"),
     }
 }
+
+#[test]
+fn an_invalid_content_type_falls_back_to_octet_stream() {
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("api.sock");
+    let handle = serve_unix(&socket, 1, |req| {
+        let ct = if req.url() == "/crlf" { "bad\r\nx-injected: yes" } else { "t\u{ff}pe" };
+        HttpResponse::new(200, ct, "x")
+    })
+    .unwrap();
+    for path in ["/crlf", "/non-ascii"] {
+        let resp = Client::new(&socket).request("GET", path, &[], None).unwrap();
+        assert_eq!(resp.header("content-type"), Some("application/octet-stream"), "{path}");
+        assert_eq!(resp.header("x-injected"), None, "{path}");
+        assert_eq!(resp.body, b"x");
+    }
+    handle.shutdown();
+}
