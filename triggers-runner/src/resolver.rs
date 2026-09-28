@@ -1,8 +1,8 @@
 //! Per-match arguments for the parameterized rules. `derive` returns `None`
 //! for a rule that takes none, `Some(empty)` when it has nothing to act on,
 //! else one `ParamInvocation` per fire. `Path` arguments are canonical and
-//! pass through unchanged under the bind; only `gtk-update-icon-cache`
-//! consults `root`.
+//! pass through unchanged under the bind; only `gtk-update-icon-cache` and
+//! `mkfontdir` consult `root`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,7 @@ pub(crate) fn derive(
         "systemd-sysusers" => Some(names_in(matched, "/usr/lib/sysusers.d", &[".conf"])),
         "systemd-tmpfiles" => Some(names_in(matched, "/usr/lib/tmpfiles.d", &[".conf"])),
         "gtk-update-icon-cache" => Some(gtk_themes(matched, root)),
+        "mkfontdir" => Some(x11_font_dirs(matched, root)),
         "semodule" => Some(one_per_file(matched, &[])),
         "install-info" => Some(one_per_file(
             matched,
@@ -145,6 +146,27 @@ fn gtk_themes(matched: &[&Path], root: &Path) -> Vec<ParamInvocation> {
 
 fn has_theme_index(root: &Path, theme_dir: &Path) -> bool {
     crate::runner::staged(root, theme_dir).join("index.theme").exists()
+}
+
+const X11_FONT_DIR: &str = "/usr/share/fonts/X11";
+
+/// One fire per directory directly under `/usr/share/fonts/X11` the
+/// transaction touched. `encodings` ships its own index, and a directory no
+/// longer in the tree was emptied by a removal and has nothing to index.
+fn x11_font_dirs(matched: &[&Path], root: &Path) -> Vec<ParamInvocation> {
+    let fonts = Path::new(X11_FONT_DIR);
+    let dirs: BTreeSet<PathBuf> = matched
+        .iter()
+        .filter_map(|p| p.strip_prefix(fonts).ok()?.iter().next())
+        .filter(|d| *d != "encodings")
+        .map(|d| fonts.join(d))
+        .filter(|d| crate::runner::staged(root, d).is_dir())
+        .collect();
+    dirs.into_iter()
+        .map(|d| ParamInvocation {
+            extra_args: vec![ExtraArg::Path(d)],
+        })
+        .collect()
 }
 
 const DCONF_DB_DIR: &str = "/usr/lib/dconf/db";
@@ -570,5 +592,52 @@ mod tests {
         let matched: Vec<&Path> = vec![&a, &b];
         let inv = derive("systemctl-preset", &matched, no_root()).unwrap();
         assert_eq!(inv[0].extra_args.len(), 1);
+    }
+
+    fn fonts_stage(tag: &str, dirs: &[&str]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "triggers-resolver-fonts-{}-{tag}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in dirs {
+            std::fs::create_dir_all(root.join("usr/share/fonts/X11").join(d)).unwrap();
+        }
+        root
+    }
+
+    // Two packages installing into misc/ is one index, not two.
+    #[test]
+    fn mkfontdir_fires_once_per_touched_font_directory() {
+        let root = fonts_stage("per-dir", &["misc", "75dpi"]);
+        let a = p("/usr/share/fonts/X11/misc/cursor.pcf.gz");
+        let b = p("/usr/share/fonts/X11/misc/6x13.pcf.gz");
+        let c = p("/usr/share/fonts/X11/75dpi/courR12.pcf.gz");
+        let inv = derive("mkfontdir", &[&a, &b, &c], &root).unwrap();
+        assert_eq!(
+            inv,
+            vec![
+                ParamInvocation {
+                    extra_args: vec![ExtraArg::Path(p("/usr/share/fonts/X11/75dpi"))]
+                },
+                ParamInvocation {
+                    extra_args: vec![ExtraArg::Path(p("/usr/share/fonts/X11/misc"))]
+                },
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // encodings.dir is shipped by its package, built with other flags; a
+    // directory a removal emptied away is not there to index.
+    #[test]
+    fn mkfontdir_skips_encodings_and_directories_gone_from_the_tree() {
+        let root = fonts_stage("skips", &["encodings"]);
+        let enc = p("/usr/share/fonts/X11/encodings/iso8859-1.enc.gz");
+        let gone = p("/usr/share/fonts/X11/misc/cursor.pcf.gz");
+        let top = p("/usr/share/fonts/X11");
+        assert!(derive("mkfontdir", &[&enc, &gone, &top], &root).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
