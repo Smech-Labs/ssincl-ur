@@ -36,8 +36,8 @@ const MAX_TRAILER_LINES: usize = 64;
 /// the over-long case; anything shorter is a genuine EOF and stays the
 /// caller's business, since the callers differ on how tolerant of a
 /// truncated stream they are.
-fn read_line_capped(
-    reader: &mut BufReader<UnixStream>,
+fn read_line_capped<R: BufRead>(
+    reader: &mut R,
     out: &mut String,
     cap: usize,
     what: &str,
@@ -55,7 +55,9 @@ fn read_line_capped(
 fn check_request_head(method: &str, path: &str, headers: &[(&str, &str)]) -> Result<(), Error> {
     let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b > 0x20 && b != 0x7f);
     if !token(method) {
-        return Err(Error::Protocol(format!("invalid request method {method:?}")));
+        return Err(Error::Protocol(format!(
+            "invalid request method {method:?}"
+        )));
     }
     if !token(path) {
         return Err(Error::Protocol(format!("invalid request path {path:?}")));
@@ -127,21 +129,8 @@ impl Client {
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> Result<Response, Error> {
-        let mut opened = self.open(method, path, headers, body, false)?;
-        let mut out = Vec::new();
-        while let Some(frame) = opened.stream.next_frame()? {
-            if out.len() + frame.len() > self.max_body {
-                return Err(Error::BodyTooLarge {
-                    limit: self.max_body,
-                });
-            }
-            out.extend_from_slice(&frame);
-        }
-        Ok(Response {
-            status: opened.status,
-            headers: opened.headers,
-            body: out,
-        })
+        self.open(method, path, headers, body, false)?
+            .into_response(self.max_body)
     }
 
     /// Streaming GET yielding each SSE `data:` field payload. A
@@ -151,34 +140,15 @@ impl Client {
         &self,
         path: &str,
         headers: &[(&str, &str)],
-        mut on_event: impl FnMut(&str) -> ControlFlow<()>,
+        on_event: impl FnMut(&str) -> ControlFlow<()>,
     ) -> Result<(), Error> {
         let mut all_headers = vec![("Accept", "text/event-stream")];
         all_headers.extend_from_slice(headers);
-        let mut opened = self.open("GET", path, &all_headers, None, true)?;
+        let opened = self.open("GET", path, &all_headers, None, true)?;
         if !(200..300).contains(&opened.status) {
             return Err(Error::Status(opened.status));
         }
-        // `max_body` is the caller's declared tolerance for how much
-        // this client will buffer, so it bounds a single line and a
-        // single event too. Without it a stream that never emits a
-        // newline, or never terminates an event, grows unboundedly --
-        // the one allocation path `next_frame`'s per-frame cap does
-        // not cover.
-        let mut parser = sse::Parser::with_limits(self.max_body, self.max_body);
-        while let Some(frame) = opened.stream.next_frame()? {
-            for event in parser.feed(&frame)? {
-                if on_event(&event).is_break() {
-                    return Ok(());
-                }
-            }
-        }
-        for event in parser.flush()? {
-            if on_event(&event).is_break() {
-                return Ok(());
-            }
-        }
-        Ok(())
+        opened.stream_sse(self.max_body, on_event)
     }
 
     fn open(
@@ -188,7 +158,7 @@ impl Client {
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
         lenient_eof: bool,
-    ) -> Result<OpenResponse, Error> {
+    ) -> Result<OpenResponse<BufReader<UnixStream>>, Error> {
         check_request_head(method, path, headers)?;
         let stream = UnixStream::connect(&self.socket).map_err(|source| Error::Connect {
             path: self.socket.clone(),
@@ -214,109 +184,154 @@ impl Client {
         (&stream).write_all(&req)?;
         (&stream).flush()?;
 
-        let mut reader = BufReader::new(stream);
-        let mut status_line = String::new();
-        read_line_capped(
-            &mut reader,
-            &mut status_line,
-            MAX_STATUS_LINE,
-            "status line",
-        )?;
-        if status_line.is_empty() {
-            return Err(Error::Protocol(
-                "connection closed before status line".into(),
-            ));
-        }
-        if !status_line.ends_with('\n') {
-            return Err(Error::Protocol("connection closed mid status line".into()));
-        }
-        let mut parts = status_line.split_ascii_whitespace();
-        parts
-            .next()
-            .ok_or_else(|| Error::Protocol("status line missing version".into()))?;
-        let status: u16 = parts
-            .next()
-            .ok_or_else(|| Error::Protocol("status line missing code".into()))?
-            .parse()
-            .map_err(|_| Error::Protocol("status code not a number".into()))?;
-
-        let mut headers = Vec::new();
-        let mut content_length: Option<usize> = None;
-        let mut chunked = false;
-        let mut header_lines = 0usize;
-        loop {
-            // Counted per line read, not per header kept: a peer
-            // streaming colon-less junk never grows `headers`, and
-            // would otherwise hold this loop open indefinitely.
-            header_lines += 1;
-            if header_lines > MAX_HEADER_LINES {
-                return Err(Error::Protocol(format!(
-                    "response exceeds {MAX_HEADER_LINES} header lines"
-                )));
-            }
-            let mut line = String::new();
-            read_line_capped(&mut reader, &mut line, MAX_HEADER_LINE, "header line")?;
-            if !line.ends_with('\n') {
-                return Err(Error::Protocol(
-                    "connection closed before end of headers".into(),
-                ));
-            }
-            let trimmed = line.trim_end_matches(['\r', '\n']);
-            if trimmed.is_empty() {
-                break;
-            }
-            if let Some((k, v)) = trimmed.split_once(':') {
-                let k = k.trim().to_ascii_lowercase();
-                let v = v.trim().to_string();
-                if k == "content-length" {
-                    let n: usize = v
-                        .parse()
-                        .map_err(|_| Error::Protocol(format!("invalid content-length {v:?}")))?;
-                    if content_length.is_some_and(|prev| prev != n) {
-                        return Err(Error::Protocol("conflicting content-length".into()));
-                    }
-                    content_length = Some(n);
-                }
-                if k == "transfer-encoding" && v.eq_ignore_ascii_case("chunked") {
-                    chunked = true;
-                }
-                headers.push((k, v));
-            }
-        }
-
-        let mode = if chunked {
-            Mode::Chunked
-        } else if let Some(n) = content_length {
-            if n > self.max_body {
-                return Err(Error::BodyTooLarge {
-                    limit: self.max_body,
-                });
-            }
-            Mode::ContentLength { remaining: n }
-        } else {
-            Mode::UntilEof
-        };
-        Ok(OpenResponse {
-            status,
-            headers,
-            stream: BodyStream {
-                reader,
-                mode,
-                cap: self.max_body,
-                lenient_eof,
-            },
-        })
+        read_response_head(BufReader::new(stream), self.max_body, lenient_eof)
     }
 }
 
-struct OpenResponse {
-    status: u16,
-    headers: Vec<(String, String)>,
-    stream: BodyStream,
+/// Parse the status line and headers and pick the body framing.
+pub(crate) fn read_response_head<R: BufRead>(
+    mut reader: R,
+    max_body: usize,
+    lenient_eof: bool,
+) -> Result<OpenResponse<R>, Error> {
+    let mut status_line = String::new();
+    read_line_capped(
+        &mut reader,
+        &mut status_line,
+        MAX_STATUS_LINE,
+        "status line",
+    )?;
+    if status_line.is_empty() {
+        return Err(Error::Protocol(
+            "connection closed before status line".into(),
+        ));
+    }
+    if !status_line.ends_with('\n') {
+        return Err(Error::Protocol("connection closed mid status line".into()));
+    }
+    let mut parts = status_line.split_ascii_whitespace();
+    parts
+        .next()
+        .ok_or_else(|| Error::Protocol("status line missing version".into()))?;
+    let status: u16 = parts
+        .next()
+        .ok_or_else(|| Error::Protocol("status line missing code".into()))?
+        .parse()
+        .map_err(|_| Error::Protocol("status code not a number".into()))?;
+
+    let mut headers = Vec::new();
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    let mut header_lines = 0usize;
+    loop {
+        // Counted per line read, not per header kept: a peer
+        // streaming colon-less junk never grows `headers`, and
+        // would otherwise hold this loop open indefinitely.
+        header_lines += 1;
+        if header_lines > MAX_HEADER_LINES {
+            return Err(Error::Protocol(format!(
+                "response exceeds {MAX_HEADER_LINES} header lines"
+            )));
+        }
+        let mut line = String::new();
+        read_line_capped(&mut reader, &mut line, MAX_HEADER_LINE, "header line")?;
+        if !line.ends_with('\n') {
+            return Err(Error::Protocol(
+                "connection closed before end of headers".into(),
+            ));
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let k = k.trim().to_ascii_lowercase();
+            let v = v.trim().to_string();
+            if k == "content-length" {
+                let n: usize = v
+                    .parse()
+                    .map_err(|_| Error::Protocol(format!("invalid content-length {v:?}")))?;
+                if content_length.is_some_and(|prev| prev != n) {
+                    return Err(Error::Protocol("conflicting content-length".into()));
+                }
+                content_length = Some(n);
+            }
+            if k == "transfer-encoding" && v.eq_ignore_ascii_case("chunked") {
+                chunked = true;
+            }
+            headers.push((k, v));
+        }
+    }
+
+    let mode = if chunked {
+        Mode::Chunked
+    } else if let Some(n) = content_length {
+        if n > max_body {
+            return Err(Error::BodyTooLarge { limit: max_body });
+        }
+        Mode::ContentLength { remaining: n }
+    } else {
+        Mode::UntilEof
+    };
+    Ok(OpenResponse {
+        status,
+        headers,
+        stream: BodyStream {
+            reader,
+            mode,
+            cap: max_body,
+            lenient_eof,
+        },
+    })
 }
 
-struct BodyStream {
-    reader: BufReader<UnixStream>,
+pub(crate) struct OpenResponse<R> {
+    status: u16,
+    headers: Vec<(String, String)>,
+    stream: BodyStream<R>,
+}
+
+impl<R: BufRead> OpenResponse<R> {
+    pub(crate) fn into_response(mut self, max_body: usize) -> Result<Response, Error> {
+        let mut out = Vec::new();
+        while let Some(frame) = self.stream.next_frame()? {
+            if out.len() + frame.len() > max_body {
+                return Err(Error::BodyTooLarge { limit: max_body });
+            }
+            out.extend_from_slice(&frame);
+        }
+        Ok(Response {
+            status: self.status,
+            headers: self.headers,
+            body: out,
+        })
+    }
+
+    pub(crate) fn stream_sse(
+        mut self,
+        max_body: usize,
+        mut on_event: impl FnMut(&str) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        // max_body also bounds one SSE line and one event.
+        let mut parser = sse::Parser::with_limits(max_body, max_body);
+        while let Some(frame) = self.stream.next_frame()? {
+            for event in parser.feed(&frame)? {
+                if on_event(&event).is_break() {
+                    return Ok(());
+                }
+            }
+        }
+        for event in parser.flush()? {
+            if on_event(&event).is_break() {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+}
+
+struct BodyStream<R> {
+    reader: R,
     mode: Mode,
     cap: usize,
     /// Streaming mode: read timeouts and unclean EOF end the stream
@@ -331,7 +346,7 @@ enum Mode {
     Done,
 }
 
-impl BodyStream {
+impl<R: BufRead> BodyStream<R> {
     fn next_frame(&mut self) -> Result<Option<Vec<u8>>, Error> {
         match &mut self.mode {
             Mode::Done => Ok(None),
