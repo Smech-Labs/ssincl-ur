@@ -10,7 +10,10 @@
 //! with exactly the `general`/`errno`/`ioctl`/... features rustix asked for,
 //! dissolving the manual feature-qualification that Model R would otherwise
 //! need (see docs/design/rust-packaging.md). The `.crate` checksums come from
-//! `Cargo.lock` (cargo metadata does not carry them).
+//! `Cargo.lock` (cargo metadata does not carry them). One thing cargo's
+//! unification gets wrong for us: it folds dev-dependency feature requests in
+//! with the rest, so `plan_from_metadata` re-derives the feature sets over the
+//! non-dev subgraph and subtracts the difference.
 //!
 //! This module is the pure translation core: `plan_from_metadata` maps parsed
 //! cargo output onto [`CratePkgPlan`]s. The cargo invocation and recipe
@@ -139,6 +142,11 @@ struct Metadata {
     /// `[build] subdir` is relative to.
     #[serde(default)]
     workspace_root: String,
+    /// Every workspace member's package id. These are the feature-selection
+    /// roots: cargo metadata resolves each with its default features, and
+    /// only a member's dev-dependencies are resolved at all.
+    #[serde(default)]
+    workspace_members: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +174,14 @@ struct PkgMeta {
     /// derive the `pkgconfig:<module>` build-deps a dynamic `-sys` crate needs.
     #[serde(default)]
     metadata: Option<serde_json::Value>,
+    /// The `[features]` table, with cargo's implicit `<opt-dep> =
+    /// ["dep:<opt-dep>"]` entries already synthesized.
+    #[serde(default)]
+    features: BTreeMap<String, Vec<String>>,
+    /// Declared dependencies, one entry per manifest line and carrying the
+    /// kind -- the attribution `resolve.nodes[].features` has already lost.
+    #[serde(default)]
+    dependencies: Vec<DeclaredDep>,
 }
 
 #[derive(Deserialize)]
@@ -206,6 +222,32 @@ struct DepKind {
     /// `null` for a normal dependency, `"build"` for a build-dependency,
     /// `"dev"` for a dev-dependency.
     kind: Option<String>,
+}
+
+/// One `[dependencies]`/`[build-dependencies]`/`[dev-dependencies]` line as
+/// the manifest wrote it, before cargo folded every line onto one resolve edge.
+#[derive(Deserialize)]
+struct DeclaredDep {
+    name: String,
+    /// The `package = ` rename, which is also the key `dep:` and `<dep>/<feat>`
+    /// name this dependency by.
+    #[serde(default)]
+    rename: Option<String>,
+    /// Same encoding as [`DepKind::kind`].
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default = "yes")]
+    uses_default_features: bool,
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default)]
+    req: String,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// rustc's crate identifier: hyphens become underscores (mirrors
@@ -963,6 +1005,145 @@ fn is_build_relevant(dep: &NodeDep) -> bool {
     dep.dep_kinds.iter().any(|k| matches!(k.kind.as_deref(), None | Some("build")))
 }
 
+/// The name a `dep:<key>` marker and a `<key>/<feat>` feature value use for
+/// this dependency: the rename when the manifest renamed it, else the package.
+fn dep_key(d: &DeclaredDep) -> &str {
+    d.rename.as_deref().unwrap_or(&d.name)
+}
+
+/// Whether `req` plausibly selects `version`, by semver compat line. Only used
+/// to tell two semver-incompatible lines of one crate apart when a single
+/// package declares both; a req this cannot read simply fails to narrow.
+fn req_selects(req: &str, version: &str) -> bool {
+    let tok: String = req
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    tok.is_empty() || compat_key(&tok) == compat_key(version)
+}
+
+/// The resolved package ids a declared dependency line maps onto. cargo's
+/// resolve deps are keyed by package, not by manifest line, so the match is by
+/// name and kind; when one package declares two semver lines of a crate the
+/// version req narrows, and a req that narrows to nothing keeps every
+/// candidate (over-requesting is clamped by the caller, under-requesting is not).
+fn resolve_declared(node: &Node, by_id: &BTreeMap<&str, &PkgMeta>, d: &DeclaredDep) -> Vec<String> {
+    let want = d.kind.as_deref();
+    let cands: Vec<&NodeDep> = node
+        .deps
+        .iter()
+        .filter(|e| e.dep_kinds.iter().any(|k| k.kind.as_deref() == want))
+        .filter(|e| by_id.get(e.pkg.as_str()).map(|p| p.name == d.name).unwrap_or(false))
+        .collect();
+    if cands.len() > 1 {
+        let narrowed: Vec<&NodeDep> = cands
+            .iter()
+            .copied()
+            .filter(|e| {
+                by_id.get(e.pkg.as_str()).map(|p| req_selects(&d.req, &p.version)).unwrap_or(false)
+            })
+            .collect();
+        if !narrowed.is_empty() {
+            return narrowed.iter().map(|e| e.pkg.clone()).collect();
+        }
+    }
+    cands.iter().map(|e| e.pkg.clone()).collect()
+}
+
+/// Re-derive every package's active feature set by walking the resolve graph
+/// from the workspace members over the declared dependency lines whose kind
+/// `include_dev` admits. Returns the enabled set per package id; a set carries
+/// `dep:<key>` optional-dependency activation markers alongside real feature
+/// names. See [`plan_from_metadata`] for why the answer is used as a diff of
+/// two runs rather than on its own.
+fn derive_features(
+    by_id: &BTreeMap<&str, &PkgMeta>,
+    node_by_id: &BTreeMap<&str, &Node>,
+    seeds: &[String],
+    include_dev: bool,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut enabled: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut queue: Vec<String> = Vec::new();
+    for s in seeds {
+        let Some(node) = node_by_id.get(s.as_str()) else { continue };
+        enabled.insert(s.clone(), node.features.iter().cloned().collect());
+        queue.push(s.clone());
+    }
+    while let Some(id) = queue.pop() {
+        let (Some(pkg), Some(node)) = (by_id.get(id.as_str()), node_by_id.get(id.as_str())) else {
+            continue;
+        };
+        let mut set = enabled.get(&id).cloned().unwrap_or_default();
+        // `<dep>/<feat>` and `<dep>?/<feat>` feature values, collected per
+        // dependency key and handed on with that dependency's own request.
+        let mut cross: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let optional: BTreeSet<&str> =
+            pkg.dependencies.iter().filter(|d| d.optional).map(dep_key).collect();
+        loop {
+            let mut grew = false;
+            for f in set.iter().cloned().collect::<Vec<_>>() {
+                let Some(vals) = pkg.features.get(&f) else { continue };
+                for v in vals {
+                    if let Some(dep) = v.strip_prefix("dep:") {
+                        grew |= set.insert(format!("dep:{dep}"));
+                    } else if let Some((d, feat)) = v.split_once('/') {
+                        match d.strip_suffix('?') {
+                            Some(weak) if !set.contains(&format!("dep:{weak}")) => {}
+                            Some(weak) => {
+                                grew |= cross
+                                    .entry(weak.to_string())
+                                    .or_default()
+                                    .insert(feat.to_string());
+                            }
+                            None => {
+                                if optional.contains(d) {
+                                    grew |= set.insert(format!("dep:{d}"));
+                                }
+                                grew |=
+                                    cross.entry(d.to_string()).or_default().insert(feat.to_string());
+                            }
+                        }
+                    } else {
+                        grew |= set.insert(v.clone());
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        enabled.insert(id.clone(), set.clone());
+
+        for d in &pkg.dependencies {
+            if !include_dev && d.kind.as_deref() == Some("dev") {
+                continue;
+            }
+            let key = dep_key(d);
+            if d.optional && !set.contains(&format!("dep:{key}")) {
+                continue;
+            }
+            let mut req: BTreeSet<String> = d.features.iter().cloned().collect();
+            if d.uses_default_features {
+                req.insert("default".to_string());
+            }
+            if let Some(extra) = cross.get(key) {
+                req.extend(extra.iter().cloned());
+            }
+            for target in resolve_declared(node, by_id, d) {
+                let fresh = !enabled.contains_key(&target);
+                let got = enabled.entry(target.clone()).or_default();
+                let before = got.len();
+                got.extend(req.iter().cloned());
+                if fresh || got.len() != before {
+                    queue.push(target);
+                }
+            }
+        }
+    }
+    enabled
+}
+
 /// Map a resolved cargo graph onto the crate-package plan. `checksums` is keyed
 /// `"<name> <version>"` (as `Cargo.lock` records them). Non-root dependencies
 /// must be registry crates -- a `git+`/`path` dep is a hard error (the same v0
@@ -983,6 +1164,22 @@ pub fn plan_from_metadata(
         .root
         .as_deref()
         .ok_or_else(|| Error::RustLock("no root package (a virtual workspace is not supported in v0)".into()))?;
+
+    // cargo unifies `resolve.nodes[].features` across every consumer and
+    // keeps no attribution, so a dev-dependency's `features = [...]` leaks
+    // into the rustlib we build (dispatch-web's dev-only `http-body-util`
+    // `channel` moved rust-http-body-util's ABI token and re-filed 8 packages,
+    // netavark among them). Re-derive the whole graph twice, with and without
+    // dev edges, and subtract only what the dev half adds: any gap in the
+    // re-derivation cancels between the two runs, so a crate no dev edge
+    // touches keeps cargo's answer verbatim.
+    let seeds: Vec<String> = if md.workspace_members.is_empty() {
+        vec![root.to_string()]
+    } else {
+        md.workspace_members.clone()
+    };
+    let with_dev = derive_features(&by_id, &node_by_id, &seeds, true);
+    let without_dev = derive_features(&by_id, &node_by_id, &seeds, false);
 
     // The runtime + build closure: everything reachable from the root over
     // normal/build edges. Dev-deps drop out (they are never in the graph edge
@@ -1077,6 +1274,9 @@ pub fn plan_from_metadata(
 
         let node = node_by_id.get(id.as_str());
         let mut features = node.map(|n| n.features.clone()).unwrap_or_default();
+        if let (Some(all), Some(plain)) = (with_dev.get(id), without_dev.get(id)) {
+            features.retain(|f| !all.contains(f) || plain.contains(f));
+        }
         features.sort();
 
         let mut host_only: Vec<String> = Vec::new();
@@ -1822,6 +2022,78 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    // The dispatch-web wedge, in miniature. `app` declares `hbu` twice: a
+    // plain normal dep, and a dev-dep asking for `channel`. cargo's resolve
+    // node for hbu carries the unified ["channel", "default"] and folds both
+    // manifest lines onto ONE edge with dep_kinds [null, "dev"], so no
+    // edge-level filter can tell them apart. `plain` and `tokio` are the
+    // control: no dev line names either, so both must keep cargo's answer.
+    const META3: &str = r#"{
+      "workspace_root": "/x",
+      "workspace_members": ["app 1.0.0 (path+file:///x)"],
+      "packages": [
+        {"name":"app","version":"1.0.0","id":"app 1.0.0 (path+file:///x)","source":null,
+         "targets":[{"kind":["bin"],"name":"app"}],
+         "features":{},
+         "dependencies":[
+           {"name":"hbu","req":"^0.1","kind":null,"rename":null,"optional":false,"uses_default_features":true,"features":[]},
+           {"name":"hbu","req":"^0.1","kind":"dev","rename":null,"optional":false,"uses_default_features":true,"features":["channel"]},
+           {"name":"plain","req":"^1","kind":null,"rename":null,"optional":false,"uses_default_features":false,"features":["std"]}
+         ]},
+        {"name":"hbu","version":"0.1.3","id":"hbu 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)","source":"registry+https://github.com/rust-lang/crates.io-index",
+         "targets":[{"kind":["lib"],"name":"hbu"}],
+         "features":{"channel":["dep:tokio"],"default":[],"full":["channel"]},
+         "dependencies":[
+           {"name":"tokio","req":"^1","kind":null,"rename":null,"optional":true,"uses_default_features":true,"features":["sync"]}
+         ]},
+        {"name":"plain","version":"1.0.0","id":"plain 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)","source":"registry+https://github.com/rust-lang/crates.io-index",
+         "targets":[{"kind":["lib"],"name":"plain"}],
+         "features":{"std":[],"default":[]},"dependencies":[]},
+        {"name":"tokio","version":"1.0.0","id":"tokio 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)","source":"registry+https://github.com/rust-lang/crates.io-index",
+         "targets":[{"kind":["lib"],"name":"tokio"}],
+         "features":{"sync":[],"default":[]},"dependencies":[]}
+      ],
+      "resolve": {
+        "root": "app 1.0.0 (path+file:///x)",
+        "nodes": [
+          {"id":"app 1.0.0 (path+file:///x)","features":[],
+           "deps":[
+             {"name":"hbu","pkg":"hbu 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)","dep_kinds":[{"kind":null},{"kind":"dev"}]},
+             {"name":"plain","pkg":"plain 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)","dep_kinds":[{"kind":null}]}
+           ]},
+          {"id":"hbu 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)","features":["channel","default"],
+           "deps":[{"name":"tokio","pkg":"tokio 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)","dep_kinds":[{"kind":null}]}]},
+          {"id":"plain 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)","features":["std"],"deps":[]},
+          {"id":"tokio 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)","features":["default","sync"],"deps":[]}
+        ]
+      }
+    }"#;
+
+    fn sums3() -> BTreeMap<String, String> {
+        [("hbu 0.1.3", "1111"), ("plain 1.0.0", "2222"), ("tokio 1.0.0", "3333")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_dev_only_feature_request_is_not_inherited_by_the_planned_rustlib() {
+        // ur-project 0.0.52: dispatch-web's `[dev-dependencies] http-body-util
+        // = { features = ["channel"] }` made rust_plan file a feature-up on
+        // rust-http-body-util, and the moved ABI token re-filed 8 packages --
+        // netavark, held at 1.17.2, among them. Nothing in a release build
+        // links that feature.
+        let plan = plan_from_metadata(META3, &sums3()).unwrap();
+        let f = |n: &str| {
+            plan.packages.iter().find(|p| p.package_name == n).unwrap().features.clone()
+        };
+        assert_eq!(f("rust-hbu"), vec!["default"], "dev-only feature must not be inherited");
+        // Control: a crate no dev line names keeps cargo's unified set, and so
+        // does one only a dev-activated optional dep reaches.
+        assert_eq!(f("rust-plain"), vec!["std"]);
+        assert_eq!(f("rust-tokio"), vec!["default", "sync"]);
     }
 
     #[test]
