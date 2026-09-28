@@ -216,6 +216,44 @@ fn closed_before_status_line_is_protocol_error() {
     assert!(matches!(err, Error::Protocol(_)), "got {err:?}");
 }
 
+fn request_against(response: &[u8]) -> Result<uds_http::Response, Error> {
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let _rx = stub_server(socket.clone(), response.to_vec());
+    Client::new(&socket).request("GET", "/x", &[], None)
+}
+
+#[test]
+fn a_head_torn_by_eof_is_protocol_error_not_an_empty_200() {
+    for (response, want) in [
+        (&b"HTTP/1.1 200"[..], "mid status line"),
+        (b"HTTP/1.1 200 OK\r\n", "end of headers"),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n", "end of headers"),
+        (b"HTTP/1.1 200 OK\r\nContent-Le", "end of headers"),
+    ] {
+        let err = request_against(response).unwrap_err();
+        assert!(
+            matches!(&err, Error::Protocol(m) if m.contains(want)),
+            "{:?}: got {err:?}",
+            String::from_utf8_lossy(response)
+        );
+    }
+}
+
+#[test]
+fn a_head_torn_by_eof_is_protocol_error_in_sse_too() {
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let _rx = stub_server(
+        socket.clone(),
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n".to_vec(),
+    );
+    let err = Client::new(&socket)
+        .sse("/e", &[], |_| ControlFlow::Continue(()))
+        .unwrap_err();
+    assert!(matches!(&err, Error::Protocol(m) if m.contains("end of headers")), "got {err:?}");
+}
+
 #[test]
 fn read_timeout_surfaces_as_error() {
     let tmp = tempdir().unwrap();

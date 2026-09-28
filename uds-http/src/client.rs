@@ -206,6 +206,9 @@ impl Client {
                 "connection closed before status line".into(),
             ));
         }
+        if !status_line.ends_with('\n') {
+            return Err(Error::Protocol("connection closed mid status line".into()));
+        }
         let mut parts = status_line.split_ascii_whitespace();
         parts
             .next()
@@ -231,9 +234,11 @@ impl Client {
                 )));
             }
             let mut line = String::new();
-            let n = read_line_capped(&mut reader, &mut line, MAX_HEADER_LINE, "header line")?;
-            if n == 0 {
-                break;
+            read_line_capped(&mut reader, &mut line, MAX_HEADER_LINE, "header line")?;
+            if !line.ends_with('\n') {
+                return Err(Error::Protocol(
+                    "connection closed before end of headers".into(),
+                ));
             }
             let trimmed = line.trim_end_matches(['\r', '\n']);
             if trimmed.is_empty() {
