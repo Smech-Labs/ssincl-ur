@@ -93,7 +93,8 @@ fn content_length_round_trip() {
 
 #[test]
 fn a_request_head_that_would_split_is_refused_before_connecting() {
-    let cases: [(&str, &str, &[(&str, &str)], &str); 6] = [
+    type Headers<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, &str, Headers, &str); 6] = [
         ("GET", "/x HTTP/1.1\r\nAuthorization: Bearer y\r\n\r\n", &[], "request path"),
         ("GET", "/a b", &[], "request path"),
         ("G T", "/x", &[], "request method"),
