@@ -497,3 +497,34 @@ fn source_tree_past_the_memory_cap_fails_as_memory_and_recovers() {
     sb.run("if #source_tree() ~= 3 then (nil)() end")
         .expect("sandbox usable after a refused source_tree");
 }
+
+#[test]
+fn array_shaped_deps_tables_are_rejected() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    for script in [
+        "emit_package('foo', {}, {provides = {'foo/bin'}})",
+        "emit_package('foo', {}, {requires = {'bar'}})",
+        "emit_package('foo', {}, {conflicts = {'bar'}})",
+        "emit_package('foo', {}, {requires = {bar = 1}})",
+    ] {
+        let err = sb.run(script).unwrap_err();
+        assert!(matches!(err, pkg_lua::Error::Runtime), "{script}: got {err:?}");
+    }
+    assert!(host.borrow().packages.is_empty());
+    sb.run("emit_package('foo', {}, {requires = {bar = '1'}})")
+        .expect("a valid call after the rejections");
+    assert_eq!(host.borrow().packages.len(), 1);
+}
+
+#[test]
+fn non_string_name_and_spdx_are_rejected() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    for script in ["emit_package(42, {})", "emit_license({}, {})"] {
+        let err = sb.run(script).unwrap_err();
+        assert!(matches!(err, pkg_lua::Error::Runtime), "{script}: got {err:?}");
+    }
+    let h = host.borrow();
+    assert!(h.packages.is_empty() && h.licenses.is_empty());
+}
