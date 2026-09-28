@@ -45,6 +45,9 @@ pub enum Error {
     #[error("redirect from https to {url:?} is not allowed")]
     InsecureRedirect { url: String },
 
+    #[error("file:// source {url:?} is not allowed under an allowed-hosts policy")]
+    FileUrlNotAllowed { url: String },
+
     #[error("manifest sha256 hex {0:?} could not be parsed")]
     BadSha256Hex(String),
 }

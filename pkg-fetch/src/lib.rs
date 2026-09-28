@@ -301,6 +301,7 @@ fn open_url_for_read(url: &str, allowed_hosts: Option<&[String]>) -> Result<Box<
             Ok(Box::new(resp.into_reader()))
         }
         "file" => {
+            refuse_file_under_policy(url, allowed_hosts)?;
             let path = file_url_to_path(url)?;
             let f = File::open(&path)?;
             Ok(Box::new(f))
@@ -580,6 +581,7 @@ fn try_fetch_bytes(
             }
         }
         "file" => {
+            refuse_file_under_policy(url, allowed_hosts)?;
             let path = file_url_to_path(url)?;
             match std::fs::read(&path) {
                 Ok(b) => Ok(Some(b)),
@@ -621,6 +623,7 @@ fn try_fetch_text(
             }
         }
         "file" => {
+            refuse_file_under_policy(url, allowed_hosts)?;
             let path = file_url_to_path(url)?;
             match std::fs::read_to_string(&path) {
                 Ok(s) => Ok(Some(s)),
@@ -662,6 +665,17 @@ fn split_url_filename(url: &str) -> Option<(String, String)> {
         return None;
     }
     Some((parent.to_string(), file.to_string()))
+}
+
+/// A local path has no host to check, so a policy that names hosts
+/// admits no file:// source at all.
+fn refuse_file_under_policy(url: &str, allowed: Option<&[String]>) -> Result<(), Error> {
+    match allowed {
+        Some(_) => Err(Error::FileUrlNotAllowed {
+            url: url.to_string(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Enforce a request-URL host policy. No-op when the caller set no
@@ -1304,6 +1318,49 @@ mod tests {
         check_final_host("http://a.example/f", "https://b.example/f", Some(&allowed)).unwrap();
         check_final_host("http://a.example/f", "http://b.example/f", Some(&allowed)).unwrap();
         check_final_host("https://a.example/f", "http://evil/f", None).unwrap();
+    }
+
+    #[test]
+    fn file_url_is_refused_under_a_policy() {
+        let tmp = tempdir().unwrap();
+        let src = write_payload(tmp.path(), "src.bin", b"local\n");
+        let dest = tmp.path().join("dest.bin");
+        let allowed = vec!["127.0.0.1".to_string()];
+        let url = format!("file://{}", src.display());
+        let req = FetchRequest {
+            url: &url,
+            verification: Verification::None,
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: Some(&allowed),
+        };
+        match fetch(&req) {
+            Err(Error::FileUrlNotAllowed { url: u }) => assert_eq!(u, url),
+            other => panic!("expected FileUrlNotAllowed, got {other:?}"),
+        }
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn file_sidecars_are_refused_under_a_policy() {
+        let tmp = tempdir().unwrap();
+        let sig = write_payload(tmp.path(), "p.sig", b"not read\n");
+        let sums = write_payload(tmp.path(), "SHA256SUMS", b"not read\n");
+        let allowed = vec!["127.0.0.1".to_string()];
+        for u in [
+            format!("file://{}", sig.display()),
+            format!("file://{}", sums.display()),
+        ] {
+            assert!(matches!(
+                try_fetch_bytes(&u, 1024, Some(&allowed)),
+                Err(Error::FileUrlNotAllowed { .. })
+            ));
+            assert!(matches!(
+                try_fetch_text(&u, 1024, Some(&allowed)),
+                Err(Error::FileUrlNotAllowed { .. })
+            ));
+            assert!(try_fetch_bytes(&u, 1024, None).unwrap().is_some());
+        }
     }
 
     /// An object store that denies listing answers a missing sibling
