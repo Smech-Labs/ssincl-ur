@@ -1131,3 +1131,22 @@ fn two_items_at_one_path_with_different_bytes_are_rejected() {
     let outcome = repo.publish_layer(&[same.clone(), same], None, None).unwrap();
     assert!(matches!(outcome, PublishOutcome::Committed { artefacts: 2 }), "{outcome:?}");
 }
+
+#[test]
+fn a_manifest_that_does_not_parse_or_names_another_package_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+
+    let mut garbage = build_item(tmp.path(), "libfoo", "1.0.0", b"foo");
+    garbage.manifest_bytes = b"not a manifest".to_vec();
+    let err = repo.publish_layer(&[garbage], None, None).unwrap_err();
+    assert!(matches!(err, repo_server::Error::Manifest { .. }), "{err:?}");
+
+    let mut renamed = build_item(tmp.path(), "libfoo", "1.0.0", b"foo");
+    renamed.name = "libother".into();
+    match repo.publish_layer(&[renamed], None, None).unwrap() {
+        PublishOutcome::Rejected { reason } => assert!(reason.contains("pkgs/libfoo/"), "{reason}"),
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    nothing_written(tmp.path());
+}

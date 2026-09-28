@@ -656,12 +656,14 @@ impl Repo {
     /// 1. Each item's payload file (`payload_path`) must hash to its
     ///    `claimed_sha256`. A mismatch surfaces as
     ///    [`Error::PayloadShaMismatch`].
-    /// 2. Name-addressed path immutability: a `pkg-meta` already on
+    /// 2. The manifest must parse ([`Error::Manifest`]) and name the item's
+    ///    package and payload ([`PublishOutcome::Rejected`]).
+    /// 3. Name-addressed path immutability: a `pkg-meta` already on
     ///    disk, or earlier in the same layer, at the item's path must
     ///    byte-match `manifest_bytes`. Divergent same-path
     ///    content is the "recipe must bump release" case and
     ///    surfaces as [`PublishOutcome::Rejected`].
-    /// 3. Existing `data/<sha>` blobs must hash to the claimed
+    /// 4. Existing `data/<sha>` blobs must hash to the claimed
     ///    sha ([`Error::DataBlobShaMismatch`]).
     ///
     /// Failing any of pass-1 leaves the on-disk state unchanged.
@@ -721,6 +723,9 @@ impl Repo {
                 });
             }
             let pkgs_p = pkgs_path_for(root, item);
+            if let Some(reason) = manifest_disagrees(item, &pkgs_p)? {
+                return Ok(PublishOutcome::Rejected { reason });
+            }
             let immutability = || PublishOutcome::Rejected {
                 reason: format!(
                     "path-immutability violation at {} (recipe must bump release)",
@@ -1843,6 +1848,27 @@ fn copy_verified(src: &Path, dst: &Path, sha256: &str) -> Result<(), Error> {
     .map_err(|source| Error::Io {
         path: dst.to_path_buf(),
         source,
+    })
+}
+
+/// Why `item` and its manifest name different packages, if they do. The
+/// path and current set go by the item, the resolve index and the mirror by
+/// the manifest. Our own builders make both from one manifest, so this is a
+/// sanity check, not a field-by-field audit.
+fn manifest_disagrees(item: &PublishItem, pkgs_p: &Path) -> Result<Option<String>, Error> {
+    let m = pkg_format::parse(&item.manifest_bytes).map_err(|e| Error::Manifest {
+        path: pkgs_p.to_path_buf(),
+        source: Box::new(e),
+    })?;
+    let p = &m.package;
+    let theirs = repo_layout::pkgs_target_key(&p.name, &p.subpkg, &p.version, p.release.into(), &p.arch);
+    let ours = repo_layout::pkgs_target_key(&item.name, &item.subpkg, &item.version, item.release, &item.arch);
+    Ok(if theirs != ours {
+        Some(format!("{}: the manifest is {theirs}", artifact_label(item)))
+    } else if m.payload.sha256 != item.claimed_sha256 {
+        Some(format!("{}: the manifest's payload is {}", artifact_label(item), m.payload.sha256))
+    } else {
+        None
     })
 }
 
