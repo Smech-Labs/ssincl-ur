@@ -20,6 +20,9 @@ ureq = { workspace = true }
 # block, verify the signature against the tarball bytes. No key
 # generation, no encryption, no agent integration.
 pgp = { version = "0.14", default-features = false }
+# The same parser ureq connects with (already in the graph through it),
+# so the allowed-hosts check reads the host ureq will actually dial.
+url = "2.5"
 
 [dev-dependencies]
 tempfile = { workspace = true }

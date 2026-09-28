@@ -42,6 +42,9 @@ pub enum Error {
     #[error("URL host {host:?} is not on the allowed-hosts list")]
     HostNotAllowed { host: String },
 
+    #[error("redirect from https to {url:?} is not allowed")]
+    InsecureRedirect { url: String },
+
     #[error("manifest sha256 hex {0:?} could not be parsed")]
     BadSha256Hex(String),
 }

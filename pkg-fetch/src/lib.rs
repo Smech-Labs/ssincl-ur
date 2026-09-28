@@ -297,7 +297,7 @@ fn open_url_for_read(url: &str, allowed_hosts: Option<&[String]>) -> Result<Box<
                 .get(url)
                 .call()
                 .map_err(|e| Error::Http(e.to_string()))?;
-            check_final_host(&resp, allowed_hosts)?;
+            check_final_host(url, resp.get_url(), allowed_hosts)?;
             Ok(Box::new(resp.into_reader()))
         }
         "file" => {
@@ -569,7 +569,7 @@ fn try_fetch_bytes(
                 .build();
             match agent.get(url).call() {
                 Ok(resp) => {
-                    check_final_host(&resp, allowed_hosts)?;
+                    check_final_host(url, resp.get_url(), allowed_hosts)?;
                     let mut reader = resp.into_reader().take(max_bytes);
                     let mut buf = Vec::new();
                     reader.read_to_end(&mut buf)?;
@@ -604,7 +604,7 @@ fn try_fetch_text(
                 .build();
             match agent.get(url).call() {
                 Ok(resp) => {
-                    check_final_host(&resp, allowed_hosts)?;
+                    check_final_host(url, resp.get_url(), allowed_hosts)?;
                     let mut reader = resp.into_reader().take(max_bytes);
                     let mut buf = String::new();
                     reader.read_to_string(&mut buf)?;
@@ -669,7 +669,7 @@ fn split_url_filename(url: &str) -> Option<(String, String)> {
 fn check_host(url: &str, allowed: Option<&[String]>) -> Result<(), Error> {
     let Some(list) = allowed else { return Ok(()) };
     let host = url_host(url)?;
-    if list.iter().any(|h| h == &host) {
+    if host_in(list, &host) {
         return Ok(());
     }
     Err(Error::HostNotAllowed { host })
@@ -682,31 +682,54 @@ fn check_host(url: &str, allowed: Option<&[String]>) -> Result<(), Error> {
 /// streamed, hashed and committed as if they came from the host that
 /// was checked. Runs before the body is read, so nothing from a
 /// disallowed host is ever consumed.
-fn check_final_host(resp: &ureq::Response, allowed: Option<&[String]>) -> Result<(), Error> {
+fn check_final_host(
+    request_url: &str,
+    final_url: &str,
+    allowed: Option<&[String]>,
+) -> Result<(), Error> {
     if allowed.is_none() {
         return Ok(());
     }
-    check_host(resp.get_url(), allowed)
+    if scheme_of(request_url)? == "https" && scheme_of(final_url)? != "https" {
+        return Err(Error::InsecureRedirect {
+            url: final_url.to_string(),
+        });
+    }
+    check_host(final_url, allowed)
 }
 
 /// Whether the host of `url` is in `allowed`. [`fetch`] enforces the
 /// same policy itself via [`FetchRequest::allowed_hosts`].
 pub fn host_allowed(url: &str, allowed: &[String]) -> Result<bool, Error> {
     let host = url_host(url)?;
-    Ok(allowed.iter().any(|h| h == &host))
+    Ok(host_in(allowed, &host))
 }
 
+fn host_in(allowed: &[String], host: &str) -> bool {
+    allowed.iter().any(|h| {
+        h.trim_start_matches('[')
+            .trim_end_matches(']')
+            .eq_ignore_ascii_case(host)
+    })
+}
+
+/// Refuses userinfo outright: `http://trusted@evil/` dials `evil`, and no
+/// legitimate source URL carries credentials.
 fn url_host(url: &str) -> Result<String, Error> {
-    let after_scheme = url
-        .split_once("://")
-        .map(|(_, r)| r)
-        .ok_or_else(|| Error::InvalidUrl(url.to_string(), "missing scheme"))?;
-    let host_port = after_scheme.split('/').next().unwrap_or("");
-    let host = host_port.split(':').next().unwrap_or("");
-    if host.is_empty() {
-        return Err(Error::InvalidUrl(url.to_string(), "empty host"));
+    let parsed =
+        url::Url::parse(url).map_err(|_| Error::InvalidUrl(url.to_string(), "malformed URL"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::InvalidUrl(
+            url.to_string(),
+            "credentials in URL are not allowed",
+        ));
     }
-    Ok(host.to_string())
+    match parsed.host() {
+        Some(url::Host::Domain(d)) if !d.is_empty() => Ok(d.to_ascii_lowercase()),
+        Some(url::Host::Ipv4(a)) => Ok(a.to_string()),
+        Some(url::Host::Ipv6(a)) => Ok(a.to_string()),
+        _ => Err(Error::InvalidUrl(url.to_string(), "empty host")),
+    }
 }
 
 #[cfg(test)]
@@ -1219,7 +1242,71 @@ mod tests {
         }
     }
 
-    /// An object store that denies listing answers a missing sibling
+    #[test]
+    fn request_url_with_userinfo_is_refused_before_connecting() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let allowed = vec!["trusted.example".to_string()];
+        let req = FetchRequest {
+            url: "http://trusted.example:x@127.0.0.1:1/never-connected",
+            verification: Verification::None,
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: Some(&allowed),
+        };
+        match fetch(&req) {
+            Err(Error::InvalidUrl(_, reason)) => assert!(reason.contains("credentials")),
+            other => panic!("expected InvalidUrl, got {other:?}"),
+        }
+        assert!(!dest.exists());
+    }
+
+    /// The July redirect fix, bypassed by putting the allowed host in the
+    /// Location's userinfo: ureq dials the real host after the `@`.
+    #[test]
+    fn redirect_with_allowed_host_in_userinfo_is_refused() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let attacker = stub_http_on("127.0.0.1", b"attacker bytes\n");
+        let attacker_authority = attacker.strip_prefix("http://").unwrap();
+        let trusted = stub_redirect(
+            "127.0.0.2",
+            format!("http://127.0.0.2:x@{attacker_authority}/final.bin"),
+        );
+        let allowed = vec!["127.0.0.2".to_string()];
+
+        let url = format!("{trusted}/start.bin");
+        let req = FetchRequest {
+            url: &url,
+            verification: Verification::None,
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: Some(&allowed),
+        };
+        match fetch(&req) {
+            Err(Error::InvalidUrl(u, reason)) => {
+                assert!(u.contains(attacker_authority), "{u}");
+                assert!(reason.contains("credentials"));
+            }
+            other => panic!("expected InvalidUrl, got {other:?}"),
+        }
+        assert!(!dest.exists(), "refused bytes must not land at destination");
+    }
+
+    #[test]
+    fn https_to_http_redirect_is_refused_under_a_policy() {
+        let allowed = vec!["a.example".to_string(), "b.example".to_string()];
+        match check_final_host("https://a.example/f", "http://b.example/f", Some(&allowed)) {
+            Err(Error::InsecureRedirect { url }) => assert_eq!(url, "http://b.example/f"),
+            other => panic!("expected InsecureRedirect, got {other:?}"),
+        }
+        check_final_host("https://a.example/f", "https://b.example/f", Some(&allowed)).unwrap();
+        check_final_host("http://a.example/f", "https://b.example/f", Some(&allowed)).unwrap();
+        check_final_host("http://a.example/f", "http://b.example/f", Some(&allowed)).unwrap();
+        check_final_host("https://a.example/f", "http://evil/f", None).unwrap();
+    }
+
+
     /// with 403, not 404 (crates.io's S3 bucket). The Auto probe must
     /// read that as "absent" and keep going to the actionable
     /// "no checksum source" verdict, not abort on an HTTP error.
@@ -1701,6 +1788,38 @@ mod tests {
     fn url_host_extracts_host_without_port() {
         assert_eq!(url_host("https://example.com/x").unwrap(), "example.com");
         assert_eq!(url_host("https://a.b.c:8080/x").unwrap(), "a.b.c");
+    }
+
+    #[test]
+    fn url_host_refuses_userinfo() {
+        for u in [
+            "http://trusted.example:x@evil/",
+            "http://trusted.example@evil/",
+            "https://:pw@evil/",
+        ] {
+            match url_host(u) {
+                Err(Error::InvalidUrl(_, reason)) => assert!(reason.contains("credentials")),
+                other => panic!("{u}: expected InvalidUrl, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn url_host_reads_the_host_ureq_dials() {
+        assert_eq!(url_host("http://evil#@trusted.example/").unwrap(), "evil");
+        assert_eq!(url_host("http://evil?@trusted.example/").unwrap(), "evil");
+        assert_eq!(url_host("HTTPS://Example.COM/x").unwrap(), "example.com");
+        assert_eq!(url_host("http://[::1]:8080/x").unwrap(), "::1");
+        assert_eq!(url_host("http://127.0.0.2:9/x").unwrap(), "127.0.0.2");
+        assert!(matches!(url_host("no-scheme"), Err(Error::InvalidUrl(..))));
+    }
+
+    #[test]
+    fn host_allowed_ignores_case_and_ipv6_brackets() {
+        let allowed = vec!["FTP.GNU.org".to_string(), "[::1]".to_string()];
+        assert!(host_allowed("https://ftp.gnu.org/gnu/foo", &allowed).unwrap());
+        assert!(host_allowed("http://[::1]/x", &allowed).unwrap());
+        assert!(!host_allowed("http://trusted.example:x@evil/", &allowed).unwrap_or(false));
     }
 
     #[test]
