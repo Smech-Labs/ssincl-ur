@@ -1535,6 +1535,108 @@ mod tests {
         }
     }
 
+    /// A 127.0.0.1 server holding the tarball, with `redirected` answering
+    /// 302 to an attacker on 127.0.0.2.
+    fn trusted_with_one_redirect(
+        body: &'static [u8],
+        redirected: &'static str,
+    ) -> String {
+        let attacker = stub_http_on("127.0.0.2", b"attacker bytes\n");
+        stub("127.0.0.1", move |_, path| {
+            if path == redirected {
+                resp(302, &format!("Location: {attacker}{path}\r\n"), b"")
+            } else if path == "/p.tar.gz" {
+                resp(200, "", body)
+            } else {
+                resp(404, "", b"")
+            }
+        })
+    }
+
+    fn fetch_under_policy(url: &str, verification: Verification<'_>) -> Result<FetchResult, Error> {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let allowed = vec!["127.0.0.1".to_string()];
+        let out = fetch_with_sleep(
+            &FetchRequest {
+                url,
+                verification,
+                destination: &dest,
+                max_bytes: None,
+                allowed_hosts: Some(&allowed),
+            },
+            |_| {},
+        );
+        assert_eq!(dest.exists(), out.is_ok());
+        out
+    }
+
+    #[test]
+    fn auto_sidecar_redirected_off_the_allowed_host_is_refused() {
+        let base = trusted_with_one_redirect(P_BODY, "/p.tar.gz.sha256");
+        match fetch_under_policy(&format!("{base}/p.tar.gz"), Verification::Auto) {
+            Err(Error::HostNotAllowed { host }) => assert_eq!(host, "127.0.0.2"),
+            other => panic!("expected HostNotAllowed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gpg_signature_redirected_off_the_allowed_host_is_refused() {
+        let tmp = tempdir().unwrap();
+        let (_, armored) = make_test_key();
+        let keyring = write_payload(tmp.path(), "k.asc", armored.as_bytes());
+        let base = trusted_with_one_redirect(P_BODY, "/p.tar.gz.sig");
+        let sig_url = format!("{base}/p.tar.gz.sig");
+        let verification = Verification::GpgSig {
+            sig_url: &sig_url,
+            keyring: &keyring,
+        };
+        match fetch_under_policy(&format!("{base}/p.tar.gz"), verification) {
+            Err(Error::HostNotAllowed { host }) => assert_eq!(host, "127.0.0.2"),
+            other => panic!("expected HostNotAllowed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gpg_signature_over_http_verifies_and_a_404_is_not_found() {
+        let tmp = tempdir().unwrap();
+        let (secret, armored) = make_test_key();
+        let keyring = write_payload(tmp.path(), "k.asc", armored.as_bytes());
+        let sig = leak(sign_detached(&secret, P_BODY));
+        let base = stub_http(vec![("/p.tar.gz", 200, P_BODY), ("/p.tar.gz.sig", 200, sig)]);
+        let url = format!("{base}/p.tar.gz");
+
+        let sig_url = format!("{base}/p.tar.gz.sig");
+        let verification = Verification::GpgSig {
+            sig_url: &sig_url,
+            keyring: &keyring,
+        };
+        let out = fetch_under_policy(&url, verification).unwrap();
+        assert!(matches!(out.verification, VerificationOutcome::Verified { method: "gpg_sig", .. }));
+
+        let missing = format!("{base}/p.tar.gz.asc");
+        let verification = Verification::GpgSig {
+            sig_url: &missing,
+            keyring: &keyring,
+        };
+        match fetch_under_policy(&url, verification) {
+            Err(Error::GpgSignatureInvalid { reason }) => {
+                assert!(reason.contains("signature URL not found"), "{reason}")
+            }
+            other => panic!("expected GpgSignatureInvalid, got {other:?}"),
+        }
+    }
+
+    /// A 5xx on a sidecar is a server fault, not an absent checksum.
+    #[test]
+    fn auto_sidecar_5xx_is_an_error_not_absent() {
+        let base = stub_http(vec![("/p.tar.gz", 200, P_BODY), ("/p.tar.gz.sha256", 500, b"")]);
+        match fetch_under_policy(&format!("{base}/p.tar.gz"), Verification::Auto) {
+            Err(Error::HttpStatus { status: 500, url }) => assert!(url.ends_with(".sha256")),
+            other => panic!("expected HttpStatus 500, got {other:?}"),
+        }
+    }
+
     /// An object store that denies listing answers a missing sibling
     /// with 403, not 404 (crates.io's S3 bucket). The Auto probe must
     /// read that as "absent" and keep going to the actionable
