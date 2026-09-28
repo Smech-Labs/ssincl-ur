@@ -33,3 +33,6 @@ smallvec = "1"
 # Timestamps for test keys and signatures; pgp already pulls it with
 # these features, so the graph does not grow.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Parser properties; already in the graph through pkg-format, pkg-tuf
+# and pkg-state.
+proptest = "1"

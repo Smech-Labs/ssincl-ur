@@ -2881,6 +2881,7 @@ dependencies = [
  "chrono",
  "hex",
  "pgp",
+ "proptest",
  "rand 0.8.5",
  "repo-layout",
  "sha2",

@@ -2496,6 +2496,72 @@ mod tests {
     }
 
     #[test]
+    fn scheme_and_host_errors() {
+        assert!(matches!(scheme_of("://h/f"), Err(Error::InvalidUrl(_, "empty scheme"))));
+        assert!(matches!(scheme_of("h/f"), Err(Error::InvalidUrl(_, "missing scheme"))));
+        assert!(matches!(url_host("unix:/run/x"), Err(Error::InvalidUrl(_, "empty host"))));
+        assert!(matches!(url_host("http://"), Err(Error::InvalidUrl(_, "malformed URL"))));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn sha256sums_lookup_ignores_unrelated_lines(
+            hex in "[0-9a-fA-F]{64}",
+            noise in proptest::collection::vec("[ -~]{0,80}", 0..20),
+            at in 0usize..20,
+        ) {
+            let lines: Vec<String> = noise.into_iter().filter(|l| !l.contains("f.tgz")).collect();
+            let mut lines = lines;
+            let at = at.min(lines.len());
+            lines.insert(at, format!("{hex}  f.tgz"));
+            let got = lookup_in_sha256sums(&lines.join("\n"), "f.tgz");
+            proptest::prop_assert_eq!(got, Some(hex.to_ascii_lowercase()));
+        }
+
+        #[test]
+        fn sha256sums_lookup_only_returns_digests(body in "[ -~\n]{0,400}") {
+            if let Some(hex) = lookup_in_sha256sums(&body, "f.tgz") {
+                proptest::prop_assert!(is_sha256_hex(&hex) && hex == hex.to_ascii_lowercase());
+            }
+        }
+
+        #[test]
+        fn url_host_never_trusts_userinfo(
+            scheme in "https?",
+            user in proptest::option::of("[a-z.]{1,12}(:[a-z0-9]{0,6})?"),
+            host in "[a-z]{1,10}\\.example",
+            port in proptest::option::of(1u16..),
+            rest in "(/[a-z?#=@.]{0,10}){0,3}",
+        ) {
+            let userinfo = user.as_ref().map(|u| format!("{u}@")).unwrap_or_default();
+            let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+            let url = format!("{scheme}://{userinfo}{host}{port}{rest}");
+            match url_host(&url) {
+                Ok(h) => {
+                    proptest::prop_assert!(user.is_none(), "{url} passed with userinfo");
+                    proptest::prop_assert_eq!(h, host);
+                }
+                Err(Error::InvalidUrl(_, reason)) => {
+                    proptest::prop_assert!(user.is_some(), "{url}: {reason}");
+                }
+                Err(e) => proptest::prop_assert!(false, "{url}: {e:?}"),
+            }
+        }
+
+        #[test]
+        fn split_url_filename_takes_the_last_path_segment(
+            dirs in "(/[a-z0-9._-]{1,8}){0,3}",
+            name in "[a-z0-9._-]{1,12}",
+            query in proptest::option::of("\\?[a-z=/#&]{0,12}"),
+        ) {
+            let url = format!("https://h.example{dirs}/{name}{}", query.unwrap_or_default());
+            let (parent, file) = split_url_filename(&url).unwrap();
+            proptest::prop_assert_eq!(parent, format!("https://h.example{dirs}"));
+            proptest::prop_assert_eq!(file, name);
+        }
+    }
+
+    #[test]
     fn split_url_filename_basic() {
         let (parent, name) = split_url_filename("https://example.com/dir/foo-1.0.tar.gz").unwrap();
         assert_eq!(parent, "https://example.com/dir");
