@@ -15,7 +15,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 ```
 /usr/lib/systemd/systemd                  -> systemctl daemon-reexec
 /usr/lib*/lib*.so*                       -> ldconfig
-/usr/lib/modules/*                        -> depmod -a <kver>
+/usr/lib/modules/**                       -> depmod -a
 /usr/lib/kernels/**                       -> systemctl start boot-manager-update.service
 /usr/lib/sysusers.d/**                    -> systemd-sysusers <conf>
 /usr/lib/tmpfiles.d/**                    -> systemd-tmpfiles --create <conf>
@@ -205,7 +205,7 @@ Additional triggers added by RFC: written proposal, design rationale, security r
 
 Sandboxing is a composition-time property, not a universal one. The two modes have different threat models and get different treatment.
 
-**Prebake (offline composition): sandboxed.** Every trigger runs in a userns + landlock + seccomp sandbox with declared filesystem access (read `/usr`, write only its own cache target) and a syscall allowlist. The tool here operates on a tree that is not the running system, and the confinement boundary is what keeps it from reaching outside the staging tree; the empty environment and denied network are part of what makes composition reproducible. The sandbox earns its keep.
+**Prebake (offline composition): sandboxed.** Every trigger runs in a userns + landlock + seccomp sandbox with declared filesystem access (read `/usr`, write only its own cache target) and a syscall allowlist. The allowlist is one fixed seccomp profile for every rule (pkg-sandbox's `SyscallProfile::Build`); a per-rule allowlist declared on `SandboxSpec` is not implemented. The tool here operates on a tree that is not the running system, and the confinement boundary is what keeps it from reaching outside the staging tree; the empty environment and denied network are part of what makes composition reproducible. The sandbox earns its keep.
 
 ### The staged tree is presented as `/`
 
@@ -236,7 +236,7 @@ The ruleset is fixed and system-wide, but any given install carries only some of
 
 ## Governance
 
-- Default ruleset is part of the OS (versioned, signed by TUF root).
+- Default ruleset is part of the OS (versioned, signed by TUF root). Not implemented as a separate signature: the ruleset is compiled into the binaries that embed it and is covered by their package signatures. There is no external ruleset to load, so nothing to verify at load time.
 - New triggers via RFC, reviewed by maintainer team.
 - Forks may add triggers downstream, but contributing them upstream is preferred.
 - Removing a trigger requires deprecation period + migration plan for downstream consumers.
