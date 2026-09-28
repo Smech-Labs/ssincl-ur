@@ -302,10 +302,7 @@ fn open_url_for_read(url: &str, allowed_hosts: Option<&[String]>) -> Result<Box<
     match scheme_of(url)? {
         "http" | "https" => {
             check_host(url, allowed_hosts)?;
-            let agent = ureq::AgentBuilder::new()
-                .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
-                .build();
-            let resp = agent.get(url).call().map_err(|e| http_error(url, e))?;
+            let resp = http_agent().get(url).call().map_err(|e| http_error(url, e))?;
             check_final_host(url, resp.get_url(), allowed_hosts)?;
             Ok(Box::new(resp.into_reader()))
         }
@@ -635,6 +632,12 @@ fn path_io<'a>(what: &'static str, path: &'a Path) -> impl FnOnce(std::io::Error
     }
 }
 
+fn http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
+        .build()
+}
+
 fn http_error(url: &str, e: ureq::Error) -> Error {
     match e {
         ureq::Error::Status(status, _) => Error::HttpStatus {
@@ -681,22 +684,21 @@ fn read_sidecar_file(url: &str) -> Result<Option<Vec<u8>>, Error> {
     }
 }
 
-fn try_fetch_bytes(
+/// `absent` names the statuses that mean "no such sidecar".
+fn try_fetch_sidecar(
     url: &str,
     allowed_hosts: Option<&[String]>,
+    absent: impl Fn(u16) -> bool,
 ) -> Result<Option<Vec<u8>>, Error> {
     match scheme_of(url)? {
         "http" | "https" => {
             check_host(url, allowed_hosts)?;
-            let agent = ureq::AgentBuilder::new()
-                .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
-                .build();
-            match agent.get(url).call() {
+            match http_agent().get(url).call() {
                 Ok(resp) => {
                     check_final_host(url, resp.get_url(), allowed_hosts)?;
                     read_body(resp).map(Some)
                 }
-                Err(ureq::Error::Status(404, _)) => Ok(None),
+                Err(ureq::Error::Status(s, _)) if absent(s) => Ok(None),
                 Err(e) => Err(http_error(url, e)),
             }
         }
@@ -708,37 +710,17 @@ fn try_fetch_bytes(
     }
 }
 
-fn try_fetch_text(
-    url: &str,
-    allowed_hosts: Option<&[String]>,
-) -> Result<Option<String>, Error> {
-    match scheme_of(url)? {
-        "http" | "https" => {
-            check_host(url, allowed_hosts)?;
-            let agent = ureq::AgentBuilder::new()
-                .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
-                .build();
-            match agent.get(url).call() {
-                Ok(resp) => {
-                    check_final_host(url, resp.get_url(), allowed_hosts)?;
-                    Ok(String::from_utf8(read_body(resp)?).ok())
-                }
-                // Any 4xx means "this sibling is not fetchable" -- keep
-                // probing. Object stores that deny listing answer a
-                // missing key with 403 AccessDenied, not 404 (crates.io's
-                // S3 bucket does exactly that), and a hard error there
-                // aborts the Auto chain before the SHA256SUMS probe and
-                // before the actionable "pass --sha256" message.
-                Err(ureq::Error::Status(s, _)) if (400..500).contains(&s) => Ok(None),
-                Err(e) => Err(http_error(url, e)),
-            }
-        }
-        "file" => {
-            refuse_file_under_policy(url, allowed_hosts)?;
-            Ok(read_sidecar_file(url)?.and_then(|b| String::from_utf8(b).ok()))
-        }
-        other => Err(Error::UnsupportedScheme(other.to_string())),
-    }
+fn try_fetch_bytes(url: &str, allowed_hosts: Option<&[String]>) -> Result<Option<Vec<u8>>, Error> {
+    try_fetch_sidecar(url, allowed_hosts, |s| s == 404)
+}
+
+/// Any 4xx is absent, not just 404: object stores that deny listing answer
+/// a missing key with 403 (crates.io's S3 bucket), and a hard error there
+/// would end the Auto chain before SHA256SUMS and the "pass --sha256" hint.
+/// A body that is not UTF-8 is not a checksum listing, so it is absent too.
+fn try_fetch_text(url: &str, allowed_hosts: Option<&[String]>) -> Result<Option<String>, Error> {
+    let body = try_fetch_sidecar(url, allowed_hosts, |s| (400..500).contains(&s))?;
+    Ok(body.and_then(|b| String::from_utf8(b).ok()))
 }
 
 /// The hash for `filename` in a `sha256sum` listing: GNU lines
@@ -2651,12 +2633,25 @@ mod tests {
         assert!(matches!(err, Error::BadSha256Hex(_)), "got {err:?}");
     }
 
+    /// Pins read_sidecar_file's NotFound guard: ENOTDIR fails the open
+    /// itself and must not read as "absent".
+    #[test]
+    fn a_sidecar_that_cannot_be_opened_is_not_absent() {
+        let tmp = tempdir().unwrap();
+        let file = write_payload(tmp.path(), "src.bin", b"x");
+        let under_a_file = file_url(&file.join("src.bin.sha256"));
+        assert!(matches!(
+            read_sidecar_file(&under_a_file),
+            Err(Error::PathIo { what: "sidecar file", .. })
+        ));
+        let missing = file_url(&tmp.path().join("missing.sha256"));
+        assert!(read_sidecar_file(&missing).unwrap().is_none());
+    }
+
     #[test]
     fn auto_sibling_sha256_as_directory_surfaces_io_error() {
-        // A sibling `<url>.sha256` that is a directory makes the text
-        // fetch fail with a non-NotFound kind; that must surface as an
-        // Io error, not be swallowed as "absent" and fall through.
-        // Guards the try_fetch_text NotFound match-guard against `true`.
+        // A sibling `<url>.sha256` that is a directory opens but fails to
+        // read; that must surface, not be swallowed as "absent".
         let tmp = tempdir().unwrap();
         let src = write_payload(tmp.path(), "src.bin", b"hello\n");
         std::fs::create_dir(tmp.path().join("src.bin.sha256")).unwrap();
@@ -2675,10 +2670,8 @@ mod tests {
 
     #[test]
     fn gpg_sig_url_as_directory_surfaces_io_error() {
-        // A sig_url that points at a directory makes the byte fetch
-        // fail with a non-NotFound kind; that must surface as Io, not
-        // be reported as "signature URL not found". Guards the
-        // try_fetch_bytes NotFound match-guard against `true`.
+        // A sig_url that is a directory opens but fails to read; that
+        // must surface, not be reported as "signature URL not found".
         let tmp = tempdir().unwrap();
         let src = write_payload(tmp.path(), "src.bin", b"data\n");
         let (_signing, armored_pub) = make_test_key();
