@@ -20,7 +20,7 @@ mod client;
 pub mod cli;
 mod error;
 mod server;
-pub mod sse;
+mod sse;
 
 pub use client::{Client, DEFAULT_MAX_BODY, DEFAULT_TIMEOUT, Response};
 pub use activation::listener_from_env;

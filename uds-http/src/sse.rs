@@ -1,12 +1,5 @@
 use crate::error::Error;
 
-/// Default bound on one unterminated line, and on one event's
-/// accumulated `data:` payload, for a [`Parser`] built with
-/// [`Parser::new`]. [`Client::sse`](crate::Client::sse) overrides both
-/// with its own `max_body`.
-pub const DEFAULT_MAX_LINE: usize = 1024 * 1024;
-pub const DEFAULT_MAX_EVENT: usize = 8 * 1024 * 1024;
-
 pub struct Parser {
     line_buf: Vec<u8>,
     event_buf: Option<String>,
@@ -14,24 +7,8 @@ pub struct Parser {
     max_event: usize,
 }
 
-impl Default for Parser {
-    fn default() -> Parser {
-        Parser::new()
-    }
-}
-
 impl Parser {
-    pub fn new() -> Parser {
-        Parser::with_limits(DEFAULT_MAX_LINE, DEFAULT_MAX_EVENT)
-    }
-
-    /// A parser that refuses a line longer than `max_line` bytes, or an
-    /// event whose joined `data:` payload exceeds `max_event`.
-    ///
-    /// Both are needed. An SSE stream is framed only by newlines and
-    /// blank lines, so a peer that sends neither -- one endless line,
-    /// or endless `data:` lines with no blank line after them -- would
-    /// otherwise grow a buffer here for as long as it keeps talking.
+    /// Refuses a line over max_line bytes or an event over max_event.
     pub fn with_limits(max_line: usize, max_event: usize) -> Parser {
         Parser {
             line_buf: Vec::new(),
@@ -123,8 +100,12 @@ impl Parser {
 mod tests {
     use super::*;
 
+    fn parser() -> Parser {
+        Parser::with_limits(1 << 20, 8 << 20)
+    }
+
     fn parse(bytes: &[u8]) -> Vec<String> {
-        let mut p = Parser::new();
+        let mut p = parser();
         let mut out = p.feed(bytes).unwrap();
         out.extend(p.flush().unwrap());
         out
@@ -178,7 +159,7 @@ mod tests {
 
     #[test]
     fn incremental_feed_emits_events_as_they_complete() {
-        let mut p = Parser::new();
+        let mut p = parser();
         assert!(p.feed(b"data: one\n").unwrap().is_empty());
         assert_eq!(p.feed(b"\n").unwrap(), vec!["one"]);
         assert!(p.feed(b"data: tw").unwrap().is_empty());
@@ -188,7 +169,7 @@ mod tests {
 
     #[test]
     fn byte_at_a_time_feed_recovers_event() {
-        let mut p = Parser::new();
+        let mut p = parser();
         let mut events = Vec::new();
         for b in b"data: hi\n\n" {
             events.extend(p.feed(std::slice::from_ref(b)).unwrap());
@@ -216,7 +197,7 @@ mod tests {
         let want = vec!["{\"a\":\n\u{FFFD}\n1}".to_string()];
         assert_eq!(parse(stream), want);
         for split in 0..=stream.len() {
-            let mut p = Parser::new();
+            let mut p = parser();
             let mut out = p.feed(&stream[..split]).unwrap();
             out.extend(p.feed(&stream[split..]).unwrap());
             out.extend(p.flush().unwrap());
