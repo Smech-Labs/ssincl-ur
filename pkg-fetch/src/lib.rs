@@ -590,38 +590,37 @@ fn load_signing_keys(keyring: &Path) -> Result<Vec<pgp::composed::SignedPublicKe
 }
 
 fn load_keyring(path: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Error> {
-    use pgp::composed::{Deserializable, SignedPublicKey};
-
-    let mut out: Vec<SignedPublicKey> = Vec::new();
     let meta = std::fs::metadata(path).map_err(path_io("gpg keyring", path))?;
-    if meta.is_dir() {
+    let files = if meta.is_dir() {
+        let mut files = Vec::new();
         for entry in std::fs::read_dir(path).map_err(path_io("gpg keyring", path))? {
-            let entry = entry.map_err(path_io("gpg keyring", path))?;
-            let p = entry.path();
+            let p = entry.map_err(path_io("gpg keyring", path))?.path();
             if p.is_file() {
-                let bytes = std::fs::read(&p).map_err(path_io("gpg keyring", &p))?;
-                // Each file may carry one OR many keys; try the
-                // many-armored path first, then single-binary.
-                if let Ok(iter) = SignedPublicKey::from_armor_many(std::io::Cursor::new(&bytes)) {
-                    for k in iter.0.flatten() {
-                        out.push(k);
-                    }
-                } else if let Ok(k) = SignedPublicKey::from_bytes(std::io::Cursor::new(&bytes)) {
-                    out.push(k);
-                }
+                files.push(p);
             }
         }
+        files
     } else if meta.is_file() {
-        let bytes = std::fs::read(path).map_err(path_io("gpg keyring", path))?;
-        if let Ok(iter) = SignedPublicKey::from_armor_many(std::io::Cursor::new(&bytes)) {
-            for k in iter.0.flatten() {
-                out.push(k);
-            }
-        } else if let Ok(k) = SignedPublicKey::from_bytes(std::io::Cursor::new(&bytes)) {
-            out.push(k);
-        }
+        vec![path.to_path_buf()]
+    } else {
+        Vec::new()
+    };
+    let mut out = Vec::new();
+    for f in &files {
+        let bytes = std::fs::read(f).map_err(path_io("gpg keyring", f))?;
+        parse_keys(&bytes, &mut out);
     }
     Ok(out)
+}
+
+/// A file may hold one or many armored keys, or one binary key.
+fn parse_keys(bytes: &[u8], out: &mut Vec<pgp::composed::SignedPublicKey>) {
+    use pgp::composed::{Deserializable, SignedPublicKey};
+    if let Ok((keys, _)) = SignedPublicKey::from_armor_many(bytes) {
+        out.extend(keys.flatten());
+    } else if let Ok(k) = SignedPublicKey::from_bytes(bytes) {
+        out.push(k);
+    }
 }
 
 fn path_io<'a>(what: &'static str, path: &'a Path) -> impl FnOnce(std::io::Error) -> Error + 'a {
