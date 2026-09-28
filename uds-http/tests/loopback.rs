@@ -694,3 +694,14 @@ fn serve_unix_replaces_a_stale_socket_file() {
     assert_eq!(resp.status, 200);
     handle.shutdown();
 }
+
+#[test]
+fn serve_unix_reports_a_bind_failure() {
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("missing-dir/s.sock");
+    match serve_unix(&socket, 1, |_| HttpResponse::json(200, "{}")) {
+        Err(Error::Bind { path, .. }) => assert_eq!(path, socket),
+        Err(e) => panic!("got {e:?}"),
+        Ok(_) => panic!("bound under a missing directory"),
+    }
+}
