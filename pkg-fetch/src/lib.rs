@@ -34,6 +34,8 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+#[cfg(feature = "fuzz")]
+pub mod fuzz;
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -314,7 +316,7 @@ fn verify_auto(
     // listing for other files) is absent, not an error: keep probing.
     let sha256_url = format!("{parent_url}/{filename}.sha256");
     if let Some(body) = try_fetch_text(&sha256_url, allowed_hosts)? {
-        if let Some(hex) = lookup_in_sha256sums(&body, filename).or_else(|| bare_sha256(&body)) {
+        if let Some(hex) = sidecar_sha256(&body, filename) {
             return verify_known(&hex, actual, "sibling_sha256");
         }
     }
@@ -337,13 +339,31 @@ fn verify_auto(
 }
 
 /// `source` is `gpg:<primary fingerprint>`, even when a subkey signed.
+fn parse_detached_signature(bytes: &[u8]) -> Result<pgp::composed::StandaloneSignature, Error> {
+    use pgp::composed::{Deserializable, StandaloneSignature};
+    let sig = match StandaloneSignature::from_armor_single(bytes) {
+        Ok((s, _)) => s,
+        Err(_) => StandaloneSignature::from_bytes(bytes).map_err(|e| Error::GpgSignatureInvalid {
+            reason: format!("could not parse signature ({e})"),
+        })?,
+    };
+    // rpgp's verify honours the packet's own type: Text also matches
+    // line-ending variants, and Standalone/Timestamp hash one data byte.
+    let typ = sig.signature.typ();
+    if typ != pgp::packet::SignatureType::Binary {
+        return Err(Error::GpgSignatureInvalid {
+            reason: format!("unexpected signature type {typ:?}; a detached release signature is Binary"),
+        });
+    }
+    Ok(sig)
+}
+
 fn verify_gpg_sig(
     sig_url: &str,
     keys: &[pgp::composed::SignedPublicKey],
     data: &[u8],
     allowed_hosts: Option<&[String]>,
 ) -> Result<VerificationOutcome, Error> {
-    use pgp::composed::{Deserializable, StandaloneSignature};
     use pgp::types::PublicKeyTrait;
 
     let sig_bytes = match try_fetch_bytes(sig_url, allowed_hosts)? {
@@ -355,24 +375,7 @@ fn verify_gpg_sig(
         }
     };
 
-    let sig = match StandaloneSignature::from_armor_single(std::io::Cursor::new(&sig_bytes)) {
-        Ok((s, _)) => s,
-        Err(_) => {
-            StandaloneSignature::from_bytes(std::io::Cursor::new(&sig_bytes)).map_err(|e| {
-                Error::GpgSignatureInvalid {
-                    reason: format!("could not parse signature ({e})"),
-                }
-            })?
-        }
-    };
-    // rpgp's verify honours the packet's own type: Text also matches
-    // line-ending variants, and Standalone/Timestamp hash one data byte.
-    let typ = sig.signature.typ();
-    if typ != pgp::packet::SignatureType::Binary {
-        return Err(Error::GpgSignatureInvalid {
-            reason: format!("unexpected signature type {typ:?}; a detached release signature is Binary"),
-        });
-    }
+    let sig = parse_detached_signature(&sig_bytes)?;
 
     // A subkey whose math matches but which is unusable is remembered,
     // so the operator sees "revoked" or "expired" rather than "missing".
@@ -669,6 +672,10 @@ fn lookup_in_sha256sums(body: &str, filename: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn sidecar_sha256(body: &str, filename: &str) -> Option<String> {
+    lookup_in_sha256sums(body, filename).or_else(|| bare_sha256(body))
 }
 
 /// A sidecar holding nothing but the digest.

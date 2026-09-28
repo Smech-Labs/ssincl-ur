@@ -24,6 +24,11 @@ pgp = { version = "0.14", default-features = false }
 # so the allowed-hosts check reads the host ureq will actually dial.
 url = "2.5"
 
+[features]
+# Byte-slice entry points for the test-fuzz harnesses; never enabled in
+# a shipped build.
+fuzz = []
+
 [dev-dependencies]
 tempfile = { workspace = true }
 # Key generation for tests only. The library itself never
