@@ -104,10 +104,6 @@ pub enum ExecStatus {
 }
 
 impl ExecStatus {
-    pub fn is_success(&self) -> bool {
-        matches!(self, ExecStatus::Success)
-    }
-
     /// A trigger that ran and did not succeed; `Skipped` is not one.
     pub fn is_failure(&self) -> bool {
         !matches!(self, ExecStatus::Success | ExecStatus::Skipped(_))
@@ -961,12 +957,6 @@ mod tests {
         assert!(!ExecStatus::Skipped("n/a".into()).is_failure());
     }
 
-    #[test]
-    fn exec_status_is_success_predicate() {
-        assert!(ExecStatus::Success.is_success());
-        assert!(!ExecStatus::NonZero(1).is_success());
-        assert!(!ExecStatus::TimedOut.is_success());
-    }
 
     fn stage_rule(read_paths: Vec<String>, write_paths: Vec<String>) -> triggers_core::TriggerRule {
         use std::time::Duration;

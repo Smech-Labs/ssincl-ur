@@ -126,7 +126,7 @@ fn a_missing_binary_is_skipped_not_failed() {
         other => panic!("expected Skipped, got {other:?}"),
     }
     assert!(!result.status.is_failure());
-    assert!(!result.status.is_success());
+    assert_ne!(result.status, ExecStatus::Success);
 }
 
 #[test]
