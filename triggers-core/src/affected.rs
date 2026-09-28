@@ -1,10 +1,4 @@
-//! Map a set of changed paths to the trigger rules they affect.
-//!
-//! Returns rules by `priority`, and in the order they appear in `rules`
-//! within a priority. A rule is included
-//! once if any of its watch patterns matches any of the changed paths --
-//! deduplication of work is the runner's job (a single rule firing once per
-//! transaction, not once per matched file).
+//! Rules any changed path matches, each once, ordered by priority then ruleset order.
 
 use std::path::PathBuf;
 
