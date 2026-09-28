@@ -594,7 +594,7 @@ fn router(
         .with_state(local_tests);
     let designer_api = designer_target.map(|t| {
         Router::new()
-            .route("/designer/v1/{*rest}", any(proxy::handler))
+            .route("/designer/v1/{*rest}", any(proxy::bounded_handler))
             .with_state(t)
     });
     // Read-only review-diff routes, mounted ahead of the catch-all
@@ -602,23 +602,23 @@ fn router(
     // `/designer/v1/{*rest}`, so matchit routes these here first.
     let designer_diff_api: Option<Router> = designer_diff_target.map(|t| {
         Router::new()
-            .route("/designer/v1/attempts/{id}/diff", any(proxy::handler))
-            .route("/designer/v1/proposals/{id}/diff", any(proxy::handler))
+            .route("/designer/v1/attempts/{id}/diff", any(proxy::bounded_handler))
+            .route("/designer/v1/proposals/{id}/diff", any(proxy::bounded_handler))
             .with_state(t)
     });
     let license_api = license_target.map(|t| {
         Router::new()
-            .route("/license/v1/{*rest}", any(proxy::handler))
+            .route("/license/v1/{*rest}", any(proxy::bounded_handler))
             .with_state(t)
     });
     let cve_api = cve_target.map(|t| {
         Router::new()
-            .route("/cve/v1/{*rest}", any(proxy::handler))
+            .route("/cve/v1/{*rest}", any(proxy::bounded_handler))
             .with_state(t)
     });
     let malware_api = malware_target.map(|t| {
         Router::new()
-            .route("/malware/v1/{*rest}", any(proxy::handler))
+            .route("/malware/v1/{*rest}", any(proxy::bounded_handler))
             .with_state(t)
     });
     let mut app = Router::new()

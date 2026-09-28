@@ -638,3 +638,44 @@ fn dispatch_web_fails_fast_when_viewer_token_file_missing() {
     );
 }
 
+
+/// The tiny_http-backed apis get the body re-framed with a
+/// Content-Length, and an over-cap body never reaches them.
+#[test]
+fn designer_proxy_bounds_and_reframes_the_request_body() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dispatcher = tmp.path().join("api.sock");
+    let designer = tmp.path().join("designer.sock");
+    let (sd, h) = spawn_stub_dispatcher(designer.clone(), StubMode::EchoBody);
+    let _stub = StubGuard {
+        shutdown: sd,
+        handle: Some(h),
+    };
+    let cfg = write_config(
+        tmp.path(),
+        &format!("designer_api_socket = '{}'\n", designer.display()),
+    );
+    let (child, listen) = spawn_dispatch_web_with_config(&dispatcher, Some(&cfg));
+    let _web = WebGuard { child: Some(child) };
+
+    let chunked = "POST /designer/v1/recipes/lint HTTP/1.1\r\n\
+                   Host: localhost\r\n\
+                   Transfer-Encoding: chunked\r\n\
+                   Connection: close\r\n\
+                   \r\n\
+                   5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+    let (status, _head, body) = http_request(&listen, chunked).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(body, b"hello world", "the api saw no Content-Length framing");
+
+    let over = format!(
+        "POST /designer/v1/recipes/lint HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\
+         \r\n",
+        16 * 1024 * 1024 + 1
+    );
+    let (status, _head, _body) = http_request(&listen, &over).unwrap();
+    assert_eq!(status, 413);
+}

@@ -1428,6 +1428,7 @@ dependencies = [
  "catalog",
  "deploy-env",
  "dispatch-token",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "libc",
@@ -1986,6 +1987,7 @@ dependencies = [
  "http",
  "http-body",
  "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]

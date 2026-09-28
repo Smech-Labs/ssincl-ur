@@ -22,6 +22,9 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "json"] }
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+# Already in the graph through axum; named for LengthLimitError, so an
+# over-cap body is told apart from a broken one.
+http-body-util = "0.1"
 # Used only by the trivial-startup path (`dispatch-web serve <data-dir>`):
 # in-process mint of a short-lived Viewer-role token when the data
 # tree carries an auth seed. Pre-minted tokens (production shape)
@@ -87,6 +90,8 @@ serde_json = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
+# channel: a request body a test can stall.
+http-body-util = { version = "0.1", features = ["channel"] }
 tempfile = { workspace = true }
 # Dev-only: the `gen_schema` example regenerates contrib/recipe-schema.json
 # from autobuilder-core's parser structs, and the schema drift test asserts
