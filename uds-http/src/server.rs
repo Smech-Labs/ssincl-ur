@@ -30,6 +30,7 @@ impl HttpResponse {
 pub struct ServerHandle {
     server: Arc<tiny_http::Server>,
     workers: Vec<JoinHandle<()>>,
+    activated: bool,
 }
 
 impl ServerHandle {
@@ -37,6 +38,7 @@ impl ServerHandle {
         for w in self.workers {
             let _ = w.join();
         }
+        release(self.server, self.activated);
     }
 
     pub fn shutdown(self) {
@@ -48,6 +50,15 @@ impl ServerHandle {
         for w in self.workers {
             let _ = w.join();
         }
+        release(self.server, self.activated);
+    }
+}
+
+// tiny_http's Drop unlinks the listener's path, which for an adopted
+// socket is the file systemd owns.
+fn release(server: Arc<tiny_http::Server>, activated: bool) {
+    if activated {
+        std::mem::forget(server);
     }
 }
 
@@ -64,7 +75,9 @@ pub fn serve_unix(
     workers: usize,
     handle: impl Fn(&mut tiny_http::Request) -> HttpResponse + Send + Sync + 'static,
 ) -> Result<ServerHandle, Error> {
-    let server = match crate::activation::listener_from_env()? {
+    let listener = crate::activation::listener_from_env()?;
+    let activated = listener.is_some();
+    let server = match listener {
         // systemd owns the socket file: binding, unlinking or
         // replacing it here would drop the mode and group it set.
         Some(listener) => {
@@ -119,5 +132,6 @@ pub fn serve_unix(
     Ok(ServerHandle {
         server,
         workers: pool,
+        activated,
     })
 }
