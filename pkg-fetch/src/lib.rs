@@ -657,9 +657,6 @@ fn try_fetch_text(url: &str, allowed_hosts: Option<&[String]>) -> Result<Option<
 fn lookup_in_sha256sums(body: &str, filename: &str) -> Option<String> {
     for line in body.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
         let entry = match line.strip_prefix("SHA256 (") {
             Some(tagged) => tagged.rsplit_once(") = "),
             None => line.split_once(char::is_whitespace).map(|(hex, rest)| {
@@ -762,7 +759,7 @@ fn url_host(url: &str) -> Result<String, Error> {
         ));
     }
     match parsed.host() {
-        Some(url::Host::Domain(d)) if !d.is_empty() => Ok(d.to_ascii_lowercase()),
+        Some(url::Host::Domain(d)) => Ok(d.to_ascii_lowercase()),
         Some(url::Host::Ipv4(a)) => Ok(a.to_string()),
         Some(url::Host::Ipv6(a)) => Ok(a.to_string()),
         _ => Err(Error::InvalidUrl(url.to_string(), "empty host")),
@@ -2211,6 +2208,12 @@ mod tests {
         let mut renewed = public.clone();
         renewed.public_subkeys[0].signatures = vec![bind(yesterday, hour), bind(now, None)];
         gpg_fetch_with(&renewed, &secret.secret_subkeys[0].key).unwrap();
+
+        // Created two days back, a three-day expiry still has a day left.
+        let mut extended = public.clone();
+        let three_days = Some(chrono::Duration::days(3));
+        extended.public_subkeys[0].signatures = vec![bind(now, three_days)];
+        gpg_fetch_with(&extended, &secret.secret_subkeys[0].key).unwrap();
     }
 
     /// Fetch `body` against `key` with `sig_armored` as the .sig.
@@ -2370,15 +2373,15 @@ mod tests {
     fn primary_expiry_reads_only_verified_self_signatures() {
         use pgp::packet::{SignatureType, SubpacketData};
         use pgp::types::Tag;
-        let hour = SubpacketData::KeyExpirationTime(chrono::Duration::hours(1));
+        let hour = chrono::Duration::hours(1);
         let (secret, public) = make_test_key_with_subkey(true);
         let (other, _) = make_test_key_with_subkey(true);
-        let certify = |signer: &pgp::composed::SignedSecretKey| {
+        let certify = |signer: &pgp::composed::SignedSecretKey, expiry: chrono::Duration| {
             let mut cfg = sig_config(
                 SignatureType::CertPositive,
                 signer,
                 chrono::Utc::now() + chrono::Duration::seconds(5),
-                vec![hour.clone()],
+                vec![SubpacketData::KeyExpirationTime(expiry)],
             );
             cfg.unhashed_subpackets.clear();
             cfg.sign_certification(signer, String::new, Tag::UserId, &public.details.users[0].id)
@@ -2386,13 +2389,20 @@ mod tests {
         };
 
         let mut forged = public.clone();
-        forged.details.users[0].signatures.push(certify(&other));
+        forged.details.users[0].signatures.push(certify(&other, hour));
         check_key_validity(&forged, "fpr").unwrap();
 
         let mut genuine = public.clone();
-        genuine.details.users[0].signatures.push(certify(&secret));
+        genuine.details.users[0].signatures.push(certify(&secret, hour));
         let err = check_key_validity(&genuine, "fpr").unwrap_err();
         assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
+
+        // Created two days back, a three-day expiry still has a day left.
+        let mut extended = public.clone();
+        extended.details.users[0]
+            .signatures
+            .push(certify(&secret, chrono::Duration::days(3)));
+        check_key_validity(&extended, "fpr").unwrap();
     }
 
     #[test]
@@ -2460,6 +2470,16 @@ mod tests {
         assert!(lookup_in_sha256sums(body, "a.tgz").unwrap().ends_with("aa"));
         assert!(lookup_in_sha256sums(body, "b (1).tgz").unwrap().ends_with("bb"));
         assert_eq!(lookup_in_sha256sums("SHA256 (a.tgz) = nothex", "a.tgz"), None);
+    }
+
+    #[test]
+    fn bare_sha256_wants_exactly_one_digest() {
+        let hex = "ab".repeat(32);
+        assert_eq!(bare_sha256(&format!("  {}\n", hex.to_uppercase())), Some(hex.clone()));
+        assert_eq!(bare_sha256("<!DOCTYPE"), None);
+        assert_eq!(bare_sha256(&"g".repeat(64)), None);
+        assert_eq!(bare_sha256(&format!("{hex} {hex}")), None);
+        assert_eq!(bare_sha256(""), None);
     }
 
     #[test]

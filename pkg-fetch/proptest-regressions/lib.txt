@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 30753b798aca51e5122890f955663fc865797b7b1a7d9e9369b08eb5eb37f364 # shrinks to scheme = "http", user = Some("a"), host = "a.example", port = None, rest = ""
+cc 61fe1dfc3d295c6e905bbbd66fd79824da8143727825c9b1df0af0f81db306cf # shrinks to hex = "00AaAaaa0a0AA0a0a00Aaa0A00a0AA00a0AAa00AA0A0000aa0AAaaa00a0aA00a", noise = ["!"], at = 1
