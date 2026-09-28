@@ -443,6 +443,14 @@ fn verify_gpg_sig(
             })?
         }
     };
+    // rpgp's verify honours the packet's own type: Text also matches
+    // line-ending variants, and Standalone/Timestamp hash one data byte.
+    let typ = sig.signature.typ();
+    if typ != pgp::packet::SignatureType::Binary {
+        return Err(Error::GpgSignatureInvalid {
+            reason: format!("unexpected signature type {typ:?}; a detached release signature is Binary"),
+        });
+    }
 
     let keys = load_keyring(keyring)?;
     if keys.is_empty() {
@@ -1528,12 +1536,20 @@ mod tests {
     }
 
     fn sign_detached(signing_key: &impl pgp::types::SecretKeyTrait, data: &[u8]) -> String {
+        sign_detached_as(pgp::packet::SignatureType::Binary, signing_key, data)
+    }
+
+    fn sign_detached_as(
+        typ: pgp::packet::SignatureType,
+        signing_key: &impl pgp::types::SecretKeyTrait,
+        data: &[u8],
+    ) -> String {
         use pgp::composed::{ArmorOptions, StandaloneSignature};
         use pgp::crypto::hash::HashAlgorithm;
-        use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
+        use pgp::packet::{SignatureConfig, Subpacket, SubpacketData};
 
         let mut cfg = SignatureConfig::v4(
-            SignatureType::Binary,
+            typ,
             signing_key.algorithm(),
             HashAlgorithm::SHA2_256,
         );
@@ -2012,6 +2028,67 @@ mod tests {
         let mut renewed = public.clone();
         renewed.public_subkeys[0].signatures = vec![bind(yesterday, hour), bind(now, None)];
         gpg_fetch_with(&renewed, &secret.secret_subkeys[0].key).unwrap();
+    }
+
+    /// Fetch `body` against `key` with `sig_armored` as the .sig.
+    fn gpg_fetch_raw(
+        key: &pgp::composed::SignedPublicKey,
+        body: &[u8],
+        sig_armored: &str,
+    ) -> Result<FetchResult, Error> {
+        use pgp::composed::ArmorOptions;
+        let tmp = tempdir().unwrap();
+        let src = write_payload(tmp.path(), "src.bin", body);
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(
+            &keyring,
+            key.to_armored_string(ArmorOptions::default()).unwrap(),
+        )
+        .unwrap();
+        let sig_path = write_payload(tmp.path(), "src.bin.sig", sig_armored.as_bytes());
+        let dest = tmp.path().join("dest.bin");
+        fetch(&FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::GpgSig {
+                sig_url: &file_url(&sig_path),
+                keyring: &keyring,
+            },
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: None,
+        })
+    }
+
+    /// rpgp hashes only the first data byte for these types, so one such
+    /// signature from upstream would vouch for every gzip tarball.
+    #[test]
+    fn one_byte_signature_types_are_refused() {
+        use pgp::packet::SignatureType;
+        let (secret, public) = make_test_key_with_subkey(true);
+        for typ in [SignatureType::Standalone, SignatureType::Timestamp] {
+            let sig = sign_detached_as(typ, &secret.secret_subkeys[0].key, b"\x1fsigned");
+            match gpg_fetch_raw(&public, b"\x1fsubstituted tarball", &sig) {
+                Err(Error::GpgSignatureInvalid { reason }) => {
+                    assert!(reason.contains("signature type"), "{reason}")
+                }
+                other => panic!("{typ:?}: expected GpgSignatureInvalid, got {other:?}"),
+            }
+        }
+    }
+
+    /// A Text signature also verifies line-ending variants of the file.
+    #[test]
+    fn text_mode_signature_is_refused() {
+        use pgp::packet::SignatureType;
+        let (secret, public) = make_test_key_with_subkey(true);
+        let body = b"release\r\n";
+        let sig = sign_detached_as(SignatureType::Text, &secret.secret_subkeys[0].key, body);
+        match gpg_fetch_raw(&public, body, &sig) {
+            Err(Error::GpgSignatureInvalid { reason }) => {
+                assert!(reason.contains("signature type"), "{reason}")
+            }
+            other => panic!("expected GpgSignatureInvalid, got {other:?}"),
+        }
     }
 
     fn key_revocation(
