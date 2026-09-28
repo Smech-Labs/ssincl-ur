@@ -1243,15 +1243,20 @@ mod tests {
         let base = stub_truncating(body, 2);
         let dir = tempdir().unwrap();
         let dest = dir.path().join("out.bin");
-        let got = fetch(&FetchRequest {
-            url: &format!("{base}/f.tar.xz"),
-            verification: Verification::KnownSha256 { sha256: &want },
-            destination: &dest,
-            max_bytes: None,
-            allowed_hosts: None,
-        })
+        let slept = std::cell::RefCell::new(Vec::new());
+        let got = fetch_with_sleep(
+            &FetchRequest {
+                url: &format!("{base}/f.tar.xz"),
+                verification: Verification::KnownSha256 { sha256: &want },
+                destination: &dest,
+                max_bytes: None,
+                allowed_hosts: None,
+            },
+            |d| slept.borrow_mut().push(d.as_secs()),
+        )
         .expect("third attempt serves the whole body");
         assert_eq!(got.sha256, want);
+        assert_eq!(*slept.borrow(), [2, 4]);
         assert_eq!(std::fs::read(&dest).unwrap(), body);
     }
 
