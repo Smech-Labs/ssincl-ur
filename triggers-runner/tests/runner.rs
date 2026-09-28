@@ -401,6 +401,11 @@ fn gtk_update_icon_cache_fires_once_per_theme() {
         PathBuf::from("/usr/share/icons/hicolor/22x22/baz.png"),
         PathBuf::from("/usr/share/icons/locolor/16x16/gvim.png"),
     ];
+    for c in &changed {
+        let f = stage.join(c.strip_prefix("/").unwrap());
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b"").unwrap();
+    }
     let mut runner = open(RunMode::Prebake, &stage);
     let results = runner.run_with_changes(&[&rule], &changed);
     let _ = std::fs::remove_dir_all(&stage);
@@ -431,17 +436,12 @@ fn gtk_update_icon_cache_fires_once_per_theme() {
     }
 }
 
+// Online runs against the live `/`, where only paths that exist are
+// derived from, so these fixtures name host files rather than modules.
 #[test]
 fn semodule_fires_once_per_matched_module_with_prefix_args() {
-    let rule = echo_rule(
-        "semodule",
-        &["/usr/share/selinux/packages/*.pp"],
-        &["-i"],
-    );
-    let changed = vec![
-        PathBuf::from("/usr/share/selinux/packages/foo.pp"),
-        PathBuf::from("/usr/share/selinux/packages/bar.pp"),
-    ];
+    let rule = echo_rule("semodule", &["/usr/bin/*"], &["-i"]);
+    let changed = vec![PathBuf::from("/usr/bin/true"), PathBuf::from("/usr/bin/false")];
     let mut runner = open(RunMode::Online, Path::new("/"));
     let results = runner.run_with_changes(&[&rule], &changed);
     assert_eq!(results.len(), 2);
@@ -450,27 +450,21 @@ fn semodule_fires_once_per_matched_module_with_prefix_args() {
     assert_eq!(
         outs,
         vec![
-            "-i /usr/share/selinux/packages/bar.pp".to_string(),
-            "-i /usr/share/selinux/packages/foo.pp".to_string(),
+            "-i /usr/bin/false".to_string(),
+            "-i /usr/bin/true".to_string(),
         ]
     );
 }
 
 #[test]
 fn install_info_appends_canonical_dir_argument() {
-    let rule = echo_rule("install-info", &["/usr/share/info/**"], &[]);
-    let changed = vec![PathBuf::from("/usr/share/info/foo.info")];
+    let rule = echo_rule("install-info", &["/usr/bin/*"], &[]);
+    let changed = vec![PathBuf::from("/usr/bin/true")];
     let mut runner = open(RunMode::Online, Path::new("/"));
     let results = runner.run_with_changes(&[&rule], &changed);
     assert_eq!(results.len(), 1);
-    assert_eq!(
-        trimmed_stdout(&results[0]),
-        "/usr/share/info/foo.info /usr/share/info/dir"
-    );
-    assert_eq!(
-        results[0].rule_name,
-        "install-info(/usr/share/info/foo.info)"
-    );
+    assert_eq!(trimmed_stdout(&results[0]), "/usr/bin/true /usr/share/info/dir");
+    assert_eq!(results[0].rule_name, "install-info(/usr/bin/true)");
 }
 
 // Nothing executes, but the rule still reports. Returning no result at all
@@ -517,15 +511,44 @@ fn every_selected_rule_yields_at_least_one_outcome() {
 // `depmod -a` cannot otherwise tell whether a kernel version was appended.
 #[test]
 fn result_argv_carries_the_derived_arguments() {
-    let rule = echo_rule("depmod", &["/usr/lib/modules/**"], &["-a"]);
-    let changed = vec![PathBuf::from("/usr/lib/modules/7.1.5-stable/kernel/fs/xfs/xfs.ko")];
+    let rule = echo_rule("semodule", &["/usr/bin/*"], &["-i"]);
+    let changed = vec![PathBuf::from("/usr/bin/true")];
     let mut runner = open(RunMode::Online, Path::new("/"));
     let results = runner.run_with_changes(&[&rule], &changed);
     assert_eq!(results.len(), 1);
     assert_eq!(
         results[0].argv,
-        vec!["/usr/bin/echo".to_string(), "-a".to_string(), "7.1.5-stable".to_string()]
+        vec!["/usr/bin/echo".to_string(), "-i".to_string(), "/usr/bin/true".to_string()]
     );
+}
+
+// pkg-install hands over removed paths too, after unlinking them. Naming
+// one fails the tool (`systemctl preset gone.service`, rc=1), and a
+// removed-only kernel must not fall back to a bare `depmod -a`.
+#[test]
+fn removed_paths_are_not_derived_from() {
+    let mut runner = open(RunMode::Online, Path::new("/"));
+
+    let preset = echo_rule("systemctl-preset", &["/usr/lib/systemd/system/**"], &["preset"]);
+    let gone = vec![PathBuf::from("/usr/lib/systemd/system/no-such-unit-xyz.service")];
+    let r = runner.run_with_changes(&[&preset], &gone);
+    assert_eq!(r.len(), 1);
+    assert!(matches!(r[0].status, ExecStatus::Skipped(_)), "{:?}", r[0].status);
+    assert!(r[0].stdout.is_empty());
+
+    let depmod = echo_rule("depmod", &["/usr/lib/modules/**"], &["-a"]);
+    let gone = vec![PathBuf::from("/usr/lib/modules/0.0.0-removed/kernel/x.ko")];
+    let r = runner.run_with_changes(&[&depmod], &gone);
+    assert_eq!(r.len(), 1);
+    assert!(matches!(r[0].status, ExecStatus::Skipped(_)), "{:?}", r[0].status);
+    assert!(r[0].stdout.is_empty(), "bare depmod ran");
+
+    // A mixed batch keeps what survived.
+    let semodule = echo_rule("semodule", &["/usr/bin/*"], &["-i"]);
+    let mixed = vec![PathBuf::from("/usr/bin/true"), PathBuf::from("/usr/bin/no-such-xyz")];
+    let r = runner.run_with_changes(&[&semodule], &mixed);
+    assert_eq!(r.len(), 1);
+    assert_eq!(trimmed_stdout(&r[0]), "-i /usr/bin/true");
 }
 
 #[test]
@@ -543,6 +566,8 @@ fn prebake_leaves_parameterized_args_canonical() {
     skip_unless_userns!();
     let rule = echo_rule("semodule", &["/usr/share/selinux/packages/*.pp"], &["-i"]);
     let stage = tempdir_unique();
+    std::fs::create_dir_all(stage.join("usr/share/selinux/packages")).unwrap();
+    std::fs::write(stage.join("usr/share/selinux/packages/foo.pp"), b"").unwrap();
     let changed = vec![PathBuf::from("/usr/share/selinux/packages/foo.pp")];
     let mut runner = open(RunMode::Prebake, &stage);
     let results = runner.run_with_changes(&[&rule], &changed);

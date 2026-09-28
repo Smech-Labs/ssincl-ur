@@ -344,7 +344,22 @@ impl Runner {
                 .filter(|p| rule.matches_path(p))
                 .map(|p| p.as_path())
                 .collect();
-            match resolver::derive(&rule.name, &matched, &self.root) {
+            // `changed` carries removed paths too, already unlinked: naming one
+            // fails the tool (`systemctl preset gone.service`). A rule that
+            // only had removals has nothing to act on, including depmod,
+            // whose bare fallback would rebuild the running kernel's modules.
+            let present: Vec<&Path> = matched
+                .iter()
+                .copied()
+                .filter(|p| std::fs::symlink_metadata(self.staged(p)).is_ok())
+                .collect();
+            let derived = match resolver::derive(&rule.name, &present, &self.root) {
+                None if present.len() < matched.len() => {
+                    resolver::derive(&rule.name, &matched, &self.root).map(|_| Vec::new())
+                }
+                d => d,
+            };
+            match derived {
                 Some(invocations) if invocations.is_empty() => out.push(result(
                     rule.name.clone(),
                     static_argv(rule),
