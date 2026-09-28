@@ -251,8 +251,43 @@ fn the_trailer_line_cap_is_exactly_8k() {
 }
 
 #[test]
+fn an_over_long_trailer_line_without_newline_fails_closed() {
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n".to_vec();
+    response.extend(vec![b'a'; 8193]);
+    assert_cap(request_against("tn", response).unwrap_err(), "chunk trailer exceeds");
+}
+
+#[test]
 fn the_trailer_count_cap_is_exactly_64_reads() {
     // 63 trailers plus the terminating blank line is 64 reads.
     assert_eq!(request_against("tc", chunked(&"t: v\r\n".repeat(63))).unwrap().body, b"abc");
     assert_cap(request_against("tc", chunked(&"t: v\r\n".repeat(64))).unwrap_err(), "trailer lines");
+}
+
+#[test]
+fn a_trailer_drain_torn_by_eof_keeps_the_body() {
+    let response =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n".to_vec();
+    assert_eq!(request_against("te", response).unwrap().body, b"abc");
+}
+
+#[test]
+fn a_trailer_drain_that_times_out_keeps_the_body() {
+    let dir = tempdir().unwrap();
+    let socket = dir.path().join("tt");
+    let listener = UnixListener::bind(&socket).unwrap();
+    thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut scratch = [0u8; 4096];
+        let _ = conn.read(&mut scratch);
+        let _ = conn
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n");
+        thread::sleep(Duration::from_millis(600));
+    });
+    let resp = Client::new(&socket)
+        .timeout(Duration::from_millis(100))
+        .request("GET", "/x", &[], None)
+        .unwrap();
+    assert_eq!(resp.body, b"abc");
 }
