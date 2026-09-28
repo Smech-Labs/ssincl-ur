@@ -178,3 +178,81 @@ fn a_peer_that_never_reads_cannot_block_the_write_forever() {
         Err(_) => panic!("write blocked past {PATIENCE:?} -- there is no write timeout"),
     }
 }
+
+/// Serve `response` once, then close.
+fn request_against(name: &str, response: Vec<u8>) -> Result<uds_http::Response, Error> {
+    let dir = tempdir().unwrap();
+    let socket = dir.path().join(name);
+    let listener = UnixListener::bind(&socket).unwrap();
+    thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut scratch = [0u8; 4096];
+        let _ = conn.read(&mut scratch);
+        let _ = conn.write_all(&response);
+    });
+    Client::new(&socket).request("GET", "/x", &[], None)
+}
+
+fn line(prefix: &str, total: usize) -> String {
+    format!("{prefix}{}\r\n", "x".repeat(total - prefix.len() - 2))
+}
+
+fn chunked(trailers: &str) -> Vec<u8> {
+    format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n{trailers}\r\n")
+        .into_bytes()
+}
+
+fn assert_cap(err: Error, what: &str) {
+    assert!(matches!(&err, Error::Protocol(m) if m.contains(what)), "got {err:?}");
+}
+
+#[test]
+fn the_status_line_cap_is_exactly_8k() {
+    let ok = format!("{}Content-Length: 0\r\n\r\n", line("HTTP/1.1 200 ", 8192));
+    assert_eq!(request_against("s", ok.into_bytes()).unwrap().status, 200);
+    let over = format!("{}Content-Length: 0\r\n\r\n", line("HTTP/1.1 200 ", 8193));
+    assert_cap(request_against("s", over.into_bytes()).unwrap_err(), "status line exceeds");
+}
+
+#[test]
+fn the_header_line_cap_is_exactly_16k() {
+    let ok = format!("HTTP/1.1 200 OK\r\n{}Content-Length: 0\r\n\r\n", line("x: ", 16384));
+    assert_eq!(request_against("h", ok.into_bytes()).unwrap().status, 200);
+    let over = format!("HTTP/1.1 200 OK\r\n{}Content-Length: 0\r\n\r\n", line("x: ", 16385));
+    assert_cap(request_against("h", over.into_bytes()).unwrap_err(), "header line exceeds");
+}
+
+#[test]
+fn the_header_count_cap_is_exactly_128_reads() {
+    // The blank line that ends the head is a read too.
+    let head = |n: usize| {
+        format!("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n{}\r\n", "x: y\r\n".repeat(n - 1))
+            .into_bytes()
+    };
+    assert_eq!(request_against("hc", head(127)).unwrap().headers.len(), 127);
+    assert_cap(request_against("hc", head(128)).unwrap_err(), "header lines");
+}
+
+#[test]
+fn the_chunk_size_line_cap_is_exactly_1k() {
+    let body = |total: usize| {
+        let size = format!("{}3\r\n", "0".repeat(total - 3));
+        format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}abc\r\n0\r\n\r\n")
+            .into_bytes()
+    };
+    assert_eq!(request_against("c", body(1024)).unwrap().body, b"abc");
+    assert_cap(request_against("c", body(1025)).unwrap_err(), "chunk size line exceeds");
+}
+
+#[test]
+fn the_trailer_line_cap_is_exactly_8k() {
+    assert_eq!(request_against("tl", chunked(&line("t: ", 8192))).unwrap().body, b"abc");
+    assert_cap(request_against("tl", chunked(&line("t: ", 8193))).unwrap_err(), "chunk trailer exceeds");
+}
+
+#[test]
+fn the_trailer_count_cap_is_exactly_64_reads() {
+    // 63 trailers plus the terminating blank line is 64 reads.
+    assert_eq!(request_against("tc", chunked(&"t: v\r\n".repeat(63))).unwrap().body, b"abc");
+    assert_cap(request_against("tc", chunked(&"t: v\r\n".repeat(64))).unwrap_err(), "trailer lines");
+}

@@ -195,4 +195,17 @@ mod tests {
         events.extend(p.flush().unwrap());
         assert_eq!(events, vec!["hi"]);
     }
+
+    #[test]
+    fn the_line_limit_counts_a_trailing_cr() {
+        assert!(Parser::with_limits(4, 100).feed(b"abc\r\n").is_ok());
+        assert!(Parser::with_limits(4, 100).feed(b"abcd\r\n").is_err());
+    }
+
+    #[test]
+    fn the_event_limit_counts_the_joining_newline() {
+        let mut p = Parser::with_limits(100, 7);
+        assert_eq!(p.feed(b"data: abc\ndata: def\n\n").unwrap(), vec!["abc\ndef"]);
+        assert!(p.feed(b"data: abc\ndata: defg\n\n").is_err());
+    }
 }
