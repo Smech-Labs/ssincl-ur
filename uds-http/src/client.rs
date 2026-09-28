@@ -200,19 +200,17 @@ impl Client {
         // read side has always been bounded; the write side was not.
         stream.set_write_timeout(Some(self.timeout))?;
 
-        let mut req = Vec::with_capacity(256);
-        let body_len = body.map(|b| b.len()).unwrap_or(0);
-        write!(req, "{method} {path} HTTP/1.1\r\n").expect("write to vec");
-        write!(req, "Host: localhost\r\n").expect("write to vec");
-        write!(req, "Connection: close\r\n").expect("write to vec");
-        write!(req, "Content-Length: {body_len}\r\n").expect("write to vec");
+        let body = body.unwrap_or(&[]);
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n",
+            body.len()
+        );
         for (k, v) in headers {
-            write!(req, "{k}: {v}\r\n").expect("write to vec");
+            head.push_str(&format!("{k}: {v}\r\n"));
         }
-        req.extend_from_slice(b"\r\n");
-        if let Some(b) = body {
-            req.extend_from_slice(b);
-        }
+        head.push_str("\r\n");
+        let mut req = head.into_bytes();
+        req.extend_from_slice(body);
         (&stream).write_all(&req)?;
         (&stream).flush()?;
 

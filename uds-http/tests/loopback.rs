@@ -111,6 +111,20 @@ fn a_request_head_that_would_split_is_refused_before_connecting() {
 }
 
 #[test]
+fn the_request_head_is_exactly_as_documented() {
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let rx = stub_server(socket.clone(), b"HTTP/1.1 204 No Content\r\n\r\n".to_vec());
+    Client::new(&socket)
+        .request("PUT", "/p?q=1", &[("x-a", "v w\tz")], Some(b"hi"))
+        .unwrap();
+    assert_eq!(
+        rx.recv().unwrap(),
+        b"PUT /p?q=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 2\r\nx-a: v w\tz\r\n\r\nhi"
+    );
+}
+
+#[test]
 fn post_carries_body_and_content_length() {
     let tmp = tempdir().unwrap();
     let socket = tmp.path().join("s.sock");
