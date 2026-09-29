@@ -2,7 +2,7 @@
 
 **Layer:** Ops infrastructure
 **Sizing:** M (~3 weeks)
-**Status:** MVP (~75%); wired into the dispatcher and dispatch-web, backfilled on the live index
+**Status:** MVP (~90%); wired into the dispatcher and dispatch-web, backfilled on the live index
 
 ## Purpose
 
@@ -38,21 +38,32 @@ Kept separate from `pkg-resolve` and `repo-layout` because:
 ## Position in architecture
 
 - **Depends on:** pkg-format (parse pkg-meta `[[files]]` and
-  `[deps.*]`), rusqlite (FTS5).
+  `[deps.*]`), repo-layout (the path-component predicate that keeps a
+  `[[patch]] file` inside `patches/`), rusqlite (FTS5).
 - **Depended on by:** dispatcher (the single index writer), dispatch-web
   (read-only reader, `/local/search` + UI), the `repo-search` CLI.
 - **Substrates indexed:**
-  - *Published artifacts* -- `<data-dir>/repo/<repo>/pkgs/.../pkg-meta`.
+  - *Published artifacts* -- `<repo root>/pkgs/.../pkg-meta`, one root
+    per `[[stage_repos]]` entry in the dispatcher's topology
+    (`<data-dir>/repos/<name>` or `<data-dir>/repos/<stream>/<name>`).
     Stable, content-addressed, written by the dispatcher at publish.
     Source of `file`, `provides`, `requires`, `package` documents.
-  - *Recipe inputs* -- `<data-dir>/recipes/<reg>/recipes/<name>/`
-    (`recipe.toml` + patch files). Dev-side, gitignored, per-clone,
-    churns outside the publish path. Source of `source_url`,
-    `recipe_flag`, `patch` documents.
+  - *Recipe inputs* -- `<registry local_path>/recipes/<name>/`
+    (`recipe.toml` + `patches/<file>`). Dev-side, gitignored, per-clone,
+    churns outside the publish path. Source of `recipe_name`,
+    `source_url`, `recipe_flag`, `patch` documents.
+
+Both walks index regular files only: a symlink is never followed, and a
+read is capped (64 MiB for a pkg-meta or `recipe.toml`, 16 MiB for a
+patch body). A refused pkg-meta or `recipe.toml` counts as malformed
+(see "Incremental refresh"); a refused patch keeps its name document.
 
 The recipe feeder is **schema-agnostic for `recipe_flag`**. Three
 sections get bespoke faceting -- `[[source]].url` -> `source_url`,
-`[[patch]]` -> `patch` (name + body), `[probe_args]` -> `recipe_flag`
+`[[patch]]` -> `patch` (name + body, the body read from
+`<recipe>/patches/<file>` as autobuilder-core resolves it; a `file`
+that could leave `patches/` gets its name document only),
+`[probe_args]` -> `recipe_flag`
 namespaced by the probe it feeds. EVERY other section is walked
 generically: each string leaf becomes a `recipe_flag` document
 namespaced by its top-level section, text `<dotted.key>=<value>` so both
@@ -64,24 +75,32 @@ Non-string scalars (bools, ints) are not searchable text and are
 skipped. The feeder indexes recipe text; it does not model the recipe
 schema, so the index never silently lags a new recipe field.
 
-## Single-writer model
+## Writer model
 
-The dispatcher is the only writer. It already writes targets.json at
-publish, runs the autodep pass, owns a sqlite state store, and has a
-converge tick -- so it hosts the index driver:
+The dispatcher is the standing writer. It owns a sqlite state store and
+a converge pass that fires on every build completion as well as on its
+timer, so it hosts the index driver (`dispatcher/src/search_index.rs`):
 
-- On each publish: `index_target()` re-indexes the one new pkg-meta.
-  Published artifacts stay always-fresh.
-- On the converge tick: `sweep_recipes()` hash-scans the recipe tree
-  (small corpus, no-op tick is free) since recipes change outside
-  publish.
-- On startup: `reconcile()` diffs the watermark table against the
-  current targets.json key set -- backfills missing targets, prunes
-  removed ones, re-indexes changed ones.
+- On startup and on every converge pass: `reconcile()` walks each
+  stage repo root from the topology for pkg-meta files -- backfills new
+  ones, re-indexes changed ones, prunes removed ones -- and
+  `sweep_recipes()` does the same for each registry's recipe tree. Both
+  are hash-gated, so a pass with nothing changed is a cheap walk.
+- `index_target()` re-indexes one pkg-meta and is exported for a
+  future per-publish hook. Nothing calls it in production: publishing
+  runs in a worker subprocess, and the converge pass that follows every
+  build already covers it.
 
-dispatch-web and the CLI open `search.sqlite` read-only (the exact
-pattern dispatch-web already uses for the designer `journal.sqlite`).
-The index is opened in WAL mode so readers never block the writer.
+`repo-search reindex` is the one sanctioned second writer: on demand,
+serialized against the dispatcher by a 30s `busy_timeout`, and taking
+its repo names and roots from the same `topology.toml` so both writers
+label every row identically. Each source is replaced (or pruned) in one
+transaction, so neither writer ever exposes a half-replaced source.
+
+dispatch-web, `repo-search query` and `repo-search stats` open
+`search.sqlite` read-only (the exact pattern dispatch-web already uses
+for the designer `journal.sqlite`). The index is opened in WAL mode so
+readers never block the writer.
 
 The indexing logic lives in this crate, not in the dispatcher, so it
 can be re-hosted by a standalone unit later if search freshness ever
@@ -100,15 +119,16 @@ needs decoupling from dispatcher liveness -- without a rewrite.
   absolute filesystem path, so an index carried to a host whose roots
   differ is doubly broken: every watermark misses (the keys re-key, so
   the whole substrate looks new and is re-indexed from scratch), and
-  the old host's rows are stranded forever -- prune is prefix-scoped to
-  the current roots, so keys under the old prefix match no `belongs`
-  predicate and can never be reclaimed. Delete it and let it rebuild.
+  the old host's rows are stranded forever -- prune is scoped to the
+  current roots (by path component), so keys under the old roots match
+  no `belongs` predicate and can never be reclaimed. Delete it and let
+  it rebuild.
 
 ## Schema
 
 ```sql
 CREATE VIRTUAL TABLE documents USING fts5(
-  kind UNINDEXED,        -- file|provides|requires|source_url|recipe_flag|patch|package
+  kind UNINDEXED,        -- file|provides|requires|source_url|recipe_flag|patch|package|recipe_name
   repo UNINDEXED,
   package,               -- searchable: package-name queries
   subpkg UNINDEXED,
@@ -123,7 +143,7 @@ CREATE VIRTUAL TABLE documents USING fts5(
 
 CREATE TABLE indexed_sources(
   source_key   TEXT PRIMARY KEY,  -- target key (pkg-meta) or recipe path
-  content_hash TEXT NOT NULL,     -- sha256 of the source file
+  content_hash TEXT NOT NULL,     -- sha256 of the source (recipe: + patch bodies)
   indexed_at   INTEGER NOT NULL
 );
 
@@ -156,8 +176,19 @@ changing it after launch invalidates the index.
 - hash unchanged -> skip.
 - hash changed or absent -> delete every `documents` row the source
   owns, re-insert from the freshly parsed source, upsert the watermark.
-- source file gone (`reconcile()` only) -> delete its rows and
-  watermark.
+- source file gone -> delete its rows and watermark. Prune is scoped
+  to the root being walked, compared by path component, so
+  reconciling `Buildroot-5.1` never touches `Buildroot-5.10`.
+- source will not parse (or is refused by the read rules above) ->
+  delete its rows and watermark that exact content, counted in
+  `SweepStats.malformed`. It is logged once, then skipped until the
+  file changes; one bad file never aborts the pass.
+
+Each replace or prune runs in one transaction: a crash mid-replace
+leaves the old rows and old watermark, and the next pass retries.
+
+The recipe watermark covers `recipe.toml` plus the body of every
+referenced patch, so a patch-only edit is re-indexed.
 
 **Deletes go through `doc_rowids`, never through
 `documents.source_key`.** `documents` is FTS5, whose UNINDEXED columns
@@ -178,8 +209,8 @@ Order of magnitude on a real build host: ~73k pkg-meta sources, ~25
 sources/sec against a disk-backed WAL, so roughly 50 minutes one-time.
 The rate is flat -- per-source cost no longer depends on how big the
 index has already grown -- which is the property the `doc_rowids`
-design exists to buy. Steady state is publish-hook deltas plus a
-hash-gated recipe sweep.
+design exists to buy. Steady state is a hash-gated reconcile and
+recipe sweep per converge pass, re-indexing only what changed.
 
 ## Public API surface
 
@@ -198,6 +229,11 @@ pub enum Kind {
     RecipeName,
 }
 
+impl Kind {
+    /// Every kind, in display order.
+    pub const ALL: [Kind; 8];
+}
+
 pub struct Query {
     pub text: String,
     pub kinds: Vec<Kind>,     // empty == all kinds
@@ -214,6 +250,7 @@ pub struct Hit {
     pub repo: String,
     pub package: String,
     pub version: String,
+    pub release: String,
     pub arch: String,
     pub namespace: Option<String>, // set for capability kinds
     pub text: String,              // the matched atom
@@ -222,6 +259,8 @@ pub struct Hit {
 }
 
 /// Read-only query. Opens nothing; caller passes an open connection.
+/// A row whose stored kind this binary does not know (written by a
+/// newer writer) is skipped, not mislabelled.
 pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error>;
 
 /// Facet totals for a query, over the whole match set (ignores
@@ -243,25 +282,25 @@ pub struct Stats {
     pub newest_indexed_at: Option<i64>,
 }
 
-// -- writer side (dispatcher-hosted) --
+// -- writer side (dispatcher-hosted; also `repo-search reindex`) --
 
-/// Re-index a single published target's pkg-meta. Called on publish.
-/// There is no separate `target_key` argument -- the source key is
-/// derived from the path.
+/// Re-index a single published target's pkg-meta. For a per-publish
+/// hook; unused in production today. There is no separate `target_key`
+/// argument -- the source key is derived from the path.
 pub fn index_target(db: &Connection, repo: &str, pkg_meta_path: &Path)
     -> Result<(), Error>;
 
-/// Hash-gated sweep of the recipe tree. Called on the converge tick.
+/// Hash-gated sweep of one recipe tree. Called on every converge pass.
 pub fn sweep_recipes(db: &Connection, recipes_root: &Path)
     -> Result<SweepStats, Error>;
 /// Same, ignoring the hash gate -- re-reads every recipe.
 pub fn sweep_recipes_forced(db: &Connection, recipes_root: &Path)
     -> Result<SweepStats, Error>;
 
-/// Diff the watermark against current targets.json; backfill, prune,
-/// re-index changed. Called on dispatcher startup. The repo name is
-/// explicit: one index holds several repos, so it cannot be inferred
-/// from `repo_root` alone.
+/// Walk one repo root for pkg-meta; backfill, prune, re-index changed.
+/// Called on dispatcher startup and every converge pass. The repo name
+/// is explicit: one index holds several repos, and the name comes from
+/// the topology, so it cannot be inferred from `repo_root` alone.
 pub fn reconcile(db: &Connection, repo: &str, repo_root: &Path)
     -> Result<SweepStats, Error>;
 /// Same, ignoring the hash gate.
@@ -272,9 +311,10 @@ pub struct SweepStats {
     pub indexed: u64,
     pub skipped: u64,
     pub pruned: u64,
-    /// Sources whose pkg-meta would not parse. Watermarked so the
-    /// warning is logged once rather than every tick -- which also means
-    /// the package stays absent from the index until the file changes.
+    /// Sources whose pkg-meta or recipe.toml would not parse, or that
+    /// the read rules refused. Watermarked so the warning is logged once
+    /// rather than every tick -- which also means the source stays
+    /// absent from the index until the file changes.
     pub malformed: u64,
 }
 ```
@@ -284,18 +324,34 @@ Reverse-dep impact ("who requires `libcrypt.so.1`") is
 
 ## CLI (`repo-search`)
 
-- `query <text> [--kind file] [--repo stage-dev] [--limit N]`
-  -- ad-hoc search, no dispatch-web required.
-- `reindex [--full]` -- watermark-gated reconcile + recipe sweep by
-  default. `--full` forces re-indexing of every source past the
-  watermark: the rebuild button after a *feeder-code* change, which
-  leaves source content hashes unchanged so the gated path would skip
-  every recipe. `replace_source` rewrites each watermark to the current
-  hash as it goes, so a gated writer (the dispatcher) racing a `--full`
-  still sees matching hashes and skips -- no clobber. Path flags
-  (`--repo-root`/`--recipes-root`) scope a `--full` to one substrate.
+- `query <text> [--kind file] [--repo Sandcastle-Base] [--limit N]`
+  -- ad-hoc search, no dispatch-web required. Read-only.
+- `reindex [--full] [--topology PATH]` -- watermark-gated reconcile +
+  recipe sweep by default. `--full` forces re-indexing of every source
+  past the watermark: the rebuild button after a *feeder-code* change,
+  which leaves source content hashes unchanged so the gated path would
+  skip every recipe. `replace_source` rewrites each watermark to the
+  current hash as it goes, so a gated writer (the dispatcher) racing a
+  `--full` still sees matching hashes and skips -- no clobber.
+  Repos and recipe trees come from the dispatcher's `topology.toml`
+  (`[[stage_repos]]` name/root, each registry's `local_path/recipes`):
+  `--topology PATH`, or `<data-root>/topology.toml` when no root flag is
+  given. That keeps every row's `repo` label identical to the
+  dispatcher's; a CLI that named repos differently would relabel rows
+  the dispatcher's gated pass then skips on a matching hash, so the
+  wrong label would never heal. Path flags
+  (`--repo-root`/`--recipes-root`) bypass the topology and scope a run
+  to hand-picked trees: each repo under `--repo-root` (default
+  `<data-root>/repos`) is named after its directory, and one nested a
+  level down after `<stream>-<name>`, the topology's own convention;
+  `scratch/` is skipped. The summary reports indexed, skipped, pruned
+  and malformed counts for each substrate.
 - `stats` -- row counts per kind, distinct packages, index age.
+  Read-only.
 
+Paths for every subcommand: a `<data-root>` positional, or `--db`,
+`--repo-root`, `--recipes-root`. An unknown option or a surplus
+argument is an error; `--` ends options (`query -- --disable-ldap`).
 Follows the workspace CLI convention: report acted-on counts, exit
 non-zero with a hint on the empty/zero case.
 
@@ -310,9 +366,11 @@ visible.
 
 ## Key invariants
 
-- **Single writer.** Only the dispatcher writes `search.sqlite`.
-  Readers are strictly read-only. No second writer is ever
-  introduced without moving the writer role wholesale.
+- **One standing writer.** The dispatcher writes `search.sqlite`;
+  `repo-search reindex` is the only other writer, on demand, labelling
+  repos from the same topology. Readers are strictly read-only. No
+  further writer is introduced without moving the writer role
+  wholesale.
 - **Derived, never authoritative.** The index is a cache of the
   on-disk substrates. Truth is the pkg-meta and recipe files; a
   disagreement is always an index-staleness bug, fixed by reconcile,
@@ -354,10 +412,11 @@ visible.
     change; prune a target, assert its rows vanish.
   - Recipe-edit: change a recipe, `sweep_recipes()`, assert old flag
     rows gone and new ones present.
-- **Property:** (deferred past MVP -- the crate carries no `proptest`
-  dependency today; `tests/index.rs`'s `reconcile_is_idempotent` covers
-  the second property with a hand-written fixture rather than a
-  generator.)
+- **Property:** (the two below are deferred past MVP;
+  `tests/index.rs`'s `reconcile_is_idempotent` covers the second with a
+  hand-written fixture rather than a generator. What exists: a proptest
+  in `tests/units.rs` that no query text reaches FTS5 as a syntax
+  error, through `search` or `count_by_kind`.)
   - For a randomly generated set of pkg-meta + recipes: every emitted
     document round-trips back to its source (no phantom rows), and
     every `[[files]]`/capability/flag in a source appears as exactly
@@ -382,8 +441,9 @@ visible.
 - [x] reconcile is idempotent (second run = all skips).
 
 Open past MVP: the property tests above, and durable visibility for
-`SweepStats.malformed` -- it is counted per sweep but no consumer
-surfaces it, so a source that fails to parse drops out of the index
+`SweepStats.malformed` in the dispatcher. `repo-search reindex` reports
+it, but the dispatcher's per-pass summary line prints only indexed and
+pruned, so there a source that fails to parse drops out of the index
 with only a one-time log line to say so.
 
 ## Build order
@@ -395,8 +455,8 @@ crate to `members`).
 1. Scaffold `repo-search` fully standalone -- schema, both feeders,
    query API, CLI, tests. Verified buildable in isolation.
 2. One isolated commit adding the crate to workspace `members`.
-3. Wire the dispatcher writer (publish hook + converge tick + startup
-   reconcile). Dispatcher lane; maintainer-gated.
+3. Wire the dispatcher writer (startup + converge-pass refresh).
+   Dispatcher lane; maintainer-gated.
 4. Wire dispatch-web `/local/search` + UI. dispatch-web lane.
 5. Docs, `STATUS.toml`, dependency-graph and glossary entries.
 
@@ -412,9 +472,10 @@ crate to `members`).
   to need it.
 - **Cross-instance / federated search.** The index covers one host's
   substrates. No aggregation across machines.
-- **Write access for non-dispatcher callers.** designer, the CLI, and
-  dispatch-web never write the index. A future standalone indexer
-  unit would replace the dispatcher as writer, not join it.
+- **Write access for other callers.** designer, dispatch-web, and the
+  CLI's `query`/`stats` never write the index; `reindex` is the one
+  on-demand exception. A future standalone indexer unit would replace
+  the dispatcher as writer, not join it.
 - **Indexing build logs or job history.** Those live in the
   dispatcher state store and have their own views; this index is
   packages-and-recipes, not runs.
