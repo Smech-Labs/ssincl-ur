@@ -12,7 +12,7 @@
 //! each input resolves against the sibling repo named on the `InputRef`,
 //! under the parent of the global `--repo` root.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -66,9 +66,67 @@ fn validate_paths(record: &pkg_format::provenance::Record) -> Result<(), Error> 
     Ok(())
 }
 
-fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord, Error> {
+/// What the target pkg-meta has to be before a record may speak for it: the
+/// installed build itself for a NAME, or signed by a trusted key for a PATH.
+struct Anchor<'a> {
+    installed: Option<&'a pkg_format::Manifest>,
+    trusted: &'a BTreeSet<String>,
+}
+
+/// Keys a PATH target's pkg-meta may be signed by: every key an installed
+/// package is signed with, plus `--trust-key`.
+fn trusted_signers(ctx: &Ctx, extra: &[String]) -> Result<BTreeSet<String>, Error> {
+    let mut keys = match pkg_state::open_readonly(&ctx.state_root) {
+        Ok(state) => crate::common::offline_pins::PinsFile::keys_of(state.list().map(|(_, m)| m)),
+        Err(_) => BTreeSet::new(),
+    };
+    for k in extra {
+        pkg_sign::decode_pubkey(k).map_err(|e| prov(format!("--trust-key {k}: {e}")))?;
+        keys.insert(k.clone());
+    }
+    Ok(keys)
+}
+
+fn check_anchor(manifest: &pkg_format::Manifest, meta_path: &Path, anchor: &Anchor) -> Result<(), Error> {
+    let s = &manifest.signature;
+    let key = pkg_sign::decode_pubkey(&s.public_key)
+        .map_err(|e| prov(format!("pkg-meta {} public_key: {e}", meta_path.display())))?;
+    let sig = pkg_sign::Signature::from_hex(&s.value)
+        .map_err(|e| prov(format!("pkg-meta {} signature: {e}", meta_path.display())))?;
+    pkg_sign::verify(&key, manifest, &sig)
+        .map_err(|e| prov(format!("pkg-meta {} signature INVALID: {e}", meta_path.display())))?;
+    match anchor.installed {
+        Some(m) => {
+            let same = pkg_format::canonical_bytes(m) == pkg_format::canonical_bytes(manifest)
+                && m.signature == manifest.signature;
+            if !same {
+                // A cached copy that disagrees must not be reused next run.
+                if meta_path.starts_with(provenance_cache_dir()) {
+                    let _ = std::fs::remove_file(meta_path);
+                }
+                return Err(prov(format!(
+                    "pkg-meta {} is not the build installed here; refusing to anchor on it",
+                    meta_path.display()
+                )));
+            }
+        }
+        None if !anchor.trusted.contains(&s.public_key) => {
+            return Err(prov(format!(
+                "pkg-meta {} is signed by {}, which is not a trusted signer \
+                 (no installed package is signed by it; pass --trust-key)",
+                meta_path.display(),
+                s.public_key
+            )));
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+fn load_verified_record(root: &Path, meta_path: &Path, anchor: &Anchor) -> Result<VerifiedRecord, Error> {
     // The target whose provenance we are anchoring on.
     let manifest = read_manifest(meta_path)?;
+    check_anchor(&manifest, meta_path, anchor)?;
     let p = &manifest.package;
 
     // 1. Stub beside the pkg-meta -> record sha.
@@ -164,6 +222,14 @@ fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord,
         .map_err(|e| prov(format!("decode record signature: {e}")))?;
     pkg_sign::verify_bytes(&pubkey, &record.canonical_bytes(), &signature)
         .map_err(|e| prov(format!("record signature INVALID: {e}")))?;
+    // A record is its repo's word about its own package: the key that signed
+    // the pkg-meta is the only one that may sign the record for it.
+    if sig.public_key != manifest.signature.public_key {
+        return Err(prov(format!(
+            "record signed by {}, but {}/{} is signed by {}; refusing a record from another signer",
+            sig.public_key, p.name, p.subpkg, manifest.signature.public_key
+        )));
+    }
 
     validate_paths(&record)?;
 
@@ -203,7 +269,7 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
         record,
         record_sha,
         signed_by,
-    } = load_verified_record(root, meta_path)?;
+    } = load_verified_record(root, meta_path, &target.anchor(&trusted_signers(ctx, &args.trust_key)?))?;
     let p = &manifest.package;
 
     // 6. Every pinned input present + hash-intact, resolved against its repo.
@@ -436,7 +502,7 @@ pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), 
     let target = resolve_target(ctx, &args.target)?;
     let root = &target.root;
     let meta_path = &target.meta_path;
-    let VerifiedRecord { record, record_sha, .. } = load_verified_record(root, meta_path)?;
+    let VerifiedRecord { record, record_sha, .. } = load_verified_record(root, meta_path, &target.anchor(&trusted_signers(ctx, &args.trust_key)?))?;
 
     let sources = record_sources(&record);
     if sources.is_empty() {
@@ -521,7 +587,15 @@ pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), 
 struct Target {
     root: PathBuf,
     meta_path: PathBuf,
+    /// The installed build, for a target named rather than given as a path.
+    installed: Option<pkg_format::Manifest>,
     _guard: Option<FetcherGuard>,
+}
+
+impl Target {
+    fn anchor<'a>(&'a self, trusted: &'a BTreeSet<String>) -> Anchor<'a> {
+        Anchor { installed: self.installed.as_ref(), trusted }
+    }
 }
 
 /// Resolve `target` to a pkg-meta plus the repo root to read provenance under.
@@ -541,6 +615,7 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
         return Ok(Target {
             root: ctx.repo_dir.clone(),
             meta_path: as_path.to_path_buf(),
+            installed: None,
             _guard: None,
         });
     }
@@ -557,6 +632,7 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
             return Ok(Target {
                 root: ctx.repo_dir.clone(),
                 meta_path: as_path.to_path_buf(),
+                installed: None,
                 _guard: None,
             });
         }
@@ -578,7 +654,12 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
             &p.arch,
         );
         if meta.is_file() && meta.with_file_name("provenance.toml").is_file() {
-            return Ok(Target { root: ctx.repo_dir.clone(), meta_path: meta, _guard: None });
+            return Ok(Target {
+                root: ctx.repo_dir.clone(),
+                meta_path: meta,
+                installed: Some(m.clone()),
+                _guard: None,
+            });
         }
     }
 
@@ -635,12 +716,22 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
         // 404 moves on to the next repo.
         if meta_path.is_file() {
             verbose::log(2, format!("provenance: {}/{} cached from {name}", p.name, subpkg));
-            return Ok(Target { root, meta_path, _guard: Some(set_fetcher(fetcher)) });
+            return Ok(Target {
+                    root,
+                    meta_path,
+                    installed: Some(m.clone()),
+                    _guard: Some(set_fetcher(fetcher)),
+                });
         }
         match fetcher.fetch(&meta_path) {
             Ok(()) => {
                 verbose::log(2, format!("provenance: {}/{} fetched from {name}", p.name, subpkg));
-                return Ok(Target { root, meta_path, _guard: Some(set_fetcher(fetcher)) });
+                return Ok(Target {
+                    root,
+                    meta_path,
+                    installed: Some(m.clone()),
+                    _guard: Some(set_fetcher(fetcher)),
+                });
             }
             Err(FetchError::NotFound) => {
                 verbose::log(2, format!("provenance: {name} does not carry it"));
@@ -873,7 +964,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         record,
         record_sha,
         signed_by,
-    } = load_verified_record(root, meta_path)?;
+    } = load_verified_record(root, meta_path, &target.anchor(&trusted_signers(ctx, &args.trust_key)?))?;
 
     // Restore the flag contract before anything reads a build plan: every probe
     // renders through ProbePolicy::active(), so activating late would leave the
@@ -1068,7 +1159,8 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
 /// meta, license, payload, ...), not merely its payload sha. The payload sha
 /// is still the signed anchor -- it is checked against the record's
 /// `[[output]]` (the thing the stage key signed), while the rest of the
-/// manifest is compared against the TUF-signed published pkg-meta on disk.
+/// manifest is compared against the published pkg-meta, which the record's
+/// signer also signed.
 #[derive(Default)]
 struct Outcome {
     /// coord -- whole manifest reproduced (payload anchor + published pkg-meta).
@@ -1613,10 +1705,11 @@ fn prov(msg: String) -> Error {
 // locally. A `Fetcher` mirrors the server tree on demand: any path under
 // `tree_root` maps to `<base_url>/<path relative to tree_root>` and is fetched
 // over plain HTTP into the local cache on a read miss. Plain HTTP is sound here
-// because provenance is self-verifying -- the stub names the record sha, the
-// record is signed, inputs are hash-checked, and the output is bound by payload
-// hash, so a tampered fetch fails those checks. The fetcher is a per-command
-// thread-local so the many free-function read sites need no signature churn.
+// because trust never comes from the transport: the target pkg-meta must be the
+// installed build (or signed by a trusted key), the record must be signed by the
+// same key, and every other byte is hash-checked against the record. The
+// fetcher is a per-command thread-local so the many free-function read sites
+// need no signature churn.
 
 struct Fetcher {
     tree_root: PathBuf,
@@ -2176,6 +2269,23 @@ mod tests {
     }
 
     /// Write a pkg-meta into the repo layout; return its on-disk sha256.
+    /// The one key fixtures sign pkg-metas and records with, as a repo does.
+    fn test_key() -> (pkg_sign::PublicKey, pkg_sign::PrivateKey) {
+        let sk = pkg_sign::PrivateKey::from_bytes([7u8; 32]);
+        (sk.public_key(), sk)
+    }
+
+    fn test_trust() -> Vec<String> {
+        vec![pkg_sign::encode_pubkey(&test_key().0)]
+    }
+
+    fn signed(mut m: Manifest) -> Manifest {
+        let (pk, sk) = test_key();
+        m.signature.public_key = pkg_sign::encode_pubkey(&pk);
+        m.signature.value = pkg_sign::sign(&sk, &m).to_hex();
+        m
+    }
+
     fn write_pkgmeta(
         root: &Path,
         name: &str,
@@ -2185,7 +2295,7 @@ mod tests {
         arch: &str,
         payload: &str,
     ) -> (PathBuf, String) {
-        let bytes = pkg_format::canonical_bytes(&mani(name, subpkg, ver, rel, arch, payload));
+        let bytes = pkg_format::canonical_bytes(&signed(mani(name, subpkg, ver, rel, arch, payload)));
         let path = repo_layout::pkgs_path(root, name, subpkg, ver, rel as u64, arch);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &bytes).unwrap();
@@ -2283,7 +2393,7 @@ mod tests {
     #[test]
     fn verifies_signed_record_then_flags_a_tampered_input() {
         let (_tmp, root, out_meta, dp, mut record) = record_fixture();
-        let (pk, sk) = pkg_sign::generate();
+        let (pk, sk) = test_key();
         let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
         record.signature = Some(Signature {
             algorithm: "ed25519".into(),
@@ -2302,12 +2412,12 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() })
+        verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust() })
             .unwrap_or_else(|e| panic!("clean record should verify: {e}"));
 
         // Tamper the input payload -> reproduction-incomplete.
         std::fs::write(&dp, b"tampered").unwrap();
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() }).unwrap_err();
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust() }).unwrap_err();
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("INCOMPLETE") && m.contains("corrupt")),
             "{err:?}"
@@ -2330,7 +2440,7 @@ mod tests {
     fn a_record_from_a_newer_schema_is_refused_by_number() {
         let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
         record.buildroot.schema = pkg_format::provenance::SCHEMA + 1;
-        let (pk, sk) = pkg_sign::generate();
+        let (pk, sk) = test_key();
         let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
         record.signature = Some(Signature {
             algorithm: "ed25519".into(),
@@ -2349,7 +2459,7 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() })
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust() })
             .expect_err("a newer schema must be refused");
         let msg = format!("{err:?}");
         // Both numbers, so the reader knows which side is behind.
@@ -2371,7 +2481,7 @@ mod tests {
     fn a_record_at_the_current_schema_still_verifies() {
         let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
         assert_eq!(record.buildroot.schema, pkg_format::provenance::SCHEMA);
-        let (pk, sk) = pkg_sign::generate();
+        let (pk, sk) = test_key();
         let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
         record.signature = Some(Signature {
             algorithm: "ed25519".into(),
@@ -2390,7 +2500,7 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() });
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust() });
         if let Err(e) = &err {
             let m = format!("{e:?}");
             assert!(!m.contains("understands at most"), "bound must not fire here: {m}");
@@ -2400,7 +2510,7 @@ mod tests {
     #[test]
     fn a_record_carrying_unmodelled_content_is_refused() {
         let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
-        let (pk, sk) = pkg_sign::generate();
+        let (pk, sk) = test_key();
         let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
         record.signature = Some(Signature {
             algorithm: "ed25519".into(),
@@ -2428,7 +2538,7 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() })
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust() })
             .expect_err("a record carrying unsigned content must not verify");
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("does not round-trip")),
@@ -2630,6 +2740,97 @@ mod tests {
         assert!(matches!(err, Error::Io { .. }), "{err:?}");
     }
 
+    /// Sign `record` with `sk` (or leave it unsigned), publish its blob and
+    /// point `out_meta`'s stub at it. Returns the record sha.
+    fn seal(root: &Path, out_meta: &Path, record: &mut Record, sk: Option<&pkg_sign::PrivateKey>) -> String {
+        record.signature = sk.map(|sk| Signature {
+            algorithm: "ed25519".into(),
+            public_key: pkg_sign::encode_pubkey(&sk.public_key()),
+            value: pkg_sign::sign_bytes(sk, &record.canonical_bytes()).to_hex(),
+        });
+        let blob = record.signed_bytes();
+        let sha = sha256_hex(&blob);
+        let bp = repo_layout::provenance_path(root, &sha).unwrap();
+        std::fs::create_dir_all(bp.parent().unwrap()).unwrap();
+        std::fs::write(&bp, &blob).unwrap();
+        std::fs::write(out_meta.with_file_name("provenance.toml"), stub_bytes("job-x", &format!("sha256:{sha}")))
+            .unwrap();
+        sha
+    }
+
+    fn refusal(root: &Path, out_meta: &Path, installed: Option<&Manifest>, trusted: &[String]) -> String {
+        let trusted: BTreeSet<String> = trusted.iter().cloned().collect();
+        match load_verified_record(root, out_meta, &Anchor { installed, trusted: &trusted }) {
+            Ok(_) => panic!("anchored on a record that should be refused"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_record_from_another_signer_is_refused() {
+        let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+        let (_, stranger) = pkg_sign::generate();
+        seal(&root, &out_meta, &mut record, Some(&stranger));
+        let e = refusal(&root, &out_meta, None, &test_trust());
+        assert!(e.contains("refusing a record from another signer"), "{e}");
+    }
+
+    #[test]
+    fn an_unsigned_or_altered_record_is_refused() {
+        let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+        seal(&root, &out_meta, &mut record, None);
+        assert!(refusal(&root, &out_meta, None, &test_trust()).contains("unsigned"));
+
+        let (_, sk) = test_key();
+        seal(&root, &out_meta, &mut record, Some(&sk));
+        let mut sig = record.signature.clone().unwrap();
+        let flipped = if sig.value.starts_with('0') { "1" } else { "0" };
+        sig.value.replace_range(0..1, flipped);
+        record.signature = Some(sig);
+        let blob = record.signed_bytes();
+        let sha = sha256_hex(&blob);
+        let bp = repo_layout::provenance_path(&root, &sha).unwrap();
+        std::fs::create_dir_all(bp.parent().unwrap()).unwrap();
+        std::fs::write(&bp, &blob).unwrap();
+        std::fs::write(out_meta.with_file_name("provenance.toml"), stub_bytes("job-x", &format!("sha256:{sha}")))
+            .unwrap();
+        assert!(refusal(&root, &out_meta, None, &test_trust()).contains("INVALID"));
+    }
+
+    #[test]
+    fn a_stub_pointing_at_the_wrong_record_or_blob_is_refused() {
+        let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+        let (_, sk) = test_key();
+        record.output[0].name = "other".into();
+        let sha = seal(&root, &out_meta, &mut record, Some(&sk));
+        assert!(refusal(&root, &out_meta, None, &test_trust()).contains("not bound"));
+
+        let bp = repo_layout::provenance_path(&root, &sha).unwrap();
+        std::fs::write(&bp, b"not the record the stub names").unwrap();
+        assert!(refusal(&root, &out_meta, None, &test_trust()).contains("mismatch"));
+    }
+
+    #[test]
+    fn a_pkg_meta_from_an_untrusted_signer_is_refused() {
+        let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+        let (_, sk) = test_key();
+        seal(&root, &out_meta, &mut record, Some(&sk));
+        let e = refusal(&root, &out_meta, None, &[]);
+        assert!(e.contains("not a trusted signer"), "{e}");
+    }
+
+    #[test]
+    fn a_served_pkg_meta_that_is_not_the_installed_build_is_refused() {
+        let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+        let (_, sk) = test_key();
+        seal(&root, &out_meta, &mut record, Some(&sk));
+        let mut installed = read_manifest(&out_meta).unwrap();
+        installed.payload.sha256 = "ee".repeat(32);
+        let installed = signed(installed);
+        let e = refusal(&root, &out_meta, Some(&installed), &[]);
+        assert!(e.contains("not the build installed here"), "{e}");
+    }
+
     #[test]
     fn a_record_naming_an_unsafe_path_component_is_refused() {
         type Poison = fn(&mut Record);
@@ -2648,7 +2849,7 @@ mod tests {
         for (field, poison) in cases {
             let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
             poison(&mut record);
-            let (pk, sk) = pkg_sign::generate();
+            let (pk, sk) = test_key();
             let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
             record.signature = Some(Signature {
                 algorithm: "ed25519".into(),
@@ -2665,7 +2866,7 @@ mod tests {
                 stub_bytes("job-x", &format!("sha256:{record_sha}")),
             )
             .unwrap();
-            let err = match load_verified_record(&root, &out_meta) {
+            let err = match load_verified_record(&root, &out_meta, &Anchor { installed: None, trusted: &test_trust().into_iter().collect() }) {
                 Ok(_) => panic!("{field}: an unsafe record verified"),
                 Err(e) => e,
             };
@@ -2719,7 +2920,7 @@ mod tests {
             key_fpr: String::new(),
             sig_created: None,
         }];
-        let (pk, sk) = pkg_sign::generate();
+        let (pk, sk) = test_key();
         let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
         record.signature = Some(Signature {
             algorithm: "ed25519".into(),
@@ -2780,6 +2981,7 @@ mod tests {
             &ctx,
             ProvDownloadSourcesArgs {
                 target: out_meta.display().to_string(),
+                trust_key: test_trust(),
                 out: out.clone(),
             },
         )
@@ -2794,6 +2996,7 @@ mod tests {
             &ctx,
             ProvDownloadSourcesArgs {
                 target: out_meta.display().to_string(),
+                trust_key: test_trust(),
                 out,
             },
         )
@@ -2817,6 +3020,7 @@ mod tests {
             &ctx_for(&root),
             ProvDownloadSourcesArgs {
                 target: out_meta.display().to_string(),
+                trust_key: test_trust(),
                 out: tmp.path().join("srcout"),
             },
         )

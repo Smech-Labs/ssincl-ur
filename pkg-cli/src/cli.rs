@@ -454,6 +454,14 @@ pub struct ProvVerifyArgs {
                 --repo."
     )]
     pub target: String,
+
+    #[arg(
+        long = "trust-key",
+        help = "A key a pkg-meta given by PATH may be signed with, beyond the keys \
+                installed packages are signed with. Repeatable. The record must be \
+                signed by the same key as the pkg-meta it attests."
+    )]
+    pub trust_key: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -466,6 +474,14 @@ pub struct ProvDownloadSourcesArgs {
                 naming the source archives."
     )]
     pub target: String,
+
+    #[arg(
+        long = "trust-key",
+        help = "A key a pkg-meta given by PATH may be signed with, beyond the keys \
+                installed packages are signed with. Repeatable. The record must be \
+                signed by the same key as the pkg-meta it attests."
+    )]
+    pub trust_key: Vec<String>,
 
     #[arg(
         long,
@@ -488,6 +504,14 @@ pub struct ProvRebuildArgs {
                 siblings of --repo."
     )]
     pub target: String,
+
+    #[arg(
+        long = "trust-key",
+        help = "A key a pkg-meta given by PATH may be signed with, beyond the keys \
+                installed packages are signed with. Repeatable. The record must be \
+                signed by the same key as the pkg-meta it attests."
+    )]
+    pub trust_key: Vec<String>,
 
     #[arg(
         long,
