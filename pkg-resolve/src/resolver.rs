@@ -6,14 +6,8 @@ use crate::error::{Conflict, ConflictReason, ResolutionError};
 use crate::index::{PackageId, PackageSpec, RepoIndex, Selected, StateView};
 use crate::version::{VersionConstraint, cmp_nvr};
 
-/// Order two manifests by (version, release) -- the standard "newest
-/// build wins" ordering. `vercmp` compares the upstream version; `release`
-/// breaks the tie. Without the release tiebreak, same-version rebuilds are
-/// indistinguishable and selection falls to manifest load order -- which is
-/// both reproducibility-unsafe and wrong when a release carries an ABI
-/// change at a fixed version (e.g. libxcrypt 4.5.2 moving libcrypt.so.1 ->
-/// so.2 across a release bump). Deterministic, so the resolver's
-/// reproducibility invariant holds.
+/// Newest build first: version, then release, which can carry an ABI
+/// change at a fixed version (libxcrypt 4.5.2, libcrypt.so.1 -> .so.2).
 fn nvr_cmp(a: &Manifest, b: &Manifest) -> std::cmp::Ordering {
     cmp_nvr(
         &a.package.version,
@@ -23,9 +17,8 @@ fn nvr_cmp(a: &Manifest, b: &Manifest) -> std::cmp::Ordering {
     )
 }
 
-/// Highest by [`nvr_cmp`], earliest-seen winning an exact tie. `max_by`
-/// would hand back the LAST of an equal run instead, and equal runs are
-/// routine: a consume stack publishes one N-V-R from several repos.
+/// Highest by [`nvr_cmp`], earliest-seen winning an exact tie (one N-V-R
+/// published by several repos in a consume stack).
 fn highest<'m>(it: impl Iterator<Item = &'m Manifest>) -> Option<&'m Manifest> {
     it.reduce(|best, m| if nvr_cmp(m, best).is_gt() { m } else { best })
 }
@@ -41,15 +34,8 @@ pub enum Goal {
     /// `sel.digest`; `NotFound` if none carries it.
     RemoveOne(Selected),
     Hold(PackageId),
-    /// Make `sel.id` be exactly the artifact named by `sel.digest`, whatever
-    /// is installed now. This is what following a pin means: the pin is a
-    /// named pointer, so convergence is an identity check against the artifact
-    /// it names, never a comparison against what is installed. Moving to a
-    /// different repo in the consume stack at an identical N-V-R is a real
-    /// convergence. A release bump that reproduced identical bytes moves no
-    /// payload, but it is still a convergence: the installed manifest has to
-    /// end up carrying the label the pin named, because that record is what
-    /// the next resolution reads a `=<version>` require against.
+    /// Make `sel.id` be exactly the artifact `sel.digest` names, whatever is
+    /// installed now, label included. See the component doc.
     Converge(Selected),
 }
 
@@ -60,10 +46,7 @@ pub struct Closure {
     pub upgrade: Vec<(Selected, Selected)>,
 }
 
-/// Which resolution context a closure is assembling. The three differ only on
-/// **build-provenance** namespaces (`rustlib`, `pkgconfig`, `perlapi`) --
-/// requires that exist to drive a compile sysroot, never the shipped result --
-/// and each context honors a different subset:
+/// Which build-provenance requires a closure walks:
 ///
 /// | mode       | context                            | rustlib | pkgconfig | perlapi |
 /// |------------|------------------------------------|---------|-----------|---------|
@@ -71,14 +54,6 @@ pub struct Closure {
 /// | `Build`    | buildroot runtime-requires closure | honor   | skip      | skip    |
 /// | `SysBuild` | `-sys` crate build-sysroot pass    | honor   | honor     | skip    |
 ///
-/// `perlapi` is skipped everywhere: it is a drift-tracking record read
-/// directly off manifests, not an edge any closure walks.
-///
-/// `pkgconfig` is honored ONLY in `SysBuild`: a `.pc` require staged into a
-/// `-sys` crate's sysroot chains the provider's `.pc` + headers, but the same
-/// require must NOT leak into the buildroot runtime-requires closure (`Build`)
-/// -- an injected tool's `pkgconfig:` require (e.g. `elfutils/dev` requiring
-/// `pkgconfig:liblzma`) would then wedge every build.
 /// See docs/design/rustlib-capability.md.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ResolveMode {
@@ -94,14 +69,9 @@ pub enum ResolveMode {
 }
 
 impl ResolveMode {
-    /// Whether this context honors requires in the given build-provenance
-    /// namespace. Non-build-provenance namespaces are always honored and never
-    /// consult this. `pkgconfig` is honored only in `SysBuild` (see the type
-    /// docs for why it must stay out of the `Build` buildroot closure).
-    /// `perlapi` is honored by no mode -- it exists to be *read* by the drift
-    /// reconciler, not to drive a closure -- so it is named explicitly rather
-    /// than riding `SysBuild`'s blanket true.
     fn honors_build_provenance(self, ns: &str) -> bool {
+        // perlapi is read by the drift reconciler, never walked; keep it off
+        // SysBuild's blanket true.
         if ns == "perlapi" {
             return false;
         }
@@ -113,37 +83,15 @@ impl ResolveMode {
     }
 }
 
-/// True for a namespace whose requires are build-time provenance only --
-/// walked when assembling a build sysroot, skipped at install/runtime.
-/// `rustlib`: a shipped Rust binary is statically linked, so it needs the
-/// `.rlib`s only to compile. `pkgconfig`: a `.pc` module drives a `-sys`
-/// crate's compile sysroot (its `.pc` + headers), never the shipped result.
-/// `perlapi`: a drift-tracking capability only -- it records which perl a
-/// module tree was installed for so the reconciler can flag a stranded
-/// module, and resolves nothing. A stale module IS broken under a bumped
-/// perl, so a hard require is defensible, but it would turn silent
-/// staleness into fleet-wide unsatisfiability the instant perl bumps.
-/// Detect first. See docs/design/abi-rebuild.md.
-///
-/// Classification is mode-independent; WHICH build context honors each
-/// namespace is [`ResolveMode::honors_build_provenance`] -- `pkgconfig` is
-/// honored only in the `-sys` `SysBuild` pass, never the `Build` buildroot
-/// runtime-requires closure.
+/// A namespace whose requires drive a compile sysroot, never the shipped
+/// result; which mode walks each is in [`ResolveMode`].
 fn is_build_provenance_ns(ns: &str) -> bool {
     matches!(ns, "rustlib" | "pkgconfig" | "perlapi")
 }
 
-/// True if the manifest provides at least one `rustlib:` capability -- i.e. it
-/// is a crate library a consumer links, not a statically-linked binary.
-///
-/// A Rust *binary* tool (cbindgen, a shipped CLI) carries `rustlib:` requires
-/// too, but those are pure build provenance: the crate `.rlib`s were compiled
-/// into the executable, so nothing that *runs* the tool needs them staged. Its
-/// requires must therefore not drive any sysroot closure -- honoring them would
-/// pin the tool's exact build-time crate abis into an unrelated consumer's
-/// buildroot, where a differently-versioned overlay crate makes the abi-exact
-/// require unsatisfiable. Only requires that flow through the crate link graph
-/// (the requirer itself provides a `rustlib:` capability) are real.
+/// A crate library a consumer links. A Rust binary's own `rustlib:` requires
+/// were compiled in; staging them would pin its build-time crate hashes into
+/// an unrelated buildroot.
 fn provides_rustlib(m: &Manifest) -> bool {
     m.deps
         .provides
@@ -193,27 +141,8 @@ impl<'a> Resolver<'a> {
         Ok(closure)
     }
 
-    /// `resolve` with the dependency-edge refusals downgraded to
-    /// warnings -- the resolver half of the operator's `--force`
-    /// ("The one override", `docs/design/install.md`).
-    ///
-    /// Returns the closure together with every refusal it overrode, in
-    /// walk order. An empty Vec means force changed nothing and the
-    /// closure is exactly what `resolve` would have produced, which is
-    /// the common case: the flag is usually passed speculatively.
-    ///
-    /// **Goals stay strict.** Only the phases that walk *inferred*
-    /// edges relax; placing the packages the operator actually named
-    /// fails as it always did. So this drops a dependency nothing
-    /// provides, but still refuses to install a name the repo does not
-    /// carry -- force proceeds past consequences, it does not conjure
-    /// artifacts. Full line in `docs/components/pkg-resolve.md`,
-    /// "Forced resolution".
-    ///
-    /// The returned closure is an ordinary `Closure` with no mark on
-    /// it. Reporting what was given up is the caller's job, and every
-    /// operator-facing caller owes the operator that list *before* the
-    /// change applies.
+    /// `resolve` with edge refusals overridden and returned in walk order;
+    /// goals stay strict. See the component doc's "Forced resolution".
     pub fn resolve_forced(
         &self,
         goals: &[Goal],
@@ -235,26 +164,9 @@ impl<'a> Resolver<'a> {
         Ok((session.into_closure(), relaxed))
     }
 
-    /// The orphan sweep behind `remove = installed - closure(roots)`.
-    ///
-    /// Given the names the operator still wants (explicit-package roots plus
-    /// the flattened members of every set root -- set expansion is the
-    /// caller's job, via `pkg-set`), return every installed instance that is
-    /// not reachable from those roots. `keep_names` is at the package-name
-    /// granularity of a selection root; every installed subpkg of a kept name
-    /// anchors the walk, and the transitive `Requires` closure within the
-    /// installed set is retained. Everything else is an orphan.
-    ///
-    /// Version-blind and repo-free: reachability is computed strictly inside
-    /// the installed `StateView` (this is why `orphans` is `from_state` work,
-    /// not `from_repo`). Honors the resolver's `ResolveMode`; the default
-    /// `Install` mode skips build-provenance requires (`rustlib`,
-    /// `pkgconfig`), so a `-sys` build's `.rlib` deps do not keep each other
-    /// alive at runtime. A resolver with no state has nothing installed and
-    /// so has no orphans.
-    ///
-    /// Assumes the installed set is closed; a pre-existing unsatisfied require
-    /// surfaces as a `ResolutionError` rather than being masked as an orphan.
+    /// Every installed instance the mode's walk cannot reach from an
+    /// installed instance of `keep_names` (set expansion is the caller's).
+    /// An unsatisfied require in the installed set is an error, not an orphan.
     pub fn orphans(
         &self,
         keep_names: &BTreeSet<String>,
@@ -263,13 +175,8 @@ impl<'a> Resolver<'a> {
             return Ok(Vec::new());
         };
 
-        // Reachability is the full closure of the kept anchors computed as if
-        // nothing were installed yet, so `install` is the resulting set rather
-        // than the (empty) delta against an already-satisfied state. Candidates
-        // come from the installed manifests themselves; each installed instance
-        // of a kept name is converged as an anchor, so every subpkg -- and
-        // every multi-installable variant -- of a root is retained, not merely
-        // the newest.
+        // Resolved as a fresh install from the installed manifests, so
+        // `install` is the whole reachable set, every anchored instance included.
         let repo = RepoIndex::from_manifests(state.manifests().cloned());
         let anchors: Vec<Goal> = state
             .manifests()
@@ -301,27 +208,15 @@ impl<'a> Resolver<'a> {
 struct Session<'a> {
     repo: Option<&'a RepoIndex>,
     holds: BTreeSet<PackageId>,
-    /// Selected instances chosen for the final state, organised as
-    /// id -> payload digest -> manifest. The nesting keeps per-id lookups
-    /// O(log n + k) (k = candidates for that id) so the BFS dep walk
-    /// stays linear in the number of edges instead of degenerating
-    /// to quadratic as the closure grows. Keyed on digest rather than
-    /// version so two builds sharing an N-V-R (the same package from two
-    /// repos in a consume stack) do not collide onto one entry.
+    /// id -> payload digest -> manifest. Keyed on digest so two builds of one
+    /// N-V-R from different repos stay distinct.
     chosen: BTreeMap<PackageId, BTreeMap<String, &'a Manifest>>,
-    /// State at session start. Read straight from the caller's view: it
-    /// already groups by id, and a session never mutates it.
     state: Option<&'a StateView>,
-    /// Specific instances slated for removal. `Goal::Remove(id)` expands
-    /// to one Selected per installed instance; `Goal::RemoveOne(sel)`
-    /// adds just that one. The set is keyed by Selected so the
-    /// remainder of the resolver works at instance granularity.
+    /// Installed instances slated for removal.
     explicit_remove: BTreeSet<Selected>,
     queue: VecDeque<DepWork>,
     mode: ResolveMode,
-    /// Downgrade relaxable refusals to entries in `relaxed` instead of
-    /// failing the resolution. The `--force` half; see
-    /// [`Resolver::resolve_forced`].
+    /// See [`Resolver::resolve_forced`].
     relax: bool,
     /// What `relax` overrode, in the order the walk hit them.
     relaxed: Vec<ResolutionError>,
@@ -353,10 +248,7 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Swallow a refusal the operator has already agreed to eat, or
-    /// hand it back. Only reached from the phases that walk *inferred*
-    /// edges -- `apply_goals` never calls this, which is what keeps a
-    /// goal strict under `--force`.
+    // Never called from apply_goals: that is what keeps a goal strict.
     fn relax_or_fail(&mut self, err: ResolutionError) -> Result<(), ResolutionError> {
         if self.relax && err.is_relaxable() {
             // The walk and check_dependents can both refuse the same removal.
@@ -393,12 +285,7 @@ impl<'a> Session<'a> {
             .insert(sel.digest, m);
     }
 
-    // Guarded insert for the top-level goal handlers. satisfy_pkg_id already
-    // rejects a transitive require that would add a second version of a
-    // single-installable id; the explicit-goal handlers bypassed that check,
-    // so two goals naming one non-multi-installable id at different versions
-    // silently produced a closure with two install/upgrade entries for a
-    // package that can only have one final state. Reject loudly instead.
+    // Two goals may not place two builds of one single-installable id.
     fn choose_goal(&mut self, sel: Selected, m: &'a Manifest) -> Result<(), ResolutionError> {
         if !m.multi_installable.enabled
             && self
@@ -524,12 +411,8 @@ impl<'a> Session<'a> {
         if self.holds.contains(&sel.id) && !already {
             return Err(self.hold_violated(&sel.id));
         }
-        // Exact first. A release bump that reproduced identical bytes leaves
-        // two candidates matching the digest, and this manifest is what the
-        // goal becomes -- answering with the other one silently converges onto
-        // the label the pin did not name, which reads as "already converged"
-        // and writes nothing. The digest-only fallback is for a `Selected`
-        // assembled by hand, carrying a label no candidate has.
+        // Exact first: a same-bytes release bump leaves two candidates with
+        // this digest. by_digest serves a hand-built label no candidate has.
         let Some(m) = self
             .repo
             .and_then(|r| r.exact(sel).or_else(|| r.by_digest(&sel.id, &sel.digest)))
@@ -623,10 +506,6 @@ impl<'a> Session<'a> {
         {
             return Ok(());
         }
-        // A non-matching chosen instance that is single-installable cannot
-        // be replaced or shadowed by adding another version; surface the
-        // conflict immediately. Multi-installable chosen instances can
-        // coexist with a freshly added version of the same id.
         if let Some(blocker) = self
             .chosen_for_id(&id)
             .find(|m| !m.multi_installable.enabled)
@@ -645,16 +524,7 @@ impl<'a> Session<'a> {
             return Err(self.removal_blocks(id, w));
         }
         let installed = self.installed_versions(&id);
-        // Pick the highest matching version, not the first in
-        // iteration order. State's Vec<&Manifest> is insert-
-        // ordered, so first-fit made the resolver's closure
-        // depend on the caller's manifest-load sequence -- two
-        // runs with the same goals and same final state could
-        // produce different closures depending only on which
-        // manifest was opened first. The workspace-wide
-        // reproducibility invariant forbids that. Highest
-        // matching mirrors what pick_candidate does on repo
-        // candidates, so the two sides agree on policy.
+        // highest, not first: state order is insert order
         let best_installed = installed
             .iter()
             .filter(|m| !self.is_removed(m) && constraint.matches(&m.package.version))
@@ -776,11 +646,7 @@ impl<'a> Session<'a> {
         })))
     }
 
-    /// Manifests that will be installed once the closure is applied. For
-    /// single-installable packages the chosen entry replaces the
-    /// previously-installed manifest; for multi-installable packages
-    /// every chosen instance and every untouched initial instance live
-    /// side by side.
+    /// Every manifest installed once the closure is applied.
     fn final_manifests(&self) -> Vec<&'a Manifest> {
         let mut out: Vec<&'a Manifest> = Vec::new();
         for (id, installed) in self.state.into_iter().flat_map(StateView::buckets) {
@@ -814,10 +680,7 @@ impl<'a> Session<'a> {
 
     fn check_global_conflicts(&mut self) -> Result<(), ResolutionError> {
         let final_set = self.final_manifests();
-        // Collected rather than returned on sight: under `relax` the walk
-        // must reach every conflicting pair, not stop at the first. Strict
-        // resolution still fails on the first, because relax_or_fail hands
-        // it straight back.
+        // relax_or_fail per pair, so a forced run reports every one.
         for m in &final_set {
             for (key, constraint) in &m.deps.conflicts {
                 let constraint_obj = manifest_constraint(
@@ -910,30 +773,9 @@ impl<'a> Session<'a> {
             let installed = self.installed_versions(id);
             for m in inner.values() {
                 let sel = Selected::from_manifest(m);
-                // Content equality decides whether PAYLOAD work is needed:
-                // identical bytes are the same artifact even across a repo
-                // move, and differing bytes are real work even at an
-                // identical N-V-R. It does not decide whether the
-                // transaction is a no-op, because the installed manifest is
-                // also the record every later resolution reads, and a
-                // `package` require pinned with `=<version>` is matched
-                // against the label in that record. Eliding on bytes alone
-                // left `util-linux/bin 2.42.3-1` installed next to
-                // `util-linux/data` still labeled 2.42.2-13 -- same 1385-byte
-                // payload across the bump -- and no later transaction could
-                // repair it: upgrade re-elided on the same digest match and
-                // install holds what it is not converging.
-                //
-                // So a chosen artifact already on disk under a DIFFERENT
-                // label is still work; it is just metadata work. It leaves
-                // here as an upgrade pair whose two sides share a digest,
-                // which is pkg-install's signal to rewrite the manifest and
-                // move no bytes.
-                //
-                // Multi-installable packages keep the bytes-only test: several
-                // instances live side by side, so an identical payload under
-                // another label is a sibling that is legitimately present, not
-                // a stale label to correct.
+                // Same bytes under a different label is still work: a label-only
+                // upgrade pair, which pkg-install applies as a manifest rewrite.
+                // Multi-installable keeps the digest-only test.
                 let same_bytes = installed.iter().any(|im| im.payload.sha256 == sel.digest);
                 let same_artifact_and_label = installed.iter().any(|im| {
                     im.payload.sha256 == sel.digest
@@ -957,9 +799,7 @@ impl<'a> Session<'a> {
     }
 }
 
-/// A `package`-namespace capability resolves as a package coordinate
-/// `name/subpkg`; every other namespace (soname, ...) resolves as a
-/// virtual capability matched against `provides`.
+/// A `package:name/subpkg` coordinate; anything else is virtual.
 fn parse_pkg_id(cap: &Capability) -> Option<(&str, &str)> {
     if cap.namespace.as_str() != "package" {
         return None;
@@ -972,10 +812,7 @@ fn parse_pkg_id(cap: &Capability) -> Option<(&str, &str)> {
 }
 
 fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> bool {
-    // The `interp` namespace (shebang autodep) is requires-only: a manifest
-    // satisfies an interpreter capability by *shipping* the interpreter, not
-    // via a provides table. Resolution matches the key against the file
-    // list. Interpreter paths are unversioned, so the constraint is ignored.
+    // interp is requires-only: shipping the file is the provide, unversioned.
     if cap.namespace.as_str() == "interp" {
         return provides_interp(m, &cap.name);
     }
@@ -983,52 +820,25 @@ fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> b
         return false;
     }
     match cap.namespace.as_str() {
-        // A `soname` require's constraint is the libtool interface floor,
-        // compared against the provider's interface token (the realname suffix
-        // beyond the soname), not the package version -- the soname major stays
-        // stable across additive interface bumps. The token is read from the
-        // provider's `abi` attribute, falling back to its realname in the file
-        // manifest.
-        //
-        // A *bare*-soname provider (no token: realname == soname, e.g.
-        // OpenSSL's `libssl.so.3`) carries no finer generation, so the soname
-        // is the whole ABI contract and it satisfies the require
-        // unconditionally. This is also what keeps a floor that was derived
-        // from a foreign lineage's realname (a Fedora seed encoding the package
-        // version into the realname) from wedging resolution against our bare
-        // from-source build.
+        // Interface floor against the provider's token, not its version; a
+        // bare soname (libssl.so.3) is the whole contract and satisfies any floor.
         "soname" => match pkg_format::provided_abi_token(m, &cap.name) {
             Some(abi) => constraint.matches(&abi),
             None => true,
         },
-        // A `rustlib` require's constraint is the exact rustc metadata hash the
-        // consumer linked, carried as the provide's `abi` attribute. Rust has
-        // no partial-ABI compatibility, so this is exact-hash equality (a bare
-        // hash parses as `= <hash>`), NOT the soname floor. A provide without a
-        // hash satisfies only an unconstrained require.
+        // Exact rustc metadata hash; a hashless provide meets only `*`.
         "rustlib" => match m.deps.provides.get(cap).and_then(|a| a.abi.as_deref()) {
             Some(abi) => constraint.matches(abi),
             None => matches!(constraint, VersionConstraint::Any),
         },
-        // Shipping the thing IS the whole contract in these two, so the
-        // contains_key above already answered. A `pkgconfig:` require carries
-        // no version floor -- the autodep strips the `.pc`'s `Requires:`
-        // version tokens and the provide records only the module name. A
-        // `perl:` require names a module, which has no version relationship to
-        // the package shipping it: `perl:Carp` is satisfied by whoever ships
-        // `Carp.pm`, whatever perl's version happens to be. Falling through
-        // would compare such a constraint against the provider's package
-        // version, which means nothing.
+        // Shipping the module is the whole contract; no version relates.
         "pkgconfig" | "perl" => true,
         _ => constraint.matches(&m.package.version),
     }
 }
 
-/// A manifest provides an interpreter capability when it ships the file the
-/// shebang names. An absolute key (`/usr/bin/perl`) matches a shipped path
-/// exactly; a bare key (`python3`, from `#!/usr/bin/env`) matches a file by
-/// basename but only under the canonical PATH dirs, mirroring how env
-/// resolves through PATH. Directory entries never count.
+/// An absolute key matches a shipped path; a bare one (`#!/usr/bin/env`)
+/// a basename under the canonical PATH dirs, as env would find it.
 fn provides_interp(m: &Manifest, key: &str) -> bool {
     let files = m
         .files
@@ -1047,9 +857,7 @@ fn interp_basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// True for files directly under a canonical PATH dir. The emit side
-/// canonicalizes `/bin` -> `/usr/bin` etc., so resolution only ever sees
-/// the `/usr` forms.
+/// Directly under /usr/bin or /usr/sbin; the emit side canonicalizes /bin.
 fn interp_bindir(path: &str) -> bool {
     matches!(
         path.rsplit_once('/').map(|(dir, _)| dir),

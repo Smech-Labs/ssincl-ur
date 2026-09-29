@@ -76,14 +76,8 @@ impl RepoIndex {
         self.candidates(id).iter().find(|m| m.payload.sha256 == digest)
     }
 
-    /// The candidate that is exactly `sel`: same payload AND same label.
-    ///
-    /// [`by_digest`](Self::by_digest) alone is ambiguous whenever a release
-    /// bump reproduced byte-identical bytes, which the repo layout expects to
-    /// happen. Both candidates then match the digest and `find` returns
-    /// whichever the index holds first -- so a caller that means one specific
-    /// published artifact (the one a pin names, the one whose manifest is
-    /// about to be written into installed state) must ask for it by label too.
+    /// The candidate that is exactly `sel`, payload and label: a same-bytes
+    /// release bump leaves [`by_digest`](Self::by_digest) two matches.
     pub fn exact(&self, sel: &Selected) -> Option<&Manifest> {
         self.candidates(&sel.id).iter().find(|m| {
             m.payload.sha256 == sel.digest
@@ -101,19 +95,8 @@ impl RepoIndex {
     }
 }
 
-/// A specific installed-or-selected instance of a package. For
-/// single-installable packages there is at most one Selected per PackageId at
-/// any moment; multi-installable packages (kernels, gcc, etc.) can have
-/// several side by side.
-///
-/// `digest` (the payload sha256) is the identity. `version` and `release` are
-/// a human label that is NOT unique: two repos in a consume stack routinely
-/// publish the same N-V-R built against different buildroots (`expect
-/// 5.45.4-8` differs between Base and Common in `bin`/`lib`/`debug`), and a
-/// release bump within one repo often reproduces byte-identical payloads.
-/// Equality therefore keys on content, never on a version or release
-/// comparison -- convergence is "is this the same artifact?", not "is this
-/// newer?".
+/// One installed-or-selected instance. `digest` is the identity; the N-V-R
+/// label is not unique across repos or same-bytes release bumps.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Selected {
     pub id: PackageId,
@@ -163,11 +146,8 @@ impl StateView {
         Self::default()
     }
 
-    /// Add a manifest to the state. Single-installable manifests with the
-    /// same `PackageId` replace any prior entry; multi-installable
-    /// manifests are appended unless the identical artifact is already
-    /// present (in which case the call is a no-op). Dedup keys on payload
-    /// digest, not version: two builds can share an N-V-R.
+    /// A single-installable manifest replaces its id's entry; a
+    /// multi-installable one is appended unless its digest is already there.
     pub fn insert(&mut self, manifest: Manifest) {
         let id = PackageId::from_manifest(&manifest);
         if !manifest.multi_installable.enabled {

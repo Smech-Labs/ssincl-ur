@@ -180,12 +180,8 @@ pub fn vercmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Order two N-V-R pairs the "newest build wins" way the whole workspace
-/// selects: upstream version through [`vercmp`], then release numerically.
-/// Callers coerce their release field to `u64`, append their own tie-breakers
-/// (arch, repo) with `.then(...)`, and pick ascending vs descending by
-/// argument order. Centralizes the formula that was independently open-coded
-/// -- and in dispatch-web wrongly compared release lexically ("11" < "9").
+/// The workspace's N-V-R order: [`vercmp`] on version, then release
+/// numerically (never lexically: "11" > "9"). Chain tie-breakers with `.then`.
 pub fn cmp_nvr(va: &str, ra: u64, vb: &str, rb: u64) -> Ordering {
     vercmp(va, vb).then(ra.cmp(&rb))
 }

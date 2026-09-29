@@ -41,31 +41,8 @@ pub enum ResolutionError {
 }
 
 impl ResolutionError {
-    /// Whether `--force` may downgrade this refusal to a warning
-    /// (`Resolver::resolve_forced`).
-    ///
-    /// The line is drawn at what force can actually deliver. A refusal
-    /// about a *consequence* -- an edge that will be left dangling, a
-    /// dependent that will be left broken -- describes damage the
-    /// operator is entitled to accept. Everything else describes a
-    /// request that cannot be carried out at all: `NotFound` and
-    /// `NoCandidate` want bytes no repo has, `MultiVersionDisallowed`
-    /// and `HoldOnNonInstalled` are incoherent as stated, and
-    /// `BadConstraint` / `BadVersion` are malformed metadata. Forcing
-    /// any of those produces nothing to install, so the flag would only
-    /// be swapping a clear refusal for a confusing one.
-    ///
-    /// `HoldViolated` is the deliberate near-miss: it *is* a
-    /// consequence refusal, and force still leaves it alone. A hold is
-    /// a standing instruction the operator already gave; letting a
-    /// later flag quietly outrank it is how a pin stops meaning
-    /// anything. Release the hold -- that is a one-word command and an
-    /// explicit change of mind.
-    ///
-    /// Note this predicate does not distinguish a goal's failure from
-    /// an edge's; a `Conflict` looks the same either way. The caller
-    /// supplies that context by only consulting it during the phases
-    /// that walk inferred edges.
+    /// Whether `--force` may override this refusal on an inferred edge;
+    /// see the component doc's "Forced resolution".
     pub fn is_relaxable(&self) -> bool {
         matches!(
             self,
@@ -91,13 +68,7 @@ pub enum ConflictReason {
 
 impl std::fmt::Display for Conflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // A conflict needs two parties to read as one. Some failures have
-        // only the requirer -- nothing provides the capability at all, or
-        // the requirer's own id has no version in range -- and those set
-        // `conflicting` to the requirer for want of anything better. Naming
-        // it as the blocker then sends the operator hunting for a conflict
-        // that does not exist ("why would xrandr/bin block itself?"), when
-        // the answer is simply a missing package.
+        // A one-party failure must not name the requirer as its own blocker.
         if self.conflicting == self.requirer {
             return write!(f, "{} requires '{}': {}", self.requirer, self.requirement, self.reason);
         }
