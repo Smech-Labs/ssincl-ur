@@ -70,6 +70,30 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
 
+    // Namespace creation through clone(2) and clone3(2), which the
+    // unshare/setns deny does not cover.
+    if syscall == "clone-newuser" || syscall == "clone3" {
+        println!("probe_start={syscall}");
+        let _ = std::io::stdout().flush();
+        let ret = unsafe {
+            if syscall == "clone3" {
+                libc::syscall(libc::SYS_clone3, std::ptr::null::<u8>(), 0usize)
+            } else {
+                let flags = (libc::CLONE_NEWUSER | libc::SIGCHLD) as libc::c_ulong;
+                libc::syscall(libc::SYS_clone, flags, 0usize, 0usize, 0usize, 0usize)
+            }
+        };
+        if ret == 0 {
+            unsafe { libc::_exit(0) };
+        }
+        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        if ret > 0 {
+            unsafe { libc::waitpid(ret as libc::pid_t, std::ptr::null_mut(), 0) };
+        }
+        println!("probe_returned ret={ret} errno={errno}");
+        return std::process::ExitCode::SUCCESS;
+    }
+
     let nr: libc::c_long = match syscall.as_str() {
         "kexec_load" => libc::SYS_kexec_load,
         "reboot" => libc::SYS_reboot,

@@ -346,6 +346,96 @@ fn host_sysv_shm_is_invisible_inside_a_multi_range_sandbox() {
     host_shm_segment_is_invisible(uid_map);
 }
 
+// CAP_CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETFCAP.
+const BUILD_CAPS: &str = "00000000800000fb";
+
+fn capability_line(status: &str, key: &str) -> String {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix(key))
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_payload_keeps_only_the_build_capabilities() {
+    // Mapped to uid 0 in its own userns, the payload used to exec with every
+    // capability, CAP_SYS_ADMIN and CAP_NET_ADMIN included: rtnetlink and
+    // net/sched were reachable against its netns.
+    skip_unless_userns!();
+    let o = spawn_command(build_spec(), Command::new("/usr/bin/cat").arg("/proc/self/status")).unwrap();
+    assert!(o.success(), "{o:?}");
+    let status = String::from_utf8_lossy(&o.stdout);
+    for key in ["CapEff:", "CapPrm:", "CapBnd:"] {
+        assert_eq!(capability_line(&status, key), BUILD_CAPS, "{key} in {status}");
+    }
+    assert_eq!(capability_line(&status, "CapInh:"), "0000000000000000", "{status}");
+}
+
+#[test]
+fn the_multi_range_payload_keeps_only_the_build_capabilities() {
+    skip_unless_userns!();
+    let Some(uid_map) = common::multi_range_uidmap() else {
+        eprintln!("skipping: newuidmap/newgidmap or a subuid/subgid entry is missing");
+        return;
+    };
+    let mut spec = build_spec();
+    spec.uid_map = uid_map;
+    let o = spawn_command(spec, Command::new("/usr/bin/cat").arg("/proc/self/status")).unwrap();
+    assert!(o.success(), "{o:?}");
+    let status = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(capability_line(&status, "CapEff:"), BUILD_CAPS, "{status}");
+}
+
+#[test]
+fn a_build_cannot_configure_its_own_network_namespace() {
+    skip_unless_userns!();
+    let Some(ip) = ["/usr/sbin/ip", "/usr/bin/ip"].into_iter().find(|p| std::path::Path::new(p).exists())
+    else {
+        eprintln!("skipping: ip(8) not present on this host");
+        return;
+    };
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("{ip} addr add 10.9.9.9/32 dev lo 2>&1; echo exit=$?"));
+    let o = spawn_command(build_spec(), cmd).unwrap();
+    let s = String::from_utf8_lossy(&o.stdout);
+    assert!(s.contains("Operation not permitted") && !s.contains("exit=0"), "{s:?}");
+}
+
+#[cfg(target_arch = "x86_64")]
+fn probe_returns(name: &str) -> String {
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let mut spec = build_spec();
+    spec.fs_allow.push(FsRule::new(std::path::Path::new(probe).parent().unwrap(), FsAccess::RX));
+    let o = spawn_command(spec, Command::new(probe).arg(name)).unwrap();
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn clone_with_a_namespace_flag_is_refused() {
+    skip_unless_userns!();
+    let out = probe_returns("clone-newuser");
+    assert!(out.contains(&format!("ret=-1 errno={}", libc::EPERM)), "{out:?}");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn clone3_reads_as_absent_so_libc_falls_back_to_clone() {
+    skip_unless_userns!();
+    let out = probe_returns("clone3");
+    assert!(out.contains(&format!("ret=-1 errno={}", libc::ENOSYS)), "{out:?}");
+}
+
+#[test]
+fn a_shell_still_forks_and_reaps_children_under_the_clone_filter() {
+    skip_unless_userns!();
+    let cmd = Command::new("/bin/sh").arg("-c").arg("/bin/true & wait $!; echo reaped=$?");
+    let o = spawn_command(build_spec(), cmd).unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).contains("reaped=0"), "{o:?}");
+}
+
 #[cfg(target_arch = "x86_64")]
 fn probe_dangerous_syscall_must_die(name: &str) {
     if !common::userns_available() {

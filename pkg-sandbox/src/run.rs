@@ -1061,7 +1061,61 @@ unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
             return Err(std::io::Error::last_os_error());
         }
         landlock_apply::apply(&c.landlock)?;
+        drop_capabilities()?;
         seccomp_apply::apply(&c.seccomp)?;
+    }
+    Ok(())
+}
+
+/// What the payload keeps of the full set the new userns handed it:
+/// enough for fake-root installs (chown, mode bits, uid switches, file
+/// caps that stay namespaced) and nothing that reaches mounts, the netns
+/// or other kernel subsystems. CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL,
+/// SETGID, SETUID, SETFCAP.
+const BUILD_CAPS: u64 = 1 << 0 | 1 << 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 31;
+
+/// Shrink the bounding set to BUILD_CAPS and clear the inheritable set.
+/// A uid-0 exec gets the bounding set as its permitted and effective sets,
+/// so the payload execs with exactly BUILD_CAPS. Runs after every setup
+/// step that needs CAP_SYS_ADMIN.
+unsafe fn drop_capabilities() -> std::io::Result<()> {
+    #[repr(C)]
+    struct CapHeader {
+        version: u32,
+        pid: libc::c_int,
+    }
+    #[repr(C)]
+    struct CapData {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+    const LINUX_CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+    unsafe {
+        for cap in 0..64u64 {
+            if BUILD_CAPS & (1 << cap) != 0 {
+                continue;
+            }
+            if libc::prctl(libc::PR_CAPBSET_DROP, cap as libc::c_ulong, 0, 0, 0) != 0 {
+                // EINVAL: past this kernel's cap_last_cap.
+                if *libc::__errno_location() == libc::EINVAL {
+                    break;
+                }
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        let header = CapHeader { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+        let data = [
+            CapData { effective: BUILD_CAPS as u32, permitted: BUILD_CAPS as u32, inheritable: 0 },
+            CapData {
+                effective: (BUILD_CAPS >> 32) as u32,
+                permitted: (BUILD_CAPS >> 32) as u32,
+                inheritable: 0,
+            },
+        ];
+        if libc::syscall(libc::SYS_capset, &header, data.as_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
     }
     Ok(())
 }

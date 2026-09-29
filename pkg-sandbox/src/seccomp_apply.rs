@@ -25,7 +25,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
+use seccompiler::{
+    BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+    SeccompRule, TargetArch,
+};
 
 use crate::{Error, SeccompDenyAction, SyscallProfile};
 
@@ -101,25 +104,69 @@ pub fn compile(
 
     // Deny layer (skipped when empty: seccompiler rejects an empty rule map).
     if !deny.is_empty() {
-        let filter = SeccompFilter::new(deny, SeccompAction::Allow, deny_action, arch)
-            .map_err(|e| Error::SeccompCompile(e.to_string()))?;
-        layers.push(
-            filter
-                .try_into()
-                .map_err(|e: seccompiler::BackendError| Error::SeccompCompile(e.to_string()))?,
-        );
+        layers.push(layer(deny, SeccompAction::Allow, deny_action, arch)?);
     }
 
+    // clone(2) with a namespace flag makes a user namespace with a full
+    // capability set in it, which the unshare/setns deny exists to prevent.
+    // The kernel applies the most severe action across layers, so this
+    // ERRNO only narrows an allowlisted clone and never softens a TRAP.
+    let compile_err = |e: seccompiler::BackendError| Error::SeccompCompile(e.to_string());
+    let ns_rules = CLONE_NS_FLAGS
+        .iter()
+        .map(|&flag| {
+            let cond = SeccompCondition::new(0, SeccompCmpArgLen::Qword, SeccompCmpOp::MaskedEq(flag), flag)
+                .map_err(compile_err)?;
+            SeccompRule::new(vec![cond]).map_err(compile_err)
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let errno = |e: i32| SeccompAction::Errno(e as u32);
+    layers.push(layer(
+        [(libc::SYS_clone, ns_rules)].into(),
+        SeccompAction::Allow,
+        errno(libc::EPERM),
+        arch,
+    )?);
+    // clone3 keeps its flags behind a pointer BPF cannot follow. ENOSYS makes
+    // glibc fall back to clone(2), where the rule above sees them.
+    layers.push(layer(
+        [(libc::SYS_clone3, Vec::new())].into(),
+        SeccompAction::Allow,
+        errno(libc::ENOSYS),
+        arch,
+    )?);
+
     // Gap layer: allow the allowlist, apply the gap action to everything else.
-    let filter = SeccompFilter::new(allow, gap_action, SeccompAction::Allow, arch)
-        .map_err(|e| Error::SeccompCompile(e.to_string()))?;
-    let mut gap: BpfProgram = filter
-        .try_into()
-        .map_err(|e: seccompiler::BackendError| Error::SeccompCompile(e.to_string()))?;
+    let mut gap = layer(allow, gap_action, SeccompAction::Allow, arch)?;
     tag_trap_data(&mut gap, GAP_TRAP_TAG);
     layers.push(gap);
 
     Ok(layers)
+}
+
+/// Namespace flags in clone(2)'s first argument. CLONE_NEWTIME is left out:
+/// there that bit belongs to the exit signal, and a time namespace needs
+/// clone3 or unshare, both refused.
+const CLONE_NS_FLAGS: [u64; 7] = [
+    libc::CLONE_NEWUSER as u64,
+    libc::CLONE_NEWNET as u64,
+    libc::CLONE_NEWNS as u64,
+    libc::CLONE_NEWPID as u64,
+    libc::CLONE_NEWIPC as u64,
+    libc::CLONE_NEWUTS as u64,
+    libc::CLONE_NEWCGROUP as u64,
+];
+
+fn layer(
+    rules: BTreeMap<i64, Vec<SeccompRule>>,
+    mismatch: SeccompAction,
+    matched: SeccompAction,
+    arch: TargetArch,
+) -> Result<BpfProgram, Error> {
+    SeccompFilter::new(rules, mismatch, matched, arch)
+        .map_err(|e| Error::SeccompCompile(e.to_string()))?
+        .try_into()
+        .map_err(|e: seccompiler::BackendError| Error::SeccompCompile(e.to_string()))
 }
 
 /// Known-dangerous syscall numbers minus anything explicitly allowed. An
@@ -871,9 +918,9 @@ mod tests {
     #[test]
     fn build_compiles_to_a_deny_then_gap_layer_stack() {
         let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Fatal).unwrap();
-        assert_eq!(layers.len(), 2, "expected deny + gap layers");
+        assert_eq!(layers.len(), 4, "expected deny, clone, clone3 and gap layers");
         let deny = rets(&layers[0]);
-        let gap = rets(&layers[1]);
+        let gap = rets(&layers[3]);
         assert!(
             deny.iter().any(|k| k & ACTION_MASK == RET_KILL_PROCESS),
             "deny layer must KILL_PROCESS the denylist",
@@ -900,9 +947,9 @@ mod tests {
     #[test]
     fn softgap_keeps_deny_kill_but_makes_the_gap_return_enosys() {
         let layers = compile(&SyscallProfile::Build, SeccompDenyAction::SoftGap).unwrap();
-        assert_eq!(layers.len(), 2, "expected deny + gap layers");
+        assert_eq!(layers.len(), 4, "expected deny, clone, clone3 and gap layers");
         let deny = rets(&layers[0]);
-        let gap = rets(&layers[1]);
+        let gap = rets(&layers[3]);
         assert!(
             deny.iter().any(|k| k & ACTION_MASK == RET_KILL_PROCESS),
             "SoftGap must keep the dangerous deny set on KILL_PROCESS",
@@ -913,7 +960,7 @@ mod tests {
         );
         let enosys = RET_ERRNO | (DENY_ERRNO & DATA_MASK);
         assert!(
-            gap.iter().any(|k| *k == enosys),
+            gap.contains(&enosys),
             "SoftGap gap layer must return ENOSYS for un-allowlisted syscalls",
         );
     }
@@ -923,20 +970,21 @@ mod tests {
         // The only KILL_PROCESS seccompiler emits is the inherent
         // wrong-architecture guard, so we do not assert its absence; the
         // behavioral claim is that neither the deny rules nor the gap
-        // default produce a fatal SIGSYS. A TRAP would cored a gap; assert
-        // there is none, and that both layers return ENOSYS.
+        // default produce a fatal SIGSYS. A TRAP would core a gap; assert
+        // there is none, and that the deny and gap layers return ENOSYS.
         let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Errno).unwrap();
-        assert_eq!(layers.len(), 2, "expected deny + gap layers");
+        assert_eq!(layers.len(), 4, "expected deny, clone, clone3 and gap layers");
         let enosys = RET_ERRNO | (DENY_ERRNO & DATA_MASK);
         for layer in &layers {
-            let ks = rets(layer);
             assert!(
-                !ks.iter().any(|k| k & ACTION_MASK == RET_TRAP),
+                !rets(layer).iter().any(|k| k & ACTION_MASK == RET_TRAP),
                 "Errno must not TRAP -- no coredump anywhere",
             );
+        }
+        for layer in [&layers[0], &layers[3]] {
             assert!(
-                ks.iter().any(|k| *k == enosys),
-                "each layer must return ENOSYS for the syscalls it blocks",
+                rets(layer).contains(&enosys),
+                "deny and gap must return ENOSYS for the syscalls they block",
             );
         }
     }
@@ -1006,5 +1054,15 @@ mod tests {
             !deny_set(&allowed).contains(&ptrace),
             "an explicit allow of ptrace must remove it from the deny set",
         );
+    }
+
+    #[test]
+    fn clone_namespace_flags_get_eperm_and_clone3_gets_enosys() {
+        let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Fatal).unwrap();
+        let eperm = RET_ERRNO | (libc::EPERM as u32 & DATA_MASK);
+        let enosys = RET_ERRNO | (libc::ENOSYS as u32 & DATA_MASK);
+        assert!(rets(&layers[1]).contains(&eperm));
+        assert!(rets(&layers[2]).contains(&enosys));
+        assert!(!CLONE_NS_FLAGS.contains(&(libc::CLONE_NEWTIME as u64)));
     }
 }
