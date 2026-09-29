@@ -211,7 +211,7 @@ fn staged_ok(dir: &std::path::Path, sha256: &str, size: u64, verify: bool) -> bo
     if !verify {
         return true;
     }
-    match file_sha256(&path) {
+    match super::verify::sha256_file(&path).ok() {
         Some(actual) if actual == sha256 => true,
         _ => {
             verbose::log(
@@ -221,21 +221,6 @@ fn staged_ok(dir: &std::path::Path, sha256: &str, size: u64, verify: bool) -> bo
             false
         }
     }
-}
-
-fn file_sha256(path: &std::path::Path) -> Option<String> {
-    use sha2::Digest;
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut hasher = sha2::Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Some(hex::encode(hasher.finalize()))
 }
 
 /// How many blobs are pulled at once: enough that one large payload does not

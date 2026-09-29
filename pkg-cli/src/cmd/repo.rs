@@ -206,31 +206,11 @@ pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {
     let target = all
         .iter()
         .find(|d| d.config.name == args.name)
-        .ok_or_else(|| {
-            let known: Vec<&str> = all.iter().map(|d| d.config.name.as_str()).collect();
-            Error::Repo(format!(
-                "no repo named {} under {}{}",
-                args.name,
-                ctx.repos_dir.display(),
-                if known.is_empty() {
-                    String::new()
-                } else {
-                    format!("; configured: {}", known.join(", "))
-                }
-            ))
-        })?;
+        .ok_or_else(|| no_repo_named(ctx, &all, &args.name))?;
 
     // A consumer left pointing at an absent repo is a dangling edge, and
     // dangling edges refuse *every* later pkg command, not just this one.
-    let dependents: Vec<&str> = all
-        .iter()
-        .filter(|d| {
-            d.config.enabled
-                && d.config.name != args.name
-                && d.config.consumes.contains(&args.name)
-        })
-        .map(|d| d.config.name.as_str())
-        .collect();
+    let dependents = dependents(&all, target);
     if !dependents.is_empty() && !args.force {
         return Err(Error::Repo(format!(
             "{} is consumed by {}; removing it leaves dangling edges that refuse \
@@ -329,18 +309,7 @@ fn set_enabled(ctx: &Ctx, name: &str, want: bool, force: bool) -> Result<(), Err
     let all = repos::scan_dir(&ctx.repos_dir).map_err(|e| Error::Repo(e.to_string()))?;
     let matches: Vec<&repos::DropIn> = all.iter().filter(|d| d.config.name == name).collect();
     let target = match matches.as_slice() {
-        [] => {
-            let known: Vec<&str> = all.iter().map(|d| d.config.name.as_str()).collect();
-            return Err(Error::Repo(format!(
-                "no repo named {name} under {}{}",
-                ctx.repos_dir.display(),
-                if known.is_empty() {
-                    String::new()
-                } else {
-                    format!("; configured: {}", known.join(", "))
-                }
-            )));
-        }
+        [] => return Err(no_repo_named(ctx, &all, name)),
         [one] => *one,
         many => {
             // Flipping one of these could enable two repos of the same name,
@@ -357,19 +326,7 @@ fn set_enabled(ctx: &Ctx, name: &str, want: bool, force: bool) -> Result<(), Err
 
     let verb = if want { "enabled" } else { "disabled" };
     if target.config.enabled == want {
-        if ctx.json {
-            let v = serde_json::json!({
-                "ok": true,
-                "kind": "repo-toggle",
-                "name": name,
-                "enabled": want,
-                "config_path": target.path.display().to_string(),
-                "changed": false,
-            });
-            println!("{}", serde_json::to_string_pretty(&v).unwrap());
-        } else {
-            println!("Repo {name} is already {verb}.");
-        }
+        emit_toggle(ctx, name, want, &target.path, false);
         verbose::log(1, format!("{name} already {verb}; nothing to do"));
         return Ok(());
     }
@@ -386,21 +343,54 @@ fn set_enabled(ctx: &Ctx, name: &str, want: bool, force: bool) -> Result<(), Err
         source,
     })?;
 
+    emit_toggle(ctx, name, want, &target.path, true);
+    verbose::log(1, format!("{name} {verb} in {}", target.path.display()));
+    Ok(())
+}
+
+fn emit_toggle(ctx: &Ctx, name: &str, want: bool, path: &std::path::Path, changed: bool) {
+    let verb = if want { "enabled" } else { "disabled" };
     if ctx.json {
         let v = serde_json::json!({
             "ok": true,
             "kind": "repo-toggle",
             "name": name,
             "enabled": want,
-            "config_path": target.path.display().to_string(),
-            "changed": true,
+            "config_path": path.display().to_string(),
+            "changed": changed,
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
-    } else {
+    } else if changed {
         println!("Repo {name} {verb}.");
+    } else {
+        println!("Repo {name} is already {verb}.");
     }
-    verbose::log(1, format!("{name} {verb} in {}", target.path.display()));
-    Ok(())
+}
+
+fn no_repo_named(ctx: &Ctx, all: &[repos::DropIn], name: &str) -> Error {
+    let known: Vec<&str> = all.iter().map(|d| d.config.name.as_str()).collect();
+    Error::Repo(format!(
+        "no repo named {name} under {}{}",
+        ctx.repos_dir.display(),
+        if known.is_empty() {
+            String::new()
+        } else {
+            format!("; configured: {}", known.join(", "))
+        }
+    ))
+}
+
+/// The enabled repos that consume `target`, which removing or disabling it
+/// would leave with a dangling edge.
+fn dependents<'a>(all: &'a [repos::DropIn], target: &repos::DropIn) -> Vec<&'a str> {
+    all.iter()
+        .filter(|d| {
+            d.config.enabled
+                && d.path != target.path
+                && d.config.consumes.contains(&target.config.name)
+        })
+        .map(|d| d.config.name.as_str())
+        .collect()
 }
 
 /// Refuse a flip whose result no later command would load. Simulating the
@@ -410,15 +400,7 @@ fn preflight(all: &[repos::DropIn], target: &repos::DropIn, want: bool) -> Resul
     // The specific message first: it names the repos to fix, which the
     // orderer's generic dangling-edge error does not.
     if !want {
-        let dependents: Vec<&str> = all
-            .iter()
-            .filter(|d| {
-                d.config.enabled
-                    && d.path != target.path
-                    && d.config.consumes.contains(&target.config.name)
-            })
-            .map(|d| d.config.name.as_str())
-            .collect();
+        let dependents = dependents(all, target);
         if !dependents.is_empty() {
             return Err(Error::Repo(format!(
                 "{} is consumed by {}; disabling it hides it from the chain, \

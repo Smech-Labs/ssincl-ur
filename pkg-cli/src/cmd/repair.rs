@@ -72,7 +72,8 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     }
 
     if args.dry_run {
-        return report_dry_run(ctx, &drifted);
+        report(ctx, &drifted, true);
+        return Ok(());
     }
 
     use crate::common::confirm;
@@ -84,7 +85,6 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     // drifted ones restored, the clean ones rewritten identically.
     let store = payload_store_for(ctx)?;
     let mut restored = 0usize;
-    let mut done = Vec::new();
     let p = verbose::phase(format!("restore {} subpkg(s)", drifted.len()));
     for d in &drifted {
         verbose::log(2, format!("restore {}: {} drifted file(s)", d.label, d.failing.len()));
@@ -115,59 +115,41 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
             )));
         }
         restored += d.failing.len();
-        done.push(d);
     }
     p.done_with(format!("{restored} file(s) restored"));
 
-    if ctx.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "ok": true,
-                "restored": restored,
-                "repaired": done.iter().map(|d| serde_json::json!({
-                    "package": d.label,
-                    "files": d.failing,
-                })).collect::<Vec<_>>(),
-            }))
-            .unwrap()
-        );
-    } else {
-        for d in &done {
-            println!("{}: restored {} file(s)", d.label, d.failing.len());
-            for p in &d.failing {
-                println!("  {p}");
-            }
-        }
-        println!("repaired {restored} file(s)");
-    }
+    report(ctx, &drifted, false);
     Ok(())
 }
 
-fn report_dry_run(ctx: &Ctx, drifted: &[Drifted]) -> Result<(), Error> {
-    let would: usize = drifted.iter().map(|d| d.failing.len()).sum();
+/// What was restored, or under `--dry-run` what would be.
+fn report(ctx: &Ctx, drifted: &[Drifted], dry_run: bool) {
+    let total: usize = drifted.iter().map(|d| d.failing.len()).sum();
     if ctx.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "ok": true,
-                "dry_run": true,
-                "would_restore": would,
-                "repaired": drifted.iter().map(|d| serde_json::json!({
-                    "package": d.label,
-                    "files": d.failing,
-                })).collect::<Vec<_>>(),
-            }))
-            .unwrap()
-        );
-    } else {
-        for d in drifted {
-            println!("{}: would restore {} file(s)", d.label, d.failing.len());
-            for p in &d.failing {
-                println!("  {p}");
-            }
-        }
-        println!("would repair {would} file(s) (dry run; nothing written)");
+        let repaired: Vec<_> = drifted
+            .iter()
+            .map(|d| serde_json::json!({ "package": d.label, "files": d.failing }))
+            .collect();
+        let v = if dry_run {
+            serde_json::json!({
+                "ok": true, "dry_run": true, "would_restore": total, "repaired": repaired,
+            })
+        } else {
+            serde_json::json!({ "ok": true, "restored": total, "repaired": repaired })
+        };
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        return;
     }
-    Ok(())
+    let verb = if dry_run { "would restore" } else { "restored" };
+    for d in drifted {
+        println!("{}: {verb} {} file(s)", d.label, d.failing.len());
+        for p in &d.failing {
+            println!("  {p}");
+        }
+    }
+    if dry_run {
+        println!("would repair {total} file(s) (dry run; nothing written)");
+    } else {
+        println!("repaired {total} file(s)");
+    }
 }
