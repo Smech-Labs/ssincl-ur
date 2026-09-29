@@ -148,6 +148,40 @@ pub(crate) fn write_applied_marker(txn_dir: &Path) -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    // check_id is all that keeps recovery's remove_file/rename inside
+    // installed/, so whatever it accepts must compose to a path that stays
+    // there and never lands on a manifest file.
+    fn path_ish() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        prop_oneof![
+            "[a./]{0,10}",
+            "(manifest\\.toml|\\.\\.|\\.|a|/){0,4}",
+            any::<String>(),
+        ]
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4096))]
+        #[test]
+        fn an_accepted_id_stays_under_installed(
+            name in path_ish(),
+            subpkg in path_ish(),
+            variant in proptest::option::of(path_ish()),
+        ) {
+            let id = PackageId { name, subpkg, variant };
+            if check_id(&id).is_ok() {
+                let rel = id.relative_path();
+                for c in rel.components() {
+                    let Component::Normal(seg) = c else {
+                        panic!("{rel:?} has a non-normal component");
+                    };
+                    proptest::prop_assert_ne!(seg, OsStr::new(MANIFEST_FILE));
+                }
+                proptest::prop_assert!(Path::new("/r").join(&rel).starts_with("/r"));
+            }
+        }
+    }
+
     #[test]
     fn is_safe_component_accepts_single_segments_rejects_traversal() {
         for ok in ["glibc", "lib", "6.1.0-2", "a.b", "name-with-dash"] {
