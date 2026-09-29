@@ -410,6 +410,17 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    fn hold_violated(&self, id: &PackageId) -> ResolutionError {
+        ResolutionError::HoldViolated {
+            id: id.clone(),
+            version: self
+                .installed_versions(id)
+                .first()
+                .map(|m| m.package.version.clone())
+                .unwrap_or_default(),
+        }
+    }
+
     fn is_removed(&self, m: &Manifest) -> bool {
         self.explicit_remove.contains(&Selected::from_manifest(m))
     }
@@ -460,10 +471,7 @@ impl<'a> Session<'a> {
             && !installed.is_empty()
             && self.holds.contains(&spec.id)
         {
-            return Err(ResolutionError::HoldViolated {
-                id: spec.id.clone(),
-                version: installed[0].package.version.clone(),
-            });
+            return Err(self.hold_violated(&spec.id));
         }
         let sel = Selected::from_manifest(candidate);
         self.choose_goal(sel, candidate)?;
@@ -473,12 +481,7 @@ impl<'a> Session<'a> {
 
     fn remove_goal(&mut self, id: &PackageId) -> Result<(), ResolutionError> {
         if self.holds.contains(id) {
-            let v = self
-                .installed_versions(id)
-                .first()
-                .map(|m| m.package.version.clone())
-                .unwrap_or_default();
-            return Err(ResolutionError::HoldViolated { id: id.clone(), version: v });
+            return Err(self.hold_violated(id));
         }
         let installed = self.installed_versions(id);
         if installed.is_empty() {
@@ -512,13 +515,7 @@ impl<'a> Session<'a> {
         let installed = self.installed_versions(&sel.id);
         let already = installed.iter().any(|m| m.payload.sha256 == sel.digest);
         if self.holds.contains(&sel.id) && !already {
-            return Err(ResolutionError::HoldViolated {
-                id: sel.id.clone(),
-                version: installed
-                    .first()
-                    .map(|m| m.package.version.clone())
-                    .unwrap_or_default(),
-            });
+            return Err(self.hold_violated(&sel.id));
         }
         // Exact first. A release bump that reproduced identical bytes leaves
         // two candidates matching the digest, and this manifest is what the
@@ -664,13 +661,10 @@ impl<'a> Session<'a> {
                 }
                 return Ok(());
             }
-            if let Some(any) = installed.first() {
-                if !any.multi_installable.enabled && self.holds.contains(&id) {
-                    return Err(ResolutionError::HoldViolated {
-                        id,
-                        version: any.package.version.clone(),
-                    });
-                }
+            if installed.first().is_some_and(|m| !m.multi_installable.enabled)
+                && self.holds.contains(&id)
+            {
+                return Err(self.hold_violated(&id));
             }
         }
         let candidate = match self.pick_candidate(&id, constraint) {
@@ -696,40 +690,78 @@ impl<'a> Session<'a> {
         if already_provided {
             return Ok(());
         }
-        // Pick the highest version that provides, not the first in
-        // iteration order. Same determinism rationale as
-        // satisfy_pkg_id: state's iteration order is insert order,
-        // which is caller-visible and reproducibility-unsafe. Matching
-        // pick_candidate's "highest wins" policy on the repo side
-        // keeps the two satisfy paths consistent in their choice
-        // semantics.
-        let candidate_from_state: Option<&'a Manifest> = self
+        let requirement = format!("{} {}", w.key, constraint);
+        let mut refusal: Option<ResolutionError> = None;
+        let mut usable = |m: &&'a Manifest| match self.refusal(w, &requirement, constraint, m) {
+            None => true,
+            Some(e) => {
+                if refusal.as_ref().is_none_or(|r| refusal_rank(&e) < refusal_rank(r)) {
+                    refusal = Some(e);
+                }
+                false
+            }
+        };
+        // highest, not first: state order is insert order
+        let from_state = self
             .initial_manifests()
-            .filter(|m| {
-                provides(m, &w.key, constraint)
-                    && !self.is_removed(m)
-                    && !self.chosen_contains(&Selected::from_manifest(m))
-            })
+            .filter(|m| provides(m, &w.key, constraint) && !self.is_removed(m))
+            .filter(&mut usable)
             .max_by(|a, b| nvr_cmp(a, b));
-        if let Some(m) = candidate_from_state {
-            let sel = Selected::from_manifest(m);
-            self.chosen_insert(sel, m);
+        let chosen = from_state.or_else(|| {
+            let repo = self.repo?;
+            highest(
+                repo.manifests()
+                    .filter(|m| provides(m, &w.key, constraint))
+                    .filter(&mut usable),
+            )
+        });
+        if let Some(m) = chosen {
+            self.chosen_insert(Selected::from_manifest(m), m);
             self.enqueue_requires(m);
             return Ok(());
         }
-        if let Some(repo) = self.repo {
-            if let Some(m) = highest(repo.manifests().filter(|m| provides(m, &w.key, constraint))) {
-                let sel = Selected::from_manifest(m);
-                self.chosen_insert(sel, m);
-                self.enqueue_requires(m);
-                return Ok(());
-            }
+        Err(refusal.unwrap_or_else(|| {
+            ResolutionError::Conflict(Box::new(Conflict {
+                requirer: w.requirer.clone(),
+                requirement,
+                conflicting: w.requirer.clone(),
+                reason: ConflictReason::MissingProvider { missing: w.key.to_string() },
+            }))
+        }))
+    }
+
+    /// Why a provider the walk found may not join the closure: it would be
+    /// a second build of a single-installable id already chosen, or it would
+    /// replace a held instance.
+    fn refusal(
+        &self,
+        w: &DepWork,
+        requirement: &str,
+        constraint: &VersionConstraint,
+        m: &Manifest,
+    ) -> Option<ResolutionError> {
+        if m.multi_installable.enabled {
+            return None;
         }
-        Err(ResolutionError::Conflict(Box::new(Conflict {
+        let id = PackageId::from_manifest(m);
+        let installed = self.installed_versions(&id);
+        if self.holds.contains(&id)
+            && !installed.is_empty()
+            && !installed.iter().any(|i| i.payload.sha256 == m.payload.sha256)
+        {
+            return Some(self.hold_violated(&id));
+        }
+        let blocker = self
+            .chosen_for_id(&id)
+            .find(|c| !c.multi_installable.enabled && c.payload.sha256 != m.payload.sha256)?;
+        Some(ResolutionError::Conflict(Box::new(Conflict {
             requirer: w.requirer.clone(),
-            requirement: format!("{} {}", w.key, constraint),
-            conflicting: w.requirer.clone(),
-            reason: ConflictReason::MissingProvider { missing: w.key.to_string() },
+            requirement: requirement.to_string(),
+            conflicting: id,
+            reason: ConflictReason::NoVersionMatches {
+                available: vec![blocker.package.version.clone()],
+                constraint: constraint.to_string(),
+            },
         })))
     }
 
@@ -1043,6 +1075,15 @@ fn requirement_satisfied(
             .any(|m| PackageId::from_manifest(m) == needle && constraint.matches(&m.package.version));
     }
     final_set.iter().any(|m| provides(m, key, constraint))
+}
+
+/// Which refusal explains an unplaceable provider best: a hold is a
+/// standing operator instruction and outranks a version clash.
+fn refusal_rank(e: &ResolutionError) -> u8 {
+    match e {
+        ResolutionError::HoldViolated { .. } => 0,
+        _ => 1,
+    }
 }
 
 fn promote_to_requirer(
