@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::path::Path;
 
 use pkg_format::{
@@ -5,7 +7,6 @@ use pkg_format::{
     RegularFile, Signature,
 };
 
-#[allow(dead_code)]
 pub fn pkg_bin() -> &'static str {
     env!("CARGO_BIN_EXE_pkg")
 }
@@ -26,7 +27,6 @@ pub fn pkg_bin() -> &'static str {
 /// at once instead of by how many times the suite has ever been run. A pid
 /// still listed in /proc is left alone, so a concurrent binary is never swept
 /// out from under; at worst a reused pid delays a reap by one run.
-#[allow(dead_code)]
 pub fn scratch() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
@@ -57,8 +57,6 @@ fn reap_dead_runs(parent: &Path) {
     }
 }
 
-#[allow(dead_code)]
-#[allow(dead_code)]
 pub fn placeholder_digest(name: &str, version: &str) -> String {
     let mut out: String = format!("{name}@{version}")
         .bytes()
@@ -84,7 +82,6 @@ pub fn placeholder_digest(name: &str, version: &str) -> String {
 /// That is how 65 tests in this suite came to be red on a dogfooding box and
 /// green everywhere else. Any test that spawns `pkg` must pass this, or its
 /// own `--repos-dir`, or it is testing the machine it runs on.
-#[allow(dead_code)]
 pub fn empty_repos_dir() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
@@ -99,7 +96,6 @@ pub fn empty_repos_dir() -> &'static Path {
 /// machine's `/etc/pkg.toml`. `[install] include_subpkgs` there widens what a
 /// bare set member accounts for, which silently changes which rows `pkg list`
 /// collapses; a machine setting it to `["man", "doc"]` hid `openssl/man`.
-#[allow(dead_code)]
 pub fn empty_config() -> &'static Path {
     static F: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     F.get_or_init(|| {
@@ -154,7 +150,6 @@ pub fn fixture_manifest(name: &str, version: &str) -> Manifest {
     }
 }
 
-#[allow(dead_code)]
 pub fn write_manifest(dir: &Path, m: &Manifest) -> std::path::PathBuf {
     let bytes = pkg_format::canonical_bytes(m);
     let p = dir.join(format!("{}-{}.toml", m.package.name, m.package.version));
@@ -166,7 +161,6 @@ pub fn write_manifest(dir: &Path, m: &Manifest) -> std::path::PathBuf {
 /// `docs/design/repo.md`:
 /// `<repo_root>/pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
 /// Returns the absolute path to the written `pkg-meta` file.
-#[allow(dead_code)]
 pub fn write_manifest_canonical(repo_root: &Path, m: &Manifest) -> std::path::PathBuf {
     let dir = repo_root
         .join("pkgs")
@@ -184,7 +178,6 @@ pub fn write_manifest_canonical(repo_root: &Path, m: &Manifest) -> std::path::Pa
 /// Write payload bytes into `repo_root` using the canonical
 /// content-addressed layout from `docs/design/repo.md`:
 /// `<repo_root>/data/<sha[:2]>/<sha[2:4]>/<sha>`.
-#[allow(dead_code)]
 pub fn write_payload_canonical(repo_root: &Path, sha256: &str, bytes: &[u8]) -> std::path::PathBuf {
     let dir = repo_root
         .join("data")
@@ -196,7 +189,6 @@ pub fn write_payload_canonical(repo_root: &Path, sha256: &str, bytes: &[u8]) -> 
     p
 }
 
-#[allow(dead_code)]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(bytes))
@@ -205,7 +197,6 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// A single-file manifest whose one regular file is `abs_path` with
 /// `content`. The payload ref is a placeholder until [`build_payload`]
 /// fills in the real sha/size.
-#[allow(dead_code)]
 pub fn manifest_with_one_file(
     name: &str,
     version: &str,
@@ -228,7 +219,6 @@ pub fn manifest_with_one_file(
 /// Build the real tar.zst payload for `manifest`'s single file and
 /// stamp the manifest's payload sha/size to match. Returns the updated
 /// manifest and the payload bytes.
-#[allow(dead_code)]
 pub fn build_payload(mut manifest: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
     let staging = tempfile::tempdir().unwrap();
     let staged = staging.path().join(abs_path.trim_start_matches('/'));
@@ -244,7 +234,6 @@ pub fn build_payload(mut manifest: Manifest, abs_path: &str, content: &[u8]) -> 
 
 /// Sign `m` in place so compose-core / pkg-install verification accepts
 /// it; return the trust-anchor pubkey hex to pass via `--trust-key`.
-#[allow(dead_code)]
 pub fn sign_in_place(m: &mut Manifest) -> String {
     let (pk, sk) = pkg_sign::generate();
     m.signature.public_key = pkg_sign::encode_pubkey(&pk);

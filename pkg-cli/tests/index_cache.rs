@@ -338,7 +338,6 @@ fn an_unwritable_cache_is_slower_not_broken() {
     let dir = e.cache.join("pkg/index");
     std::fs::create_dir_all(&dir).unwrap();
     let mut perms = std::fs::metadata(&dir).unwrap().permissions();
-    #[allow(clippy::permissions_set_readonly_false)]
     {
         use std::os::unix::fs::PermissionsExt;
         perms.set_mode(0o500);

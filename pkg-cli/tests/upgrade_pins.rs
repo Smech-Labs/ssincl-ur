@@ -580,7 +580,6 @@ fn upgrade_when_requirer_is_at_pin_but_dep_missing() {
 
     let out = ok(&repo.upgrade(&[]));
     // tool is at-pin so it is skipped; is the missing dep noticed?
-    eprintln!("PLAN:\n{out}");
     assert!(out.contains("+ foo/lib"), "missing dep of an at-pin package: {out}");
 }
 

@@ -10,7 +10,7 @@ mod support;
 
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 
@@ -274,8 +274,3 @@ fn invalid_repo_url_surfaces_as_invalid_arg() {
     assert!(msg.contains("http://") || msg.contains("https://"), "{msg}");
 }
 
-#[allow(dead_code)]
-fn touch_unused_path_helper(_p: &Path) {
-    // silences the test-file's unused-import warning for PathBuf
-    // when path imports aren't needed in this slice. No-op.
-}

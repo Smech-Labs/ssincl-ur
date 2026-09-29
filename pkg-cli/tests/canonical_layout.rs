@@ -254,7 +254,7 @@ fn bundle_create_reads_blobs_from_canonical_layout() {
 
     // The emitted bundle round-trips: the canonical blob was captured.
     let f = std::fs::File::open(&out_path).unwrap();
-    let mut reader = pkg_tar::read_bundle(f).unwrap();
+    let reader = pkg_tar::read_bundle(f).unwrap();
     let extract_root = tmp.path().join("extracted");
     std::fs::create_dir_all(&extract_root).unwrap();
     reader.extract_to_repo(&extract_root).unwrap();
@@ -321,7 +321,7 @@ fn bundle_create_reads_blobs_from_a_configured_path_repo() {
         String::from_utf8_lossy(&out.stderr)
     );
     let f = std::fs::File::open(&out_path).unwrap();
-    let mut reader = pkg_tar::read_bundle(f).unwrap();
+    let reader = pkg_tar::read_bundle(f).unwrap();
     let extract_root = tmp.path().join("extracted");
     std::fs::create_dir_all(&extract_root).unwrap();
     reader.extract_to_repo(&extract_root).unwrap();

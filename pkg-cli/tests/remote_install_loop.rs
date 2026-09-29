@@ -427,9 +427,6 @@ fn repo_index_for_surfaces_bad_root_bytes() {
     assert!(msg.contains("root") || msg.contains("tuf"), "{msg}");
 }
 
-#[allow(dead_code)]
-fn touch_unused_path_helper(_p: &Path) {}
-
 #[test]
 fn search_finds_manifest_in_signed_http_repo_via_binary() {
     use std::process::Command;

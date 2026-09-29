@@ -1192,7 +1192,8 @@ fn stage_update_on_an_empty_system_fetches_no_manifests() {
 #[test]
 fn a_broken_index_on_a_big_repo_is_refused_rather_than_walked() {
     let _g = env_lock();
-    let breaks: [(&str, fn(&Fixture)); 2] = [
+    type Breaker = fn(&Fixture);
+    let breaks: [(&str, Breaker); 2] = [
         ("unpinned", |f| f.unpin_index()),
         ("undecodable", |f| f.republish_index(b"not an index")),
     ];
