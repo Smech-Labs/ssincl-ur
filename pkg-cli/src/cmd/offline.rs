@@ -509,7 +509,10 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
         ),
     );
     if goals.is_empty() {
-        println!("bundle names nothing this system has installed; nothing to do");
+        super::install::print_nothing_to_do(
+            ctx.json,
+            "bundle names nothing this system has installed; nothing to do",
+        );
         return Ok(());
     }
 

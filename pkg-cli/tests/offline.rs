@@ -615,6 +615,15 @@ fn a_bundle_for_another_system_touches_nothing() {
     let out = ok(&env.offline_upgrade_at(&other_state, &env.trusted()));
     assert!(out.contains("nothing this system has installed"), "{out}");
     assert!(!out.contains("libother"), "{out}");
+
+    let mut json = env.trusted();
+    json.push("--json");
+    let out = ok(&env.offline_upgrade_at(&other_state, &json));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(v["kind"], "plan");
+    for list in ["install", "remove", "upgrade", "fetches"] {
+        assert_eq!(v[list], serde_json::json!([]), "{list}: {out}");
+    }
 }
 
 #[test]

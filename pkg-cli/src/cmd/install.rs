@@ -189,6 +189,22 @@ pub(crate) fn log_plan_items(plan: &pkg_install::Plan) {
 /// list is a few hundred rows of `name/bin`, `name/data`, `name/lib` for the
 /// same handful of packages -- the same noise `pkg list` collapses, and the
 /// reason `main` is the default here too.
+/// A no-op plan: the empty plan document under --json, else `prose`.
+pub(crate) fn print_nothing_to_do(json: bool, prose: &str) {
+    if !json {
+        println!("{prose}");
+        return;
+    }
+    let empty = pkg_install::Plan {
+        closure: Default::default(),
+        fetches: Vec::new(),
+        gc_checks: Vec::new(),
+        estimated_disk: 0,
+        relaxed: Vec::new(),
+    };
+    print_plan(&empty, true, Collapse::Main);
+}
+
 pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool, level: Collapse) {
     print_plan_with(plan, json, level, &serde_json::Map::new());
 }

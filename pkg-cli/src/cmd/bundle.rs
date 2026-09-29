@@ -215,7 +215,7 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
     }
     let goals = install_goals(&index, &args, ctx)?;
     if goals.is_empty() {
-        println!("bundle carries nothing to install");
+        super::install::print_nothing_to_do(ctx.json, "bundle carries nothing to install");
         return Ok(());
     }
     let store = BundleStore {
