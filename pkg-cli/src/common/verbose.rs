@@ -30,7 +30,7 @@ pub fn set_level(level: u8) {
     let _ = START.set(Instant::now());
 }
 
-pub fn level() -> u8 {
+pub(crate) fn level() -> u8 {
     LEVEL.load(Ordering::Relaxed)
 }
 
@@ -136,7 +136,7 @@ pub struct Tally {
 
 impl Tally {
     /// Full detail incl. the fetch/parse time split -- `-vvv` only.
-    pub fn render(&self, what: &str) -> String {
+    fn render(&self, what: &str) -> String {
         format!(
             "{what}: {} manifests, {:.1} MiB (fetch {:.3}s, parse {:.3}s)",
             self.count,
@@ -147,7 +147,7 @@ impl Tally {
     }
 
     /// Operational summary -- counts and size, no times (`-vv`).
-    pub fn render_summary(&self, what: &str) -> String {
+    fn render_summary(&self, what: &str) -> String {
         format!("{what}: {} manifests, {:.1} MiB", self.count, self.bytes as f64 / (1024.0 * 1024.0))
     }
 }
@@ -159,5 +159,22 @@ pub fn log_tally(tally: &Tally, what: &str) {
         log(3, tally.render(what));
     } else {
         log(2, tally.render_summary(what));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tally_renders_times_only_in_full_detail() {
+        let t = Tally {
+            count: 3,
+            fetch: std::time::Duration::from_millis(1500),
+            parse: std::time::Duration::from_millis(250),
+            bytes: 3 * 1024 * 1024 / 2,
+        };
+        assert_eq!(t.render("idx"), "idx: 3 manifests, 1.5 MiB (fetch 1.500s, parse 0.250s)");
+        assert_eq!(t.render_summary("idx"), "idx: 3 manifests, 1.5 MiB");
     }
 }
