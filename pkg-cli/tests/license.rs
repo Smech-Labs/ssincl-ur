@@ -339,6 +339,25 @@ fn a_package_only_the_chain_has_is_answered_from_the_chain() {
 }
 
 #[test]
+fn text_refuses_a_package_that_is_not_installed() {
+    let (state, _lic, _t) = machine();
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    write_manifest_canonical(&repo, &pkg("nano", "bin", "GPL-3.0-or-later", &[("/usr/share/nano/COPYING", "GPL-3.0-or-later")]));
+    write_manifest_canonical(&repo, &pkg("fontconfig", "lib", "MIT", &[]));
+    for extra in [&["nano"][..], &["fontconfig", "--all"][..]] {
+        let mut args = vec!["--repo", repo.to_str().unwrap(), "license", "--text"];
+        args.extend(extra);
+        let out = run(&state, &args);
+        assert!(!out.status.success(), "{extra:?}");
+        let e = stderr(&out);
+        assert!(e.contains("is not installed here"), "{e}");
+        assert!(!e.contains("warning"), "{e}");
+    }
+}
+
+#[test]
 fn text_and_files_need_a_package_and_unknown_refuses_one() {
     let (state, _lic, _t) = machine();
     for flag in ["--text", "--files"] {

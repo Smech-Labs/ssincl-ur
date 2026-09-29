@@ -188,6 +188,13 @@ pub fn run(ctx: &Ctx, args: LicenseArgs) -> Result<ExitCode, Error> {
     let level = collapse::package_level(ctx.collapse)?;
     let report = chosen_report(&args)?;
     let (subject, mut entries) = select(ctx, &args)?;
+    if args.text && subject == Subject::Chain {
+        return Err(Error::License(format!(
+            "--text reads the installed license files; {} is not installed here -- \
+             install it or drop --text",
+            args.spec.as_deref().unwrap_or_default()
+        )));
+    }
     if let Some(glob) = &args.match_glob {
         entries.retain(|e| !matched_terms(e, glob).is_empty());
     }
@@ -739,9 +746,7 @@ fn print_text(blocks: &[Block]) -> Result<(), Error> {
                     print!("{}", String::from_utf8_lossy(&bytes));
                     printed += 1;
                 }
-                // One unreadable file must not cost the others: the likely
-                // cause is a package installed into a root other than this
-                // one, not a missing license.
+                // One unreadable file must not cost the others.
                 Err(err) => eprintln!("pkg: warning: {}: {err}", f.path),
             }
         }
