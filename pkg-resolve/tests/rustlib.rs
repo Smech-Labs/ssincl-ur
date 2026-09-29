@@ -160,3 +160,37 @@ fn exact_hash_mismatch_fails_the_build_closure() {
         "obsolete-hash provider must not satisfy an exact-hash rustlib require"
     );
 }
+
+/// A crate package whose `rustlib:` provide carries no hash.
+fn hashless_crate(name: &str) -> Manifest {
+    let mut prov: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
+    prov.insert(Capability::rustlib(name), ProvideAttrs { abi: None });
+    pkg(name, "rustlib", "1.0", &[], prov)
+}
+
+#[test]
+fn a_hashless_provide_does_not_satisfy_an_exact_hash_require() {
+    let mut repo = RepoIndex::new();
+    repo.insert(hashless_crate("dep"));
+    repo.insert(crate_pkg("app", "1.0", "aaaa", &[("dep", "1234abcd")]));
+    let err = resolve(&repo, "app", "rustlib", ResolveMode::Build).unwrap_err();
+    assert!(err.contains("MissingProvider"), "{err}");
+}
+
+#[test]
+fn a_hashless_provide_satisfies_an_unconstrained_require() {
+    let mut repo = RepoIndex::new();
+    repo.insert(hashless_crate("dep"));
+    repo.insert(crate_pkg("app", "1.0", "aaaa", &[("dep", "")]));
+    let got = resolve(&repo, "app", "rustlib", ResolveMode::Build).unwrap();
+    assert!(got.iter().any(|s| s.id == PackageId::new("dep", "rustlib")), "{got:?}");
+}
+
+#[test]
+fn a_hashless_provide_is_never_matched_on_its_package_version() {
+    let mut repo = RepoIndex::new();
+    repo.insert(hashless_crate("dep"));
+    repo.insert(crate_pkg("app", "1.0", "aaaa", &[("dep", "1.0")]));
+    let err = resolve(&repo, "app", "rustlib", ResolveMode::Build).unwrap_err();
+    assert!(err.contains("MissingProvider"), "{err}");
+}
