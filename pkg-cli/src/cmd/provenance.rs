@@ -6,7 +6,7 @@
 //! (never trust the stub pointer alone), and checks that every pinned
 //! `[[input]]` is present and hash-intact -- payload blob and source
 //! pkg-meta both. That is "can this be reproduced offline, and is its
-//! provenance sound?"; the actual rebuild + payload diff is the next slice.
+//! provenance sound?"; `rebuild` then re-runs the build and diffs payloads.
 //!
 //! Inputs span repos (the floor is `Buildroot-1.5`, the overlay `Base`), so
 //! each input resolves against the sibling repo named on the `InputRef`,
@@ -416,14 +416,6 @@ fn source_attestation_lines(sources: &[pkg_format::provenance::SourceEntry]) -> 
         .collect()
 }
 
-/// `pkg provenance download-sources` -- fetch the upstream source archives a
-/// published package was built from. Anchors on the same signed, output-bound
-/// record as [`verify`], reads the source shas the record attests (schema-3
-/// `[[source]]`, falling back to the primary `[recipe].source_sha256` for
-/// legacy records), fetches each blob from the repo's `sources/` store,
-/// sha-verifies it, and writes it into `--out`. Local-repo only, like
-/// `verify`/`rebuild` (the `sources/` tree is not a TUF target; a remote fetch
-/// path is future work).
 /// The (name, sha256) sources a record attests: the schema-3 `[[source]]` list,
 /// or the primary `[recipe].source_sha256` for legacy records.
 fn record_sources(record: &pkg_format::provenance::Record) -> Vec<(String, String)> {
@@ -436,6 +428,10 @@ fn record_sources(record: &pkg_format::provenance::Record) -> Vec<(String, Strin
     }
 }
 
+/// `pkg provenance download-sources` -- fetch the upstream source archives a
+/// published package was built from: anchored on the same signed,
+/// output-bound record as [`verify`], each source blob sha-verified before it
+/// is written into `--out`.
 pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), Error> {
     let target = resolve_target(ctx, &args.target)?;
     let root = &target.root;
@@ -519,21 +515,6 @@ pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), 
     Ok(())
 }
 
-/// `pkg provenance rebuild` -- the rebuild-and-diff half of the
-/// offline-repro verifier. Anchors on the same signed record [`verify`]
-/// does, then goes further: it materializes the record's pinned `[[input]]`
-/// set content-addressed into a fresh sysroot, re-runs the recipe build in
-/// the sandbox, and compares each rebuilt payload's sha256 against the
-/// record's signed `[[output]]`. A match is a byte-reproduction proof
-/// anchored in the signature; a mismatch is either a genuine non-repro or a
-/// sysroot-assembly-fidelity gap (see the caveat printed on divergence).
-///
-/// Fidelity boundary: the materializer mirrors the worker's `/usr/lib64`
-/// symlink reconciliation (see [`materialize_sysroot`]) but not its
-/// `systemd-sysusers --root` pass, so `/etc/passwd` + `/etc/group` are not
-/// synthesized here. A rebuild that diverges only on passwd/group-reading
-/// output should be read with that one gap in mind rather than trusted as a
-/// definitive non-repro.
 /// A resolved provenance target: the repo `root` to anchor path building on,
 /// the target `meta_path`, and (for a remote target) the fetcher guard whose
 /// lifetime keeps on-demand fetching live for the command.
@@ -871,6 +852,11 @@ fn record_target_arch(outputs: &[pkg_format::provenance::OutputRef]) -> String {
         .to_string()
 }
 
+/// `pkg provenance rebuild` -- materialize the record's pinned `[[input]]` set
+/// into a fresh sysroot, re-run the recipe build in the sandbox, and compare
+/// each rebuilt payload against the record's signed `[[output]]`. The
+/// sysroot does not get the worker's `systemd-sysusers --root` pass, so a
+/// divergence only in passwd/group-reading output may be that gap.
 pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // Target is a pkg-meta PATH when it names an existing file, else an
     // installed package NAME whose build we locate -- locally under --repo, or
