@@ -242,6 +242,24 @@ fn bad_constraint_in_requires_surfaces_bad_constraint_error() {
         .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::BadConstraint(_)), "{err}");
+    assert!(err.to_string().contains("app/bin: package:dep/bin >="), "{err}");
+}
+
+#[test]
+fn bad_constraint_in_an_installed_conflicts_entry_names_its_owner() {
+    let state = StateView::from_manifests([manifest(
+        "old", "bin", "1.0",
+        &[],
+        &[], &[("dep/bin", "<")], false,
+    )]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("dep", "bin", "1.0"));
+    let resolver = Resolver::from_both(&repo, &state);
+    let goals = [Goal::Install(PackageSpec::any(PackageId::new("dep", "bin")))];
+    let err = resolver.resolve(&goals).unwrap_err();
+    assert!(err.to_string().contains("old/bin: conflicts package:dep/bin <"), "{err}");
+    let forced = resolver.resolve_forced(&goals).unwrap_err();
+    assert_eq!(forced, err, "a malformed entry is not relaxable");
 }
 
 #[test]

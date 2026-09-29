@@ -32,11 +32,9 @@ impl VersionConstraint {
         }
         let atoms = trimmed
             .split(',')
-            .map(|piece| match piece.trim() {
-                "" => Err(ResolutionError::BadConstraint(s.to_string())),
-                piece => Atom::parse(piece),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|piece| Atom::parse(piece.trim()))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| ResolutionError::BadConstraint(s.to_string()))?;
         Ok(VersionConstraint::All(atoms))
     }
 
@@ -69,7 +67,7 @@ impl std::fmt::Display for VersionConstraint {
 }
 
 impl Atom {
-    fn parse(s: &str) -> Result<Self, ResolutionError> {
+    fn parse(s: &str) -> Option<Self> {
         // Two-character operators first: ">=" must not be read as ">".
         let (op, rest) = if let Some(rest) = s.strip_prefix(">=") {
             (Op::Ge, rest)
@@ -89,10 +87,7 @@ impl Atom {
             (Op::Eq, s)
         };
         let version = rest.trim();
-        if version.is_empty() {
-            return Err(ResolutionError::BadConstraint(s.to_string()));
-        }
-        Ok(Atom { op, version: version.to_string() })
+        (!version.is_empty()).then(|| Atom { op, version: version.to_string() })
     }
 
     pub fn matches(&self, version: &str) -> bool {

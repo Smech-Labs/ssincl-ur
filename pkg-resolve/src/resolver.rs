@@ -604,7 +604,7 @@ impl<'a> Session<'a> {
     }
 
     fn satisfy_one(&mut self, w: &DepWork) -> Result<(), ResolutionError> {
-        let constraint = VersionConstraint::parse(&w.constraint)?;
+        let constraint = manifest_constraint(&w.requirer, &w.key.to_string(), &w.constraint)?;
         if parse_pkg_id(&w.key).is_some() {
             self.satisfy_pkg_id(w, &constraint)
         } else {
@@ -822,7 +822,11 @@ impl<'a> Session<'a> {
         // it straight back.
         for m in &final_set {
             for (key, constraint) in &m.deps.conflicts {
-                let constraint_obj = VersionConstraint::parse(constraint)?;
+                let constraint_obj = manifest_constraint(
+                    &PackageId::from_manifest(m),
+                    &format!("conflicts {key}"),
+                    constraint,
+                )?;
                 let blocker = if let Some((name, sub)) = parse_pkg_id(key) {
                     let other_id = PackageId::new(name, sub);
                     final_set
@@ -885,7 +889,11 @@ impl<'a> Session<'a> {
                 if !self.walks_require(m, key) {
                     continue;
                 }
-                let constraint = VersionConstraint::parse(constraint_str)?;
+                let constraint = manifest_constraint(
+                    &PackageId::from_manifest(m),
+                    &key.to_string(),
+                    constraint_str,
+                )?;
                 // A require nothing departing satisfied was either never
                 // satisfied or still is; neither is this closure's doing.
                 let Some(gone) = departing.find(key, &constraint) else {
@@ -1063,6 +1071,18 @@ fn interp_bindir(path: &str) -> bool {
         path.rsplit_once('/').map(|(dir, _)| dir),
         Some("/usr/bin") | Some("/usr/sbin")
     )
+}
+
+/// Parse a constraint read off a manifest, naming where it came from:
+/// pkg-format stores them unvalidated, and one bad entry fails every
+/// resolution that reaches it.
+fn manifest_constraint(
+    requirer: &PackageId,
+    what: &str,
+    raw: &str,
+) -> Result<VersionConstraint, ResolutionError> {
+    VersionConstraint::parse(raw)
+        .map_err(|_| ResolutionError::BadConstraint(format!("{requirer}: {what} {raw}")))
 }
 
 fn satisfies(m: &Manifest, key: &Capability, constraint: &VersionConstraint) -> bool {
