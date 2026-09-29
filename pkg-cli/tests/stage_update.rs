@@ -40,9 +40,7 @@ impl Repo {
         m.payload.sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(body));
         m.payload.size = body.len() as u64;
         support::write_manifest_canonical(&self.root, &m);
-        let p = repo_layout::data_path(&self.root, &m.payload.sha256).unwrap();
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, body).unwrap();
+        support::write_payload_canonical(&self.root, &m.payload.sha256, body);
         m
     }
 
@@ -57,35 +55,13 @@ impl Repo {
         abs_path: &str,
         content: &[u8],
     ) -> (Manifest, String) {
-        use pkg_format::{FileEntry, RegularFile};
-        let mut m = fixture_manifest(name, version);
+        let mut m = support::manifest_with_one_file(name, version, abs_path, content);
         m.package.release = release;
-        m.files = vec![FileEntry::Regular(RegularFile {
-            path: abs_path.into(),
-            mode: 0o755,
-            sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(content)),
-            size: content.len() as u64,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })];
-
-        let staging = tempfile::tempdir().unwrap();
-        let staged = staging.path().join(abs_path.trim_start_matches('/'));
-        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-        std::fs::write(&staged, content).unwrap();
-        let mut buf: Vec<u8> = Vec::new();
-        pkg_payload::write_payload(staging.path(), &m, &mut buf).unwrap();
-        m.payload.size = buf.len() as u64;
-        m.payload.sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&buf));
-
-        let (pk, sk) = pkg_sign::generate();
-        m.signature.public_key = pkg_sign::encode_pubkey(&pk);
-        m.signature.value = pkg_sign::sign(&sk, &m).to_hex();
-
+        let (mut m, buf) = support::build_payload(m, abs_path, content);
+        let key = support::sign_in_place(&mut m);
         support::write_manifest_canonical(&self.root, &m);
         support::write_payload_canonical(&self.root, &m.payload.sha256, &buf);
-        (m, pkg_sign::encode_pubkey(&pk))
+        (m, key)
     }
 
     fn install(&self, m: &Manifest) {
@@ -261,8 +237,7 @@ fn a_staged_blob_satisfies_a_later_materialization_without_the_repo_payload() {
     // The older build is only ever in local state, never published: `compose`
     // resolves the current set by sole-or-refuse rather than through the pin
     // file, so a second published N-V-R of one name would read as ambiguous.
-    let mut old = fixture_manifest("hello", "1.0.0");
-    old.payload.sha256 = support::placeholder_digest("hello", "1.0.0");
+    let old = fixture_manifest("hello", "1.0.0");
     repo.install(&old);
     let (newer, trust_key) = repo.publish_real("hello", "2.0.0", 1, "/usr/bin/hello", content);
     repo.provisional(&[("hello", "2.0.0", 1)]);
@@ -622,8 +597,7 @@ fn a_failed_download_publishes_nothing_and_leaves_no_debris() {
 fn staged_blobs_are_visible_to_a_different_user_than_staged_them() {
     let repo = Repo::new();
     let content = b"#!/bin/sh\necho staged\n";
-    let mut old = fixture_manifest("hello", "1.0.0");
-    old.payload.sha256 = support::placeholder_digest("hello", "1.0.0");
+    let old = fixture_manifest("hello", "1.0.0");
     repo.install(&old);
     let (newer, trust_key) = repo.publish_real("hello", "2.0.0", 1, "/usr/bin/hello", content);
     repo.provisional(&[("hello", "2.0.0", 1)]);
