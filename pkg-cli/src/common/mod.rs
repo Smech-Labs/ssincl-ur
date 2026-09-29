@@ -550,7 +550,10 @@ fn local_chain_repo(
     let incomplete = current.ambiguous.into_keys().map(|id| id.name).collect();
     p.done_with(index_detail(&index));
     let meta = dir.join("metadata");
-    let pins = local_pins(&meta, provisional)?.unwrap_or_else(|| chain::pins_from_index(&index));
+    let pins = match &current.pin_source {
+        Some(path) => read_pins(path)?,
+        None => chain::pins_from_index(&index),
+    };
     let chain::PinFile { consumes, stream, .. } = std::fs::read(meta.join("provisional_pins.json"))
         .map(|b| chain::PinFile::parse(&b))
         .unwrap_or_default();
@@ -568,25 +571,18 @@ fn local_chain_repo(
     ))
 }
 
-/// A local repo's pins: blessed `pins.json` unless `provisional`, else the
-/// staged `provisional_pins.json`. `None` only when neither file exists; one
-/// that cannot be read or parsed is an error, never a missing tier.
-fn local_pins(meta: &std::path::Path, provisional: bool) -> Result<Option<chain::Pins>, Error> {
-    if !provisional {
-        if let Some(p) = read_pins(&meta.join("pins.json"))? {
-            return Ok(Some(p));
-        }
-    }
-    read_pins(&meta.join("provisional_pins.json"))
+/// A local repo's pins, from the tier [`repo::pin_tier`] chooses. `None`
+/// only when neither pin file exists.
+fn local_pins(dir: &std::path::Path, provisional: bool) -> Result<Option<chain::Pins>, Error> {
+    repo::pin_tier(dir, provisional)?.map(|p| read_pins(&p)).transpose()
 }
 
-fn read_pins(path: &std::path::Path) -> Result<Option<chain::Pins>, Error> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(Error::Io { path: path.to_path_buf(), source }),
-    };
-    chain::parse_pins(&bytes).map(Some).ok_or_else(|| Error::Manifest {
+fn read_pins(path: &std::path::Path) -> Result<chain::Pins, Error> {
+    let bytes = std::fs::read(path).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    chain::parse_pins(&bytes).ok_or_else(|| Error::Manifest {
         path: path.to_path_buf(),
         source: "not a pin file (no \"pins\" object)".into(),
     })
@@ -817,7 +813,7 @@ fn owner_names(
 ) -> Result<Vec<String>, Error> {
     match src {
         RepoSrc::Local(dir) => {
-            if let Some(pins) = local_pins(&dir.join("metadata"), false)? {
+            if let Some(pins) = local_pins(dir, false)? {
                 return Ok(pins.into_keys().collect());
             }
             Ok(list_pkg_names(&dir.join("pkgs")))
@@ -1249,7 +1245,7 @@ fn src_pins(
         RepoSrc::Local(dir) => {
             // A remote repo serves only the staged file, so it needs no such
             // choice.
-            match local_pins(&dir.join("metadata"), provisional)? {
+            match local_pins(dir, provisional)? {
                 Some(p) => Ok((p, true, pins::PinSource::Local)),
                 None => Ok((chain::Pins::new(), false, pins::PinSource::Local)),
             }
@@ -2043,15 +2039,41 @@ mod tests {
         std::fs::create_dir_all(&meta).unwrap();
         std::fs::write(meta.join("provisional_pins.json"), br#"{"pins":{}}"#).unwrap();
         std::fs::write(meta.join("pins.json"), b"truncated {").unwrap();
-        let e = local_pins(&meta, false).unwrap_err().to_string();
+        let e = local_pins(tmp.path(), false).unwrap_err().to_string();
         assert!(e.contains("pins.json"), "{e}");
         std::fs::remove_file(meta.join("pins.json")).unwrap();
         std::fs::create_dir(meta.join("pins.json")).unwrap();
-        assert!(local_pins(&meta, false).is_err(), "EISDIR read as no blessed tier");
+        assert!(local_pins(tmp.path(), false).is_err(), "EISDIR read as no blessed tier");
         // Asking for the staged tier never reads the blessed file.
-        assert_eq!(local_pins(&meta, true).unwrap(), Some(chain::Pins::new()));
+        assert_eq!(local_pins(tmp.path(), true).unwrap(), Some(chain::Pins::new()));
         std::fs::remove_dir(meta.join("pins.json")).unwrap();
-        assert_eq!(local_pins(&meta, false).unwrap(), Some(chain::Pins::new()));
+        assert_eq!(local_pins(tmp.path(), false).unwrap(), Some(chain::Pins::new()));
+    }
+
+    #[test]
+    fn the_chain_takes_its_pins_from_the_tier_the_index_was_built_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let meta = tmp.path().join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("pins.json"), br#"{"pins":{"m4":{"version":"1.4","release":1}}}"#)
+            .unwrap();
+        std::fs::write(
+            meta.join("provisional_pins.json"),
+            br#"{"pins":{"m4":{"version":"1.4","release":2}}}"#,
+        )
+        .unwrap();
+        for (provisional, release) in [(false, 1), (true, 2)] {
+            let (repo, _) =
+                local_chain_repo("x".into(), tmp.path(), provisional, repo::Facet::Resolve)
+                    .unwrap();
+            assert_eq!(repo.pins["m4"], ("1.4".to_string(), release));
+        }
+        std::fs::remove_file(meta.join("pins.json")).unwrap();
+        std::fs::create_dir(meta.join("pins.json")).unwrap();
+        assert!(
+            repo::load_current_tiered(tmp.path(), false, repo::Facet::Resolve).is_err(),
+            "an unreadable blessed tier is not the staged one"
+        );
     }
 
     #[test]

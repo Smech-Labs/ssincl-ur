@@ -109,6 +109,8 @@ fn load_walk(repo_dir: &Path, facet: Facet, strict: bool) -> Result<RepoIndex, E
 pub struct CurrentLoad {
     pub index: RepoIndex,
     pub ambiguous: BTreeMap<PackageId, Vec<String>>,
+    /// The pin file the current set was built from, if one was.
+    pub pin_source: Option<PathBuf>,
 }
 
 /// Build a current-only [`RepoIndex`] honoring the named-pointer discipline
@@ -130,6 +132,7 @@ pub fn load_current(repo_dir: &Path, facet: Facet) -> Result<CurrentLoad, Error>
         return Ok(CurrentLoad {
             index: load_pointer(repo_dir, &targets_path, facet)?,
             ambiguous: BTreeMap::new(),
+            pin_source: None,
         });
     }
     let full = load_walk(repo_dir, facet, true)?;
@@ -152,7 +155,11 @@ pub fn load_current(repo_dir: &Path, facet: Facet) -> Result<CurrentLoad, Error>
             );
         }
     }
-    Ok(CurrentLoad { index, ambiguous })
+    Ok(CurrentLoad {
+        index,
+        ambiguous,
+        pin_source: None,
+    })
 }
 
 /// Tiered current-pointer resolution for `pkg upgrade`, honoring the
@@ -173,24 +180,31 @@ pub fn load_current_tiered(
     provisional: bool,
     facet: Facet,
 ) -> Result<CurrentLoad, Error> {
+    match pin_tier(repo_dir, provisional)? {
+        Some(pins) => Ok(CurrentLoad {
+            index: load_from_pins(repo_dir, &pins, facet)?,
+            ambiguous: BTreeMap::new(),
+            pin_source: Some(pins),
+        }),
+        None => load_current(repo_dir, facet),
+    }
+}
+
+/// Which pin file a local repo's current set comes from: the blessed
+/// `metadata/pins.json` unless `provisional`, else the staged
+/// `metadata/provisional_pins.json`. A file that exists but cannot be read is
+/// still chosen, so reading it fails rather than silently falling a tier.
+pub fn pin_tier(repo_dir: &Path, provisional: bool) -> Result<Option<PathBuf>, Error> {
     let meta = repo_dir.join("metadata");
-    if !provisional {
-        let pins = meta.join("pins.json");
-        if pins.is_file() {
-            return Ok(CurrentLoad {
-                index: load_from_pins(repo_dir, &pins, facet)?,
-                ambiguous: BTreeMap::new(),
-            });
+    let blessed = (!provisional).then(|| meta.join("pins.json"));
+    for path in blessed.into_iter().chain([meta.join("provisional_pins.json")]) {
+        match std::fs::metadata(&path) {
+            Ok(_) => return Ok(Some(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(Error::Io { path, source }),
         }
     }
-    let prov = meta.join("provisional_pins.json");
-    if prov.is_file() {
-        return Ok(CurrentLoad {
-            index: load_from_pins(repo_dir, &prov, facet)?,
-            ambiguous: BTreeMap::new(),
-        });
-    }
-    load_current(repo_dir, facet)
+    Ok(None)
 }
 
 /// Build a current-only [`RepoIndex`] from a pin file. Each pin names a current
