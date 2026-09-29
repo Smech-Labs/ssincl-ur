@@ -148,6 +148,45 @@ fn compose_refuses_a_set_with_an_unpinned_member() {
     assert!(err.contains("set member(s) no repo in the chain pins: ghost"), "{err}");
 }
 
+/// Dropping a set root sweeps the members nothing else keeps, and only them.
+#[test]
+fn remove_of_a_set_root_plans_its_orphaned_members_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = (tmp.path().join("repo"), tmp.path().join("state"));
+    std::fs::create_dir_all(&state).unwrap();
+    repo_with_set(&repo);
+    write_sets(&repo, &[("demo", &["libfoo", "libbar"])]);
+    seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0"), fixture_manifest("libbar", "2.0.0")]);
+    set_roots(&state, &["libbar"], &["demo"]);
+    let args = |extra: &[&str]| {
+        let mut a = vec!["--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap()];
+        a.extend_from_slice(extra);
+        a.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+    };
+    let run_s = |extra: &[&str]| {
+        let a = args(extra);
+        run(&a.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+
+    let out = run_s(&["--json", "remove", "+demo", "--dry-run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let removed: Vec<&str> = v["remove"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(removed, ["libfoo"], "{v}");
+
+    let out = run_s(&["remove", "+demo@local", "--dry-run"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("@repo qualifier"));
+
+    // Not a root: said so, roots untouched, and nothing orphaned to sweep.
+    set_roots(&state, &["libfoo"], &[]);
+    let out = run_s(&["remove", "+notaroot"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("+notaroot was not a selection root"));
+    let st = pkg_state::open_readonly(&state).unwrap();
+    assert!(st.roots().sets().any(|s| s == "demo"));
+}
+
 #[test]
 fn set_show_unknown_set_errors() {
     let tmp = tempfile::tempdir().unwrap();
