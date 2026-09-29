@@ -334,10 +334,7 @@ fn installed_entries(ctx: &Ctx, spec: Option<&str>) -> Result<Vec<Entry>, Error>
             None => true,
             Some(w) => w.iter().any(|x| x.name == id.name && x.subpkg == id.subpkg),
         })
-        // pkg-resolve's id has no variant: a composed closure holds one
-        // build per id, and a multi-installable name's variants are a
-        // property of installed state rather than of a resolution.
-        .map(|(id, m)| Entry::of(&id.name, &id.subpkg, None, m))
+        .map(|(id, m)| Entry::of(&id.name, &id.subpkg, id.variant.clone(), m))
         .collect())
 }
 
@@ -954,6 +951,63 @@ mod tests {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             unknown,
         }
+    }
+
+    #[test]
+    fn installed_variants_keep_their_variant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = pkg_state::open(tmp.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        for version in ["6.9.0", "6.10.0"] {
+            tx.add(pkg_format::Manifest {
+                meta: Default::default(),
+                package: pkg_format::PackageHeader {
+                    name: "kernel".into(),
+                    subpkg: "boot".into(),
+                    version: version.into(),
+                    release: 1,
+                    arch: "x86_64".into(),
+                },
+                payload: pkg_format::PayloadRef {
+                    algorithm: "tar.zst".into(),
+                    sha256: "00".repeat(32),
+                    size: 0,
+                },
+                deps: Default::default(),
+                multi_installable: pkg_format::MultiInstallable { enabled: true },
+                drops: Default::default(),
+                license: pkg_format::License { spdx: "GPL-2.0-only".into(), files: Vec::new() },
+                files: Vec::new(),
+                signature: pkg_format::Signature {
+                    algorithm: "ed25519".into(),
+                    public_key: "00".repeat(32),
+                    value: "00".repeat(64),
+                },
+            })
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        drop(state);
+        let ctx = Ctx {
+            state_root: tmp.path().to_path_buf(),
+            repo_dir: tmp.path().to_path_buf(),
+            payload_dir: tmp.path().to_path_buf(),
+            repo_url: Vec::new(),
+            tuf_root: Vec::new(),
+            repos_dir: std::path::PathBuf::new(),
+            configured: Vec::new(),
+            include_subpkgs: Vec::new(),
+            confirm: Default::default(),
+            license: Default::default(),
+            assume_yes: false,
+            collapse: None,
+            json: false,
+        };
+        let variants: Vec<Option<String>> =
+            installed_entries(&ctx, None).unwrap().into_iter().map(|e| e.variant).collect();
+        assert_eq!(variants.len(), 2);
+        assert!(variants.contains(&Some("6.9.0-1".into())), "{variants:?}");
+        assert!(variants.contains(&Some("6.10.0-1".into())), "{variants:?}");
     }
 
     #[test]
