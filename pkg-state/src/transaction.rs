@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pkg_format::Manifest;
 
-use crate::journal::{PLAN_FILE, Plan, PlanEntry, check_id, write_applied_marker};
+use crate::journal::{APPLIED_MARKER, PLAN_FILE, Plan, PlanEntry, check_id, write_applied_marker};
 use crate::lock::StoreLock;
 use crate::{Error, MANIFEST_FILE, PackageId, State};
 
@@ -249,6 +249,7 @@ impl<'a> Transaction<'a> {
             }
 
             maybe_crash_at("after-removes-before-adds");
+            maybe_fail_at("after-removes-before-adds")?;
 
             // Symmetrically: land the manifest into the target directory
             // rather than renaming a directory onto it. A directory
@@ -281,20 +282,11 @@ impl<'a> Transaction<'a> {
             Ok((applied_removes, applied_adds))
         })();
 
-        // Any failure above is strictly before the applied marker is written,
-        // so the on-disk tree is a partial rename set that State::open's
-        // recovery would roll back per plan. Do that rollback inline now so the
-        // live State (whose in-memory view was never mutated) and the disk both
-        // sit at pre-commit: an Err from commit() means no middle state
-        // in-process too, not only across a restart. If the inline rollback
-        // itself fails, leave txn_dir intact (finished is set) so the next
-        // State::open's recovery stays the backstop.
+        // Every failure above is before the applied marker.
         let (applied_removes, applied_adds) = match apply {
             Ok(v) => v,
             Err(e) => {
-                if crate::state::roll_back_per_plan(&self.txn_dir, &installed, &plan).is_ok() {
-                    let _ = crate::state::retire_txn_dir(&self.txn_dir);
-                }
+                self.roll_back_inline(&installed, &plan);
                 return Err(e);
             }
         };
@@ -306,7 +298,22 @@ impl<'a> Transaction<'a> {
         // marker plus plan.toml to make a three-way decision: marker
         // present -> cleanup, plan present without marker -> roll back
         // per plan, neither -> discard (commit never started).
-        write_applied_marker(&self.txn_dir)?;
+        if let Err(e) =
+            write_applied_marker(&self.txn_dir).and_then(|()| maybe_fail_at("after-marker-write"))
+        {
+            // The marker can have landed although the write reported failure
+            // (the parent fsync is its last step). Take it back first: a
+            // rollback that stops part way under a marker reads as applied.
+            let marker = self.txn_dir.join(APPLIED_MARKER);
+            let unmarked = match fs::remove_file(&marker) {
+                Ok(()) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
+            if unmarked && fsync_dir(&self.txn_dir).is_ok() {
+                self.roll_back_inline(&installed, &plan);
+            }
+            return Err(e);
+        }
 
         maybe_crash_at("after-marker");
 
@@ -320,6 +327,14 @@ impl<'a> Transaction<'a> {
 
         let _ = crate::state::retire_txn_dir(&self.txn_dir);
         Ok(())
+    }
+
+    // Put disk back at pre-commit so an Err from commit means that in-process
+    // too. If this fails, the txn dir stays and the next open recovers it.
+    fn roll_back_inline(&self, installed: &Path, plan: &Plan) {
+        if crate::state::roll_back_per_plan(&self.txn_dir, installed, plan).is_ok() {
+            let _ = crate::state::retire_txn_dir(&self.txn_dir);
+        }
     }
 
     pub fn rollback(mut self) -> Result<(), Error> {
@@ -390,6 +405,24 @@ fn maybe_crash_at(point: &str) {
     }
     loop {
         std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+}
+
+// Test-only error injection. Any of the comma-separated points in
+// PKG_STATE_FAIL_AT that matches `point` fails there with an io error.
+#[cfg(not(feature = "crash-points"))]
+pub(crate) fn maybe_fail_at(_: &str) -> Result<(), Error> {
+    Ok(())
+}
+
+#[cfg(feature = "crash-points")]
+pub(crate) fn maybe_fail_at(point: &str) -> Result<(), Error> {
+    match std::env::var("PKG_STATE_FAIL_AT") {
+        Ok(v) if v.split(',').any(|p| p == point) => Err(Error::io(
+            Path::new(point),
+            std::io::Error::other("injected failure"),
+        )),
+        _ => Ok(()),
     }
 }
 

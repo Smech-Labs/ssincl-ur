@@ -141,6 +141,19 @@ impl Scenario {
         self.spawn_parked_with(mode, crash_at, &[])
     }
 
+    /// Run the helper to completion with injected failures at `fail_at`
+    /// (comma-separated fail points) and return its exit status.
+    pub fn run_failing(&self, mode: &str, fail_at: &str) -> std::process::ExitStatus {
+        std::process::Command::new(HELPER_BIN)
+            .arg(&self.state_root)
+            .arg(&self.ready)
+            .arg(mode)
+            .env("PKG_STATE_FAIL_AT", fail_at)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run helper")
+    }
+
     /// As `spawn_parked`, with extra positional args after the mode.
     pub fn spawn_parked_with(
         &self,

@@ -193,6 +193,55 @@ fn assert_pre_state(s: &pkg_state::State, why: &str) {
 }
 
 #[test]
+fn a_failed_marker_write_leaves_pre_state_on_disk() {
+    // The marker landed but its write reported an error. commit returns
+    // Err, so the disk must be pre-state before any reopen, not after one.
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let status = sc.run_failing("swap-then-commit", "after-marker-write");
+    assert!(!status.success(), "commit must report the failure");
+
+    let installed = state_root.join("installed");
+    assert!(installed.join(PRE).join("bin/manifest.toml").is_file());
+    assert!(!installed.join(POST).join("bin/manifest.toml").exists());
+    assert_staging_empty(state_root, "the inline rollback retires its txn dir");
+    let s = pkg_state::open(state_root).expect("reopen");
+    assert_pre_state(&s, "after a failed marker write");
+}
+
+#[test]
+fn a_failed_inline_rollback_keeps_the_txn_dir_for_recovery() {
+    // The apply fails, then so does the inline restore. The backup is the
+    // only copy of the removed manifest, so the txn dir has to survive.
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let status = sc.run_failing(
+        "swap-then-commit",
+        "after-removes-before-adds,rollback-restore",
+    );
+    assert!(!status.success(), "commit must report the failure");
+
+    let staging = state_root.join("installed.staging");
+    let txn = staging
+        .read_dir()
+        .unwrap()
+        .next()
+        .expect("txn dir kept")
+        .unwrap()
+        .path();
+    let backup = txn.join("backup").join(PRE).join("bin/manifest.toml");
+    assert!(backup.is_file(), "the backup is the only copy");
+
+    let s = pkg_state::open(state_root).expect("recovery restores it");
+    assert_pre_state(&s, "after recovery of a failed inline rollback");
+    assert_staging_empty(state_root, "recovery retires the txn dir");
+}
+
+#[test]
 fn readonly_sees_pre_state_while_a_writer_is_mid_commit() {
     // Window 1: the writer is alive and holds the exclusive flock, parked
     // between the remove renames and the add renames. installed/ holds

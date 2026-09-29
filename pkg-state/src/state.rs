@@ -373,6 +373,7 @@ pub(crate) fn roll_back_per_plan(
             // hold a deeper subpkg or a variant this txn never touched,
             // and neither has a backup to restore from.
             PreCommitStep::RestoreBackup { id, backup } => {
+                crate::transaction::maybe_fail_at("rollback-restore")?;
                 let target = installed.join(id.relative_path());
                 fs::create_dir_all(&target).map_err(|e| Error::io(&target, e))?;
                 let from = backup.join(MANIFEST_FILE);
