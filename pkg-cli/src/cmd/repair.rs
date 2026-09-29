@@ -1,7 +1,4 @@
-use std::collections::BTreeSet;
-
 use pkg_format::Manifest;
-use pkg_resolve::PackageId;
 
 use crate::cli::RepairArgs;
 use crate::cmd::{Ctx, Error};
@@ -21,10 +18,7 @@ struct Drifted {
 
 pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let installed: BTreeSet<PackageId> = state
-        .list()
-        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
-        .collect();
+    let installed = crate::common::subpkg::installed_ids(&state);
     let wanted = expand_installed(&installed, &args.name).map_err(Error::Repair)?;
 
     let mut drifted = Vec::new();

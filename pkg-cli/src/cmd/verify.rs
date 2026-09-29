@@ -1,8 +1,6 @@
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use pkg_format::FileEntry;
-use pkg_resolve::PackageId;
 use sha2::{Digest, Sha256};
 
 use crate::cli::VerifyArgs;
@@ -21,10 +19,7 @@ pub(crate) struct Line {
 
 pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
     let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let installed: BTreeSet<PackageId> = state
-        .list()
-        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
-        .collect();
+    let installed = crate::common::subpkg::installed_ids(&state);
     let wanted = expand_installed(&installed, &args.name).map_err(Error::Verify)?;
 
     let mut records = Vec::new();

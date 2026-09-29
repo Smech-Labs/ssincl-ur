@@ -449,10 +449,7 @@ fn report_empty(ctx: &Ctx, pins: &PinsFile) {
 
 pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let installed: BTreeMap<PackageId, ()> = state
-        .list()
-        .map(|(id, _)| (PackageId::new(id.name.clone(), id.subpkg.clone()), ()))
-        .collect();
+    let installed = crate::common::subpkg::installed_ids(&state);
     // The keys that signed what this system already runs. Deriving them here
     // rather than reading them back out of the pins file is the whole trick:
     // the file crosses untrusted media, this does not.
@@ -494,7 +491,7 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
         incomplete: Default::default(),
     }]);
 
-    let (goals, untouched) = converge_installed(&chain, installed.keys());
+    let (goals, untouched) = converge_installed(&chain, installed.iter());
     verbose::log(
         1,
         format!(

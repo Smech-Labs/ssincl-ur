@@ -18,6 +18,14 @@ use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex};
 
 use crate::cmd::Error;
 
+/// Every installed `name/subpkg`, the set [`expand_installed`] expands against.
+pub fn installed_ids(state: &pkg_state::State) -> BTreeSet<PackageId> {
+    state
+        .list()
+        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
+        .collect()
+}
+
 /// Subpkg classes a bare name never expands to: build-derived output (debug
 /// symbols, sources, docs, translations), development content (headers, static
 /// archives), and listening daemons.

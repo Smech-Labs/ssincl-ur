@@ -1,7 +1,4 @@
-use std::collections::BTreeSet;
-
 use pkg_format::FileEntry;
-use pkg_resolve::PackageId;
 
 use crate::cli::QueryArgs;
 use crate::cmd::{Ctx, Error};
@@ -11,10 +8,7 @@ pub fn run(ctx: &Ctx, args: QueryArgs) -> Result<(), Error> {
     let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     // A bare name reports every installed subpkg of it. Nothing is filtered:
     // query is introspection, so hiding an installed debug subpkg would lie.
-    let installed: BTreeSet<PackageId> = state
-        .list()
-        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
-        .collect();
+    let installed = crate::common::subpkg::installed_ids(&state);
     let wanted = expand_installed(&installed, &args.name).map_err(Error::State)?;
     crate::common::verbose::log(
         1,

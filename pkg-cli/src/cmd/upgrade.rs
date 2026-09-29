@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use pkg_install::PayloadStore;
 use pkg_resolve::{Goal, PackageId, Selected};
 use pkg_state::State;
@@ -426,10 +424,7 @@ pub(crate) fn upgrade_goals(
     include_subpkgs: &[String],
     refusal: &str,
 ) -> Result<UpgradeGoals, Error> {
-    let installed: BTreeSet<PackageId> = state
-        .list()
-        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
-        .collect();
+    let installed = crate::common::subpkg::installed_ids(&state);
     // Bare upgrade converges every installed package; a scoped upgrade
     // converges the named ones, which must already be installed (upgrade
     // touches installed packages only -- it never installs a fresh name).

@@ -328,10 +328,7 @@ fn installed_entries(ctx: &Ctx, spec: Option<&str>) -> Result<Vec<Entry>, Error>
     let wanted = match spec {
         None => None,
         Some(s) => {
-            let installed: BTreeSet<PackageId> = state
-                .list()
-                .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
-                .collect();
+            let installed = crate::common::subpkg::installed_ids(&state);
             Some(expand_installed(&installed, s).map_err(Error::License)?)
         }
     };

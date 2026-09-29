@@ -41,10 +41,7 @@ pub fn run_at(
     // apply -- computed in memory so a dry run previews without persisting.
     let (mut effective_roots, installed) = {
         let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-        let installed: BTreeSet<PackageId> = state
-            .list()
-            .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
-            .collect();
+        let installed = crate::common::subpkg::installed_ids(&state);
         (state.roots().clone(), installed)
     };
     for s in &set_names {
@@ -112,7 +109,7 @@ fn remove_packages(
         .list()
         .map(|(id, m)| (PackageId::new(id.name.clone(), id.subpkg.clone()), m.clone()))
         .collect();
-    let installed: BTreeSet<PackageId> = manifests.iter().map(|(id, _)| id.clone()).collect();
+    let installed = crate::common::subpkg::installed_ids(&state);
     let mut targets: BTreeSet<PackageId> = BTreeSet::new();
     for name in names {
         targets.extend(expand_installed(&installed, name).map_err(Error::State)?);
