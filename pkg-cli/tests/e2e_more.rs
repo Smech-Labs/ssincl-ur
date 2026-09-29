@@ -274,6 +274,68 @@ fn query_json_shape() {
     assert_eq!(v["hits"][0]["version"], "3.1.4");
 }
 
+/// Every file kind, every capability relation, in both renderings.
+#[test]
+fn query_renders_file_kinds_and_capabilities() {
+    use pkg_format::{Capability, DirectoryEntry, FileEntry, ProvideAttrs, RegularFile, SymlinkEntry};
+    let tmp = tempfile::tempdir().unwrap();
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let mut m = fixture_manifest("libx", "1.0");
+    m.files = vec![
+        FileEntry::Regular(RegularFile {
+            path: "/usr/bin/x".into(),
+            mode: 0o4755,
+            sha256: "ab".repeat(32),
+            size: 3,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        }),
+        FileEntry::Symlink(SymlinkEntry { path: "/usr/lib/a".into(), target: "b".into(), uid: 0, gid: 0 }),
+        FileEntry::Directory(DirectoryEntry { path: "/usr/share/x".into(), mode: 0o755, uid: 0, gid: 0 }),
+    ];
+    m.deps.provides.insert(Capability::soname("libx.so.1"), ProvideAttrs::default());
+    m.deps.requires.insert(Capability::soname("libc.so.6"), String::new());
+    m.deps.conflicts.insert(Capability::package("oldx/bin"), String::new());
+    let mut state = pkg_state::open(&state_root).unwrap();
+    let mut tx = state.begin_transaction().unwrap();
+    tx.add(m).unwrap();
+    tx.commit().unwrap();
+    drop(state);
+    let sr = state_root.to_str().unwrap();
+    let flags = ["--files", "--provides", "--requires", "--conflicts"];
+
+    let mut args = vec!["--state-root", sr, "query", "libx"];
+    args.extend(flags);
+    let raw = run(&args);
+    let out = String::from_utf8(raw.stdout).unwrap();
+    assert!(raw.status.success(), "{}", String::from_utf8_lossy(&raw.stderr));
+    for line in [
+        "  f 4755 /usr/bin/x",
+        "  l 0777 /usr/lib/a -> b",
+        "  d 0755 /usr/share/x",
+        "  provides soname:libx.so.1",
+        "  requires soname:libc.so.6",
+        "  conflicts package:oldx/bin",
+    ] {
+        assert!(out.lines().any(|l| l == line), "{line:?} missing:\n{out}");
+    }
+
+    let mut args = vec!["--json", "--state-root", sr, "query", "libx"];
+    args.extend(flags);
+    let v: serde_json::Value = serde_json::from_slice(&run(&args).stdout).unwrap();
+    let hit = &v["hits"][0];
+    assert_eq!(hit["files"][0], serde_json::json!({
+        "type": "file", "path": "/usr/bin/x", "mode": "4755", "size": 3, "sha256": "ab".repeat(32)
+    }));
+    assert_eq!(hit["files"][1], serde_json::json!({"type": "symlink", "path": "/usr/lib/a", "target": "b"}));
+    assert_eq!(hit["files"][2], serde_json::json!({"type": "dir", "path": "/usr/share/x", "mode": "0755"}));
+    assert_eq!(hit["provides"], serde_json::json!(["soname:libx.so.1"]));
+    assert_eq!(hit["requires"], serde_json::json!(["soname:libc.so.6"]));
+    assert_eq!(hit["conflicts"], serde_json::json!(["package:oldx/bin"]));
+}
+
 #[test]
 fn sign_json_emits_pubkey() {
     let tmp = tempfile::tempdir().unwrap();
