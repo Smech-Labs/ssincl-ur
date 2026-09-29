@@ -90,6 +90,65 @@ fn set_show_lists_an_invalid_member_instead_of_failing() {
 }
 
 #[test]
+fn install_of_a_set_plans_every_pinned_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = (tmp.path().join("repo"), tmp.path().join("state"));
+    std::fs::create_dir_all(&state).unwrap();
+    repo_with_set(&repo);
+    write_sets(&repo, &[("full", &["libfoo", "libbar"])]);
+    let out = run(&[
+        "--json", "--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap(),
+        "install", "+full", "--dry-run",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut names: Vec<&str> = v["install"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["libbar", "libfoo"]);
+}
+
+#[test]
+fn install_of_a_set_holds_an_unpinned_member_and_carries_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = (tmp.path().join("repo"), tmp.path().join("state"));
+    std::fs::create_dir_all(&state).unwrap();
+    repo_with_set(&repo);
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap(),
+        "install", "+demo", "--dry-run",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("held (no repo in the chain pins these set members): ghost"), "{err}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo"));
+
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap(),
+        "install", "+nope", "--dry-run",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown set: +nope"));
+}
+
+/// A composed image must be exactly what the set names, so a held member is
+/// fatal there, before anything is fetched.
+#[test]
+fn compose_refuses_a_set_with_an_unpinned_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    repo_with_set(&repo);
+    let (pk, _) = pkg_sign::generate();
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "compose", "slice", "--output", tmp.path().join("slice").to_str().unwrap(),
+        "--closure", "+demo", "--trust-key", &pkg_sign::encode_pubkey(&pk), "--dry-run",
+    ]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("set member(s) no repo in the chain pins: ghost"), "{err}");
+}
+
+#[test]
 fn set_show_unknown_set_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path();
