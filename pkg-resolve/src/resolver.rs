@@ -827,25 +827,17 @@ impl<'a> Session<'a> {
                     &format!("conflicts {key}"),
                     constraint,
                 )?;
-                let blocker = if let Some((name, sub)) = parse_pkg_id(key) {
-                    let other_id = PackageId::new(name, sub);
-                    final_set
-                        .iter()
-                        .any(|other| {
-                            PackageId::from_manifest(other) == other_id
-                                && constraint_obj.matches(&other.package.version)
-                        })
-                        .then_some(other_id)
-                } else {
-                    final_set
-                        .iter()
-                        .find(|other| {
-                            PackageId::from_manifest(other) != PackageId::from_manifest(m)
-                                && provides(other, key, &constraint_obj)
-                        })
-                        .map(|other| PackageId::from_manifest(other))
-                };
-                let Some(conflicting) = blocker else {
+                // A package conflict names its target; a virtual one must
+                // not fire on the declarer's own provide.
+                let is_pkg = parse_pkg_id(key).is_some();
+                let Some(conflicting) = final_set
+                    .iter()
+                    .find(|o| {
+                        (is_pkg || (&o.package.name, &o.package.subpkg) != (&m.package.name, &m.package.subpkg))
+                            && satisfies(o, key, &constraint_obj)
+                    })
+                    .map(|o| PackageId::from_manifest(o))
+                else {
                     continue;
                 };
                 self.relax_or_fail(ResolutionError::Conflict(Box::new(Conflict {
@@ -1273,6 +1265,20 @@ mod tests {
             &pkg_format::Capability::soname(soname),
             &super::VersionConstraint::parse(constraint).unwrap(),
         )
+    }
+
+    #[test]
+    fn satisfies_matches_a_package_id_by_name_subpkg_and_version_or_a_provide() {
+        use pkg_format::Capability;
+        let c = |s: &str| super::VersionConstraint::parse(s).unwrap();
+        let libx = soname_provider("libxcrypt.so.2", None);
+        let pkg = Capability::package("libxcrypt/lib");
+        assert!(super::satisfies(&libx, &pkg, &c(">=1.6")));
+        assert!(!super::satisfies(&libx, &pkg, &c(">=1.62")));
+        assert!(!super::satisfies(&libx, &Capability::package("libxcrypt/bin"), &c("*")));
+        assert!(!super::satisfies(&libx, &Capability::package("other/lib"), &c("*")));
+        assert!(super::satisfies(&libx, &Capability::soname("libxcrypt.so.2"), &c("*")));
+        assert!(!super::satisfies(&libx, &Capability::soname("libxcrypt.so.1"), &c("*")));
     }
 
     #[test]
