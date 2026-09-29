@@ -171,6 +171,39 @@ fn recovery_rejects_traversal_subpkg() {
 }
 
 #[test]
+fn recovery_keeps_a_commit_whose_txn_dir_was_part_deleted() {
+    // What a crash inside retire_txn_dir leaves once the plan is gone: the
+    // applied marker and some of backup/. The commit is kept, not undone.
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    let old = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(old.clone()).unwrap();
+    txn.commit().unwrap();
+    let mut new = old.clone();
+    new.package.version = "2.0.0".into();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(new.clone()).unwrap();
+    txn.commit().unwrap();
+    drop(state);
+
+    let txn = tmp.path().join("installed.staging/txn-99999-80");
+    fs::create_dir_all(txn.join("backup/foo/bin")).unwrap();
+    fs::write(
+        txn.join("backup/foo/bin/manifest.toml"),
+        pkg_format::canonical_bytes(&old),
+    )
+    .unwrap();
+    fs::write(txn.join("applied"), b"").unwrap();
+
+    let state = State::open(tmp.path()).unwrap();
+    let id = PackageId::from_manifest(&new);
+    assert_eq!(state.get(&id).unwrap().package.version, "2.0.0");
+    assert_eq!(state.list().count(), 1);
+    assert_staging_empty(tmp.path(), "the leftover is discarded");
+}
+
+#[test]
 fn recovery_rollback_with_missing_backup_skips_restore() {
     // Plan claims a remove for ghost/main but backup/ghost/main is absent
     // (rename-out never ran or backup was already cleared). Recovery must

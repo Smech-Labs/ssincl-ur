@@ -337,7 +337,7 @@ fn recover_one(txn_dir: &Path, installed: &Path) -> Result<(), Error> {
     if let TxnState::Interrupted(plan) = classify_txn(txn_dir)? {
         roll_back_per_plan(txn_dir, installed, &plan)?;
     }
-    remove_txn_dir(txn_dir)
+    retire_txn_dir(txn_dir)
 }
 
 pub(crate) fn roll_back_per_plan(
@@ -420,7 +420,17 @@ fn overlay_pre_commit(
     Ok(())
 }
 
-fn remove_txn_dir(txn_dir: &Path) -> Result<(), Error> {
+// remove_dir_all unlinks in readdir order, so a crash part way can leave a
+// plan without its applied marker and with backup/ half gone -- which
+// classifies as Interrupted and half-rolls-back a finished commit. Without
+// the plan, whatever survives classifies as Applied or NotStarted: discard.
+pub(crate) fn retire_txn_dir(txn_dir: &Path) -> Result<(), Error> {
+    let plan = txn_dir.join(PLAN_FILE);
+    match fs::remove_file(&plan) {
+        Ok(()) => fsync_dir(txn_dir)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::io(&plan, e)),
+    }
     fs::remove_dir_all(txn_dir).map_err(|e| Error::io(txn_dir, e))
 }
 
@@ -487,6 +497,46 @@ mod tests {
             !root.join(STAGING_DIR).exists(),
             "and the pre-commit scan must not create the staging dir either"
         );
+    }
+
+    // A delete that stops part way must never leave a plan behind: the
+    // leftover would classify as Interrupted and half-roll-back a commit.
+    // Both creation orders, so readdir order cannot hide a regression.
+    #[test]
+    fn retire_txn_dir_removes_the_plan_before_anything_else() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        for plan_first in [true, false] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let txn = tmp.path().join("txn-1-0");
+            fs::create_dir(&txn).unwrap();
+            let plan = || {
+                fs::write(
+                    txn.join(PLAN_FILE),
+                    "[[remove]]\nname = \"pkg\"\nsubpkg = \"bin\"\n",
+                )
+                .unwrap()
+            };
+            if plan_first {
+                plan();
+            }
+            let stuck = txn.join("backup/pkg/bin");
+            fs::create_dir_all(&stuck).unwrap();
+            fs::write(stuck.join(MANIFEST_FILE), b"x").unwrap();
+            fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
+            if !plan_first {
+                plan();
+            }
+
+            let res = retire_txn_dir(&txn);
+            fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).unwrap();
+
+            assert!(res.is_err(), "the undeletable backup must stop the delete");
+            assert!(!txn.join(PLAN_FILE).exists(), "plan_first={plan_first}");
+            assert!(matches!(classify_txn(&txn).unwrap(), TxnState::NotStarted));
+        }
     }
 
     #[test]

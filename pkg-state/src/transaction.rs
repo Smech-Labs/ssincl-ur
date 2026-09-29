@@ -293,7 +293,7 @@ impl<'a> Transaction<'a> {
             Ok(v) => v,
             Err(e) => {
                 if crate::state::roll_back_per_plan(&self.txn_dir, &installed, &plan).is_ok() {
-                    let _ = fs::remove_dir_all(&self.txn_dir);
+                    let _ = crate::state::retire_txn_dir(&self.txn_dir);
                 }
                 return Err(e);
             }
@@ -318,7 +318,7 @@ impl<'a> Transaction<'a> {
             .collect();
         self.state.apply_committed(added, applied_removes);
 
-        let _ = fs::remove_dir_all(&self.txn_dir);
+        let _ = crate::state::retire_txn_dir(&self.txn_dir);
         Ok(())
     }
 
