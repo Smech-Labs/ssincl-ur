@@ -62,6 +62,7 @@ use pkg_resolve::{Goal, PackageId, Selected};
 
 use crate::cli::StageUpdateArgs;
 use crate::cmd::{Ctx, Error};
+use crate::common::subpkg::expand_installed;
 use crate::common::{build_chain, cache, payload_store_uncached, progress, units, verbose};
 
 pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
@@ -128,22 +129,27 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     let state = pkg_state::open_readonly(&ctx.state_root)
         .map_err(|e| Error::State(e.to_string()))?;
-    let wanted: BTreeSet<&str> = args.names.iter().map(|s| s.as_str()).collect();
+    let installed: BTreeSet<PackageId> = state
+        .list()
+        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
+        .collect();
+    // Scoped the way upgrade scopes: name or name/subpkg, installed only.
+    let mut targets: BTreeSet<PackageId> = BTreeSet::new();
+    for arg in &args.names {
+        targets.extend(expand_installed(&installed, arg).map_err(|e| {
+            Error::Resolve(format!("{e}; stage-update only stages upgrades of installed packages"))
+        })?);
+    }
     let mut goals = Vec::new();
-    for (id, _) in state.list() {
-        if !wanted.is_empty() && !wanted.contains(id.name.as_str()) {
+    for id in &installed {
+        if !targets.is_empty() && !targets.contains(id) {
             continue;
         }
-        let id = PackageId::new(id.name.clone(), id.subpkg.clone());
-        if let Some(pinned) = chain.pinned(&id) {
+        if let Some(pinned) = chain.pinned(id) {
             goals.push(Goal::Converge(Selected::from_manifest(pinned)));
         }
     }
-    if wanted.is_empty() {
-        let installed: BTreeSet<PackageId> = state
-            .list()
-            .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
-            .collect();
+    if args.names.is_empty() {
         goals.extend(
             crate::common::roots::wanted_missing(
                 state.roots(),

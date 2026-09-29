@@ -226,6 +226,35 @@ fn staging_writes_the_blobs_the_plan_needs() {
     assert_eq!(std::fs::read(staged).unwrap(), b"new-bytes");
 }
 
+#[test]
+fn staging_named_packages_stages_only_those() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-grep"));
+    repo.install(&repo.publish("sed", "4.8", 1, b"old-sed"));
+    let grep = repo.publish("grep", "3.12", 11, b"new-grep");
+    let sed = repo.publish("sed", "4.9", 1, b"new-sed");
+    repo.provisional(&[("grep", "3.12", 11), ("sed", "4.9", 1)]);
+    let staged = |m: &Manifest| {
+        repo_layout::data_path(&repo.blobs_dir(), &m.payload.sha256).unwrap().is_file()
+    };
+
+    let sub = format!("grep/{}", grep.package.subpkg);
+    ok(&repo.run(&["stage-update", &sub]));
+    assert!(staged(&grep) && !staged(&sed));
+    ok(&repo.run(&["stage-update", "sed"]));
+    assert!(staged(&sed));
+}
+
+#[test]
+fn staging_a_name_that_is_not_installed_fails() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-grep"));
+    repo.provisional(&[("grep", "3.11", 1)]);
+    let out = repo.run(&["stage-update", "grpe"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not installed"));
+}
+
 /// Running it twice must not re-download: already-staged blobs are the whole
 /// reason to keep them.
 #[test]
