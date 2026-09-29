@@ -138,16 +138,28 @@ pub struct MultiFsStore {
 
 impl PayloadStore for MultiFsStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        // A dir that could not be read says more than the dirs that lack it.
+        let mut first_error = None;
         for (i, store) in self.stores.iter().enumerate() {
-            if let Ok(r) = store.open(sha256) {
-                blob(sha256, &format!("repo-dir #{i}"));
-                return Ok(r);
+            match store.open(sha256) {
+                Ok(r) => {
+                    blob(sha256, &format!("repo-dir #{i}"));
+                    return Ok(r);
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => {
+                    first_error.get_or_insert_with(|| {
+                        std::io::Error::new(e.kind(), format!("repo dir #{i}: {e}"))
+                    });
+                }
             }
         }
-        Err(std::io::Error::new(
-            ErrorKind::NotFound,
-            format!("blob {sha256} not found in any of {} repo dir(s)", self.stores.len()),
-        ))
+        Err(first_error.unwrap_or_else(|| {
+            std::io::Error::new(
+                ErrorKind::NotFound,
+                format!("blob {sha256} not found in any of {} repo dir(s)", self.stores.len()),
+            )
+        }))
     }
 }
 
@@ -270,10 +282,17 @@ pub struct MixedStore {
 
 impl PayloadStore for MixedStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
-        match self.local.open(sha256) {
-            Ok(r) => Ok(r),
-            Err(_) => self.remote.open(sha256),
-        }
+        let local = match self.local.open(sha256) {
+            Ok(r) => return Ok(r),
+            Err(e) => e,
+        };
+        self.remote.open(sha256).map_err(|e| {
+            if local.kind() == ErrorKind::NotFound {
+                e
+            } else {
+                std::io::Error::new(e.kind(), format!("{e}; locally: {local}"))
+            }
+        })
     }
 }
 
@@ -505,6 +524,44 @@ mod tests {
         let err = s.open(SHA).err().expect("neither side has the blob");
         // The remote answered, not the local miss.
         assert!(!err.to_string().contains("repo dir(s)"), "{err}");
+    }
+
+    fn is_root() -> bool {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata("/proc/self").unwrap().uid() == 0
+    }
+
+    fn unreadable_blob_in_second_of_two() -> (tempfile::TempDir, tempfile::TempDir, MultiFsStore) {
+        use std::os::unix::fs::PermissionsExt;
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_canonical(b.path(), SHA, b"locked");
+        let p = repo_layout::data_path(b.path(), SHA).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let store = |d: &tempfile::TempDir| FilesystemStore { dir: d.path().to_path_buf() };
+        let s = MultiFsStore { stores: vec![store(&a), store(&b)] };
+        (a, b, s)
+    }
+
+    #[test]
+    fn multi_fs_store_reports_an_unreadable_blob_not_a_missing_one() {
+        if is_root() {
+            return;
+        }
+        let (_a, _b, s) = unreadable_blob_in_second_of_two();
+        let err = s.open(SHA).err().expect("unreadable");
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied, "{err}");
+        assert!(err.to_string().contains("repo dir #1"), "{err}");
+    }
+
+    #[test]
+    fn mixed_store_names_the_local_error_when_the_remote_fails_too() {
+        if is_root() {
+            return;
+        }
+        let (_a, _b, local) = unreadable_blob_in_second_of_two();
+        let s = MixedStore { local, remote: unreachable_remote() };
+        let err = s.open(SHA).err().expect("neither side serves it");
+        assert!(err.to_string().contains("locally: repo dir #1"), "{err}");
     }
 
     #[test]
