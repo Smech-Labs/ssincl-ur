@@ -231,7 +231,8 @@ fn an_explicit_name_overrides_the_attested_one() {
 fn a_repo_stating_no_name_still_falls_back_to_the_url() {
     let fx = Fixture::with_repos(&["Common"]);
     assert!(fx.add("Common").status.success());
-    assert!(stdout(&fx.pkg(&["repo", "list"])).contains("Common"));
+    let list = stdout(&fx.pkg(&["repo", "list"]));
+    assert!(list.lines().any(|l| l.starts_with("Common ")), "{list}");
 }
 
 // Replacing an existing anchor is a re-pin, not an add. The anchor write is an
@@ -476,6 +477,7 @@ fn an_unreachable_url_refuses_before_asking_anything() {
     let fx = Fixture::with_repos(&["Common"]);
     let out = fx.pkg(&["repo", "add", &fx.url("NoSuchRepo"), "--dry-run"]);
     assert!(!out.status.success());
+    assert!(stderr(&out).contains("NoSuchRepo/metadata/1.root.json: 404"), "{}", stderr(&out));
     assert!(std::fs::read_dir(&fx.repos_dir).unwrap().next().is_none());
 }
 

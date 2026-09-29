@@ -383,7 +383,7 @@ fn repo_index_for_surfaces_bad_root_bytes() {
         Err(e) => e,
     };
     let msg = format!("{err}");
-    assert!(msg.contains("root") || msg.contains("tuf"), "{msg}");
+    assert!(msg.contains("tuf root invalid: json parse error"), "{msg}");
 }
 
 #[test]
@@ -574,4 +574,6 @@ fn install_explicit_version_resolves_a_superseded_pkg_via_archive() {
         !out.status.success(),
         "install-latest must NOT see the non-current pkg (stayed on the current set)"
     );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no package named libhistory"), "{err}");
 }
