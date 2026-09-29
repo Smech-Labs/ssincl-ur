@@ -728,6 +728,108 @@ fn make_writable(dir: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// One built subpkg, its payload written under `dir`, the way
+    /// autobuilder_core hands a build back.
+    fn built_one(dir: &Path, name: &str, release: u32, content: &[u8]) -> BuildResult {
+        use pkg_format::*;
+        use sha2::Digest;
+        let staging = dir.join(format!("staging-{name}-{release}"));
+        std::fs::create_dir_all(staging.join("usr/bin")).unwrap();
+        std::fs::write(staging.join("usr/bin").join(name), content).unwrap();
+        let mut m = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: "bin".into(),
+                version: "1.0".into(),
+                release,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: String::new(), size: 0 },
+            deps: Default::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: License { spdx: "MIT".into(), files: Vec::new() },
+            files: vec![FileEntry::Regular(RegularFile {
+                path: format!("/usr/bin/{name}"),
+                mode: 0o755,
+                sha256: hex::encode(sha2::Sha256::digest(content)),
+                size: content.len() as u64,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            })],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        };
+        let mut bytes = Vec::new();
+        pkg_payload::write_payload(&staging, &m, &mut bytes).unwrap();
+        m.payload.size = bytes.len() as u64;
+        m.payload.sha256 = hex::encode(sha2::Sha256::digest(&bytes));
+        let payload = dir.join(format!("{name}-{release}.pkg-data"));
+        std::fs::write(&payload, &bytes).unwrap();
+        BuildResult {
+            manifests: vec![m],
+            payloads: vec![(staging, payload)],
+            warnings: Vec::new(),
+            license_refs: Vec::new(),
+            check: None,
+        }
+    }
+
+    #[test]
+    fn publish_refuses_a_rebuild_unless_replacing_and_keeps_earlier_pins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("repo");
+        let (_, key) = pkg_sign::generate();
+
+        publish(&out, key.clone(), &built_one(tmp.path(), "which", 9, b"one"), false).unwrap();
+        assert!(out.join("metadata/1.root.json").is_file());
+        assert!(out.join("pkgs/which/bin/1.0/9/x86_64/pkg-meta").is_file());
+
+        let again = built_one(tmp.path(), "which", 9, b"rebuilt differently");
+        let e = publish(&out, key.clone(), &again, false).unwrap_err().to_string();
+        assert!(e.contains("--replace"), "{e}");
+        publish(&out, key.clone(), &again, true).unwrap();
+
+        publish(&out, key, &built_one(tmp.path(), "m4", 2, b"m4"), false).unwrap();
+        let pins = crate::common::chain::parse_pins_strict(
+            &std::fs::read(out.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pins.get("which"), Some(&("1.0".to_string(), 9)), "{pins:?}");
+        assert_eq!(pins.get("m4"), Some(&("1.0".to_string(), 2)), "{pins:?}");
+    }
+
+    #[test]
+    fn trusted_keys_needs_a_key_from_somewhere_and_names_a_bad_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx {
+            state_root: tmp.path().join("state"),
+            repo_dir: tmp.path().to_path_buf(),
+            payload_dir: tmp.path().to_path_buf(),
+            repo_url: Vec::new(),
+            tuf_root: Vec::new(),
+            repos_dir: PathBuf::new(),
+            configured: Vec::new(),
+            include_subpkgs: Vec::new(),
+            confirm: Default::default(),
+            license: Default::default(),
+            assume_yes: false,
+            collapse: None,
+            json: false,
+        };
+        let e = trusted_keys(&ctx, &[]).unwrap_err().to_string();
+        assert!(e.contains("pass --trust-key"), "{e}");
+        let e = trusted_keys(&ctx, &["zz".into()]).unwrap_err().to_string();
+        assert!(e.contains("trust key zz"), "{e}");
+        let (pk, _) = pkg_sign::generate();
+        assert_eq!(trusted_keys(&ctx, &[pkg_sign::encode_pubkey(&pk)]).unwrap().len(), 1);
+    }
+
     #[test]
     fn a_named_work_dir_must_be_new_empty_or_pkgs() {
         let tmp = tempfile::tempdir().unwrap();
