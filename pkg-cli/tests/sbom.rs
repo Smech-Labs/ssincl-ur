@@ -5,51 +5,15 @@ mod support;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use pkg_format::{
-    Capability, Deps, Drops, FileEntry, License, Manifest, MultiInstallable, Namespace,
-    PackageHeader, PayloadRef, ProvideAttrs, RegularFile, Signature,
-};
-use support::{pkg_bin, write_manifest_canonical, write_payload_canonical};
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(bytes))
-}
+use pkg_format::{Capability, Manifest, Namespace, ProvideAttrs};
+use support::{pkg_bin, sha256_hex, write_manifest_canonical, write_payload_canonical};
 
 fn manifest(name: &str, subpkg: &str, license: &str) -> Manifest {
-    Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: name.into(),
-            subpkg: subpkg.into(),
-            version: "1.2".into(),
-            release: 3,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: sha256_hex(format!("{name}/{subpkg}").as_bytes()),
-            size: 4096,
-        },
-        deps: Deps::default(),
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Drops::default(),
-        license: License { spdx: license.into(), files: vec![] },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: format!("/usr/share/{name}/marker"),
-            mode: 0o644,
-            sha256: "11".repeat(32),
-            size: 0,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    }
+    let mut m = support::fixture_manifest(name, "1.2");
+    m.package.subpkg = subpkg.into();
+    m.package.release = 3;
+    m.license.spdx = license.into();
+    m
 }
 
 fn cap(s: &str) -> Capability {
@@ -240,16 +204,8 @@ fn compose_root_writes_a_sidecar_for_the_closure_it_composed() {
     std::fs::create_dir_all(&repo_root).unwrap();
 
     let content = b"#!/bin/sh\necho hi\n";
-    let mut m = manifest("hello", "bin", "GPL-3.0-or-later");
-    m.files = vec![FileEntry::Regular(RegularFile {
-        path: "/usr/bin/hello".into(),
-        mode: 0o755,
-        sha256: sha256_hex(content),
-        size: content.len() as u64,
-        uid: 0,
-        gid: 0,
-        build_id: None,
-    })];
+    let mut m = support::manifest_with_one_file("hello", "1.2", "/usr/bin/hello", content);
+    m.license.spdx = "GPL-3.0-or-later".into();
     let (mut m, payload) = support::build_payload(m, "/usr/bin/hello", content);
     let trust_key = support::sign_in_place(&mut m);
     write_manifest_canonical(&repo_root, &m);
