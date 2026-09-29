@@ -134,6 +134,40 @@ fn nonexistent_program_is_a_spawn_error() {
 }
 
 #[test]
+fn a_missing_fs_allow_path_is_named_and_not_mistaken_for_a_missing_program() {
+    // std forwards only the errno of a failed pre_exec, so both used to read
+    // as a bare "spawn failed: No such file or directory".
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    spec.fs_allow.push(FsRule::new("/nonexistent/pkg-sandbox-grant", FsAccess::RO));
+    match spawn_command(spec, Command::new("/bin/true")).unwrap_err() {
+        Error::SandboxSetup { step: "landlock", path: Some(p), source } => {
+            assert_eq!(p, PathBuf::from("/nonexistent/pkg-sandbox-grant"));
+            assert_eq!(source.raw_os_error(), Some(libc::ENOENT));
+        }
+        other => panic!("expected a landlock SandboxSetup error, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_pivot_over_a_sysroot_without_etc_launches() {
+    // The pivot bound <sysroot>/etc unconditionally, so a sysroot without
+    // one failed every spawn with ENOENT from mount(2).
+    skip_unless_userns!();
+    let sysroot = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/usr", sysroot.path().join("usr")).unwrap();
+    let host_work = tempfile::tempdir().unwrap();
+    let mut spec = SandboxSpec::deny_all("/build");
+    spec.uid_map = root_uidmap();
+    spec.timeout = Duration::from_secs(10);
+    spec.fs_allow = vec![FsRule::new("/usr", FsAccess::RX)];
+    spec.sysroot = Some(sysroot.path().to_path_buf());
+    spec.work_dir = Some(host_work.path().to_path_buf());
+    let o = spawn_command(spec, Command::new("/usr/bin/true")).unwrap();
+    assert!(o.success(), "{o:?}");
+}
+
+#[test]
 fn invalid_spec_is_rejected_before_any_fork() {
     // Set an invalid working_dir; spawn_command must fail at validate
     // without spawning anything.
@@ -141,7 +175,7 @@ fn invalid_spec_is_rejected_before_any_fork() {
     spec.working_dir = PathBuf::from("relative/path");
     let cmd = Command::new("/bin/true");
     let err = spawn_command(spec, cmd).unwrap_err();
-    matches!(err, Error::RelativePath(_))
+    matches!(err, Error::RelativePath { .. })
         .then_some(())
         .expect("expected RelativePath validation error");
 }

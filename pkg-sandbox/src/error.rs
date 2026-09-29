@@ -4,11 +4,11 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("path must be absolute: {0:?}")]
-    RelativePath(PathBuf),
+    #[error("{field} must be an absolute path: {path:?}")]
+    RelativePath { field: &'static str, path: PathBuf },
 
-    #[error("path contains a NUL byte: {0:?}")]
-    NulInPath(PathBuf),
+    #[error("{field} contains a NUL byte: {path:?}")]
+    NulInPath { field: &'static str, path: PathBuf },
 
     #[error("duplicate fs_allow path: {0:?}")]
     DuplicateFsRule(PathBuf),
@@ -34,6 +34,12 @@ pub enum Error {
     #[error("uid/gid map ranges overlap or are non-monotonic")]
     OverlappingUidMap,
 
+    #[error("uid/gid map range inside={inside} outside={outside} count={count} is empty or runs past u32")]
+    InvalidIdRange { inside: u32, outside: u32, count: u32 },
+
+    #[error("hostname must be 1 to 64 bytes with no NUL: {0:?}")]
+    InvalidHostname(String),
+
     #[error("custom syscall allowlist is empty")]
     EmptySyscallAllowlist,
 
@@ -42,6 +48,9 @@ pub enum Error {
 
     #[error("sysroot_binds entry {0:?} is not a single path component")]
     InvalidSysrootBind(String),
+
+    #[error("sysroot_binds cannot be combined with work_dir: the pivot binds only the sysroot's usr and etc")]
+    SysrootBindsWithPivot,
 
     #[error("invalid seccomp deny action {0:?} (expected \"fatal\", \"softgap\", or \"errno\")")]
     InvalidSeccompDenyAction(String),
@@ -52,8 +61,17 @@ pub enum Error {
     #[error("wait failed: {0}")]
     Wait(std::io::Error),
 
-    #[error("userns setup failed: {0}")]
+    #[error("user namespace setup failed: {0}")]
     UsernsSetup(std::io::Error),
+
+    #[error(
+        "sandbox setup failed at {step}{}: {source}",
+        path.as_ref().map(|p| format!(" ({p:?})")).unwrap_or_default()
+    )]
+    SandboxSetup { step: &'static str, path: Option<PathBuf>, source: std::io::Error },
+
+    #[error("landlock ABI v3 (Linux 6.2+) is required to confine the sandbox: {0}")]
+    LandlockUnsupported(String),
 
     #[error(
         "multi-range uid/gid map requested but newuidmap / newgidmap are not available on this host (install shadow-utils and configure /etc/subuid)"

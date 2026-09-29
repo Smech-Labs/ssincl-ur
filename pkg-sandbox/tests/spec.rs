@@ -42,7 +42,7 @@ fn working_dir_must_be_absolute() {
     let mut spec = launchable();
     spec.working_dir = PathBuf::from("relative/path");
     match spec.validate().unwrap_err() {
-        Error::RelativePath(p) if p == Path::new("relative/path") => {}
+        Error::RelativePath { field: "working_dir", path } if path == Path::new("relative/path") => {}
         other => panic!("expected RelativePath, got {other:?}"),
     }
 }
@@ -52,7 +52,7 @@ fn fs_allow_path_must_be_absolute() {
     let mut spec = launchable();
     spec.fs_allow.push(FsRule::new("usr/lib", FsAccess::RO));
     match spec.validate().unwrap_err() {
-        Error::RelativePath(_) => {}
+        Error::RelativePath { field: "fs_allow.path", .. } => {}
         other => panic!("expected RelativePath, got {other:?}"),
     }
 }
@@ -93,7 +93,7 @@ fn nul_byte_in_path_is_rejected() {
     let bad: PathBuf = PathBuf::from(std::ffi::OsString::from("/usr\0evil"));
     spec.fs_allow.push(FsRule::new(bad, FsAccess::RO));
     match spec.validate().unwrap_err() {
-        Error::NulInPath(_) => {}
+        Error::NulInPath { field: "fs_allow.path", .. } => {}
         other => panic!("expected NulInPath, got {other:?}"),
     }
 }
@@ -326,4 +326,50 @@ fn sysroot_binds_must_be_single_components() {
 
     spec.sysroot_binds = Some(vec!["usr".into(), "etc".into(), "var".into()]);
     assert!(spec.validate().is_ok());
+}
+
+#[test]
+fn a_path_error_names_the_field_it_came_from() {
+    let mut spec = launchable();
+    spec.scratch_base = Some(PathBuf::from("cache/sandbox"));
+    let msg = spec.validate().unwrap_err().to_string();
+    assert!(msg.contains("scratch_base") && msg.contains("cache/sandbox"), "{msg}");
+}
+
+#[test]
+fn sysroot_binds_are_refused_under_a_pivot() {
+    // The pivot binds only the sysroot's usr and etc; var and run would
+    // silently fall into the throwaway tmpfs root.
+    let mut spec = launchable();
+    spec.sysroot = Some(PathBuf::from("/stage"));
+    spec.sysroot_binds = Some(vec!["usr".into(), "var".into()]);
+    spec.validate().unwrap();
+    spec.work_dir = Some(PathBuf::from("/work"));
+    assert!(matches!(spec.validate().unwrap_err(), Error::SysrootBindsWithPivot));
+}
+
+#[test]
+fn a_hostname_the_kernel_would_refuse_is_rejected() {
+    for bad in ["", "a\0b", &"h".repeat(65)] {
+        let mut spec = launchable();
+        spec.hostname = Some(bad.to_string());
+        assert!(matches!(spec.validate().unwrap_err(), Error::InvalidHostname(_)), "{bad:?}");
+    }
+    let mut spec = launchable();
+    spec.hostname = Some("h".repeat(64));
+    spec.validate().unwrap();
+}
+
+#[test]
+fn an_empty_or_wrapping_id_range_is_rejected() {
+    let cases = [
+        IdRange { inside: 0, outside: 100_000, count: 0 },
+        IdRange { inside: u32::MAX - 1, outside: 100_000, count: 10 },
+        IdRange { inside: 0, outside: u32::MAX - 1, count: 10 },
+    ];
+    for r in cases {
+        let mut spec = launchable();
+        spec.uid_map.uid_ranges = vec![r];
+        assert!(matches!(spec.validate().unwrap_err(), Error::InvalidIdRange { .. }), "{r:?}");
+    }
 }

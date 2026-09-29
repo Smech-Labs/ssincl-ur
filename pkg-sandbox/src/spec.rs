@@ -170,6 +170,9 @@ impl SandboxSpec {
             validate_path("scratch_base", p)?;
         }
         if let Some(ref subs) = self.sysroot_binds {
+            if self.work_dir.is_some() {
+                return Err(Error::SysrootBindsWithPivot);
+            }
             if subs.is_empty() {
                 return Err(Error::EmptySysrootBinds);
             }
@@ -217,6 +220,12 @@ impl SandboxSpec {
 
         if self.timeout.is_zero() {
             return Err(Error::ZeroTimeout);
+        }
+
+        if let Some(h) = &self.hostname
+            && (h.is_empty() || h.len() > 64 || h.contains('\0'))
+        {
+            return Err(Error::InvalidHostname(h.clone()));
         }
 
         self.uid_map.validate()?;
@@ -381,30 +390,26 @@ impl UidMap {
         if self.uid_ranges.is_empty() && self.gid_ranges.is_empty() {
             return Err(Error::EmptyUidMap);
         }
-        check_no_overlap(&self.uid_ranges)?;
-        check_no_overlap(&self.gid_ranges)?;
+        for r in self.uid_ranges.iter().chain(&self.gid_ranges) {
+            // The kernel rejects an extent whose end wraps u32.
+            if r.count == 0 || r.inside.checked_add(r.count).is_none() || r.outside.checked_add(r.count).is_none() {
+                return Err(Error::InvalidIdRange { inside: r.inside, outside: r.outside, count: r.count });
+            }
+        }
+        for ranges in [&self.uid_ranges, &self.gid_ranges] {
+            check_no_overlap(ranges, |r| r.inside)?;
+            check_no_overlap(ranges, |r| r.outside)?;
+        }
         Ok(())
     }
 }
 
-fn check_no_overlap(ranges: &[IdRange]) -> Result<(), Error> {
+/// Ranges sorted along one axis must each end at or before the next begins.
+fn check_no_overlap(ranges: &[IdRange], start: fn(&IdRange) -> u32) -> Result<(), Error> {
     let mut sorted: Vec<&IdRange> = ranges.iter().collect();
-    sorted.sort_by_key(|r| r.inside);
+    sorted.sort_by_key(|r| start(r));
     for w in sorted.windows(2) {
-        let a = w[0];
-        let b = w[1];
-        let a_end = a.inside.saturating_add(a.count);
-        if a_end > b.inside {
-            return Err(Error::OverlappingUidMap);
-        }
-    }
-    let mut sorted: Vec<&IdRange> = ranges.iter().collect();
-    sorted.sort_by_key(|r| r.outside);
-    for w in sorted.windows(2) {
-        let a = w[0];
-        let b = w[1];
-        let a_end = a.outside.saturating_add(a.count);
-        if a_end > b.outside {
+        if start(w[0]) + w[0].count > start(w[1]) {
             return Err(Error::OverlappingUidMap);
         }
     }
@@ -412,12 +417,11 @@ fn check_no_overlap(ranges: &[IdRange]) -> Result<(), Error> {
 }
 
 fn validate_path(field: &'static str, path: &Path) -> Result<(), Error> {
-    let _ = field;
     if !path.is_absolute() {
-        return Err(Error::RelativePath(path.to_path_buf()));
+        return Err(Error::RelativePath { field, path: path.to_path_buf() });
     }
     if path.as_os_str().as_encoded_bytes().contains(&0) {
-        return Err(Error::NulInPath(path.to_path_buf()));
+        return Err(Error::NulInPath { field, path: path.to_path_buf() });
     }
     Ok(())
 }

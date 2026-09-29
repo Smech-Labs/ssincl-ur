@@ -204,6 +204,7 @@ where
         ensure_idmap_helpers_available()?;
     }
 
+    landlock_apply::check_abi()?;
     let landlock_plan = landlock_apply::plan(&spec.fs_allow);
     let seccomp_bpf = seccomp_apply::compile(&spec.syscall_allow, spec.seccomp_deny_action)?;
     let mounts: Vec<MountSpec> = match &spec.sysroot {
@@ -294,9 +295,12 @@ where
         (idmap, None)
     };
     let (pid1_rd, pid1_wr) = create_pipe().map_err(Error::Spawn)?;
+    let (step_rd, step_wr) = create_pipe().map_err(Error::Spawn)?;
+    unsafe { libc::fcntl(step_rd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
     let setup = ChildSetup {
         idmap,
         pid1_wr: pid1_wr.as_raw_fd(),
+        step_wr: step_wr.as_raw_fd(),
         net: spec.net,
         hostname: spec.hostname.as_ref().map(|h| h.as_bytes().to_vec()),
         mounts,
@@ -313,6 +317,8 @@ where
     let spawn_result = std_cmd.spawn();
     drop(parent_child_ends);
     drop(pid1_wr);
+    drop(step_wr);
+    let spawn_result = spawn_result.map_err(|e| setup_error(read_step(&step_rd), e, &spec.fs_allow));
     // The helper may still be blocked on a pipe whether spawn succeeded or
     // failed, so always join it before deciding which error to report.
     let helper_fail = match helper_handle.map(|h| h.join()) {
@@ -336,7 +342,7 @@ where
         return Err(helper_failure_error(fail, spawn_err));
     }
     drop(_multi_range_guard);
-    let mut child = spawn_result.map_err(Error::Spawn)?;
+    let mut child = spawn_result?;
     let pid1 = open_pid1(pid1_rd, child.id() as libc::pid_t);
 
     // Drain stdout and stderr in dedicated threads. If the child writes
@@ -526,7 +532,8 @@ struct PivotRootSpec {
     build_target: Vec<u8>,
     oldroot_target: Vec<u8>,
     usr_source: Vec<u8>,
-    etc_source: Vec<u8>,
+    /// None when a sysroot has no etc/: /etc is then an empty directory.
+    etc_source: Option<Vec<u8>>,
     work_dir_source: Vec<u8>,
     /// Usrmerge-style top-level symlinks created inside the
     /// tmpfs root: `(linkpath, target)`. Each entry creates
@@ -602,8 +609,11 @@ fn build_pivot_root_spec(
     let nul_join = |name: &str| -> Vec<u8> { nul_path(&scratch_path.join(name)) };
 
     let (usr_source, etc_source) = match sysroot {
-        Some(sr) => (nul_path(&sr.join("usr")), nul_path(&sr.join("etc"))),
-        None => (b"/usr\0".to_vec(), b"/etc\0".to_vec()),
+        Some(sr) => {
+            let etc = sr.join("etc");
+            (nul_path(&sr.join("usr")), etc.is_dir().then(|| nul_path(&etc)))
+        }
+        None => (b"/usr\0".to_vec(), Some(b"/etc\0".to_vec())),
     };
 
     // Symlinks `/<sub>` -> `usr/<sub>` so the kernel resolves
@@ -718,12 +728,9 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
             null_ptr,
             libc::MS_BIND | libc::MS_REC,
         )?;
-        do_mount(
-            spec.etc_source.as_ptr() as *const _,
-            spec.etc_target.as_ptr() as *const _,
-            null_ptr,
-            libc::MS_BIND | libc::MS_REC,
-        )?;
+        if let Some(etc) = &spec.etc_source {
+            do_mount(etc.as_ptr() as *const _, spec.etc_target.as_ptr() as *const _, null_ptr, libc::MS_BIND | libc::MS_REC)?;
+        }
 
         // 3b. A curated /dev: a tmpfs holding the standard nodes bound from
         //     the host, a private devpts and a private /dev/shm. The userns
@@ -1042,6 +1049,8 @@ struct ChildSetup {
     idmap: Idmap,
     /// The supervisor reports PID 1's host pid here (see `open_pid1`).
     pid1_wr: libc::c_int,
+    /// A failing step reports itself here (see `child_setup`).
+    step_wr: libc::c_int,
     net: NetMode,
     /// Raw bytes, no NUL: sethostname takes an explicit length.
     hostname: Option<Vec<u8>>,
@@ -1056,9 +1065,79 @@ struct ChildSetup {
     seccomp: Vec<seccompiler::BpfProgram>,
 }
 
-/// The pre_exec body. Async-signal-safe: only libc syscalls over the
-/// parent's pre-built buffers, no allocation.
+/// The pre_exec steps, in order. A failing step reports itself to the
+/// parent, since std forwards only the errno.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    ProcessGroup,
+    UserNamespace,
+    IdMap,
+    Hostname,
+    NetNamespace,
+    IpcNamespace,
+    PidNamespace,
+    Mounts,
+    Loopback,
+    WorkingDir,
+    Landlock,
+    Capabilities,
+    Seccomp,
+}
+
+const STEPS: [Step; 13] = [
+    Step::ProcessGroup,
+    Step::UserNamespace,
+    Step::IdMap,
+    Step::Hostname,
+    Step::NetNamespace,
+    Step::IpcNamespace,
+    Step::PidNamespace,
+    Step::Mounts,
+    Step::Loopback,
+    Step::WorkingDir,
+    Step::Landlock,
+    Step::Capabilities,
+    Step::Seccomp,
+];
+
+impl Step {
+    fn name(self) -> &'static str {
+        match self {
+            Step::ProcessGroup => "process group",
+            Step::UserNamespace => "user namespace",
+            Step::IdMap => "uid/gid map",
+            Step::Hostname => "hostname",
+            Step::NetNamespace => "network namespace",
+            Step::IpcNamespace => "ipc namespace",
+            Step::PidNamespace => "pid namespace",
+            Step::Mounts => "mounts",
+            Step::Loopback => "loopback",
+            Step::WorkingDir => "working directory",
+            Step::Landlock => "landlock",
+            Step::Capabilities => "capabilities",
+            Step::Seccomp => "seccomp",
+        }
+    }
+}
+
+/// The pre_exec body. On failure it writes the step (one byte) and the
+/// landlock rule index (u32, MAX for none) to `step_wr`.
 unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
+    let mut step = Step::ProcessGroup;
+    let mut rule = u32::MAX;
+    let r = unsafe { child_setup_steps(c, &mut step, &mut rule) };
+    if r.is_err() {
+        let mut report = [0u8; 5];
+        report[0] = step as u8;
+        report[1..].copy_from_slice(&rule.to_ne_bytes());
+        let _ = unsafe { write_all_fd(c.step_wr, &report) };
+    }
+    r
+}
+
+/// Async-signal-safe: only libc syscalls over the parent's pre-built
+/// buffers, no allocation.
+unsafe fn child_setup_steps(c: &ChildSetup, step: &mut Step, rule: &mut u32) -> std::io::Result<()> {
     unsafe {
         if let Idmap::Helper { close, .. } = &c.idmap {
             for fd in close {
@@ -1066,9 +1145,11 @@ unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
             }
         }
         new_process_group()?;
+        *step = Step::UserNamespace;
         if libc::unshare(libc::CLONE_NEWUSER) != 0 {
             return Err(std::io::Error::last_os_error());
         }
+        *step = Step::IdMap;
         // setgroups must be denied before gid_map is written, by us or by
         // newgidmap. The kernel enforces this ordering.
         write_proc_file(b"/proc/self/setgroups\0", b"deny")?;
@@ -1101,10 +1182,12 @@ unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
         }
         // We are namespace-uid 0 with CAP_SYS_ADMIN over the new userns
         // from here on, which every step below needs.
+        *step = Step::Hostname;
         apply_uts_hostname(c.hostname.as_deref())?;
         // NetMode::None and NetMode::Loopback both get their own netns;
         // Loopback then brings lo UP via netlink so 127.0.0.1 is reachable
         // while the host network stays isolated.
+        *step = Step::NetNamespace;
         if matches!(c.net, NetMode::None | NetMode::Loopback)
             && libc::unshare(libc::CLONE_NEWNET) != 0
         {
@@ -1112,12 +1195,15 @@ unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
         }
         // Own SysV IPC namespace in every mode: the sandbox uid maps back to
         // the caller's, so it passes the owner check on the host's segments.
+        *step = Step::IpcNamespace;
         if libc::unshare(libc::CLONE_NEWIPC) != 0 {
             return Err(std::io::Error::last_os_error());
         }
         // The payload becomes PID 1, so killing PID 1 reaps the whole
         // namespace. Only PID 1 returns from here; the supervisor never does.
+        *step = Step::PidNamespace;
         enter_pid_namespace(c.pid1_wr)?;
+        *step = Step::Mounts;
 
         // Always a private mount ns, even with no binds and no pivot: /proc
         // has to be remounted to reflect the PID namespace just entered.
@@ -1163,16 +1249,22 @@ unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
                 return Err(std::io::Error::last_os_error());
             }
         }
+        *step = Step::Loopback;
         if matches!(c.net, NetMode::Loopback) {
             netns_loopback::bring_up_lo()?;
         }
+        *step = Step::WorkingDir;
         if let Some(wd) = &c.cwd_after_pivot
             && libc::chdir(wd.as_ptr() as *const libc::c_char) != 0
         {
             return Err(std::io::Error::last_os_error());
         }
-        landlock_apply::apply(&c.landlock)?;
+        *step = Step::Landlock;
+        landlock_apply::apply(&c.landlock, rule)?;
+        *rule = u32::MAX;
+        *step = Step::Capabilities;
         drop_capabilities()?;
+        *step = Step::Seccomp;
         seccomp_apply::apply(&c.seccomp)?;
     }
     Ok(())
@@ -1326,6 +1418,26 @@ fn parent_pid(pid: libc::pid_t) -> Option<libc::pid_t> {
     fields.split_whitespace().nth(1)?.parse().ok()
 }
 
+fn read_step(rd: &OwnedFd) -> Option<[u8; 5]> {
+    let mut report = [0u8; 5];
+    let n = unsafe { libc::read(rd.as_raw_fd(), report.as_mut_ptr() as *mut libc::c_void, report.len()) };
+    (n == 5).then_some(report)
+}
+
+/// Name the pre_exec step behind a spawn failure. No report means setup
+/// succeeded and exec itself failed (a missing program, say).
+fn setup_error(report: Option<[u8; 5]>, e: std::io::Error, fs_allow: &[crate::FsRule]) -> Error {
+    let Some(step) = report.and_then(|r| STEPS.get(r[0] as usize).copied()) else {
+        return Error::Spawn(e);
+    };
+    if step == Step::UserNamespace {
+        return Error::UsernsSetup(e);
+    }
+    let rule = report.map(|r| u32::from_ne_bytes([r[1], r[2], r[3], r[4]])).unwrap_or(u32::MAX);
+    let path = fs_allow.get(rule as usize).map(|r| r.path.clone());
+    Error::SandboxSetup { step: step.name(), path, source: e }
+}
+
 /// Why the idmap helper thread gave up. `NoPid` is EOF before the child
 /// sent its PID: the child failed its own setup first, so its spawn error
 /// is the real one.
@@ -1340,9 +1452,9 @@ impl From<Error> for HelperFail {
     }
 }
 
-fn helper_failure_error(fail: HelperFail, spawn_err: Option<std::io::Error>) -> Error {
+fn helper_failure_error(fail: HelperFail, spawn_err: Option<Error>) -> Error {
     match (fail, spawn_err) {
-        (HelperFail::NoPid, Some(e)) => Error::Spawn(e),
+        (HelperFail::NoPid, Some(e)) => e,
         (HelperFail::NoPid, None) => Error::IdmapSyncPipe(std::io::Error::other(
             "child did not send PID over idmap sync pipe",
         )),
@@ -1617,10 +1729,10 @@ mod helper_tests {
     fn a_child_that_never_sent_its_pid_reports_its_own_spawn_error() {
         let e = helper_failure_error(
             HelperFail::NoPid,
-            Some(std::io::Error::from_raw_os_error(libc::EPERM)),
+            Some(Error::UsernsSetup(std::io::Error::from_raw_os_error(libc::EPERM))),
         );
         assert!(
-            matches!(&e, Error::Spawn(io) if io.raw_os_error() == Some(libc::EPERM)),
+            matches!(&e, Error::UsernsSetup(io) if io.raw_os_error() == Some(libc::EPERM)),
             "got {e:?}"
         );
     }
@@ -1629,7 +1741,7 @@ mod helper_tests {
     fn a_refused_helper_outranks_the_eio_it_caused_in_the_child() {
         let e = helper_failure_error(
             HelperFail::Failed(Error::NewuidmapFailed("refused".into())),
-            Some(std::io::Error::from_raw_os_error(libc::EIO)),
+            Some(Error::Spawn(std::io::Error::from_raw_os_error(libc::EIO))),
         );
         assert!(matches!(e, Error::NewuidmapFailed(_)), "got {e:?}");
         let e = helper_failure_error(HelperFail::NoPid, None);
@@ -1685,5 +1797,29 @@ mod helper_tests {
         assert!(masks(&[]).contains(&"/run".to_string()));
         assert!(!masks(&[bind("/usr"), bind("/run")]).contains(&"/run".to_string()));
         assert!(!masks(&[bind("/var")]).contains(&"/var/run".to_string()));
+    }
+
+    #[test]
+    fn a_spawn_failure_names_the_step_and_landlock_rule_behind_it() {
+        let rules = [crate::FsRule::new("/usr", crate::FsAccess::RX), crate::FsRule::new("/gone", crate::FsAccess::RO)];
+        let eno = || std::io::Error::from_raw_os_error(libc::ENOENT);
+        let report = |step: Step, rule: u32| {
+            let mut r = [step as u8, 0, 0, 0, 0];
+            r[1..].copy_from_slice(&rule.to_ne_bytes());
+            Some(r)
+        };
+        assert!(matches!(setup_error(None, eno(), &rules), Error::Spawn(_)));
+        assert!(matches!(setup_error(report(Step::UserNamespace, u32::MAX), eno(), &rules), Error::UsernsSetup(_)));
+        match setup_error(report(Step::Landlock, 1), eno(), &rules) {
+            Error::SandboxSetup { step: "landlock", path: Some(p), .. } => assert_eq!(p, Path::new("/gone")),
+            other => panic!("got {other:?}"),
+        }
+        match setup_error(report(Step::Mounts, u32::MAX), eno(), &rules) {
+            Error::SandboxSetup { step: "mounts", path: None, .. } => {}
+            other => panic!("got {other:?}"),
+        }
+        for (i, step) in STEPS.iter().enumerate() {
+            assert_eq!(*step as usize, i);
+        }
     }
 }

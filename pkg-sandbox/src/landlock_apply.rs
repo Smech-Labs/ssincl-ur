@@ -19,9 +19,10 @@
 //!   MAKE_REG + MAKE_DIR + MAKE_SYM + TRUNCATE on V3)
 //! - `execute` -> `AccessFs::Execute`
 //!
-//! ABI is currently fixed at V3 (kernel 6.2+). Older kernels fail
-//! `landlock_create_ruleset` with ENOSYS, which we surface as a typed error
-//! rather than silently letting the launcher run unsandboxed.
+//! ABI is currently fixed at V3 (kernel 6.2+). `check_abi` refuses an older
+//! kernel in the parent with a typed error; in the child, 5.13-6.1 would
+//! fail `landlock_create_ruleset` with EINVAL on the V3 TRUNCATE bit, and a
+//! kernel without landlock with ENOSYS or EOPNOTSUPP.
 
 #![allow(unsafe_code)]
 
@@ -64,18 +65,15 @@ pub struct LandlockPlan {
     rules: Vec<PlannedRule>,
 }
 
-/// Parent-side: compute flag values and NUL-terminate paths. Rules whose
-/// access maps to no landlock flag are dropped here so the child never opens
-/// a fd it would not add.
+/// Parent-side: compute flag values and NUL-terminate paths. One planned
+/// rule per `fs_allow` entry, in order, so a failing index names the path.
+/// `SandboxSpec::validate` has already refused a rule with no access.
 pub fn plan(rules: &[FsRule]) -> LandlockPlan {
     let handled = AccessFs::from_all(ABI_TARGET).bits();
     let file_mask = AccessFs::from_file(ABI_TARGET).bits();
     let mut planned = Vec::new();
     for rule in rules {
         let access = build_access(rule.access);
-        if access.is_empty() {
-            continue;
-        }
         let mut path = rule.path.as_os_str().as_bytes().to_vec();
         path.push(0);
         planned.push(PlannedRule { path, access: access.bits() });
@@ -83,10 +81,33 @@ pub fn plan(rules: &[FsRule]) -> LandlockPlan {
     LandlockPlan { handled, file_mask, rules: planned }
 }
 
+/// The running kernel's landlock ABI must be at least ABI_TARGET. Checked
+/// in the parent so an old kernel gets a typed error, not a bare EINVAL.
+pub fn check_abi() -> Result<(), crate::Error> {
+    const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<RulesetAttr>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    if abi < 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(crate::Error::LandlockUnsupported(format!("landlock is not available: {e}")));
+    }
+    if abi < 3 {
+        return Err(crate::Error::LandlockUnsupported(format!("this kernel offers ABI v{abi}")));
+    }
+    Ok(())
+}
+
 /// Child-side: build and enforce the ruleset with syscalls only. Runs even
 /// when `plan.rules` is empty -- an empty ruleset is the default-deny that
-/// makes exec of a non-allowed binary fail.
-pub fn apply(plan: &LandlockPlan) -> std::io::Result<()> {
+/// makes exec of a non-allowed binary fail. `failed_rule` is left at the
+/// index of the rule being added when an error returns.
+pub fn apply(plan: &LandlockPlan, failed_rule: &mut u32) -> std::io::Result<()> {
     let attr = RulesetAttr { handled_access_fs: plan.handled, handled_access_net: 0 };
     let ruleset_fd = unsafe {
         libc::syscall(
@@ -101,7 +122,8 @@ pub fn apply(plan: &LandlockPlan) -> std::io::Result<()> {
     }
     let ruleset_fd = ruleset_fd as libc::c_int;
 
-    for rule in &plan.rules {
+    for (i, rule) in plan.rules.iter().enumerate() {
+        *failed_rule = i as u32;
         let parent_fd =
             unsafe { libc::open(rule.path.as_ptr() as *const libc::c_char, libc::O_PATH | libc::O_CLOEXEC) };
         if parent_fd < 0 {
@@ -142,6 +164,7 @@ pub fn apply(plan: &LandlockPlan) -> std::io::Result<()> {
         }
     }
 
+    *failed_rule = u32::MAX;
     // restrict_self requires NO_NEW_PRIVS; the landlock crate set it for us
     // before, the raw path must set it explicitly.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
