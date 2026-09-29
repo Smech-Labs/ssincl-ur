@@ -91,15 +91,56 @@ pub(crate) fn closure_index(
     Ok(idx)
 }
 
-pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
+/// What every backend starts from: the verified keys, the resolved closure,
+/// its index, and the manifests the sidecars describe.
+struct Prepared {
+    trusted: Vec<PublicKey>,
+    closure: pkg_resolve::Closure,
+    repo_idx: pkg_resolve::RepoIndex,
+    sbom: Vec<(pkg_resolve::PackageId, pkg_format::Manifest)>,
+}
+
+/// Resolve `specs` and print the plan for `named`. `None` under `dry_run`,
+/// which stops before any payload is looked at.
+fn prepare(
+    ctx: &Ctx,
+    specs: &[String],
+    trust_key: &[String],
+    named: &Path,
+    dry_run: bool,
+) -> Result<Option<Prepared>, Error> {
     let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
-    let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(ctx, &heads, &args.closure, &crate::common::repo_labels(ctx))?;
-    print_closure(&closure, ctx, &args.output)?;
-    if args.dry_run {
-        return Ok(());
+    let trusted = parse_keys(trust_key)?;
+    let closure = resolve_closure(ctx, &heads, specs, &crate::common::repo_labels(ctx))?;
+    print_closure(&closure, ctx, named)?;
+    if dry_run {
+        return Ok(None);
     }
     let repo_idx = closure_index(ctx, &heads, &closure)?;
+    // Before compose(), which takes the closure by value; written after it,
+    // so no sidecar describes an artifact that was never produced.
+    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
+    Ok(Some(Prepared { trusted, closure, repo_idx, sbom }))
+}
+
+/// The payload store a backend materializes from, with the closure's fetches
+/// registered. Through the shared seam, not a bare FilesystemStore: that is
+/// what spans every repo in a chain (a closure resolved across Base+Common
+/// has payloads in both) and what consults the staged-blob cache.
+fn closure_store(
+    ctx: &Ctx,
+    prep: &Prepared,
+) -> Result<Box<dyn pkg_install::PayloadStore + Sync>, Error> {
+    let store = payload_store_for(ctx)?;
+    crate::common::progress::expect_closure(&prep.repo_idx, prep.closure.install.iter());
+    Ok(store)
+}
+
+pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
+    let Some(prep) = prepare(ctx, &args.closure, &args.trust_key, &args.output, args.dry_run)?
+    else {
+        return Ok(());
+    };
     // Default the pkg-state DB inside the target root so the produced tree is
     // self-contained (chroot/tar/boot all carry their own package database).
     //
@@ -118,11 +159,8 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
             source: e,
         })?;
     }
-    let store = payload_store_for(ctx)?;
-    crate::common::progress::expect_closure(&repo_idx, closure.install.iter());
-    // Before compose(), which takes the closure by value; written after it,
-    // so no sidecar describes an artifact that was never produced.
-    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
+    let store = closure_store(ctx, &prep)?;
+    let Prepared { trusted, closure, repo_idx, sbom } = prep;
     let composer = compose_fhs::FhsComposer::open_at(&state_root, &args.output, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
     let p = verbose::phase("materialize");
@@ -157,15 +195,10 @@ fn pins(
     licenses: bool,
 ) -> Result<(), Error> {
     use crate::common::offline_pins::{sanitize, PinsFile};
-    let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
-    let trusted = parse_keys(trust_key)?;
-    let closure = resolve_closure(ctx, &heads, specs, &crate::common::repo_labels(ctx))?;
-    print_closure(&closure, ctx, &output)?;
-    if dry_run {
+    let Some(Prepared { trusted, sbom, .. }) = prepare(ctx, specs, trust_key, &output, dry_run)?
+    else {
         return Ok(());
-    }
-    let repo_idx = closure_index(ctx, &heads, &closure)?;
-    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
+    };
     // Nothing is extracted, so this is the only place a signature is checked.
     // A digest list from manifests nobody verified would vouch for bytes an
     // image of the same closure would have refused.
@@ -191,19 +224,12 @@ fn pins(
 }
 
 pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
-    let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
-    let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(ctx, &heads, &args.closure, &crate::common::repo_labels(ctx))?;
-    print_closure(&closure, ctx, &args.output)?;
-    if args.dry_run {
+    let Some(prep) = prepare(ctx, &args.closure, &args.trust_key, &args.output, args.dry_run)?
+    else {
         return Ok(());
-    }
-    let repo_idx = closure_index(ctx, &heads, &closure)?;
-    // Through the shared seam, not a bare FilesystemStore: that is what spans
-    // every repo in a chain (a closure resolved across Base+Common has
-    // payloads in both) and what consults the staged-blob cache.
-    let store = payload_store_for(ctx)?;
-    crate::common::progress::expect_closure(&repo_idx, closure.install.iter());
+    };
+    let store = closure_store(ctx, &prep)?;
+    let Prepared { trusted, closure, repo_idx, sbom } = prep;
     let composer = compose_slice::open(
         &args.output,
         compose_slice::SliceMode::Base,
@@ -211,7 +237,6 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
         &*store,
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
-    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
     let p = verbose::phase("materialize");
     let _out = compose_core::compose(
         composer,
@@ -235,25 +260,18 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
 
 /// The OCI backend with an explicit image spec, so a composition.toml's
 /// `[oci]` table reaches compose-oci instead of every knob being a built-in
-/// default. Same split as [`image_with`] for the disk backend.
+/// default. Same split as [`image_with_format`] for the disk backend.
 pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -> Result<(), Error> {
-    let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
-    let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(ctx, &heads, &args.closure, &crate::common::repo_labels(ctx))?;
-    print_closure(&closure, ctx, &args.output)?;
-    if args.dry_run {
+    let Some(prep) = prepare(ctx, &args.closure, &args.trust_key, &args.output, args.dry_run)?
+    else {
         return Ok(());
-    }
-    let repo_idx = closure_index(ctx, &heads, &closure)?;
+    };
     let layout = match args.layout {
         crate::cli::OciLayout::Merged => compose_oci::OciLayout::Merged,
         crate::cli::OciLayout::PerSlice => compose_oci::OciLayout::PerSlice,
     };
-    // Through the shared seam, not a bare FilesystemStore: that is what spans
-    // every repo in a chain (a closure resolved across Base+Common has
-    // payloads in both) and what consults the staged-blob cache.
-    let store = payload_store_for(ctx)?;
-    crate::common::progress::expect_closure(&repo_idx, closure.install.iter());
+    let store = closure_store(ctx, &prep)?;
+    let Prepared { trusted, closure, repo_idx, sbom } = prep;
     // The layout directory is the artifact, so the tree it is built from
     // cannot be the output path -- the same split the disk backend makes.
     let staging = args.output.with_extension("staging");
@@ -262,7 +280,6 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
     let mut composer = compose_oci::open_at(&staging, &args.output, layout, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
     composer.spec = spec;
-    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
     let p = verbose::phase("materialize");
     let _out = compose_core::compose(
         composer,
@@ -281,20 +298,12 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
 }
 
 pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
-    image_with(ctx, args, compose_disk::DiskImageSpec::default())
+    image_with_format(ctx, args, Default::default(), compose_disk::ImageFormat::Qcow2)
 }
 
 /// The disk backend with an explicit spec, so a composition.toml's `[disk]`
-/// table reaches compose-disk instead of every knob being a built-in default.
-pub fn image_with(
-    ctx: &Ctx,
-    args: ComposeImageArgs,
-    spec: compose_disk::DiskImageSpec,
-) -> Result<(), Error> {
-    image_with_format(ctx, args, spec, compose_disk::ImageFormat::Qcow2)
-}
-
-/// As [`image_with`], in the caller's choice of output format.
+/// table reaches compose-disk instead of every knob being a built-in default,
+/// in the caller's choice of output format.
 ///
 /// Separate rather than a fifth field on `ComposeImageArgs`: the format is a
 /// property of what the operator is going to do with the file, not of the
@@ -305,9 +314,6 @@ pub fn image_with_format(
     mut spec: compose_disk::DiskImageSpec,
     format: compose_disk::ImageFormat,
 ) -> Result<(), Error> {
-    let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
-    let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(ctx, &heads, &args.closure, &crate::common::repo_labels(ctx))?;
     // What the plan says it produces: the device when there is one, since a
     // device target publishes no file at all.
     let named = args
@@ -321,15 +327,12 @@ pub fn image_with_format(
     if args.target.is_some() {
         crate::cmd::sbom::refuse_device_target(&args.sbom, args.licenses)?;
     }
-    print_closure(&closure, ctx, &named)?;
-    if args.dry_run {
-        // Before the device is even looked at. A dry run is the installer's
-        // network pre-flight and its size floor, and it runs while the
-        // operator is still choosing a disk.
+    // A dry run returns before the device is even looked at: it is the
+    // installer's network pre-flight and its size floor, and it runs while the
+    // operator is still choosing a disk.
+    let Some(prep) = prepare(ctx, &args.closure, &args.trust_key, &named, args.dry_run)? else {
         return Ok(());
-    }
-    let repo_idx = closure_index(ctx, &heads, &closure)?;
-    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
+    };
 
     // The device check lives in compose-disk, next to the write; this only
     // reports what it decided. Overrides are named unconditionally -- not at
@@ -375,11 +378,8 @@ pub fn image_with_format(
         clear_staging(&staging)?;
     }
     std::fs::create_dir_all(&staging).map_err(|source| Error::Io { path: staging.clone(), source })?;
-    // Through the shared seam, not a bare FilesystemStore: that is what spans
-    // every repo in a chain (a closure resolved across Base+Common has
-    // payloads in both) and what consults the staged-blob cache.
-    let store = payload_store_for(ctx)?;
-    crate::common::progress::expect_closure(&repo_idx, closure.install.iter());
+    let store = closure_store(ctx, &prep)?;
+    let Prepared { trusted, closure, repo_idx, sbom } = prep;
     let composer = compose_disk::open(spec, &staging, &repo_idx, &*store);
     let p = verbose::phase("materialize");
     let out = compose_core::compose(
@@ -515,11 +515,13 @@ fn oci_spec(
 /// [`staging_for_device`] is, so two installs onto different disks cannot
 /// collide.
 fn install_root_for_device(dev: &Path) -> std::path::PathBuf {
-    let name = dev
-        .file_name()
+    std::path::PathBuf::from("/run").join(format!("pkg-compose-{}.root", device_name(dev)))
+}
+
+fn device_name(dev: &Path) -> String {
+    dev.file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "disk".to_string());
-    std::path::PathBuf::from("/run").join(format!("pkg-compose-{name}.root"))
+        .unwrap_or_else(|| "disk".to_string())
 }
 
 /// Where a device target's closure is materialized before it is imaged.
@@ -528,14 +530,10 @@ fn install_root_for_device(dev: &Path) -> std::path::PathBuf {
 /// -- call it 2.5 GiB for a desktop -- and `/tmp` is tmpfs. Named after the
 /// device so two concurrent installs onto different disks cannot collide.
 fn staging_for_device(dev: &Path) -> std::path::PathBuf {
-    let name = dev
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "disk".to_string());
     std::env::var_os("PKG_COMPOSE_SCRATCH")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("/var/tmp"))
-        .join(format!("pkg-compose-{name}.staging"))
+        .join(format!("pkg-compose-{}.staging", device_name(dev)))
 }
 
 /// A baked seed runs the target's instance-setup against a mounted root, so
