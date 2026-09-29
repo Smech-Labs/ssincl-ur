@@ -149,7 +149,7 @@ fn lock(dir: &Path) -> Option<std::fs::File> {
         .write(true)
         .open(dir.join(".lock"))
         .ok()?;
-    f.lock().ok()?;
+    rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive).ok()?;
     Some(f)
 }
 
