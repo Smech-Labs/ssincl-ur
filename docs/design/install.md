@@ -139,7 +139,7 @@ Two invariants make the flag safe to hand to an operator:
 Plain transactional file layout under `/var/lib/pkg/installed/<name>/`:
 
 - The stripped `.pkg-meta` for each installed package.
-- A small derived path-->-package index in `/var/lib/pkg/index/` (treated as cache; nuke and rebuild on suspicion).
+- A path-->-package index built in memory from `installed/` on every open; nothing about it is persisted.
 
 No DB engine. Greppable, auditable, recoverable by walking the directory.
 

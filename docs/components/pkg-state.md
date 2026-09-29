@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Installed-state file layout and management. Each installed package is represented by its stripped `.pkg-meta` in `/var/lib/pkg/installed/<name>/<subpkg>/`. Transactional renames provide commit semantics without a database engine. A derived path-->-package index lives alongside as a cache.
+Installed-state file layout and management. Each installed package is represented by its stripped `.pkg-meta` in `/var/lib/pkg/installed/<name>/<subpkg>/`. Transactional renames provide commit semantics without a database engine. The path -> package index is built in memory from `installed/` on every open; nothing about it is persisted.
 
 ## Position in architecture
 
@@ -20,15 +20,14 @@ Everything lives under one state root (`/var/lib/pkg/` on a real system):
 ```
 <root>/installed/<name>/<subpkg>/manifest.toml   the stripped .pkg-meta
 <root>/installed.staging/<txn-id>/               a transaction in flight
-<root>/index/                                    derived path -> package cache
 <root>/roots.toml                                explicitly-requested packages
-<root>/.lock                                     store-wide advisory lock
+<root>/.lock                                     store-wide advisory lock, 0600
 ```
 
 `.lock` is not a stale-pid file. It is an `flock(2)` taken for the whole
-life of a `Transaction`, and separately around the crash-recovery scan in
-`State::open` -- see the invariants below. Readers do not take it; they get
-their coherence by reconstruction instead.
+life of a `Transaction`, and separately around the crash-recovery scan and
+load in `State::open` -- see the invariants below. Readers do not take it;
+they get their coherence by reconstruction instead.
 
 ## Public API surface
 
@@ -68,8 +67,9 @@ impl State {
     /// two `State` instances on one root it is the caller's contract.
     pub fn update_roots<T>(&mut self, f: impl FnOnce(&mut Roots) -> T) -> Result<T, Error>;
 
-    /// Fallible: it acquires the store lock, and blocks until any other
-    /// process holding it finishes.
+    /// Fallible: it acquires the store lock, blocking (with a note on
+    /// stderr) until any other process holding it finishes, then recovers
+    /// any orphaned transaction and reloads the installed set from disk.
     pub fn begin_transaction(&mut self) -> Result<Transaction<'_>, Error>;
 }
 
@@ -143,11 +143,12 @@ impl Transaction<'_> {
   interrupted" rather than creating. If it cannot determine whether a
   transaction is in flight (an unreadable staging area, a plan it cannot
   parse) it errors rather than silently falling back to the raw tree.
-  Known and accepted property: a commit that lands while the reader is
-  walking `installed/` can yield the pre-commit state just as the post-commit
-  one becomes true. That is stale but coherent -- still pre- or post-, never
-  partial. Closing it would need a commit generation counter, that is, a new
-  durable write in the commit path, and is deliberately not done.
+  A commit can also start, settle or be retired while the reader is walking
+  `installed/`; the reader stamps the staging area (its ctime plus each
+  transaction's plan and marker) before and after, and takes the read again
+  if the stamp moved, a bounded number of times. A manifest or directory that
+  vanishes mid-walk is a commit in flight and counts as absent: the overlay
+  replays that transaction back to its pre-state either way.
 - **One writer at a time, enforced by the kernel.** A `Transaction` holds an
   exclusive `flock(2)` on `<root>/.lock` for its whole life, and `State::open`
   takes the same lock around its crash-recovery scan. Without it, opening the
@@ -155,7 +156,19 @@ impl Transaction<'_> {
   process's staging directory as crash debris and reap it. `flock` is used
   rather than a pid file because the kernel releases it when the holder dies,
   however it dies -- there is no stale-lock state to reason about, and no
-  window where a live transaction looks abandoned.
+  window where a live transaction looks abandoned. Because `flock` needs only
+  an open fd, the file is created 0600 (an existing looser one is tightened,
+  one owned by another user refused): anyone who can open it can stall every
+  writer. A `State` is a snapshot taken before the lock, so
+  `begin_transaction` recovers orphans and reloads the installed set under
+  it; add/remove checks judge against the store, not the snapshot.
+- **`commit` returning `Err` means pre-commit state**, in-process and on
+  disk: a failure before the `applied` marker, or of the marker write itself,
+  is rolled back inline. If that rollback fails, the transaction directory
+  is left for the next open to recover. A settled transaction directory is
+  retired `plan.toml` first, so a crash part way through the delete leaves
+  nothing recovery could mistake for an interrupted commit. Recovery treats
+  only `ENOENT` as absent; any other stat error stops it.
 - **Transactional commit is `rename(2)` of a manifest file** -- atomic on a
   single filesystem. Deliberately not a rename of the staged *directory*:
   `installed/<name>/<subpkg>/` is not the exclusive property of the id that
@@ -181,7 +194,7 @@ impl Transaction<'_> {
   looks like a dependency to the next orphan sweep. Roots stay independent of
   the manifest transaction: a crash between a commit and a roots write leaves
   only benign skew, which converge reconciles.
-- Path index is a derived cache. Loss -> walk `/var/lib/pkg/installed/` and rebuild. No invariant depends on the index being authoritative.
+- The path index is in memory only, rebuilt by walking `installed/` on every open; nothing about it is written to disk.
 - Stripped `.pkg-meta` is byte-identical to what was published in the repo.
 
 ## Test requirements
@@ -197,7 +210,7 @@ impl Transaction<'_> {
 - **Concurrency:** a second process opening the store while a transaction is
   parked mid-flight must not reap its staging directory, and must block on the
   lock rather than interleave.
-- **Index rebuild:** delete index, rebuild from `/var/lib/pkg/installed/`, verify identical.
+- **Index rebuild:** the index built on open from `installed/` answers `owner_of` for every file of every installed manifest.
 - **Property-based:** random sequences of install/remove preserve invariants (no orphaned files, no dangling owners).
 
 ## Acceptance criteria for MVP
