@@ -83,7 +83,7 @@ pub struct Packages {
 
 /// `[disk]`. Defaults match compose-disk's, so a minimal descriptor composes
 /// the same image the built-in defaults would.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 #[serde(deny_unknown_fields)]
 pub struct DiskTable {
@@ -680,29 +680,7 @@ impl CompositionToml {
 
     /// The `[disk]` table, defaulted when the file omits it.
     pub fn disk_or_default(&self) -> DiskTable {
-        match &self.disk {
-            Some(_) => {
-                // Deserialize again through Default so callers get an owned
-                // value without DiskTable needing Clone.
-                let d = self.disk.as_ref().expect("checked");
-                DiskTable {
-                    size_mib: d.size_mib,
-                    esp_mib: d.esp_mib,
-                    firmware: d.firmware.clone(),
-                    bootloader: d.bootloader.clone(),
-                    filesystem_root: d.filesystem_root.clone(),
-                    overlay_size_mib: d.overlay_size_mib,
-                    esp_label: d.esp_label.clone(),
-                    root_label: d.root_label.clone(),
-                    machine_id: d.machine_id.clone(),
-                    cmdline: d.cmdline.clone(),
-                    seed_mib: d.seed_mib,
-                    format: d.format.clone(),
-                    initrd: d.initrd.clone(),
-                }
-            }
-            None => DiskTable::default(),
-        }
+        self.disk.clone().unwrap_or_default()
     }
 }
 
