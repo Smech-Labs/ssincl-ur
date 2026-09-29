@@ -10,21 +10,31 @@ Single Rust binary that wires the library crates together as a user-facing CLI. 
 
 ## Position in architecture
 
-- **Depends on:** all package-management library crates (pkg-format, pkg-install, pkg-resolve, pkg-gc, pkg-tar, pkg-tuf, pkg-state, compose-* for composition subcommands).
+- **Depends on:** all package-management library crates (pkg-format, pkg-install, pkg-resolve, pkg-tar, pkg-tuf, pkg-state, compose-* for composition subcommands). Removal-safety checks reach pkg-gc through pkg-install.
 - **Depended on by:** end users.
 
-## Subcommand surface (planned)
+## Subcommand surface
+
+Each command's full contract is its man page under [`docs/man/pkg/`](../man/pkg/); the JSON shapes are in `pkg-cli/JSON.md`.
 
 ```
 pkg install <spec>...              # <spec> may be a package or a +set (see below)
 pkg remove <name>...               # <name> may be a package or a +set
+pkg autoremove                     # remove what no selection root reaches
 pkg upgrade [<name>...]
 pkg upgrade --to <pins.toml|image.json>   # converge onto one published build
+pkg check-update [<name>...]       # exit 100 when updates are available, 0 when none
+pkg stage-update [<name>...] [--prune]    # pre-download what upgrade would install
 pkg search <query>                 # names + capabilities (--provides/--requires/--conflicts)
 pkg search --file <path>           # which package ships this path -- repo chain AND installed
 pkg query <name>
 pkg verify <name>
+pkg repair <name>                  # re-lay files verify reports drifted
 pkg info <name>
+pkg license [<spec>]               # declared licenses; --check against [license] policy
+pkg sbom                           # SPDX / CycloneDX of the installed set
+pkg triggers list | run            # the trigger ruleset, or run it now
+pkg completion <shell>
 
 pkg list [--all]                   # the installed set; --all lists what the chain makes current
 pkg list-sets [--all]              # installed sets (selection roots); --all adds the chain's
@@ -33,8 +43,11 @@ pkg set show +<name>               # union members + contributing repo + resolve
 
 pkg repo list [--all]              # configured repos in chain order; --all adds disabled ones
 pkg repo add <base-url>            # fetch anchor, verify, confirm, write the drop-in
-pkg repo remove <name>             # drop the drop-in and its anchor
+pkg repo remove <name>             # drop the drop-in, its anchor and its trust floor
+pkg repo enable | disable <name>
 
+pkg compose --composition <composition.toml>
+pkg compose root   --output <dir>  --closure <spec>...
 pkg compose slice  --output <path> --closure <spec>...
 pkg compose oci    --output <path> --closure <spec>...
 pkg compose image  --output <path> --closure <spec>...
@@ -53,7 +66,9 @@ pkg verify-sig <pkg-meta>
 
 pkg keygen [--force]                       # -> $XDG_CONFIG_HOME/pkg/build.key
 pkg build <recipe-dir> --out <repo-dir>    # local build into a signed local repo
+pkg provenance verify <name|pkg-meta>      # record signed, output bound, inputs intact
 pkg provenance rebuild <name|pkg-meta>     # verifying replay of a published build
+pkg provenance download-sources <name|pkg-meta> --out <dir>
 ```
 
 Output: human-readable by default; `--json` for structured output (machine consumption, CI integrations, pkg-cli embedded in scripts). Tracing goes to stderr under `-v`/`-vv`/`-vvv` (outcome / progress / per-item waterfall) so stdout stays parseable at any level; the contract and the per-command map are in `pkg-cli/VERBOSITY.md`.
@@ -71,7 +86,7 @@ Repos are configured as drop-in TOML files under `/etc/pkg/repos.d`, one per rep
 ```toml
 name     = "Common"
 url      = "http://host:8082/Common"
-tuf_root = "/etc/pkg/tuf/Common/root.json"
+tuf_root = "/etc/pkg/common.root.json"
 priority = 20
 enabled  = true
 consumes = ["Base"]        # fallback only; see below
@@ -85,7 +100,7 @@ The configured repos are ordered into a **chain**, highest precedence first:
 2. **`consumes` in the config file** orders repos that publish no edge.
 3. **`priority`** (descending) orders repos that no edge relates.
 
-A consumed repo can never outrank its consumer, regardless of priority. Dangling edges, cycles, duplicate names, `url` without `tuf_root`, and `url` together with `path` are refused rather than silently ordered.
+A consumed repo can never outrank its consumer, regardless of priority. Dangling edges, cycles, duplicate names, `url` without `tuf_root`, `url` together with `path`, and `path` together with `tuf_root` (a path repo is read unverified, so an anchor there would promise a check that never runs) are refused rather than silently ordered.
 
 ## Managing repos: `pkg repo`
 
@@ -198,7 +213,7 @@ pkg build <recipe-dir> --out <repo-dir> [--with <spec>]... [--trust-key <hex>]..
 - **One build, no reproducibility gate.** The build runs the canonical `pkg-build` phases once. Proving reproduction is the farm's job and `rebuild`'s.
 - **The output is a real repo.** Every subpackage is published into `--out` through repo-server, manifests and TUF metadata signed with the build key; the first build writes `metadata/1.root.json`, and that file is the trust anchor a consumer pins. The repo's provisional pins name the built N-V-R, so the chain resolves it like any other. A second build of the same N-V-R with different bytes is refused, as a published repo must -- bump `release`, or pass `--replace` to retract the old build first.
 - **Using the output means chaining it.** A `repos.d` drop-in with `path = "<repo-dir>"`, above the distro repos and `consumes` the one it builds on, makes `install`, `compose` and `bundle create` resolve through it like any repo -- its payloads read locally, the rest fetched from the chain. A `.pkgtar` of a local build needs no drop-in: `pkg bundle create --from-repo-dir <repo-dir> --output <file>` puts the repo on top of the configured chain for that one command and reads its roots from `<repo-dir>/metadata`. The bundle's own TUF metadata is signed at bundle time with the build key (or `--sign-key`) and lists every manifest the bundle carries, so a bundle spanning the chain installs with its dependencies visible; copying the source repo's `targets.json` instead would leave them unlisted. With no `--closure`, the roots are everything the output repo currently ships -- every pkg-meta its signed `targets.json` lists, every subpkg -- so the unit of "what goes in the bundle" is the repo dir; leaving something out means building into a separate one. **A bundle carries what it names and nothing else**; `--full-closure` adds what those packages need at runtime from the rest of the chain, for a bundle that must install where none of it exists. The default is the other way because handing over a 40 KB package should not ship the distribution's libc behind it. Each root must resolve through the chain to exactly the build `targets.json` signs -- the pkg-meta digest, not the N-V-R, since two repos routinely carry one N-V-R with different bytes -- and is refused by name when the repo is not in the chain or a higher repo shadows it. Dependencies come from the rest of the chain, because a bundle is a closure and the output repo alone cannot supply the libc its packages need.
-- **Scratch lives on disk, not `/tmp`.** Sysroot, source cache and build tree go under `$XDG_CACHE_HOME/pkg/build/<name>-<version>-<release>` unless `--work` names another place. They are removed after a successful build unless `--keep`, and kept after a failed one so it can be inspected.
+- **Scratch lives on disk, not `/tmp`.** Sysroot, source cache and build tree go under `$XDG_CACHE_HOME/pkg/build/<name>-<version>-<release>` unless `--work` names another place. They are removed after a successful build unless `--keep`, and kept after a failed one so it can be inspected. Because removal takes the whole tree, a `--work` directory must not exist, be empty, or be one pkg made (it carries a `.pkg-work` marker); anything else is refused before it is touched.
 
 ## Offline updates
 
@@ -207,7 +222,7 @@ pkg build <recipe-dir> --out <repo-dir> [--with <spec>]... [--trust-key <hex>]..
 - **The pins file carries payload digests, not just N-V-Rs.** Convergence is identity against the pinned artifact's bytes (see "Resolution and convergence" above), so a rebuild at an unchanged N-V-R is real work that a version comparison cannot see.
 - **The delta is decided on payload digest, per package name, and ships every resolved subpkg of a moving name.** Digest alone, because that is the rule `pkg upgrade` converges by: a release bump that reproduced byte-identically is not work, and an N-V-R-aware test would re-ship it on every round trip forever. Goals are one per installed subpkg, never the chain's full subpkg set for a name -- a system does not have the `dev` and `doc` it never asked for, and an upgrade would not install them. A pin names a name, and the receiving side derives the bundle's pin map from the bundle's own contents -- so a half-shipped name would read as a build that sheds the missing subpkg, and the untouched sibling would be removed.
 - **A name the bundle does not carry is untouched, not held.** Absence from a delta means unchanged. This is the one place the held-and-report rule does not apply, and the reason the command exists rather than being `bundle install` plus `upgrade`.
-- **The trust anchors come from the system's own installed state.** A bundle crosses the gap with no TUF transport behind it and `root.json` never travels inside a `.pkgtar`, so the per-manifest signature is the only trust left -- but every installed manifest records the key that signed it (one per repo in practice), so the system already holds those anchors and the ordinary update needs no flag. `--trust-key` is for what genuinely is a new decision: a rotated key, an unfamiliar repo, or a bare system with nothing to learn from. The pins file records the set too, but only so `bundle-create` can predict a refusal while it is still fixable -- the file crosses the same untrusted media as the bundle, so it never confers trust.
+- **The trust anchors come from the system's own installed state, one name at a time.** A bundle crosses the gap with no TUF transport behind it and `root.json` never travels inside a `.pkgtar`, so the per-manifest signature is the only trust left -- but every installed manifest records the key that signed it (one per repo in practice), so the system already holds those anchors and the ordinary update needs no flag. A key is trusted only for the names it already signs here, as online name ownership would have it: Common's key cannot replace Base's glibc through a bundle. A name new to the system is accepted from a key that, in the same bundle, signs names it is trusted for -- a split-out subpackage or a new dependency from the same repo. `--trust-key` is for what genuinely is a new decision: a rotated key, an unfamiliar repo, a key crossing into another repo's names, or a bare system with nothing to learn from; it trusts that key for every name for the run. The pins file records the set too, but only so `bundle-create` can predict a refusal while it is still fixable -- the file crosses the same untrusted media as the bundle, so it never confers trust.
 - **Nothing is extracted to disk.** The bundle's manifests become an index and its blobs a store, both in memory, so an air-gapped system never accumulates superseded N-V-Rs. `pkg bundle install` works the same way -- it installs, it does not leave a repository behind.
 
 ## Installing a bundle: `pkg bundle install`
@@ -217,7 +232,7 @@ A `.pkgtar` arrives as a file and installs onto *this system*, recorded in pkg-s
 - **The bundle is the index and the store.** Its manifests become a `RepoIndex` and its blobs a `PayloadStore`, both in memory; nothing is written to a repository directory. A bundle carries exactly one N-V-R per id by construction, so that index needs no pointer discipline of its own.
 - **What gets installed is the bundle's base names, expanded the usual way.** Every manifest states its `name` and `subpkg` separately, so the names fall out of the bundle itself. Each becomes the runtime content of that name (plus whatever `[install] include_subpkgs` adds), exactly as `pkg install <name>` would: a bundle carrying `hello/bin`, `hello/debug` and forty-six `hello/lang/*` installs `hello/bin` and leaves the rest available but uninstalled.
 - **`--spec <spec>` narrows it** to the given specs, in the grammar of the rest of the CLI (`name`, `name/subpkg`), resolved against the bundle rather than the chain. **`--full-closure` installs every manifest the bundle carries**, debug symbols and translations included -- the "I want all of it" case, symmetrical with `bundle create --full-closure`.
-- **Trust is the per-manifest signature**, checked before anything is planned, against the keys that signed this system's installed packages plus any `--trust-key`; `root.json` never travels in a bundle. The rules and the reasoning are the same as `pkg offline upgrade`, and the code is the same code ([`docs/design/offline-update.md`](../design/offline-update.md), "Trust").
+- **Trust is the per-manifest signature**, checked before anything is planned, against the key that signs that name on this system (or `--trust-key`); `root.json` never travels in a bundle. The rules and the reasoning are the same as `pkg offline upgrade`, and the code is the same code ([`docs/design/offline-update.md`](../design/offline-update.md), "Trust").
 - **The apply path is shared with `install` and `upgrade`** -- same plan, same confirmation gate, same transaction, same triggers, same staged-blob reclaim -- so a bundle install cannot drift into answering those questions differently.
 - **A bundle is not a repository.** If a persistent one is wanted, the bundle's internal layout *is* the repository layout ([`docs/design/format.md`](../design/format.md)), so unpacking the tar into a directory yields one; the client does not write repositories.
 
