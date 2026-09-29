@@ -76,6 +76,13 @@ pub fn interp_beyond_bindirs(idx: &RepoIndex) -> Vec<String> {
 /// makes the canonical walk a no-op, an empty flat layer means the
 /// canonical walk is the sole contributor.
 pub fn load(repo_dir: &Path, facet: Facet) -> Result<RepoIndex, Error> {
+    load_walk(repo_dir, facet, false)
+}
+
+/// Walk the whole tree the way [`load`] does, but for a current set: without
+/// a pointer every build on disk is a candidate, so an unreadable one is an
+/// error rather than a build quietly left out of sole-or-refuse.
+fn load_walk(repo_dir: &Path, facet: Facet, strict: bool) -> Result<RepoIndex, Error> {
     let mut idx = RepoIndex::new();
     if !repo_dir.exists() {
         return Ok(idx);
@@ -83,7 +90,13 @@ pub fn load(repo_dir: &Path, facet: Facet) -> Result<RepoIndex, Error> {
     load_flat(repo_dir, &mut idx, facet)?;
     let pkgs_root = repo_dir.join("pkgs");
     if pkgs_root.is_dir() {
-        load_canonical(&pkgs_root, &mut idx, facet)?;
+        if strict {
+            for m in read_manifests_strict(&pkg_metas_under(&pkgs_root)?, facet)? {
+                idx.insert(m);
+            }
+        } else {
+            load_canonical(&pkgs_root, &mut idx, facet)?;
+        }
     }
     Ok(idx)
 }
@@ -119,7 +132,7 @@ pub fn load_current(repo_dir: &Path, facet: Facet) -> Result<CurrentLoad, Error>
             ambiguous: BTreeMap::new(),
         });
     }
-    let full = load(repo_dir, facet)?;
+    let full = load_walk(repo_dir, facet, true)?;
     let mut index = RepoIndex::new();
     let mut ambiguous: BTreeMap<PackageId, Vec<String>> = BTreeMap::new();
     for id in full.ids() {
@@ -395,10 +408,8 @@ fn load_canonical(pkgs_root: &Path, idx: &mut RepoIndex, facet: Facet) -> Result
     for (path, m) in paths.iter().zip(read_manifests(&paths, facet)) {
         // A single malformed manifest must not brick every command that walks
         // history: a long-superseded ca-trust build with a typo'd homepage
-        // took out the whole local path this way. Skip it with a loud warning
-        // and index the rest -- the current-set path (load_from_pins) never
-        // reads it, so only history walks land here, and a superseded bad
-        // build is exactly what to skip.
+        // took out the whole local path this way. Current-set loads never
+        // come through here, and a superseded bad build is what to skip.
         match m {
             Ok(m) => idx.insert(m),
             Err(e) => {
@@ -914,6 +925,26 @@ mod tests {
             ["1.2.0"],
             "good build indexed, malformed one skipped"
         );
+    }
+
+    #[test]
+    fn a_pointerless_current_load_refuses_a_malformed_build() {
+        // Without a pointer both builds are candidates; skipping the bad one
+        // would make 1.2.0 look sole and install it instead of refusing.
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &fixture("libfoo", "1.2.0"));
+        let bad_dir = tmp.path().join("pkgs/libfoo/bin/1.3.0/1/x86_64");
+        std::fs::create_dir_all(&bad_dir).unwrap();
+        std::fs::write(bad_dir.join("pkg-meta"), b"truncated = ").unwrap();
+        for tiered in [false, true] {
+            let r = if tiered {
+                load_current_tiered(tmp.path(), false, Facet::Full)
+            } else {
+                load_current(tmp.path(), Facet::Full)
+            };
+            let err = r.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(err.contains("pkgs/libfoo/bin/1.3.0/1/x86_64/pkg-meta"), "tiered={tiered}: {err}");
+        }
     }
 
     #[test]
