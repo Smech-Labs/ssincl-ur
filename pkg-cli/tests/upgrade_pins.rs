@@ -516,8 +516,8 @@ fn upgrade_installs_a_new_package_dep_and_its_transitive() {
     assert!(out.contains("+ bar/lib"), "transitive new dep installed: {out}");
 }
 
-/// The requiring package is ALREADY at the pin (no digest change), but a
-/// dependency it declares was never installed. Does a bare upgrade repair it?
+/// A bare upgrade installs a declared dependency that is missing even when
+/// its requirer is already at the pin.
 #[test]
 fn upgrade_when_requirer_is_at_pin_but_dep_missing() {
     let repo = Repo::new();
@@ -538,7 +538,6 @@ fn upgrade_when_requirer_is_at_pin_but_dep_missing() {
     repo.provisional(&[("tool", "1.0", 1), ("foo", "2.0", 1)]);
 
     let out = ok(&repo.upgrade(&[]));
-    // tool is at-pin so it is skipped; is the missing dep noticed?
     assert!(out.contains("+ foo/lib"), "missing dep of an at-pin package: {out}");
 }
 
@@ -549,7 +548,7 @@ fn upgrade_when_requirer_is_at_pin_but_dep_missing() {
 #[test]
 fn the_plan_collapses_runtime_subpkgs_by_default() {
     let repo = Repo::new();
-    for subpkg in ["bin", "data", "lib"] {
+    for subpkg in ["bin", "data", "lib", "dev"] {
         for release in [1, 2] {
             let mut m = at_release("tool", "1.0", release);
             m.package.subpkg = subpkg.into();
@@ -560,16 +559,6 @@ fn the_plan_collapses_runtime_subpkgs_by_default() {
             }
         }
     }
-    // A dev subpkg is not runtime content, so it never folds into the name.
-    for release in [1, 2] {
-        let mut m = at_release("tool", "1.0", release);
-        m.package.subpkg = "dev".into();
-        support::restamp(&mut m);
-        repo.publish(&m);
-        if release == 1 {
-            repo.install(&m);
-        }
-    }
     repo.provisional(&[("tool", "1.0", 2)]);
 
     let stdout = ok(&repo.upgrade_collapsed(&[], &[]));
@@ -577,6 +566,7 @@ fn the_plan_collapses_runtime_subpkgs_by_default() {
         stdout.contains("~ tool      1.0-1 -> 1.0-2  [/bin, /data, /lib]"),
         "{stdout}"
     );
+    // A dev subpkg is not runtime content, so it never folds into the name.
     assert!(stdout.contains("~ tool/dev  1.0-1 -> 1.0-2"), "{stdout}");
     // And the flat list is still one line per subpackage.
     let flat = ok(&repo.upgrade(&[]));
