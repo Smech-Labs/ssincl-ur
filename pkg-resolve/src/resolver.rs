@@ -905,11 +905,6 @@ impl<'a> Session<'a> {
     fn into_closure(self) -> Closure {
         let mut install: Vec<Selected> = Vec::new();
         let mut upgrade: Vec<(Selected, Selected)> = Vec::new();
-        let mut remove: Vec<Selected> = Vec::new();
-
-        for sel in &self.explicit_remove {
-            remove.push(sel.clone());
-        }
 
         for (id, inner) in &self.chosen {
             let installed = self.installed_versions(id);
@@ -958,8 +953,7 @@ impl<'a> Session<'a> {
         }
         install.sort();
         upgrade.sort();
-        remove.sort();
-        Closure { install, remove, upgrade }
+        Closure { install, remove: self.explicit_remove.into_iter().collect(), upgrade }
     }
 }
 
