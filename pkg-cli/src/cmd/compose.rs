@@ -6,7 +6,7 @@ use pkg_sign::PublicKey;
 use crate::cli::{ComposeImageArgs, ComposeOciArgs, ComposeRootArgs, ComposeSliceArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::{
-    collapse, payload_store_for, repo_index_for, sets::expand_set_specs,
+    collapse, payload_store_for, sets::expand_set_specs,
     subpkg::expand_goals, verbose,
 };
 
@@ -95,7 +95,7 @@ pub(crate) fn closure_index(
 }
 
 pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
-    let heads = repo_index_for(ctx, crate::common::repo::Facet::Resolve)?;
+    let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &heads, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx, &args.output)?;

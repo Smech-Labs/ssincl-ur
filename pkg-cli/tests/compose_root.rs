@@ -228,3 +228,27 @@ fn a_second_oci_compose_does_not_inherit_the_first_closure() {
         "the dropped package is still recorded: {installed:?}"
     );
 }
+
+/// A repo with no pointer holding two builds of one name has no current one,
+/// and compose says so rather than composing an image without it.
+#[test]
+fn compose_refuses_a_pointerless_repo_with_two_builds_of_a_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    for version in ["1.0.0", "1.1.0"] {
+        let m = manifest_with_one_file("foo", version, "/usr/bin/foo", version.as_bytes());
+        write_manifest_canonical(&repo_root, &m);
+    }
+    let (pk, _) = pkg_sign::generate();
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .args(["--repo", repo_root.to_str().unwrap(), "compose", "root"])
+        .args(["--output", tmp.path().join("rootfs").to_str().unwrap()])
+        .args(["--closure", "foo", "--trust-key", &pkg_sign::encode_pubkey(&pk), "--dry-run"])
+        .output()
+        .expect("spawn pkg");
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("publishes no current pointer and holds several builds of: foo/"), "{err}");
+}
