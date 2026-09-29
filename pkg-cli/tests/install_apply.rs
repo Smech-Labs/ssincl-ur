@@ -6,7 +6,7 @@ mod support;
 
 use std::path::PathBuf;
 
-use pkg_cli::cli::InstallArgs;
+use pkg_cli::cli::{InstallArgs, RemoveArgs};
 use pkg_cli::cmd::Ctx;
 use support::{build_payload, manifest_with_one_file, write_manifest_canonical, write_payload_canonical};
 
@@ -31,6 +31,7 @@ impl World {
         w.publish("libfoo", "bin", "/usr/share/libfoo/marker");
         w.publish("libfoo", "dev", "/usr/include/libfoo.h");
         w.publish("libbar", "bin", "/usr/share/libbar/marker");
+        w.publish("kmod-foo", "mod", "/usr/lib/modules/6.1/extra/foo.ko");
         w
     }
 
@@ -120,3 +121,44 @@ fn autoremove_takes_exactly_the_orphan_and_its_files() {
     assert!(!w.has("/usr/share/libbar/marker"), "the orphan's file is still on disk");
 }
 
+
+/// A loaded kernel module is a gc blocker: the scratch /proc lists `foo`,
+/// which kmod-foo ships as foo.ko.
+fn load_foo(w: &World) {
+    std::fs::write(w.proc_dir.join("modules"), "foo 16384 0 - Live 0x0000000000000000\n").unwrap();
+}
+
+#[test]
+fn remove_is_refused_by_a_gc_blocker_until_forced() {
+    let w = World::new();
+    w.install(&["kmod-foo"]);
+    load_foo(&w);
+    let remove = |force: bool| {
+        let args = RemoveArgs { names: vec!["kmod-foo".into()], dry_run: false, cascade: false, force };
+        pkg_cli::cmd::remove::run_at(&w.ctx(), args, &w.rootfs, &w.proc_dir)
+    };
+    let e = remove(false).unwrap_err().to_string();
+    assert!(e.contains("removal blocked by") && e.contains("foo"), "{e}");
+    assert_eq!(w.installed(), ["kmod-foo/mod"]);
+    assert!(w.has("/usr/lib/modules/6.1/extra/foo.ko"));
+
+    remove(true).expect("forced");
+    assert!(w.installed().is_empty());
+    assert!(!w.has("/usr/lib/modules/6.1/extra/foo.ko"));
+    assert_eq!(w.roots(), (vec![], vec![]), "the emptied root goes with the package");
+}
+
+#[test]
+fn autoremove_is_refused_by_a_gc_blocker_and_touches_nothing() {
+    let w = World::new();
+    w.install(&["libfoo", "kmod-foo"]);
+    load_foo(&w);
+    let mut roots = pkg_state::Roots::default();
+    roots.add_package("libfoo");
+    let e = pkg_cli::cmd::autoremove::sweep_at(&w.ctx(), &roots, false, false, &w.rootfs, &w.proc_dir)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("orphan removal blocked"), "{e}");
+    assert_eq!(w.installed(), ["kmod-foo/mod", "libfoo/bin"]);
+    assert!(w.has("/usr/lib/modules/6.1/extra/foo.ko"));
+}

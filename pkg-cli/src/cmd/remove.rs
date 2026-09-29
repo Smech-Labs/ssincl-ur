@@ -8,6 +8,17 @@ use crate::cmd::{Ctx, Error};
 use crate::common::{repo, store::FilesystemStore, subpkg::expand_installed, verbose};
 
 pub fn run(ctx: &Ctx, args: RemoveArgs) -> Result<(), Error> {
+    run_at(ctx, args, std::path::Path::new("/"), std::path::Path::new("/proc"))
+}
+
+/// [`run`], landing the transaction under `rootfs`. Tests pass a scratch
+/// directory; the binary always passes `/`.
+pub fn run_at(
+    ctx: &Ctx,
+    args: RemoveArgs,
+    rootfs: &std::path::Path,
+    proc_dir: &std::path::Path,
+) -> Result<(), Error> {
     // A `+name` argument drops a *set root*, not an installed package: its
     // members that no other root reaches become removal candidates on the same
     // converge. A bare name removes the package (every installed subpkg) and
@@ -49,7 +60,7 @@ pub fn run(ctx: &Ctx, args: RemoveArgs) -> Result<(), Error> {
     let removed = if targets.is_empty() {
         BTreeSet::new()
     } else {
-        remove_packages(ctx, &args, &targets)?
+        remove_packages(ctx, &args, &targets, rootfs, proc_dir)?
     };
     let remaining: BTreeSet<PackageId> = installed.difference(&removed).cloned().collect();
     // Every root the removal empties goes, not just the names typed: a
@@ -81,7 +92,7 @@ pub fn run(ctx: &Ctx, args: RemoveArgs) -> Result<(), Error> {
     // same command. A plain package removal deliberately does not prune (that
     // is a separate follow-on), so the sweep runs only when a set root moved.
     if !set_names.is_empty() {
-        super::autoremove::sweep_with(ctx, &effective_roots, args.dry_run, args.force)?;
+        super::autoremove::sweep_at(ctx, &effective_roots, args.dry_run, args.force, rootfs, proc_dir)?;
     }
     Ok(())
 }
@@ -93,6 +104,8 @@ fn remove_packages(
     ctx: &Ctx,
     args: &RemoveArgs,
     names: &[String],
+    rootfs: &std::path::Path,
+    proc_dir: &std::path::Path,
 ) -> Result<BTreeSet<PackageId>, Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let manifests: Vec<(PackageId, Manifest)> = state
@@ -121,9 +134,15 @@ fn remove_packages(
         dir: ctx.payload_dir.clone(),
     };
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
-    let mut engine =
-        pkg_install::open_with_manifests(&ctx.state_root, &repo_idx, &store, &manifests)
-            .map_err(|e| Error::Install(e.to_string()))?;
+    let mut engine = pkg_install::Engine::open_full(
+        &ctx.state_root,
+        &repo_idx,
+        &manifests,
+        &store,
+        rootfs.to_path_buf(),
+        proc_dir.to_path_buf(),
+    )
+    .map_err(|e| Error::Install(e.to_string()))?;
     let p = verbose::phase("resolve + plan");
     let plan = engine
         .plan_with(&goals, pkg_install::PlanOptions { force: args.force })

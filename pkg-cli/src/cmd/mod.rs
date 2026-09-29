@@ -20,7 +20,7 @@ mod list;
 mod offline;
 mod provenance;
 mod query;
-mod remove;
+pub mod remove;
 mod repair;
 mod repo;
 pub mod sbom;
