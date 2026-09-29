@@ -41,7 +41,7 @@ impl PlanEntry {
     // recovery path -- which runs unattended at open() -- must fail
     // closed.
     fn validate(&self, path: &Path) -> Result<(), Error> {
-        check_id(&self.id()).map_err(|why| invalid_data(path, why))
+        check_id(&self.id()).map_err(|why| invalid_data(path, why.to_string()))
     }
 }
 
@@ -121,9 +121,10 @@ impl Plan {
 
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
         let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
-        let s = std::str::from_utf8(&bytes).map_err(|_| invalid_data(path, "plan is not utf-8"))?;
-        let plan: Plan =
-            toml::from_str(s).map_err(|_| invalid_data(path, "plan is not valid toml"))?;
+        let s = std::str::from_utf8(&bytes)
+            .map_err(|e| invalid_data(path, format!("plan is not utf-8: {e}")))?;
+        let plan: Plan = toml::from_str(s)
+            .map_err(|e| invalid_data(path, format!("plan is not valid toml: {e}")))?;
         for entry in plan.adds.iter().chain(plan.removes.iter()) {
             entry.validate(path)?;
         }
@@ -131,7 +132,7 @@ impl Plan {
     }
 }
 
-fn invalid_data(path: &Path, msg: &'static str) -> Error {
+fn invalid_data(path: &Path, msg: String) -> Error {
     Error::io(
         path,
         std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
@@ -217,6 +218,16 @@ mod tests {
             Plan::read(&plan_path).is_err(),
             "traversal variant must reject"
         );
+    }
+
+    // A corrupt plan fails every open, so the error has to say where.
+    #[test]
+    fn read_reports_where_a_plan_is_malformed() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan_path = dir.path().join(PLAN_FILE);
+        std::fs::write(&plan_path, "[[add]]\nname = \"a\"\nsubpkg = \n").unwrap();
+        let err = Plan::read(&plan_path).err().expect("malformed plan");
+        assert!(format!("{err}").contains("line 3"), "{err}");
     }
 
     #[test]
