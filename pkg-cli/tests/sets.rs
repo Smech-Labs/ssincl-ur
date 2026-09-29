@@ -156,6 +156,31 @@ fn list_sets_reports_only_the_installed_sets() {
 }
 
 #[test]
+fn list_sets_reads_a_state_it_cannot_write() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if std::fs::metadata("/proc/self").unwrap().uid() == 0 {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_and_state(tmp.path(), &["demo"]);
+    let lock = state.join(".lock");
+    if lock.exists() {
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "list-sets", "--all",
+    ]);
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("cannot read installed state"));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.lines().any(|l| l.starts_with("+demo") && l.contains("installed")), "{s}");
+}
+
+#[test]
 fn list_sets_all_adds_the_uninstalled_chain_sets() {
     let tmp = tempfile::tempdir().unwrap();
     let (repo, state) = repo_and_state(tmp.path(), &["demo"]);

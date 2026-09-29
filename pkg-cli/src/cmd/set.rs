@@ -99,7 +99,8 @@ impl Installed {
 }
 
 fn installed_state(ctx: &Ctx) -> Result<Installed, Error> {
-    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state =
+        pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let roots: BTreeSet<String> = state.roots().sets().map(str::to_string).collect();
     let packages: BTreeSet<String> = state.list().map(|(id, _)| id.name.clone()).collect();
     let ids: BTreeSet<String> = state.list().map(|(id, _)| id.to_string()).collect();
@@ -138,8 +139,7 @@ fn row(name: &str, merged: &pkg_set::MergedSets, state: Option<&Installed>) -> S
 pub fn list(ctx: &Ctx, args: ListSetsArgs) -> Result<(), Error> {
     // Listing the installed sets IS a state query, so an unreadable state is
     // fatal there. Under --all the chain is the answer and the state only
-    // annotates it, so an unreadable state (the common non-root case) degrades
-    // to "unknown" instead of failing the query.
+    // annotates it, so a missing or corrupt state degrades to "unknown".
     let state = if args.all {
         installed_state(ctx)
             .map_err(|e| eprintln!("warning: cannot read installed state: {e}"))
