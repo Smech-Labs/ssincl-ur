@@ -39,9 +39,16 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         })
         .collect();
     let (goals, repo_idx) = if !pinned.is_empty() {
-        let idx = repo_index_for_history(ctx, crate::common::repo::Facet::Resolve, &pinned)?;
-        let goals = expand_spec_goals(&idx, &specs, &repos, ctx)?;
-        (goals, idx)
+        let cr = repo_index_for_history(ctx, crate::common::repo::Facet::Resolve, &pinned)?;
+        let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;
+        for g in &goals {
+            if let Goal::Install(spec) = g {
+                if !pinned.contains(&spec.id.name) {
+                    refuse_ambiguous(&cr, &spec.id)?;
+                }
+            }
+        }
+        (goals, cr.index)
     } else {
         let cr = current_repo(ctx, crate::common::repo::Facet::Resolve)?;
         let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;

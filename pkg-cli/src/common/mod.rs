@@ -359,14 +359,14 @@ pub fn refuse_ambiguous(cr: &CurrentRepo, id: &pkg_resolve::PackageId) -> Result
 /// old build whose requires only an old dependency satisfies fails to
 /// resolve rather than silently pulling that dependency back too.
 ///
-/// A bare local `--repo` walks its whole tree instead, which is disk, not
-/// network, and is what it always did.
+/// A bare local `--repo` does the same from disk: its current set, plus every
+/// build of `names` on disk, with the current set's ambiguity kept.
 pub fn repo_index_for_history(
     ctx: &Ctx,
     facet: repo::Facet,
     names: &std::collections::BTreeSet<String>,
-) -> Result<pkg_resolve::RepoIndex, Error> {
-    interp_answerable(facet, |f| history_index(ctx, f, names), |idx| vec![idx])
+) -> Result<CurrentRepo, Error> {
+    interp_answerable(facet, |f| history_index(ctx, f, names), |cr| vec![&cr.index])
 }
 
 /// The `-v` outcome detail for a built index: how much it can answer for.
@@ -1379,23 +1379,33 @@ fn history_index(
     ctx: &Ctx,
     facet: repo::Facet,
     names: &std::collections::BTreeSet<String>,
-) -> Result<pkg_resolve::RepoIndex, Error> {
+) -> Result<CurrentRepo, Error> {
     if is_bare_local(ctx) {
-        let p = verbose::phase(format!("repo local {} (full history)", ctx.repo_dir.display()));
-        let idx = repo::load(&ctx.repo_dir, facet)?;
-        p.done_with(index_detail(&idx));
-        return Ok(idx);
+        let p = verbose::phase(format!(
+            "repo local {} (current, plus history of {} name(s))",
+            ctx.repo_dir.display(),
+            names.len()
+        ));
+        let current = repo::load_current(&ctx.repo_dir, facet)?;
+        let mut index = current.index;
+        if !names.is_empty() {
+            let full = repo::load(&ctx.repo_dir, facet)?;
+            for m in full.manifests().filter(|m| names.contains(&m.package.name)) {
+                if index.exact(&pkg_resolve::Selected::from_manifest(m)).is_none() {
+                    index.insert(m.clone());
+                }
+            }
+        }
+        p.done_with(index_detail(&index));
+        return Ok(CurrentRepo { index, ambiguous: current.ambiguous });
     }
     let mut idx = repo_index_uncheck(ctx, facet)?;
-    if names.is_empty() {
-        return Ok(idx);
-    }
     for m in builds_of(ctx, facet, names)? {
         if idx.exact(&pkg_resolve::Selected::from_manifest(&m)).is_none() {
             idx.insert(m);
         }
     }
-    Ok(idx)
+    Ok(CurrentRepo { index: idx, ambiguous: std::collections::BTreeMap::new() })
 }
 
 /// Every build of `names` any repo in the chain has published, current or

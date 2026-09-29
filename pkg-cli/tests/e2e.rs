@@ -202,6 +202,65 @@ fn install_dry_run_emits_plan() {
     assert!(stdout.contains("+ libfoo  1.0.0-1  [/bin]"));
 }
 
+fn install_dry_run(repo: &std::path::Path, state: &std::path::Path, specs: &[&str]) -> std::process::Output {
+    let mut args = vec![
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "--collapse=none", "install", "--dry-run",
+    ];
+    args.extend_from_slice(specs);
+    run(&args)
+}
+
+/// A pinned spec folds in history for its own name only: bar still resolves
+/// at its pointer, not at the highest build on disk.
+#[test]
+fn a_pinned_spec_leaves_its_neighbours_on_the_current_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    for (name, version) in [("foo", "1.2.0"), ("foo", "1.3.0"), ("bar", "1.0.0"), ("bar", "2.0.0")] {
+        support::write_manifest_canonical(&repo, &fixture_manifest(name, version));
+    }
+    let current: Vec<String> = ["pkgs/foo/bin/1.3.0/1/x86_64/pkg-meta", "pkgs/bar/bin/1.0.0/1/x86_64/pkg-meta"]
+        .iter()
+        .map(|k| format!("\"{k}\":{{\"length\":0,\"hashes\":{{}}}}"))
+        .collect();
+    std::fs::create_dir_all(repo.join("metadata")).unwrap();
+    std::fs::write(
+        repo.join("metadata/targets.json"),
+        format!(
+            "{{\"signed\":{{\"_type\":\"targets\",\"spec_version\":\"1.0.0\",\"version\":1,\
+             \"expires\":\"2099-01-01T00:00:00Z\",\"targets\":{{{}}}}},\"signatures\":[]}}",
+            current.join(",")
+        ),
+    )
+    .unwrap();
+
+    let out = install_dry_run(&repo, &state, &["foo=1.2.0", "bar"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("+ foo/bin 1.2.0-1"), "{stdout}");
+    assert!(stdout.contains("+ bar/bin 1.0.0-1"), "{stdout}");
+}
+
+/// Without a pointer a bare name at two builds is refused on the pinned path
+/// too, never maxed.
+#[test]
+fn a_pinned_spec_does_not_unlock_an_ambiguous_neighbour() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    for (name, version) in [("foo", "1.2.0"), ("bar", "1.0.0"), ("bar", "2.0.0")] {
+        support::write_manifest_canonical(&repo, &fixture_manifest(name, version));
+    }
+    let out = install_dry_run(&repo, &state, &["foo=1.2.0", "bar"]);
+    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("bar/bin 2.0.0"));
+}
+
 /// sha256 of the empty byte string -- the fixture file is written empty so the
 /// manifest can carry a real digest without hashing in the test.
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
