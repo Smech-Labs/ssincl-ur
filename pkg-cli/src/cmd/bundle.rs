@@ -149,19 +149,7 @@ pub(crate) fn write_bundle_file(
 pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
     // The keys that signed what this system already runs -- read before the
     // bundle, since a bundle must not get a say in what vouches for it.
-    let known = match pkg_state::open_readonly(&ctx.state_root) {
-        Ok(state) => crate::common::offline_pins::PinsFile::owners_of(state.list().map(|(_, m)| m)),
-        Err(e) => {
-            verbose::log(
-                1,
-                format!(
-                    "trust: no installed state at {}: {e}",
-                    ctx.state_root.display()
-                ),
-            );
-            std::collections::BTreeMap::new()
-        }
-    };
+    let known = crate::common::signers::installed_owners(ctx);
     let trusted = super::offline::bundle_trust_keys(
         &args.trust_key,
         &args.trust_key_file,

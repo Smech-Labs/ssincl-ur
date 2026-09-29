@@ -594,9 +594,7 @@ pub(crate) fn bundle_trust_keys(
         );
         return Ok(BundleTrust { explicit: BTreeSet::new(), owners, no_verify: true });
     }
-    for k in &hex_keys {
-        pkg_sign::decode_pubkey(k).map_err(|e| Error::Offline(format!("trust key {k}: {e}")))?;
-    }
+    crate::common::signers::decode_keys(&hex_keys, Error::Offline)?;
     if hex_keys.is_empty() && owners.is_empty() {
         return Err(Error::InvalidArg(
             "nothing to verify against: this system has no installed packages to \

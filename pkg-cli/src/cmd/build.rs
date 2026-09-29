@@ -404,19 +404,7 @@ fn expand(idx: &RepoIndex, spec: &str, kind: Kind) -> Result<Vec<PackageId>, Str
 /// The keys that signed this system's installed packages, plus any given --
 /// the trust rule of `pkg offline upgrade`.
 fn trusted_keys(ctx: &Ctx, extra: &[String]) -> Result<Vec<PublicKey>, Error> {
-    let from_state = match pkg_state::open_readonly(&ctx.state_root) {
-        Ok(state) => crate::common::offline_pins::PinsFile::keys_of(state.list().map(|(_, m)| m)),
-        Err(e) => {
-            verbose::log(
-                1,
-                format!(
-                    "trust: no installed state at {}: {e}",
-                    ctx.state_root.display()
-                ),
-            );
-            BTreeSet::new()
-        }
-    };
+    let from_state = crate::common::signers::installed_signers(ctx);
     let learned = from_state.len();
     let mut hex: BTreeSet<String> = from_state;
     hex.extend(extra.iter().cloned());
@@ -435,11 +423,7 @@ fn trusted_keys(ctx: &Ctx, extra: &[String]) -> Result<Vec<PublicKey>, Error> {
             extra.len()
         ),
     );
-    hex.iter()
-        .map(|s| {
-            pkg_sign::decode_pubkey(s).map_err(|e| Error::Build(format!("trust key {s}: {e}")))
-        })
-        .collect()
+    crate::common::signers::decode_keys(&hex, Error::Build)
 }
 
 /// Generate `/etc/{passwd,group}` from the sysroot's own `sysusers.d`, as the

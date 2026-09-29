@@ -11,10 +11,7 @@ use crate::common::{
 };
 
 fn parse_keys(hex_keys: &[String]) -> Result<Vec<PublicKey>, Error> {
-    hex_keys
-        .iter()
-        .map(|s| pkg_sign::decode_pubkey(s).map_err(|e| Error::Compose(format!("trust key: {}", e))))
-        .collect()
+    crate::common::signers::decode_keys(hex_keys, Error::Compose)
 }
 
 fn resolve_closure(

@@ -16,6 +16,7 @@ pub mod repo;
 pub mod repos;
 pub mod roots;
 pub mod sets;
+pub mod signers;
 pub mod store;
 pub mod subpkg;
 pub mod triggers;

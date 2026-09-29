@@ -76,14 +76,9 @@ struct Anchor<'a> {
 /// Keys a PATH target's pkg-meta may be signed by: every key an installed
 /// package is signed with, plus `--trust-key`.
 fn trusted_signers(ctx: &Ctx, extra: &[String]) -> Result<BTreeSet<String>, Error> {
-    let mut keys = match pkg_state::open_readonly(&ctx.state_root) {
-        Ok(state) => crate::common::offline_pins::PinsFile::keys_of(state.list().map(|(_, m)| m)),
-        Err(_) => BTreeSet::new(),
-    };
-    for k in extra {
-        pkg_sign::decode_pubkey(k).map_err(|e| prov(format!("--trust-key {k}: {e}")))?;
-        keys.insert(k.clone());
-    }
+    crate::common::signers::decode_keys(extra, Error::Provenance)?;
+    let mut keys = crate::common::signers::installed_signers(ctx);
+    keys.extend(extra.iter().cloned());
     Ok(keys)
 }
 
