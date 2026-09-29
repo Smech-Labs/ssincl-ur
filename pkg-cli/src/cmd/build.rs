@@ -83,7 +83,7 @@ pub fn run(ctx: &Ctx, args: BuildArgs) -> Result<(), Error> {
     let work = args
         .work
         .clone()
-        .unwrap_or_else(|| super::provenance::pkg_cache_base().join("build").join(&nvr));
+        .unwrap_or_else(|| crate::common::cache::base().join("build").join(&nvr));
     verbose::log(
         1,
         format!(
