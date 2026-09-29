@@ -5,22 +5,16 @@
 //! Skip cleanly when unprivileged userns is unavailable, matching the
 //! convention used by tests/launcher.rs and tests/landlock.rs.
 
-use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, Error, FsAccess, FsRule, IdRange, SandboxSpec, SeccompDenyAction, SyscallProfile,
-    UidMap, spawn_command,
+    Command, Error, FsAccess, FsRule, SandboxSpec, SeccompDenyAction, SyscallProfile,
+    spawn_command,
 };
 
-fn root_uidmap() -> UidMap {
-    let uid = unsafe { libc::getuid() };
-    let gid = unsafe { libc::getgid() };
-    UidMap {
-        uid_ranges: vec![IdRange { inside: 0, outside: uid, count: 1 }],
-        gid_ranges: vec![IdRange { inside: 0, outside: gid, count: 1 }],
-    }
-}
+#[macro_use]
+mod common;
+use common::root_uidmap;
 
 fn launchable(profile: SyscallProfile) -> SandboxSpec {
     let mut s = SandboxSpec::deny_all("/tmp");
@@ -33,26 +27,6 @@ fn launchable(profile: SyscallProfile) -> SandboxSpec {
     ];
     s.syscall_allow = profile;
     s
-}
-
-fn userns_available() -> bool {
-    StdCommand::new("/usr/bin/unshare")
-        .args(["--user", "--map-root-user", "/bin/true"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-macro_rules! skip_unless_userns {
-    () => {
-        if !userns_available() {
-            eprintln!("skipping: unprivileged userns not available on this host");
-            return;
-        }
-    };
 }
 
 #[test]

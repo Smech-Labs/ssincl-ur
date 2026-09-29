@@ -7,24 +7,18 @@
 //! 3. survives a sink that errors mid-run without deadlocking the child.
 
 use std::io::Write;
-use std::process::Command as StdCommand;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pkg_sandbox::{
-    Command, FsAccess, FsRule, IdRange, NetMode, SandboxSpec, SyscallProfile, UidMap,
+    Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, UidMap,
     spawn_command_streaming,
 };
 
-fn root_uidmap() -> UidMap {
-    let uid = unsafe { libc::getuid() };
-    let gid = unsafe { libc::getgid() };
-    UidMap {
-        uid_ranges: vec![IdRange { inside: 0, outside: uid, count: 1 }],
-        gid_ranges: vec![IdRange { inside: 0, outside: gid, count: 1 }],
-    }
-}
+#[macro_use]
+mod common;
+use common::{multi_range_uidmap, root_uidmap};
 
 fn shell_spec() -> SandboxSpec {
     let mut s = SandboxSpec::deny_all("/tmp");
@@ -38,26 +32,6 @@ fn shell_spec() -> SandboxSpec {
         FsRule::new("/tmp", FsAccess::RW),
     ];
     s
-}
-
-fn userns_available() -> bool {
-    StdCommand::new("/usr/bin/unshare")
-        .args(["--user", "--map-root-user", "/bin/true"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-macro_rules! skip_unless_userns {
-    () => {
-        if !userns_available() {
-            eprintln!("skipping: unprivileged userns not available on this host");
-            return;
-        }
-    };
 }
 
 /// `Write` sink that hands every chunk to a channel along with the wall-clock
@@ -111,52 +85,6 @@ impl Write for SharedVec {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
-}
-
-fn current_user_name() -> Option<String> {
-    let uid = unsafe { libc::getuid() };
-    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
-    for line in passwd.lines() {
-        let f: Vec<&str> = line.split(':').collect();
-        if f.len() >= 3 && f[2] == uid.to_string() {
-            return Some(f[0].to_string());
-        }
-    }
-    None
-}
-
-fn read_first_subid(path: &str, id: u32, name: Option<&str>) -> Option<(u32, u32)> {
-    for line in std::fs::read_to_string(path).ok()?.lines() {
-        let mut it = line.split(':');
-        let who = it.next()?;
-        let start: u32 = it.next()?.parse().ok()?;
-        let count: u32 = it.next()?.parse().ok()?;
-        if who == id.to_string() || Some(who) == name {
-            return Some((start, count));
-        }
-    }
-    None
-}
-
-/// Two-range uid/gid map mirroring the production build sandbox (uid->0
-/// plus a subuid range). `None` when this host has no subuid entry for the
-/// current user, in which case the multi-range path can't be exercised.
-fn multi_range_uidmap() -> Option<UidMap> {
-    let uid = unsafe { libc::getuid() };
-    let gid = unsafe { libc::getgid() };
-    let name = current_user_name();
-    let (su_start, su_count) = read_first_subid("/etc/subuid", uid, name.as_deref())?;
-    let (sg_start, sg_count) = read_first_subid("/etc/subgid", gid, name.as_deref())?;
-    Some(UidMap {
-        uid_ranges: vec![
-            IdRange { inside: 0, outside: uid, count: 1 },
-            IdRange { inside: 1, outside: su_start, count: su_count },
-        ],
-        gid_ranges: vec![
-            IdRange { inside: 0, outside: gid, count: 1 },
-            IdRange { inside: 1, outside: sg_start, count: sg_count },
-        ],
-    })
 }
 
 fn count_open_fds() -> usize {

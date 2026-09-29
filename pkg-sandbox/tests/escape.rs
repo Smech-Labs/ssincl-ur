@@ -8,21 +8,15 @@
 //! Loopback netns), the kernel-level boundaries -- userns scoping of
 //! CAP_*, init-userns DAC checks, netns isolation -- still hold.
 
-use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, FsAccess, FsRule, IdRange, NetMode, SandboxSpec, SyscallProfile, UidMap, spawn_command,
+    Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command,
 };
 
-fn root_uidmap() -> UidMap {
-    let uid = unsafe { libc::getuid() };
-    let gid = unsafe { libc::getgid() };
-    UidMap {
-        uid_ranges: vec![IdRange { inside: 0, outside: uid, count: 1 }],
-        gid_ranges: vec![IdRange { inside: 0, outside: gid, count: 1 }],
-    }
-}
+#[macro_use]
+mod common;
+use common::root_uidmap;
 
 fn build_spec() -> SandboxSpec {
     let mut s = SandboxSpec::deny_all("/tmp");
@@ -37,26 +31,6 @@ fn build_spec() -> SandboxSpec {
         FsRule::new("/tmp", FsAccess::RW),
     ];
     s
-}
-
-fn userns_available() -> bool {
-    StdCommand::new("/usr/bin/unshare")
-        .args(["--user", "--map-root-user", "/bin/true"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-macro_rules! skip_unless_userns {
-    () => {
-        if !userns_available() {
-            eprintln!("skipping: unprivileged userns not available on this host");
-            return;
-        }
-    };
 }
 
 #[test]
@@ -311,7 +285,7 @@ fn setsid_detached_descendant_dies_when_pid1_exits() {
 
 #[cfg(target_arch = "x86_64")]
 fn probe_dangerous_syscall_must_die(name: &str) {
-    if !userns_available() {
+    if !common::userns_available() {
         eprintln!("skipping {name}: unprivileged userns not available");
         return;
     }
@@ -357,7 +331,7 @@ fn probe_dangerous_syscall_must_die(name: &str) {
 
 #[cfg(target_arch = "x86_64")]
 fn probe_allowed_syscall_must_survive(name: &str) {
-    if !userns_available() {
+    if !common::userns_available() {
         eprintln!("skipping {name}: unprivileged userns not available");
         return;
     }

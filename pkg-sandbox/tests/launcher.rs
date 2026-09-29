@@ -5,30 +5,16 @@
 //! the property under test is unreachable.
 
 use std::path::PathBuf;
-use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use pkg_sandbox::{
     Command, Error, FsAccess, FsRule, IdRange, NetMode, Output, SandboxSpec, SyscallProfile,
-    UidMap, spawn_command,
+    spawn_command,
 };
 
-fn root_uidmap() -> UidMap {
-    let uid = unsafe { libc::getuid() };
-    let gid = unsafe { libc::getgid() };
-    UidMap {
-        uid_ranges: vec![IdRange {
-            inside: 0,
-            outside: uid,
-            count: 1,
-        }],
-        gid_ranges: vec![IdRange {
-            inside: 0,
-            outside: gid,
-            count: 1,
-        }],
-    }
-}
+#[macro_use]
+mod common;
+use common::{multi_range_uidmap, root_uidmap};
 
 fn launchable(working_dir: &str) -> SandboxSpec {
     let mut s = SandboxSpec::deny_all(working_dir);
@@ -42,26 +28,6 @@ fn launchable(working_dir: &str) -> SandboxSpec {
         FsRule::new("/etc/ld.so.cache", FsAccess::RO),
     ];
     s
-}
-
-fn userns_available() -> bool {
-    StdCommand::new("/usr/bin/unshare")
-        .args(["--user", "--map-root-user", "/bin/true"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-macro_rules! skip_unless_userns {
-    () => {
-        if !userns_available() {
-            eprintln!("skipping: unprivileged userns not available on this host");
-            return;
-        }
-    };
 }
 
 #[test]
@@ -180,58 +146,17 @@ fn invalid_spec_is_rejected_before_any_fork() {
         .expect("expected RelativePath validation error");
 }
 
-/// Returns the operator's subordinate uid range start + count from
-/// /etc/subuid (the line `<user>:<start>:<count>`). Returns None
-/// when the user isn't listed -- in that case multi-range tests
-/// skip rather than fail (the host hasn't been configured for
-/// rootless containers / userns sub-allocation).
-fn read_subuid_for_self() -> Option<(u32, u32)> {
-    let uid = unsafe { libc::getuid() };
-    let user = unsafe {
-        let pw = libc::getpwuid(uid);
-        if pw.is_null() {
-            return None;
-        }
-        let name_ptr = (*pw).pw_name;
-        if name_ptr.is_null() {
-            return None;
-        }
-        std::ffi::CStr::from_ptr(name_ptr)
-            .to_str()
-            .ok()?
-            .to_string()
-    };
-    let text = std::fs::read_to_string("/etc/subuid").ok()?;
-    for line in text.lines() {
-        let mut parts = line.splitn(3, ':');
-        let name = parts.next()?;
-        if name != user {
-            continue;
-        }
-        let start: u32 = parts.next()?.parse().ok()?;
-        let count: u32 = parts.next()?.parse().ok()?;
-        return Some((start, count));
-    }
-    None
-}
-
-fn newuidmap_present() -> bool {
-    std::path::Path::new("/usr/bin/newuidmap").is_file()
-        && std::path::Path::new("/usr/bin/newgidmap").is_file()
-}
-
-macro_rules! skip_unless_subuid {
-    () => {
+macro_rules! multi_range_or_skip {
+    () => {{
         skip_unless_userns!();
-        if !newuidmap_present() {
-            eprintln!("skipping: /usr/bin/newuidmap or newgidmap missing");
-            return;
+        match multi_range_uidmap() {
+            Some(m) => m,
+            None => {
+                eprintln!("skipping: newuidmap/newgidmap or a subuid/subgid entry is missing");
+                return;
+            }
         }
-        if read_subuid_for_self().is_none() {
-            eprintln!("skipping: caller has no entry in /etc/subuid");
-            return;
-        }
-    };
+    }};
 }
 
 #[test]
@@ -247,7 +172,7 @@ fn a_refusing_idmap_helper_errors_instead_of_hanging() {
     // Ask for a subuid range no unprivileged caller owns, so newuidmap
     // refuses on every host, and require an answer within the deadline.
     skip_unless_userns!();
-    if !newuidmap_present() {
+    if !common::newuidmap_present() {
         eprintln!("skipping: /usr/bin/newuidmap or newgidmap missing");
         return;
     }
@@ -272,38 +197,9 @@ fn a_refusing_idmap_helper_errors_instead_of_hanging() {
 
 #[test]
 fn multi_range_uid_map_succeeds_via_newuidmap() {
-    skip_unless_subuid!();
-    let (sub_start, sub_count) = read_subuid_for_self().unwrap();
-    let uid = unsafe { libc::getuid() };
-    let gid = unsafe { libc::getgid() };
-    // /etc/subgid may have a different range than /etc/subuid;
-    // in practice they match on standard distro layouts and the
-    // helper will reject mismatches with a clear error.
+    let uid_map = multi_range_or_skip!();
     let mut spec = launchable("/tmp");
-    spec.uid_map.uid_ranges = vec![
-        IdRange {
-            inside: 0,
-            outside: uid,
-            count: 1,
-        },
-        IdRange {
-            inside: 1,
-            outside: sub_start,
-            count: sub_count,
-        },
-    ];
-    spec.uid_map.gid_ranges = vec![
-        IdRange {
-            inside: 0,
-            outside: gid,
-            count: 1,
-        },
-        IdRange {
-            inside: 1,
-            outside: sub_start,
-            count: sub_count,
-        },
-    ];
+    spec.uid_map = uid_map;
     let cmd = Command::new("/bin/true");
     let o: Output = spawn_command(spec, cmd).unwrap();
     assert!(
@@ -319,36 +215,10 @@ fn multi_range_proc_uid_map_lists_both_ranges() {
     // Stronger property than just exit-0: verify the kernel actually
     // wrote a 2-range uid_map for the child by reading
     // /proc/self/uid_map from inside the sandbox.
-    skip_unless_subuid!();
-    let (sub_start, sub_count) = read_subuid_for_self().unwrap();
-    let uid = unsafe { libc::getuid() };
-    let gid = unsafe { libc::getgid() };
+    let uid_map = multi_range_or_skip!();
     let mut spec = launchable("/tmp");
     spec.syscall_allow = SyscallProfile::Build;
-    spec.uid_map.uid_ranges = vec![
-        IdRange {
-            inside: 0,
-            outside: uid,
-            count: 1,
-        },
-        IdRange {
-            inside: 1,
-            outside: sub_start,
-            count: sub_count,
-        },
-    ];
-    spec.uid_map.gid_ranges = vec![
-        IdRange {
-            inside: 0,
-            outside: gid,
-            count: 1,
-        },
-        IdRange {
-            inside: 1,
-            outside: sub_start,
-            count: sub_count,
-        },
-    ];
+    spec.uid_map = uid_map;
     spec.fs_allow.push(FsRule::new("/proc", FsAccess::RO));
     let cmd = Command::new("/bin/cat").arg("/proc/self/uid_map");
     let o: Output = spawn_command(spec, cmd).unwrap();

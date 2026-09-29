@@ -9,29 +9,15 @@
 //! prints a skip message rather than failing CI on hosts where the
 //! property under test is unreachable.
 
-use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, FsAccess, FsRule, IdRange, SandboxSpec, UidMap, spawn_command,
+    Command, FsAccess, FsRule, SandboxSpec, spawn_command,
 };
 
-fn root_uidmap() -> UidMap {
-    let uid = unsafe { libc::getuid() };
-    let gid = unsafe { libc::getgid() };
-    UidMap {
-        uid_ranges: vec![IdRange {
-            inside: 0,
-            outside: uid,
-            count: 1,
-        }],
-        gid_ranges: vec![IdRange {
-            inside: 0,
-            outside: gid,
-            count: 1,
-        }],
-    }
-}
+#[macro_use]
+mod common;
+use common::root_uidmap;
 
 fn basic_allow() -> Vec<FsRule> {
     // Enough for a dynamically-linked Fedora binary to exec and load
@@ -48,26 +34,6 @@ fn launchable_with_allow(working_dir: &str, fs_allow: Vec<FsRule>) -> SandboxSpe
     s.timeout = Duration::from_secs(10);
     s.fs_allow = fs_allow;
     s
-}
-
-fn userns_available() -> bool {
-    StdCommand::new("/usr/bin/unshare")
-        .args(["--user", "--map-root-user", "/bin/true"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-macro_rules! skip_unless_userns {
-    () => {
-        if !userns_available() {
-            eprintln!("skipping: unprivileged userns not available on this host");
-            return;
-        }
-    };
 }
 
 #[test]

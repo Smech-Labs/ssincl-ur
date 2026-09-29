@@ -12,20 +12,9 @@ use pkg_sandbox::{
     UidMap,
 };
 
-fn root_uidmap() -> UidMap {
-    UidMap {
-        uid_ranges: vec![IdRange {
-            inside: 0,
-            outside: 1000,
-            count: 1,
-        }],
-        gid_ranges: vec![IdRange {
-            inside: 0,
-            outside: 1000,
-            count: 1,
-        }],
-    }
-}
+#[macro_use]
+mod common;
+use common::root_uidmap;
 
 fn launchable() -> SandboxSpec {
     let mut s = SandboxSpec::deny_all("/work");
