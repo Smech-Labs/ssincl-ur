@@ -176,10 +176,7 @@ impl World {
         let out = self.pkg(&["upgrade", "--dry-run", "--json"]);
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        // Held packages print their own compact object ahead of the plan, so
-        // stdout can carry two JSON documents. The plan is the pretty one.
-        let start = text.find("{\n").expect("no plan object on stdout");
-        (serde_json::from_str(&text[start..]).unwrap(), text)
+        (serde_json::from_str(&text).unwrap(), text)
     }
 }
 
@@ -212,7 +209,8 @@ fn upgrade_on_the_full_chain_is_a_no_op() {
     let (plan, text) = w.upgrade_plan();
     assert!(ids(&plan["upgrade"]).is_empty(), "{text}");
     assert!(ids(&plan["remove"]).is_empty(), "{text}");
-    assert!(!text.contains("held"), "{text}");
+    assert_eq!(plan["orphaned"], serde_json::json!([]), "{text}");
+    assert_eq!(plan["held_roots"], serde_json::json!([]), "{text}");
 }
 
 #[test]
