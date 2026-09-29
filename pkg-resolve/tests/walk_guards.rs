@@ -116,3 +116,66 @@ fn a_blocked_provider_falls_through_to_another_name() {
     assert_eq!(closure.install.len(), 1, "{closure:?}");
     assert_eq!(closure.install[0].id, id("compat", "lib"));
 }
+
+fn needs_pkg(name: &str, version: &str, dep: &str) -> Manifest {
+    let mut m = simple(name, "bin", version);
+    m.deps.requires.insert(Capability::package(dep), String::new());
+    m
+}
+
+fn assert_removal_blocked(err: &ResolutionError, removed: &str, dependent: &str) {
+    match err {
+        ResolutionError::DependentBlocksRemoval { being_removed, dependent: d, .. } => {
+            assert_eq!(being_removed.to_string(), removed);
+            assert_eq!(d.to_string(), dependent);
+        }
+        other => panic!("expected DependentBlocksRemoval, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_removed_id_is_not_repicked_from_the_same_build_in_the_repo() {
+    let state = StateView::from_manifests([simple("foo", "lib", "1"), needs_pkg("bar", "1", "foo/lib")]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "lib", "1"));
+    repo.insert(needs_pkg("bar", "1", "foo/lib"));
+    let goals = [Goal::Remove(id("foo", "lib")), converge(&needs_pkg("bar", "1", "foo/lib"))];
+    let err = Resolver::from_both(&repo, &state).resolve(&goals).unwrap_err();
+    assert_removal_blocked(&err, "foo/lib", "bar/bin");
+}
+
+#[test]
+fn a_removed_id_is_not_upgraded_to_a_newer_build_in_the_repo() {
+    let state = StateView::from_manifests([simple("foo", "lib", "1"), needs_pkg("bar", "1", "foo/lib")]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "lib", "2"));
+    repo.insert(needs_pkg("bar", "1", "foo/lib"));
+    let goals = [Goal::Remove(id("foo", "lib")), converge(&needs_pkg("bar", "1", "foo/lib"))];
+    let err = Resolver::from_both(&repo, &state).resolve(&goals).unwrap_err();
+    assert_removal_blocked(&err, "foo/lib", "bar/bin");
+}
+
+#[test]
+fn a_removed_soname_provider_is_not_repicked_for_a_new_consumer() {
+    let state = StateView::from_manifests([lib("openssl", "3.5", "libssl.so.3")]);
+    let mut repo = RepoIndex::new();
+    repo.insert(lib("openssl", "3.5", "libssl.so.3"));
+    repo.insert(bin("curl", "8", "libssl.so.3"));
+    let goals = [Goal::Remove(id("openssl", "lib")), Goal::Install(PackageSpec::any(id("curl", "bin")))];
+    let err = Resolver::from_both(&repo, &state).resolve(&goals).unwrap_err();
+    assert_removal_blocked(&err, "openssl/lib", "curl/bin");
+}
+
+#[test]
+fn forced_removal_wins_over_the_walk_and_is_reported_once() {
+    let state = StateView::from_manifests([simple("foo", "lib", "1"), needs_pkg("bar", "1", "foo/lib")]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "lib", "1"));
+    repo.insert(needs_pkg("bar", "1", "foo/lib"));
+    let goals = [Goal::Remove(id("foo", "lib")), converge(&needs_pkg("bar", "1", "foo/lib"))];
+    let (closure, relaxed) = Resolver::from_both(&repo, &state).resolve_forced(&goals).unwrap();
+    assert_eq!(closure.remove.len(), 1, "{closure:?}");
+    assert!(closure.install.is_empty() && closure.upgrade.is_empty(), "{closure:?}");
+    assert_eq!(relaxed.len(), 1, "{relaxed:?}");
+    assert_removal_blocked(&relaxed[0], "foo/lib", "bar/bin");
+}

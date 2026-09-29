@@ -361,7 +361,10 @@ impl<'a> Session<'a> {
     /// goal strict under `--force`.
     fn relax_or_fail(&mut self, err: ResolutionError) -> Result<(), ResolutionError> {
         if self.relax && err.is_relaxable() {
-            self.relaxed.push(err);
+            // The walk and check_dependents can both refuse the same removal.
+            if !self.relaxed.contains(&err) {
+                self.relaxed.push(err);
+            }
             return Ok(());
         }
         Err(err)
@@ -423,6 +426,14 @@ impl<'a> Session<'a> {
 
     fn is_removed(&self, m: &Manifest) -> bool {
         self.explicit_remove.contains(&Selected::from_manifest(m))
+    }
+
+    fn removal_blocks(&self, id: PackageId, w: &DepWork) -> ResolutionError {
+        ResolutionError::DependentBlocksRemoval {
+            being_removed: id,
+            dependent: w.requirer.clone(),
+            requirement: format!("{} {}", w.key, w.constraint),
+        }
     }
 
     fn id_fully_removed(&self, id: &PackageId) -> bool {
@@ -637,40 +648,44 @@ impl<'a> Session<'a> {
                 },
             })));
         }
-        if !self.id_fully_removed(&id) {
-            let installed = self.installed_versions(&id);
-            // Pick the highest matching version, not the first in
-            // iteration order. State's Vec<&Manifest> is insert-
-            // ordered, so first-fit made the resolver's closure
-            // depend on the caller's manifest-load sequence -- two
-            // runs with the same goals and same final state could
-            // produce different closures depending only on which
-            // manifest was opened first. The workspace-wide
-            // reproducibility invariant forbids that. Highest
-            // matching mirrors what pick_candidate does on repo
-            // candidates, so the two sides agree on policy.
-            let best_installed = installed
-                .iter()
-                .filter(|m| !self.is_removed(m) && constraint.matches(&m.package.version))
-                .max_by(|a, b| nvr_cmp(a, b));
-            if let Some(m) = best_installed {
-                let sel = Selected::from_manifest(m);
-                if !self.chosen_contains(&sel) {
-                    self.chosen_insert(sel, m);
-                    self.enqueue_requires(m);
-                }
-                return Ok(());
+        if self.id_fully_removed(&id) {
+            return Err(self.removal_blocks(id, w));
+        }
+        let installed = self.installed_versions(&id);
+        // Pick the highest matching version, not the first in
+        // iteration order. State's Vec<&Manifest> is insert-
+        // ordered, so first-fit made the resolver's closure
+        // depend on the caller's manifest-load sequence -- two
+        // runs with the same goals and same final state could
+        // produce different closures depending only on which
+        // manifest was opened first. The workspace-wide
+        // reproducibility invariant forbids that. Highest
+        // matching mirrors what pick_candidate does on repo
+        // candidates, so the two sides agree on policy.
+        let best_installed = installed
+            .iter()
+            .filter(|m| !self.is_removed(m) && constraint.matches(&m.package.version))
+            .max_by(|a, b| nvr_cmp(a, b));
+        if let Some(m) = best_installed {
+            let sel = Selected::from_manifest(m);
+            if !self.chosen_contains(&sel) {
+                self.chosen_insert(sel, m);
+                self.enqueue_requires(m);
             }
-            if installed.first().is_some_and(|m| !m.multi_installable.enabled)
-                && self.holds.contains(&id)
-            {
-                return Err(self.hold_violated(&id));
-            }
+            return Ok(());
+        }
+        if installed.first().is_some_and(|m| !m.multi_installable.enabled)
+            && self.holds.contains(&id)
+        {
+            return Err(self.hold_violated(&id));
         }
         let candidate = match self.pick_candidate(&id, constraint) {
             Ok(c) => c,
             Err(e) => return Err(promote_to_requirer(e, &w.requirer, &w.key.to_string())),
         };
+        if self.is_removed(candidate) {
+            return Err(self.removal_blocks(id, w));
+        }
         let sel = Selected::from_manifest(candidate);
         self.chosen_insert(sel, candidate);
         self.enqueue_requires(candidate);
@@ -704,7 +719,7 @@ impl<'a> Session<'a> {
         // highest, not first: state order is insert order
         let from_state = self
             .initial_manifests()
-            .filter(|m| provides(m, &w.key, constraint) && !self.is_removed(m))
+            .filter(|m| provides(m, &w.key, constraint))
             .filter(&mut usable)
             .max_by(|a, b| nvr_cmp(a, b));
         let chosen = from_state.or_else(|| {
@@ -730,9 +745,9 @@ impl<'a> Session<'a> {
         }))
     }
 
-    /// Why a provider the walk found may not join the closure: it would be
-    /// a second build of a single-installable id already chosen, or it would
-    /// replace a held instance.
+    /// Why a provider the walk found may not join the closure: it is being
+    /// removed, it would be a second build of a single-installable id
+    /// already chosen, or it would replace a held instance.
     fn refusal(
         &self,
         w: &DepWork,
@@ -740,10 +755,13 @@ impl<'a> Session<'a> {
         constraint: &VersionConstraint,
         m: &Manifest,
     ) -> Option<ResolutionError> {
+        let id = PackageId::from_manifest(m);
+        if self.is_removed(m) || self.id_fully_removed(&id) {
+            return Some(self.removal_blocks(id, w));
+        }
         if m.multi_installable.enabled {
             return None;
         }
-        let id = PackageId::from_manifest(m);
         let installed = self.installed_versions(&id);
         if self.holds.contains(&id)
             && !installed.is_empty()
@@ -1078,11 +1096,13 @@ fn requirement_satisfied(
 }
 
 /// Which refusal explains an unplaceable provider best: a hold is a
-/// standing operator instruction and outranks a version clash.
+/// standing operator instruction, and an explicit removal outranks a
+/// version clash.
 fn refusal_rank(e: &ResolutionError) -> u8 {
     match e {
         ResolutionError::HoldViolated { .. } => 0,
-        _ => 1,
+        ResolutionError::DependentBlocksRemoval { .. } => 1,
+        _ => 2,
     }
 }
 
