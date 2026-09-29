@@ -732,9 +732,10 @@ Plan output before composition runs (always emitted under `--json`):
 }
 ```
 
-`--dry-run` stops here. Without it, the actual compose runs and surfaces
-errors via the error envelope on failure; the success-side result envelope
-is TBD pending compose-{oci,disk} implementation.
+`--dry-run` stops here. Without it the compose runs, and the plan document
+is the whole of stdout: success is exit 0 with the artifact (and any
+`--sbom` / `--licenses` sidecars beside it) written, failure is the error
+envelope.
 
 ## `pkg bundle create`
 
