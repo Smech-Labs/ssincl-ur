@@ -143,6 +143,26 @@ pub fn compile(
         arch,
     )?);
 
+    // Terminal ioctls that act beyond the sandbox's own fds: TIOCSTI pushes
+    // input into a tty (keystroke injection into whatever reads it next),
+    // TIOCLINUX drives the virtual console. The kernel takes cmd as an
+    // unsigned int, so the low 32 bits are what it acts on.
+    let tty_rules = [libc::TIOCSTI, libc::TIOCLINUX]
+        .iter()
+        .map(|&cmd| {
+            let cond =
+                SeccompCondition::new(1, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, cmd as _)
+                    .map_err(compile_err)?;
+            SeccompRule::new(vec![cond]).map_err(compile_err)
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    layers.push(layer(
+        [(libc::SYS_ioctl, tty_rules)].into(),
+        SeccompAction::Allow,
+        errno(libc::EPERM),
+        arch,
+    )?);
+
     // Gap layer: allow the allowlist, apply the gap action to everything else.
     let mut gap = layer(allow, gap_action, SeccompAction::Allow, arch)?;
     tag_trap_data(&mut gap, GAP_TRAP_TAG);
@@ -927,11 +947,11 @@ mod tests {
         let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Fatal).unwrap();
         assert_eq!(
             layers.len(),
-            4,
-            "expected deny, clone, clone3 and gap layers"
+            5,
+            "expected deny, clone, clone3, tty ioctl and gap layers"
         );
         let deny = rets(&layers[0]);
-        let gap = rets(&layers[3]);
+        let gap = rets(&layers[4]);
         assert!(
             deny.iter().any(|k| k & ACTION_MASK == RET_KILL_PROCESS),
             "deny layer must KILL_PROCESS the denylist",
@@ -960,11 +980,11 @@ mod tests {
         let layers = compile(&SyscallProfile::Build, SeccompDenyAction::SoftGap).unwrap();
         assert_eq!(
             layers.len(),
-            4,
-            "expected deny, clone, clone3 and gap layers"
+            5,
+            "expected deny, clone, clone3, tty ioctl and gap layers"
         );
         let deny = rets(&layers[0]);
-        let gap = rets(&layers[3]);
+        let gap = rets(&layers[4]);
         assert!(
             deny.iter().any(|k| k & ACTION_MASK == RET_KILL_PROCESS),
             "SoftGap must keep the dangerous deny set on KILL_PROCESS",
@@ -990,8 +1010,8 @@ mod tests {
         let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Errno).unwrap();
         assert_eq!(
             layers.len(),
-            4,
-            "expected deny, clone, clone3 and gap layers"
+            5,
+            "expected deny, clone, clone3, tty ioctl and gap layers"
         );
         let enosys = RET_ERRNO | (DENY_ERRNO & DATA_MASK);
         for layer in &layers {
@@ -1000,7 +1020,7 @@ mod tests {
                 "Errno must not TRAP -- no coredump anywhere",
             );
         }
-        for layer in [&layers[0], &layers[3]] {
+        for layer in [&layers[0], &layers[4]] {
             assert!(
                 rets(layer).contains(&enosys),
                 "deny and gap must return ENOSYS for the syscalls they block",
@@ -1092,5 +1112,16 @@ mod tests {
         assert!(rets(&layers[1]).contains(&eperm));
         assert!(rets(&layers[2]).contains(&enosys));
         assert!(!CLONE_NS_FLAGS.contains(&(libc::CLONE_NEWTIME as u64)));
+    }
+
+    #[test]
+    fn terminal_injection_ioctls_get_eperm() {
+        let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Fatal).unwrap();
+        let eperm = RET_ERRNO | (libc::EPERM as u32 & DATA_MASK);
+        assert!(rets(&layers[3]).contains(&eperm));
+        let ks: Vec<u32> = layers[3].iter().map(|i| i.k).collect();
+        for cmd in [libc::TIOCSTI, libc::TIOCLINUX] {
+            assert!(ks.contains(&(cmd as u32)), "no comparison against {cmd:#x}");
+        }
     }
 }

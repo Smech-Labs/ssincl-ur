@@ -122,6 +122,22 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
 
+    // Terminal ioctls that reach past the sandbox: TIOCSTI pushes input
+    // into a tty, TIOCLINUX drives the virtual console. Issued on stdout (a
+    // pipe): the kernel answers ENOTTY, a filter EPERM.
+    if syscall == "tiocsti" || syscall == "tioclinux" {
+        let cmd = if syscall == "tiocsti" {
+            libc::TIOCSTI
+        } else {
+            libc::TIOCLINUX
+        };
+        let byte = 0u8;
+        let ret = unsafe { libc::ioctl(1, cmd, &byte) };
+        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        println!("probe_returned ret={ret} errno={errno}");
+        return std::process::ExitCode::SUCCESS;
+    }
+
     let nr: libc::c_long = match syscall.as_str() {
         "kexec_load" => libc::SYS_kexec_load,
         "reboot" => libc::SYS_reboot,

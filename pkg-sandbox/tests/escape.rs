@@ -559,6 +559,83 @@ fn a_no_pivot_sandbox_sees_only_the_granted_part_of_host_tmp() {
 }
 
 #[cfg(target_arch = "x86_64")]
+#[test]
+fn terminal_injection_ioctls_are_refused() {
+    // TIOCSTI types into the terminal it targets (bubblewrap CVE-2017-5226);
+    // hosts with dev.tty.legacy_tiocsti=1 still honour it.
+    skip_unless_userns!();
+    for name in ["tiocsti", "tioclinux"] {
+        let out = probe_returns(name);
+        assert!(
+            out.contains(&format!("ret=-1 errno={}", libc::EPERM)),
+            "{name}: {out:?}"
+        );
+    }
+}
+
+const TTY_CHILD_ENV: &str = "PKG_SANDBOX_TTY_CHILD";
+
+/// Runs only in the re-executed copy of this test binary that
+/// `the_sandbox_has_no_controlling_terminal` starts with a pty as its
+/// controlling terminal.
+#[test]
+fn tty_child_entry() {
+    if std::env::var_os(TTY_CHILD_ENV).is_none() {
+        return;
+    }
+    let mut spec = build_spec();
+    spec.fs_allow.push(FsRule::new("/dev", FsAccess::RW));
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("if true 3<>/dev/tty 2>/dev/null; then echo tty=open; else echo tty=closed; fi");
+    let o = spawn_command(spec, cmd).unwrap();
+    println!("TTYRESULT {}", String::from_utf8_lossy(&o.stdout).trim());
+}
+
+#[test]
+fn the_sandbox_has_no_controlling_terminal() {
+    // A sandbox launched from a terminal shared its session, so /dev/tty
+    // was the operator's terminal: readable, writable, and a TIOCSTI target.
+    skip_unless_userns!();
+    use std::os::unix::process::CommandExt;
+    let master = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+    assert!(master >= 0);
+    assert_eq!(unsafe { libc::grantpt(master) }, 0);
+    assert_eq!(unsafe { libc::unlockpt(master) }, 0);
+    let slave = unsafe { std::ffi::CStr::from_ptr(libc::ptsname(master)) }.to_owned();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "tty_child_entry",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(TTY_CHILD_ENV, "1")
+        .stdin(std::process::Stdio::null());
+    unsafe {
+        child.pre_exec(move || {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let fd = libc::open(slave.as_ptr(), libc::O_RDWR);
+            if fd < 0 || libc::ioctl(fd, libc::TIOCSCTTY, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let out = child.output().unwrap();
+    unsafe { libc::close(master) };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("TTYRESULT tty=closed"),
+        "{stdout:?} {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
 fn probe_dangerous_syscall_must_die(name: &str) {
     if !common::userns_available() {
         eprintln!("skipping {name}: unprivileged userns not available");

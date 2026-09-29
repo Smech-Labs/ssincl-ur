@@ -492,11 +492,15 @@ fn join_drainer_bounded(handle: Option<thread::JoinHandle<()>>, grace: Duration)
     }
 }
 
-/// Make the child a process-group leader so the timeout path can kill the
-/// supervisor by group; PID 1 itself is killed by pidfd. Async-signal-safe.
-fn new_process_group() -> std::io::Result<()> {
-    // SAFETY: setpgid is async-signal-safe; we are in the pre-exec child.
-    if unsafe { libc::setpgid(0, 0) } != 0 {
+/// Put the child in a new session. It leads its own process group, so the
+/// timeout path can kill the supervisor by group (PID 1 itself is killed by
+/// pidfd), and it has no controlling terminal: a sandbox started from a
+/// shell would otherwise share the operator's, and /dev/tty would reach it.
+/// Async-signal-safe.
+fn new_session() -> std::io::Result<()> {
+    // SAFETY: setsid is async-signal-safe; we are in the pre-exec child,
+    // which a fresh fork never makes a group leader, so it cannot EPERM.
+    if unsafe { libc::setsid() } < 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
@@ -1320,7 +1324,7 @@ unsafe fn child_setup_steps(
                 libc::close(*fd);
             }
         }
-        new_process_group()?;
+        new_session()?;
         *step = Step::UserNamespace;
         if libc::unshare(libc::CLONE_NEWUSER) != 0 {
             return Err(std::io::Error::last_os_error());
