@@ -44,16 +44,18 @@ fn reap_dead_runs(parent: &Path) {
     }
 }
 
+/// A stand-in payload digest, distinct for every (name, version).
 pub fn placeholder_digest(name: &str, version: &str) -> String {
-    let mut out: String = format!("{name}@{version}")
-        .bytes()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    out.truncate(64);
-    while out.len() < 64 {
-        out.push('0');
-    }
-    out
+    sha256_hex(format!("{name}@{version}").as_bytes())
+}
+
+/// Give `m` a placeholder digest of its own full identity, after a caller
+/// changed its subpkg or release.
+pub fn restamp(m: &mut Manifest) {
+    let p = &m.package;
+    m.payload.sha256 = sha256_hex(
+        format!("{}/{}@{}-{}", p.name, p.subpkg, p.version, p.release).as_bytes(),
+    );
 }
 
 /// Pass as `--repos-dir` so a spawned pkg never resolves against the host's

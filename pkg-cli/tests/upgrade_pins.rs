@@ -143,7 +143,7 @@ fn write_sets(repo: &std::path::Path, sets: &[(&str, &[&str])]) {
 fn openssl(subpkg: &str) -> Manifest {
     let mut m = at_release("openssl", "3.5.7", 4);
     m.package.subpkg = subpkg.into();
-    m.payload.sha256 = support::placeholder_digest(&format!("openssl-{subpkg}"), "3.5.7-4");
+    support::restamp(&mut m);
     m.files.clear();
     m
 }
@@ -594,8 +594,7 @@ fn the_plan_collapses_runtime_subpkgs_by_default() {
         for release in [1, 2] {
             let mut m = at_release("tool", "1.0", release);
             m.package.subpkg = subpkg.into();
-            m.payload.sha256 =
-                support::placeholder_digest(&format!("tool-{subpkg}"), &format!("1.0-{release}"));
+            support::restamp(&mut m);
             repo.publish(&m);
             if release == 1 {
                 repo.install(&m);
@@ -606,8 +605,7 @@ fn the_plan_collapses_runtime_subpkgs_by_default() {
     for release in [1, 2] {
         let mut m = at_release("tool", "1.0", release);
         m.package.subpkg = "dev".into();
-        m.payload.sha256 =
-            support::placeholder_digest("tool-dev", &format!("1.0-{release}"));
+        support::restamp(&mut m);
         repo.publish(&m);
         if release == 1 {
             repo.install(&m);

@@ -19,8 +19,10 @@ fn fixture(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let gzip = manifest_with_one_file("gzip", "1.14", "/usr/bin/gzip", b"x");
     let mut dbg = manifest_with_one_file("gzip", "1.14", "/usr/lib/debug/usr/bin/gzip.debug", b"y");
     dbg.package.subpkg = "debug".into();
+    support::restamp(&mut dbg);
     let mut lib = manifest_with_one_file("glibc", "2.42", "/usr/lib64/libc.so.6", b"z");
     lib.package.subpkg = "lib".into();
+    support::restamp(&mut lib);
     for m in [&gzip, &dbg, &lib] {
         write_manifest_canonical(&repo, m);
     }
