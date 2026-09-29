@@ -72,6 +72,16 @@ use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply, netns_loopback
 /// it can never let a stray writer wedge the caller.
 const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
+/// Ceiling on one newuidmap/newgidmap run. It takes milliseconds; one that
+/// hangs would otherwise hold MULTI_RANGE_LOCK and every later spawn with it.
+const IDMAP_HELPER_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Held from the idmap pipes' creation until the helper is joined, so at
+/// most one multi-range child is ever parked before exec. A parked child
+/// holds every fd open at its fork -- a second spawn's proceed pipe
+/// included -- and a refused helper's child then never sees EOF.
+static MULTI_RANGE_LOCK: Mutex<()> = Mutex::new(());
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     pub program: PathBuf,
@@ -267,44 +277,34 @@ where
     // proceed_pipe. A helper thread in the parent does the helper
     // invocation and writes the signal. Single-range skips all of
     // this and writes uid_map / gid_map from the child directly.
-    // The parent's copies of the child-side idmap-sync pipe ends are
-    // unused after the fork: the child inherits its own copies and closes
-    // them at exec via O_CLOEXEC. They are raw fds with no Drop, so record
-    // them here and close them explicitly post-spawn. Otherwise every
-    // multi-range spawn leaks two fds, and a long strip pass (one spawn per
-    // ELF, hundreds of files) exhausts RLIMIT_NOFILE and deadlocks.
-    let mut parent_unused_child_fds: Vec<libc::c_int> = Vec::new();
+    // The parent's copies of the child-side pipe ends (pid_wr, proceed_rd)
+    // stay owned here and drop right after spawn, so read_child_pid sees EOF
+    // if the child dies before writing and no spawn leaks them.
+    let _multi_range_guard =
+        needs_helpers.then(|| MULTI_RANGE_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut parent_child_ends: Vec<OwnedFd> = Vec::new();
     let helper_handle = if needs_helpers {
         let (pid_rd, pid_wr) = create_pipe()?;
         let (proceed_rd, proceed_wr) = create_pipe()?;
-        let pid_wr_for_child = pid_wr;
-        let proceed_rd_for_child = proceed_rd;
+        let pid_wr_for_child = pid_wr.as_raw_fd();
+        let proceed_rd_for_child = proceed_rd.as_raw_fd();
         // The fork hands the child a copy of *both* ends of both pipes. Its
         // own copy of proceed_wr would keep the proceed pipe from ever
         // reaching EOF -- the child would be holding open the end it is
         // waiting on, so a failed helper wedges it forever. Close the two
         // ends the child has no use for before it blocks.
-        let child_closes = [pid_rd, proceed_wr];
-        parent_unused_child_fds.push(pid_wr);
-        parent_unused_child_fds.push(proceed_rd);
+        let child_closes = [pid_rd.as_raw_fd(), proceed_wr.as_raw_fd()];
+        parent_child_ends.push(pid_wr);
+        parent_child_ends.push(proceed_rd);
         let uid_ranges = spec.uid_map.uid_ranges.clone();
         let gid_ranges = spec.uid_map.gid_ranges.clone();
-        let helper = thread::spawn(move || -> Result<(), Error> {
-            // proceed_wr must close on every exit path, panics included. The
-            // child reads EOF as "the helper failed" and bails; leaving the fd
-            // open on an error path wedges it forever, and with it the parent's
-            // own spawn(), which is still waiting for that child to reach exec.
-            // Nothing times that pair out -- a refusing newuidmap hangs the
-            // process for good.
-            let proceed = unsafe { OwnedFd::from_raw_fd(proceed_wr) };
-            // read_child_pid consumes and closes pid_rd. The child's copy
-            // of pid_wr closes at exec (CLOEXEC); the parent's own copies
-            // of pid_wr / proceed_rd are closed post-spawn (see above), so
-            // read_child_pid observes EOF if the child dies before writing.
+        let helper = thread::spawn(move || -> Result<(), HelperFail> {
+            // proceed_wr is owned here so it closes on every exit path, panics
+            // included: the child reads EOF as "the helper failed" and bails.
             let pid = read_child_pid(pid_rd)?;
-            invoke_idmap_helper("/usr/bin/newuidmap", pid, &uid_ranges, false)?;
-            invoke_idmap_helper("/usr/bin/newgidmap", pid, &gid_ranges, true)?;
-            wake_child(proceed.as_raw_fd())?;
+            invoke_idmap_helper("/usr/bin/newuidmap", pid, &uid_ranges, Error::NewuidmapFailed)?;
+            invoke_idmap_helper("/usr/bin/newgidmap", pid, &gid_ranges, Error::NewgidmapFailed)?;
+            wake_child(proceed_wr.as_raw_fd())?;
             Ok(())
         });
         // pre_exec captures child-side pipe ends.
@@ -363,37 +363,30 @@ where
     };
 
     let spawn_result = std_cmd.spawn();
-    // Post-fork: the child has its own copies of the child-side idmap-sync
-    // pipe ends, so close the parent's now-unused copies (see above). Safe
-    // whether spawn succeeded or failed; pid_rd / proceed_wr are already
-    // closed by the helper thread.
-    for fd in parent_unused_child_fds {
-        unsafe { libc::close(fd) };
-    }
-    // Whether spawn succeeded or failed, the helper thread must run to
-    // completion (it may be blocked on a pipe). Join it and propagate
-    // any helper error, taking precedence over a spawn error caused by
-    // the child failing because the helper closed its end of the pipe.
-    let helper_err = if let Some(h) = helper_handle {
-        match h.join() {
-            Ok(Ok(())) => None,
-            Ok(Err(e)) => Some(e),
-            Err(_) => Some(Error::IdmapSyncPipe(std::io::Error::other(
-                "idmap helper thread panicked",
-            ))),
-        }
-    } else {
-        None
+    drop(parent_child_ends);
+    // The helper may still be blocked on a pipe whether spawn succeeded or
+    // failed, so always join it before deciding which error to report.
+    let helper_fail = match helper_handle.map(|h| h.join()) {
+        None | Some(Ok(Ok(()))) => None,
+        Some(Ok(Err(f))) => Some(f),
+        Some(Err(_)) => Some(HelperFail::Failed(Error::IdmapSyncPipe(std::io::Error::other(
+            "idmap helper thread panicked",
+        )))),
     };
-    if let Some(e) = helper_err {
-        if let Ok(mut c) = spawn_result {
-            unsafe {
-                libc::kill(c.id() as libc::pid_t, libc::SIGKILL);
+    if let Some(fail) = helper_fail {
+        let spawn_err = match spawn_result {
+            Ok(mut c) => {
+                unsafe {
+                    libc::kill(c.id() as libc::pid_t, libc::SIGKILL);
+                }
+                let _ = c.wait();
+                None
             }
-            let _ = c.wait();
-        }
-        return Err(e);
+            Err(e) => Some(e),
+        };
+        return Err(helper_failure_error(fail, spawn_err));
     }
+    drop(_multi_range_guard);
     let mut child = spawn_result.map_err(Error::Spawn)?;
 
     // Drain stdout and stderr in dedicated threads. If the child writes
@@ -503,6 +496,7 @@ where
                         sink_alive = false;
                     }
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
         }
@@ -1264,43 +1258,63 @@ unsafe fn write_all_fd(fd: i32, data: &[u8]) -> std::io::Result<()> {
 /// CLOEXEC pipe (`pipe2(O_CLOEXEC)`). Returns `(read_fd, write_fd)`.
 /// CLOEXEC means the child's copies are closed automatically on
 /// `exec`; pre_exec uses them before exec runs.
-fn create_pipe() -> Result<(i32, i32), Error> {
+fn create_pipe() -> Result<(OwnedFd, OwnedFd), Error> {
     let mut fds: [libc::c_int; 2] = [-1, -1];
     let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
     if r != 0 {
         return Err(Error::IdmapSyncPipe(std::io::Error::last_os_error()));
     }
-    Ok((fds[0], fds[1]))
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
-/// Read the child PID from the sync pipe. The child writes its
-/// decimal-ASCII PID (no newline). We read up to 16 bytes; the
-/// child closes the write end via CLOEXEC on `exec`, but in our
-/// flow we block on the proceed pipe before exec, so closure
-/// happens after the helper has already returned. Reading any
-/// number of bytes is fine as long as we get the digits.
-fn read_child_pid(rd: i32) -> Result<libc::pid_t, Error> {
-    let mut buf = [0u8; 16];
-    let n = unsafe {
-        libc::read(
-            rd,
-            buf.as_mut_ptr() as *mut libc::c_void,
-            buf.len(),
-        )
-    };
-    // Drop the read end now that we're done.
-    unsafe { libc::close(rd) };
-    if n <= 0 {
-        return Err(Error::IdmapSyncPipe(std::io::Error::other(
-            "child did not send PID over idmap sync pipe",
-        )));
+/// Why the idmap helper thread gave up. `NoPid` is EOF before the child
+/// sent its PID: the child failed its own setup first, so its spawn error
+/// is the real one.
+enum HelperFail {
+    NoPid,
+    Failed(Error),
+}
+
+impl From<Error> for HelperFail {
+    fn from(e: Error) -> HelperFail {
+        HelperFail::Failed(e)
     }
-    let s = std::str::from_utf8(&buf[..n as usize]).map_err(|_| {
-        Error::IdmapSyncPipe(std::io::Error::other("PID bytes not utf-8"))
-    })?;
-    s.trim()
-        .parse::<libc::pid_t>()
-        .map_err(|e| Error::IdmapSyncPipe(std::io::Error::other(e.to_string())))
+}
+
+fn helper_failure_error(fail: HelperFail, spawn_err: Option<std::io::Error>) -> Error {
+    match (fail, spawn_err) {
+        (HelperFail::NoPid, Some(e)) => Error::Spawn(e),
+        (HelperFail::NoPid, None) => Error::IdmapSyncPipe(std::io::Error::other(
+            "child did not send PID over idmap sync pipe",
+        )),
+        (HelperFail::Failed(e), _) => e,
+    }
+}
+
+/// Read the child's decimal-ASCII PID (no newline) from the sync pipe.
+/// The child writes it in one write(2) of at most 7 bytes, well under
+/// PIPE_BUF, so one read gets all of it.
+fn read_child_pid(rd: OwnedFd) -> Result<libc::pid_t, HelperFail> {
+    let mut buf = [0u8; 16];
+    let n = loop {
+        let n = unsafe { libc::read(rd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        if n >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            break n;
+        }
+    };
+    if n < 0 {
+        return Err(Error::IdmapSyncPipe(std::io::Error::last_os_error()).into());
+    }
+    if n == 0 {
+        return Err(HelperFail::NoPid);
+    }
+    std::str::from_utf8(&buf[..n as usize])
+        .ok()
+        .and_then(|s| s.trim().parse::<libc::pid_t>().ok())
+        .ok_or_else(|| {
+            Error::IdmapSyncPipe(std::io::Error::other("PID bytes on the sync pipe are not a number"))
+                .into()
+        })
 }
 
 /// Signal the child that uid_map / gid_map are in place. The fd stays
@@ -1308,11 +1322,16 @@ fn read_child_pid(rd: i32) -> Result<libc::pid_t, Error> {
 /// of hanging when the helper leaves by an error path instead.
 fn wake_child(fd: i32) -> Result<(), Error> {
     let b = [1u8];
-    let r = unsafe { libc::write(fd, b.as_ptr() as *const libc::c_void, 1) };
-    if r != 1 {
-        return Err(Error::IdmapSyncPipe(std::io::Error::last_os_error()));
+    loop {
+        let r = unsafe { libc::write(fd, b.as_ptr() as *const libc::c_void, 1) };
+        if r == 1 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(Error::IdmapSyncPipe(e));
+        }
     }
-    Ok(())
 }
 
 /// Verify the host has `/usr/bin/newuidmap` and `/usr/bin/newgidmap`.
@@ -1333,14 +1352,17 @@ fn ensure_idmap_helpers_available() -> Result<(), Error> {
 /// Invoke `newuidmap` or `newgidmap` for the given child PID and
 /// id-ranges. The helper validates the ranges against /etc/subuid /
 /// /etc/subgid and writes the corresponding /proc/<pid>/uid_map or
-/// /proc/<pid>/gid_map. A non-zero exit propagates as
-/// `NewuidmapFailed` / `NewgidmapFailed` with captured stderr so
-/// operators can see "user is not in /etc/subuid" or similar.
+/// /proc/<pid>/gid_map. Failure goes through `wrap` with captured stderr
+/// so operators can see "user is not in /etc/subuid" or similar.
+///
+/// Waits by polling rather than reading stderr to EOF: any process forked
+/// meanwhile holds a copy of the stderr pipe until it execs, and EOF would
+/// wait on that stranger.
 fn invoke_idmap_helper(
     program: &str,
     pid: libc::pid_t,
     ranges: &[IdRange],
-    is_gid: bool,
+    wrap: fn(String) -> Error,
 ) -> Result<(), Error> {
     let mut args: Vec<String> = Vec::with_capacity(1 + ranges.len() * 3);
     args.push(pid.to_string());
@@ -1349,31 +1371,44 @@ fn invoke_idmap_helper(
         args.push(r.outside.to_string());
         args.push(r.count.to_string());
     }
-    let out = StdCommand::new(program)
+    let mut child = StdCommand::new(program)
         .args(&args)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| {
-            if is_gid {
-                Error::NewgidmapFailed(format!("spawn {program}: {e}"))
-            } else {
-                Error::NewuidmapFailed(format!("spawn {program}: {e}"))
+        .spawn()
+        .map_err(|e| wrap(format!("spawn {program}: {e}")))?;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() >= IDMAP_HELPER_DEADLINE => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(wrap(format!(
+                    "{program} did not finish within {}s",
+                    IDMAP_HELPER_DEADLINE.as_secs()
+                )));
             }
-        })?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Ok(None) => thread::sleep(Duration::from_millis(1)),
+            Err(e) => return Err(wrap(format!("wait {program}: {e}"))),
+        }
+    };
+    if !status.success() {
+        let mut stderr = Vec::new();
+        if let Some(mut pipe) = child.stderr.take() {
+            // The helper has exited, so whatever it wrote is buffered;
+            // don't block on EOF (see above).
+            unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+            let _ = pipe.read_to_end(&mut stderr);
+        }
+        let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
         let detail = if stderr.is_empty() {
-            format!("{program} exited with status {:?}", out.status.code())
+            format!("{program} exited with status {:?}", status.code())
         } else {
             format!("{program}: {stderr}")
         };
-        return Err(if is_gid {
-            Error::NewgidmapFailed(detail)
-        } else {
-            Error::NewuidmapFailed(detail)
-        });
+        return Err(wrap(detail));
     }
     Ok(())
 }
@@ -1512,5 +1547,59 @@ mod sysroot_mount_tests {
             owned
         };
         assert_eq!(ordered, vec!["usr", "etc", "run", "var"]);
+    }
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    #[test]
+    fn a_child_that_never_sent_its_pid_reports_its_own_spawn_error() {
+        let e = helper_failure_error(
+            HelperFail::NoPid,
+            Some(std::io::Error::from_raw_os_error(libc::EPERM)),
+        );
+        assert!(
+            matches!(&e, Error::Spawn(io) if io.raw_os_error() == Some(libc::EPERM)),
+            "got {e:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_helper_outranks_the_eio_it_caused_in_the_child() {
+        let e = helper_failure_error(
+            HelperFail::Failed(Error::NewuidmapFailed("refused".into())),
+            Some(std::io::Error::from_raw_os_error(libc::EIO)),
+        );
+        assert!(matches!(e, Error::NewuidmapFailed(_)), "got {e:?}");
+        let e = helper_failure_error(HelperFail::NoPid, None);
+        assert!(matches!(e, Error::IdmapSyncPipe(_)), "got {e:?}");
+    }
+
+    struct InterruptOnce {
+        interrupted: bool,
+        data: &'static [u8],
+    }
+
+    impl Read for InterruptOnce {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            let n = self.data.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn the_drainer_retries_an_interrupted_read() {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let reader = InterruptOnce { interrupted: false, data: b"after-eintr" };
+        spawn_pipe_drainer(reader, SharedBuf(Arc::clone(&buf))).join().unwrap();
+        assert_eq!(*buf.lock().unwrap(), b"after-eintr");
     }
 }

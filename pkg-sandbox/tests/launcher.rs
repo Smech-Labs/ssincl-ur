@@ -196,6 +196,47 @@ fn a_refusing_idmap_helper_errors_instead_of_hanging() {
 }
 
 #[test]
+fn concurrent_multi_range_spawns_with_a_refusing_helper_do_not_deadlock() {
+    // A multi-range child parks before exec holding every fd that existed at
+    // its fork, including the idmap pipes of any other multi-range spawn in
+    // flight. When one helper refuses and drops its proceed pipe, a sibling
+    // parked on its own helper still holds that pipe open, and the refused
+    // child never sees EOF. Half the threads here ask for an unowned range.
+    let uid_map = multi_range_or_skip!();
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    let unowned = IdRange { inside: 1, outside: 4_000_000_000, count: 1000 };
+    let refusing = pkg_sandbox::UidMap {
+        uid_ranges: vec![IdRange { inside: 0, outside: uid, count: 1 }, unowned],
+        gid_ranges: vec![IdRange { inside: 0, outside: gid, count: 1 }, unowned],
+    };
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    for i in 0..16 {
+        let tx = tx.clone();
+        let mut spec = launchable("/tmp");
+        spec.uid_map = if i % 2 == 0 { uid_map.clone() } else { refusing.clone() };
+        std::thread::spawn(move || {
+            let r = spawn_command(spec, Command::new("/bin/true"));
+            let _ = tx.send((i, r.map(|o| o.success()).map_err(|e| e.to_string())));
+        });
+    }
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    for _ in 0..16 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let (i, r) = rx
+            .recv_timeout(left)
+            .expect("concurrent multi-range spawns deadlocked (no answer within 30s)");
+        if i % 2 == 0 {
+            assert_eq!(r, Ok(true), "valid multi-range spawn {i} failed");
+        } else {
+            assert!(r.is_err(), "refusing multi-range spawn {i} succeeded: {r:?}");
+        }
+    }
+}
+
+#[test]
 fn multi_range_uid_map_succeeds_via_newuidmap() {
     let uid_map = multi_range_or_skip!();
     let mut spec = launchable("/tmp");
