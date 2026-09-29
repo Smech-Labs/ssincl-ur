@@ -260,3 +260,37 @@ Shape, when it is built:
 Holds have the same gap: nothing persists one, so `pkg_resolve::Goal::Hold`
 has no durable source. Whether holds belong in the state root or in
 `/etc/pkg` beside the repo config is open.
+
+### Local pin overrides (proposed)
+
+Every pin in the chain is producer-side. The operator can order repos and
+disable them, but cannot say "for this one name, I decide", which is why a
+revert does not stick. Reverting itself works -- `pkg install foo=<N-V-R>`
+resolves through the history index, and `Goal::Converge` is directionless --
+but the next `pkg upgrade` converges the package back onto its repo pin,
+silently, because from the chain's point of view nothing unusual happened. A
+revert that quietly evaporates on the next update is worse than a refused one.
+
+The proposed mechanism is a local pin source, `/etc/pkg/pins.d/*.toml`,
+sitting above every configured repo in the chain's precedence order. It is not
+a new concept, just first-repo-that-pins-wins with the operator at the top: an
+entry names a package and the exact artifact it must be, and the chain stops
+there, so `pkg upgrade` leaves it alone by ordinary precedence rather than by a
+special case. Entries pin by digest, not N-V-R, for the reason above.
+
+It supersedes wiring up `Goal::Hold`: a hold says "do not touch this", an
+override says "this is what it must be", survives the package leaving every
+repo, and needs no new vocabulary. A hold is an override at the installed
+digest.
+
+Two things it must get right:
+
+- **Never silently fail to hold.** A revert either takes the override or says
+  it will not stick. A `--transient` revert ("does the older build fix my
+  bug?") is legitimate, but asked for, never the default.
+- **Stay loud afterwards.** An override is how a machine stops receiving
+  security fixes for a package while every command reports success. Anything
+  answering "is this system current?" reports overridden-below-current as its
+  own outcome, ideally cross-checked against the CVE feed. That is the
+  standard `versionlock` failure mode, and a reporting problem rather than a
+  mechanism problem.
