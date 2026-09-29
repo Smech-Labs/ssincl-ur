@@ -63,6 +63,21 @@ fn an_exact_path_reports_both_the_installed_and_the_repo_owner() {
     assert!(!s.contains("gzip.debug"), "{s}");
 }
 
+/// Refused before the file table is printed, not after it.
+#[test]
+fn an_installed_set_collapse_level_is_refused_before_any_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = fixture(tmp.path());
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "--collapse=sets", "search", "--file", "gzip",
+    ]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--collapse=sets"));
+}
+
 #[test]
 fn a_bare_token_matches_the_file_name_only() {
     let tmp = tempfile::tempdir().unwrap();

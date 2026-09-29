@@ -140,6 +140,11 @@ pub struct Ctx {
 
 pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     crate::common::verbose::set_level(cli.verbose);
+    // Only `pkg list` answers `sets` and `roots`; refuse them before any
+    // other command has built an index or printed a line.
+    if !matches!(cli.command, Command::List(_)) {
+        crate::common::collapse::package_level(cli.collapse)?;
+    }
     // --json output must stay byte-exact, and a `\r` line on stderr is still
     // something a caller capturing both streams would have to filter.
     crate::common::progress::configure(!cli.no_progress && !cli.json);
