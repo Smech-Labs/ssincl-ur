@@ -3,43 +3,12 @@
 //! including the hold-on-unresolvable-set-root and empty-roots guards).
 
 mod support;
-use support::{fixture_manifest, write_manifest_canonical};
+use support::{
+    fixture_manifest, record_roots, seed_installed, write_manifest_canonical, write_sets,
+};
 
 fn run(args: &[&str]) -> std::process::Output {
     support::pkg_cmd().arg("--repos-dir").arg(support::empty_repos_dir()).args(args).output().expect("spawn pkg")
-}
-
-/// Write `metadata/pins.json` naming each `(name, version, release)` current.
-fn write_pins(repo: &std::path::Path, pins: &[(&str, &str, u32)]) {
-    let meta = repo.join("metadata");
-    std::fs::create_dir_all(&meta).unwrap();
-    let entries: Vec<String> = pins
-        .iter()
-        .map(|(n, v, r)| format!("\"{n}\":{{\"version\":\"{v}\",\"release\":{r}}}"))
-        .collect();
-    std::fs::write(
-        meta.join("pins.json"),
-        format!("{{\"pins\":{{{}}}}}", entries.join(",")),
-    )
-    .unwrap();
-}
-
-/// Write `metadata/sets.json` with the published schema envelope.
-fn write_sets(repo: &std::path::Path, sets: &[(&str, &[&str])]) {
-    let meta = repo.join("metadata");
-    std::fs::create_dir_all(&meta).unwrap();
-    let entries: Vec<String> = sets
-        .iter()
-        .map(|(name, members)| {
-            let m: Vec<String> = members.iter().map(|x| format!("\"{x}\"")).collect();
-            format!("\"{name}\":{{\"members\":[{}]}}", m.join(","))
-        })
-        .collect();
-    std::fs::write(
-        meta.join("sets.json"),
-        format!("{{\"schema\":1,\"sets\":{{{}}}}}", entries.join(",")),
-    )
-    .unwrap();
 }
 
 /// A repo carrying two dependency-free packages, both pinned, and a set that
@@ -47,7 +16,7 @@ fn write_sets(repo: &std::path::Path, sets: &[(&str, &[&str])]) {
 fn repo_with_set(repo: &std::path::Path) {
     write_manifest_canonical(repo, &fixture_manifest("libfoo", "1.0.0"));
     write_manifest_canonical(repo, &fixture_manifest("libbar", "2.0.0"));
-    write_pins(repo, &[("libfoo", "1.0.0", 1), ("libbar", "2.0.0", 1)]);
+    support::write_pin_file(repo, "pins.json", &[("libfoo", "1.0.0", 1), ("libbar", "2.0.0", 1)]);
     write_sets(repo, &[("demo", &["libfoo", "ghost"])]);
 }
 
@@ -157,7 +126,7 @@ fn remove_of_a_set_root_plans_its_orphaned_members_only() {
     repo_with_set(&repo);
     write_sets(&repo, &[("demo", &["libfoo", "libbar"])]);
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0"), fixture_manifest("libbar", "2.0.0")]);
-    set_roots(&state, &["libbar"], &["demo"]);
+    record_roots(&state, &["libbar"], &["demo"]);
     let args = |extra: &[&str]| {
         let mut a = vec!["--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap()];
         a.extend_from_slice(extra);
@@ -179,7 +148,7 @@ fn remove_of_a_set_root_plans_its_orphaned_members_only() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("@repo qualifier"));
 
     // Not a root: said so, roots untouched, and nothing orphaned to sweep.
-    set_roots(&state, &["libfoo"], &[]);
+    record_roots(&state, &["libfoo"], &[]);
     let out = run_s(&["remove", "+notaroot"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stderr).contains("+notaroot was not a selection root"));
@@ -232,31 +201,6 @@ fn set_show_rejects_repo_qualifier() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("@repo qualifier"));
 }
 
-/// Install `m` straight into `state_root` (bypassing the CLI apply, which would
-/// target the real filesystem). Optionally record it as a root.
-fn seed_installed(state_root: &std::path::Path, manifests: &[pkg_format::Manifest]) {
-    let mut state = pkg_state::open(state_root).unwrap();
-    let mut tx = state.begin_transaction().unwrap();
-    for m in manifests {
-        tx.add(m.clone()).unwrap();
-    }
-    tx.commit().unwrap();
-}
-
-fn set_roots(state_root: &std::path::Path, packages: &[&str], sets: &[&str]) {
-    let mut state = pkg_state::open(state_root).unwrap();
-    state
-        .update_roots(|roots| {
-            for p in packages {
-                roots.add_package(*p);
-            }
-            for s in sets {
-                roots.add_set(*s);
-            }
-        })
-        .unwrap();
-}
-
 /// A repo + state pair with `demo` published (libfoo pinned, ghost held) and
 /// libfoo installed. `roots` names the set roots to record.
 fn repo_and_state(tmp: &std::path::Path, roots: &[&str]) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -267,7 +211,7 @@ fn repo_and_state(tmp: &std::path::Path, roots: &[&str]) -> (std::path::PathBuf,
     repo_with_set(&repo);
     write_sets(&repo, &[("demo", &["libfoo", "ghost"]), ("other", &["libbar"])]);
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
-    set_roots(&state, &[], roots);
+    record_roots(&state, &[], roots);
     (repo, state)
 }
 
@@ -417,7 +361,7 @@ fn autoremove_dry_run_orphans_the_unrooted_package() {
     std::fs::create_dir_all(&state).unwrap();
     // libfoo is a root; libbar is an unrooted dependency -> orphan.
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0"), fixture_manifest("libbar", "2.0.0")]);
-    set_roots(&state, &["libfoo"], &[]);
+    record_roots(&state, &["libfoo"], &[]);
 
     let out = run(&[
         "--repo", repo.to_str().unwrap(),
@@ -442,7 +386,7 @@ fn autoremove_keeps_a_coordinate_package_root() {
     let libfoo = fixture_manifest("libfoo", "1.0.0");
     let root = format!("libfoo/{}", libfoo.package.subpkg);
     seed_installed(&state, &[libfoo, fixture_manifest("libbar", "2.0.0")]);
-    set_roots(&state, &[root.as_str()], &[]);
+    record_roots(&state, &[root.as_str()], &[]);
 
     let out = run(&[
         "--repo", repo.to_str().unwrap(),
@@ -470,7 +414,7 @@ fn remove_drops_a_named_root_that_nothing_installed_answers_to() {
     let tmp = tempfile::tempdir().unwrap();
     let (repo, state) = repo_state(tmp.path());
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
-    set_roots(&state, &["libfoo", "ghost/bin"], &[]);
+    record_roots(&state, &["libfoo", "ghost/bin"], &[]);
     let base =
         ["--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap(), "remove", "ghost/bin"];
 
@@ -498,7 +442,7 @@ fn remove_still_refuses_a_name_that_is_neither_installed_nor_a_root() {
     let tmp = tempfile::tempdir().unwrap();
     let (repo, state) = repo_state(tmp.path());
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
-    set_roots(&state, &["libfoo"], &[]);
+    record_roots(&state, &["libfoo"], &[]);
 
     let out = run(&[
         "--repo", repo.to_str().unwrap(),
@@ -516,7 +460,7 @@ fn remove_dry_run_previews_every_root_the_removal_empties() {
     let tmp = tempfile::tempdir().unwrap();
     let (repo, state) = repo_state(tmp.path());
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0"), fixture_manifest("libbar", "2.0.0")]);
-    set_roots(&state, &["libfoo", "libfoo/bin", "libbar"], &[]);
+    record_roots(&state, &["libfoo", "libfoo/bin", "libbar"], &[]);
 
     let out = run(&[
         "--repo", repo.to_str().unwrap(),
@@ -539,7 +483,7 @@ fn remove_cascade_drops_the_roots_of_the_dependents_it_takes() {
     let mut app = fixture_manifest("app", "2.0.0");
     app.deps.requires.insert(cap, "*".into());
     seed_installed(&state, &[libfoo, app]);
-    set_roots(&state, &["app"], &[]);
+    record_roots(&state, &["app"], &[]);
 
     let out = run(&[
         "--repo", repo.to_str().unwrap(),
@@ -560,7 +504,7 @@ fn autoremove_holds_on_unresolvable_set_root() {
     std::fs::create_dir_all(&state).unwrap();
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
     // A set root the chain cannot resolve (no sets.json defines it) -> hold.
-    set_roots(&state, &[], &["ghostset"]);
+    record_roots(&state, &[], &["ghostset"]);
 
     let out = run(&[
         "--repo", repo.to_str().unwrap(),

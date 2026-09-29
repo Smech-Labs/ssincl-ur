@@ -108,22 +108,11 @@ impl Env {
     }
 
     fn install(&self, p: &Pkg) {
-        let mut state = pkg_state::open(&self.state).unwrap();
-        let mut tx = state.begin_transaction().unwrap();
-        tx.add(p.manifest.clone()).unwrap();
-        tx.commit().unwrap();
+        support::seed_installed(&self.state, std::slice::from_ref(&p.manifest));
     }
 
     fn pin(&self, pins: &[(&str, &str, u32)]) {
-        let entries: Vec<String> = pins
-            .iter()
-            .map(|(n, v, r)| format!("\"{n}\":{{\"version\":\"{v}\",\"release\":{r}}}"))
-            .collect();
-        std::fs::write(
-            self.repo.join("metadata").join("pins.json"),
-            format!("{{\"pins\":{{{}}}}}", entries.join(",")),
-        )
-        .unwrap();
+        support::write_pin_file(&self.repo, "pins.json", pins);
     }
 
     /// Leg 1, on the air-gapped system.

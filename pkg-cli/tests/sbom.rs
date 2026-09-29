@@ -70,12 +70,7 @@ fn machine() -> (std::path::PathBuf, tempfile::TempDir) {
     zlib.deps.provides.insert(cap("soname:libz.so.1"), ProvideAttrs::default());
     let tzdata = manifest("tzdata", "data", "LicenseRef-public-domain");
 
-    let mut state = pkg_state::open(&state_root).unwrap();
-    let mut tx = state.begin_transaction().unwrap();
-    for m in [&app, &zlib, &tzdata] {
-        tx.add(m.clone()).unwrap();
-    }
-    tx.commit().unwrap();
+    support::seed_installed(&state_root, &[app, zlib, tzdata]);
     (state_root, tmp)
 }
 

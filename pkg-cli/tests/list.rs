@@ -56,48 +56,6 @@ fn openssl_and_zlib() -> (std::path::PathBuf, std::path::PathBuf, tempfile::Temp
     (repo, state_root, tmp)
 }
 
-/// Write `metadata/sets.json` with the published schema envelope.
-fn write_sets(repo: &std::path::Path, sets: &[(&str, &[&str])]) {
-    let meta = repo.join("metadata");
-    std::fs::create_dir_all(&meta).unwrap();
-    let entries: Vec<String> = sets
-        .iter()
-        .map(|(name, members)| {
-            let m: Vec<String> = members.iter().map(|x| format!("\"{x}\"")).collect();
-            format!("\"{name}\":{{\"members\":[{}]}}", m.join(","))
-        })
-        .collect();
-    std::fs::write(
-        meta.join("sets.json"),
-        format!("{{\"schema\":1,\"sets\":{{{}}}}}", entries.join(",")),
-    )
-    .unwrap();
-}
-
-/// Record each name as an installed set selection root.
-fn write_set_roots(state_root: &std::path::Path, sets: &[&str]) {
-    let mut state = pkg_state::open(state_root).unwrap();
-    state
-        .update_roots(|roots| {
-            for s in sets {
-                roots.add_set(*s);
-            }
-        })
-        .unwrap();
-}
-
-/// Record each name as an installed package selection root.
-fn write_package_roots(state_root: &std::path::Path, packages: &[&str]) {
-    let mut state = pkg_state::open(state_root).unwrap();
-    state
-        .update_roots(|roots| {
-            for p in packages {
-                roots.add_package(*p);
-            }
-        })
-        .unwrap();
-}
-
 /// A state where the dependency edges are real: xorg-server links libX11,
 /// libX11 links libxcb, and htop stands beside them owing nothing. No set
 /// names a library -- that is the shape a curated set actually has.
@@ -326,8 +284,8 @@ fn list_unowned_name_is_dash() {
 #[test]
 fn list_sets_collapses_covered_rows_into_one_set_row() {
     let (repo, state, _g) = openssl_and_zlib();
-    write_sets(&repo, &[("sys", &["openssl"])]);
-    write_set_roots(&state, &["sys"]);
+    support::write_sets(&repo, &[("sys", &["openssl"])]);
+    support::record_roots(&state, &[], &["sys"]);
     let out = run(&[
         "--repo",
         repo.to_str().unwrap(),
@@ -355,8 +313,8 @@ fn list_sets_collapses_covered_rows_into_one_set_row() {
 #[test]
 fn list_sets_fraction_is_independent_of_the_level() {
     let (repo, state, _g) = openssl_and_zlib();
-    write_sets(&repo, &[("sys", &["openssl"])]);
-    write_set_roots(&state, &["sys"]);
+    support::write_sets(&repo, &[("sys", &["openssl"])]);
+    support::record_roots(&state, &[], &["sys"]);
     let out = run(&[
         "--repo",
         repo.to_str().unwrap(),
@@ -388,8 +346,8 @@ fn list_sets_fraction_is_independent_of_the_level() {
 #[test]
 fn list_sets_coordinate_member_covers_only_that_subpkg() {
     let (repo, state, _g) = openssl_and_zlib();
-    write_sets(&repo, &[("sys", &["openssl/dev"])]);
-    write_set_roots(&state, &["sys"]);
+    support::write_sets(&repo, &[("sys", &["openssl/dev"])]);
+    support::record_roots(&state, &[], &["sys"]);
     let out = run(&[
         "--repo",
         repo.to_str().unwrap(),
@@ -409,8 +367,8 @@ fn list_sets_coordinate_member_covers_only_that_subpkg() {
 #[test]
 fn list_sets_overlapping_roots_are_each_credited() {
     let (repo, state, _g) = openssl_and_zlib();
-    write_sets(&repo, &[("aaa", &["openssl"]), ("zzz", &["openssl"])]);
-    write_set_roots(&state, &["zzz", "aaa"]);
+    support::write_sets(&repo, &[("aaa", &["openssl"]), ("zzz", &["openssl"])]);
+    support::record_roots(&state, &[], &["zzz", "aaa"]);
     let out = run(&[
         "--json",
         "--repo",
@@ -445,8 +403,8 @@ fn list_sets_overlapping_roots_are_each_credited() {
 #[test]
 fn list_sets_root_the_chain_no_longer_defines_is_shown() {
     let (repo, state, _g) = openssl_and_zlib();
-    write_sets(&repo, &[("sys", &["openssl"])]);
-    write_set_roots(&state, &["ghost"]);
+    support::write_sets(&repo, &[("sys", &["openssl"])]);
+    support::record_roots(&state, &[], &["ghost"]);
     let out = run(&[
         "--repo",
         repo.to_str().unwrap(),
@@ -465,7 +423,7 @@ fn list_sets_root_the_chain_no_longer_defines_is_shown() {
 #[test]
 fn list_sets_without_roots_lists_everything() {
     let (repo, state, _g) = openssl_and_zlib();
-    write_sets(&repo, &[("sys", &["openssl"])]);
+    support::write_sets(&repo, &[("sys", &["openssl"])]);
     let by_name = stdout_of(&run(&[
         "--repo",
         repo.to_str().unwrap(),
@@ -489,8 +447,8 @@ fn list_sets_without_roots_lists_everything() {
 #[test]
 fn list_sets_json_attributes_without_removing_rows() {
     let (repo, state, _g) = openssl_and_zlib();
-    write_sets(&repo, &[("sys", &["openssl"])]);
-    write_set_roots(&state, &["sys"]);
+    support::write_sets(&repo, &[("sys", &["openssl"])]);
+    support::record_roots(&state, &[], &["sys"]);
     let out = run(&[
         "--json",
         "--repo",
@@ -525,8 +483,8 @@ fn list_sets_json_attributes_without_removing_rows() {
 #[test]
 fn list_json_carries_attribution_at_every_level() {
     let (repo, state, _g) = openssl_and_zlib();
-    write_sets(&repo, &[("sys", &["openssl"])]);
-    write_set_roots(&state, &["sys"]);
+    support::write_sets(&repo, &[("sys", &["openssl"])]);
+    support::record_roots(&state, &[], &["sys"]);
     let out = run(&[
         "--json",
         "--repo",
@@ -548,8 +506,8 @@ fn list_json_carries_attribution_at_every_level() {
 #[test]
 fn list_all_sets_collapses_repo_rows() {
     let (repo, state, _g) = openssl_and_zlib();
-    write_sets(&repo, &[("sys", &["openssl"])]);
-    write_set_roots(&state, &["sys"]);
+    support::write_sets(&repo, &[("sys", &["openssl"])]);
+    support::record_roots(&state, &[], &["sys"]);
     let out = run(&[
         "--repo",
         repo.to_str().unwrap(),
@@ -572,8 +530,8 @@ fn list_all_sets_collapses_repo_rows() {
 #[test]
 fn list_roots_collapses_the_dependency_closure_too() {
     let (repo, state, _g) = x11_state();
-    write_sets(&repo, &[("xorg", &["xorg-server"])]);
-    write_set_roots(&state, &["xorg"]);
+    support::write_sets(&repo, &[("xorg", &["xorg-server"])]);
+    support::record_roots(&state, &[], &["xorg"]);
     let s = stdout_of(&run(&[
         "--repo",
         repo.to_str().unwrap(),
@@ -595,8 +553,8 @@ fn list_roots_collapses_the_dependency_closure_too() {
 #[test]
 fn list_sets_level_leaves_the_pulled_in_libraries_visible() {
     let (repo, state, _g) = x11_state();
-    write_sets(&repo, &[("xorg", &["xorg-server"])]);
-    write_set_roots(&state, &["xorg"]);
+    support::write_sets(&repo, &[("xorg", &["xorg-server"])]);
+    support::record_roots(&state, &[], &["xorg"]);
     let s = stdout_of(&run(&[
         "--repo",
         repo.to_str().unwrap(),
@@ -616,7 +574,7 @@ fn list_sets_level_leaves_the_pulled_in_libraries_visible() {
 #[test]
 fn list_roots_marks_a_package_root_and_hides_what_it_pulled() {
     let (repo, state, _g) = x11_state();
-    write_package_roots(&state, &["xorg-server"]);
+    support::record_roots(&state, &["xorg-server"], &[]);
     let s = stdout_of(&run(&[
         "--repo",
         repo.to_str().unwrap(),
@@ -635,7 +593,7 @@ fn list_roots_marks_a_package_root_and_hides_what_it_pulled() {
 #[test]
 fn list_roots_reports_a_package_root_that_is_not_installed() {
     let (repo, state, _g) = x11_state();
-    write_package_roots(&state, &["ghost"]);
+    support::record_roots(&state, &["ghost"], &[]);
     let s = stdout_of(&run(&[
         "--repo",
         repo.to_str().unwrap(),
@@ -651,9 +609,9 @@ fn list_roots_reports_a_package_root_that_is_not_installed() {
 #[test]
 fn list_roots_json_separates_named_from_reached() {
     let (repo, state, _g) = x11_state();
-    write_sets(&repo, &[("xorg", &["xorg-server"])]);
-    write_set_roots(&state, &["xorg"]);
-    write_package_roots(&state, &["htop"]);
+    support::write_sets(&repo, &[("xorg", &["xorg-server"])]);
+    support::record_roots(&state, &[], &["xorg"]);
+    support::record_roots(&state, &["htop"], &[]);
     let out = run(&[
         "--json",
         "--repo",

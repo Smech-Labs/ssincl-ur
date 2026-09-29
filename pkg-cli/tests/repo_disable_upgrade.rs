@@ -114,12 +114,7 @@ impl World {
     /// Record Common's builds as the installed set, without applying anything
     /// to a filesystem -- the plan is what these tests are about.
     fn seed_installed_from_common(&self) {
-        let mut state = pkg_state::open(&self.state_root).unwrap();
-        let mut tx = state.begin_transaction().unwrap();
-        for m in &self.common {
-            tx.add(m.clone()).unwrap();
-        }
-        tx.commit().unwrap();
+        support::seed_installed(&self.state_root, &self.common);
     }
 
     fn upgrade_plan(&self) -> (serde_json::Value, String) {

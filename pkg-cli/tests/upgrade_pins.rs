@@ -61,27 +61,15 @@ impl Repo {
     }
 
     fn install(&self, m: &Manifest) {
-        let mut state = pkg_state::open(&self.state_root).unwrap();
-        let mut tx = state.begin_transaction().unwrap();
-        tx.add(m.clone()).unwrap();
-        tx.commit().unwrap();
-    }
-
-    fn write_pin_file(&self, name: &str, pins: &[(&str, &str, u32)]) {
-        let entries: Vec<String> = pins
-            .iter()
-            .map(|(n, v, r)| format!("\"{n}\":{{\"version\":\"{v}\",\"release\":{r}}}"))
-            .collect();
-        let json = format!("{{\"pins\":{{{}}}}}", entries.join(","));
-        std::fs::write(self.root.join("metadata").join(name), json).unwrap();
+        support::seed_installed(&self.state_root, std::slice::from_ref(m));
     }
 
     fn provisional(&self, pins: &[(&str, &str, u32)]) {
-        self.write_pin_file("provisional_pins.json", pins);
+        support::write_pin_file(&self.root, "provisional_pins.json", pins);
     }
 
     fn blessed(&self, pins: &[(&str, &str, u32)]) {
-        self.write_pin_file("pins.json", pins);
+        support::write_pin_file(&self.root, "pins.json", pins);
     }
 
     fn upgrade(&self, extra: &[&str]) -> Output {
@@ -109,35 +97,6 @@ impl Repo {
     }
 }
 
-fn record_roots(state_root: &std::path::Path, packages: &[&str], sets: &[&str]) {
-    let mut state = pkg_state::open(state_root).unwrap();
-    state
-        .update_roots(|roots| {
-            for p in packages {
-                roots.add_package(*p);
-            }
-            for s in sets {
-                roots.add_set(*s);
-            }
-        })
-        .unwrap();
-}
-
-fn write_sets(repo: &std::path::Path, sets: &[(&str, &[&str])]) {
-    let entries: Vec<String> = sets
-        .iter()
-        .map(|(name, members)| {
-            let m: Vec<String> = members.iter().map(|x| format!("\"{x}\"")).collect();
-            format!("\"{name}\":{{\"members\":[{}]}}", m.join(","))
-        })
-        .collect();
-    std::fs::write(
-        repo.join("metadata").join("sets.json"),
-        format!("{{\"schema\":1,\"sets\":{{{}}}}}", entries.join(",")),
-    )
-    .unwrap();
-}
-
 /// `openssl` at 3.5.7-4 carrying `subpkg`: a distinct artifact per subpkg,
 /// and no files, so sibling subpkgs do not collide on a path.
 fn openssl(subpkg: &str) -> Manifest {
@@ -159,8 +118,8 @@ fn bare_upgrade_installs_a_member_added_to_a_set_root() {
     repo.publish(&htop);
     repo.install(&grep);
     repo.provisional(&[("grep", "3.12", 11), ("htop", "3.4.1", 2)]);
-    write_sets(&repo.root, &[("console", &["grep", "htop"])]);
-    record_roots(&repo.state_root, &[], &["console"]);
+    support::write_sets(&repo.root, &[("console", &["grep", "htop"])]);
+    support::record_roots(&repo.state_root, &[], &["console"]);
     let config = support::empty_config().to_str().unwrap();
 
     let stdout = ok(&repo.upgrade(&["--config", config]));
@@ -183,7 +142,7 @@ fn bare_upgrade_adds_what_a_package_root_gained_and_the_config_selects() {
     }
     repo.install(&openssl("bin"));
     repo.provisional(&[("openssl", "3.5.7", 4)]);
-    record_roots(&repo.state_root, &["openssl"], &[]);
+    support::record_roots(&repo.state_root, &["openssl"], &[]);
 
     let stdout = ok(&repo.upgrade(&["--config", support::empty_config().to_str().unwrap()]));
     assert!(stdout.contains("+ openssl/lib 3.5.7-4"), "gained runtime subpkg: {stdout}");
@@ -207,7 +166,7 @@ fn bare_upgrade_reports_an_undefined_set_root_and_proceeds() {
     repo.publish(&at_release("grep", "3.12", 11));
     repo.install(&at_release("grep", "3.11", 1));
     repo.provisional(&[("grep", "3.12", 11)]);
-    record_roots(&repo.state_root, &["grep"], &["ghostset"]);
+    support::record_roots(&repo.state_root, &["grep"], &["ghostset"]);
 
     let stdout = ok(&repo.upgrade(&["--config", support::empty_config().to_str().unwrap()]));
     assert!(

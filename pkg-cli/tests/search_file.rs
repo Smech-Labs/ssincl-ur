@@ -27,10 +27,7 @@ fn fixture(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
         write_manifest_canonical(&repo, m);
     }
 
-    let mut st = pkg_state::open(&state).unwrap();
-    let mut tx = st.begin_transaction().unwrap();
-    tx.add(gzip).unwrap();
-    tx.commit().unwrap();
+    support::seed_installed(&state, &[gzip]);
     (repo, state)
 }
 

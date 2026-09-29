@@ -267,6 +267,59 @@ pub fn publish_pinned(
     repo.publish_layer(&[], Some(&pins), Some(signer)).unwrap();
 }
 
+/// Write `metadata/<file>` in `repo` naming each `(name, version, release)`
+/// current.
+pub fn write_pin_file(repo: &Path, file: &str, pins: &[(&str, &str, u32)]) {
+    let meta = repo.join("metadata");
+    std::fs::create_dir_all(&meta).unwrap();
+    let entries: Vec<String> = pins
+        .iter()
+        .map(|(n, v, r)| format!("\"{n}\":{{\"version\":\"{v}\",\"release\":{r}}}"))
+        .collect();
+    std::fs::write(meta.join(file), format!("{{\"pins\":{{{}}}}}", entries.join(","))).unwrap();
+}
+
+/// Write `metadata/sets.json` in `repo` with the published schema envelope.
+pub fn write_sets(repo: &Path, sets: &[(&str, &[&str])]) {
+    let meta = repo.join("metadata");
+    std::fs::create_dir_all(&meta).unwrap();
+    let entries: Vec<String> = sets
+        .iter()
+        .map(|(name, members)| {
+            let m: Vec<String> = members.iter().map(|x| format!("\"{x}\"")).collect();
+            format!("\"{name}\":{{\"members\":[{}]}}", m.join(","))
+        })
+        .collect();
+    let body = format!("{{\"schema\":1,\"sets\":{{{}}}}}", entries.join(","));
+    std::fs::write(meta.join("sets.json"), body).unwrap();
+}
+
+/// Record package and set roots in the state at `state_root`.
+pub fn record_roots(state_root: &Path, packages: &[&str], sets: &[&str]) {
+    let mut state = pkg_state::open(state_root).unwrap();
+    state
+        .update_roots(|roots| {
+            for p in packages {
+                roots.add_package(*p);
+            }
+            for s in sets {
+                roots.add_set(*s);
+            }
+        })
+        .unwrap();
+}
+
+/// Record `manifests` as installed without applying them (a CLI apply
+/// targets `/`).
+pub fn seed_installed(state_root: &Path, manifests: &[Manifest]) {
+    let mut state = pkg_state::open(state_root).unwrap();
+    let mut tx = state.begin_transaction().unwrap();
+    for m in manifests {
+        tx.add(m.clone()).unwrap();
+    }
+    tx.commit().unwrap();
+}
+
 /// An unsigned, far-future TUF metadata dir (targets, snapshot, timestamp):
 /// enough for `bundle create --tuf-dir`, which carries it, not verifies it.
 pub fn write_tuf_dir(dir: &Path) {

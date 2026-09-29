@@ -89,22 +89,11 @@ impl Repo {
     }
 
     fn install(&self, m: &Manifest) {
-        let mut state = pkg_state::open(&self.state_root).unwrap();
-        let mut tx = state.begin_transaction().unwrap();
-        tx.add(m.clone()).unwrap();
-        tx.commit().unwrap();
+        support::seed_installed(&self.state_root, std::slice::from_ref(m));
     }
 
     fn provisional(&self, pins: &[(&str, &str, u32)]) {
-        let entries: Vec<String> = pins
-            .iter()
-            .map(|(n, v, r)| format!("\"{n}\":{{\"version\":\"{v}\",\"release\":{r}}}"))
-            .collect();
-        std::fs::write(
-            self.root.join("metadata/provisional_pins.json"),
-            format!("{{\"pins\":{{{}}}}}", entries.join(",")),
-        )
-        .unwrap();
+        support::write_pin_file(&self.root, "provisional_pins.json", pins);
     }
 
     fn run(&self, sub: &[&str]) -> Output {
