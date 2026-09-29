@@ -375,3 +375,41 @@ fn sibling_roots_sharing_a_prefix_do_not_prune_each_other() {
     q.repo = Some("stage0-dev".into());
     assert_eq!(search(&db, &q).unwrap().len(), 1);
 }
+
+#[test]
+fn reconcile_reindexes_changed_pkg_meta() {
+    let (_d, repo_root, _r) = fixture();
+    let db = open_in_memory().unwrap();
+    reconcile(&db, "stage0", &repo_root).unwrap();
+
+    let path = repo_root.join("pkgs/libfoo/main/1.0/1/x86_64/pkg-meta");
+    fs::write(&path, pkg_meta("libfoo", "1.0", &["/usr/bin/newfoo"], &[], &[])).unwrap();
+    let s = reconcile(&db, "stage0", &repo_root).unwrap();
+    assert_eq!((s.indexed, s.skipped), (1, 1));
+    let files = |db: &rusqlite::Connection, text: &str| {
+        let mut q = Query::new(text);
+        q.kinds = vec![Kind::File];
+        search(db, &q).unwrap().len()
+    };
+    assert_eq!(files(&db, "/usr/bin/newfoo"), 1);
+    assert_eq!(files(&db, "/usr/lib64/libfoo.so.1"), 0);
+
+    fs::write(&path, pkg_meta("libfoo", "1.0", &["/usr/bin/newerfoo"], &[], &[])).unwrap();
+    index_target(&db, "stage0", &path).unwrap();
+    assert_eq!(files(&db, "/usr/bin/newerfoo"), 1);
+    assert_eq!(files(&db, "/usr/bin/newfoo"), 0);
+}
+
+#[test]
+fn reconcile_clears_docs_when_pkg_meta_turns_malformed() {
+    let (_d, repo_root, _r) = fixture();
+    let db = open_in_memory().unwrap();
+    reconcile(&db, "stage0", &repo_root).unwrap();
+
+    fs::write(repo_root.join("pkgs/bar/main/2.0/1/x86_64/pkg-meta"), "garbage").unwrap();
+    let s = reconcile(&db, "stage0", &repo_root).unwrap();
+    assert_eq!(s.malformed, 1);
+    let mut q = Query::new("/usr/bin/bar");
+    q.kinds = vec![Kind::File];
+    assert!(search(&db, &q).unwrap().is_empty());
+}
