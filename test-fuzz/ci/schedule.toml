@@ -282,3 +282,13 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_state::fuzz::roots_load, the roots.toml parse every open runs; whatever it accepts must round-trip through the writer update_roots uses."
+
+[[harness]]
+id              = "pkg-resolve-constraint-parse"
+crate           = "harnesses/pkg-resolve-constraint-parse"
+target          = "constraint_parse"
+seed_corpus     = "harnesses/pkg-resolve-constraint-parse/seed_corpus/constraint_parse"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_resolve::VersionConstraint::parse on manifest constraint strings; an accepted constraint must match identically after a Display round trip, and vercmp must stay a total order."
