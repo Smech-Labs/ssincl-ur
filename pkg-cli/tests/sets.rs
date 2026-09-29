@@ -304,7 +304,7 @@ fn autoremove_dry_run_orphans_the_unrooted_package() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("libbar"), "libbar should be planned for removal: {s}");
-    assert!(!s.contains("libfoo/bin"), "libfoo is a root, must not be removed: {s}");
+    assert!(!s.contains("libfoo"), "libfoo is a root, must not be removed: {s}");
 }
 
 // A root recorded as `name/subpkg` must anchor that package the way a bare
