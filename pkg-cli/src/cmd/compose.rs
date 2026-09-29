@@ -492,6 +492,31 @@ fn mounts_under(mountinfo: &str, dir: &Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// The layout and image spec a `type = "oci"` descriptor asks for, in its
+/// own words: [oci].labels once parsed and then dropped, which is the
+/// silent ignore the schema validator exists to prevent.
+fn oci_spec(
+    doc: &crate::common::composition_toml::CompositionToml,
+) -> (crate::cli::OciLayout, compose_oci::ImageSpec) {
+    // Validated at parse time: empty, merged or per-slice.
+    let layout = match doc.oci.as_ref().map(|o| o.layer_strategy.as_str()) {
+        Some("per-slice") => crate::cli::OciLayout::PerSlice,
+        _ => crate::cli::OciLayout::Merged,
+    };
+    let mut spec = compose_oci::ImageSpec::default();
+    if let Some(arch) = doc.meta.arch.as_deref() {
+        spec.architecture = compose_oci::oci_arch(arch).to_string();
+    }
+    if let Some(o) = doc.oci.as_ref() {
+        spec.labels = o.labels.clone();
+    }
+    // The tag a runtime shows; "latest" is only the fallback.
+    if let Some(v) = doc.meta.version.as_deref() {
+        spec.ref_name = v.to_string();
+    }
+    (layout, spec)
+}
+
 /// Where a device install mounts the target's root while installing onto it.
 ///
 /// Under /run: it only ever holds a mountpoint. Named after the device, as
@@ -847,27 +872,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
             },
         ),
         Kind::Oci => {
-            // Validated at parse time: empty, merged or per-slice.
-            let layout = match doc.oci.as_ref().map(|o| o.layer_strategy.as_str()) {
-                Some("per-slice") => crate::cli::OciLayout::PerSlice,
-                _ => crate::cli::OciLayout::Merged,
-            };
-            // The descriptor's own words, not defaults. [oci].labels was
-            // parsed and then dropped on the floor before this; an image
-            // whose author wrote labels and got none is the silent-ignore
-            // failure the schema validator exists to prevent.
-            let mut spec = compose_oci::ImageSpec::default();
-            if let Some(arch) = doc.meta.arch.as_deref() {
-                spec.architecture = compose_oci::oci_arch(arch).to_string();
-            }
-            if let Some(o) = doc.oci.as_ref() {
-                spec.labels = o.labels.clone();
-            }
-            // The tag a runtime shows. A composition that states a version
-            // means that version; "latest" is only the fallback.
-            if let Some(v) = doc.meta.version.as_deref() {
-                spec.ref_name = v.to_string();
-            }
+            let (layout, spec) = oci_spec(&doc);
             oci_with(
                 ctx,
                 crate::cli::ComposeOciArgs {
@@ -952,6 +957,31 @@ mod tests {
         assert!(!tmp.path().join("img.staging.work").exists());
         assert!(tmp.path().join("img.qcow2").exists());
         clear_staging(&staging).unwrap();
+    }
+
+    #[test]
+    fn an_oci_descriptor_reaches_the_image_spec_in_its_own_words() {
+        let doc = CompositionToml::parse(
+            "[composition]\nname = \"t\"\ntype = \"oci\"\narch = \"x86_64\"\nversion = \"2026.09\"\n\
+             [packages]\nneeded = [\"+sys\"]\n\
+             [oci]\nlayer_strategy = \"per-slice\"\nlabels = { \"org.opencontainers.image.title\" = \"t\" }",
+            Path::new("t.toml"),
+        )
+        .expect("parse");
+        let (layout, spec) = oci_spec(&doc);
+        assert_eq!(layout, crate::cli::OciLayout::PerSlice);
+        assert_eq!(spec.architecture, compose_oci::oci_arch("x86_64"));
+        assert_eq!(spec.ref_name, "2026.09");
+        assert_eq!(spec.labels.get("org.opencontainers.image.title").map(String::as_str), Some("t"));
+
+        let bare = CompositionToml::parse(
+            "[composition]\nname = \"t\"\ntype = \"oci\"\n[packages]\nneeded = [\"+sys\"]",
+            Path::new("t.toml"),
+        )
+        .expect("parse");
+        let (layout, spec) = oci_spec(&bare);
+        assert_eq!(layout, crate::cli::OciLayout::Merged);
+        assert_eq!(spec.ref_name, compose_oci::ImageSpec::default().ref_name);
     }
 
     fn initrd_of(doc: &CompositionToml) -> Option<compose_disk::Initrd> {
