@@ -9,10 +9,7 @@
 //   - in-commit:   helper calls commit() and the in-commit env-var hook
 //                  parks at the named point (PKG_STATE_CRASH_AT)
 //
-// State::open recovery rolls back orphaned transactions by restoring
-// any backups under txn-X/backup/ to installed/. Adds with no
-// corresponding backup are not yet rolled back -- tracked as a
-// followup in pkg-state STATUS.toml.
+// State::open recovery restores removes from txn-X/backup/ and drops planned adds that landed.
 
 mod common;
 
