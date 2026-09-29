@@ -454,6 +454,45 @@ fn repair_restores_a_drifted_file_verify_recommends_it() {
 }
 
 #[test]
+fn repair_reports_json_and_a_payload_it_cannot_fetch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state_root, root, repo, empty) =
+        (tmp.path().join("state"), tmp.path().join("root"), tmp.path().join("repo"), tmp.path().join("empty"));
+    for d in [&state_root, &repo, &empty] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let path = "/usr/share/pkg-licenses/foo/COPYING";
+    let content = b"the real license text\n";
+    let (m, payload) = build_payload(manifest_with_one_file("foo", "1.0.0", path, content), path, content);
+    write_payload_canonical(&repo, &m.payload.sha256, &payload);
+    install_one(&state_root, &m);
+    let disk = root.join(path.strip_prefix('/').unwrap());
+    std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
+    std::fs::write(&disk, b"drifted").unwrap();
+    let (sr, rt) = (state_root.to_str().unwrap(), root.to_str().unwrap());
+
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", empty.to_str().unwrap(), "foo"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(&format!("foo/bin: fetch payload {}", m.payload.sha256)), "{err}");
+    assert_eq!(std::fs::read(&disk).unwrap(), b"drifted");
+
+    let rp = repo.to_str().unwrap();
+    let out = run(&["--json", "repair", "--state-root", sr, "--root", rt, "--repo", rp, "--dry-run", "foo"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(v["would_restore"], 1);
+    assert_eq!(v["repaired"][0]["package"], "foo/bin");
+    assert_eq!(v["repaired"][0]["files"], serde_json::json!([path]));
+
+    let out = run(&["--json", "repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["restored"], 1);
+    assert_eq!(v["repaired"][0]["files"], serde_json::json!([path]));
+    assert_eq!(std::fs::read(&disk).unwrap(), content);
+}
+
+#[test]
 fn verify_reports_not_installed_name() {
     let tmp = tempfile::tempdir().unwrap();
     let state_root = tmp.path().join("state");
