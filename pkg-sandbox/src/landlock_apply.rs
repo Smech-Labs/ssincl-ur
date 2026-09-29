@@ -25,8 +25,6 @@
 
 #![allow(unsafe_code)]
 
-use std::os::unix::ffi::OsStrExt;
-
 use crate::{FsAccess, FsRule};
 
 const ABI_TARGET: libc::c_long = 3;
@@ -76,11 +74,7 @@ pub struct LandlockPlan {
 pub fn plan(rules: &[FsRule]) -> LandlockPlan {
     let rules = rules
         .iter()
-        .map(|rule| {
-            let mut path = rule.path.as_os_str().as_bytes().to_vec();
-            path.push(0);
-            PlannedRule { path, access: build_access(rule.access) }
-        })
+        .map(|rule| PlannedRule { path: crate::run::nul_path(&rule.path), access: build_access(rule.access) })
         .collect();
     LandlockPlan { handled: ACCESS_FS_ALL_V3, rules }
 }

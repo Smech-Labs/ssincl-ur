@@ -562,7 +562,7 @@ const DEV_LINKS: [(&str, &str); 5] = [
     ("stderr", "/proc/self/fd/2"),
 ];
 
-fn nul_path(p: &Path) -> Vec<u8> {
+pub(crate) fn nul_path(p: &Path) -> Vec<u8> {
     let mut v = p.as_os_str().as_encoded_bytes().to_vec();
     v.push(0);
     v
@@ -617,10 +617,7 @@ fn build_pivot_root_spec(
     for sub in ["bin", "sbin", "lib", "lib64"] {
         let src = std::path::Path::new("/").join(sub);
         if std::fs::symlink_metadata(&src).is_ok() {
-            let target = format!("usr/{sub}");
-            let mut target_bytes = target.into_bytes();
-            target_bytes.push(0);
-            usrmerge_links.push((nul_join(sub), target_bytes));
+            usrmerge_links.push((nul_join(sub), nul_path(&Path::new("usr").join(sub))));
         }
     }
 
@@ -871,28 +868,27 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
 /// rejects the source with EINVAL.
 fn build_sysroot_mounts(sysroot: &Path, subs: Option<&[String]>) -> Vec<MountSpec> {
     const DEFAULT_SUBS: [&str; 2] = ["usr", "etc"];
-    let mut owned: Vec<&str> = match subs {
+    let owned: Vec<&str> = match subs {
         Some(list) => list.iter().map(|s| s.as_str()).collect(),
         None => DEFAULT_SUBS.to_vec(),
     };
-    // Stable sort: only the at-most-one blocking entry moves.
-    owned.sort_by_key(|sub| sysroot.starts_with(Path::new("/").join(sub)));
 
     let mut out = Vec::new();
-    for sub in owned {
+    for sub in bind_order(sysroot, owned) {
         let src = sysroot.join(sub);
         if !src.is_dir() {
             continue;
         }
-        let mut source = src.as_os_str().as_encoded_bytes().to_vec();
-        source.push(0);
-        let mut target = Vec::with_capacity(sub.len() + 2);
-        target.push(b'/');
-        target.extend_from_slice(sub.as_bytes());
-        target.push(0);
-        out.push(MountSpec { source, target });
+        out.push(MountSpec { source: nul_path(&src), target: nul_path(&Path::new("/").join(sub)) });
     }
     out
+}
+
+/// A bind whose target is an ancestor of the sysroot goes last (see
+/// build_sysroot_mounts). Stable sort: only that one entry moves.
+fn bind_order<'a>(sysroot: &Path, mut subs: Vec<&'a str>) -> Vec<&'a str> {
+    subs.sort_by_key(|sub| sysroot.starts_with(Path::new("/").join(sub)));
+    subs
 }
 
 /// Where a no-pivot sandbox gets an empty tmpfs instead of the host's
@@ -1313,36 +1309,24 @@ unsafe fn drop_capabilities() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Format a pid as decimal-ASCII into the supplied buffer; returns
-/// the number of bytes written. Async-signal-safe.
+/// Format a pid (always positive: it comes from getpid) as decimal ASCII
+/// into `buf`; returns the length. Async-signal-safe.
 fn format_pid_into(pid: libc::pid_t, buf: &mut [u8]) -> usize {
-    if pid == 0 {
-        buf[0] = b'0';
-        return 1;
-    }
-    let mut tmp = [0u8; 16];
-    let mut n = pid as i64;
-    let neg = n < 0;
-    if neg {
-        n = -n;
-    }
+    let mut tmp = [0u8; 10];
+    let mut n = pid as u32;
     let mut i = 0;
-    while n > 0 {
+    loop {
         tmp[i] = b'0' + (n % 10) as u8;
         n /= 10;
         i += 1;
+        if n == 0 {
+            break;
+        }
     }
-    let mut out = 0;
-    if neg {
-        buf[out] = b'-';
-        out += 1;
+    for (out, digit) in buf.iter_mut().zip(tmp[..i].iter().rev()) {
+        *out = *digit;
     }
-    while i > 0 {
-        i -= 1;
-        buf[out] = tmp[i];
-        out += 1;
-    }
-    out
+    i
 }
 
 unsafe fn write_all_fd(fd: i32, data: &[u8]) -> std::io::Result<()> {
@@ -1678,13 +1662,8 @@ mod sysroot_mount_tests {
             vec!["/usr", "/etc", "/var", "/run"]
         );
 
-        // Force the real shape: a sysroot whose path starts with /var.
-        let as_var = Path::new("/var/tmp/stage");
-        let ordered = {
-            let mut owned: Vec<&str> = subs.iter().map(|s| s.as_str()).collect();
-            owned.sort_by_key(|sub| as_var.starts_with(Path::new("/").join(sub)));
-            owned
-        };
+        // The real shape: a sysroot whose path starts with /var.
+        let ordered = bind_order(Path::new("/var/tmp/stage"), vec!["usr", "etc", "var", "run"]);
         assert_eq!(ordered, vec!["usr", "etc", "run", "var"]);
     }
 }
@@ -1788,6 +1767,15 @@ mod helper_tests {
         }
         for (i, step) in STEPS.iter().enumerate() {
             assert_eq!(*step as usize, i);
+        }
+    }
+
+    #[test]
+    fn format_pid_into_writes_the_decimal_digits() {
+        let mut buf = [0u8; 16];
+        for pid in [1, 7, 10, 4_194_304, i32::MAX] {
+            let n = format_pid_into(pid, &mut buf);
+            assert_eq!(&buf[..n], pid.to_string().as_bytes());
         }
     }
 }
