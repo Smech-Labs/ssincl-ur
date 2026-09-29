@@ -1097,6 +1097,53 @@ mod tests {
         assert_eq!(loaded.index.candidates(&id).len(), 1);
     }
 
+    /// A repo rolled under the split: targets.json pins only current.json,
+    /// which names the current pkg-metas.
+    fn write_split_pointer(root: &Path, current: &str) {
+        write_targets_pointer(root, &["metadata/current.json"]);
+        std::fs::write(root.join("metadata/current.json"), current).unwrap();
+    }
+
+    #[test]
+    fn a_split_repo_takes_its_current_set_from_current_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &fixture("libfoo", "1.0.0"));
+        write_canonical(tmp.path(), &fixture("libfoo", "2.0.0"));
+        write_split_pointer(
+            tmp.path(),
+            r#"{"schema":1,"targets":{"pkgs/libfoo/bin/1.0.0/1/x86_64/pkg-meta":{"length":0,"hashes":{}}}}"#,
+        );
+        let loaded = load_current(tmp.path(), Facet::Full).unwrap();
+        let cands = loaded.index.candidates(&pkg_resolve::PackageId::new("libfoo", "bin"));
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].package.version, "1.0.0");
+
+        write_split_pointer(tmp.path(), "{not json");
+        match load_current(tmp.path(), Facet::Full) {
+            Err(Error::Manifest { path, .. }) => assert!(path.ends_with("metadata/current.json")),
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
+    fn a_flat_repo_with_pins_indexes_exactly_the_pinned_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        for release in [1, 2] {
+            let mut m = fixture("libfoo", "1.0");
+            m.package.release = release;
+            std::fs::write(
+                tmp.path().join(format!("libfoo-{release}.toml")),
+                pkg_format::canonical_bytes(&m),
+            )
+            .unwrap();
+        }
+        write_pins(tmp.path(), "pins.json", &[("libfoo", "1.0", 2)]);
+        let loaded = load_current_tiered(tmp.path(), false, Facet::Full).unwrap();
+        let cands = loaded.index.candidates(&pkg_resolve::PackageId::new("libfoo", "bin"));
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].package.release, 2);
+    }
+
     #[test]
     fn an_unreadable_current_json_is_an_io_error_naming_it() {
         let tmp = tempfile::tempdir().unwrap();

@@ -175,6 +175,40 @@ fn a_hit_does_not_re_walk_the_tree() {
     assert_eq!(load(&e.repo, Facet::Resolve).len(), population() - 1);
 }
 
+/// The targets.json tier (no pin file) caches the same way: a hit stands until
+/// the pointer is rewritten, and a rewritten pointer is honoured exactly.
+#[test]
+fn the_targets_tier_is_cached_and_invalidated_by_its_pointer() {
+    let (e, manifests) = env();
+    std::fs::remove_file(e.repo.join("metadata/pins.json")).unwrap();
+    let pointer = |keep: &[Manifest]| {
+        let entries: Vec<String> = keep
+            .iter()
+            .map(|m| {
+                let key = meta_path(Path::new(""), m).display().to_string();
+                format!("\"{key}\":{{\"length\":0,\"hashes\":{{}}}}")
+            })
+            .collect();
+        std::fs::write(
+            e.repo.join("metadata/targets.json"),
+            format!(
+                "{{\"signed\":{{\"_type\":\"targets\",\"spec_version\":\"1.0.0\",\"version\":1,\
+                 \"expires\":\"2099-01-01T00:00:00Z\",\"targets\":{{{}}}}},\"signatures\":[]}}",
+                entries.join(",")
+            ),
+        )
+        .unwrap();
+    };
+    pointer(&manifests);
+    assert_eq!(load(&e.repo, Facet::Resolve).len(), population());
+    assert_eq!(entries(&e.cache).len(), 1);
+    std::fs::remove_file(meta_path(&e.repo, &manifests[0])).unwrap();
+    assert_eq!(load(&e.repo, Facet::Resolve).len(), population(), "the hit re-walked the tree");
+
+    pointer(&manifests[1..]);
+    assert_eq!(load(&e.repo, Facet::Resolve).len(), population() - 1);
+}
+
 /// A roll must not leave the previous 21 MiB entry behind: the slot is one
 /// per repo per pointer tier per facet, and a rebuild overwrites it.
 #[test]
