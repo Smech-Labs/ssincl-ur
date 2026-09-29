@@ -1,11 +1,10 @@
-use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufWriter, Read};
+
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver};
 use pkg_sign::PrivateKey;
-use pkg_tar::{Closure, Sha256, TufSnapshot};
+use pkg_tar::{Closure, TufSnapshot};
 use repo_layout::PkgsTarget;
 use sha2::Digest;
 
@@ -102,52 +101,9 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     p.done_with(format!("{} package(s)", resolved.install.len()));
     let repo_idx = super::compose::closure_index(ctx, &heads, &resolved)?;
 
-    // The same store `install` fetches through: a closure resolved across a
-    // chain has payloads in every repo of it, local or remote, and the bare
-    // --payload-dir holds none of a configured chain's.
-    let store = crate::common::payload_store_for(ctx)?;
-    let mut manifests = Vec::with_capacity(resolved.install.len());
-    let mut data_blobs: HashMap<Sha256, Vec<u8>> = HashMap::new();
     let p = verbose::phase(format!("collect {} payload(s)", resolved.install.len()));
-    for selected in &resolved.install {
-        verbose::log(3, format!("bundle + {}/{} {}", selected.id.name, selected.id.subpkg, selected.nvr()));
-        let mset = repo_idx.candidates(&selected.id);
-        // Version *and* release: two builds of one version can coexist in a
-        // store, and matching on version alone picks whichever the index
-        // happens to yield first -- putting the wrong build's payload in the
-        // bundle. The current-only index above makes this near-unambiguous,
-        // but the resolver selected an exact N-V-R and this should honour it.
-        let m = mset
-            .iter()
-            .find(|m| m.package.version == selected.version && m.package.release == selected.release)
-            .ok_or_else(|| {
-                Error::Resolve(format!(
-                    "selected {}/{} {} missing from repo index",
-                    selected.id.name, selected.id.subpkg, selected.version
-                ))
-            })?;
-        let mut sha = [0u8; 32];
-        let raw = hex::decode(&m.payload.sha256)
-            .map_err(|e| Error::Bundle(format!("decode payload sha256: {}", e)))?;
-        if raw.len() != 32 {
-            return Err(Error::Bundle("payload sha256 not 32 bytes".into()));
-        }
-        sha.copy_from_slice(&raw);
-        // The store may be remote or span several repos; payload_dir is not
-        // where the failure was.
-        let payload_err = |e: std::io::Error| {
-            Error::Bundle(format!(
-                "payload {} for {}/{} {}-{}: {e}",
-                m.payload.sha256, m.package.name, m.package.subpkg, m.package.version, m.package.release
-            ))
-        };
-        let mut reader = store.open(&m.payload.sha256).map_err(payload_err)?;
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).map_err(payload_err)?;
-        data_blobs.insert(sha, bytes);
-        manifests.push(m.clone());
-    }
-
+    let selected: Vec<&pkg_resolve::Selected> = resolved.install.iter().collect();
+    let (manifests, data_blobs) = super::offline::collect(ctx, &repo_idx, &selected)?;
     p.done_with(format!("{} payload(s)", data_blobs.len()));
     let snapshot = sign_bundle_metadata(&manifests, key)?;
     let closure = Closure { manifests, data_blobs };
@@ -213,35 +169,14 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
         known,
     )?;
 
-    let f = File::open(&args.bundle).map_err(|e| Error::Io {
-        path: args.bundle.clone(),
-        source: e,
-    })?;
-    let p = verbose::phase(format!("read {}", args.bundle.display()));
-    // Structure, digests and sizes are checked on construction.
-    let reader = pkg_tar::read_bundle(f).map_err(|e| Error::Bundle(e.to_string()))?;
-    let closure = reader.closure();
-    p.done_with(format!(
-        "{} manifest(s), {} payload(s)",
-        closure.manifests.len(),
-        closure.data_blobs.len()
-    ));
-    super::offline::verify_bundle(&closure.manifests, &trusted)?;
-
-    // A bundle carries exactly one N-V-R per id by construction, so its own
-    // manifests are an unambiguous index -- and, being complete manifests,
-    // the ManifestSource the engine records into installed state.
-    let mut index = RepoIndex::new();
-    for m in &closure.manifests {
-        index.insert(m.clone());
-    }
+    let (index, data_blobs) = super::offline::open_verified_bundle(&args.bundle, &trusted)?;
     let goals = install_goals(&index, &args, ctx)?;
     if goals.is_empty() {
         super::install::print_nothing_to_do(ctx.json, "bundle carries nothing to install");
         return Ok(());
     }
     let store = BundleStore {
-        blobs: closure.data_blobs,
+        blobs: data_blobs,
     };
     super::upgrade::apply_goals_with(
         ctx,

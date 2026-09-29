@@ -272,7 +272,7 @@ fn delta_names<'a>(selected: &'a [Selected], pins: &PinsFile) -> BTreeSet<&'a st
 type BundleContents = (Vec<Manifest>, HashMap<[u8; 32], Vec<u8>>);
 
 /// Manifests plus their payload bytes, for the selected set.
-fn collect(
+pub(crate) fn collect(
     ctx: &Ctx,
     repo_idx: &pkg_resolve::RepoIndex,
     selected: &[&Selected],
@@ -301,7 +301,7 @@ fn collect(
             })?;
         let key = digest_key(&m.payload.sha256)?;
         let payload_err = |e: std::io::Error| {
-            Error::Offline(format!(
+            Error::Bundle(format!(
                 "payload {} for {}/{} {}-{}: {e}",
                 m.payload.sha256, m.package.name, m.package.subpkg, m.package.version, m.package.release
             ))
@@ -457,26 +457,7 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
     drop(state);
 
     let trusted = trust_keys(&args, known)?;
-    let f = std::fs::File::open(&args.bundle).map_err(|source| Error::Io {
-        path: args.bundle.clone(),
-        source,
-    })?;
-    let p = verbose::phase(format!("read {}", args.bundle.display()));
-    // Structure, digests and sizes are checked on construction.
-    let reader = pkg_tar::read_bundle(f).map_err(|e| Error::Bundle(e.to_string()))?;
-    let closure = reader.closure();
-    p.done_with(format!(
-        "{} manifest(s), {} payload(s)",
-        closure.manifests.len(),
-        closure.data_blobs.len()
-    ));
-
-    verify_bundle(&closure.manifests, &trusted)?;
-
-    let mut index = pkg_resolve::RepoIndex::new();
-    for m in &closure.manifests {
-        index.insert(m.clone());
-    }
+    let (index, data_blobs) = open_verified_bundle(&args.bundle, &trusted)?;
     // The bundle carries exactly one N-V-R per id by construction, so pins
     // derived from its own contents are unambiguous and nothing extra has to
     // travel inside it.
@@ -509,7 +490,7 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
     }
 
     let repo_idx = chain.shadowed_index();
-    let store = BundleStore { blobs: closure.data_blobs };
+    let store = BundleStore { blobs: data_blobs };
     // `held` is zero by construction: a name the bundle does not carry is
     // unchanged, not orphaned, and saying otherwise restates the exact failure
     // this command exists to avoid.
@@ -640,6 +621,35 @@ pub(crate) fn bundle_trust_keys(
 
 /// Every manifest must carry a valid signature by a key trusted for its name,
 /// before anything is planned. A failure names the artifact and the key.
+/// Read a bundle, check its structure and that `trust` vouches for every
+/// manifest, and index it. A bundle carries exactly one N-V-R per id by
+/// construction, so its own manifests are an unambiguous index -- and, being
+/// complete manifests, the ManifestSource the engine records into state.
+pub(crate) fn open_verified_bundle(
+    path: &std::path::Path,
+    trust: &BundleTrust,
+) -> Result<(pkg_resolve::RepoIndex, HashMap<[u8; 32], Vec<u8>>), Error> {
+    let f = std::fs::File::open(path).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let p = verbose::phase(format!("read {}", path.display()));
+    // Structure, digests and sizes are checked on construction.
+    let reader = pkg_tar::read_bundle(f).map_err(|e| Error::Bundle(e.to_string()))?;
+    let closure = reader.closure();
+    p.done_with(format!(
+        "{} manifest(s), {} payload(s)",
+        closure.manifests.len(),
+        closure.data_blobs.len()
+    ));
+    verify_bundle(&closure.manifests, trust)?;
+    let mut index = pkg_resolve::RepoIndex::new();
+    for m in &closure.manifests {
+        index.insert(m.clone());
+    }
+    Ok((index, closure.data_blobs))
+}
+
 pub(crate) fn verify_bundle(manifests: &[Manifest], trust: &BundleTrust) -> Result<(), Error> {
     if trust.no_verify {
         return Ok(());
