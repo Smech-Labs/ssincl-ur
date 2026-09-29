@@ -904,3 +904,18 @@ fn commit_refuses_to_displace_a_manifest_of_another_id() {
     );
     assert_staging_empty(tmp.path(), "nothing was planned");
 }
+
+#[test]
+fn recovery_stops_on_a_plan_it_cannot_stat() {
+    // A plan whose stat fails for any reason but ENOENT is not "no plan":
+    // discarding the txn dir would lose the backup/ it guards.
+    let tmp = TempDir::new().unwrap();
+    let _seed = State::open(tmp.path()).unwrap();
+    let txn = tmp.path().join("installed.staging/txn-99999-82");
+    fs::create_dir_all(txn.join("backup/foo/bin")).unwrap();
+    fs::write(txn.join("backup/foo/bin/manifest.toml"), b"x").unwrap();
+    std::os::unix::fs::symlink("plan.toml", txn.join("plan.toml")).unwrap();
+
+    assert!(State::open(tmp.path()).is_err(), "ELOOP must stop recovery");
+    assert!(txn.join("backup/foo/bin/manifest.toml").is_file());
+}

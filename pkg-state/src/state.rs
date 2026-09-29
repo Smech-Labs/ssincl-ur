@@ -183,11 +183,11 @@ fn staging_stamp(staging: &Path) -> Result<Option<StagingStamp>, Error> {
     let txns = txn_dirs(staging)?
         .into_iter()
         .map(|t| {
-            let applied = t.join(APPLIED_MARKER).exists();
-            let planned = t.join(PLAN_FILE).exists();
-            (t, applied, planned)
+            let applied = present(&t.join(APPLIED_MARKER))?;
+            let planned = present(&t.join(PLAN_FILE))?;
+            Ok((t, applied, planned))
         })
-        .collect();
+        .collect::<Result<_, Error>>()?;
     Ok(Some(StagingStamp {
         ctime: (meta.ctime(), meta.ctime_nsec()),
         txns,
@@ -282,11 +282,11 @@ enum TxnState {
 // writing recovery path and the read-only reconstruction in
 // `open_readonly` decide from this, so the two cannot drift.
 fn classify_txn(txn_dir: &Path) -> Result<TxnState, Error> {
-    if txn_dir.join(APPLIED_MARKER).exists() {
+    if present(&txn_dir.join(APPLIED_MARKER))? {
         return Ok(TxnState::Applied);
     }
     let plan_path = txn_dir.join(PLAN_FILE);
-    if !plan_path.is_file() {
+    if !present(&plan_path)? {
         return Ok(TxnState::NotStarted);
     }
     Ok(TxnState::Interrupted(Plan::read(&plan_path)?))
@@ -304,7 +304,7 @@ enum PreCommitStep {
 // The decision table for an interrupted transaction, in one place. The
 // writing rollback replays these against installed/; a read-only open
 // replays them against its in-memory map.
-fn pre_commit_steps(txn_dir: &Path, plan: &Plan) -> Vec<PreCommitStep> {
+fn pre_commit_steps(txn_dir: &Path, plan: &Plan) -> Result<Vec<PreCommitStep>, Error> {
     let backup_root = txn_dir.join("backup");
     // Split the removes on whether their manifest is actually sitting in
     // backup/. The manifest, not the directory -- the remove loop
@@ -316,7 +316,7 @@ fn pre_commit_steps(txn_dir: &Path, plan: &Plan) -> Vec<PreCommitStep> {
     for entry in &plan.removes {
         let id = entry.id();
         let backup = backup_root.join(id.relative_path());
-        if backup.join(MANIFEST_FILE).is_file() {
+        if present(&backup.join(MANIFEST_FILE))? {
             restores.push((id, backup));
         } else {
             not_moved.insert(id.relative_path());
@@ -345,7 +345,17 @@ fn pre_commit_steps(txn_dir: &Path, plan: &Plan) -> Vec<PreCommitStep> {
     for (id, backup) in restores {
         steps.push(PreCommitStep::RestoreBackup { id, backup });
     }
-    steps
+    Ok(steps)
+}
+
+// Recovery acts on absence, so only ENOENT may mean absent: an EIO read as
+// "no plan" would discard the only copy of a removed package's manifest.
+fn present(path: &Path) -> Result<bool, Error> {
+    match fs::metadata(path) {
+        Ok(m) => Ok(m.is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Error::io(path, e)),
+    }
 }
 
 fn recover_one(txn_dir: &Path, installed: &Path) -> Result<(), Error> {
@@ -360,7 +370,7 @@ pub(crate) fn roll_back_per_plan(
     installed: &Path,
     plan: &Plan,
 ) -> Result<(), Error> {
-    for step in pre_commit_steps(txn_dir, plan) {
+    for step in pre_commit_steps(txn_dir, plan)? {
         match step {
             // Only the manifest the add staged, and the directory once it
             // is empty. `installed/<rel>` can also hold packages this txn
@@ -422,7 +432,7 @@ fn overlay_pre_commit(
         let TxnState::Interrupted(plan) = classify_txn(&txn_dir)? else {
             continue;
         };
-        for step in pre_commit_steps(&txn_dir, &plan) {
+        for step in pre_commit_steps(&txn_dir, &plan)? {
             match step {
                 PreCommitStep::DropAdd(id) => {
                     manifests.remove(&id);
