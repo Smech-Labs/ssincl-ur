@@ -264,6 +264,50 @@ fn a_pinned_spec_does_not_unlock_an_ambiguous_neighbour() {
     }
 }
 
+#[test]
+fn info_refuses_a_name_with_several_runtime_subpkgs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    for subpkg in ["bin", "lib"] {
+        let mut m = fixture_manifest("libfoo", "1.0.0");
+        m.package.subpkg = subpkg.into();
+        support::write_manifest_canonical(&repo, &m);
+    }
+    let out = run(&["--repo", repo.to_str().unwrap(), "info", "libfoo"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("name one") && err.contains("libfoo/bin") && err.contains("libfoo/lib"), "{err}");
+    let out = run(&["--repo", repo.to_str().unwrap(), "info", "libfoo/bin"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn keygen_writes_a_private_key_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let keygen = || {
+        Command::new(pkg_bin())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .args(["--json", "keygen"])
+            .output()
+            .unwrap()
+    };
+    let out = keygen();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(pkg_sign::decode_pubkey(v["public_key"].as_str().unwrap()).is_ok());
+    let mode = std::fs::metadata(v["path"].as_str().unwrap()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(!keygen().status.success(), "a second keygen replaced the key");
+}
+
+#[test]
+fn completion_prints_a_script() {
+    let out = run(&["completion", "bash"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("pkg"));
+}
+
 /// sha256 of the empty byte string -- the fixture file is written empty so the
 /// manifest can carry a real digest without hashing in the test.
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";

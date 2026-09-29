@@ -1553,3 +1553,13 @@ pub struct BuildArgs {
     )]
     pub replace: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    // Catches clap attribute conflicts in subcommands no help snapshot covers.
+    #[test]
+    fn cli_is_well_formed() {
+        use clap::CommandFactory;
+        super::Cli::command().debug_assert();
+    }
+}
