@@ -1,0 +1,7 @@
+[composition]
+name = "s"
+type = "slice"
+[packages]
+needed = ["+sys"]
+[slice]
+mode = "base"

@@ -1,0 +1,13 @@
+schema = 1
+hostname = "airgap-1"
+generated = "2026-09-29T00:00:00Z"
+arch = "x86_64"
+repos = ["Sandcastle-Base", "Sandcastle-Common"]
+trust_keys = ["9c8084eb4024ab2dc503a3d5b2098095a76fd2093df045dc20ca3073b16ef704"]
+
+[[installed]]
+name = "zlib"
+subpkg = "lib"
+version = "1.3.1"
+release = 2
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

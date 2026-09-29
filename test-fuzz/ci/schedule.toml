@@ -292,3 +292,33 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_resolve::VersionConstraint::parse on manifest constraint strings; an accepted constraint must match identically after a Display round trip, and vercmp must stay a total order."
+
+[[harness]]
+id              = "pkg-cli-index-codec-decode"
+crate           = "harnesses/pkg-cli-index-codec-decode"
+target          = "decode_index_cache"
+seed_corpus     = "harnesses/pkg-cli-index-codec-decode/seed_corpus/decode_index_cache"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_cli::common::index_codec::decode on the on-disk index cache (length-prefixed, digest tail); decode(encode(x)) round-trips."
+
+[[harness]]
+id              = "pkg-cli-offline-pins-parse"
+crate           = "harnesses/pkg-cli-offline-pins-parse"
+target          = "parse_pins_file"
+seed_corpus     = "harnesses/pkg-cli-offline-pins-parse/seed_corpus/parse_pins_file"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_cli::common::offline_pins::PinsFile::parse on an air-gapped system's exported inventory; accepted digests are 64 hex, to_toml round-trips."
+
+[[harness]]
+id              = "pkg-cli-composition-toml-parse"
+crate           = "harnesses/pkg-cli-composition-toml-parse"
+target          = "parse_composition"
+seed_corpus     = "harnesses/pkg-cli-composition-toml-parse/seed_corpus/parse_composition"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_cli::common::composition_toml::CompositionToml::parse on composition descriptors, validation included."

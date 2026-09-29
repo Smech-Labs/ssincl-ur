@@ -1,0 +1,37 @@
+[composition]
+name        = "container-base"
+description = "Minimal OCI base: a shell and pkg, no init"
+type        = "oci"
+arch        = "x86_64"
+version     = "2026.09"
+
+[[repos]]
+name      = "Sandcastle-Base"
+url       = "https://download.ur.foo-projects.org/repo/Sandcastle/Base"
+tuf_root  = "/etc/pkg/sandcastle-base.root.json"
+trust_key = "9c8084eb4024ab2dc503a3d5b2098095a76fd2093df045dc20ca3073b16ef704"
+
+[[repos]]
+name      = "Sandcastle-Common"
+url       = "https://download.ur.foo-projects.org/repo/Sandcastle/Common"
+tuf_root  = "/etc/pkg/sandcastle-common.root.json"
+trust_key = "543df49455f62f44255d46c11c33a07f2ee5e61bdb5217bd66b9b21c74b79bb4"
+consumes  = ["Sandcastle-Base"]
+
+[packages]
+needed = [
+    "filesystem",
+    "glibc",
+    "bash",
+    "coreutils",
+    "os-release",
+    "sysusers",
+    "ca-certs",
+    "ca-trust",
+    "iana-etc",
+    "pkg",
+]
+
+[oci]
+layer_strategy = "merged"
+labels = { "org.opencontainers.image.title" = "The Ur Project container-base" }
