@@ -269,7 +269,8 @@ fn delta_names<'a>(selected: &'a [Selected], pins: &PinsFile) -> BTreeSet<&'a st
 }
 
 /// What goes into a `.pkgtar`: the manifests, and every blob they reference.
-type BundleContents = (Vec<Manifest>, HashMap<[u8; 32], Vec<u8>>);
+type PayloadBlobs = HashMap<[u8; 32], Vec<u8>>;
+type BundleContents = (Vec<Manifest>, PayloadBlobs);
 
 /// Manifests plus their payload bytes, for the selected set.
 pub(crate) fn collect(
@@ -608,8 +609,6 @@ pub(crate) fn bundle_trust_keys(
     Ok(BundleTrust { explicit: hex_keys.into_iter().collect(), owners, no_verify: false })
 }
 
-/// Every manifest must carry a valid signature by a key trusted for its name,
-/// before anything is planned. A failure names the artifact and the key.
 /// Read a bundle, check its structure and that `trust` vouches for every
 /// manifest, and index it. A bundle carries exactly one N-V-R per id by
 /// construction, so its own manifests are an unambiguous index -- and, being
@@ -617,7 +616,7 @@ pub(crate) fn bundle_trust_keys(
 pub(crate) fn open_verified_bundle(
     path: &std::path::Path,
     trust: &BundleTrust,
-) -> Result<(pkg_resolve::RepoIndex, HashMap<[u8; 32], Vec<u8>>), Error> {
+) -> Result<(pkg_resolve::RepoIndex, PayloadBlobs), Error> {
     let f = std::fs::File::open(path).map_err(|source| Error::Io {
         path: path.to_path_buf(),
         source,
@@ -639,6 +638,8 @@ pub(crate) fn open_verified_bundle(
     Ok((index, closure.data_blobs))
 }
 
+/// Every manifest must carry a valid signature by a key trusted for its name,
+/// before anything is planned. A failure names the artifact and the key.
 pub(crate) fn verify_bundle(manifests: &[Manifest], trust: &BundleTrust) -> Result<(), Error> {
     if trust.no_verify {
         return Ok(());
