@@ -245,7 +245,7 @@ fn disabling_a_repo_rolls_its_packages_back_to_the_lower_repo() {
         "expected widget/dev to be removed\n{text}"
     );
     // solo has no answer anywhere in the remaining chain: held, never dropped.
-    assert!(text.contains("solo"), "expected solo reported\n{text}");
+    assert_eq!(plan["orphaned"], serde_json::json!(["solo/bin"]), "{text}");
     assert!(
         !removes.iter().any(|r| r.starts_with("solo")),
         "solo must be held, not removed\n{text}"
@@ -260,14 +260,13 @@ fn a_name_no_remaining_repo_carries_is_held_and_named() {
     w.seed_installed_from_common();
     assert!(w.pkg(&["repo", "disable", "Common", "--force"]).status.success());
 
-    let out = w.pkg(&["upgrade", "--dry-run"]);
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(text.contains("held"), "{text}");
-    for name in ["shared", "widget", "solo"] {
-        assert!(text.contains(name), "{name} not reported held\n{text}");
-    }
-    assert!(!text.to_lowercase().contains("remove "), "nothing may be removed\n{text}");
+    let (plan, text) = w.upgrade_plan();
+    assert!(ids(&plan["remove"]).is_empty(), "nothing may be removed\n{text}");
+    assert_eq!(
+        plan["orphaned"],
+        serde_json::json!(["shared/bin", "solo/bin", "widget/bin", "widget/dev"]),
+        "{text}"
+    );
 }
 
 #[test]
