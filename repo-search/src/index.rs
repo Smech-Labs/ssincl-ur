@@ -3,6 +3,7 @@
 //! re-host the writer role without a rewrite.
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -61,14 +62,45 @@ fn sweep_recipes_inner(
         let source_key = toml_path.to_string_lossy().into_owned();
         seen.push(source_key.clone());
         let recipe_dir = toml_path.parent().unwrap_or(recipes_root);
-        let hash = hash_recipe(recipe_dir, &toml_path)?;
+        let read_and_hash = read(&toml_path)
+            .and_then(|bytes| Ok((hash_recipe(recipe_dir, &bytes)?, bytes)));
+        let (hash, bytes) = match read_and_hash {
+            Ok(v) => v,
+            Err(e) => {
+                // No watermark: retried next pass. A vanished recipe is pruned
+                // by this one; any other I/O error keeps its old rows.
+                if matches!(&e, Error::Io { source, .. } if source.kind() == ErrorKind::NotFound) {
+                    seen.pop();
+                }
+                eprintln!("search-index: sweep: skipping {e}");
+                continue;
+            }
+        };
         if !force && watermark(db, &source_key)? == Some(hash.clone()) {
             stats.skipped += 1;
             continue;
         }
-        let docs = recipe::documents_from_recipe(recipe_dir, &source_key)?;
-        replace_source(db, &source_key, &docs, &hash)?;
-        stats.indexed += 1;
+        match recipe::documents_from_bytes(recipe_dir, &toml_path, &bytes, &source_key) {
+            Ok(docs) => {
+                replace_source(db, &source_key, &docs, &hash)?;
+                stats.indexed += 1;
+            }
+            Err(e @ Error::Recipe { .. }) => {
+                // Watermarked empty, like a malformed pkg-meta: logged once,
+                // then skipped until the file changes. The TOML message quotes
+                // the offending line after its first, so keep only that.
+                let msg = e.to_string();
+                eprintln!(
+                    "search-index: sweep: skipping malformed {}",
+                    msg.lines().next().unwrap_or_default()
+                );
+                replace_source(db, &source_key, &[], &hash)?;
+                stats.malformed += 1;
+            }
+            Err(e) => {
+                eprintln!("search-index: sweep: skipping {e}");
+            }
+        }
     }
 
     // Component-wise, so sweeping reg never prunes reg-dev's rows.
@@ -258,14 +290,10 @@ fn watermark(db: &Connection, source_key: &str) -> Result<Option<String>, Error>
 
 /// Recipe watermark covers recipe.toml plus the body of each referenced patch,
 /// so a patch edit that leaves recipe.toml untouched is still detected.
-fn hash_recipe(recipe_dir: &Path, toml_path: &Path) -> Result<String, Error> {
+fn hash_recipe(recipe_dir: &Path, toml_bytes: &[u8]) -> Result<String, Error> {
     let mut hasher = Sha256::new();
-    hasher.update(read(toml_path)?);
-    let text = std::fs::read_to_string(toml_path).map_err(|source| Error::Io {
-        path: toml_path.display().to_string(),
-        source,
-    })?;
-    for file in patch_files(&text) {
+    hasher.update(toml_bytes);
+    for file in patch_files(&String::from_utf8_lossy(toml_bytes)) {
         let Some(p) = recipe::patch_path(recipe_dir, &file) else {
             continue;
         };
@@ -275,7 +303,7 @@ fn hash_recipe(recipe_dir: &Path, toml_path: &Path) -> Result<String, Error> {
                 hasher.update(file.as_bytes());
                 hasher.update(b);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(source) => {
                 return Err(Error::Io {
                     path: p.display().to_string(),
@@ -313,7 +341,7 @@ fn find_files(root: &Path, filename: &str) -> Result<Vec<PathBuf>, Error> {
             Ok(e) => e,
             // A root that does not exist yet yields an empty set, not an error
             // -- a fresh instance may have no repo or no recipes.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(source) => {
                 return Err(Error::Io {
                     path: dir.display().to_string(),

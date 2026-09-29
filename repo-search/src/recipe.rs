@@ -67,7 +67,17 @@ pub fn documents_from_recipe(recipe_dir: &Path, source_key: &str) -> Result<Vec<
         path: toml_path.display().to_string(),
         source,
     })?;
-    let text = String::from_utf8_lossy(&bytes);
+    documents_from_bytes(recipe_dir, &toml_path, &bytes, source_key)
+}
+
+/// [`documents_from_recipe`] over recipe.toml bytes the caller already read.
+pub(crate) fn documents_from_bytes(
+    recipe_dir: &Path,
+    toml_path: &Path,
+    bytes: &[u8],
+    source_key: &str,
+) -> Result<Vec<Document>, Error> {
+    let text = String::from_utf8_lossy(bytes);
     let recipe_err = |source| Error::Recipe {
         path: toml_path.display().to_string(),
         source,

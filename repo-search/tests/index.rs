@@ -447,3 +447,41 @@ fn reconcile_clears_docs_when_pkg_meta_turns_malformed() {
     q.kinds = vec![Kind::File];
     assert!(search(&db, &q).unwrap().is_empty());
 }
+
+#[test]
+fn sweep_tolerates_malformed_recipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recipes");
+    let good = |n: &str| format!("[recipe]\nname = \"{n}\"\nversion = \"1\"\n");
+    write_recipe(&root, "bad", "[recipe", &[]);
+    write_recipe(&root, "good", &good("good"), &[]);
+    write_recipe(&root, "doomed", &good("doomed"), &[]);
+    let db = open_in_memory().unwrap();
+
+    let s = sweep_recipes(&db, &root).unwrap();
+    assert_eq!((s.indexed, s.malformed), (2, 1));
+    let s = sweep_recipes(&db, &root).unwrap();
+    assert_eq!((s.indexed, s.skipped, s.malformed), (0, 3, 0));
+
+    fs::remove_dir_all(root.join("local/recipes/doomed")).unwrap();
+    assert_eq!(sweep_recipes(&db, &root).unwrap().pruned, 1);
+
+    // A bad file that gets fixed is indexed on the next pass.
+    write_recipe(&root, "bad", &good("bad"), &[]);
+    assert_eq!(sweep_recipes(&db, &root).unwrap().indexed, 1);
+}
+
+#[test]
+fn sweep_indexes_a_non_utf8_recipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recipes");
+    write_recipe(&root, "l1", "", &[]);
+    let mut body = b"[recipe]\nname = \"l1\"\n[build]\nnote = \"caf".to_vec();
+    body.extend_from_slice(b"\xe9 latin\"\n");
+    fs::write(root.join("local/recipes/l1/recipe.toml"), body).unwrap();
+    let db = open_in_memory().unwrap();
+    assert_eq!(sweep_recipes(&db, &root).unwrap().indexed, 1);
+    let mut q = Query::new("latin");
+    q.kinds = vec![Kind::RecipeFlag];
+    assert_eq!(search(&db, &q).unwrap().len(), 1);
+}
