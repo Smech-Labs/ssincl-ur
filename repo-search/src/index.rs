@@ -266,7 +266,9 @@ fn hash_recipe(recipe_dir: &Path, toml_path: &Path) -> Result<String, Error> {
         source,
     })?;
     for file in patch_files(&text) {
-        let p = recipe_dir.join(&file);
+        let Some(p) = recipe::patch_path(recipe_dir, &file) else {
+            continue;
+        };
         match std::fs::read(&p) {
             Ok(b) => {
                 hasher.update(b"\0patch\0");

@@ -17,6 +17,8 @@ path = "src/main.rs"
 version-stamp = { path = "../version-stamp" }
 # Parse pkg-meta manifests: [[files]] and [deps.provides]/[deps.requires].
 pkg-format = { path = "../pkg-format" }
+# The workspace path-component predicate, for [[patch]] file names.
+repo-layout = { path = "../repo-layout" }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }

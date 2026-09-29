@@ -54,8 +54,9 @@ fn recipe_expands_to_expected_documents() {
          [[patch]]\nfile = \"0001-fix.patch\"\nstrip = 1\n",
     )
     .unwrap();
+    fs::create_dir(recipe.join("patches")).unwrap();
     fs::write(
-        recipe.join("0001-fix.patch"),
+        recipe.join("patches/0001-fix.patch"),
         "--- a/x\n+++ b/x\n@@ qux @@\n",
     )
     .unwrap();
@@ -325,14 +326,47 @@ fn patch_body_edit_is_detected_by_watermark() {
     assert_eq!(sweep_recipes(&db, &recipes_root).unwrap().indexed, 1);
     // unchanged -> skip
     assert_eq!(sweep_recipes(&db, &recipes_root).unwrap().skipped, 1);
+    let bodies = |text: &str| {
+        let mut q = Query::new(text);
+        q.kinds = vec![Kind::Patch];
+        search(&db, &q).unwrap().len()
+    };
+    assert_eq!(bodies("original"), 1);
 
     // edit ONLY the patch body (recipe.toml untouched) -> must re-index.
     fs::write(
-        recipes_root.join("local/recipes/p/x.patch"),
+        recipes_root.join("local/recipes/p/patches/x.patch"),
         "patched body changed\n",
     )
     .unwrap();
     assert_eq!(sweep_recipes(&db, &recipes_root).unwrap().indexed, 1);
+    assert_eq!(bodies("original"), 0);
+    assert_eq!(bodies("changed"), 1);
+}
+
+#[test]
+fn patch_names_escaping_patches_dir_get_no_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let recipe = dir.path().join("r");
+    fs::create_dir_all(recipe.join("patches")).unwrap();
+    fs::write(dir.path().join("outside.patch"), "SECRETOUTSIDE\n").unwrap();
+    fs::write(recipe.join("inside.patch"), "SECRETINSIDE\n").unwrap();
+    let abs = dir.path().join("outside.patch");
+    fs::write(
+        recipe.join("recipe.toml"),
+        format!(
+            "[recipe]\nname = \"r\"\n\
+             [[patch]]\nfile = \"../outside.patch\"\n\
+             [[patch]]\nfile = \"../../outside.patch\"\n\
+             [[patch]]\nfile = \"{}\"\n\
+             [[patch]]\nfile = \"../inside.patch\"\n",
+            abs.display()
+        ),
+    )
+    .unwrap();
+    let docs = documents_from_recipe(&recipe, "k").unwrap();
+    assert!(docs.iter().all(|d| d.namespace.as_deref() != Some("body")));
+    assert_eq!(docs.iter().filter(|d| d.kind == Kind::Patch).count(), 4);
 }
 
 #[test]

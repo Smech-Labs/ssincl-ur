@@ -14,7 +14,7 @@
 //! one walk. Non-string leaves (bools, ints, hashes-as-numbers) are skipped.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -110,7 +110,9 @@ pub fn documents_from_recipe(recipe_dir: &Path, source_key: &str) -> Result<Vec<
 
     for p in &explicit.patch {
         docs.push(base(Kind::Patch, Some("name".to_string()), p.file.clone()));
-        let patch_path = recipe_dir.join(&p.file);
+        let Some(patch_path) = patch_path(recipe_dir, &p.file) else {
+            continue;
+        };
         match std::fs::read(&patch_path) {
             Ok(body) => {
                 let body = String::from_utf8_lossy(&body).into_owned();
@@ -136,6 +138,14 @@ pub fn documents_from_recipe(recipe_dir: &Path, source_key: &str) -> Result<Vec<
     }
 
     Ok(docs)
+}
+
+/// Where a `[[patch]] file` lives, as autobuilder-core resolves it: under
+/// `<recipe>/patches/`. None for a name that could leave that directory.
+pub(crate) fn patch_path(recipe_dir: &Path, file: &str) -> Option<PathBuf> {
+    file.split('/')
+        .all(repo_layout::is_safe_path_component)
+        .then(|| recipe_dir.join("patches").join(file))
 }
 
 /// Emit a recipe_flag document for every string leaf under `value`, namespaced

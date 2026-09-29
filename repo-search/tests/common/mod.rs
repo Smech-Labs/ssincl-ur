@@ -72,7 +72,9 @@ pub fn write_recipe(recipes_root: &Path, name: &str, toml: &str, patches: &[(&st
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("recipe.toml"), toml).unwrap();
     for (file, body) in patches {
-        fs::write(dir.join(file), body).unwrap();
+        let path = dir.join("patches").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
     }
 }
 
