@@ -37,10 +37,8 @@ pub enum Goal {
     /// packages this is at most one; for multi-installable it is all
     /// of them. See `RemoveOne` to target a single instance.
     Remove(PackageId),
-    /// Remove exactly one installed instance identified by `(id, version)`.
-    /// Mainly useful for multi-installable packages (e.g. dropping a
-    /// specific old kernel) but accepted for single-installable too.
-    /// Returns `NotFound` if no installed instance matches the version.
+    /// Remove exactly the installed instance whose payload digest is
+    /// `sel.digest`; `NotFound` if none carries it.
     RemoveOne(Selected),
     Hold(PackageId),
     /// Make `sel.id` be exactly the artifact named by `sel.digest`, whatever
@@ -511,14 +509,12 @@ impl<'a> Session<'a> {
                 version: sel.version.clone(),
             });
         }
-        let matches = self
+        let found = self
             .installed_versions(&sel.id)
             .iter()
-            .any(|m| m.payload.sha256 == sel.digest);
-        if !matches {
-            return Err(ResolutionError::NotFound(sel.id.clone()));
-        }
-        self.explicit_remove.insert(sel.clone());
+            .find(|m| m.payload.sha256 == sel.digest)
+            .ok_or_else(|| ResolutionError::NotFound(sel.id.clone()))?;
+        self.explicit_remove.insert(Selected::from_manifest(found));
         Ok(())
     }
 

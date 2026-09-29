@@ -1,12 +1,12 @@
 // Spec: docs/components/pkg-resolve.md, "Goal semantics for
-// multi-installable packages". Goal::RemoveOne(Selected) drops one
-// specific (id, version) instance; the rest of the id's instances
+// multi-installable packages". Goal::RemoveOne(Selected) drops the one
+// installed instance carrying sel.digest; the rest of the id's instances
 // stay put. Hold and dependent rules apply.
 
 mod common;
 
-use common::{manifest, sel, simple};
-use pkg_resolve::{Goal, PackageId, RepoIndex, ResolutionError, Resolver, StateView};
+use common::{digest_for, manifest, sel, simple};
+use pkg_resolve::{Goal, PackageId, RepoIndex, ResolutionError, Resolver, Selected, StateView};
 
 fn multi(name: &str, sub: &str, version: &str) -> pkg_format::Manifest {
     manifest(name, sub, version, &[], &[], &[], true)
@@ -191,3 +191,30 @@ fn remove_one_does_not_remove_other_chosen_dep_instances() {
     assert!(closure.install.iter().any(|s| s.id == PackageId::new("newapp", "bin")));
 }
 
+
+/// The installed foo/bin 1.0-1 bytes under a release-2 label, the way a
+/// Selected built from an index record of a same-bytes rebuild looks.
+fn relabeled_foo() -> Selected {
+    Selected::new(PackageId::new("foo", "bin"), "1.0", 2, digest_for("foo", "bin", "1.0", 1))
+}
+
+#[test]
+fn remove_one_under_another_label_still_blocks_on_a_dependent() {
+    let state = StateView::from_manifests([
+        simple("foo", "bin", "1.0"),
+        manifest("bar", "bin", "1.0", &[("foo/bin", "*")], &[], &[], false),
+    ]);
+    let err = Resolver::from_state(&state)
+        .resolve(&[Goal::RemoveOne(relabeled_foo())])
+        .unwrap_err();
+    assert!(matches!(err, ResolutionError::DependentBlocksRemoval { .. }), "{err:?}");
+}
+
+#[test]
+fn remove_one_reports_the_installed_label() {
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
+    let closure = Resolver::from_state(&state)
+        .resolve(&[Goal::RemoveOne(relabeled_foo())])
+        .unwrap();
+    assert_eq!(closure.remove, vec![sel("foo", "bin", "1.0")]);
+}
