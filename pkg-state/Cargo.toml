@@ -10,6 +10,9 @@ description = "Installed-package state store for the Ur Project: transactional f
 [lib]
 
 [features]
+# Byte-slice entry points for the test-fuzz harnesses; never enabled in
+# a shipped build.
+fuzz = []
 # The fail points tests/crash_recovery.rs drives. Off in anything shipped,
 # so no environment variable can park a real commit.
 crash-points = []

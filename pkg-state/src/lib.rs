@@ -41,6 +41,8 @@
 #![forbid(unsafe_code)]
 
 mod error;
+#[cfg(feature = "fuzz")]
+pub mod fuzz;
 mod id;
 mod index;
 mod journal;

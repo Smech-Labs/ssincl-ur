@@ -72,18 +72,20 @@ impl Roots {
     /// has never recorded a root), not an error.
     pub(crate) fn load(path: &Path) -> Result<Self, Error> {
         match std::fs::read(path) {
-            Ok(bytes) => {
-                let text = std::str::from_utf8(&bytes).map_err(|e| {
-                    Error::io(path, std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-                })?;
-                toml::from_str(text).map_err(|source| Error::RootsParse {
-                    path: path.to_path_buf(),
-                    source,
-                })
-            }
+            Ok(bytes) => Self::parse(path, &bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(Error::io(path, e)),
         }
+    }
+
+    pub(crate) fn parse(path: &Path, bytes: &[u8]) -> Result<Self, Error> {
+        let text = std::str::from_utf8(bytes).map_err(|e| {
+            Error::io(path, std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        })?;
+        toml::from_str(text).map_err(|source| Error::RootsParse {
+            path: path.to_path_buf(),
+            source,
+        })
     }
 
     pub(crate) fn to_toml(&self) -> Result<String, Error> {

@@ -121,7 +121,11 @@ impl Plan {
 
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
         let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
-        let s = std::str::from_utf8(&bytes)
+        Self::parse(path, &bytes)
+    }
+
+    pub(crate) fn parse(path: &Path, bytes: &[u8]) -> Result<Self, Error> {
+        let s = std::str::from_utf8(bytes)
             .map_err(|e| invalid_data(path, format!("plan is not utf-8: {e}")))?;
         let plan: Plan = toml::from_str(s)
             .map_err(|e| invalid_data(path, format!("plan is not valid toml: {e}")))?;
