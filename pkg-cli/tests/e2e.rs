@@ -256,9 +256,12 @@ fn a_pinned_spec_does_not_unlock_an_ambiguous_neighbour() {
     for (name, version) in [("foo", "1.2.0"), ("bar", "1.0.0"), ("bar", "2.0.0")] {
         support::write_manifest_canonical(&repo, &fixture_manifest(name, version));
     }
-    let out = install_dry_run(&repo, &state, &["foo=1.2.0", "bar"]);
-    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(!String::from_utf8_lossy(&out.stdout).contains("bar/bin 2.0.0"));
+    for specs in [&["foo=1.2.0", "bar"][..], &["bar"][..]] {
+        let out = install_dry_run(&repo, &state, specs);
+        assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("no current-version pointer for bar/bin"), "{specs:?}: {err}");
+    }
 }
 
 /// sha256 of the empty byte string -- the fixture file is written empty so the

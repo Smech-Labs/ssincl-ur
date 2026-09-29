@@ -40,6 +40,7 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         .collect();
     let (goals, repo_idx) = if !pinned.is_empty() {
         let cr = repo_index_for_history(ctx, crate::common::repo::Facet::Resolve, &pinned)?;
+        refuse_wholly_ambiguous(&cr, &specs)?;
         let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;
         for g in &goals {
             if let Goal::Install(spec) = g {
@@ -51,6 +52,7 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         (goals, cr.index)
     } else {
         let cr = current_repo(ctx, crate::common::repo::Facet::Resolve)?;
+        refuse_wholly_ambiguous(&cr, &specs)?;
         let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;
         for g in &goals {
             if let Goal::Install(spec) = g {
@@ -196,6 +198,24 @@ pub(crate) fn log_plan_items(plan: &pkg_install::Plan) {
 /// list is a few hundred rows of `name/bin`, `name/data`, `name/lib` for the
 /// same handful of packages -- the same noise `pkg list` collapses, and the
 /// reason `main` is the default here too.
+/// A name every build of which is ambiguous is absent from the current index,
+/// so expansion would call it unknown. Say why instead.
+fn refuse_wholly_ambiguous(cr: &crate::common::CurrentRepo, specs: &[String]) -> Result<(), Error> {
+    for s in specs {
+        let (spec, None) = split_version(s) else {
+            continue;
+        };
+        let name = split_subpkg(spec).0;
+        if cr.index.manifests().any(|m| m.package.name == name) {
+            continue;
+        }
+        if let Some(id) = cr.ambiguous.keys().find(|id| id.name == name) {
+            refuse_ambiguous(cr, id)?;
+        }
+    }
+    Ok(())
+}
+
 /// A no-op plan: the empty plan document under --json, else `prose`.
 pub(crate) fn print_nothing_to_do(json: bool, prose: &str) {
     if !json {
