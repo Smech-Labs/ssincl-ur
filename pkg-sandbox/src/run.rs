@@ -204,20 +204,8 @@ where
         ensure_idmap_helpers_available()?;
     }
 
-    let uid_map_bytes = format_idmap(&spec.uid_map.uid_ranges).into_bytes();
-    let gid_map_bytes = format_idmap(&spec.uid_map.gid_ranges).into_bytes();
-    // Resolve fs rules to raw landlock flags + NUL-terminated paths in the
-    // parent; the child's pre_exec builds the ruleset with syscalls only, so
-    // no allocation crosses the fork (run.rs async-signal-safety invariant).
     let landlock_plan = landlock_apply::plan(&spec.fs_allow);
-    let net_mode = spec.net;
-    // Raw hostname bytes (no NUL: sethostname takes an explicit length),
-    // pre-allocated before fork so pre_exec stays async-signal-safe.
-    let hostname_bytes: Option<Vec<u8>> = spec.hostname.as_ref().map(|h| h.as_bytes().to_vec());
     let seccomp_bpf = seccomp_apply::compile(&spec.syscall_allow, spec.seccomp_deny_action)?;
-    // Build sysroot bind-mount specs in the parent (allocation-
-    // friendly context). pre_exec runs in async-signal-safe context
-    // and consumes these as already-null-terminated bytes.
     let mounts: Vec<MountSpec> = match &spec.sysroot {
         Some(root) => build_sysroot_mounts(root, spec.sysroot_binds.as_deref()),
         None => Vec::new(),
@@ -242,26 +230,13 @@ where
 
     let mut std_cmd = StdCommand::new(&cmd.program);
     std_cmd.args(&cmd.args);
-    // When pivot is set, the working_dir is interpreted in the
-    // post-pivot view (`/build` etc.) which doesn't yet exist on
-    // the host. Defer chdir into pre_exec where it runs after the
-    // pivot is in place; otherwise apply it the legacy way (the
-    // kernel's chdir happens after pre_exec in any case, but
-    // setting it via Command lets stdlib check the path string).
-    // Per-command cwd overrides the sandbox default. The override
-    // is interpreted in the sandbox view, so it composes the same
-    // way under pivot vs no-pivot.
+    // Per-command cwd overrides the sandbox default; both are sandbox-view
+    // paths, and under pivot that view only exists after the pivot.
     let effective_cwd: &Path = cmd.cwd.as_deref().unwrap_or(&spec.working_dir);
-    let working_dir_for_pivot: Option<Vec<u8>> = if pivot.is_some() {
-        Some({
-            let mut v = effective_cwd.as_os_str().as_encoded_bytes().to_vec();
-            v.push(0);
-            v
-        })
-    } else {
+    let cwd_after_pivot = pivot.is_some().then(|| nul_path(effective_cwd));
+    if pivot.is_none() {
         std_cmd.current_dir(effective_cwd);
-        None
-    };
+    }
     std_cmd.env_clear();
     for (k, v) in &spec.env {
         std_cmd.env(k, v);
@@ -271,29 +246,27 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    // Multi-range needs parent-coordinated newuidmap/newgidmap. The
-    // child unshares CLONE_NEWUSER, writes setgroups=deny, sends its
-    // PID to the parent over pid_pipe, then blocks reading from
-    // proceed_pipe. A helper thread in the parent does the helper
-    // invocation and writes the signal. Single-range skips all of
-    // this and writes uid_map / gid_map from the child directly.
+    // Multi-range: the child sends its PID over the pid pipe and blocks on
+    // the proceed pipe while a helper thread runs newuidmap/newgidmap.
     // The parent's copies of the child-side pipe ends (pid_wr, proceed_rd)
     // stay owned here and drop right after spawn, so read_child_pid sees EOF
     // if the child dies before writing and no spawn leaks them.
     let _multi_range_guard =
         needs_helpers.then(|| MULTI_RANGE_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
     let mut parent_child_ends: Vec<OwnedFd> = Vec::new();
-    let helper_handle = if needs_helpers {
+    let (idmap, helper_handle) = if needs_helpers {
         let (pid_rd, pid_wr) = create_pipe()?;
         let (proceed_rd, proceed_wr) = create_pipe()?;
-        let pid_wr_for_child = pid_wr.as_raw_fd();
-        let proceed_rd_for_child = proceed_rd.as_raw_fd();
         // The fork hands the child a copy of *both* ends of both pipes. Its
         // own copy of proceed_wr would keep the proceed pipe from ever
         // reaching EOF -- the child would be holding open the end it is
-        // waiting on, so a failed helper wedges it forever. Close the two
-        // ends the child has no use for before it blocks.
-        let child_closes = [pid_rd.as_raw_fd(), proceed_wr.as_raw_fd()];
+        // waiting on, so a failed helper wedges it forever. The child closes
+        // the two ends it has no use for before it blocks.
+        let idmap = Idmap::Helper {
+            pid_wr: pid_wr.as_raw_fd(),
+            proceed_rd: proceed_rd.as_raw_fd(),
+            close: [pid_rd.as_raw_fd(), proceed_wr.as_raw_fd()],
+        };
         parent_child_ends.push(pid_wr);
         parent_child_ends.push(proceed_rd);
         let uid_ranges = spec.uid_map.uid_ranges.clone();
@@ -307,60 +280,27 @@ where
             wake_child(proceed_wr.as_raw_fd())?;
             Ok(())
         });
-        // pre_exec captures child-side pipe ends.
-        unsafe {
-            let wd_after_pivot = working_dir_for_pivot.clone();
-            let hn = hostname_bytes.clone();
-            std_cmd.pre_exec(move || {
-                for fd in child_closes {
-                    libc::close(fd);
-                }
-                new_process_group()?;
-                multi_range_setup_namespaces(
-                    pid_wr_for_child,
-                    proceed_rd_for_child,
-                    net_mode,
-                    &mounts,
-                    pivot.as_ref(),
-                    hn.as_deref(),
-                )?;
-                if let Some(ref wd) = wd_after_pivot {
-                    if libc::chdir(wd.as_ptr() as *const libc::c_char) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                landlock_apply::apply(&landlock_plan)?;
-                seccomp_apply::apply(&seccomp_bpf)?;
-                Ok(())
-            });
-        }
-        Some(helper)
+        (idmap, Some(helper))
     } else {
-        unsafe {
-            let wd_after_pivot = working_dir_for_pivot.clone();
-            let hn = hostname_bytes.clone();
-            std_cmd.pre_exec(move || {
-                new_process_group()?;
-                setup_namespaces(
-                    &uid_map_bytes,
-                    &gid_map_bytes,
-                    net_mode,
-                    &mounts,
-                    pivot.as_ref(),
-                    hn.as_deref(),
-                )?;
-                if let Some(ref wd) = wd_after_pivot {
-                    if libc::chdir(wd.as_ptr() as *const libc::c_char) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                landlock_apply::apply(&landlock_plan)?;
-                seccomp_apply::apply(&seccomp_bpf)?;
-                Ok(())
-            });
-        }
-        None
+        let idmap = Idmap::Direct {
+            uid: format_idmap(&spec.uid_map.uid_ranges).into_bytes(),
+            gid: format_idmap(&spec.uid_map.gid_ranges).into_bytes(),
+        };
+        (idmap, None)
     };
+    let setup = ChildSetup {
+        idmap,
+        net: spec.net,
+        hostname: spec.hostname.as_ref().map(|h| h.as_bytes().to_vec()),
+        mounts,
+        pivot,
+        cwd_after_pivot,
+        landlock: landlock_plan,
+        seccomp: seccomp_bpf,
+    };
+    unsafe {
+        std_cmd.pre_exec(move || child_setup(&setup));
+    }
 
     let spawn_result = std_cmd.spawn();
     drop(parent_child_ends);
@@ -984,193 +924,105 @@ unsafe fn supervise_pid1_and_exit(pid1: libc::pid_t) -> ! {
     }
 }
 
-fn setup_namespaces(
-    uid_map: &[u8],
-    gid_map: &[u8],
-    net: NetMode,
-    mounts: &[MountSpec],
-    pivot: Option<&PivotRootSpec>,
-    hostname: Option<&[u8]>,
-) -> std::io::Result<()> {
-    unsafe {
-        if libc::unshare(libc::CLONE_NEWUSER) != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // setgroups must be denied before writing gid_map for an
-        // unprivileged userns. The kernel enforces this ordering.
-        write_proc_file(b"/proc/self/setgroups\0", b"deny")?;
-        if !uid_map.is_empty() {
-            write_proc_file(b"/proc/self/uid_map\0", uid_map)?;
-        }
-        if !gid_map.is_empty() {
-            write_proc_file(b"/proc/self/gid_map\0", gid_map)?;
-        }
-        // Canonical hostname: needs CAP_SYS_ADMIN, which the userns
-        // above just granted. Do it before NEWNET/NEWNS so failures
-        // surface early.
-        apply_uts_hostname(hostname)?;
-        // Network namespace. CLONE_NEWNET requires CAP_SYS_ADMIN, which
-        // we now have inside the userns we just entered. NetMode::None
-        // and NetMode::Loopback both get their own netns; Loopback then
-        // brings lo UP via netlink so 127.0.0.1 is reachable while the
-        // host network stays isolated.
-        if matches!(net, NetMode::None | NetMode::Loopback)
-            && libc::unshare(libc::CLONE_NEWNET) != 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        // Enter a fresh PID namespace before touching mounts. The payload
-        // becomes PID 1, so killing PID 1 reaps the whole namespace and no
-        // descendant can escape teardown by detaching with setsid. Only
-        // PID 1 returns from here; the supervisor parent never does.
-        enter_pid_namespace()?;
-
-        // Mount namespace. Always taken now: even with no sysroot binds and
-        // no pivot we need a private mount ns to remount /proc so /proc/<pid>
-        // reflects the PID namespace we just entered. Pivot subsumes the
-        // legacy sysroot bind layout (its own host->new_root binds and its
-        // own procfs); when pivot is set we ignore the legacy `mounts` list.
-        if libc::unshare(libc::CLONE_NEWNS) != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // Make / private (recursively) so subsequent bind-mounts
-        // don't propagate to the host. MS_REC|MS_PRIVATE on /.
-        let slash = c"/".as_ptr();
-        let null_ptr = std::ptr::null::<libc::c_char>();
-        if libc::mount(
-            null_ptr,
-            slash,
-            null_ptr,
-            libc::MS_REC | libc::MS_PRIVATE,
-            std::ptr::null(),
-        ) != 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-
-        if let Some(spec) = pivot {
-            apply_pivot_root(spec)?;
-        } else {
-            for m in mounts {
-                if libc::mount(
-                    m.source.as_ptr() as *const libc::c_char,
-                    m.target.as_ptr() as *const libc::c_char,
-                    null_ptr,
-                    libc::MS_BIND | libc::MS_REC,
-                    std::ptr::null(),
-                ) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            // Fresh procfs over the host /proc mountpoint so /proc/<pid>
-            // matches this namespace's PIDs (the pivot path mounts its own
-            // procfs inside the new root instead).
-            if libc::mount(
-                c"proc".as_ptr(),
-                c"/proc".as_ptr(),
-                c"proc".as_ptr(),
-                0,
-                std::ptr::null(),
-            ) != 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
-    }
-    if matches!(net, NetMode::Loopback) {
-        netns_loopback::bring_up_lo()?;
-    }
-    Ok(())
+/// How the child gets its uid/gid maps. Single-range maps are written by
+/// the child itself; multi-range maps need the setuid helpers, which the
+/// parent runs against the child's PID while it waits on `proceed_rd`.
+enum Idmap {
+    Direct { uid: Vec<u8>, gid: Vec<u8> },
+    Helper { pid_wr: libc::c_int, proceed_rd: libc::c_int, close: [libc::c_int; 2] },
 }
 
-/// `pre_exec` variant for the multi-range path. Same shape as
-/// `setup_namespaces` except the uid_map / gid_map writes happen
-/// in the parent (via `newuidmap` / `newgidmap`) rather than from
-/// the child. The child waits at the read end of `proceed_rd`
-/// until the parent's helper thread writes one byte, signalling
-/// that both maps are in place.
-///
-/// Async-signal-safe context: only libc syscalls, no allocations.
-unsafe fn multi_range_setup_namespaces(
-    pid_wr: i32,
-    proceed_rd: i32,
+/// Everything the child needs between fork and exec, built in the parent
+/// so the child only issues syscalls over these buffers.
+struct ChildSetup {
+    idmap: Idmap,
     net: NetMode,
-    mounts: &[MountSpec],
-    pivot: Option<&PivotRootSpec>,
-    hostname: Option<&[u8]>,
-) -> std::io::Result<()> {
+    /// Raw bytes, no NUL: sethostname takes an explicit length.
+    hostname: Option<Vec<u8>>,
+    mounts: Vec<MountSpec>,
+    pivot: Option<PivotRootSpec>,
+    /// The working directory in the post-pivot view, which does not exist
+    /// on the host, so it is entered here rather than through std.
+    cwd_after_pivot: Option<Vec<u8>>,
+    landlock: landlock_apply::LandlockPlan,
+    seccomp: Vec<seccompiler::BpfProgram>,
+}
+
+/// The pre_exec body. Async-signal-safe: only libc syscalls over the
+/// parent's pre-built buffers, no allocation.
+unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
     unsafe {
+        if let Idmap::Helper { close, .. } = &c.idmap {
+            for fd in close {
+                libc::close(*fd);
+            }
+        }
+        new_process_group()?;
         if libc::unshare(libc::CLONE_NEWUSER) != 0 {
             return Err(std::io::Error::last_os_error());
         }
-        // setgroups must be denied before gid_map is written. The
-        // parent will write gid_map next via newgidmap, so this
-        // ordering still applies.
+        // setgroups must be denied before gid_map is written, by us or by
+        // newgidmap. The kernel enforces this ordering.
         write_proc_file(b"/proc/self/setgroups\0", b"deny")?;
-
-        // Send our PID to the parent. Use a tiny stack buffer; the
-        // kernel's pid_max is 4194304 (7 digits) at most.
-        let pid = libc::getpid();
-        let mut buf = [0u8; 16];
-        let len = format_pid_into(pid, &mut buf);
-        write_all_fd(pid_wr, &buf[..len])?;
-        // Don't close pid_wr here -- it's CLOEXEC, exec will. (We
-        // can't safely call libc::close in pre_exec without risking
-        // a double-close if the runtime also touches the fd. Letting
-        // exec/CLOEXEC do the cleanup is the safe path.)
-
-        // Block until the parent finishes newuidmap/newgidmap. A
-        // successful one-byte read signals proceed; 0 bytes (EOF)
-        // means the helper failed and dropped its write end, in
-        // which case we bail with EIO.
-        let mut one = [0u8; 1];
-        let n = libc::read(
-            proceed_rd,
-            one.as_mut_ptr() as *mut libc::c_void,
-            1,
-        );
-        if n != 1 {
-            return Err(std::io::Error::from_raw_os_error(libc::EIO));
+        match &c.idmap {
+            Idmap::Direct { uid, gid } => {
+                if !uid.is_empty() {
+                    write_proc_file(b"/proc/self/uid_map\0", uid)?;
+                }
+                if !gid.is_empty() {
+                    write_proc_file(b"/proc/self/gid_map\0", gid)?;
+                }
+            }
+            Idmap::Helper { pid_wr, proceed_rd, .. } => {
+                let mut buf = [0u8; 16];
+                let len = format_pid_into(libc::getpid(), &mut buf);
+                write_all_fd(*pid_wr, &buf[..len])?;
+                // One byte means both maps are in place; EOF means the
+                // helper failed and dropped its end.
+                let mut one = [0u8; 1];
+                let n = loop {
+                    let n = libc::read(*proceed_rd, one.as_mut_ptr() as *mut libc::c_void, 1);
+                    if n >= 0 || *libc::__errno_location() != libc::EINTR {
+                        break n;
+                    }
+                };
+                if n != 1 {
+                    return Err(std::io::Error::from_raw_os_error(libc::EIO));
+                }
+            }
         }
-        // At this point the kernel has written uid_map and gid_map
-        // for this PID. We're now namespace-uid 0.
-
-        // Canonical hostname (CAP_SYS_ADMIN from the userns we hold).
-        apply_uts_hostname(hostname)?;
-
-        // Network namespace + mounts -- identical to single-range path.
-        if matches!(net, NetMode::None | NetMode::Loopback)
+        // We are namespace-uid 0 with CAP_SYS_ADMIN over the new userns
+        // from here on, which every step below needs.
+        apply_uts_hostname(c.hostname.as_deref())?;
+        // NetMode::None and NetMode::Loopback both get their own netns;
+        // Loopback then brings lo UP via netlink so 127.0.0.1 is reachable
+        // while the host network stays isolated.
+        if matches!(c.net, NetMode::None | NetMode::Loopback)
             && libc::unshare(libc::CLONE_NEWNET) != 0
         {
             return Err(std::io::Error::last_os_error());
         }
-        // Enter a fresh PID namespace before touching mounts (see the
-        // single-range path): the payload becomes PID 1, teardown reaps the
-        // whole namespace, and only PID 1 returns from here.
+        // The payload becomes PID 1, so killing PID 1 reaps the whole
+        // namespace. Only PID 1 returns from here; the supervisor never does.
         enter_pid_namespace()?;
 
-        // Always take a private mount ns so /proc can be remounted to reflect
-        // the PID namespace; the pivot path brings its own procfs.
+        // Always a private mount ns, even with no binds and no pivot: /proc
+        // has to be remounted to reflect the PID namespace just entered.
         if libc::unshare(libc::CLONE_NEWNS) != 0 {
             return Err(std::io::Error::last_os_error());
         }
-        let slash = c"/".as_ptr();
         let null_ptr = std::ptr::null::<libc::c_char>();
-        if libc::mount(
-            null_ptr,
-            slash,
-            null_ptr,
-            libc::MS_REC | libc::MS_PRIVATE,
-            std::ptr::null(),
-        ) != 0
+        if libc::mount(null_ptr, c"/".as_ptr(), null_ptr, libc::MS_REC | libc::MS_PRIVATE, std::ptr::null())
+            != 0
         {
             return Err(std::io::Error::last_os_error());
         }
-        if let Some(spec) = pivot {
+        // Pivot brings its own binds and procfs; the sysroot mounts are for
+        // the no-pivot view only.
+        if let Some(spec) = &c.pivot {
             apply_pivot_root(spec)?;
         } else {
-            for m in mounts {
+            for m in &c.mounts {
                 if libc::mount(
                     m.source.as_ptr() as *const libc::c_char,
                     m.target.as_ptr() as *const libc::c_char,
@@ -1182,22 +1034,20 @@ unsafe fn multi_range_setup_namespaces(
                     return Err(std::io::Error::last_os_error());
                 }
             }
-            // Fresh procfs over the host /proc mountpoint so /proc/<pid>
-            // matches this namespace's PIDs.
-            if libc::mount(
-                c"proc".as_ptr(),
-                c"/proc".as_ptr(),
-                c"proc".as_ptr(),
-                0,
-                std::ptr::null(),
-            ) != 0
-            {
+            if libc::mount(c"proc".as_ptr(), c"/proc".as_ptr(), c"proc".as_ptr(), 0, std::ptr::null()) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
         }
-    }
-    if matches!(net, NetMode::Loopback) {
-        netns_loopback::bring_up_lo()?;
+        if matches!(c.net, NetMode::Loopback) {
+            netns_loopback::bring_up_lo()?;
+        }
+        if let Some(wd) = &c.cwd_after_pivot
+            && libc::chdir(wd.as_ptr() as *const libc::c_char) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        landlock_apply::apply(&c.landlock)?;
+        seccomp_apply::apply(&c.seccomp)?;
     }
     Ok(())
 }
