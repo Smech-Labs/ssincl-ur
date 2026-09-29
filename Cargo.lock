@@ -3370,6 +3370,7 @@ version = "0.0.0"
 dependencies = [
  "hex",
  "pkg-format",
+ "proptest",
  "repo-layout",
  "rusqlite",
  "serde",

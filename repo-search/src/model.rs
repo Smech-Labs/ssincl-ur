@@ -29,7 +29,20 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Every kind, in display order.
+    pub const ALL: [Kind; 8] = [
+        Kind::File,
+        Kind::Provides,
+        Kind::Requires,
+        Kind::SourceUrl,
+        Kind::RecipeFlag,
+        Kind::Patch,
+        Kind::Package,
+        Kind::RecipeName,
+    ];
+
     pub fn as_str(self) -> &'static str {
+        // A new variant goes in Kind::ALL too.
         match self {
             Kind::File => "file",
             Kind::Provides => "provides",
@@ -46,17 +59,10 @@ impl Kind {
 impl FromStr for Kind {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self, Error> {
-        Ok(match s {
-            "file" => Kind::File,
-            "provides" => Kind::Provides,
-            "requires" => Kind::Requires,
-            "source_url" => Kind::SourceUrl,
-            "recipe_flag" => Kind::RecipeFlag,
-            "patch" => Kind::Patch,
-            "package" => Kind::Package,
-            "recipe_name" => Kind::RecipeName,
-            other => return Err(Error::UnknownKind(other.to_string())),
-        })
+        Kind::ALL
+            .into_iter()
+            .find(|k| k.as_str() == s)
+            .ok_or_else(|| Error::UnknownKind(s.to_string()))
     }
 }
 

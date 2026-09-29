@@ -11,17 +11,11 @@ use crate::model::{Hit, Kind, Query};
 /// Run a read-only query. The caller passes an open connection (read-only is
 /// fine). Empty/whitespace-only text is a hard error, not an empty result.
 pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error> {
-    let match_expr = fts_match(&q.text);
-    if match_expr.is_empty() {
-        return Err(Error::EmptyQuery);
-    }
-
-    let mut sql = String::from(
+    let (where_sql, mut binds) = match_where(q)?;
+    let mut sql = format!(
         "SELECT kind, repo, package, version, release, arch, namespace, text, source_key, rank \
-         FROM documents WHERE documents MATCH ?1",
+         FROM documents WHERE {where_sql}"
     );
-    let mut binds: Vec<Box<dyn ToSql>> = vec![Box::new(match_expr)];
-
     if !q.kinds.is_empty() {
         let ph: Vec<String> = (0..q.kinds.len())
             .map(|i| format!("?{}", binds.len() + 1 + i))
@@ -30,10 +24,6 @@ pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error> {
         for k in &q.kinds {
             binds.push(Box::new(k.as_str().to_string()));
         }
-    }
-    if let Some(repo) = &q.repo {
-        sql.push_str(&format!(" AND repo = ?{}", binds.len() + 1));
-        binds.push(Box::new(repo.clone()));
     }
     sql.push_str(&format!(
         " ORDER BY rank LIMIT ?{} OFFSET ?{}",
@@ -44,12 +34,16 @@ pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error> {
     binds.push(Box::new(q.offset as i64));
 
     let mut stmt = db.prepare(&sql)?;
-    let hits = stmt
+    let rows = stmt
         .query_map(params_from_iter(binds.iter().map(|b| b.as_ref())), |r| {
             let kind_s: String = r.get(0)?;
+            // A kind written by a newer binary is skipped, not mislabelled.
+            let Ok(kind) = Kind::from_str(&kind_s) else {
+                return Ok(None);
+            };
             let rank: f64 = r.get(9)?;
-            Ok(Hit {
-                kind: Kind::from_str(&kind_s).unwrap_or(Kind::Package),
+            Ok(Some(Hit {
+                kind,
                 repo: r.get(1)?,
                 package: r.get(2)?,
                 version: r.get(3)?,
@@ -58,13 +52,28 @@ pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error> {
                 namespace: r.get(6)?,
                 text: r.get(7)?,
                 source_key: r.get(8)?,
-                // bm25 rank is ascending (more negative == better); flip so
-                // higher == better as the public contract promises.
+                // bm25 is more-negative-is-better; the contract is higher-is-better.
                 score: -rank as f32,
-            })
+            }))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(hits)
+    Ok(rows.into_iter().flatten().collect())
+}
+
+/// The MATCH and repo predicate shared by [`search`] and [`count_by_kind`], so
+/// facet totals always agree with the hits shown.
+fn match_where(q: &Query) -> Result<(String, Vec<Box<dyn ToSql>>), Error> {
+    let match_expr = fts_match(&q.text);
+    if match_expr.is_empty() {
+        return Err(Error::EmptyQuery);
+    }
+    let mut sql = String::from("documents MATCH ?1");
+    let mut binds: Vec<Box<dyn ToSql>> = vec![Box::new(match_expr)];
+    if let Some(repo) = &q.repo {
+        sql.push_str(" AND repo = ?2");
+        binds.push(Box::new(repo.clone()));
+    }
+    Ok((sql, binds))
 }
 
 /// Per-facet hit counts for a query -- the faceted-search summary. Runs one
@@ -74,21 +83,8 @@ pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error> {
 /// the whole match set, every kind. Cost is bounded by the matched rows, not
 /// the full `documents` table (unlike [`stats`], which counts the whole index).
 pub fn count_by_kind(db: &Connection, q: &Query) -> Result<Vec<(Kind, u64)>, Error> {
-    let match_expr = fts_match(&q.text);
-    if match_expr.is_empty() {
-        return Err(Error::EmptyQuery);
-    }
-
-    let mut sql = String::from(
-        "SELECT kind, count(*) FROM documents WHERE documents MATCH ?1",
-    );
-    let mut binds: Vec<Box<dyn ToSql>> = vec![Box::new(match_expr)];
-    if let Some(repo) = &q.repo {
-        sql.push_str(&format!(" AND repo = ?{}", binds.len() + 1));
-        binds.push(Box::new(repo.clone()));
-    }
-    sql.push_str(" GROUP BY kind");
-
+    let (where_sql, binds) = match_where(q)?;
+    let sql = format!("SELECT kind, count(*) FROM documents WHERE {where_sql} GROUP BY kind");
     let mut stmt = db.prepare(&sql)?;
     let mut counts: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     let rows = stmt.query_map(params_from_iter(binds.iter().map(|b| b.as_ref())), |r| {
@@ -100,20 +96,9 @@ pub fn count_by_kind(db: &Connection, q: &Query) -> Result<Vec<(Kind, u64)>, Err
         let (kind, n) = row?;
         counts.insert(kind, n);
     }
-
-    const KINDS: &[Kind] = &[
-        Kind::File,
-        Kind::Provides,
-        Kind::Requires,
-        Kind::SourceUrl,
-        Kind::RecipeFlag,
-        Kind::Patch,
-        Kind::Package,
-        Kind::RecipeName,
-    ];
-    Ok(KINDS
-        .iter()
-        .filter_map(|k| counts.get(k.as_str()).map(|&n| (*k, n)))
+    Ok(Kind::ALL
+        .into_iter()
+        .filter_map(|k| counts.get(k.as_str()).map(|&n| (k, n)))
         .collect())
 }
 
@@ -135,10 +120,7 @@ pub struct Stats {
 /// fast row count, so a `count(*)`/`count(DISTINCT ...)` over it is O(rows) --
 /// far too slow for a per-request search hot path on a large corpus).
 pub fn index_freshness(db: &Connection) -> Result<(u64, Option<i64>), Error> {
-    // SQLite's INTEGER affinity is i64; rusqlite's FromSql no longer offers a
-    // blanket u64 impl (u64 can't losslessly round-trip every i64), so a
-    // count(*)/max() read comes back as i64 and gets cast at the boundary --
-    // always non-negative in practice (a row count, a unix timestamp).
+    // SQLite has no u64: read i64 and cast; a count and a timestamp are >= 0.
     let sources: i64 = db.query_row("SELECT count(*) FROM indexed_sources", [], |r| r.get(0))?;
     let newest_at: Option<i64> =
         db.query_row("SELECT max(indexed_at) FROM indexed_sources", [], |r| r.get(0))?;
@@ -146,18 +128,8 @@ pub fn index_freshness(db: &Connection) -> Result<(u64, Option<i64>), Error> {
 }
 
 pub fn stats(db: &Connection) -> Result<Stats, Error> {
-    const KINDS: &[Kind] = &[
-        Kind::File,
-        Kind::Provides,
-        Kind::Requires,
-        Kind::SourceUrl,
-        Kind::RecipeFlag,
-        Kind::Patch,
-        Kind::Package,
-        Kind::RecipeName,
-    ];
     let mut per_kind = Vec::new();
-    for &k in KINDS {
+    for k in Kind::ALL {
         let n: i64 = db.query_row(
             "SELECT count(*) FROM documents WHERE kind = ?1",
             [k.as_str()],
@@ -173,16 +145,12 @@ pub fn stats(db: &Connection) -> Result<Stats, Error> {
         db.query_row("SELECT count(DISTINCT package) FROM documents", [], |r| {
             r.get(0)
         })?;
-    let sources: i64 = db.query_row("SELECT count(*) FROM indexed_sources", [], |r| r.get(0))?;
-    let newest_indexed_at: Option<i64> =
-        db.query_row("SELECT max(indexed_at) FROM indexed_sources", [], |r| {
-            r.get(0)
-        })?;
+    let (sources, newest_indexed_at) = index_freshness(db)?;
     Ok(Stats {
         per_kind,
         distinct_packages: distinct_packages as u64,
         total_documents: total_documents as u64,
-        sources: sources as u64,
+        sources,
         newest_indexed_at,
     })
 }

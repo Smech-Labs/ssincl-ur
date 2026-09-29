@@ -118,17 +118,9 @@ fn fts_match_splits_paths_and_handles_prefix() {
 
 #[test]
 fn kind_round_trips() {
-    for k in [
-        Kind::File,
-        Kind::Provides,
-        Kind::Requires,
-        Kind::SourceUrl,
-        Kind::RecipeFlag,
-        Kind::Patch,
-        Kind::Package,
-        Kind::RecipeName,
-    ] {
+    for (i, k) in Kind::ALL.into_iter().enumerate() {
         assert_eq!(k.as_str().parse::<Kind>().unwrap(), k);
+        assert!(!Kind::ALL[..i].contains(&k), "{k:?} listed twice");
     }
     assert!("bogus".parse::<Kind>().is_err());
 }

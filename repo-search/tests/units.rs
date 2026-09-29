@@ -403,6 +403,68 @@ fn failed_replace_leaves_old_rows_and_watermark() {
     assert_eq!((s.indexed, s.skipped), (1, 1));
 }
 
+#[test]
+fn a_row_of_an_unknown_kind_is_skipped() {
+    let db = open_in_memory().unwrap();
+    for kind in ["zzz", "file"] {
+        db.execute(
+            "INSERT INTO documents (kind, repo, package, subpkg, version, release, arch, \
+             namespace, text, source_key) \
+             VALUES (?1, 'stage0', 'p', 'main', '1', '1', 'x86_64', NULL, 'newkindtext', 'k')",
+            [kind],
+        )
+        .unwrap();
+    }
+    let hits = search(&db, &Query::new("newkindtext")).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].kind, Kind::File);
+}
+
+#[test]
+fn facet_counts_sum_to_the_hits_shown() {
+    let (_d, repo_root, recipes_root) = fixture();
+    let db = open_in_memory().unwrap();
+    reconcile(&db, "stage0", &repo_root).unwrap();
+    sweep_recipes(&db, &recipes_root).unwrap();
+    for repo in [None, Some("stage0")] {
+        let mut q = Query::new("libcrypt.so.1");
+        q.repo = repo.map(String::from);
+        q.limit = 1000;
+        let total: u64 = count_by_kind(&db, &q).unwrap().iter().map(|(_, n)| n).sum();
+        assert_eq!(total as usize, search(&db, &q).unwrap().len());
+        assert!(total > 0);
+    }
+}
+
+/// fts_match must never hand FTS5 a syntax error, whatever the web caller sends.
+#[test]
+fn hostile_query_text_is_never_an_fts_syntax_error() {
+    let db = open_in_memory().unwrap();
+    for text in [
+        "\"", "*", "**", "a\"b", "NEAR(a b)", "col:term", "AND", "a OR b", "NOT x", "^a",
+        "\u{1d400}bc", "", "   ", "(", "a*b*", "-x", "{a b}", "a + b",
+    ] {
+        assert_fts_safe(&db, text);
+    }
+}
+
+fn assert_fts_safe(db: &rusqlite::Connection, text: &str) {
+    let q = Query::new(text);
+    for r in [search(db, &q).map(|_| ()), count_by_kind(db, &q).map(|_| ())] {
+        match r {
+            Ok(()) | Err(repo_search::Error::EmptyQuery) => {}
+            Err(e) => panic!("{text:?}: {e}"),
+        }
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn any_query_text_is_never_an_fts_syntax_error(text in "\\PC{0,40}") {
+        assert_fts_safe(&open_in_memory().unwrap(), &text);
+    }
+}
+
 fn doc_count(db: &rusqlite::Connection) -> i64 {
     db.query_row("SELECT count(*) FROM documents", [], |r| r.get(0)).unwrap()
 }
