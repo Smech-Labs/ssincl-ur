@@ -40,40 +40,37 @@ fn key_path_from(xdg: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
 
 pub(crate) fn load_build_key() -> Result<(PathBuf, PrivateKey), Error> {
     let path = build_key_path()?;
-    let key = read_key(&path)?;
+    let key = load_build_key_at(&path)?;
     Ok((path, key))
 }
 
-/// A key file named on the command line, in the same 32-raw-byte format the
-/// build key and `pkg sign --key` use.
-pub(crate) fn read_key_file(path: &Path) -> Result<PrivateKey, Error> {
-    read_key(path)
+fn load_build_key_at(path: &Path) -> Result<PrivateKey, Error> {
+    read_key(path).map_err(|e| match e {
+        Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
+            Error::Build(format!("no build key at {}; create one with `pkg keygen`", path.display()))
+        }
+        other => other,
+    })
 }
 
-fn read_key(path: &Path) -> Result<PrivateKey, Error> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Error::Build(format!(
-                "no build key at {}; create one with `pkg keygen`",
-                path.display()
-            )));
-        }
-        Err(source) => {
-            return Err(Error::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let seed: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
-        Error::Build(format!(
-            "{} is {} bytes; a build key is 32 raw Ed25519 seed bytes",
+/// A key file: 32 raw bytes, the Ed25519 seed. The build key, `pkg sign
+/// --key` and `bundle create --sign-key` all use this format.
+pub(crate) fn read_key(path: &Path) -> Result<PrivateKey, Error> {
+    let bytes = zeroize::Zeroizing::new(
+        std::fs::read(path).map_err(|source| Error::Io { path: path.to_path_buf(), source })?,
+    );
+    if bytes.len() != 32 {
+        return Err(Error::InvalidArg(format!(
+            "{} is {} bytes; a key file is 32 raw bytes, the Ed25519 seed",
             path.display(),
             bytes.len()
-        ))
-    })?;
-    Ok(PrivateKey::from_bytes(seed))
+        )));
+    }
+    let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+    seed.copy_from_slice(&bytes);
+    // pkg-sign takes the seed by value, which leaves one unzeroed stack copy;
+    // a slice constructor there would close it.
+    Ok(PrivateKey::from_bytes(*seed))
 }
 
 /// Stage at 0600 and move into place. Without `force` the move is a hard
@@ -203,12 +200,13 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_key_points_at_keygen() {
+    fn a_missing_build_key_points_at_keygen_and_a_named_one_does_not() {
         let tmp = tempfile::tempdir().unwrap();
-        let e = read_key(&tmp.path().join("build.key"))
-            .unwrap_err()
-            .to_string();
+        let path = tmp.path().join("build.key");
+        let e = load_build_key_at(&path).unwrap_err().to_string();
         assert!(e.contains("pkg keygen"), "{e}");
+        let e = read_key(&path).unwrap_err().to_string();
+        assert!(!e.contains("pkg keygen") && e.contains("build.key"), "{e}");
     }
 
     #[test]

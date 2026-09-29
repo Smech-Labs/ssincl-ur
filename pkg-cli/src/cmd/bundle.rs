@@ -293,7 +293,7 @@ fn signing_key(args: &BundleCreateArgs) -> Result<(String, PrivateKey), Error> {
     match &args.sign_key {
         Some(path) => Ok((
             path.display().to_string(),
-            super::keygen::read_key_file(path)?,
+            super::keygen::read_key(path)?,
         )),
         None => {
             let (path, key) = super::keygen::load_build_key()?;

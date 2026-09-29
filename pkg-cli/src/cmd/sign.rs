@@ -1,24 +1,11 @@
 use pkg_format::Signature as ManifestSig;
-use pkg_sign::PrivateKey;
 
 use crate::cli::SignArgs;
 use crate::cmd::{Ctx, Error};
 use crate::common::repo;
 
 pub fn run(ctx: &Ctx, args: SignArgs) -> Result<(), Error> {
-    let key_bytes = std::fs::read(&args.key).map_err(|e| Error::Io {
-        path: args.key.clone(),
-        source: e,
-    })?;
-    if key_bytes.len() != 32 {
-        return Err(Error::Sign(format!(
-            "key file must be 32 raw bytes (got {})",
-            key_bytes.len()
-        )));
-    }
-    let mut buf = [0u8; 32];
-    buf.copy_from_slice(&key_bytes);
-    let privkey = PrivateKey::from_bytes(buf);
+    let privkey = super::keygen::read_key(&args.key)?;
     let pubkey = privkey.public_key();
 
     let mut manifest = repo::read_manifest(&args.manifest)?;
