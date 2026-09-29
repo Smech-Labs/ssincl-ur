@@ -4,6 +4,8 @@ Extensive testing, effective full coverage. "Full coverage" is read as **every m
 
 Aim for >=90% measured coverage, but the load-bearing thing is which test categories apply per component class.
 
+**Code between fork and exec is not measurable.** A child that leaves by `execve` or `_exit` never writes its profile counters, so llvm-cov reports `pre_exec` setup (`pkg-sandbox`'s namespace, mount, landlock and seccomp steps, and its probe binaries) as uncovered however thoroughly real-kernel tests drive it. For such code the measured number is not the gate: every behavior there needs a real-kernel test that observes its effect from outside, and any pure logic in it (parsers, decision functions, ordering) is factored out where a unit test can reach it and counts toward the 90% as usual.
+
 **Scope.** This doc covers testing the *tooling* -- the Rust crates that build the distro. Testing the *packages the distro ships* (running an upstream's own `make check`, and functional testing of installed programs) is a separate concern owned by [`package-testing.md`](package-testing.md). The per-probe test parsers it adds are themselves format-class code and fall under the parser rules below.
 
 ## Categories per component class

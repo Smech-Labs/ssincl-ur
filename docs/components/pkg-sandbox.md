@@ -29,7 +29,9 @@ pub struct SandboxSpec {
     pub timeout: Duration,
     pub hostname: Option<String>,        // Some => unshare UTS + sethostname (reproducible uname)
     pub sysroot: Option<PathBuf>,        // Some => bind <sysroot>/usr,/etc over the child's /usr,/etc
+    pub sysroot_binds: Option<Vec<String>>, // override the ["usr", "etc"] sysroot bind set; no-pivot only
     pub work_dir: Option<PathBuf>,       // Some => pivot_root into a fresh tmpfs, host dir surfaced at /build
+    pub scratch_base: Option<PathBuf>,   // host dir for the pivot scratch mountpoint; None => env::temp_dir()
 }
 
 impl SandboxSpec {
@@ -53,7 +55,17 @@ pub struct ExitStatus { /* code: Option<i32>, signal: Option<i32>, ... */ }
 pub struct Output    { pub status: ExitStatus, pub stdout: Vec<u8>, pub stderr: Vec<u8> }
 ```
 
-The buffered `spawn_command` is a thin wrapper over the streaming path (it hands the drainer an in-memory sink). Under the default `SeccompDenyAction::Fatal` a disallowed syscall terminates the child with `SIGSYS`, surfaced as `ExitStatus.signal`.
+The buffered `spawn_command` is a thin wrapper over the streaming path (it hands the drainer an in-memory sink). Under the default `SeccompDenyAction::Fatal` a disallowed syscall terminates the child with `SIGSYS`, surfaced as `ExitStatus.signal`. A timeout returns `Ok` with `ExitStatus.timed_out` and the output captured so far.
+
+### Errors
+
+`Error` is a plain enum (not `#[non_exhaustive]`). Spec defects are caught by `validate()` before any fork: path errors name the `SandboxSpec` field (`RelativePath { field, path }`, `NulInPath { field, path }`), and the spec is refused where the kernel would refuse it later (`InvalidHostname` for an empty, NUL-bearing or over-64-byte name; `InvalidIdRange` for a count of 0 or a range that wraps u32; `SysrootBindsWithPivot`). Launch failures are typed by where they happened:
+
+- `LandlockUnsupported` -- the parent's landlock ABI probe found no landlock or an ABI below v3, checked before the fork.
+- `UsernsSetup` -- `unshare(CLONE_NEWUSER)` failed (userns disabled or restricted on the host).
+- `SandboxSetup { step, path, source }` -- another `pre_exec` step failed. The child reports the step over a pipe, since std forwards only the errno; `path` names the `fs_allow` entry when a landlock rule could not be added (e.g. the path is absent in the post-setup view).
+- `Spawn` -- setup succeeded and `execve` itself failed (a missing or non-executable program).
+- `NewuidmapUnavailable` / `NewuidmapFailed` / `NewgidmapFailed` -- the multi-range helpers (below).
 
 ### `SeccompDenyAction`
 
@@ -69,30 +81,35 @@ Tradeoff: the errno variants are non-fatal, so a `Build` phase that hits a gap s
 
 There is no single `root_dir`. Two independent, optional knobs shape the child's filesystem; both default to `None` (the legacy "host root visible, landlock-restricted" behaviour):
 
-- **`sysroot: Some(path)`** -- the launcher unshares a fresh mount namespace, makes `/` private (so mount events do not leak to the host), and bind-mounts `<sysroot>/usr` -> `/usr` (always, if present) and `<sysroot>/etc` -> `/etc` (if present). Everything else (`/proc`, `/dev`, `/tmp`) stays as the host kernel surfaces it. On usrmerged hosts (`/bin`, `/sbin`, `/lib`, `/lib64` are symlinks into `/usr`), those paths follow the symlink into the bound `/usr` transparently. This is the hermetic-toolchain overlay: stage1+ builds point it at an assembled sysroot; host-toolchain builds leave it `None`.
+- **`sysroot: Some(path)`** -- the launcher unshares a fresh mount namespace, makes `/` private (so mount events do not leak to the host), and bind-mounts `<sysroot>/usr` -> `/usr` and `<sysroot>/etc` -> `/etc`, each if present. `sysroot_binds` replaces that set with other single path components (trigger execution adds `var` and `run`); a bind whose target is an ancestor of the sysroot path is applied last so it cannot hide the later sources. `/dev` and `/tmp` stay as the host surfaces them; `/proc` is always a fresh procfs for the sandbox's PID namespace, and `/run` is covered as described under the network invariant below. On usrmerged hosts (`/bin`, `/sbin`, `/lib`, `/lib64` are symlinks into `/usr`), those paths follow the symlink into the bound `/usr` transparently. This is the hermetic-toolchain overlay: stage1+ builds point it at an assembled sysroot; host-toolchain builds leave it `None`.
 
 - **`work_dir: Some(host_dir)`** -- the launcher (inside the unprivileged userns, where it holds `CAP_SYS_ADMIN` only within its own namespace) builds a fresh root and `pivot_root`s into it so the build runs at a fixed, host-invariant `/build` path -- byte-identical across hosts and across the repro gate's two attempts, which retires the class of recipe patches that scrub embedded build paths. The setup order is:
 
   1. tmpfs-mount a scratch directory as the future root;
   2. `mkdir` `/usr` `/etc` `/proc` `/dev` `/tmp` `/build` `/oldroot` inside it;
-  3. bind-mount host `/usr` `/etc` `/dev` onto the new-root targets (or the `sysroot` equivalents when `sysroot` is also `Some`);
-  4. mount a fresh `proc` at `/proc` and a fresh `tmpfs` at `/tmp`;
-  5. bind-mount `host_dir` onto the new-root `/build`;
-  6. `pivot_root` into the new root and detach the former root from `/oldroot`.
+  3. bind-mount host `/usr` and `/etc` onto the new-root targets (or the `sysroot` equivalents when `sysroot` is also `Some`; a sysroot without `etc/` leaves `/etc` empty);
+  4. build a minimal `/dev`: a tmpfs holding `null`, `zero`, `full`, `random`, `urandom` and `tty` bound one by one from the host, a `newinstance` devpts with `ptmx`, a private `/dev/shm`, and the `fd`/`stdin`/`stdout`/`stderr` links. No other host node (`kvm`, `fuse`, render or block devices) is visible, whatever landlock grants on `/dev`;
+  5. mount a fresh `proc` at `/proc` and a fresh `tmpfs` at `/tmp`;
+  6. bind-mount `host_dir` onto the new-root `/build`;
+  7. `pivot_root` into the new root and detach the former root from `/oldroot`.
 
-  No host-side setup is required: the scratch mountpoint is created by the parent (`mkdtemp` under `/tmp`) before fork, and the userns child cannot modify the host filesystem beyond that.
+  The scratch mountpoint is `mkdtemp`'d by the parent before fork under `scratch_base`, or `std::env::temp_dir()` when that is `None`. It holds nothing (a tmpfs lands on it) but costs an inode, and a `/tmp` tmpfs with a fixed inode cap is exhausted by a busy build floor, so continuous callers point `scratch_base` at a real filesystem. The userns child cannot modify the host filesystem beyond that directory. `sysroot_binds` cannot be combined with `work_dir` (`validate()` refuses it): the pivot binds only `usr` and `etc`.
 
 `hostname: Some(name)` is the third reproducibility knob: the launcher unshares a UTS namespace, `sethostname`s to `name`, and clears the NIS domainname so `uname(2)`/`gethostname(2)` return a host-invariant value (build callers set a per-package canonical name so anything embedding the build host stays reproducible).
 
 ## Key invariants
 
-- **Default-deny is structural.** Every collection in `SandboxSpec` is empty by default; `default()`/`deny_all()` describe a sandbox that can read nothing, write nothing, make no syscalls beyond the seccomp baseline, and reach no network.
-- **Network is denied by default;** build phases must explicitly request `Loopback` or `Full` (reproducibility CI flags packages that build with `Full`). Under `None` the child unshares a netns with `lo` left down (all destinations `ENETUNREACH`); `Loopback` brings `lo` up.
-- **Failure to set up the sandbox is a hard error, not a warning.** No "soft fallback" to running unsandboxed -- e.g. a landlock `RulesetStatus::NotEnforced` surfaces as a typed `Unsupported` error rather than a silent unsandboxed run.
+- **Default-deny is structural.** `deny_all()` describes a sandbox that can read nothing, write nothing, make no syscalls beyond the Minimal profile, and reach no network. Its uid map is empty and must be filled in before `validate()` accepts it.
+- **Network is denied by default;** build phases must explicitly request `Loopback` or `Full` (reproducibility CI flags packages that build with `Full`). Under `None` the child unshares a netns with `lo` left down (all destinations `ENETUNREACH`); `Loopback` brings `lo` up. `socket()` and `connect()` stay allowed in every profile: the netns scopes `AF_INET` and abstract `AF_UNIX` sockets, but pathname sockets resolve through the filesystem and landlock ABI v3 does not mediate `connect(2)`. A pivoted sandbox sees none of the host's; a no-pivot `None`/`Loopback` sandbox gets an empty tmpfs over `/run` (and `/var/run` where it is a real directory) unless a sysroot bind of `run` or `var` replaces it, but still reaches sockets elsewhere in the host tree, such as `/tmp`. `Full` keeps the host `/run`.
+- **Every sandbox has its own user, IPC, PID and mount namespace,** plus a network namespace under `None`/`Loopback` and a UTS namespace when `hostname` is set. The IPC namespace keeps the host's SysV objects out of reach: the sandbox uid maps back to the caller's and would pass their owner checks.
+- **The payload is PID 1 of its PID namespace,** under a thin supervisor that mirrors its exit status. Killing PID 1 tears down the whole namespace, so a `setsid`-detached descendant cannot outlive the run. The launcher holds a pidfd for PID 1 and kills it by that on timeout, since PID 1 can leave the supervisor's process group and clear its parent-death signal.
+- **The payload keeps only the build capabilities:** `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_FOWNER`, `CAP_FSETID`, `CAP_KILL`, `CAP_SETGID`, `CAP_SETUID`, `CAP_SETFCAP`. The bounding set is cut to these after setup and the inheritable set cleared, so a uid-0 `execve` gets exactly this set. `CAP_SYS_ADMIN`, `CAP_NET_ADMIN` and `CAP_NET_RAW` are gone, which closes rtnetlink writes, net/sched and raw sockets against the sandbox's netns.
+- **Namespace creation is refused after setup:** `unshare` and `setns` are on the seccomp deny layer, `clone(2)` with any `CLONE_NEW*` flag returns `EPERM`, and `clone3` returns `ENOSYS` (its flags sit behind a pointer BPF cannot follow), which makes glibc fall back to `clone(2)`.
+- **Failure to set up the sandbox is a hard error, not a warning.** No "soft fallback" to running unsandboxed: a kernel below landlock ABI v3 gets `LandlockUnsupported`, and any failing setup step a typed error (see Errors).
 - **Linux features only** -- no shelling out to bwrap, firejail, etc.
-- **`FsRule` paths are landlock `PathBeneath` rules applied in the child's *final* filesystem view,** after `setup_namespaces` (sysroot binds + optional `work_dir` pivot) and before seccomp. The order in `pre_exec` is `setup_namespaces -> landlock -> seccomp`. `validate()` enforces only that each path is absolute, NUL-free, and unique (and that the access bits are non-empty); it does **not** rebase host-form paths into the pivot view or reject them. The caller is responsible for supplying `fs_allow` paths that are valid in the post-setup view (e.g. `/build`, `/usr`), since landlock resolves them against that view.
-- **The `pivot_root`, `mount`, `umount2`, and `sethostname` syscalls used during setup run between the userns clone and the seccomp install.** They are not part of `SyscallProfile::Build`; the Build profile governs only the post-`execve` build command.
-- **uid/gid maps:** single-range maps are written from the child itself into `/proc/self/uid_map`. Multi-range maps -- needed whenever a recipe wants to chown to a system uid like `mail` -- require the setuid `newuidmap`/`newgidmap` helpers (shadow-utils). pkg-sandbox detects multi-range and: (a) verifies `/usr/bin/newuidmap` and `/usr/bin/newgidmap` exist (else `Error::NewuidmapUnavailable`); (b) runs a parent-coordinated handshake -- a helper thread reads the child's PID from a sync pipe, invokes the helpers, and writes a one-byte proceed signal back; the child blocks on that signal inside `pre_exec` between unshare and the rest of its setup. The host must also have `/etc/subuid`/`/etc/subgid` entries authorizing the ranges; helper failures surface as `Error::NewuidmapFailed`/`Error::NewgidmapFailed` with captured stderr. Single-range callers skip all of this and keep the fast in-child path.
+- **`FsRule` paths are landlock `PathBeneath` rules applied in the child's *final* filesystem view,** after the namespaces and mounts (sysroot binds or the `work_dir` pivot) and before seccomp. The order in `pre_exec` is: user namespace and uid/gid maps, UTS, network, IPC, PID namespace, mounts, `lo` up, working directory, landlock, capability drop, seccomp. `FsAccess.read` maps to landlock `EXECUTE | READ_FILE | READ_DIR`, so a read grant also lets the build run what it compiled into its tree; `write` maps to every other ABI v3 right. `validate()` enforces only that each path is absolute, NUL-free, and unique (and that the access bits are non-empty); it does **not** rebase host-form paths into the pivot view or reject them. The caller is responsible for supplying `fs_allow` paths that are valid in the post-setup view (e.g. `/build`, `/usr`), since landlock resolves them against that view.
+- **The `pivot_root`, `mount`, `umount2`, and `sethostname` syscalls used during setup run between the userns unshare and the seccomp install.** They are not part of `SyscallProfile::Build`; the Build profile governs only the post-`execve` build command.
+- **uid/gid maps:** single-range maps are written from the child itself into `/proc/self/uid_map`. Multi-range maps -- needed whenever a recipe wants to chown to a system uid like `mail` -- require the setuid `newuidmap`/`newgidmap` helpers (shadow-utils). pkg-sandbox detects multi-range and: (a) verifies `/usr/bin/newuidmap` and `/usr/bin/newgidmap` exist (else `Error::NewuidmapUnavailable`); (b) runs a parent-coordinated handshake -- a helper thread reads the child's PID from a sync pipe, invokes the helpers, and writes a one-byte proceed signal back; the child blocks on that signal inside `pre_exec` between unshare and the rest of its setup. The host must also have `/etc/subuid`/`/etc/subgid` entries authorizing the ranges; helper failures surface as `Error::NewuidmapFailed`/`Error::NewgidmapFailed` with captured stderr, and a helper that does not finish within 10 s is killed and reported the same way. Multi-range spawns are serialized from pipe creation to helper join: a child parked in the handshake holds every fd open at its fork, including another spawn's proceed pipe, and two parked at once can deadlock when one helper refuses. Single-range callers skip all of this and keep the fast in-child path.
 
 ## Test requirements
 
@@ -106,12 +123,11 @@ There is no single `root_dir`. Two independent, optional knobs shape the child's
 
 - [x] Sandbox spec covers landlock + seccomp + userns + (optional) netns.
 - [x] All escape attempts in the test suite blocked.
-- [x] Coverage >=90% (real-kernel tests count).
+- [ ] Coverage >=90% (real-kernel tests count). Measured 63% lines on 2026-09-29: the shortfall is code that runs only between fork and exec, which llvm-cov cannot see (see [`../design/testing.md`](../design/testing.md)). The real-kernel escape and launcher suites exercise it.
 - [ ] CI runs against multiple kernel versions (5.13+ for landlock, 6.x for landlock v3 features). Local dev validates on Fedora 43 / kernel 6.19; multi-kernel CI is pending.
 
 ## References
 
-- rust-landlock: https://crates.io/crates/landlock
+- Landlock uapi (`include/uapi/linux/landlock.h`); the crate issues the `landlock_*` syscalls directly with its own ABI v3 constants.
 - seccompiler: https://crates.io/crates/seccompiler
-- nix (for setns/clone/userns): https://crates.io/crates/nix
 - [`../design/buildroot.md`](../design/buildroot.md) -- how `pkg-build` uses `sysroot`/`work_dir` for hermetic buildroots.
