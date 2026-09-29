@@ -168,25 +168,16 @@ impl RepoChain {
 
 /// Parse a pin file (`{"pins": {name: {version, release}}}`). Unknown
 /// top-level keys are ignored so the file can carry repo-level facts
-/// alongside the pin map.
+/// alongside the pin map. `None` for a file that is not a pin file, or one
+/// with an entry the producer would never write: a dropped entry would let a
+/// lower repo answer for that name.
 pub fn parse_pins(bytes: &[u8]) -> Option<Pins> {
-    let doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let pins = doc.get("pins")?.as_object()?;
-    let mut out = Pins::new();
-    for (name, entry) in pins {
-        let (Some(v), Some(r)) = (
-            entry.get("version").and_then(|x| x.as_str()),
-            entry.get("release").and_then(|x| x.as_u64()),
-        ) else {
-            continue;
-        };
-        out.insert(name.clone(), (v.to_string(), r as u32));
-    }
-    Some(out)
+    parse_pins_strict(bytes)
+        .map_err(|e| crate::common::verbose::log(1, format!("pin file refused: {e}")))
+        .ok()
 }
 
-/// [`parse_pins`] as repo-server writes the file: an entry without a string
-/// version and a u32 release makes the whole file malformed.
+/// [`parse_pins`], saying why a file is refused.
 pub fn parse_pins_strict(bytes: &[u8]) -> Result<Pins, String> {
     let doc: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let pins = doc
@@ -324,6 +315,33 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn a_pin_file_parses_whole_or_not_at_all() {
+        let ok = br#"{"schema":1,"name":"Base","pins":{"m4":{"version":"1.4","release":2}}}"#;
+        assert_eq!(parse_pins(ok).unwrap()["m4"], ("1.4".to_string(), 2));
+        for bad in [
+            &br#"{"pins":[]}"#[..],
+            br#"{"pins":{"m4":{"version":"1.4","release":"2"}}}"#,
+            br#"{"pins":{"m4":{"version":"1.4","release":4294967297}}}"#,
+            br#"{"pins":{"m4":{"version":"1.4","release":2},"sed":{"release":1}}}"#,
+            b"not json",
+        ] {
+            assert_eq!(parse_pins(bad), None, "{}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn the_repo_facts_beside_the_pins_read_only_real_strings() {
+        let doc = br#"{"name":"","stream":7,"consumes":["Base",3,"Core"]}"#;
+        assert_eq!(parse_name(doc), None);
+        assert_eq!(parse_stream(doc), None);
+        assert_eq!(parse_consumes(doc), ["Base", "Core"]);
+        assert!(parse_consumes(b"{}").is_empty() && parse_consumes(b"junk").is_empty());
+        let full = br#"{"name":"Sandcastle-Base","stream":"Sandcastle"}"#;
+        assert_eq!(parse_name(full).as_deref(), Some("Sandcastle-Base"));
+        assert_eq!(parse_stream(full).as_deref(), Some("Sandcastle"));
+    }
 
     const BASE_BUILD: &str = "e765865c4cf4b16f94b8c6bc260e422ffb3db11a3ccb8d2243df2170a9ed375d";
     const COMMON_BUILD: &str = "7ddbad42603ee4ac67aada870b6f6d6f87eb7694b30397e68483ef596385697b";
