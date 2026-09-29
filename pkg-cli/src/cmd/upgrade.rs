@@ -53,74 +53,18 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
 
     let state: State =
         pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let installed: BTreeSet<PackageId> = state
-        .list()
-        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
-        .collect();
-    // Bare upgrade converges every installed package; a scoped upgrade
-    // converges the named ones, which must already be installed (upgrade
-    // touches installed packages only -- it never installs a fresh name).
-    let target_ids: Vec<PackageId> = if args.names.is_empty() {
-        installed.iter().cloned().collect()
-    } else {
-        // A bare name means the package, not one guessed subpkg of it.
-        // Defaulting to <name>/bin refused linux-kernel-stable, whose
-        // installed subpkgs are boot, data and mod.
-        let mut ids: Vec<PackageId> = Vec::new();
-        for arg in &args.names {
-            ids.extend(expand_installed(&installed, arg).map_err(|e| {
-                Error::Resolve(format!("{e}; upgrade only converges installed packages"))
-            })?);
-
-        }
-        ids
-    };
-
-    // Classify: a package with a pin converges; one whose name the chain no
-    // longer pins is either a shed subpkg (removed) or fully orphaned (held).
-    let mut orphaned: Vec<PackageId> = Vec::new();
-    let mut goals: Vec<Goal> = Vec::new();
-    for id in &target_ids {
-        match chain.pinned(id) {
-            // Converge EVERY installed target, even one already at its pin
-            // digest. Upgrade makes the system match the pins AND their
-            // dependency closures, not just each package's own identity:
-            // converging an already-current package emits no work (the resolver
-            // skips it on the digest match) but still walks its requires, which
-            // is the only thing that pulls in a dependency the package gained,
-            // or one an earlier install left behind, or a replacement provider
-            // for a shed sibling (util-linux 2.42.2-8 dropped its lib subpkg
-            // and the soname moved to a split-out util-linux-lib). Skipping
-            // at-pin packages meant a newly-required dependency went uninstalled.
-            Some(pinned) => goals.push(Goal::Converge(Selected::from_manifest(pinned))),
-            None => {
-                // Only drop a subpkg when the winning repo demonstrably carries
-                // the pinned build WITHOUT it. No subpkgs at all, or an index
-                // that dropped a manifest of this name, is a reason to hold.
-                if chain.subpkgs_of(&id.name).is_empty() || chain.incomplete(&id.name) {
-                    orphaned.push(id.clone());
-                } else {
-                    goals.push(Goal::Remove(id.clone()));
-                }
-            }
-        }
-    }
+    let UpgradeGoals {
+        goals,
+        orphaned,
+        held_roots,
+    } = upgrade_goals(
+        &chain,
+        &state,
+        &args.names,
+        &ctx.include_subpkgs,
+        "upgrade only converges installed packages",
+    )?;
     report_orphaned(&orphaned, ctx.json);
-
-    // A bare upgrade is also the install side of converge
-    // (docs/design/package-sets.md): what the re-expanded roots want and
-    // nothing installed is. A scoped upgrade never installs a fresh name.
-    let mut held_roots = Vec::new();
-    if args.names.is_empty() {
-        let wanted = crate::common::roots::wanted_missing(
-            state.roots(),
-            &chain,
-            &installed,
-            &ctx.include_subpkgs,
-        );
-        goals.extend(wanted.goals);
-        held_roots = wanted.held;
-    }
     report_held_roots(&held_roots, ctx.json);
 
     let repo_idx = chain.shadowed_index();
@@ -464,6 +408,94 @@ fn reclaim_installed(state_root: &std::path::Path) -> (usize, u64) {
 /// no pin means no answer, and guessing one is how a system silently loses a
 /// package that merely moved between repos.
 /// Under --json these ride in the plan document instead.
+/// The goals an upgrade converges on, plus what it leaves alone: installed
+/// names the chain no longer pins, and roots nothing can satisfy.
+pub(crate) struct UpgradeGoals {
+    pub goals: Vec<Goal>,
+    pub orphaned: Vec<PackageId>,
+    pub held_roots: Vec<String>,
+}
+
+/// Build `pkg upgrade`'s goal list. `names` scopes it to installed packages
+/// (name or name/subpkg); an unknown name is an error ending in `refusal`.
+/// Shared with stage-update so the staged set is the set upgrade will need.
+pub(crate) fn upgrade_goals(
+    chain: &crate::common::chain::RepoChain,
+    state: &State,
+    names: &[String],
+    include_subpkgs: &[String],
+    refusal: &str,
+) -> Result<UpgradeGoals, Error> {
+    let installed: BTreeSet<PackageId> = state
+        .list()
+        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
+        .collect();
+    // Bare upgrade converges every installed package; a scoped upgrade
+    // converges the named ones, which must already be installed (upgrade
+    // touches installed packages only -- it never installs a fresh name).
+    let target_ids: Vec<PackageId> = if names.is_empty() {
+        installed.iter().cloned().collect()
+    } else {
+        // A bare name means the package, not one guessed subpkg of it.
+        // Defaulting to <name>/bin refused linux-kernel-stable, whose
+        // installed subpkgs are boot, data and mod.
+        let mut ids: Vec<PackageId> = Vec::new();
+        for arg in names {
+            ids.extend(
+                expand_installed(&installed, arg)
+                    .map_err(|e| Error::Resolve(format!("{e}; {refusal}")))?,
+            );
+        }
+        ids
+    };
+
+    // Classify: a package with a pin converges; one whose name the chain no
+    // longer pins is either a shed subpkg (removed) or fully orphaned (held).
+    let mut orphaned: Vec<PackageId> = Vec::new();
+    let mut goals: Vec<Goal> = Vec::new();
+    for id in &target_ids {
+        match chain.pinned(id) {
+            // Converge EVERY installed target, even one already at its pin
+            // digest. Upgrade makes the system match the pins AND their
+            // dependency closures, not just each package's own identity:
+            // converging an already-current package emits no work (the resolver
+            // skips it on the digest match) but still walks its requires, which
+            // is the only thing that pulls in a dependency the package gained,
+            // or one an earlier install left behind, or a replacement provider
+            // for a shed sibling (util-linux 2.42.2-8 dropped its lib subpkg
+            // and the soname moved to a split-out util-linux-lib). Skipping
+            // at-pin packages meant a newly-required dependency went uninstalled.
+            Some(pinned) => goals.push(Goal::Converge(Selected::from_manifest(pinned))),
+            None => {
+                // Only drop a subpkg when the winning repo demonstrably carries
+                // the pinned build WITHOUT it. No subpkgs at all, or an index
+                // that dropped a manifest of this name, is a reason to hold.
+                if chain.subpkgs_of(&id.name).is_empty() || chain.incomplete(&id.name) {
+                    orphaned.push(id.clone());
+                } else {
+                    goals.push(Goal::Remove(id.clone()));
+                }
+            }
+        }
+    }
+
+    // A bare upgrade is also the install side of converge
+    // (docs/design/package-sets.md): what the re-expanded roots want and
+    // nothing installed is. A scoped upgrade never installs a fresh name.
+    let mut held_roots = Vec::new();
+    if names.is_empty() {
+        let wanted =
+            crate::common::roots::wanted_missing(state.roots(), chain, &installed, include_subpkgs);
+        goals.extend(wanted.goals);
+        held_roots = wanted.held;
+    }
+    Ok(UpgradeGoals {
+        goals,
+        orphaned,
+        held_roots,
+    })
+}
+
 fn report_orphaned(orphaned: &[PackageId], json: bool) {
     if orphaned.is_empty() || json {
         return;

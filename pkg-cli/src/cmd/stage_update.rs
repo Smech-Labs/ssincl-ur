@@ -58,11 +58,9 @@ use std::collections::BTreeSet;
 use std::io::Read;
 
 use pkg_install::PayloadStore;
-use pkg_resolve::{Goal, PackageId, Selected};
 
 use crate::cli::StageUpdateArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::subpkg::expand_installed;
 use crate::common::{build_chain, cache, payload_store_uncached, progress, units, verbose};
 
 pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
@@ -123,43 +121,19 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
 }
 
 /// The plan `pkg upgrade` would apply, which is where the payload digests
-/// come from. Mirrors upgrade's goal construction so the staged set is the
-/// set that will actually be needed.
+/// come from.
 fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Error> {
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     let state = pkg_state::open_readonly(&ctx.state_root)
         .map_err(|e| Error::State(e.to_string()))?;
-    let installed: BTreeSet<PackageId> = state
-        .list()
-        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
-        .collect();
-    // Scoped the way upgrade scopes: name or name/subpkg, installed only.
-    let mut targets: BTreeSet<PackageId> = BTreeSet::new();
-    for arg in &args.names {
-        targets.extend(expand_installed(&installed, arg).map_err(|e| {
-            Error::Resolve(format!("{e}; stage-update only stages upgrades of installed packages"))
-        })?);
-    }
-    let mut goals = Vec::new();
-    for id in &installed {
-        if !targets.is_empty() && !targets.contains(id) {
-            continue;
-        }
-        if let Some(pinned) = chain.pinned(id) {
-            goals.push(Goal::Converge(Selected::from_manifest(pinned)));
-        }
-    }
-    if args.names.is_empty() {
-        goals.extend(
-            crate::common::roots::wanted_missing(
-                state.roots(),
-                &chain,
-                &installed,
-                &ctx.include_subpkgs,
-            )
-            .goals,
-        );
-    }
+    let goals = super::upgrade::upgrade_goals(
+        &chain,
+        &state,
+        &args.names,
+        &ctx.include_subpkgs,
+        "stage-update only stages upgrades of installed packages",
+    )?
+    .goals;
     let repo_idx = chain.shadowed_index();
     // Staging must not read the staged cache, or a blob already present would
     // look like it needs no fetch for the wrong reason.
