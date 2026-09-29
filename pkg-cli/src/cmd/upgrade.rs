@@ -106,7 +106,7 @@ fn prefetch_payloads<'a>(
     ctx: &Ctx,
     store: &'a (dyn PayloadStore + Sync),
     plan: &pkg_install::Plan,
-) -> Result<Option<crate::common::store::PrefetchedStore<'a>>, Error> {
+) -> Result<Option<crate::common::store::StagedStore<&'a (dyn PayloadStore + Sync)>>, Error> {
     use crate::common::{cache, units, verbose};
     if plan.fetches.len() < 2 {
         return Ok(None);
@@ -137,7 +137,7 @@ fn prefetch_payloads<'a>(
             p.done_with(format!("incomplete: {e}; apply will fetch the rest"));
         }
     }
-    Ok(Some(crate::common::store::PrefetchedStore {
+    Ok(Some(crate::common::store::StagedStore {
         staged: crate::common::store::FilesystemStore { dir },
         fallback: store,
     }))

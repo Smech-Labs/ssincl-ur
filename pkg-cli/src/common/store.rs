@@ -27,26 +27,6 @@ fn blob(sha256: &str, from: &str) {
 
 /// A staged cache in front of a borrowed store, for the length of one apply.
 ///
-/// [`StagedStore`] owns its fallback, which suits a store built once for a
-/// command. An apply that prefetches has a `&dyn PayloadStore` it did not
-/// build and wants the cache consulted only for this transaction, so this
-/// borrows instead. Same rule: staged bytes win, anything missing falls
-/// through, and a staged entry that does not verify is the fallback's problem
-/// exactly as it would have been without the cache.
-pub struct PrefetchedStore<'a> {
-    pub staged: FilesystemStore,
-    pub fallback: &'a (dyn PayloadStore + Sync),
-}
-
-impl PayloadStore for PrefetchedStore<'_> {
-    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
-        match self.staged.open(sha256) {
-            Ok(r) => Ok(r),
-            Err(_) => self.fallback.open(sha256),
-        }
-    }
-}
-
 /// PayloadStore reading from a local directory in either of the
 /// layouts pkg-cli supports.
 ///
@@ -88,23 +68,40 @@ impl FilesystemStore {
 /// A hit still gets hashed: `pkg-payload` verifies every blob against the
 /// manifest digest during extraction regardless of which store produced it, so
 /// a corrupt staged file fails the transaction rather than installing.
-pub struct StagedStore {
+///
+/// The fallback is owned (`Box`) for a store built once for a command, or
+/// borrowed for an apply that prefetches into the cache for one transaction.
+pub struct StagedStore<F = Box<dyn PayloadStore + Sync>> {
     pub staged: FilesystemStore,
-    pub fallback: Box<dyn PayloadStore + Sync>,
+    pub fallback: F,
 }
 
 impl PayloadStore for StagedStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
-        match self.staged.open(sha256) {
-            Ok(r) => {
-                blob(sha256, "staged");
-                Ok(r)
-            }
-            // Any staged-side failure falls through: the bytes are an
-            // optimization, and a torn or unreadable staged file must not be
-            // the reason an upgrade fails when the repo still has them.
-            Err(_) => self.fallback.open(sha256),
+        staged_first(&self.staged, &*self.fallback, sha256)
+    }
+}
+
+impl PayloadStore for StagedStore<&(dyn PayloadStore + Sync)> {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        staged_first(&self.staged, self.fallback, sha256)
+    }
+}
+
+fn staged_first<'s>(
+    staged: &'s FilesystemStore,
+    fallback: &'s (dyn PayloadStore + Sync),
+    sha256: &str,
+) -> std::io::Result<Box<dyn Read + 's>> {
+    match staged.open(sha256) {
+        Ok(r) => {
+            blob(sha256, "staged");
+            Ok(r)
         }
+        // Any staged-side failure falls through: the bytes are an
+        // optimization, and a torn or unreadable staged file must not be
+        // the reason an upgrade fails when the repo still has them.
+        Err(_) => fallback.open(sha256),
     }
 }
 
@@ -332,7 +329,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         write_canonical(staged.path(), SHA, b"staged");
         write_canonical(repo.path(), SHA, b"from-repo");
-        let s = StagedStore {
+        let s: StagedStore = StagedStore {
             staged: FilesystemStore { dir: staged.path().to_path_buf() },
             fallback: Box::new(FilesystemStore { dir: repo.path().to_path_buf() }),
         };
@@ -344,11 +341,26 @@ mod tests {
         let staged = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
         write_canonical(repo.path(), SHA, b"from-repo");
-        let s = StagedStore {
+        let s: StagedStore = StagedStore {
             staged: FilesystemStore { dir: staged.path().to_path_buf() },
             fallback: Box::new(FilesystemStore { dir: repo.path().to_path_buf() }),
         };
         assert_eq!(read_all(s.open(SHA).unwrap()), b"from-repo");
+    }
+
+    #[test]
+    fn a_borrowed_fallback_serves_the_same_rule() {
+        let staged = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        write_canonical(repo.path(), SHA, b"from-repo");
+        let inner = FilesystemStore { dir: repo.path().to_path_buf() };
+        let s = StagedStore {
+            staged: FilesystemStore { dir: staged.path().to_path_buf() },
+            fallback: &inner as &(dyn PayloadStore + Sync),
+        };
+        assert_eq!(read_all(s.open(SHA).unwrap()), b"from-repo");
+        write_canonical(staged.path(), SHA, b"staged");
+        assert_eq!(read_all(s.open(SHA).unwrap()), b"staged");
     }
 
     // Staged bytes are an optimization, so a staged side that errors for a
@@ -363,7 +375,7 @@ mod tests {
         let not_a_dir = staged.path().join("blobs");
         std::fs::write(&not_a_dir, b"this is a file").unwrap();
         write_canonical(repo.path(), SHA, b"from-repo");
-        let s = StagedStore {
+        let s: StagedStore = StagedStore {
             staged: FilesystemStore { dir: not_a_dir },
             fallback: Box::new(FilesystemStore { dir: repo.path().to_path_buf() }),
         };
@@ -374,7 +386,7 @@ mod tests {
     fn staged_store_surfaces_the_fallback_error_when_neither_has_it() {
         let staged = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
-        let s = StagedStore {
+        let s: StagedStore = StagedStore {
             staged: FilesystemStore { dir: staged.path().to_path_buf() },
             fallback: Box::new(FilesystemStore { dir: repo.path().to_path_buf() }),
         };
