@@ -372,11 +372,12 @@ pub(crate) fn fsync_dir(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-// Test-only fail-point hook. When PKG_STATE_CRASH_AT matches `point`,
-// writes a "ready" marker (path from PKG_STATE_CRASH_READY) and parks
-// indefinitely; the parent process SIGKILLs to simulate a crash. With
-// neither env var set, this is a single env::var call -- a few tens of
-// nanoseconds -- and a no-op.
+// Test-only fail-point hook. At the matching PKG_STATE_CRASH_AT, writes the
+// PKG_STATE_CRASH_READY marker and parks so the parent can SIGKILL a known point.
+#[cfg(not(feature = "crash-points"))]
+fn maybe_crash_at(_: &str) {}
+
+#[cfg(feature = "crash-points")]
 fn maybe_crash_at(point: &str) {
     let Ok(target) = std::env::var("PKG_STATE_CRASH_AT") else {
         return;

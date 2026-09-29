@@ -9,12 +9,18 @@ description = "Installed-package state store for the Ur Project: transactional f
 
 [lib]
 
+[features]
+# The fail points tests/crash_recovery.rs drives. Off in anything shipped,
+# so no environment variable can park a real commit.
+crash-points = []
+
 [[bin]]
 name = "pkg-state-crash-helper"
 path = "src/bin/crash_helper.rs"
 test = false
 doc = false
 bench = false
+required-features = ["crash-points"]
 
 [dependencies]
 pkg-format = { path = "../pkg-format" }
@@ -25,5 +31,6 @@ thiserror = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+pkg-state = { path = ".", features = ["crash-points"] }
 proptest = "1"
 tempfile = { workspace = true }
