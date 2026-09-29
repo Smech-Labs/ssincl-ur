@@ -47,6 +47,14 @@ fn publish_repo_as(
     support::publish_pinned(repo_root, &items, pins, &fresh_signer());
 }
 
+/// Serve `serve_root` with an empty repos.d beside it.
+fn serve(tmp: tempfile::TempDir, serve_root: PathBuf) -> Fixture {
+    let repos_dir = tmp.path().join("etc/pkg/repos.d");
+    std::fs::create_dir_all(&repos_dir).unwrap();
+    let server = StaticServer::new(serve_root.clone());
+    Fixture { _tmp: tmp, server, repos_dir, serve_root }
+}
+
 struct Fixture {
     _tmp: tempfile::TempDir,
     server: StaticServer,
@@ -63,10 +71,7 @@ impl Fixture {
         for n in names {
             publish_repo(&serve_root.join(n), &format!("hi-{}", n.to_lowercase()), None);
         }
-        let repos_dir = tmp.path().join("etc/pkg/repos.d");
-        std::fs::create_dir_all(&repos_dir).unwrap();
-        let server = StaticServer::new(serve_root.clone());
-        Fixture { _tmp: tmp, server, repos_dir, serve_root }
+        serve(tmp, serve_root)
     }
 
     fn url(&self, repo: &str) -> String {
@@ -121,10 +126,7 @@ fn streamed() -> Fixture {
         Some("Sandcastle-Common"),
         Some("Sandcastle"),
     );
-    let repos_dir = tmp.path().join("etc/pkg/repos.d");
-    std::fs::create_dir_all(&repos_dir).unwrap();
-    let server = StaticServer::new(serve_root.clone());
-    Fixture { _tmp: tmp, server, repos_dir, serve_root }
+    serve(tmp, serve_root)
 }
 
 // The URL's last segment is `Base` for both /Sandcastle/Base and a flat
@@ -255,10 +257,7 @@ fn adding_a_second_stream_is_refused() {
         Some("Khufu-Base"),
         Some("Khufu"),
     );
-    let repos_dir = tmp.path().join("etc/pkg/repos.d");
-    std::fs::create_dir_all(&repos_dir).unwrap();
-    let server = StaticServer::new(serve_root.clone());
-    let fx = Fixture { _tmp: tmp, server, repos_dir, serve_root };
+    let fx = serve(tmp, serve_root);
 
     let s = fx.anchor_sha("Sandcastle/Base");
     assert!(
@@ -326,10 +325,7 @@ fn base_and_common() -> Fixture {
     let serve_root = tmp.path().join("srv");
     publish_repo(&serve_root.join("Base"), "hi-base", None);
     publish_repo(&serve_root.join("Common"), "hi-common", Some(vec!["Base".into()]));
-    let repos_dir = tmp.path().join("etc/pkg/repos.d");
-    std::fs::create_dir_all(&repos_dir).unwrap();
-    let server = StaticServer::new(serve_root.clone());
-    Fixture { _tmp: tmp, server, repos_dir, serve_root }
+    serve(tmp, serve_root)
 }
 
 fn stdout(out: &std::process::Output) -> String {
@@ -438,8 +434,7 @@ fn an_anchor_that_does_not_verify_the_repo_is_refused() {
     // Serve Common's tree with Other's anchor: the fetch succeeds and the
     // anchor self-verifies, but it signs nothing in this repo's chain.
     let hijacked = fx.serve_root.join("Hijacked");
-    let opts = fs_extra_copy(&fx.serve_root.join("Common"), &hijacked);
-    assert!(opts, "copy repo tree");
+    fs_extra_copy(&fx.serve_root.join("Common"), &hijacked);
     std::fs::copy(
         fx.serve_root.join("Other/metadata/1.root.json"),
         hijacked.join("metadata/1.root.json"),
@@ -499,10 +494,7 @@ fn an_attested_edge_to_an_unconfigured_repo_is_dropped() {
     let serve_root = tmp.path().join("srv");
     // Common attests that it consumes Base, but Base is never added here.
     publish_repo(&serve_root.join("Common"), "hi-common", Some(vec!["Base".into()]));
-    let repos_dir = tmp.path().join("etc/pkg/repos.d");
-    std::fs::create_dir_all(&repos_dir).unwrap();
-    let server = StaticServer::new(serve_root.clone());
-    let fx = Fixture { _tmp: tmp, server, repos_dir, serve_root };
+    let fx = serve(tmp, serve_root);
 
     assert!(fx.add("Common").status.success());
     let body = std::fs::read_to_string(fx.repos_dir.join("10-common.toml")).unwrap();
@@ -515,14 +507,7 @@ fn an_attested_edge_to_an_unconfigured_repo_is_dropped() {
 
 #[test]
 fn an_attested_edge_to_a_configured_repo_is_written() {
-    let tmp = tempfile::tempdir().unwrap();
-    let serve_root = tmp.path().join("srv");
-    publish_repo(&serve_root.join("Base"), "hi-base", None);
-    publish_repo(&serve_root.join("Common"), "hi-common", Some(vec!["Base".into()]));
-    let repos_dir = tmp.path().join("etc/pkg/repos.d");
-    std::fs::create_dir_all(&repos_dir).unwrap();
-    let server = StaticServer::new(serve_root.clone());
-    let fx = Fixture { _tmp: tmp, server, repos_dir, serve_root };
+    let fx = base_and_common();
 
     assert!(fx.add("Base").status.success());
     assert!(fx.add("Common").status.success());
@@ -593,14 +578,7 @@ fn remove_keep_anchor_leaves_the_anchor() {
 
 #[test]
 fn remove_refuses_while_another_repo_consumes_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    let serve_root = tmp.path().join("srv");
-    publish_repo(&serve_root.join("Base"), "hi-base", None);
-    publish_repo(&serve_root.join("Common"), "hi-common", Some(vec!["Base".into()]));
-    let repos_dir = tmp.path().join("etc/pkg/repos.d");
-    std::fs::create_dir_all(&repos_dir).unwrap();
-    let server = StaticServer::new(serve_root.clone());
-    let fx = Fixture { _tmp: tmp, server, repos_dir, serve_root };
+    let fx = base_and_common();
     assert!(fx.add("Base").status.success());
     assert!(fx.add("Common").status.success());
 
@@ -846,24 +824,14 @@ fn add_json_requires_a_fingerprint_and_reports_the_write() {
 }
 
 /// Recursive directory copy; the tree is small and this avoids a dev-dep.
-fn fs_extra_copy(from: &Path, to: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return false;
-    };
-    if std::fs::create_dir_all(to).is_err() {
-        return false;
-    }
-    for e in entries.flatten() {
-        let src = e.path();
-        let dst = to.join(e.file_name());
-        let ok = if src.is_dir() {
-            fs_extra_copy(&src, &dst)
+fn fs_extra_copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            fs_extra_copy(&src, &dst);
         } else {
-            std::fs::copy(&src, &dst).is_ok()
-        };
-        if !ok {
-            return false;
+            std::fs::copy(&src, &dst).unwrap();
         }
     }
-    true
 }
