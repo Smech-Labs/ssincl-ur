@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod graph;
+
 use std::collections::BTreeMap;
 
 use pkg_format::{
