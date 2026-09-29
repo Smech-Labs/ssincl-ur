@@ -355,6 +355,12 @@ Default
 .IR $XDG_CACHE_HOME/pkg/build/<name>\-<version>\-<release> .
 A sysroot runs to hundreds of megabytes, which is why the default is not
 .IR /tmp .
+The tree is removed after a successful build unless
+.BR \-\-keep ,
+so a directory named here must not exist, be empty, or be one pkg made (it
+carries a
+.I .pkg-work
+marker); anything else is refused before it is touched.
 .TP
 .B \-\-keep
 Keep the scratch directory after a successful build. A failed build always

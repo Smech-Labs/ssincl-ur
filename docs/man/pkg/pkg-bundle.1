@@ -138,7 +138,7 @@ narrows that to the specs named;
 widens it to every manifest the bundle carries.
 .PP
 Trust is the per-manifest signature, checked before anything is planned,
-against the keys that signed this system's installed packages plus any
+against the key that signs that package name on this system, or any
 .BR \-\-trust\-key .
 .I root.json
 never travels in a bundle, so that signature is the only trust on this path --

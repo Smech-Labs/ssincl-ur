@@ -65,7 +65,8 @@ below.
 .BI path " = " \(dqPATH\(dq
 Filesystem path to a local repository root. Mutually exclusive with
 .BR url .
-No trust anchor is involved.
+Its metadata is read unverified, so it takes no
+.BR tuf_root .
 .TP
 .BI priority " = " INTEGER
 Chain priority. Higher sorts earlier among repositories that no consume edge
@@ -96,7 +97,10 @@ command.
 Setting both, or neither, is refused. So is
 .B url
 without
-.BR tuf_root .
+.BR tuf_root ,
+and
+.B path
+with one: an anchor there would promise a check that never runs.
 These are hard errors at load time, so they surface on the very next
 .B pkg
 command rather than as a silent misresolution.

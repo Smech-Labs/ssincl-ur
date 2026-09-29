@@ -99,6 +99,10 @@ Composes a bootable disk image: GPT with an ESP, systemd-boot, default
 partition layout. The closure is materialized into a staging tree beside the
 image, named
 .IR <output>.staging .
+The tree is left in place after the compose. A later compose into the same
+output removes it first, so a smaller closure never inherits the files and
+installed records of the previous one; it refuses instead while anything is
+mounted under it.
 .SH OPTIONS
 .TP
 .BI \-\-composition " FILE"

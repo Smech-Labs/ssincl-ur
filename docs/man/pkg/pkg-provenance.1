@@ -4,6 +4,8 @@ pkg-provenance \- verify, reproduce, or fetch the sources of a published build
 .SH SYNOPSIS
 .B pkg provenance verify
 .I target
+.RB [ \-\-trust\-key
+.IR HEX ]...
 .br
 .B pkg provenance rebuild
 .I target
@@ -43,6 +45,19 @@ Either way, the sibling
 stub beside the manifest points at the signed record, and input repositories
 resolve as siblings of
 .BR \-\-repo .
+.PP
+The manifest is the anchor, so it is checked before the record is read: its
+own signature must verify, and for an installed NAME it must be byte-identical
+to the installed manifest; for a PATH its signer must be a key an installed
+package is signed with, or one named with
+.BR \-\-trust\-key .
+The record must be signed by that same key -- a repository signs its packages
+and their records with one key -- and a record from any other signer is
+refused.
+.TP
+.BI \-\-trust\-key " HEX"
+Repeatable, on all three subcommands. Another key a manifest given by PATH may
+be signed with.
 .SH pkg provenance verify
 Verifies the record without rebuilding anything:
 .IP \(bu 3

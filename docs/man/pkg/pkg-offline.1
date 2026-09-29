@@ -173,8 +173,11 @@ system already holds the anchors for the software it is running, and
 .B pkg offline upgrade
 reads them out of
 .BR pkg-state (5).
-Accepting a bundle signed by one of them extends no new trust: whoever holds
-that key could already ship this machine anything through its own repository.
+Each key is trusted for the package names it already signs here, and no
+others: a key from the repository that supplies firefox cannot replace glibc
+through a bundle, just as it could not online. A name the system has never
+had is accepted from a key that, in the same bundle, signs names it is
+trusted for -- a new dependency from the same repository.
 .PP
 So the ordinary update needs no flag:
 .PP
@@ -184,12 +187,14 @@ pkg offline upgrade /mnt/usb/airgap\-1.pkgtar
 .PP
 .B \-\-trust\-key
 is for the case that genuinely is a new decision -- a rotated signing key, a
-repository this system has never installed from, or a first bundle onto a
-machine with nothing installed. It adds to the keys the state supplies rather
-than replacing them. A manifest nothing vouches for is named:
+repository this system has never installed from, a key crossing into names
+another key owns here, or a first bundle onto a machine with nothing
+installed. A key named this way is trusted for every name, for that run. A
+manifest nothing vouches for is named, with the flag that would accept it:
 .PP
 .EX
-error: offline: openssl/lib 3.5.6-14 is not signed by any trusted key
+error: offline: openssl/lib 3.5.6-14 is signed by 5a31eaacac5c4b64, which signs
+nothing installed here; pass \-\-trust\-key 5a31...2384 to accept it
 .EE
 .PP
 .B bundle-create

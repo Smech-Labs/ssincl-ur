@@ -97,6 +97,11 @@ Report what would be downloaded, and how much, without fetching anything.
 .TP
 .B \-\-prune
 Delete staged payloads no current plan needs, then exit. Stages nothing.
+Always measured against the whole upgrade, so it takes no package names. With
+.BR \-\-dry\-run ,
+reports what would be deleted and deletes nothing. Also removes the
+.I <sha>.tmp.<pid>
+file an interrupted download left, once it is an hour old.
 .TP
 .B \-\-verify
 Re-hash every already-staged payload instead of trusting its size. Catches a
@@ -162,7 +167,7 @@ Staging, and
 .BR \-\-prune :
 .PP
 .EX
-{ "ok": true, "pruned": 12, "bytes_freed": 402692506 }
+{ "ok": true, "dry_run": false, "pruned": 12, "bytes_freed": 402692506 }
 .EE
 .PP
 .B bytes
