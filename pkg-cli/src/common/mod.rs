@@ -1314,11 +1314,12 @@ fn remote_metadata_cached(
 pub fn pin_chain(
     ctx: &Ctx,
     cache: Option<&pkg_fetch_blob::MetadataCache>,
+    provisional: bool,
 ) -> Result<pins::PinChain, Error> {
     let mut repos = Vec::new();
     for (name, src) in ordered_repo_srcs_cached(ctx, cache)? {
         let p = verbose::phase(format!("pins {name}"));
-        let (map, backed, source) = src_pins(&src, cache)?;
+        let (map, backed, source) = src_pins(&src, cache, provisional)?;
         p.done_with(format!("{} pin(s) [{source:?}]", map.len()));
         repos.push(pins::PinnedRepo {
             name,
@@ -1345,14 +1346,16 @@ pub fn pin_chain(
 fn src_pins(
     src: &RepoSrc,
     cache: Option<&pkg_fetch_blob::MetadataCache>,
+    provisional: bool,
 ) -> Result<(chain::Pins, bool, pins::PinSource), Error> {
     match src {
         RepoSrc::Local(dir) => {
             let meta = dir.join("metadata");
-            // Blessed pins outrank staged ones, matching local_chain_repo.
-            match read_pins(&meta.join("pins.json"))
-                .or_else(|| read_pins(&meta.join("provisional_pins.json")))
-            {
+            // Blessed pins outrank staged ones unless asked for the staged
+            // tier, matching local_chain_repo. A remote repo serves only the
+            // staged file, so it needs no such choice.
+            let blessed = (!provisional).then(|| read_pins(&meta.join("pins.json"))).flatten();
+            match blessed.or_else(|| read_pins(&meta.join("provisional_pins.json"))) {
                 Some(p) => Ok((p, true, pins::PinSource::Local)),
                 None => Ok((chain::Pins::new(), false, pins::PinSource::Local)),
             }

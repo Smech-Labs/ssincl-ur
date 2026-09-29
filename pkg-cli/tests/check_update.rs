@@ -62,6 +62,18 @@ impl Repo {
         .unwrap();
     }
 
+    fn blessed(&self, pins: &[(&str, &str, u32)]) {
+        let entries: Vec<String> = pins
+            .iter()
+            .map(|(n, v, r)| format!("\"{n}\":{{\"version\":\"{v}\",\"release\":{r}}}"))
+            .collect();
+        std::fs::write(
+            self.root.join("metadata/pins.json"),
+            format!("{{\"pins\":{{{}}}}}", entries.join(",")),
+        )
+        .unwrap();
+    }
+
     fn check(&self, extra: &[&str]) -> Output {
         let mut args: Vec<String> = vec![
             "--repo".into(),
@@ -183,6 +195,25 @@ fn json_carries_the_classes_and_the_tier() {
     assert_eq!(doc["available"][0]["installed"], "3.11-1");
     assert_eq!(doc["available"][0]["available"], "3.12-11");
     assert_eq!(doc["held"][0]["name"], "orphan");
+}
+
+/// --provisional compares against the staged pins even where blessed ones
+/// exist, on the cheap tier as on --exact.
+#[test]
+fn provisional_reads_the_staged_pins_over_the_blessed_ones() {
+    let repo = Repo::new();
+    repo.publish(&at_release("grep", "3.11", 10));
+    repo.publish(&at_release("grep", "3.12", 11));
+    repo.install(&at_release("grep", "3.11", 10));
+    repo.blessed(&[("grep", "3.11", 10)]);
+    repo.provisional(&[("grep", "3.12", 11)]);
+
+    assert_eq!(repo.check(&[]).status.code(), Some(0));
+    for extra in [&["--provisional"][..], &["--provisional", "--exact"][..]] {
+        let out = repo.check(extra);
+        assert_eq!(out.status.code(), Some(100), "{extra:?}: {}", stdout_of(&out));
+        assert!(stdout_of(&out).contains("3.12-11"), "{extra:?}: {}", stdout_of(&out));
+    }
 }
 
 /// The authoritative tier must reach the same verdict as the cheap one on a

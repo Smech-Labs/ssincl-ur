@@ -124,7 +124,7 @@ fn pin_rows(
         store = pkg_fetch_blob::MetadataCache::new(cache::metadata_dir());
         Some(&store)
     };
-    let chain = pin_chain(ctx, cache)?;
+    let chain = pin_chain(ctx, cache, args.provisional)?;
     // A repo that published no pin file cannot be answered for cheaply. Its
     // names would otherwise be reported as held, which reads as "orphaned"
     // rather than "not asked".
@@ -136,7 +136,6 @@ fn pin_rows(
             unbacked.join(", ")
         );
     }
-    let _ = args.provisional;
 
     let mut available = Vec::new();
     let mut held = Vec::new();
