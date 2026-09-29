@@ -151,62 +151,6 @@ fn explain_unshare(e: &std::io::Error) -> String {
 mod tests {
     use super::*;
 
-    /// The real thing, in a child process so the namespace does not follow the
-    /// test runner around.
-    ///
-    /// fork+exec rather than a bare `fork`: `cargo test` is multi-threaded, and
-    /// after a fork in a threaded process only async-signal-safe calls are
-    /// legal -- `enter` allocates, so a bare fork could deadlock on the malloc
-    /// lock if another test thread happened to hold it. Re-execing the test
-    /// binary sidesteps that entirely.
-    ///
-    /// It also demonstrates the constraint the EINVAL message describes:
-    /// `enter` cannot be called in-process here at all.
-    #[test]
-    fn a_child_that_enters_is_mapped_to_uid_zero() {
-        let exe = std::env::current_exe().expect("current_exe");
-        let out = std::process::Command::new(exe)
-            .env(HELPER_ENV, "1")
-            .arg("--test-threads=1")
-            // Without this libtest swallows the helper's stdout and the parent
-            // sees an empty string whether it passed or not.
-            .arg("--nocapture")
-            .arg("the_helper_body_is_not_a_real_test")
-            .output()
-            .expect("re-exec self");
-        // The helper prints its verdict; anything else means it did not run.
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            stdout.contains("USERNS-OK"),
-            "helper did not report success:\nstdout: {stdout}\nstderr: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    const HELPER_ENV: &str = "PKG_CLI_USERNS_HELPER";
-
-    /// The body the re-exec above runs. Inert in a normal test run.
-    #[test]
-    fn the_helper_body_is_not_a_real_test() {
-        if std::env::var_os(HELPER_ENV).is_none() {
-            return;
-        }
-        match enter() {
-            Ok(Entered::NewNamespace) => {
-                // SAFETY: geteuid cannot fail.
-                let euid = unsafe { libc::geteuid() };
-                assert_eq!(euid, 0, "unshared but not mapped to root");
-                println!("USERNS-OK mapped");
-            }
-            // Running the suite as root is legitimate; nothing to prove.
-            Ok(Entered::AlreadyRoot) => println!("USERNS-OK already-root"),
-            // A host with user namespaces disabled is legitimate too. What
-            // matters there is that the message says so, which the other test
-            // covers.
-            Err(e) => println!("USERNS-OK unavailable: {e}"),
-        }
-    }
-
     #[test]
     fn the_two_errnos_that_happen_are_explained_differently() {
         let einval = explain_unshare(&std::io::Error::from_raw_os_error(libc::EINVAL));

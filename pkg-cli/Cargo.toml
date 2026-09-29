@@ -50,6 +50,10 @@ hex = { workspace = true }
 sha2 = { workspace = true }
 zeroize = { workspace = true }
 
+[[test]]
+name = "userns"
+harness = false
+
 [dev-dependencies]
 trycmd = "0.15"
 # In-process HTTP server for the canonical-layout / http install
