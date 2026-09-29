@@ -1,17 +1,6 @@
-//! Feeder: a recipe directory -> documents. Source of the `recipe_name`,
-//! `source_url`, `recipe_flag`, and `patch` kinds. Deliberately parses only the slices it
-//! indexes (a permissive subset), not the full recipe semantics -- repo-search
-//! indexes recipe text, it does not interpret recipes.
-//!
-//! Three sections get bespoke faceting: `[[source]]` (url -> source_url),
-//! `[[patch]]` (file name + patch body -> patch), and `[probe_args]` (each arg
-//! -> recipe_flag namespaced by the probe it feeds). EVERY OTHER section is
-//! walked generically: each string leaf becomes a recipe_flag document
-//! namespaced by its top-level section, text "<dotted.key>=<value>". So a new
-//! recipe.toml section (or a new key in an existing one) is searchable with no
-//! feeder change -- `[build]`, `[env]`, `[check]`, `[package]`, `[classify]`,
-//! `[deps]`, `[build_deps]`, the `[recipe]` header, ... all flow through the
-//! one walk. Non-string leaves (bools, ints, hashes-as-numbers) are skipped.
+//! Feeder: a recipe directory -> documents. `[[source]]`, `[[patch]]` and
+//! `[probe_args]` get their own kinds or namespaces; every other string leaf is
+//! a recipe_flag namespaced by its section, so a new section needs no change here.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -43,12 +43,8 @@ pub fn sweep_recipes(db: &Connection, recipes_root: &Path) -> Result<SweepStats,
     sweep_recipes_inner(db, recipes_root, false)
 }
 
-/// Like [`sweep_recipes`] but re-indexes every recipe regardless of its
-/// watermark -- the `reindex --full` path, used to backfill after a *feeder*
-/// change (which leaves recipe content hashes unchanged, so the gated sweep
-/// would skip them). `replace_source` rewrites each watermark to the current
-/// hash, so a gated writer racing this still sees matching hashes and skips --
-/// no clobber.
+/// [`sweep_recipes`] past the watermark: `reindex --full`, for a feeder change
+/// that leaves every content hash as it was.
 pub fn sweep_recipes_forced(db: &Connection, recipes_root: &Path) -> Result<SweepStats, Error> {
     sweep_recipes_inner(db, recipes_root, true)
 }
@@ -271,9 +267,7 @@ fn prune_missing(
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<_, _>>()?
     };
-    // Set membership, not a linear scan: `known` and `seen` are both the size
-    // of the substrate (>100k on a real host), so `seen.iter().any(..)` here is
-    // quadratic and dominates the pass even when nothing needs pruning.
+    // A set: both sides are >100k sources on a real host.
     let seen: HashSet<&str> = seen.iter().map(String::as_str).collect();
     let mut pruned = 0;
     for key in known {
@@ -291,13 +285,16 @@ fn prune_missing(
     Ok(pruned)
 }
 
+/// A source's bytes (None if [`read_indexed`] refused it) and its gate hash.
+type Gated = (Option<Vec<u8>>, String);
+
 /// Read and hash one pkg-meta; None when its watermark already matches.
 fn read_gated(
     db: &Connection,
     path: &Path,
     source_key: &str,
     force: bool,
-) -> Result<Option<(Option<Vec<u8>>, String)>, Error> {
+) -> Result<Option<Gated>, Error> {
     let bytes = read_indexed(path, FILE_CAP)?;
     let hash = gate_hash(bytes.as_deref());
     if !force && unchanged(db, source_key, &hash)? {

@@ -1,6 +1,8 @@
 //! repo-search CLI -- ad-hoc search, manual reindex, and index stats without
 //! a running dispatch-web. See USAGE and docs/components/repo-search.md.
 
+#![forbid(unsafe_code)]
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -344,7 +346,9 @@ fn add(total: &mut SweepStats, s: SweepStats) {
 
 /// The dispatcher's (name, root) pairs and recipe trees, read from its
 /// topology.toml so the CLI labels every repo exactly as the dispatcher does.
-fn topology_roots(path: &Path) -> Result<(Vec<(String, PathBuf)>, Vec<PathBuf>), String> {
+type Roots = (Vec<(String, PathBuf)>, Vec<PathBuf>);
+
+fn topology_roots(path: &Path) -> Result<Roots, String> {
     #[derive(Deserialize)]
     struct Topology {
         #[serde(default)]

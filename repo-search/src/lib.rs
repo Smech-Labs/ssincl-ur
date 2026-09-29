@@ -3,13 +3,15 @@
 //! One faceted `documents` table answers file-path lookups, capability
 //! reverse-lookups (who provides / who requires), recipe-flag and source-url
 //! searches, and patch-text searches, across two substrates: published
-//! pkg-meta artifacts and the dev-side recipe tree. The dispatcher is the sole
-//! writer ([`index_target`], [`sweep_recipes`], [`reconcile`]); consumers call
-//! [`search`] over a read-only connection.
+//! pkg-meta artifacts and the dev-side recipe tree. The dispatcher writes it
+//! ([`reconcile`], [`sweep_recipes`]), as can an on-demand `repo-search
+//! reindex`; consumers call [`search`] over a read-only connection.
 //!
 //! The index is a derived cache: regenerable, per-machine, excluded from
 //! reproducibility gates and `make export`. See
 //! `docs/components/repo-search.md`.
+
+#![forbid(unsafe_code)]
 
 mod error;
 mod index;
