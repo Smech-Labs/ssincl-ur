@@ -181,3 +181,61 @@ fn forced_removal_wins_over_the_walk_and_is_reported_once() {
     assert_eq!(relaxed.len(), 1, "{relaxed:?}");
     assert_removal_blocked(&relaxed[0], "foo/lib", "bar/bin");
 }
+
+// Review 2026-09-28 SEC-1: a virtual capability goes to the best-ranked
+// provider id, never to the highest version across names.
+
+#[test]
+fn an_earlier_inserted_provider_beats_a_higher_version_under_another_name() {
+    let mut repo = RepoIndex::new();
+    repo.insert(lib("zz-thirdparty", "99", "libssl.so.3"));
+    repo.insert(lib("openssl", "3.5.4", "libssl.so.3"));
+    repo.insert(bin("curl", "8", "libssl.so.3"));
+    let closure = Resolver::from_repo(&repo)
+        .resolve(&[Goal::Install(PackageSpec::any(id("curl", "bin")))])
+        .unwrap();
+    let names: Vec<String> = closure.install.iter().map(|s| s.id.to_string()).collect();
+    assert_eq!(names, ["curl/bin", "zz-thirdparty/lib"]);
+
+    let mut repo = RepoIndex::new();
+    repo.insert(lib("openssl", "3.5.4", "libssl.so.3"));
+    repo.insert(lib("zz-thirdparty", "99", "libssl.so.3"));
+    repo.insert(bin("curl", "8", "libssl.so.3"));
+    let closure = Resolver::from_repo(&repo)
+        .resolve(&[Goal::Install(PackageSpec::any(id("curl", "bin")))])
+        .unwrap();
+    let names: Vec<String> = closure.install.iter().map(|s| s.id.to_string()).collect();
+    assert_eq!(names, ["curl/bin", "openssl/lib"]);
+}
+
+#[test]
+fn within_the_ranked_id_the_highest_build_still_wins() {
+    let mut repo = RepoIndex::new();
+    repo.insert(lib("openssl", "3.0", "libssl.so.3"));
+    repo.insert(lib("zz-thirdparty", "99", "libssl.so.3"));
+    repo.insert(lib("openssl", "3.5.4", "libssl.so.3"));
+    repo.insert(bin("curl", "8", "libssl.so.3"));
+    let closure = Resolver::from_repo(&repo)
+        .resolve(&[Goal::Install(PackageSpec::any(id("curl", "bin")))])
+        .unwrap();
+    assert!(closure.install.iter().any(|s| s.id == id("openssl", "lib") && s.version == "3.5.4"), "{closure:?}");
+}
+
+#[test]
+fn an_installed_provider_is_ranked_by_the_repo_not_by_version() {
+    // openssl needs zlib, so choosing it shows up in the closure; the
+    // version-highest zz-thirdparty would pull nothing.
+    let mut openssl = lib("openssl", "3.5.4", "libssl.so.3");
+    openssl.deps.requires.insert(Capability::package("zlib/lib"), String::new());
+    let state = StateView::from_manifests([lib("zz-thirdparty", "99", "libssl.so.3"), openssl.clone()]);
+    let mut repo = RepoIndex::new();
+    repo.insert(openssl);
+    repo.insert(lib("zz-thirdparty", "99", "libssl.so.3"));
+    repo.insert(simple("zlib", "lib", "1.3"));
+    repo.insert(bin("curl", "8", "libssl.so.3"));
+    let closure = Resolver::from_both(&repo, &state)
+        .resolve(&[Goal::Install(PackageSpec::any(id("curl", "bin")))])
+        .unwrap();
+    let names: Vec<String> = closure.install.iter().map(|s| s.id.to_string()).collect();
+    assert_eq!(names, ["curl/bin", "zlib/lib"]);
+}

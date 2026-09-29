@@ -587,20 +587,26 @@ impl<'a> Session<'a> {
                 false
             }
         };
-        // highest, not first: state order is insert order
-        let from_state = self
+        let installed: Vec<&'a Manifest> = self
             .initial_manifests()
             .filter(|m| provides(m, &w.key, constraint))
             .filter(&mut usable)
-            .max_by(|a, b| nvr_cmp(a, b));
-        let chosen = from_state.or_else(|| {
-            let repo = self.repo?;
-            highest(
-                repo.manifests()
+            .collect();
+        // highest, not first: state order is insert order
+        let chosen = match self.best_provider_id(&installed) {
+            Some(id) => of_id(&installed, &id).max_by(|a, b| nvr_cmp(a, b)),
+            None => {
+                let in_repo: Vec<&'a Manifest> = self
+                    .repo
+                    .into_iter()
+                    .flat_map(RepoIndex::manifests)
                     .filter(|m| provides(m, &w.key, constraint))
-                    .filter(&mut usable),
-            )
-        });
+                    .filter(&mut usable)
+                    .collect();
+                self.best_provider_id(&in_repo)
+                    .and_then(|id| highest(of_id(&in_repo, &id)))
+            }
+        };
         if let Some(m) = chosen {
             self.chosen_insert(Selected::from_manifest(m), m);
             self.enqueue_requires(m);
@@ -614,6 +620,19 @@ impl<'a> Session<'a> {
                 reason: ConflictReason::MissingProvider { missing: w.key.to_string() },
             }))
         }))
+    }
+
+    /// Providers are ranked by id before version, so a bigger version under
+    /// another name never takes a capability over.
+    fn best_provider_id(&self, providers: &[&Manifest]) -> Option<PackageId> {
+        providers
+            .iter()
+            .map(|m| {
+                let id = PackageId::from_manifest(m);
+                (self.repo.and_then(|r| r.rank(&id)).unwrap_or(usize::MAX), id)
+            })
+            .min()
+            .map(|(_, id)| id)
     }
 
     /// Why a provider the walk found may not join the closure: it is being
@@ -888,6 +907,15 @@ fn manifest_constraint(
 ) -> Result<VersionConstraint, ResolutionError> {
     VersionConstraint::parse(raw)
         .map_err(|_| ResolutionError::BadConstraint(format!("{requirer}: {what} {raw}")))
+}
+
+fn of_id<'m, 'i>(
+    ms: &'i [&'m Manifest],
+    id: &'i PackageId,
+) -> impl Iterator<Item = &'m Manifest> + 'i {
+    ms.iter()
+        .copied()
+        .filter(move |m| m.package.name == id.name && m.package.subpkg == id.subpkg)
 }
 
 fn satisfies(m: &Manifest, key: &Capability, constraint: &VersionConstraint) -> bool {

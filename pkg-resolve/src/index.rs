@@ -45,6 +45,8 @@ impl PackageSpec {
 #[derive(Debug, Default)]
 pub struct RepoIndex {
     by_id: BTreeMap<PackageId, Vec<Manifest>>,
+    /// Position at which each id was first inserted: the provider ranking.
+    rank: BTreeMap<PackageId, usize>,
 }
 
 impl RepoIndex {
@@ -54,7 +56,13 @@ impl RepoIndex {
 
     pub fn insert(&mut self, manifest: Manifest) {
         let id = PackageId::from_manifest(&manifest);
+        let next = self.rank.len();
+        self.rank.entry(id.clone()).or_insert(next);
         self.by_id.entry(id).or_default().push(manifest);
+    }
+
+    pub(crate) fn rank(&self, id: &PackageId) -> Option<usize> {
+        self.rank.get(id).copied()
     }
 
     pub fn from_manifests<I: IntoIterator<Item = Manifest>>(it: I) -> Self {
