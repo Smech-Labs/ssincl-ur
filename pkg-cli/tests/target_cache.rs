@@ -169,23 +169,7 @@ fn cached_manifests(cache_home: &Path) -> Vec<PathBuf> {
 }
 
 fn cached_entries(cache_home: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![cache_home.join("pkg/targets/data")];
-    while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else {
-                out.push(p);
-            }
-        }
-    }
-    out.sort();
-    out
+    support::files_under(&cache_home.join("pkg/targets/data"))
 }
 
 #[test]

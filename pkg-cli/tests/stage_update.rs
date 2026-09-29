@@ -145,21 +145,7 @@ impl Repo {
     }
 
     fn staged_count(&self) -> usize {
-        let data = self.blobs_dir().join("data");
-        let mut n = 0;
-        let mut stack = vec![data];
-        while let Some(d) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else {
-                    n += 1;
-                }
-            }
-        }
-        n
+        support::files_under(&self.blobs_dir().join("data")).len()
     }
 }
 
@@ -628,7 +614,7 @@ fn a_failed_download_publishes_nothing_and_leaves_no_debris() {
 
     // And no temp debris anywhere under the cache: every file present is a
     // blob at its own digest-named path.
-    for f in all_files(&repo.blobs_dir()) {
+    for f in support::files_under(&repo.blobs_dir()) {
         let name = f.file_name().unwrap().to_str().unwrap().to_string();
         assert!(
             name.len() == 64 && name.bytes().all(|c| c.is_ascii_hexdigit()),
@@ -636,23 +622,6 @@ fn a_failed_download_publishes_nothing_and_leaves_no_debris() {
             f.display()
         );
     }
-}
-
-fn all_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else {
-                out.push(p);
-            }
-        }
-    }
-    out
 }
 
 /// The staged cache must not be keyed on the user. Staging is something an

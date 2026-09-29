@@ -510,7 +510,7 @@ fn a_tampered_cached_index_is_refused_and_dropped() {
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
     assert_eq!(names_of(&idx), f.names);
-    let entries = cached_targets(&cache_home);
+    let entries = support::files_under(&cache_home.join("pkg/targets/data"));
     // The resolve index and current.json, and nothing else. Both are single
     // hash-pinned targets that change only when the repo rolls, so both are
     // cached; no per-manifest target is, because the index answered.
@@ -559,26 +559,6 @@ fn a_tampered_cached_index_is_refused_and_dropped() {
         "the forgery was left in the cache to be re-read next run"
     );
     assert_eq!(std::fs::read(&current_entry).unwrap(), current_before);
-}
-
-fn cached_targets(cache_home: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![cache_home.join("pkg/targets/data")];
-    while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else {
-                out.push(p);
-            }
-        }
-    }
-    out.sort();
-    out
 }
 
 /// Files under the on-disk index cache, which is where a whole built index
@@ -777,7 +757,7 @@ fn a_tampered_cached_manifest_is_refused_when_the_engine_asks_for_it() {
     );
     drop(source);
 
-    let entry = cached_targets(&cache_home)
+    let entry = support::files_under(&cache_home.join("pkg/targets/data"))
         .into_iter()
         .find(|p| {
             std::fs::read(p)
