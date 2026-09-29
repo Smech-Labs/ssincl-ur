@@ -81,16 +81,12 @@ fn mount_syscall_is_killed_by_seccomp_under_build_profile() {
     skip_unless_userns!();
     let cmd = Command::new("/bin/sh")
         .arg("-c")
-        .arg("/usr/bin/mount -t tmpfs none /tmp/seccomp-mount-probe 2>/dev/null; echo exit=$?");
+        .arg("/usr/bin/mount -t tmpfs none /tmp/seccomp-mount-probe 2>&1; echo exit=$?");
     let o = spawn_command(build_spec(), cmd).unwrap();
     let s = String::from_utf8_lossy(&o.stdout);
-    // The mount(8) binary may attempt other (allowed) syscalls before
-    // hitting mount(2)/fsopen(2). Either result is acceptable evidence
-    // that mount is contained: nonzero exit code, possibly a kill signal.
-    assert!(
-        !s.contains("exit=0"),
-        "mount must not succeed inside the sandbox; got: {s:?}",
-    );
+    // Whether mount(8) reaches mount(2) or fsopen(2) first, both are on
+    // the deny layer: SIGSYS, which sh reports as 128 + 31.
+    assert!(s.contains("exit=159"), "mount must die with SIGSYS inside the sandbox; got: {s:?}");
 }
 
 #[test]

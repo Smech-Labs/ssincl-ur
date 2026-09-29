@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, FsAccess, FsRule, SandboxSpec, spawn_command,
+    Command, Error, FsAccess, FsRule, SandboxSpec, spawn_command,
 };
 
 #[macro_use]
@@ -44,10 +44,8 @@ fn read_outside_allow_is_denied() {
     let spec = launchable_with_allow("/", basic_allow());
     let cmd = Command::new("/usr/bin/cat").arg("/etc/passwd");
     let s = spawn_command(spec, cmd).unwrap();
-    assert!(
-        !s.success(),
-        "cat /etc/passwd should be denied by landlock: {s:?}"
-    );
+    assert_eq!(s.status.code, Some(1), "cat /etc/passwd should be denied by landlock: {s:?}");
+    assert!(String::from_utf8_lossy(&s.stderr).contains("Permission denied"), "{s:?}");
 }
 
 #[test]
@@ -84,6 +82,7 @@ fn write_to_read_only_path_is_denied() {
         .arg(format!("echo overwritten > {}", target.display()));
     let s = spawn_command(spec, cmd).unwrap();
     assert!(!s.success(), "write succeeded despite RO allow: {s:?}");
+    assert!(String::from_utf8_lossy(&s.stderr).contains("Permission denied"), "{s:?}");
 
     let after = std::fs::read_to_string(&target).unwrap();
     assert_eq!(after, "original", "file content was modified: {after:?}");
@@ -140,11 +139,9 @@ fn binary_outside_allow_cannot_be_exec() {
     // basic_allow grants /usr but not the temp dir.
     let spec = launchable_with_allow("/", basic_allow());
     let cmd = Command::new(&copy).arg("-c").arg("exit 0");
-    let result = spawn_command(spec, cmd);
-    match result {
-        Err(_) => {} // exec denied at spawn time
-        Ok(s) if !s.success() => {} // exec ran but child errored on missing libs etc.
-        Ok(s) => panic!("binary outside allow was exec'd successfully: {s:?}"),
+    match spawn_command(spec, cmd) {
+        Err(Error::Spawn(e)) if e.raw_os_error() == Some(libc::EACCES) => {}
+        other => panic!("expected exec to fail EACCES, got {other:?}"),
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -164,6 +161,7 @@ fn read_only_file_rule_only_grants_that_one_file() {
     let denied = Command::new("/usr/bin/cat").arg("/etc/passwd");
     let s = spawn_command(spec, denied).unwrap();
     assert!(!s.success(), "/etc/passwd readable via single-file allow leak: {s:?}");
+    assert!(String::from_utf8_lossy(&s.stderr).contains("Permission denied"), "{s:?}");
 }
 
 #[test]
@@ -190,11 +188,9 @@ fn empty_allow_makes_exec_unreachable() {
     spec.uid_map = root_uidmap();
     spec.timeout = Duration::from_secs(5);
     let cmd = Command::new("/usr/bin/cat").arg("/etc/ld.so.cache");
-    let result = spawn_command(spec, cmd);
-    match result {
-        Err(_) => {}
-        Ok(s) if !s.success() => {}
-        Ok(s) => panic!("exec succeeded with empty fs_allow: {s:?}"),
+    match spawn_command(spec, cmd) {
+        Err(Error::Spawn(e)) if e.raw_os_error() == Some(libc::EACCES) => {}
+        other => panic!("expected exec to fail EACCES with empty fs_allow, got {other:?}"),
     }
 }
 
