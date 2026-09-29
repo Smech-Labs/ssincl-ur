@@ -188,6 +188,31 @@ fn remove_of_a_set_root_plans_its_orphaned_members_only() {
 }
 
 #[test]
+fn set_show_json_reports_how_each_member_resolves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    repo_with_set(repo);
+    write_sets(repo, &[("demo", &["libfoo", "libfoo/nosuch", "ghost", "+inner"]), ("inner", &["libbar"])]);
+    let r = repo.to_str().unwrap();
+    let out = run(&["--json", "--repo", r, "set", "show", "+demo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let m = &v["members"];
+    assert_eq!(m[0]["resolves_to"]["state"], "pinned");
+    assert_eq!(m[0]["resolves_to"]["version"], "1.0.0");
+    assert_eq!(m[0]["resolves_to"]["release"], 1);
+    assert_eq!(m[1]["resolves_to"]["reason"], "no_such_subpkg");
+    assert_eq!(m[1]["resolves_to"]["subpkg"], "nosuch");
+    assert_eq!(m[2]["resolves_to"]["state"], "held");
+    assert_eq!(m[3]["kind"], "set");
+    assert!(v["expanded"].as_array().unwrap().iter().any(|p| p == "libbar"), "{v}");
+
+    let s = String::from_utf8(run(&["--repo", r, "set", "show", "+demo"]).stdout).unwrap();
+    assert!(s.contains("(set: libbar)"), "{s}");
+    assert!(s.contains("ships no nosuch subpackage"), "{s}");
+}
+
+#[test]
 fn set_show_unknown_set_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path();
