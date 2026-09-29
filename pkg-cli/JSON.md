@@ -31,6 +31,10 @@ Any subcommand, on failure, emits to stderr (and exits non-zero):
 { "ok": false, "error": "<human-readable message>" }
 ```
 
+A command line that does not parse gets the same envelope, with the
+argument parser's message and exit code 2, when `--json` appears before
+any `--`. `--help` and `--version` still print their text.
+
 ## `pkg search <query> [--provides] [--requires] [--conflicts] [--file] [--installed]`
 
 ```

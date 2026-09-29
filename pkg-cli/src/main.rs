@@ -3,7 +3,10 @@ use std::process::ExitCode;
 use pkg_cli::{cli, cmd, output};
 
 fn main() -> ExitCode {
-    let cli = <cli::Cli as clap::Parser>::parse();
+    let cli = match <cli::Cli as clap::Parser>::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => return argument_error(e),
+    };
     let json = cli.json;
     match cmd::dispatch(cli) {
         // The command decides its own code: `check-update` distinguishes
@@ -15,4 +18,24 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// clap fails before `cli.json` exists, so a `--json` run is spotted on the
+/// raw arguments to keep its errors inside the JSON envelope.
+fn argument_error(e: clap::Error) -> ExitCode {
+    use clap::error::ErrorKind;
+    let informational = matches!(
+        e.kind(),
+        ErrorKind::DisplayHelp
+            | ErrorKind::DisplayVersion
+            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    let json = std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| a == "--json");
+    if informational || !json {
+        e.exit();
+    }
+    let message = e.to_string();
+    let message = message.trim().strip_prefix("error: ").unwrap_or(message.trim());
+    eprintln!("{}", serde_json::json!({ "ok": false, "error": message }));
+    ExitCode::from(2)
 }

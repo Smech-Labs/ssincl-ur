@@ -32,6 +32,28 @@ fn verify_error_is_json_when_flag_set() {
 }
 
 #[test]
+fn an_argument_error_under_json_is_the_json_envelope() {
+    for (args, needle) in [
+        (&["--json", "verify", "--bogus-flag"][..], "bogus-flag"),
+        (&["--json", "install"][..], "SPECS"),
+    ] {
+        let out = Command::new(pkg_bin()).args(args).output().expect("spawn");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let parsed: serde_json::Value =
+            serde_json::from_str(stderr.trim()).unwrap_or_else(|e| panic!("{args:?}: {e}: {stderr}"));
+        assert_eq!(parsed["ok"], false);
+        assert!(parsed["error"].as_str().unwrap().contains(needle), "{stderr}");
+    }
+    let help = Command::new(pkg_bin()).args(["--json", "--help"]).output().expect("spawn");
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage:"));
+    let plain = Command::new(pkg_bin()).args(["verify", "--bogus-flag"]).output().expect("spawn");
+    assert_eq!(plain.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&plain.stderr).starts_with("error: unexpected argument"));
+}
+
+#[test]
 fn search_with_empty_repo_succeeds() {
     let tmp = tempfile::tempdir().unwrap();
     let out = Command::new(pkg_bin())
