@@ -158,14 +158,17 @@ fn replace_source(
     docs: &[Document],
     hash: &str,
 ) -> Result<(), Error> {
-    delete_source_docs(db, source_key)?;
+    // One transaction per source: a kill mid-replace must leave the old rows
+    // and watermark, never a documents row without its doc_rowids entry.
+    let tx = db.unchecked_transaction()?;
+    delete_source_docs(&tx, source_key)?;
     {
-        let mut stmt = db.prepare_cached(
+        let mut stmt = tx.prepare_cached(
             "INSERT INTO documents \
              (kind, repo, package, subpkg, version, release, arch, namespace, text, source_key) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
-        let mut map = db
+        let mut map = tx
             .prepare_cached("INSERT INTO doc_rowids (doc_rowid, source_key) VALUES (?1, ?2)")?;
         for d in docs {
             stmt.execute(params![
@@ -180,17 +183,18 @@ fn replace_source(
                 d.text,
                 d.source_key,
             ])?;
-            let rowid = db.last_insert_rowid();
+            let rowid = tx.last_insert_rowid();
             map.execute(params![rowid, source_key])?;
         }
     }
-    db.execute(
+    tx.execute(
         "INSERT INTO indexed_sources (source_key, content_hash, indexed_at) \
          VALUES (?1, ?2, strftime('%s','now')) \
          ON CONFLICT(source_key) DO UPDATE SET \
          content_hash = excluded.content_hash, indexed_at = excluded.indexed_at",
         params![source_key, hash],
     )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -232,11 +236,13 @@ fn prune_missing(
     let mut pruned = 0;
     for key in known {
         if belongs(&key) && !seen.contains(key.as_str()) {
-            delete_source_docs(db, &key)?;
-            db.execute(
+            let tx = db.unchecked_transaction()?;
+            delete_source_docs(&tx, &key)?;
+            tx.execute(
                 "DELETE FROM indexed_sources WHERE source_key = ?1",
                 params![key],
             )?;
+            tx.commit()?;
             pruned += 1;
         }
     }

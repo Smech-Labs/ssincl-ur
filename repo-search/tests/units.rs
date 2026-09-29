@@ -367,6 +367,42 @@ fn migration_backfills_doc_rowids_for_a_v1_index() {
     assert_rowid_map_consistent(&db);
 }
 
+#[test]
+fn failed_replace_leaves_old_rows_and_watermark() {
+    let (_d, repo_root, _r) = fixture();
+    let db = open_in_memory().unwrap();
+    assert_eq!(reconcile(&db, "stage0", &repo_root).unwrap().indexed, 2);
+    let docs_before = doc_count(&db);
+    let map_before = rowid_map_count(&db);
+
+    let bar = repo_root.join("pkgs/bar/main/2.0/1/x86_64/pkg-meta");
+    fs::write(
+        &bar,
+        common::pkg_meta("bar", "2.0", &["/usr/bin/newbar", "/usr/bin/bar2"], &[], &[]),
+    )
+    .unwrap();
+    // Fail the second mapping insert, after the delete and one insert ran.
+    db.execute_batch(
+        "CREATE TEMP TRIGGER boom BEFORE INSERT ON doc_rowids \
+         WHEN (SELECT count(*) FROM doc_rowids WHERE source_key = NEW.source_key) >= 1 \
+         BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+    )
+    .unwrap();
+    assert!(reconcile(&db, "stage0", &repo_root).is_err());
+
+    assert_eq!(doc_count(&db), docs_before);
+    assert_eq!(rowid_map_count(&db), map_before);
+    assert_rowid_map_consistent(&db);
+    let mut q = Query::new("/usr/bin/bar");
+    q.kinds = vec![Kind::File];
+    assert_eq!(search(&db, &q).unwrap().len(), 1);
+
+    // The old watermark survived, so the next pass retries the changed file.
+    db.execute_batch("DROP TRIGGER boom").unwrap();
+    let s = reconcile(&db, "stage0", &repo_root).unwrap();
+    assert_eq!((s.indexed, s.skipped), (1, 1));
+}
+
 fn doc_count(db: &rusqlite::Connection) -> i64 {
     db.query_row("SELECT count(*) FROM documents", [], |r| r.get(0)).unwrap()
 }
