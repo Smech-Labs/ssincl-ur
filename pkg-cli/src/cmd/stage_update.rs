@@ -75,8 +75,8 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
 
     if args.prune {
         let keep: BTreeSet<&str> = wanted.iter().map(|(s, _)| s.as_str()).collect();
-        let (dropped, freed) = prune(&dir, &keep)?;
-        report_prune(ctx, dropped, freed);
+        let (dropped, freed) = prune(&dir, &keep, args.dry_run)?;
+        report_prune(ctx, dropped, freed, args.dry_run);
         return Ok(());
     }
 
@@ -390,7 +390,11 @@ pub(crate) fn stage_one(
 }
 
 /// Drop staged blobs the current plan does not name. Returns (count, bytes).
-fn prune(dir: &std::path::Path, keep: &BTreeSet<&str>) -> Result<(usize, u64), Error> {
+fn prune(
+    dir: &std::path::Path,
+    keep: &BTreeSet<&str>,
+    dry_run: bool,
+) -> Result<(usize, u64), Error> {
     let data = dir.join("data");
     if !data.is_dir() {
         return Ok((0, 0));
@@ -412,7 +416,7 @@ fn prune(dir: &std::path::Path, keep: &BTreeSet<&str>) -> Result<(usize, u64), E
                     continue;
                 }
                 let size = std::fs::metadata(&blob).map(|m| m.len()).unwrap_or(0);
-                if std::fs::remove_file(&blob).is_ok() {
+                if dry_run || std::fs::remove_file(&blob).is_ok() {
                     dropped += 1;
                     freed += size;
                 }
@@ -455,11 +459,16 @@ fn report_plan(ctx: &Ctx, count: usize, total: usize, bytes: u64, dry_run: bool)
     println!("{verb} {count} of {total} package(s), {}", units::bytes(bytes));
 }
 
-fn report_prune(ctx: &Ctx, dropped: usize, freed: u64) {
+fn report_prune(ctx: &Ctx, dropped: usize, freed: u64, dry_run: bool) {
     if ctx.json {
         println!(
             "{}",
-            serde_json::json!({ "ok": true, "pruned": dropped, "bytes_freed": freed })
+            serde_json::json!({
+                "ok": true,
+                "dry_run": dry_run,
+                "pruned": dropped,
+                "bytes_freed": freed,
+            })
         );
         return;
     }
@@ -467,7 +476,8 @@ fn report_prune(ctx: &Ctx, dropped: usize, freed: u64) {
         println!("nothing to prune");
         return;
     }
-    println!("pruned {dropped} staged package(s), freed {}", units::bytes(freed));
+    let (verb, freed_verb) = if dry_run { ("would prune", "would free") } else { ("pruned", "freed") };
+    println!("{verb} {dropped} staged package(s), {freed_verb} {}", units::bytes(freed));
 }
 
 #[cfg(test)]
@@ -489,7 +499,7 @@ mod tests {
         write_blob(tmp.path(), &drop_sha, b"drop me!!");
 
         let keep: BTreeSet<&str> = [keep_sha.as_str()].into_iter().collect();
-        let (dropped, freed) = prune(tmp.path(), &keep).unwrap();
+        let (dropped, freed) = prune(tmp.path(), &keep, false).unwrap();
         assert_eq!(dropped, 1);
         assert_eq!(freed, 9);
         assert!(repo_layout::data_path(tmp.path(), &keep_sha).unwrap().is_file());
@@ -499,7 +509,7 @@ mod tests {
     #[test]
     fn prune_on_an_empty_cache_is_a_noop() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(prune(tmp.path(), &BTreeSet::new()).unwrap(), (0, 0));
+        assert_eq!(prune(tmp.path(), &BTreeSet::new(), false).unwrap(), (0, 0));
     }
 
     // Anything that is not a 64-hex blob name is left alone, so a stray file
@@ -512,7 +522,7 @@ mod tests {
         let stray = repo_layout::data_path(tmp.path(), &sha).unwrap();
         let stray = stray.parent().unwrap().join("README");
         std::fs::write(&stray, b"not a blob").unwrap();
-        prune(tmp.path(), &BTreeSet::new()).unwrap();
+        prune(tmp.path(), &BTreeSet::new(), false).unwrap();
         assert!(stray.is_file(), "a non-blob file must survive a prune");
     }
 

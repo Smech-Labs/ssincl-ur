@@ -356,6 +356,31 @@ fn prune_drops_blobs_the_current_plan_no_longer_needs() {
 }
 
 #[test]
+fn prune_dry_run_reports_and_deletes_nothing() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    let superseded = repo.publish("grep", "3.12", 11, b"staged-then-superseded");
+    repo.provisional(&[("grep", "3.12", 11)]);
+    ok(&repo.run(&["stage-update"]));
+    repo.publish("grep", "3.13", 1, b"the-new-current");
+    repo.provisional(&[("grep", "3.13", 1)]);
+
+    let out = ok(&repo.run(&["stage-update", "--prune", "--dry-run"]));
+    assert!(out.contains("would prune 1"), "{out}");
+    assert!(repo_layout::data_path(&repo.blobs_dir(), &superseded.payload.sha256)
+        .unwrap()
+        .is_file());
+}
+
+#[test]
+fn prune_refuses_package_names() {
+    let repo = Repo::new();
+    let out = repo.run(&["stage-update", "--prune", "grep"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be used with"));
+}
+
+#[test]
 fn prune_keeps_what_the_plan_still_needs() {
     let repo = Repo::new();
     repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));

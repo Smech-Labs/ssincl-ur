@@ -33,7 +33,7 @@ Options:
           - roots: Rows any selection root -- set or package -- reaches collapse into that root's row, membership and dependency closure alike
 
       --prune
-          Delete staged payloads no current plan needs, then exit. Staging pins bytes for a plan that may never be applied, so this is how the cache stays bounded.
+          Delete staged payloads no current plan needs, then exit. Staging pins bytes for a plan that may never be applied, so this is how the cache stays bounded. Always measured against the whole upgrade; with --dry-run, reports what would be deleted.
 
   -v, --verbose...
           Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.

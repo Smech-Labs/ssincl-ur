@@ -721,9 +721,11 @@ pub struct StageUpdateArgs {
     pub dry_run: bool,
     #[arg(
         long,
+        conflicts_with = "names",
         help = "Delete staged payloads no current plan needs, then exit. Staging \
                 pins bytes for a plan that may never be applied, so this is \
-                how the cache stays bounded."
+                how the cache stays bounded. Always measured against the whole \
+                upgrade; with --dry-run, reports what would be deleted."
     )]
     pub prune: bool,
     #[arg(
