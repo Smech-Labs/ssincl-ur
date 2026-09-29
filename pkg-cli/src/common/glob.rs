@@ -16,13 +16,13 @@ pub fn matches(pattern: &str, s: &str) -> bool {
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star, mut retry) = (None, 0usize);
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
+        if pi < p.len() && p[pi] == '*' {
             star = Some(pi);
             retry = ti;
             pi += 1;
+        } else if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
         } else if let Some(s) = star {
             // The last star swallows one more character and we resume after it.
             pi = s + 1;
@@ -55,6 +55,9 @@ mod tests {
         assert!(!matches("abc", "abcd"));
         // Backtracking: the first star must give ground for the literal tail.
         assert!(matches("*.so.6", "libc.so.6.so.6"));
+        // A star in the pattern is a star even where the text has one.
+        assert!(matches("a*", "a*b"));
+        assert!(matches("*", "*"));
     }
 
     #[test]
