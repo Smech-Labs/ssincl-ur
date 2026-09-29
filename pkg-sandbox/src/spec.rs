@@ -49,9 +49,9 @@ pub struct SandboxSpec {
     /// - `<sysroot>/usr` -> `/usr`   (always, if the source exists)
     /// - `<sysroot>/etc` -> `/etc`   (if the source exists)
     ///
-    /// Anything not bound stays as the host surfaces it (`/dev`, `/tmp`),
-    /// except `/proc`, a fresh procfs for the sandbox's PID namespace,
-    /// and `/run` (see `NetMode::None`). Distros where `/bin`,
+    /// Anything not bound stays as the host surfaces it (`/dev`), except
+    /// `/proc`, a fresh procfs for the sandbox's PID namespace, and `/run`
+    /// and `/tmp` (see `NetMode::None`). Distros where `/bin`,
     /// `/sbin`, `/lib`, `/lib64` are symlinks into `/usr` (the
     /// "usrmerge" arrangement -- Fedora, Debian since bookworm,
     /// Arch, etc.) follow those symlinks into the bound `/usr`
@@ -357,14 +357,16 @@ pub enum NetMode {
     /// socket() and connect() stay allowed: the netns scopes AF_INET and
     /// abstract AF_UNIX sockets, but pathname AF_UNIX sockets resolve
     /// through the filesystem. A pivoted sandbox (`work_dir`) sees none of
-    /// the host's; a no-pivot one gets an empty `/run` and still reaches
-    /// sockets elsewhere in the host tree, such as `/tmp`.
+    /// the host's. A no-pivot one gets an empty `/run` and a fresh `/tmp`
+    /// holding only the `fs_allow` grants beneath it, but still reaches
+    /// sockets elsewhere in the host tree that it can name.
     #[default]
     None,
     /// Own network namespace with only `lo` brought up. Pathname sockets
     /// as for `None`.
     Loopback,
-    /// Inherit host network, and in a no-pivot sandbox the host's `/run`.
+    /// Inherit host network, and in a no-pivot sandbox the host's `/run`
+    /// and `/tmp`.
     /// Reproducibility CI flags packages that build with this enabled.
     Full,
 }

@@ -213,10 +213,16 @@ where
         Some(root) => build_sysroot_mounts(root, spec.sysroot_binds.as_deref()),
         None => Vec::new(),
     };
-    let run_masks = if spec.work_dir.is_none() && spec.net != NetMode::Full {
+    let no_pivot_masks = spec.work_dir.is_none() && spec.net != NetMode::Full;
+    let run_masks = if no_pivot_masks {
         run_masks(&mounts)
     } else {
         Vec::new()
+    };
+    let tmp_mask = if no_pivot_masks {
+        tmp_mask(&mounts, &spec.fs_allow)
+    } else {
+        None
     };
 
     // When work_dir is set, the child pivot_roots into a tmpfs
@@ -314,6 +320,7 @@ where
         hostname: spec.hostname.as_ref().map(|h| h.as_bytes().to_vec()),
         mounts,
         run_masks,
+        tmp_mask,
         pivot,
         cwd_after_pivot,
         landlock: landlock_plan,
@@ -938,6 +945,146 @@ fn run_masks(mounts: &[MountSpec]) -> Vec<Vec<u8>> {
     out
 }
 
+/// A fresh /tmp for a no-pivot sandbox, with only the `fs_allow` grants at
+/// or under /tmp bound back in. Landlock already confines the sandbox to
+/// those paths, but connect(2) to a pathname socket is outside what it
+/// mediates, so the rest of host /tmp (the X server's socket directory
+/// among it) must not be there at all.
+struct TmpMask {
+    /// Granted paths, NUL-terminated, none beneath another.
+    grants: Vec<Vec<u8>>,
+    /// Directories between /tmp and a grant, created in order.
+    dirs: Vec<Vec<u8>>,
+    /// The child's O_PATH handles on the grants, opened before the mask
+    /// hides them; pre-allocated so the child need not allocate.
+    fds: Vec<std::sync::atomic::AtomicI32>,
+}
+
+fn tmp_mask(mounts: &[MountSpec], fs_allow: &[crate::FsRule]) -> Option<TmpMask> {
+    let tmp = Path::new("/tmp");
+    if mounts.iter().any(|m| m.target == b"/tmp\0") || !tmp.is_dir() {
+        return None;
+    }
+    let mut under: Vec<&Path> = fs_allow
+        .iter()
+        .map(|r| r.path.as_path())
+        .filter(|p| {
+            p.starts_with(tmp) && !p.components().any(|c| c == std::path::Component::ParentDir)
+        })
+        .collect();
+    under.sort();
+    // A grant of /tmp itself leaves nothing to hide, and rebinding it would
+    // stack the new tmpfs back on top of itself.
+    if under.first() == Some(&tmp) {
+        return None;
+    }
+    let mut grants: Vec<&Path> = Vec::new();
+    for p in under {
+        if !grants.iter().any(|g| p.starts_with(g)) {
+            grants.push(p);
+        }
+    }
+    let mut dirs: Vec<Vec<u8>> = Vec::new();
+    for g in &grants {
+        let mut ancestors: Vec<&Path> = g.ancestors().skip(1).take_while(|a| *a != tmp).collect();
+        ancestors.reverse();
+        for a in ancestors {
+            let a = nul_path(a);
+            if !dirs.contains(&a) {
+                dirs.push(a);
+            }
+        }
+    }
+    Some(TmpMask {
+        fds: grants
+            .iter()
+            .map(|_| std::sync::atomic::AtomicI32::new(-1))
+            .collect(),
+        grants: grants.iter().map(|g| nul_path(g)).collect(),
+        dirs,
+    })
+}
+
+/// Child side of `tmp_mask`. A grant missing on the host is skipped; its
+/// landlock rule then fails with the path named.
+unsafe fn mask_tmp(t: &TmpMask) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    unsafe {
+        for (g, slot) in t.grants.iter().zip(&t.fds) {
+            let fd = libc::open(
+                g.as_ptr() as *const libc::c_char,
+                libc::O_PATH | libc::O_CLOEXEC,
+            );
+            if fd < 0 && *libc::__errno_location() != libc::ENOENT {
+                return Err(std::io::Error::last_os_error());
+            }
+            slot.store(fd, Relaxed);
+        }
+        if libc::mount(
+            c"tmpfs".as_ptr(),
+            c"/tmp".as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV,
+            c"mode=1777".as_ptr() as *const libc::c_void,
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        for d in &t.dirs {
+            if libc::mkdir(d.as_ptr() as *const libc::c_char, 0o755) != 0
+                && *libc::__errno_location() != libc::EEXIST
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        for (g, slot) in t.grants.iter().zip(&t.fds) {
+            let fd = slot.load(Relaxed);
+            if fd < 0 {
+                continue;
+            }
+            let target = g.as_ptr() as *const libc::c_char;
+            let mut st: libc::stat = std::mem::zeroed();
+            if libc::fstat(fd, &mut st) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+                if libc::mkdir(target, 0o755) != 0 && *libc::__errno_location() != libc::EEXIST {
+                    return Err(std::io::Error::last_os_error());
+                }
+            } else {
+                let f = libc::open(
+                    target,
+                    libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC,
+                    0o644,
+                );
+                if f < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::close(f);
+            }
+            // The handle was opened in this mount namespace, so its
+            // /proc/self/fd link is a valid bind source. Zeroed buffer:
+            // the NUL follows the digits.
+            let mut source = [0u8; 32];
+            let prefix = b"/proc/self/fd/";
+            source[..prefix.len()].copy_from_slice(prefix);
+            format_pid_into(fd, &mut source[prefix.len()..]);
+            let r = libc::mount(
+                source.as_ptr() as *const libc::c_char,
+                target,
+                std::ptr::null(),
+                libc::MS_BIND | libc::MS_REC,
+                std::ptr::null(),
+            );
+            libc::close(fd);
+            if r != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Unshare a UTS namespace and set a canonical nodename + empty NIS
 /// domainname. No-op when `hostname` is None. Async-signal-safe: only
 /// libc syscalls over the caller's pre-allocated bytes. Requires
@@ -1081,6 +1228,7 @@ struct ChildSetup {
     mounts: Vec<MountSpec>,
     /// Empty tmpfs mounts over host /run (see `run_masks`).
     run_masks: Vec<Vec<u8>>,
+    tmp_mask: Option<TmpMask>,
     pivot: Option<PivotRootSpec>,
     /// The working directory in the post-pivot view, which does not exist
     /// on the host, so it is entered here rather than through std.
@@ -1289,6 +1437,9 @@ unsafe fn child_setup_steps(
             ) != 0
             {
                 return Err(std::io::Error::last_os_error());
+            }
+            if let Some(t) = &c.tmp_mask {
+                mask_tmp(t)?;
             }
         }
         *step = Step::Loopback;
@@ -1911,5 +2062,33 @@ mod helper_tests {
             let n = format_pid_into(pid, &mut buf);
             assert_eq!(&buf[..n], pid.to_string().as_bytes());
         }
+    }
+
+    #[test]
+    fn tmp_mask_rebinds_only_the_outermost_grants_under_tmp() {
+        let rule = |p: &str| crate::FsRule::new(p, crate::FsAccess::RW);
+        let rules = [
+            rule("/usr"),
+            rule("/tmp/a/b"),
+            rule("/tmp/a/b/c"),
+            rule("/tmp/x"),
+            rule("/tmpfoo"),
+        ];
+        let t = tmp_mask(&[], &rules).unwrap();
+        let text = |v: &[Vec<u8>]| -> Vec<String> {
+            v.iter()
+                .map(|b| String::from_utf8_lossy(&b[..b.len() - 1]).into_owned())
+                .collect()
+        };
+        assert_eq!(text(&t.grants), ["/tmp/a/b", "/tmp/x"]);
+        assert_eq!(text(&t.dirs), ["/tmp/a"]);
+        assert_eq!(t.fds.len(), 2);
+
+        assert!(tmp_mask(&[], &[rule("/tmp"), rule("/tmp/a")]).is_none());
+        let bind = MountSpec {
+            source: b"/stage/tmp\0".to_vec(),
+            target: b"/tmp\0".to_vec(),
+        };
+        assert!(tmp_mask(&[bind], &rules).is_none());
     }
 }

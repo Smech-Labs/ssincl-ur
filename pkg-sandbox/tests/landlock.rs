@@ -125,10 +125,11 @@ fn write_to_rw_path_is_permitted() {
 #[test]
 fn binary_outside_allow_cannot_be_exec() {
     skip_unless_userns!();
-    // A shell exists at /usr/bin/sh under our basic_allow; copy it to
-    // /tmp and try to exec from there with NO allow on /tmp -- landlock
-    // must deny the exec.
-    let dir = std::env::temp_dir().join(format!(
+    // A shell exists at /usr/bin/sh under our basic_allow; copy it outside
+    // /usr and try to exec it with no allow there -- landlock must deny the
+    // exec. Not under /tmp: an ungranted /tmp path is absent from a no-pivot
+    // sandbox altogether, which would test the mount view, not landlock.
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "pkg-sandbox-exec-{}-{}",
         std::process::id(),
         line!()

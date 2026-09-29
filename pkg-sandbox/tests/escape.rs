@@ -513,6 +513,52 @@ fn a_no_pivot_sandbox_cannot_reach_host_sockets_under_run() {
 }
 
 #[cfg(target_arch = "x86_64")]
+#[test]
+fn a_no_pivot_sandbox_sees_only_the_granted_part_of_host_tmp() {
+    // Pathname sockets under host /tmp (the X server's /tmp/.X11-unix among
+    // them) were reachable: landlock V3 does not mediate connect(2). Only
+    // fs_allow grants under /tmp are bound into the sandbox's fresh /tmp.
+    skip_unless_userns!();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let sock = dir.path().join("listener.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let granted = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::write(granted.path().join("in"), "host-file").unwrap();
+
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let mut spec = build_spec();
+    spec.fs_allow
+        .retain(|r| r.path != std::path::Path::new("/tmp"));
+    spec.fs_allow.push(FsRule::new(
+        std::path::Path::new(probe).parent().unwrap(),
+        FsAccess::RX,
+    ));
+    spec.fs_allow
+        .push(FsRule::new(granted.path(), FsAccess::RW));
+    let o = spawn_command(
+        spec.clone(),
+        Command::new(probe)
+            .arg("connect-unix")
+            .arg(sock.to_str().unwrap()),
+    );
+    let out = String::from_utf8_lossy(&o.unwrap().stdout).into_owned();
+    assert!(
+        out.contains(&format!("connect errno={}", libc::ENOENT)),
+        "{out:?}"
+    );
+
+    let g = granted.path().display();
+    let script = format!("cat {g}/in && echo written > {g}/out");
+    let o = spawn_command(spec, Command::new("/bin/sh").arg("-c").arg(script)).unwrap();
+    drop(listener);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "host-file", "{o:?}");
+    assert_eq!(
+        std::fs::read_to_string(granted.path().join("out")).unwrap(),
+        "written\n"
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
 fn probe_dangerous_syscall_must_die(name: &str) {
     if !common::userns_available() {
         eprintln!("skipping {name}: unprivileged userns not available");
