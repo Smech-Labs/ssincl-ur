@@ -445,6 +445,9 @@ Scratch space for
 .BR "pkg provenance rebuild" ,
 honouring
 .BR $XDG_CACHE_HOME .
+For root, every cache below lives under
+.I /var/cache/pkg/
+instead, whatever the environment says.
 .TP
 .I ~/.config/pkg/build.key
 The key
@@ -477,7 +480,10 @@ Base for the verified metadata cache and the
 .B "pkg provenance rebuild"
 and
 .B "pkg build"
-scratch directories. Falls back to
+scratch directories. Ignored when running as root, which always uses
+.IR /var/cache/pkg :
+a cache there is trusted without being verified again, so it has to be
+root's own. Otherwise falls back to
 .IR ~/.cache .
 .TP
 .B XDG_CONFIG_HOME
@@ -488,7 +494,9 @@ key lives. Falls back to
 .SH EXIT STATUS
 .B pkg
 exits 0 on success and 1 on any failure. The message on stderr is the
-discriminator.
+discriminator. A command line that does not parse exits 2; under
+.B \-\-json
+its message is the same error envelope as any other failure.
 .PP
 Some commands treat a non-empty result as failure by design:
 .BR "pkg verify" ,
