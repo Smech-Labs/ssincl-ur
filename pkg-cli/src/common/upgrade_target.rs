@@ -142,6 +142,12 @@ impl Target {
         entries
             .sort_by(|a, b| (&a.name, &a.subpkg, &a.sha256).cmp(&(&b.name, &b.subpkg, &b.sha256)));
         entries.dedup();
+        if let Some(e) = crate::common::offline_pins::conflicting_build(&entries) {
+            return Err(Error::InvalidArg(format!(
+                "image.json lists {}/{} {}-{} twice with different digests",
+                e.name, e.subpkg, e.version, e.release
+            )));
+        }
         Ok(Self {
             format: Format::Image,
             entries,
@@ -240,6 +246,13 @@ sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
             .unwrap_err()
             .to_string();
         assert!(msg.contains("schema 9"), "{msg}");
+    }
+
+    #[test]
+    fn one_image_build_at_two_digests_is_refused() {
+        let other = ZLIB.replace(&"a".repeat(64), &"b".repeat(64));
+        let msg = Target::parse(&image(&format!("{ZLIB},{other}"))).unwrap_err().to_string();
+        assert!(msg.contains("zlib/lib 1.3.1-2 twice"), "{msg}");
     }
 
     #[test]

@@ -174,6 +174,12 @@ impl PinsFile {
                 )));
             }
         }
+        if let Some(e) = conflicting_build(&f.installed) {
+            return Err(Error::Offline(format!(
+                "{}/{} {}-{} is listed twice with different digests",
+                e.name, e.subpkg, e.version, e.release
+            )));
+        }
         Ok(f)
     }
 
@@ -190,6 +196,17 @@ impl PinsFile {
     pub fn names(&self) -> BTreeSet<&str> {
         self.installed.iter().map(|e| e.name.as_str()).collect()
     }
+}
+
+/// An entry naming the same build as an earlier one under another digest.
+/// One id at two N-V-Rs is a multi-installable package and is fine; one
+/// N-V-R at two digests cannot describe any installed state.
+pub fn conflicting_build(entries: &[Entry]) -> Option<&Entry> {
+    let mut seen: BTreeMap<(&str, &str, &str, u32), &str> = BTreeMap::new();
+    entries.iter().find(|e| {
+        let key = (e.name.as_str(), e.subpkg.as_str(), e.version.as_str(), e.release);
+        *seen.entry(key).or_insert(e.sha256.as_str()) != e.sha256
+    })
 }
 
 fn is_sha256_hex(s: &str) -> bool {
@@ -292,6 +309,21 @@ mod tests {
         a.installed.sort_by(|x, y| (&x.name, &x.subpkg).cmp(&(&y.name, &y.subpkg)));
         b.installed.sort_by(|x, y| (&x.name, &x.subpkg).cmp(&(&y.name, &y.subpkg)));
         assert_eq!(a.to_toml().unwrap(), b.to_toml().unwrap());
+    }
+
+    #[test]
+    fn one_build_at_two_digests_is_refused() {
+        let mut f = sample();
+        f.installed.push(entry("coreutils", "bin", "9.11", 3, 0xcc));
+        let msg = format!("{}", PinsFile::parse(&f.to_toml().unwrap()).unwrap_err());
+        assert!(msg.contains("coreutils/bin 9.11-3 is listed twice"), "{msg}");
+    }
+
+    #[test]
+    fn one_id_at_two_builds_is_a_multi_installable_package() {
+        let mut f = sample();
+        f.installed.push(entry("coreutils", "bin", "9.12", 1, 0xcc));
+        assert_eq!(PinsFile::parse(&f.to_toml().unwrap()).unwrap().installed.len(), 3);
     }
 
     #[test]
