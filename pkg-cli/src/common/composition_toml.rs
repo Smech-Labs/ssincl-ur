@@ -57,6 +57,7 @@ impl Kind {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CompositionMeta {
     pub name: String,
     #[serde(default)]
@@ -70,6 +71,7 @@ pub struct CompositionMeta {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Packages {
     /// Top-level selection, in the `--closure` grammar: a bare name,
     /// `name/subpkg`, or `+set`.
@@ -83,6 +85,7 @@ pub struct Packages {
 /// the same image the built-in defaults would.
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct DiskTable {
     /// Total image size. `0` sizes the image to what it holds, which only the
     /// `erofs` root can honour: a compressed root is whatever size the closure
@@ -150,6 +153,7 @@ impl Default for DiskTable {
 /// default rather than an error.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct GuestTable {
     /// boot-manager's entry token. Pinned so BLS entry names are stable
     /// across rebuilds; a random one breaks reproducibility.
@@ -197,6 +201,7 @@ impl Default for GuestTable {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct OciTable {
     pub layer_strategy: String,
     pub labels: BTreeMap<String, String>,
@@ -209,6 +214,7 @@ pub struct OciTable {
 /// installed root once. See docs/design/bootable-images.md.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct SeedTable {
     /// `nocloud` or `baked`. `openstack` is the other layout instance-setup
     /// reads, and is refused by name rather than silently substituted.
@@ -235,6 +241,7 @@ impl Default for SeedTable {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct SliceTable {
     pub mode: String,
     pub base: Option<String>,
@@ -251,6 +258,7 @@ pub struct SliceTable {
 /// then `Common` -- matching the `consumes` edges baked into a guest's
 /// `/etc/pkg/repos.d`. `priority` and `consumes` override that if given.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RepoEntry {
     pub name: String,
     /// Local repo directory. Mutually exclusive with `url`.
@@ -277,6 +285,7 @@ pub struct RepoEntry {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CompositionToml {
     #[serde(rename = "composition")]
     pub meta: CompositionMeta,
@@ -727,6 +736,31 @@ type = "disk"
 [packages]
 needed = ["+sys", "openssh/server"]
 "#;
+
+    #[test]
+    fn a_misspelled_key_is_refused_in_every_table() {
+        let base = "[composition]\nname = \"t\"\ntype = \"disk\"\n[packages]\nneeded = [\"x\"]\n";
+        for (extra, key) in [
+            ("[disk]\nsizemib = 1\n", "sizemib"),
+            ("[guest]\nhostnme = \"h\"\n", "hostnme"),
+            ("[seed]\npth = \"s\"\n", "pth"),
+            ("[[repos]]\nname = \"R\"\npath = \"/r\"\nprio = 1\n", "prio"),
+            ("[slice]\nmod = \"base\"\n", "mod"),
+            ("[oci]\nlayers = \"merged\"\n", "layers"),
+            ("[frobnicate]\nx = 1\n", "frobnicate"),
+        ] {
+            let e = parse(&format!("{base}{extra}")).unwrap_err().to_string();
+            assert!(e.contains(key) && e.contains("unknown field"), "{key}: {e}");
+        }
+        let e = parse("[composition]\nname = \"t\"\ntype = \"disk\"\nverison = \"1\"\n[packages]\nneeded = [\"x\"]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("verison"), "{e}");
+        let e = parse("[composition]\nname = \"t\"\ntype = \"disk\"\n[packages]\nneded = [\"x\"]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("neded"), "{e}");
+    }
 
     #[test]
     fn a_path_repo_with_a_trust_anchor_is_refused() {
