@@ -6,11 +6,10 @@
 //! and that every way it can be wrong falls back to reading them.
 
 mod support;
-use support::StaticServer;
+use support::{env_lock, set_cache_home, StaticServer};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::repo::Facet;
@@ -19,16 +18,6 @@ use repo_server::{Nvr, PinSet, PublishItem, Repo, RESOLVE_INDEX_FILE};
 use sha2::{Digest, Sha256};
 
 use support::manifest_with_one_file;
-
-/// XDG_CACHE_HOME is process-global and these tests run in one process.
-fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn set_cache_home(dir: &Path) {
-    unsafe { std::env::set_var("XDG_CACHE_HOME", dir) };
-}
 
 fn build_item(name: &str) -> PublishItem {
     let abs_path = format!("/usr/bin/{name}");

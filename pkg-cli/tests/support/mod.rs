@@ -306,3 +306,22 @@ impl Drop for StaticServer {
         }
     }
 }
+
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The environment is process-global and the tests in one binary share it;
+/// a test that changes it holds this for its whole body.
+pub fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Point pkg's cache at `dir`. Panics unless [`env_lock`] is held.
+pub fn set_cache_home(dir: &Path) {
+    assert!(
+        matches!(ENV_LOCK.try_lock(), Err(std::sync::TryLockError::WouldBlock)),
+        "set_cache_home needs support::env_lock() held"
+    );
+    // SAFETY: every test in the binary that touches the environment holds
+    // env_lock(), so no other thread reads it while this writes.
+    unsafe { std::env::set_var("XDG_CACHE_HOME", dir) };
+}

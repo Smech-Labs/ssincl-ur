@@ -11,10 +11,9 @@
 //! must not take the protection with it.
 
 mod support;
-use support::StaticServer;
+use support::{env_lock, set_cache_home, StaticServer};
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::{repo_index_for, trust_state};
@@ -22,13 +21,6 @@ use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use sha2::{Digest, Sha256};
 
 use support::manifest_with_one_file;
-
-/// XDG_CACHE_HOME and the trust-state root are both process-global, and these
-/// tests run in one process.
-fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 const ROLES: [&str; 3] = ["timestamp.json", "snapshot.json", "targets.json"];
 
@@ -118,7 +110,7 @@ impl Fixture {
             &signer,
         );
         let server = StaticServer::new(repo_root.clone());
-        unsafe { std::env::set_var("XDG_CACHE_HOME", &cache_home) };
+        set_cache_home(&cache_home);
         trust_state::set_root(&state_root);
         Self {
             _tmp: tmp,

@@ -7,11 +7,10 @@
 //! whose bytes no longer match is refused rather than believed.
 
 mod support;
-use support::StaticServer;
+use support::{env_lock, set_cache_home, StaticServer};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::repo_index_for;
@@ -19,18 +18,6 @@ use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use sha2::{Digest, Sha256};
 
 use support::manifest_with_one_file;
-
-/// `cache::targets_dir()` reads XDG_CACHE_HOME, which is process-global, and
-/// these tests run in one process. Every test holds this while its cache dir
-/// is installed.
-fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn set_cache_home(dir: &Path) {
-    unsafe { std::env::set_var("XDG_CACHE_HOME", dir) };
-}
 
 fn build_item(name: &str, abs_path: &str, content: &[u8]) -> PublishItem {
     let staging = tempfile::tempdir().unwrap();

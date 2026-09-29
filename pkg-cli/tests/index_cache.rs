@@ -1,9 +1,12 @@
 //! What the on-disk index cache promises: a hit is the same index the parse
 //! would have produced, and every way the input can change is a miss.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 
 use pkg_cli::common::index_cache;
+use support::{env_lock, set_cache_home};
 use pkg_cli::common::repo::{self, Facet};
 use pkg_format::{
     Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, Signature,
@@ -92,18 +95,6 @@ fn write_targets(dir: &Path, marker: &str) {
     .unwrap();
 }
 
-/// Point the cache at a scratch dir. Serialized, since the cache home is
-/// process-global state.
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    L.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn set_cache_home(dir: &Path) {
-    // SAFETY-ish: guarded by `lock()`, and these tests are the only writers.
-    unsafe { std::env::set_var("XDG_CACHE_HOME", dir) };
-}
-
 fn entries(cache_home: &Path) -> Vec<PathBuf> {
     let dir = cache_home.join("pkg/index");
     let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -133,7 +124,7 @@ struct Env {
 }
 
 fn env() -> (Env, Vec<Manifest>) {
-    let guard = lock();
+    let guard = env_lock();
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     let cache = tmp.path().join("cache");
