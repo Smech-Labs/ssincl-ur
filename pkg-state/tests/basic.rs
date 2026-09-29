@@ -12,7 +12,7 @@ fn open_creates_layout_when_empty() {
     let _state = State::open(tmp.path()).unwrap();
     assert!(tmp.path().join("installed").is_dir());
     assert!(tmp.path().join("installed.staging").is_dir());
-    assert!(tmp.path().join("index").is_dir());
+    assert!(!tmp.path().join("index").exists(), "the index lives in memory");
 }
 
 #[test]

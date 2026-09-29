@@ -10,7 +10,7 @@ use crate::lock::StoreLock;
 use crate::roots::Roots;
 use crate::transaction::{Transaction, fsync_dir};
 use crate::{
-    Error, INDEX_DIR, INSTALLED_DIR, LOCK_FILE, MANIFEST_FILE, PackageId, ROOTS_FILE, STAGING_DIR,
+    Error, INSTALLED_DIR, LOCK_FILE, MANIFEST_FILE, PackageId, ROOTS_FILE, STAGING_DIR,
 };
 
 pub struct State {
@@ -24,7 +24,6 @@ impl State {
     pub fn open(root: &Path) -> Result<Self, Error> {
         ensure_dir(&root.join(INSTALLED_DIR))?;
         ensure_dir(&root.join(STAGING_DIR))?;
-        ensure_dir(&root.join(INDEX_DIR))?;
         check_same_filesystem(&root.join(INSTALLED_DIR), &root.join(STAGING_DIR))?;
 
         let _lock = StoreLock::acquire(&root.join(LOCK_FILE))?;
