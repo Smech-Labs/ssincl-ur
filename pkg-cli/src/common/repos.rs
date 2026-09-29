@@ -273,67 +273,52 @@ pub fn order(repos: Vec<RepoConfig>) -> Result<Vec<RepoConfig>, Error> {
         }
     }
 
-    // Seed from roots only -- repos nothing else consumes. A consumed repo can
-    // never outrank its consumer, so seeding by priority would let a
-    // high-priority Base land above the Common that sits on it. Priority
-    // orders the roots among themselves, and anything left over (a cycle, or a
-    // repo reachable only through one) is swept afterwards.
-    let consumed: BTreeSet<&str> = repos
-        .iter()
-        .flat_map(|r| r.consumes.iter().map(|s| s.as_str()))
-        .collect();
+    // Kahn's algorithm: a repo is ready once every repo consuming it is
+    // placed, and the ready repo with the highest priority goes next. A
+    // pre-order walk would place a consumed repo on its first edge, above a
+    // sibling that also consumes it.
     let by_priority = |a: &&RepoConfig, b: &&RepoConfig| {
         b.priority.cmp(&a.priority).then(a.name.cmp(&b.name))
     };
-    let mut roots: Vec<&RepoConfig> = repos
+    let edges: BTreeMap<&str, BTreeSet<&str>> = repos
         .iter()
-        .filter(|r| !consumed.contains(r.name.as_str()))
+        .map(|r| (r.name.as_str(), r.consumes.iter().map(|s| s.as_str()).collect()))
         .collect();
-    roots.sort_by(by_priority);
-    let mut rest: Vec<&RepoConfig> = repos.iter().collect();
-    rest.sort_by(by_priority);
-
-    let mut ordered: Vec<String> = Vec::new();
-    let mut placed: BTreeSet<String> = BTreeSet::new();
-    let mut visiting: BTreeSet<String> = BTreeSet::new();
-    for seed in roots.into_iter().chain(rest) {
-        visit(seed, &by_name, &mut ordered, &mut placed, &mut visiting)?;
+    let mut consumers: BTreeMap<&str, usize> =
+        repos.iter().map(|r| (r.name.as_str(), 0)).collect();
+    for consumed in edges.values().flatten() {
+        *consumers.get_mut(consumed).expect("dangling edges refused above") += 1;
     }
-
-    let pos: BTreeMap<String, usize> =
-        ordered.into_iter().enumerate().map(|(i, n)| (n, i)).collect();
-    let mut out = repos;
-    out.sort_by_key(|r| pos.get(&r.name).copied().unwrap_or(usize::MAX));
-    Ok(out)
-}
-
-fn visit(
-    r: &RepoConfig,
-    by_name: &BTreeMap<&str, &RepoConfig>,
-    ordered: &mut Vec<String>,
-    placed: &mut BTreeSet<String>,
-    visiting: &mut BTreeSet<String>,
-) -> Result<(), Error> {
-    // Cycle check must precede the placed check: a back edge lands on a node
-    // that is already placed, so testing placed first would swallow it.
-    if visiting.contains(&r.name) {
-        return Err(Error::Cycle { name: r.name.clone() });
-    }
-    if placed.contains(&r.name) {
-        return Ok(());
-    }
-    visiting.insert(r.name.clone());
-    ordered.push(r.name.clone());
-    placed.insert(r.name.clone());
-    let mut consumed: Vec<&str> = r.consumes.iter().map(|s| s.as_str()).collect();
-    consumed.sort();
-    for c in consumed {
-        if let Some(next) = by_name.get(c) {
-            visit(next, by_name, ordered, placed, visiting)?;
+    let mut ready: Vec<&RepoConfig> = by_name
+        .values()
+        .copied()
+        .filter(|r| consumers[r.name.as_str()] == 0)
+        .collect();
+    let mut ordered: Vec<&str> = Vec::with_capacity(repos.len());
+    while !ready.is_empty() {
+        ready.sort_by(by_priority);
+        let next = ready.remove(0);
+        ordered.push(next.name.as_str());
+        for consumed in &edges[next.name.as_str()] {
+            let n = consumers.get_mut(consumed).expect("dangling edges refused above");
+            *n -= 1;
+            if *n == 0 {
+                ready.push(by_name[consumed]);
+            }
         }
     }
-    visiting.remove(&r.name);
-    Ok(())
+    if let Some((name, _)) = consumers.iter().find(|(_, n)| **n > 0) {
+        return Err(Error::Cycle { name: (*name).to_string() });
+    }
+
+    let pos: BTreeMap<String, usize> = ordered
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (n.to_string(), i))
+        .collect();
+    let mut out = repos;
+    out.sort_by_key(|r| pos[&r.name]);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -481,6 +466,50 @@ mod tests {
         assert!(!body.contains("path ="), "{body}");
         assert!(!body.contains("consumes"), "{body}");
         assert!(body.contains("url ="), "{body}");
+    }
+
+    fn names(repos: &[RepoConfig]) -> Vec<&str> {
+        repos.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_repo_consumed_twice_sits_below_both_consumers() {
+        let chain = order(vec![
+            remote("Apps", 0, &["Base", "Common"]),
+            remote("Common", 0, &["Base"]),
+            remote("Base", 0, &[]),
+        ])
+        .unwrap();
+        assert_eq!(names(&chain), ["Apps", "Common", "Base"]);
+    }
+
+    #[test]
+    fn diamond_order_does_not_depend_on_name_order() {
+        let chain = order(vec![
+            remote("Z", 0, &["A", "M"]),
+            remote("M", 0, &["A"]),
+            remote("A", 0, &[]),
+        ])
+        .unwrap();
+        assert_eq!(names(&chain), ["Z", "M", "A"]);
+    }
+
+    #[test]
+    fn diamond_ignores_a_high_priority_on_the_shared_repo() {
+        let chain = order(vec![
+            remote("Apps", 1, &["Base", "Common"]),
+            remote("Common", 2, &["Base"]),
+            remote("Base", 99, &[]),
+            remote("Other", 50, &[]),
+        ])
+        .unwrap();
+        assert_eq!(names(&chain), ["Other", "Apps", "Common", "Base"]);
+    }
+
+    #[test]
+    fn self_consume_is_a_cycle() {
+        let err = order(vec![remote("A", 0, &["A"])]).unwrap_err();
+        assert!(matches!(err, Error::Cycle { .. }));
     }
 
     #[test]
