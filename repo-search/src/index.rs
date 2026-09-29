@@ -71,12 +71,10 @@ fn sweep_recipes_inner(
         stats.indexed += 1;
     }
 
-    // Prune is scoped by the swept root so sweeping registry A never drops
-    // registry B's recipe rows.
-    let prefix = recipes_root.to_string_lossy().into_owned();
+    // Component-wise, so sweeping reg never prunes reg-dev's rows.
     stats.pruned += prune_missing(
         db,
-        |k| k.starts_with(&prefix) && k.ends_with("recipe.toml"),
+        |k| Path::new(k).starts_with(recipes_root) && k.ends_with("recipe.toml"),
         &seen,
     )?;
     Ok(stats)
@@ -139,12 +137,10 @@ fn reconcile_inner(
         stats.indexed += 1;
     }
 
-    // Prune is scoped to this repo's root so reconciling stage0 never drops
-    // stage-dev's rows.
-    let prefix = repo_root.to_string_lossy().into_owned();
+    // Component-wise, so reconciling stage0 never prunes stage0-dev's rows.
     stats.pruned += prune_missing(
         db,
-        |k| k.starts_with(&prefix) && k.ends_with("pkg-meta"),
+        |k| Path::new(k).starts_with(repo_root) && k.ends_with("pkg-meta"),
         &seen,
     )?;
     Ok(stats)

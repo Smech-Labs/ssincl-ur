@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{fixture, pkg_meta, write_recipe};
+use common::{fixture, pkg_meta, write_pkg, write_recipe};
 use repo_search::{
     Kind, Query, documents_from_manifest, documents_from_recipe, fts_match, index_target,
     open_in_memory, reconcile, search, stats, sweep_recipes,
@@ -342,4 +342,36 @@ fn missing_roots_are_empty_not_error() {
     assert_eq!(s, repo_search::SweepStats::default());
     let s = sweep_recipes(&db, Path::new("/nonexistent/recipes")).unwrap();
     assert_eq!(s, repo_search::SweepStats::default());
+}
+
+#[test]
+fn sibling_roots_sharing_a_prefix_do_not_prune_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let repos = dir.path().join("repos");
+    write_pkg(&repos, "stage0", "a", "1", &pkg_meta("a", "1", &["/usr/bin/a"], &[], &[]));
+    write_pkg(&repos, "stage0-dev", "b", "1", &pkg_meta("b", "1", &["/usr/bin/b"], &[], &[]));
+    let recipes = dir.path().join("reg");
+    let recipes_dev = dir.path().join("reg-dev");
+    let recipe = |n: &str| format!("[recipe]\nname = \"{n}\"\nversion = \"1\"\n");
+    write_recipe(&recipes, "r", &recipe("r"), &[]);
+    write_recipe(&recipes_dev, "rdev", &recipe("rdev"), &[]);
+
+    let db = open_in_memory().unwrap();
+    for _ in 0..2 {
+        reconcile(&db, "stage0", &repos.join("stage0")).unwrap();
+        reconcile(&db, "stage0-dev", &repos.join("stage0-dev")).unwrap();
+        sweep_recipes(&db, &recipes).unwrap();
+        sweep_recipes(&db, &recipes_dev).unwrap();
+    }
+    for (root, name) in [("stage0", "stage0"), ("stage0-dev", "stage0-dev")] {
+        let s = reconcile(&db, name, &repos.join(root)).unwrap();
+        assert_eq!((s.indexed, s.pruned, s.skipped), (0, 0, 1), "{root}");
+    }
+    for root in [&recipes, &recipes_dev] {
+        let s = sweep_recipes(&db, root).unwrap();
+        assert_eq!((s.indexed, s.pruned, s.skipped), (0, 0, 1), "{}", root.display());
+    }
+    let mut q = Query::new("/usr/bin/b");
+    q.repo = Some("stage0-dev".into());
+    assert_eq!(search(&db, &q).unwrap().len(), 1);
 }
