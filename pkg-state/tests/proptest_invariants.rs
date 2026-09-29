@@ -95,15 +95,29 @@ fn txns_strategy() -> impl Strategy<Value = Vec<Vec<Op>>> {
     prop::collection::vec(prop::collection::vec(op_strategy(), 1..4), 0..10)
 }
 
+// Mirrors id.rs: the other id that names the same directory.
+fn path_alias(id: &PackageId) -> Option<PackageId> {
+    match &id.variant {
+        Some(v) => Some(PackageId::new(&id.name, format!("{}/{v}", id.subpkg))),
+        None => {
+            let (head, last) = id.subpkg.rsplit_once('/')?;
+            Some(PackageId::with_variant(&id.name, head, last))
+        }
+    }
+}
+
 // One transaction. Removes are staged before adds, which is the order
 // the crate requires for a package that changes mode or moves across
-// the subpkg/variant split, and the order pkg-install uses. Anything
-// the API refuses abandons the whole transaction, so the shadow only
-// ever records what actually committed.
-fn apply(state: &mut State, ops: &[Op], shadow: &mut BTreeMap<PackageId, Manifest>) {
-    let Ok(mut txn) = state.begin_transaction() else {
-        return;
-    };
+// the subpkg/variant split, and the order pkg-install uses. An add the
+// model says the API must refuse abandons the transaction; every other
+// operation, and the commit, must succeed. Returns the manifests this
+// transaction removed for good.
+fn apply(
+    state: &mut State,
+    ops: &[Op],
+    shadow: &mut BTreeMap<PackageId, Manifest>,
+) -> Vec<Manifest> {
+    let mut txn = state.begin_transaction().expect("begin");
 
     let mut removed: Vec<PackageId> = Vec::new();
     for op in ops {
@@ -115,9 +129,7 @@ fn apply(state: &mut State, ops: &[Op], shadow: &mut BTreeMap<PackageId, Manifes
         if removed.contains(&id) {
             continue;
         }
-        if txn.remove(&id).is_err() {
-            return;
-        }
+        txn.remove(&id).expect("removing an installed id");
         removed.push(id);
     }
 
@@ -129,21 +141,45 @@ fn apply(state: &mut State, ops: &[Op], shadow: &mut BTreeMap<PackageId, Manifes
         if added.iter().any(|(existing, _)| existing == &id) {
             continue;
         }
-        if txn.add(m.clone()).is_err() {
-            return;
+        let live = || {
+            shadow
+                .keys()
+                .filter(|k| !removed.contains(k))
+                .chain(added.iter().map(|(k, _)| k))
+        };
+        let aliased = path_alias(&id).is_some_and(|alias| live().any(|k| *k == alias));
+        let mixed = live().any(|k| {
+            k.name == id.name
+                && k.subpkg == id.subpkg
+                && k.variant.is_some() != id.variant.is_some()
+        });
+        match txn.add(m.clone()) {
+            Ok(()) => assert!(!aliased && !mixed, "add of {} must be refused", label(&id)),
+            Err(e) => {
+                assert!(
+                    (aliased && matches!(e, pkg_state::Error::UntrackableId { .. }))
+                        || (mixed && matches!(e, pkg_state::Error::ModeConflict { .. })),
+                    "add of {} refused unexpectedly: {e}",
+                    label(&id)
+                );
+                return Vec::new();
+            }
         }
         added.push((id, m));
     }
 
-    if txn.commit().is_err() {
-        return;
-    }
+    txn.commit().expect("commit of a model-legal txn must succeed");
+    let mut gone = Vec::new();
     for id in removed {
-        shadow.remove(&id);
+        let m = shadow.remove(&id).unwrap();
+        if !added.iter().any(|(k, _)| *k == id) {
+            gone.push(m);
+        }
     }
     for (id, m) in added {
         shadow.insert(id, m);
     }
+    gone
 }
 
 fn proptest_cases() -> u32 {
@@ -166,8 +202,8 @@ proptest! {
         let mut shadow: BTreeMap<PackageId, Manifest> = BTreeMap::new();
 
         for ops in &txns {
-            apply(&mut state, ops, &mut shadow);
-            check_live(&state, &shadow);
+            let gone = apply(&mut state, ops, &mut shadow);
+            check_live(&state, &shadow, &gone);
             check_store(tmp.path(), &shadow);
         }
 
@@ -197,7 +233,7 @@ fn agrees(why: &str, state: &State, shadow: &BTreeMap<PackageId, Manifest>) {
     }
 }
 
-fn check_live(state: &State, shadow: &BTreeMap<PackageId, Manifest>) {
+fn check_live(state: &State, shadow: &BTreeMap<PackageId, Manifest>, gone: &[Manifest]) {
     agrees("live state vs model", state, shadow);
     for (id, m) in shadow {
         for f in &m.files {
@@ -208,6 +244,9 @@ fn check_live(state: &State, shadow: &BTreeMap<PackageId, Manifest>) {
                 f.path()
             );
         }
+    }
+    for f in gone.iter().flat_map(|m| &m.files) {
+        assert_eq!(state.owner_of(Path::new(f.path())), None, "stale owner for {}", f.path());
     }
 }
 
