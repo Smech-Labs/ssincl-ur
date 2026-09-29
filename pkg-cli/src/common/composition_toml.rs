@@ -339,6 +339,17 @@ impl CompositionToml {
             }
         }
 
+        if let Some(slice) = &self.slice {
+            if !matches!(slice.mode.as_str(), "" | "base") || slice.base.is_some() {
+                return Err(Error::InvalidArg(format!(
+                    "{where_}: [slice] mode = \"{}\"{}: additive slices are not \
+                     implemented yet, and this would compose a plain base slice",
+                    slice.mode,
+                    slice.base.as_deref().map(|b| format!(", base = \"{b}\"")).unwrap_or_default()
+                )));
+            }
+        }
+
         for (i, r) in self.repos.iter().enumerate() {
             match (&r.path, &r.url) {
                 (Some(_), Some(_)) => {
@@ -700,6 +711,21 @@ type = "disk"
 [packages]
 needed = ["+sys", "openssh/server"]
 "#;
+
+    #[test]
+    fn an_additive_slice_is_refused_until_it_is_implemented() {
+        let slice = |table: &str| {
+            parse(&format!(
+                "[composition]\nname = \"t\"\ntype = \"slice\"\n\
+                 [packages]\nneeded = [\"+sys\"]\n[slice]\n{table}"
+            ))
+        };
+        let e = slice("mode = \"additive\"\nbase = \"os-base@2026.05\"").unwrap_err().to_string();
+        assert!(e.contains("[slice]") && e.contains("additive"), "{e}");
+        assert!(slice("base = \"os-base@2026.05\"").is_err());
+        slice("mode = \"base\"").expect("base");
+        slice("").expect("empty");
+    }
 
     fn with_disk(extra_disk: &str, seed: &str) -> Result<CompositionToml, Error> {
         parse(&format!(
