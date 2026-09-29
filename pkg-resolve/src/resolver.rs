@@ -450,7 +450,11 @@ impl<'a> Session<'a> {
             requirement: constraint.to_string(),
             conflicting: id.clone(),
             reason: ConflictReason::NoVersionMatches {
-                available: candidates.iter().map(|c| c.package.version.clone()).collect(),
+                available: {
+                    let mut by_nvr: Vec<&Manifest> = candidates.iter().collect();
+                    by_nvr.sort_by(|a, b| nvr_cmp(a, b));
+                    by_nvr.iter().map(|c| c.package.version.clone()).collect()
+                },
                 constraint: constraint.to_string(),
             },
         })))
