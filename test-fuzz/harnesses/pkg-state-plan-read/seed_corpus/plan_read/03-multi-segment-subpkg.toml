@@ -1,0 +1,3 @@
+[[add]]
+name = "foo"
+subpkg = "lang/en/US"

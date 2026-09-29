@@ -1,0 +1,3 @@
+[[add]]
+name = "glibc"
+subpkg = "bin"

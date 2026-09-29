@@ -1,0 +1,7 @@
+[[add]]
+name = "glibc"
+subpkg = "bin"
+[[remove]]
+name = "kernel"
+subpkg = "bin"
+variant = "6.1.0-2"

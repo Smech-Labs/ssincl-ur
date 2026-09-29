@@ -1,0 +1,4 @@
+[[add]]
+name = "a"
+subpkg = "bin"
+extra = 1

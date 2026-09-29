@@ -262,3 +262,23 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_fetch::fuzz::keyring, the armored-many-then-binary key parse GpgSig runs on each keyring file; a panic is the bug."
+
+[[harness]]
+id              = "pkg-state-plan-read"
+crate           = "harnesses/pkg-state-plan-read"
+target          = "plan_read"
+seed_corpus     = "harnesses/pkg-state-plan-read/seed_corpus/plan_read"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_state::fuzz::plan_read, the plan.toml parse and id check recovery runs at every open; an accepted plan whose ids compose outside installed/ or onto a manifest.toml is the bug."
+
+[[harness]]
+id              = "pkg-state-roots-load"
+crate           = "harnesses/pkg-state-roots-load"
+target          = "roots_load"
+seed_corpus     = "harnesses/pkg-state-roots-load/seed_corpus/roots_load"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_state::fuzz::roots_load, the roots.toml parse every open runs; whatever it accepts must round-trip through the writer update_roots uses."

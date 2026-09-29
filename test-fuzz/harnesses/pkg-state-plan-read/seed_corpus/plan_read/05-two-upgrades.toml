@@ -1,0 +1,12 @@
+[[add]]
+name = "p"
+subpkg = "bin"
+[[add]]
+name = "q"
+subpkg = "bin"
+[[remove]]
+name = "p"
+subpkg = "bin"
+[[remove]]
+name = "q"
+subpkg = "bin"

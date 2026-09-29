@@ -1,0 +1,7 @@
+[[add]]
+name = "kernel"
+subpkg = "bin"
+variant = "6.1.0-1"
+[[remove]]
+name = "kernel"
+subpkg = "bin/6.1.0-1"

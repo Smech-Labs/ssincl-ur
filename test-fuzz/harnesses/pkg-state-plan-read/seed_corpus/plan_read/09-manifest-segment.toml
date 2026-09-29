@@ -1,0 +1,3 @@
+[[add]]
+name = "a"
+subpkg = "lang/manifest.toml"

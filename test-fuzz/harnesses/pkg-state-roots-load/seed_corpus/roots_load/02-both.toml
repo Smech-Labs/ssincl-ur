@@ -1,0 +1,2 @@
+packages = ["gcc"]
+sets = ["dev-tools"]
