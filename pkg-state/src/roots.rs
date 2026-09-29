@@ -73,8 +73,10 @@ impl Roots {
     pub(crate) fn load(path: &Path) -> Result<Self, Error> {
         match std::fs::read(path) {
             Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                toml::from_str(&text).map_err(|source| Error::RootsParse {
+                let text = std::str::from_utf8(&bytes).map_err(|e| {
+                    Error::io(path, std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                })?;
+                toml::from_str(text).map_err(|source| Error::RootsParse {
                     path: path.to_path_buf(),
                     source,
                 })
@@ -92,6 +94,16 @@ impl Roots {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A lossy decode turned "gcc\xff" into a root that matches nothing,
+    // and the next update_roots persisted the mangled name.
+    #[test]
+    fn load_refuses_invalid_utf8() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("roots.toml");
+        std::fs::write(&path, b"packages = [\"a\xff\"]\n").unwrap();
+        assert!(matches!(Roots::load(&path), Err(Error::Io { .. })));
+    }
 
     #[test]
     fn add_remove_and_membership() {
