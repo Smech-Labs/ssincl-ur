@@ -17,7 +17,7 @@
 //! full set of work converging onto it would imply. `--exact` is the
 //! authoritative answer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::chain::Pins;
 
@@ -97,23 +97,26 @@ pub enum PinVerdict {
     Held,
 }
 
-/// Classify each installed `(name, version, release)` against the chain.
-/// Keyed by package name, since a pin names a name, not a subpkg -- every
-/// subpkg of a name rides its one pointer.
-pub fn classify(
-    chain: &PinChain,
-    installed: &BTreeMap<String, (String, u32)>,
-) -> BTreeMap<String, PinVerdict> {
+/// Every installed `(version, release)` per package name. Usually one, but a
+/// name whose subpkgs are at different releases has several.
+pub type Installed = BTreeMap<String, BTreeSet<(String, u32)>>;
+
+/// Classify each installed name against the chain. Keyed by package name,
+/// since a pin names a name, not a subpkg -- every subpkg of a name rides its
+/// one pointer, so any subpkg off the pin makes the name moved.
+pub fn classify(chain: &PinChain, installed: &Installed) -> BTreeMap<String, PinVerdict> {
     installed
         .iter()
-        .map(|(name, (version, release))| {
+        .map(|(name, nvrs)| {
             let verdict = match chain.pinned(name) {
                 None => PinVerdict::Held,
-                Some((_, (pv, pr))) if pv == version && pr == release => PinVerdict::Current,
-                Some((repo, (pv, pr))) => PinVerdict::Moved {
-                    repo: repo.to_string(),
-                    from: format!("{version}-{release}"),
-                    to: format!("{pv}-{pr}"),
+                Some((repo, (pv, pr))) => match nvrs.iter().find(|(v, r)| v != pv || r != pr) {
+                    None => PinVerdict::Current,
+                    Some((version, release)) => PinVerdict::Moved {
+                        repo: repo.to_string(),
+                        from: format!("{version}-{release}"),
+                        to: format!("{pv}-{pr}"),
+                    },
                 },
             };
             (name.clone(), verdict)
@@ -137,11 +140,24 @@ mod tests {
         }
     }
 
-    fn installed(items: &[(&str, &str, u32)]) -> BTreeMap<String, (String, u32)> {
-        items
-            .iter()
-            .map(|(n, v, r)| ((*n).to_string(), ((*v).to_string(), *r)))
-            .collect()
+    fn installed(items: &[(&str, &str, u32)]) -> Installed {
+        let mut out = Installed::new();
+        for (n, v, r) in items {
+            out.entry((*n).to_string()).or_default().insert(((*v).to_string(), *r));
+        }
+        out
+    }
+
+    // tool/bin lags at release 1 while tool/lib is at the pinned 2: the name
+    // has not converged, whichever subpkg the state lists last.
+    #[test]
+    fn a_subpkg_behind_its_sibling_makes_the_name_moved() {
+        let chain = PinChain::from_repos(vec![repo("Base", &[("tool", "1.0", 2)])]);
+        let got = classify(&chain, &installed(&[("tool", "1.0", 1), ("tool", "1.0", 2)]));
+        assert_eq!(
+            got["tool"],
+            PinVerdict::Moved { repo: "Base".into(), from: "1.0-1".into(), to: "1.0-2".into() }
+        );
     }
 
     #[test]

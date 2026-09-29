@@ -40,7 +40,7 @@ use pkg_resolve::PackageId;
 
 use crate::cli::CheckUpdateArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::pins::{PinVerdict, classify};
+use crate::common::pins::{Installed, PinVerdict, classify};
 use crate::common::{cache, pin_chain, verbose};
 
 /// Updates are available. Matches `dnf check-update`, so existing timer and
@@ -74,28 +74,26 @@ pub fn run(ctx: &Ctx, args: CheckUpdateArgs) -> Result<ExitCode, Error> {
     })
 }
 
-/// Installed `name -> (version, release)`. A pin names a package name, so
-/// every subpkg rides one pointer and the map is keyed by name; the N-V-R is
-/// the same across an installed name's subpkgs.
+/// Installed N-V-Rs by name. A pin names a package name, so every subpkg
+/// rides one pointer; a name whose subpkgs disagree carries each N-V-R.
 ///
 /// Opened read-only, so this works as an unprivileged user -- the whole point
 /// of a command a desktop applet or an operator's timer can run.
 fn installed_nvrs(
     ctx: &Ctx,
     names: &[String],
-) -> Result<BTreeMap<String, (String, u32)>, Error> {
+) -> Result<Installed, Error> {
     let state = pkg_state::open_readonly(&ctx.state_root)
         .map_err(|e| Error::State(e.to_string()))?;
     let wanted: BTreeSet<&str> = names.iter().map(|s| s.as_str()).collect();
-    let mut out = BTreeMap::new();
+    let mut out = Installed::new();
     for (id, m) in state.list() {
         if !wanted.is_empty() && !wanted.contains(id.name.as_str()) {
             continue;
         }
-        out.insert(
-            m.package.name.clone(),
-            (m.package.version.clone(), m.package.release),
-        );
+        out.entry(m.package.name.clone())
+            .or_default()
+            .insert((m.package.version.clone(), m.package.release));
     }
     if !wanted.is_empty() {
         // A name the operator asked about that is not installed is a mistake
@@ -115,7 +113,7 @@ fn installed_nvrs(
 fn pin_rows(
     ctx: &Ctx,
     args: &CheckUpdateArgs,
-    installed: &BTreeMap<String, (String, u32)>,
+    installed: &Installed,
 ) -> Result<(Vec<Row>, Vec<Row>), Error> {
     let store;
     let cache = if args.no_cache {
@@ -140,15 +138,12 @@ fn pin_rows(
     let mut available = Vec::new();
     let mut held = Vec::new();
     for (name, verdict) in classify(&chain, installed) {
-        let installed_nvr = installed
-            .get(&name)
-            .map(|(v, r)| format!("{v}-{r}"))
-            .unwrap_or_default();
+        let installed_nvr = nvrs_of(installed, &name).unwrap_or_default();
         match verdict {
             PinVerdict::Current => {}
-            PinVerdict::Moved { repo, to, .. } => available.push(Row {
+            PinVerdict::Moved { repo, from, to } => available.push(Row {
                 name,
-                installed: installed_nvr,
+                installed: from,
                 available: Some(to),
                 repo: Some(repo),
             }),
@@ -168,7 +163,7 @@ fn pin_rows(
 fn exact_rows(
     ctx: &Ctx,
     args: &CheckUpdateArgs,
-    installed: &BTreeMap<String, (String, u32)>,
+    installed: &Installed,
 ) -> Result<Vec<Row>, Error> {
     let chain = crate::common::build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     let state =
@@ -208,15 +203,17 @@ fn exact_rows(
     for sel in &closure.install {
         rows.entry(sel.id.name.clone()).or_insert_with(|| Row {
             name: sel.id.name.clone(),
-            installed: installed
-                .get(&sel.id.name)
-                .map(|(v, r)| format!("{v}-{r}"))
-                .unwrap_or_else(|| "-".into()),
+            installed: nvrs_of(installed, &sel.id.name).unwrap_or_else(|| "-".into()),
             available: Some(sel.nvr()),
             repo: None,
         });
     }
     Ok(rows.into_values().collect())
+}
+
+fn nvrs_of(installed: &Installed, name: &str) -> Option<String> {
+    let nvrs = installed.get(name)?;
+    Some(nvrs.iter().map(|(v, r)| format!("{v}-{r}")).collect::<Vec<_>>().join(", "))
 }
 
 fn emit(ctx: &Ctx, available: &[Row], held: &[Row], tier: &str) {

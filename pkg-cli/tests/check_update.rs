@@ -197,6 +197,25 @@ fn json_carries_the_classes_and_the_tier() {
     assert_eq!(doc["held"][0]["name"], "orphan");
 }
 
+/// A name whose bin lags its lib is not current, whichever the state lists
+/// last.
+#[test]
+fn a_subpkg_behind_its_sibling_is_an_update() {
+    let repo = Repo::new();
+    let bin = at_release("tool", "1.0", 1);
+    let mut lib = at_release("tool", "1.0", 2);
+    lib.package.subpkg = "lib".into();
+    repo.publish(&bin);
+    repo.publish(&lib);
+    repo.install(&bin);
+    repo.install(&lib);
+    repo.provisional(&[("tool", "1.0", 2)]);
+
+    let out = repo.check(&[]);
+    assert_eq!(out.status.code(), Some(100), "{}", stdout_of(&out));
+    assert!(stdout_of(&out).contains("tool 1.0-1 -> 1.0-2"), "{}", stdout_of(&out));
+}
+
 /// --provisional compares against the staged pins even where blessed ones
 /// exist, on the cheap tier as on --exact.
 #[test]
