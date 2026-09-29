@@ -650,13 +650,7 @@ fn local_chain_repo(
     let incomplete = current.ambiguous.into_keys().map(|id| id.name).collect();
     p.done_with(index_detail(&index));
     let meta = dir.join("metadata");
-    let mut pins = None;
-    if !provisional {
-        pins = read_pins(&meta.join("pins.json"));
-    }
-    let pins = pins
-        .or_else(|| read_pins(&meta.join("provisional_pins.json")))
-        .unwrap_or_else(|| chain::pins_from_index(&index));
+    let pins = local_pins(&meta, provisional)?.unwrap_or_else(|| chain::pins_from_index(&index));
     let pins_bytes = std::fs::read(meta.join("provisional_pins.json")).ok();
     let consumes = pins_bytes
         .as_deref()
@@ -677,8 +671,28 @@ fn local_chain_repo(
     ))
 }
 
-fn read_pins(path: &std::path::Path) -> Option<chain::Pins> {
-    chain::parse_pins(&std::fs::read(path).ok()?)
+/// A local repo's pins: blessed `pins.json` unless `provisional`, else the
+/// staged `provisional_pins.json`. `None` only when neither file exists; one
+/// that cannot be read or parsed is an error, never a missing tier.
+fn local_pins(meta: &std::path::Path, provisional: bool) -> Result<Option<chain::Pins>, Error> {
+    if !provisional {
+        if let Some(p) = read_pins(&meta.join("pins.json"))? {
+            return Ok(Some(p));
+        }
+    }
+    read_pins(&meta.join("provisional_pins.json"))
+}
+
+fn read_pins(path: &std::path::Path) -> Result<Option<chain::Pins>, Error> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(Error::Io { path: path.to_path_buf(), source }),
+    };
+    chain::parse_pins(&bytes).map(Some).ok_or_else(|| Error::Manifest {
+        path: path.to_path_buf(),
+        source: "not a pin file (no \"pins\" object)".into(),
+    })
 }
 
 /// A repo's published `metadata/sets.json`, or empty when absent or
@@ -906,10 +920,7 @@ fn owner_names(
 ) -> Result<Vec<String>, Error> {
     match src {
         RepoSrc::Local(dir) => {
-            let meta = dir.join("metadata");
-            if let Some(pins) = read_pins(&meta.join("pins.json"))
-                .or_else(|| read_pins(&meta.join("provisional_pins.json")))
-            {
+            if let Some(pins) = local_pins(&dir.join("metadata"), false)? {
                 return Ok(pins.into_keys().collect());
             }
             Ok(list_pkg_names(&dir.join("pkgs")))
@@ -950,7 +961,7 @@ fn remote_chain_repo(
     // carries arrive verified through the same signature chain as the
     // manifests. A repo that predates it falls back to the pointer-derived
     // current set and no edge.
-    let raw = remote_pins_bytes(url, root_path).unwrap_or(None);
+    let raw = remote_pins_bytes(url, root_path)?;
     let pins = raw
         .as_deref()
         .and_then(chain::parse_pins)
@@ -960,9 +971,7 @@ fn remote_chain_repo(
         .map(chain::parse_consumes)
         .unwrap_or_default();
     let stream = raw.as_deref().and_then(chain::parse_stream);
-    let sets = remote_sets_bytes(url, root_path)
-        .ok()
-        .flatten()
+    let sets = remote_sets_bytes(url, root_path)?
         .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
         .unwrap_or_default();
     Ok((
@@ -1302,10 +1311,22 @@ fn remote_metadata_cached(
     let view = client
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-    let Ok(bytes) = client.fetch_target_bytes(&view, key) else {
-        return Ok(None);
-    };
-    Ok(Some((bytes, pins::PinSource::Network)))
+    Ok(optional_target(client.fetch_target_bytes(&view, key), key)?
+        .map(|bytes| (bytes, pins::PinSource::Network)))
+}
+
+/// A target the verified view does not list is one the repo does not
+/// publish; any other failure (5xx, timeout, a hash mismatch) says nothing
+/// about what it publishes and must not be read as absence.
+pub(crate) fn optional_target(
+    r: Result<Vec<u8>, pkg_fetch_blob::Error>,
+    key: &str,
+) -> Result<Option<Vec<u8>>, Error> {
+    match r {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(pkg_fetch_blob::Error::TargetMissing { .. }) => Ok(None),
+        Err(e) => Err(Error::Resolve(format!("tuf: {key}: {e}"))),
+    }
 }
 
 /// The chain's pin maps alone, in the same precedence order [`build_chain`]
@@ -1351,12 +1372,9 @@ fn src_pins(
 ) -> Result<(chain::Pins, bool, pins::PinSource), Error> {
     match src {
         RepoSrc::Local(dir) => {
-            let meta = dir.join("metadata");
-            // Blessed pins outrank staged ones unless asked for the staged
-            // tier, matching local_chain_repo. A remote repo serves only the
-            // staged file, so it needs no such choice.
-            let blessed = (!provisional).then(|| read_pins(&meta.join("pins.json"))).flatten();
-            match blessed.or_else(|| read_pins(&meta.join("provisional_pins.json"))) {
+            // A remote repo serves only the staged file, so it needs no such
+            // choice.
+            match local_pins(&dir.join("metadata"), provisional)? {
                 Some(p) => Ok((p, true, pins::PinSource::Local)),
                 None => Ok((chain::Pins::new(), false, pins::PinSource::Local)),
             }
@@ -2182,6 +2200,33 @@ mod tests {
             collapse: None,
             json: false,
         }
+    }
+
+    #[test]
+    fn a_pin_file_that_cannot_be_read_is_an_error_not_the_next_tier() {
+        let tmp = tempfile::tempdir().unwrap();
+        let meta = tmp.path().join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("provisional_pins.json"), br#"{"pins":{}}"#).unwrap();
+        std::fs::write(meta.join("pins.json"), b"truncated {").unwrap();
+        let e = local_pins(&meta, false).unwrap_err().to_string();
+        assert!(e.contains("pins.json"), "{e}");
+        std::fs::remove_file(meta.join("pins.json")).unwrap();
+        std::fs::create_dir(meta.join("pins.json")).unwrap();
+        assert!(local_pins(&meta, false).is_err(), "EISDIR read as no blessed tier");
+        // Asking for the staged tier never reads the blessed file.
+        assert_eq!(local_pins(&meta, true).unwrap(), Some(chain::Pins::new()));
+        std::fs::remove_dir(meta.join("pins.json")).unwrap();
+        assert_eq!(local_pins(&meta, false).unwrap(), Some(chain::Pins::new()));
+    }
+
+    #[test]
+    fn only_a_target_the_view_lacks_is_absent() {
+        let missing = pkg_fetch_blob::Error::TargetMissing { key: "k".into() };
+        assert_eq!(optional_target(Err(missing), "k").unwrap(), None);
+        assert_eq!(optional_target(Ok(b"x".to_vec()), "k").unwrap(), Some(b"x".to_vec()));
+        let other = pkg_fetch_blob::Error::TargetLengthMismatch { key: "k".into(), expected: 2, actual: 1 };
+        assert!(optional_target(Err(other), "k").is_err());
     }
 
     #[test]

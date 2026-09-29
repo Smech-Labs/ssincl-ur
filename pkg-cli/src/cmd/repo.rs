@@ -590,10 +590,18 @@ fn live_check(url: &str, root_bytes: &[u8]) -> Result<LiveCheck, Error> {
     // view's own keys reports a healthy repo as carrying zero packages.
     let packages = match client.fetch_current(&view) {
         Ok(Some(current)) => current.pkg_meta_keys().count(),
-        _ => view.pkg_meta_keys().count(),
+        Ok(None) => view.pkg_meta_keys().count(),
+        Err(e) => return Err(Error::Repo(format!("fetch {url} metadata/current.json: {e}"))),
     };
-    let pins = client.fetch_target_bytes(&view, "metadata/provisional_pins.json").ok();
-    let sets = client.fetch_target_bytes(&view, "metadata/sets.json").is_ok();
+    // A transient failure here would write a drop-in with no stream and no
+    // consume edge, permanently; only a target the repo does not list is
+    // absent.
+    let optional = |key: &str| {
+        crate::common::optional_target(client.fetch_target_bytes(&view, key), key)
+            .map_err(|e| Error::Repo(format!("{url}: {e}")))
+    };
+    let pins = optional("metadata/provisional_pins.json")?;
+    let sets = optional("metadata/sets.json")?.is_some();
     let attested = pins.as_deref().map(chain::parse_consumes).unwrap_or_default();
     let attested_name = pins.as_deref().and_then(chain::parse_name);
     let attested_stream = pins.as_deref().and_then(chain::parse_stream);

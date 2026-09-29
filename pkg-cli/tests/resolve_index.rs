@@ -710,6 +710,29 @@ fn a_skipped_manifest_marks_its_name_incomplete_in_the_chain() {
     }
 }
 
+/// A pin file the signed metadata lists but the server cannot produce is a
+/// failure, not a repo that publishes no pins: falling back to the pointer
+/// would drop its consume edge and stream for that one command.
+#[test]
+fn a_listed_pin_file_that_cannot_be_fetched_fails_the_chain() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("pins-gone");
+    let meta = f.repo_root.join("metadata");
+    for e in std::fs::read_dir(&meta).unwrap() {
+        let name = e.unwrap().file_name().into_string().unwrap();
+        if name.ends_with("provisional_pins.json") {
+            std::fs::remove_file(meta.join(name)).unwrap();
+        }
+    }
+    f.next_command();
+    let err = match pkg_cli::common::build_chain(&f.ctx(), false, Facet::Full) {
+        Ok(_) => panic!("a 404 on a listed pin file read as no pins"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("provisional_pins.json"), "{err}");
+}
+
 /// Planning reads heads; applying reads whole manifests, through the same
 /// target cache. That second read is what a `pkg install` lays files down
 /// from, so it re-hashes against the pin exactly like the first one -- and a
