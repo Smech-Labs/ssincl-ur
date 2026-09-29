@@ -10,7 +10,7 @@ use pkg_state::Roots;
 
 use crate::cli::AutoremoveArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{repo, roots::keep_names, store::FilesystemStore, verbose};
+use crate::common::{repo, roots::keep_names, verbose};
 
 pub fn run(ctx: &Ctx, args: AutoremoveArgs) -> Result<(), Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
@@ -48,17 +48,11 @@ pub fn sweep_at(
         // Deliberately not `installed - closure({}) = installed`: an empty
         // roots file (a legacy system, or one whose last root was just
         // dropped) must never trigger a wipe. Nothing is removed.
-        if ctx.json {
-            println!(
-                "{}",
-                serde_json::json!({ "ok": true, "kind": "autoremove", "removed": [] })
-            );
-        } else {
-            println!(
-                "no selection roots recorded -- nothing to converge against (0 removed). \
-                 Mark what you want kept with `pkg install <name>`."
-            );
-        }
+        report_nothing(
+            ctx,
+            "no selection roots recorded -- nothing to converge against (0 removed). \
+             Mark what you want kept with `pkg install <name>`.",
+        );
         return Ok(());
     }
 
@@ -86,11 +80,7 @@ pub fn sweep_at(
 
     if orphans.is_empty() {
         verbose::log(1, "autoremove: 0 orphans");
-        if ctx.json {
-            println!("{}", serde_json::json!({ "ok": true, "kind": "autoremove", "removed": [] }));
-        } else {
-            println!("0 orphans -- nothing to remove.");
-        }
+        report_nothing(ctx, "0 orphans -- nothing to remove.");
         return Ok(());
     }
 
@@ -98,45 +88,26 @@ pub fn sweep_at(
     for g in &goals {
         verbose::log(3, format!("goal: {}", super::install::goal_label(g)));
     }
-    let p = verbose::phase(format!("repo local {} (full history)", ctx.repo_dir.display()));
-    let repo_idx = repo::load(&ctx.repo_dir, repo::Facet::Resolve)?;
-    p.done_with(format!("{} ids", repo_idx.ids().count()));
-    let store = FilesystemStore { dir: ctx.payload_dir.clone() };
-    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
-    let mut engine = pkg_install::Engine::open_full(
-        &ctx.state_root,
-        &repo_idx,
-        &manifests,
-        &store,
-        rootfs.to_path_buf(),
-        proc_dir.to_path_buf(),
-    )
-    .map_err(|e| Error::Install(e.to_string()))?;
-    let p = verbose::phase("resolve + plan");
-    let plan = engine
-        .plan_with(&goals, pkg_install::PlanOptions { force })
-        .map_err(|e| Error::Install(e.to_string()))?;
-    p.done_with(super::install::plan_detail(&plan));
-    super::install::log_plan_items(&plan);
-    super::install::print_plan(&plan, ctx.json, crate::common::collapse::package_level(ctx.collapse)?);
-    if !plan.gc_checks.is_empty() && !force {
-        return Err(Error::Install(format!(
-            "orphan removal blocked by {} gc check(s); re-run with --force to override:{}",
-            plan.gc_checks.len(),
-            pkg_install::describe_blockers(&plan.gc_checks)
-        )));
-    }
-    if dry_run {
-        return Ok(());
-    }
-    use crate::common::confirm;
-    confirm::gate(ctx, confirm::Op::Autoremove, force, confirm::plan_has_changes(&plan))?;
-    let p = verbose::phase("apply");
-    let result = engine
-        .apply_with(plan, pkg_install::ApplyOptions { force, ..Default::default() })
-        .map_err(|e| Error::Install(e.to_string()))?;
-    p.done_with(format!("{} removed", result.removed.len()));
-    println!("{}", super::install::render_result(&result, ctx.json));
-    crate::common::triggers::report(&result.triggers_run);
+    super::remove::apply_removal(
+        ctx,
+        &goals,
+        &super::remove::Removal {
+            force,
+            dry_run,
+            op: crate::common::confirm::Op::Autoremove,
+            noun: "orphan removal",
+            rootfs,
+            proc_dir,
+        },
+    )?;
     Ok(())
+}
+
+/// The sweep removed nothing; `human` says why.
+fn report_nothing(ctx: &Ctx, human: &str) {
+    if ctx.json {
+        println!("{}", serde_json::json!({ "ok": true, "kind": "autoremove", "removed": [] }));
+    } else {
+        println!("{human}");
+    }
 }

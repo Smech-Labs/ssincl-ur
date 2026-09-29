@@ -119,6 +119,38 @@ fn remove_packages(
         verbose::log(3, format!("goal: {}", super::install::goal_label(g)));
     }
     drop(state);
+    apply_removal(
+        ctx,
+        &goals,
+        &Removal {
+            force: args.force,
+            dry_run: args.dry_run,
+            op: crate::common::confirm::Op::Remove,
+            noun: "removal",
+            rootfs,
+            proc_dir,
+        },
+    )
+}
+
+/// How [`apply_removal`] runs: the confirmation it asks under, and what the
+/// gc refusal calls the operation.
+pub(crate) struct Removal<'a> {
+    pub force: bool,
+    pub dry_run: bool,
+    pub op: crate::common::confirm::Op,
+    pub noun: &'a str,
+    pub rootfs: &'a std::path::Path,
+    pub proc_dir: &'a std::path::Path,
+}
+
+/// Plan, gate and apply a set of removal goals. Returns what the plan removes,
+/// which under `dry_run` is what it would remove.
+pub(crate) fn apply_removal(
+    ctx: &Ctx,
+    goals: &[Goal],
+    run: &Removal<'_>,
+) -> Result<BTreeSet<PackageId>, Error> {
     let p = verbose::phase(format!("repo local {} (full history)", ctx.repo_dir.display()));
     let repo_idx = repo::load(&ctx.repo_dir, repo::Facet::Resolve)?;
     p.done_with(format!("{} ids", repo_idx.ids().count()));
@@ -131,34 +163,35 @@ fn remove_packages(
         &repo_idx,
         &manifests,
         &store,
-        rootfs.to_path_buf(),
-        proc_dir.to_path_buf(),
+        run.rootfs.to_path_buf(),
+        run.proc_dir.to_path_buf(),
     )
     .map_err(|e| Error::Install(e.to_string()))?;
     let p = verbose::phase("resolve + plan");
     let plan = engine
-        .plan_with(&goals, pkg_install::PlanOptions { force: args.force })
+        .plan_with(goals, pkg_install::PlanOptions { force: run.force })
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(super::install::plan_detail(&plan));
     super::install::log_plan_items(&plan);
     super::install::print_plan(&plan, ctx.json, crate::common::collapse::package_level(ctx.collapse)?);
-    if !plan.gc_checks.is_empty() && !args.force {
+    if !plan.gc_checks.is_empty() && !run.force {
         return Err(Error::Install(format!(
-            "removal blocked by {} gc check(s); re-run with --force to override:{}",
+            "{} blocked by {} gc check(s); re-run with --force to override:{}",
+            run.noun,
             plan.gc_checks.len(),
             pkg_install::describe_blockers(&plan.gc_checks)
         )));
     }
-    if args.dry_run {
+    if run.dry_run {
         return Ok(plan.closure.remove.iter().map(|s| s.id.clone()).collect());
     }
-    use crate::common::confirm;
-    confirm::gate(ctx, confirm::Op::Remove, args.force, confirm::plan_has_changes(&plan))?;
+    let changes = crate::common::confirm::plan_has_changes(&plan);
+    crate::common::confirm::gate(ctx, run.op, run.force, changes)?;
     let p = verbose::phase("apply");
     let result = engine
         .apply_with(
             plan,
-            pkg_install::ApplyOptions { force: args.force, ..Default::default() },
+            pkg_install::ApplyOptions { force: run.force, ..Default::default() },
         )
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(format!("{} removed", result.removed.len()));
