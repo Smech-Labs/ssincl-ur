@@ -26,6 +26,12 @@ fn build_item(name: &str) -> PublishItem {
     publish_item(&m, &bytes)
 }
 
+/// Point a target entry at `bytes`.
+fn repin(e: &mut pkg_tuf::TargetFile, bytes: &[u8]) {
+    e.length = bytes.len() as u64;
+    e.hashes.insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
+}
+
 struct Fixture {
     tmp: tempfile::TempDir,
     repo_root: PathBuf,
@@ -85,10 +91,11 @@ impl Fixture {
 
     /// A cache home nothing has written, so each call is a genuinely cold
     /// client rather than one reading its own previous run.
-    fn cold_cache(&self, tag: &str) {
+    fn cold_cache(&self, tag: &str) -> PathBuf {
         let dir = self.tmp.path().join(format!("cache-{tag}"));
         let _ = std::fs::remove_dir_all(&dir);
         set_cache_home(&dir);
+        dir
     }
 
     /// A new `pkg` invocation. A client is one snapshot for the length of a
@@ -96,19 +103,6 @@ impl Fixture {
     /// keeps answering from the first one.
     fn next_command(&self) {
         pkg_cli::common::forget_tuf_clients();
-    }
-
-    /// Replace the published index and re-pin it, re-signing targets.json so
-    /// the client still verifies it. Used to stage the failure modes.
-    fn republish_index(&self, bytes: &[u8]) {
-        self.write_target(RESOLVE_INDEX_FILE, bytes);
-        self.reseal(|targets| {
-            let entry = targets.targets.get_mut(RESOLVE_INDEX_FILE).expect("pinned");
-            entry.length = bytes.len() as u64;
-            entry
-                .hashes
-                .insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
-        });
     }
 
     /// Publish one more package and re-pin the whole current set, the way a
@@ -144,21 +138,13 @@ impl Fixture {
         self.write_target(key, bytes);
         if key.starts_with("pkgs/") {
             self.edit_current(|map| {
-                let entry = map.get_mut(key).expect("pinned");
-                entry.length = bytes.len() as u64;
-                entry
-                    .hashes
-                    .insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
+                repin(map.get_mut(key).expect("pinned"), bytes);
             });
             self.reseal(|_| {});
             return;
         }
         self.reseal(|targets| {
-            let entry = targets.targets.get_mut(key).expect("pinned");
-            entry.length = bytes.len() as u64;
-            entry
-                .hashes
-                .insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
+            repin(targets.targets.get_mut(key).expect("pinned"), bytes);
         });
     }
 
@@ -208,11 +194,7 @@ impl Fixture {
             return;
         }
         let bytes = std::fs::read(self.repo_root.join(key)).unwrap();
-        let entry = targets.targets.get_mut(key).expect("pinned");
-        entry.length = bytes.len() as u64;
-        entry
-            .hashes
-            .insert("sha256".to_string(), hex::encode(Sha256::digest(&bytes)));
+        repin(targets.targets.get_mut(key).expect("pinned"), &bytes);
     }
 
     /// Apply `edit` to `targets.json` and re-sign the whole chain above it.
@@ -371,7 +353,7 @@ fn an_undecodable_index_falls_back_to_manifests() {
     let _g = env_lock();
     let f = fixture();
     f.cold_cache("undecodable");
-    f.republish_index(b"this is not a resolution index");
+    f.republish_target(RESOLVE_INDEX_FILE, b"this is not a resolution index");
     f.server.take_hits();
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
@@ -392,7 +374,7 @@ fn an_index_that_does_not_cover_the_pointer_falls_back() {
     let full = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
     let mut short: Vec<pkg_format::Manifest> = full.manifests().take(2).cloned().collect();
     pkg_format::index::canonical_order(&mut short);
-    f.republish_index(&pkg_format::index::encode(&short));
+    f.republish_target(RESOLVE_INDEX_FILE, &pkg_format::index::encode(&short));
 
     f.cold_cache("short-b");
     f.next_command();
@@ -434,9 +416,7 @@ fn a_full_facet_request_ignores_the_index() {
 fn a_tampered_cached_index_is_refused_and_dropped() {
     let _g = env_lock();
     let f = fixture();
-    let cache_home = f.tmp.path().join("cache-tamper");
-    let _ = std::fs::remove_dir_all(&cache_home);
-    set_cache_home(&cache_home);
+    let cache_home = f.cold_cache("tamper");
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
     assert_eq!(names_of(&idx), f.names);
@@ -565,9 +545,7 @@ fn an_index_with_a_skipped_manifest_is_cached_with_the_skip_recorded() {
 
     // Pinned to bytes the client will accept and then fail to parse, so it
     // skips exactly one manifest instead of refusing the repo.
-    let cache_home = f.tmp.path().join("cache-gap");
-    let _ = std::fs::remove_dir_all(&cache_home);
-    set_cache_home(&cache_home);
+    f.cold_cache("gap");
     repo_index_for(&f.ctx(), Facet::Full).expect("index");
     let key = f
         .server
@@ -577,9 +555,7 @@ fn an_index_with_a_skipped_manifest_is_cached_with_the_skip_recorded() {
         .expect("a manifest was fetched");
     f.republish_target(&key, b"this is not a manifest\n");
 
-    let cache_home = f.tmp.path().join("cache-gap2");
-    let _ = std::fs::remove_dir_all(&cache_home);
-    set_cache_home(&cache_home);
+    let cache_home = f.cold_cache("gap2");
     f.next_command();
 
     let idx = repo_index_for(&f.ctx(), Facet::Full).expect("index with a gap");
@@ -664,9 +640,7 @@ fn a_tampered_cached_manifest_is_refused_when_the_engine_asks_for_it() {
 
     let _g = env_lock();
     let f = fixture();
-    let cache_home = f.tmp.path().join("cache-full");
-    let _ = std::fs::remove_dir_all(&cache_home);
-    set_cache_home(&cache_home);
+    let cache_home = f.cold_cache("full");
 
     let ctx = f.ctx();
     // A Full build puts every current manifest in the target cache, which is
@@ -941,9 +915,7 @@ fn the_index_is_the_same_whether_current_json_is_pinned_or_not() {
     // index and the enumeration would never decide anything.
     f.unpin_index();
 
-    let cache_home = f.tmp.path().join("cache-with-current");
-    let _ = std::fs::remove_dir_all(&cache_home);
-    set_cache_home(&cache_home);
+    f.cold_cache("with-current");
     let with = repo_index_for(&f.ctx(), Facet::Full).expect("index via current.json");
     assert_eq!(names_of(&with), f.names);
 
@@ -962,9 +934,7 @@ fn the_index_is_the_same_whether_current_json_is_pinned_or_not() {
     });
     f.next_command();
 
-    let cache_home = f.tmp.path().join("cache-without-current");
-    let _ = std::fs::remove_dir_all(&cache_home);
-    set_cache_home(&cache_home);
+    f.cold_cache("without-current");
     let without = repo_index_for(&f.ctx(), Facet::Full).expect("index via targets.json");
     assert_eq!(
         names_of(&without),
@@ -1067,7 +1037,7 @@ fn a_broken_index_on_a_big_repo_is_refused_rather_than_walked() {
     type Breaker = fn(&Fixture);
     let breaks: [(&str, Breaker); 2] = [
         ("unpinned", |f| f.unpin_index()),
-        ("undecodable", |f| f.republish_index(b"not an index")),
+        ("undecodable", |f| f.republish_target(RESOLVE_INDEX_FILE, b"not an index")),
     ];
     for (tag, break_it) in breaks {
         let f = big_fixture();
@@ -1097,7 +1067,7 @@ fn a_warm_target_cache_rides_out_a_broken_index() {
     f.cold_cache("warm-broken");
     repo_index_for(&f.ctx(), Facet::Full).expect("warm the target cache");
 
-    f.republish_index(b"not an index");
+    f.republish_target(RESOLVE_INDEX_FILE, b"not an index");
     f.next_command();
     f.server.take_hits();
 
