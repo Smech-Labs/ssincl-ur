@@ -198,21 +198,28 @@ trust it.
 That leaves the per-manifest signature as the only trust left on this path. It
 does *not* follow that an operator must supply the key.
 
-**The anchors come from the system's own installed state.** Every installed
-manifest records the key that signed it, and in practice that is one key per
-repo in the chain. A system therefore already holds the anchors for the software
-it is running, and `pkg offline upgrade` reads them straight out of pkg-state.
-Accepting a bundle signed by one of them extends no new trust: whoever holds
-that key could already have shipped this machine anything through its own repo.
-An attacker who can rewrite media still cannot sign.
+**The anchors come from the system's own installed state, one name at a
+time.** Every installed manifest records the key that signed it, and in
+practice that is one key per repo in the chain. A system therefore already
+holds the anchors for the software it is running, and `pkg offline upgrade`
+reads them straight out of pkg-state, together with the names each key signs.
+A key is trusted for those names and no others. Online, name ownership keeps a
+low-priority repo from replacing glibc from Base, and a bundle must not be a
+way around it: Common's key signing a glibc is refused even though Common's key
+is trusted for Common's own packages. An attacker who can rewrite media still
+cannot sign.
 
-So the normal air-gapped update needs no flag and no configuration at all.
+A name the system has never had -- a split-out subpackage, a new dependency --
+is accepted from a key that, in the same bundle, also signs names it is trusted
+for here: it arrived from the same repo as packages this machine already takes
+from that key. So the normal air-gapped update needs no flag and no
+configuration at all.
 
 **What still stops and asks** is the case that genuinely is a new decision: a
-rotated signing key, a repo the system has never installed from, or a first
-bundle onto a machine with nothing installed and so nothing to learn from.
-`--trust-key` and `--trust-key-file` name those, *adding* to the state-derived
-set rather than replacing it. Trust stays a decision visible at the point it is
+rotated signing key, a repo the system has never installed from, a key crossing
+into names another key owns here, or a first bundle onto a machine with nothing
+installed and so nothing to learn from. `--trust-key` and `--trust-key-file`
+name those; a key named this way is trusted for every name, for that run. Trust stays a decision visible at the point it is
 made -- the same shape `pkg compose` and `composition.toml` use.
 
 **Why the pins file does not carry the answer.** The obvious shortcut is for
@@ -230,7 +237,9 @@ never a refusal: the copy is untrusted, so it is evidence about what will
 happen, not a trust decision.
 
 `--no-verify` exists for lab use, discards even the state-derived keys, warns on
-stderr, and is the only way to skip this.
+stderr, and is the only way to skip this. What it installs still records its
+signing key, so that key becomes trusted afterwards for the names it installed
+-- and, by the rule above, for nothing else.
 
 ### What a full TUF chain would take
 

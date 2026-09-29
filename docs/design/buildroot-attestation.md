@@ -634,7 +634,12 @@ flows through the record's signature and its signed `[[output]]` list,
 not through the pointer. To verify a target's provenance:
 
 1. Read the stub; fetch the record blob by `record` SHA.
-2. Verify the record `[signature]` against the stage key.
+2. Verify the record `[signature]` against the stage key -- the key that
+   signed the target `pkg-meta` itself, since a stage signs its packages and
+   its records with one key. For an installed package the `pkg-meta` must be
+   byte-identical to the installed manifest; for one named by path its signer
+   must be a key installed packages are signed with, or one the operator
+   names. A record signed by any other key is refused.
 3. Check that the package payload in hand (this target's `pkg-meta`
    `payload_sha`) appears in the record's signed `[[output]]`.
 
