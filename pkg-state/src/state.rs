@@ -27,59 +27,34 @@ impl State {
         ensure_dir(&root.join(INDEX_DIR))?;
         check_same_filesystem(&root.join(INSTALLED_DIR), &root.join(STAGING_DIR))?;
 
-        {
-            // Recovery reads a txn dir's contents and decides it is an
-            // orphan. Another process's in-flight commit looks exactly like
-            // one, so this must not run alongside a live transaction. Held
-            // for the scan only -- readers do not serialize on the lifetime
-            // of a `State`.
-            let _lock = StoreLock::acquire(&root.join(LOCK_FILE))?;
-            recover_orphan_txns(&root.join(STAGING_DIR), &root.join(INSTALLED_DIR))?;
-        }
-
-        Self::load(root)
-    }
-
-    /// Open for reading, touching nothing.
-    ///
-    /// `open` creates directories, takes the store lock and runs orphan
-    /// recovery, all of which need write access to a root-owned store. That
-    /// is right for anything that will go on to modify the store, and wrong
-    /// for `list`, `query`, `search` and `verify`, which only read: it made
-    /// them fail for an ordinary user with
-    ///
-    ///   error: state: io error at "/var/lib/pkg/.lock": Permission denied
-    ///
-    /// because the lock file is opened for write. Asking what is installed is
-    /// not a privileged question, and answering it must not depend on being
-    /// able to repair the store.
-    ///
-    /// What a reader gets is the last coherent committed state, never a
-    /// partial one. `commit` renames every remove out of `installed/` before
-    /// it renames any add in, so the raw tree in that window holds neither
-    /// side; instead of trusting the tree, this reconstructs the state each
-    /// unfinished transaction started from -- dropping its planned adds and
-    /// overlaying the manifests its remove loop parked under
-    /// `installed.staging/txn-*/backup/`.
-    ///
-    /// A shared `flock` would close only half of that: a writer killed
-    /// mid-commit holds no lock at all, and that is the case this crate's
-    /// recovery machinery exists for. Reconstruction covers both, needs no
-    /// privilege beyond reading the store, and never blocks on a writer.
-    ///
-    /// Residual and deliberate: a commit that lands while the `installed/`
-    /// walk is in progress can yield the pre-commit state just as the
-    /// post-commit one becomes true. That is stale but coherent. Narrowing it
-    /// further wants a commit generation counter -- a new durable write in the
-    /// commit path -- and is out of scope here.
-    pub fn open_readonly(root: &Path) -> Result<Self, Error> {
-        let mut manifests = load_all(&root.join(INSTALLED_DIR))?;
-        overlay_pre_commit(&root.join(STAGING_DIR), &mut manifests)?;
-        Self::assemble(root, manifests)
-    }
-
-    fn load(root: &Path) -> Result<Self, Error> {
+        let _lock = StoreLock::acquire(&root.join(LOCK_FILE))?;
+        recover_orphan_txns(&root.join(STAGING_DIR), &root.join(INSTALLED_DIR))?;
         Self::assemble(root, load_all(&root.join(INSTALLED_DIR))?)
+    }
+
+    /// Open for reading without the lock and without writing anything. The
+    /// result is a committed state: unfinished transactions are replayed back
+    /// to where they began, and a read that a commit raced is taken again.
+    pub fn open_readonly(root: &Path) -> Result<Self, Error> {
+        let staging = root.join(STAGING_DIR);
+        for attempt in 0..READONLY_ATTEMPTS {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1 << attempt));
+            }
+            let before = staging_stamp(&staging)?;
+            let mut manifests = load_all(&root.join(INSTALLED_DIR))?;
+            overlay_pre_commit(&staging, &mut manifests)?;
+            if staging_stamp(&staging)? == before {
+                return Self::assemble(root, manifests);
+            }
+        }
+        Err(Error::io(
+            &staging,
+            std::io::Error::new(
+                std::io::ErrorKind::ResourceBusy,
+                "a commit raced every read attempt",
+            ),
+        ))
     }
 
     fn assemble(root: &Path, manifests: BTreeMap<PackageId, Manifest>) -> Result<Self, Error> {
@@ -185,6 +160,38 @@ impl State {
         }
         self.index = PathIndex::build(&self.manifests);
     }
+}
+
+const READONLY_ATTEMPTS: usize = 10;
+
+// A read is coherent if no transaction began, settled or disappeared while
+// it ran: an in-flight one is replayed back by overlay_pre_commit either way.
+// The staging dir's ctime catches a whole commit that came and went.
+#[derive(PartialEq)]
+struct StagingStamp {
+    ctime: (i64, i64),
+    txns: Vec<(PathBuf, bool, bool)>,
+}
+
+fn staging_stamp(staging: &Path) -> Result<Option<StagingStamp>, Error> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = match fs::metadata(staging) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::io(staging, e)),
+    };
+    let txns = txn_dirs(staging)?
+        .into_iter()
+        .map(|t| {
+            let applied = t.join(APPLIED_MARKER).exists();
+            let planned = t.join(PLAN_FILE).exists();
+            (t, applied, planned)
+        })
+        .collect();
+    Ok(Some(StagingStamp {
+        ctime: (meta.ctime(), meta.ctime_nsec()),
+        txns,
+    }))
 }
 
 fn ensure_dir(path: &Path) -> Result<(), Error> {
@@ -445,18 +452,19 @@ pub(crate) fn retire_txn_dir(txn_dir: &Path) -> Result<(), Error> {
 
 fn walk_subpkgs(cursor: &Path, out: &mut BTreeMap<PackageId, Manifest>) -> Result<(), Error> {
     let manifest_path = cursor.join(MANIFEST_FILE);
-    if manifest_path.is_file() {
-        let bytes = fs::read(&manifest_path).map_err(|e| Error::io(&manifest_path, e))?;
+    if let Some(bytes) = unless_gone(&manifest_path, fs::read(&manifest_path))? {
         let manifest = pkg_format::parse(&bytes).map_err(|e| Error::parse(&manifest_path, e))?;
-        let id = PackageId::from_manifest(&manifest);
-        out.insert(id, manifest);
+        out.insert(PackageId::from_manifest(&manifest), manifest);
         // Don't return: a multi-installable package's variants live in
         // sibling subdirectories one level deeper, e.g.
         //   kernel/bin/manifest.toml         (single-instance, this entry)
         //   kernel/bin/6.1.0-1/manifest.toml (variant, deeper)
         // are both valid simultaneously and the walker must find both.
     }
-    for entry in fs::read_dir(cursor).map_err(|e| Error::io(cursor, e))? {
+    let Some(entries) = unless_gone(cursor, fs::read_dir(cursor))? else {
+        return Ok(());
+    };
+    for entry in entries {
         let entry = entry.map_err(|e| Error::io(cursor, e))?;
         let path = entry.path();
         if path.is_dir() {
@@ -464,6 +472,16 @@ fn walk_subpkgs(cursor: &Path, out: &mut BTreeMap<PackageId, Manifest>) -> Resul
         }
     }
     Ok(())
+}
+
+// An entry that vanishes mid-walk was moved by a commit in flight, which a
+// reader's overlay replays back; under the lock nothing moves.
+fn unless_gone<T>(path: &Path, r: std::io::Result<T>) -> Result<Option<T>, Error> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::io(path, e)),
+    }
 }
 
 #[cfg(test)]
