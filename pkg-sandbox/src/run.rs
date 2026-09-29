@@ -1011,6 +1011,11 @@ unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
         {
             return Err(std::io::Error::last_os_error());
         }
+        // Own SysV IPC namespace in every mode: the sandbox uid maps back to
+        // the caller's, so it passes the owner check on the host's segments.
+        if libc::unshare(libc::CLONE_NEWIPC) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
         // The payload becomes PID 1, so killing PID 1 reaps the whole
         // namespace. Only PID 1 returns from here; the supervisor never does.
         enter_pid_namespace(c.pid1_wr)?;

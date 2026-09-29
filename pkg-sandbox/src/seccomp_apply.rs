@@ -784,8 +784,8 @@ const BUILD_EXTRA: &[&str] = &[
     // compiles+runs probe binaries calling semget/msgget/shmget to set
     // d_semget/d_msg/d_shm; without these the probes SIGSYS (Bad system call),
     // Configure silently misdetects SysV IPC as absent, and perl ships without
-    // IPC::SysV sem/msg support. The IPC objects live in the sandbox's own IPC
-    // namespace, so this is not an escape vector.
+    // IPC::SysV sem/msg support. The launcher unshares an IPC namespace, so
+    // the objects are the sandbox's own and the host's stay out of reach.
     "semget", "semop", "semctl", "semtimedop",
     "msgget", "msgsnd", "msgrcv", "msgctl",
     "shmget", "shmat", "shmdt", "shmctl",

@@ -311,6 +311,42 @@ fn a_pid1_that_leaves_the_group_and_clears_pdeathsig_still_dies_at_timeout() {
 }
 
 #[cfg(target_arch = "x86_64")]
+fn host_shm_segment_is_invisible(uid_map: pkg_sandbox::UidMap) {
+    let id = unsafe { libc::shmget(libc::IPC_PRIVATE, 4096, libc::IPC_CREAT | 0o600) };
+    assert!(id >= 0, "shmget: {}", std::io::Error::last_os_error());
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let mut spec = build_spec();
+    spec.uid_map = uid_map;
+    spec.fs_allow.push(FsRule::new(std::path::Path::new(probe).parent().unwrap(), FsAccess::RX));
+    let o = spawn_command(spec, Command::new(probe).arg("shmstat").arg(id.to_string()));
+    unsafe { libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut()) };
+    let o = o.unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains(&format!("shmstat ret=-1 errno={}", libc::EINVAL)),
+        "the host's SysV shm segment is visible inside the sandbox: {out:?} {o:?}"
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn host_sysv_shm_is_invisible_inside_the_sandbox() {
+    skip_unless_userns!();
+    host_shm_segment_is_invisible(root_uidmap());
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn host_sysv_shm_is_invisible_inside_a_multi_range_sandbox() {
+    skip_unless_userns!();
+    let Some(uid_map) = common::multi_range_uidmap() else {
+        eprintln!("skipping: newuidmap/newgidmap or a subuid/subgid entry is missing");
+        return;
+    };
+    host_shm_segment_is_invisible(uid_map);
+}
+
+#[cfg(target_arch = "x86_64")]
 fn probe_dangerous_syscall_must_die(name: &str) {
     if !common::userns_available() {
         eprintln!("skipping {name}: unprivileged userns not available");

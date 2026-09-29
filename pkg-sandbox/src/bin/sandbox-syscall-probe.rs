@@ -56,6 +56,20 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
 
+    // IPC_STAT a SysV shm segment id the host created: only reachable when
+    // the sandbox shares the host's IPC namespace.
+    if syscall == "shmstat" {
+        let Some(id) = std::env::args().nth(2).and_then(|a| a.parse::<libc::c_int>().ok()) else {
+            let _ = writeln!(std::io::stderr(), "usage: sandbox-syscall-probe shmstat <shmid>");
+            return std::process::ExitCode::from(2);
+        };
+        let mut ds: libc::shmid_ds = unsafe { std::mem::zeroed() };
+        let ret = unsafe { libc::shmctl(id, libc::IPC_STAT, &mut ds) };
+        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        println!("shmstat ret={ret} errno={errno}");
+        return std::process::ExitCode::SUCCESS;
+    }
+
     let nr: libc::c_long = match syscall.as_str() {
         "kexec_load" => libc::SYS_kexec_load,
         "reboot" => libc::SYS_reboot,
