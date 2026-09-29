@@ -206,15 +206,6 @@ pub(crate) fn log_plan_items(plan: &pkg_install::Plan) {
     }
 }
 
-/// The human plan, collapsed as `level` says. Every command that applies a
-/// transaction prints through here, so `pkg install`, `pkg upgrade`, `pkg
-/// remove`, `pkg autoremove` and `pkg offline upgrade` all report the same
-/// closure the same way.
-///
-/// A bare `pkg upgrade` converges every installed subpackage, so the flat
-/// list is a few hundred rows of `name/bin`, `name/data`, `name/lib` for the
-/// same handful of packages -- the same noise `pkg list` collapses, and the
-/// reason `main` is the default here too.
 /// A name every build of which is ambiguous is absent from the current index,
 /// so expansion would call it unknown. Say why instead.
 fn refuse_wholly_ambiguous(cr: &crate::common::CurrentRepo, specs: &[String]) -> Result<(), Error> {
@@ -249,6 +240,8 @@ pub(crate) fn print_nothing_to_do(json: bool, prose: &str) {
     print_plan(&empty, true, Collapse::Main);
 }
 
+/// The plan every transaction-applying command prints, collapsed as `level`
+/// says (`main` by default, as a bare upgrade names hundreds of subpkgs).
 pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool, level: Collapse) {
     print_plan_with(plan, json, level, &serde_json::Map::new());
 }
@@ -381,20 +374,8 @@ fn upgrade_lines(
     )
 }
 
-/// The dependency edges `--force` dropped to make this plan resolvable,
-/// or `None` for a strict plan.
-///
-/// Rendered last, after the package lists, because it is the part the
-/// operator has to weigh: everything above is what they get, this is
-/// what will be missing from it. The caller prints it with the rest of
-/// the plan and so *before* the confirm prompt -- declining has to
-/// still be an option, or the report is an apology rather than a
-/// choice.
-///
-/// Named, never counted, for the same reason `describe_blockers`
-/// exists: "3 refusal(s) overridden" tells an operator nothing they can
-/// act on, and the only way to find out what broke would be to run the
-/// thing they were unsure about.
+/// The dependency edges `--force` dropped, each named, or `None` for a strict
+/// plan. Printed before the confirm prompt so declining is still possible.
 pub(crate) fn relaxed_report(plan: &pkg_install::Plan) -> Option<String> {
     if plan.relaxed.is_empty() {
         return None;

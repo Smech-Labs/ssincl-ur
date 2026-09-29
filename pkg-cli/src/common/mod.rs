@@ -181,25 +181,9 @@ pub fn reject_version_pins(specs: &[String]) -> Result<(), Error> {
     )))
 }
 
-/// The repo's *current* index, for commands that build an artifact.
-///
-/// An artifact -- an image, a slice, an OCI layer, an offline bundle -- is
-/// something someone will later run and update, so it must be built from the
-/// same set that consumer will resolve against: `pins.json`, then
-/// `provisional_pins.json`, then the `targets.json` pointer, then
-/// sole-or-refuse ([`repo::load_current_tiered`], per `docs/design/repo.md`).
-///
-/// This exists separately from [`repo_index_for`] because that seam serves
-/// interactive commands and has a history mode; an artifact build never wants
-/// history. Building from the `pkgs/` tree walk instead indexes every artifact
-/// the repo has ever published rather than the set it currently offers --
-/// observed putting `coreutils/lib 9.7` beside `coreutils/bin 9.11`, an
-/// obsolete subpkg no pointer names, whose presence makes the artifact fight
-/// its own first update.
-///
-/// A pointerless repo holding one id at several coexisting N-V-Rs is refused
-/// by name rather than resolved by comparison: picking a maximum over the
-/// content store is exactly what the pointer discipline forbids.
+/// The repo's current index (pins, then the targets pointer, then
+/// sole-or-refuse) for artifact builds, which must match what their consumer
+/// will resolve and never take history.
 pub fn current_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
     // A configured chain answers this itself, with name-level shadowing and
     // each repo's own pin map -- the same path the interactive commands take.
@@ -423,17 +407,8 @@ fn build_chain_inner(
     }
 
     if !ctx.configured.is_empty() {
-        // One repo's chain says nothing about another's: separate trust roots,
-        // separate timestamp/snapshot/targets, separate indexes. Walking them
-        // in sequence meant a chain cost the SUM of its repos' round trips --
-        // 13.8s for Common plus 8.4s for Base on a cold ur-thinkpad, when the
-        // two could have overlapped.
-        //
-        // Ordering is unaffected: results come back in `configured` order, and
-        // the attested re-order below runs afterwards on the assembled set
-        // exactly as before. What does change is `-vv`, where two repos'
-        // phase lines now interleave -- which is the truth about what is
-        // happening rather than a reporting bug.
+        // Independent trust roots and metadata, so the repos load in parallel;
+        // results keep `configured` order.
         let one = |cfg: &repos::RepoConfig| -> Result<(chain::ChainRepo, Vec<String>), Error> {
             match (&cfg.url, &cfg.path) {
                 (Some(url), _) => {
@@ -1140,19 +1115,8 @@ fn remote_pins_cached(
 }
 
 /// One hash-pinned metadata target, verified through the repo's signature
-/// chain. `None` when the repo publishes no such target.
-///
-/// With a [`pkg_fetch_blob::MetadataCache`] the common case -- repo has not
-/// rolled -- costs one 475-byte GET of `timestamp.json` instead of the whole
-/// chain. Without one, the previous full-refresh behaviour, unchanged.
-///
-/// `tolerate_unreachable` additionally lets previously-verified bytes stand in
-/// when the repo cannot be reached at all. Reserved for reads that *label*
-/// output -- the `pkg list` repo column, its set overlay -- rather than decide
-/// what to install. Those reads had no business failing a query about local
-/// state because a network fetch failed, and an unreachable repo was being
-/// treated worse than a repo that was never configured. It never covers a
-/// verification failure; see [`unreachable()`].
+/// chain, or `None` when unpublished. `tolerate_unreachable` lets cached bytes
+/// stand in for an unreachable repo, for reads that only label output.
 fn remote_metadata_cached(
     url: &str,
     root_path: &std::path::Path,
@@ -1501,20 +1465,8 @@ impl Enumeration<'_> {
 const MAX_MANIFEST_WALK: usize = 64;
 
 /// Build a remote repo's current-set index, reading each `pkg-meta` from the
-/// content-addressed target cache and fetching only what is missing.
-///
-/// The cost this removes is the dominant one on any real network. A current
-/// set is one GET per manifest -- 18,998 of them for Common -- issued
-/// sequentially over a pooled connection, so the repo costs one round-trip
-/// per package before a byte is parsed. Against localhost, where a round-trip
-/// is free, that is still 3.8s of the 8.0s Common used to take.
-///
-/// Verification is unchanged. A `pkg-meta` is immutable once published
-/// (`docs/design/repo.md`), so `targets.json` names the same sha256 for it
-/// across every snapshot roll; that sha256 is the cache address, and the
-/// bytes are re-hashed against the freshly-verified view before they are
-/// parsed. Cache or network, a manifest reaches the index only by matching a
-/// hash out of signed metadata.
+/// content-addressed target cache (re-hashed against the verified view) and
+/// fetching only what is missing.
 fn index_cached(
     client: &pkg_fetch_blob::TufClient,
     enumeration: Enumeration<'_>,
@@ -1706,22 +1658,9 @@ fn names_of_keys(keys: &[String]) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Build the whole index from the repo's published `metadata/resolve-index`,
-/// if it has one and this build can use it.
-///
-/// This is the entire point of the artifact: a cold client goes from one GET
-/// per current manifest -- 19,329 of them against Common, 114 MiB -- to one
-/// GET of 2.84 MiB. The inner `Err` says why the index cannot answer; the
-/// caller decides whether the per-manifest walk left is small enough to take
-/// (see [`MAX_MANIFEST_WALK`]).
-///
-/// NOT A TRUST SHORTCUT. The index is a hash-pinned target inside the
-/// freshly-refreshed, signature-verified `targets.json`, fetched and checked
-/// against that pin like any other target. What it saves is round trips, not
-/// verification. It IS a source change -- the manifests now come from an
-/// artifact the publisher derived rather than from the pkg-meta files
-/// themselves -- which is why the entry count is checked against the pointer
-/// and a mismatch is not accepted.
+/// Build the whole index from the repo's published `metadata/resolve-index`, a
+/// hash-pinned target: one GET instead of one per manifest. The entry count
+/// must match the pointer; the inner `Err` says why it cannot answer.
 fn published_resolve_index(
     client: &pkg_fetch_blob::TufClient,
     view: &pkg_fetch_blob::TufView,

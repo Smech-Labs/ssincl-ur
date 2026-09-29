@@ -46,22 +46,9 @@ pub enum Unknown {
     Deny,
 }
 
-/// `[license]` -- which licenses this machine accepts.
-///
-/// `deny` and `allow` hold SPDX ids, or `*`/`?` globs over them, and are
-/// matched case-insensitively (SPDX ids are case-insensitive; their canonical
-/// spelling is not something an operator should have to reproduce). A
-/// non-empty `allow` switches to allowlist mode: a term must match it. `deny`
-/// always wins over `allow`.
-///
-/// Both lists name *terms* -- license ids and `WITH` exceptions alike -- and
-/// the decision is never a test over an expression's id list. See
-/// `pkg_format::spdx::Expr::satisfying_set`: `Apache-2.0 OR MIT` with
-/// Apache-2.0 denied is still installable under MIT.
-///
-/// Deliberately not here yet: prompting before accepting a license, and the
-/// acceptance cache that goes with it. Those need a terminal and a decision
-/// record, and land with the install-time gate rather than with a report.
+/// `[license]` -- which licenses this machine accepts: case-insensitive SPDX
+/// ids or globs over expression terms; a non-empty `allow` is an allowlist, and
+/// `deny` always wins.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LicenseConfig {

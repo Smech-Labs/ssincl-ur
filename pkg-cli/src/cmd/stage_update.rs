@@ -1,58 +1,6 @@
-//! `pkg stage-update` -- pre-download the payloads an upgrade would install.
-//!
-//! The counterpart to `check-update`, and deliberately a separate verb.
-//! Asking whether updates exist is cheap, read-only and unprivileged; pulling
-//! them is none of those. One verb doing both would mean a timer that quietly
-//! consumes disk and bandwidth on a metered link, so the operator opts into
-//! the expensive half explicitly.
-//!
-//! Staging costs the full plan by nature -- payload digests live in the
-//! manifests, and there is no way to know which bytes an upgrade needs
-//! without resolving what it would do. That is fine here: this command exists
-//! to spend time and bandwidth up front so the eventual `pkg upgrade` is fast
-//! and works offline.
-//!
-//! Blobs land in the shared content-addressed cache, in the canonical repo
-//! layout, which `payload_store_for` consults ahead of the network. Staged
-//! bytes are still verified against the manifest digest at extraction time
-//! like any other payload; nothing here is trusted for having been downloaded
-//! earlier.
-//!
-//! ### Incremental
-//!
-//! Staging is keyed on the payload digest, so a second run re-fetches only
-//! what actually changed: a repo that rolled one package of fifty costs one
-//! blob, not fifty. Nothing already present and valid is downloaded again.
-//!
-//! "Valid" is load-bearing, and rests on two checks rather than one. Every
-//! blob is hashed as it is written ([`stage_one`]), and a mismatch lands
-//! nothing -- so the cache never contains bytes that were wrong on arrival,
-//! including when staging from a local repo directory, which does no
-//! verification of its own. A blob already on disk is then checked for later
-//! damage before being reused ([`staged_ok`]): size by default, which catches
-//! truncation for free, or a full re-hash under `--verify`.
-//!
-//! The plan is built the way `pkg upgrade` builds it: resolution reads the
-//! repo's published resolve index, and only the manifests the plan touches
-//! are read whole. Planning against file lists would cost one GET per
-//! current pkg-meta, which is the walk the index exists to avoid.
-//!
-//! There is deliberately no resume within a blob. A partial download is not
-//! trustworthy -- the digest is a property of the whole payload, not of a
-//! prefix -- so a half-finished blob is worth nothing and is never published:
-//! each one is streamed to a temp file and moved into place by a single
-//! rename, complete or not at all. An interrupted download therefore restarts
-//! that one payload; whole blobs already staged are kept, so the granularity
-//! of a retry is one payload rather than the whole plan.
-//!
-//! ### Bounding it
-//!
-//! Staging pins bytes for a plan that may never be applied: the repo rolls
-//! on, and what was staged is suddenly for an N-V-R nothing points at.
-//! `--prune` is the answer -- it drops every staged blob the current plan
-//! does not name. Without a periodic prune the cache grows without limit,
-//! which is why the flag exists rather than an implicit eviction policy that
-//! would have to guess at a disk budget.
+//! `pkg stage-update` -- pre-download the payloads an upgrade would install
+//! into the content-addressed staged cache. Each blob is hashed as written and
+//! renamed into place whole; semantics: pkg-stage-update(1).
 
 use std::collections::BTreeSet;
 use std::io::Read;

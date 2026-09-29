@@ -1,50 +1,7 @@
-//! A parsed index, kept on disk so the next command does not re-parse it.
-//!
-//! After the head-only parse, building a chain index is still the whole cost
-//! of a command: 0.46s of `pkg install --dry-run`'s 0.59s against Common+Base,
-//! and it is paid again on every invocation for a manifest set that changes
-//! only when a repo rolls. This stores the decoded result under
-//! `~/.cache/pkg/index`, addressed by a key that identifies the exact input.
-//!
-//! **Two keys, and the distinction is the point.** The *lineage* key names
-//! the slot: one per repo per facet, so a rolled repo overwrites its entry
-//! instead of leaving a 21 MiB orphan behind every publish. The *exact* key
-//! rides inside the entry and says what it was built from.
-//!
-//! Equal exact keys mean the whole entry is still the answer. Different ones
-//! do not mean start over: each manifest carries a reuse token, so a build
-//! whose input moved keeps every manifest whose token did not and parses only
-//! the rest. Publishing one package into a 19,000-manifest repo costs one
-//! parse.
-//!
-//! **The exact key is the safety argument.** It has to change whenever any
-//! byte of any input manifest would change. Two kinds of input, two
-//! derivations, both exact:
-//!
-//! - a published local repo keys on its own metadata: the pointer file the
-//!   loader resolved through plus `targets.json`, which the publisher
-//!   re-rolls on every publish and which enumerates the current set with a
-//!   hash per manifest. This has to be answerable WITHOUT walking `pkgs/`,
-//!   because that walk is the expensive half once the parse is cached -- so
-//!   a repo with no `targets.json` is simply never cached rather than keyed
-//!   on something weaker;
-//! - a remote current set keys on the signed `targets.json` entries: the key
-//!   and sha256 of every pkg-meta the pointer names. That is a content
-//!   identity of the whole set, straight out of verified metadata.
-//!
-//! Neither is a trust boundary. A local hit re-derives what parsing the same
-//! bytes would have produced; a remote hit is bounded by metadata the TUF
-//! chain already verified this run, and the manifests it describes were
-//! themselves hash-checked before they were ever encoded. The body digest is
-//! unkeyed, so all of this assumes the cache is owned by the user running
-//! pkg, which is why root never takes its cache dir from the environment
-//! (`cache::base`).
-//!
-//! The local key does trust a published repo to move its metadata when its
-//! content moves -- which is what `docs/design/repo.md` states, a pkg-meta
-//! being immutable once published and every roll rewriting the pointer. A
-//! tree somebody edits in place has no `targets.json` to key on and is
-//! re-walked every time, which is the right answer for it.
+//! A parsed index, kept on disk so the next command does not re-parse it. The
+//! lineage key names the slot (one per repo per facet); the exact key, derived
+//! from targets.json content, decides reuse, and per-manifest tokens let a
+//! moved input re-parse only what changed.
 
 use std::path::{Path, PathBuf};
 

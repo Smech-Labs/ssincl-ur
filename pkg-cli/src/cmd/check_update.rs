@@ -1,37 +1,5 @@
-//! `pkg check-update` -- ask whether updates exist, change nothing.
-//!
-//! The point of this command is what it does NOT do. `pkg upgrade --dry-run`
-//! already reports what would change, but it pays the full index build to get
-//! there: every repo's manifests, one GET per pkg-meta, tens of MB against a
-//! chain the size of Base + Common. That is affordable when an operator is
-//! about to upgrade and unaffordable for a question asked on a timer whose
-//! answer is usually "no".
-//!
-//! So the default tier diffs pin maps -- 4 KB for Base, 25 KB for Common --
-//! against the installed set, and short-circuits entirely when the repo's
-//! `timestamp.json` still names the snapshot the metadata cache last saw. No
-//! manifest is parsed and, on the common no-change path, one 475-byte signed
-//! GET per repo is the entire cost.
-//!
-//! ### Three outcomes, not a count
-//!
-//! - **available** -- the chain pins a different N-V-R than what is installed.
-//! - **held** -- no repo in the chain pins the name at all. Reported, never
-//!   dropped and never guessed at: a package that merely moved between repos
-//!   must not look the same as one that is current.
-//! - **current** -- installed N-V-R equals the pin.
-//!
-//! ### The default tier is advisory
-//!
-//! Convergence is payload-digest identity, not an N-V-R comparison, so a pin
-//! diff cannot see a same-N-V-R rebuild whose bytes changed, nor a subpkg the
-//! new build sheds, nor a dependency a package gained. `--exact` resolves the
-//! real plan and is the authoritative answer. The two tiers differ in kind,
-//! which is why the output says which one produced it.
-//!
-//! Exit codes follow the `dnf check-update` convention so a timer or a
-//! monitoring check can branch without parsing anything: 0 nothing to do, 100
-//! updates available, and a normal failure exit for "could not tell".
+//! `pkg check-update` -- ask whether updates exist, change nothing, by diffing
+//! pin maps rather than building the index. Semantics: pkg-check-update(1).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;

@@ -1,21 +1,6 @@
 //! `pkg license` -- what this machine, or the chain, is licensed under.
-//!
-//! Every input is already local. pkg-state holds each installed manifest;
-//! `[license].spdx` is the recipe's `license_hint` carried verbatim and
-//! authoritative; `[license].files` points at the text autobuilder-core
-//! installed under `/usr/share/pkg-licenses/<pkg>/`, each entry carrying the
-//! id askalono matched for *that file*. So the whole command is a state read
-//! plus, for `--text`, a read of files this machine already has.
-//!
-//! Declared and detected are reported side by side and never reconciled. They
-//! can disagree -- a vendored file under another license is ordinary -- and an
-//! operator auditing a machine wants to see that rather than be handed one
-//! blended answer.
-//!
-//! Every judgement about an expression goes through `pkg_format::spdx`, which
-//! parses it into a tree. Nothing here tests the raw string: `Apache-2.0 OR
-//! MIT` with Apache-2.0 denied is still installable and `GPL-2.0-only AND
-//! MIT` with MIT denied is not, and only the parse can tell those apart.
+//! Declared and detected ids are shown side by side, never reconciled; every
+//! judgement on an expression goes through the `pkg_format::spdx` parse.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
@@ -454,19 +439,8 @@ fn rows(entries: &[Entry], level: Collapse) -> Vec<collapse::Row<&Entry, String>
     }
 }
 
-/// Render rows as `token  <expression>  [bracket]  (flag)`.
-///
-/// Deliberately not [`collapse::table`], which pads its detail column to the
-/// widest row. A license expression is unbounded -- the installed set on this
-/// machine already holds a 169-character `AND` chain -- so padding it would
-/// indent all 665 other rows past it, and padding the bracket instead leaves
-/// a 19-column gap on every row that has none. Only the token is padded,
-/// which is what puts every expression at the same column to read down, and
-/// the bracket then trails ragged exactly as `pkg list` leaves it.
-///
-/// The flag goes last and in parentheses: adjacent to the expression it
-/// qualifies, and bracketed so `no text` cannot be misread as another term
-/// of the expression.
+/// Render rows as `token  <expression>  [bracket]  (flag)`. Only the token is
+/// padded: an expression is unbounded, so padding it would indent every row.
 fn table_lines(
     rows: &[collapse::Row<&Entry, String>],
     flag: impl Fn(&Entry) -> String,

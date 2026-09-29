@@ -230,29 +230,9 @@ fn converge_goals(chain: &chain::RepoChain, pins: &PinsFile) -> (Vec<Goal>, Vec<
     (goals, held.into_iter().collect())
 }
 
-/// The package names whose bytes the air-gapped system does not already have.
-///
-/// Decided per name, then every *resolved* subpkg of that name ships --
-/// including the ones that did not change. Resolved, not every subpkg the chain
-/// carries: the closure is built from what the system has installed plus what
-/// that requires, so a `dev` or `doc` it never asked for is not in play here.
-/// A pin names a name and the receiving side derives the
-/// bundle's pin map from the bundle's own contents, so shipping `coreutils/bin`
-/// alone would make the bundle pin a `coreutils` that carries only `bin`, and
-/// the receiver would correctly conclude that `coreutils/lib` is a subpkg the
-/// pinned build sheds and remove it.
-///
-/// Identity is the payload digest, and *only* the digest -- the same rule
-/// `pkg upgrade` converges by. A rebuild at an unchanged N-V-R is real work no
-/// version comparison can see, and, symmetrically, a release bump that
-/// reproduced identical bytes is not work at all.
-///
-/// Comparing N-V-R as well looks like belt and braces and is not: it ships
-/// artifacts the receiving side will then decline to install, because its
-/// resolver skips a converge goal whose digest already matches. On the dogfood
-/// VM that was 7 of 11 names -- systemd 261.2-5 and -6 are byte-identical, as
-/// are dbus -15/-16 and tzdata 2026c-1/-2 -- so the bundle carried them and the
-/// plan then did nothing with them.
+/// Names whose payload digest (not N-V-R) moved. Every resolved subpkg of such
+/// a name ships: the receiver pins from the bundle's contents and would remove
+/// an unchanged sibling left out.
 fn delta_names<'a>(selected: &'a [Selected], pins: &PinsFile) -> BTreeSet<&'a str> {
     let have = pins.by_id();
     let mut ship = BTreeSet::new();
@@ -544,14 +524,8 @@ where
     (goals, untouched)
 }
 
-/// What a hand-carried bundle's manifests may be signed by.
-///
-/// A key learned from installed state is trusted for the names it already
-/// signs here, never beyond: online, a low-priority repo cannot replace glibc
-/// from Base, and a bundle must not be a way around that. A name new to this
-/// system is accepted from a key that, in the same bundle, signs names it is
-/// trusted for -- it came from that repo. A key the operator names is trusted
-/// for everything, for this run.
+/// What a hand-carried bundle's manifests may be signed by: an operator key for
+/// anything, an installed key only for the names it signs (docs/design/offline-update.md).
 pub(crate) struct BundleTrust {
     explicit: BTreeSet<String>,
     owners: BTreeMap<String, BTreeSet<String>>,

@@ -6,43 +6,8 @@ use crate::cli::UpgradeArgs;
 use crate::cmd::{Ctx, Error};
 use crate::common::{build_chain, collapse, payload_store_for, subpkg::expand_installed};
 
-/// Upgrade converges the installed set onto the artifact the chain's pin
-/// names. A pin is a named pointer, so convergence is an identity check
-/// against that artifact -- never a comparison against what is installed.
-///
-/// Three things follow, none of which a version comparison can express:
-///
-/// - The first repo in the chain that pins a name answers for it. Base
-///   deleting `openssh` leaves it with no pin, so Common's pin is the pin;
-///   Base's archived copy never wins by sorting higher.
-/// - Identity is the payload digest. Two repos publish the same N-V-R built
-///   against different buildroots, so moving Base -> Common is real work even
-///   at an identical N-V-R; a release bump that reproduced identical bytes is
-///   not work at all and is left alone.
-/// - A subpkg the pin no longer carries is removed, since its files belong to
-///   an N-V-R that is no longer current.
-///
-/// ### Asking without converging
-///
-/// `--dry-run` here is a plan, not a query: it pays the full index build to
-/// answer a question that is usually "no". `cmd::check_update` is
-/// the read-only sibling for that, diffing pin maps instead of resolving, and
-/// is what a timer should run.
-///
-/// ### What's not in here (yet): the notification surface
-///
-/// `pkg check-update` reports; nothing yet turns that into a signal a desktop
-/// or a monitoring check notices without polling the command itself. The
-/// intended shape is deliberately boring -- a systemd timer
-/// (`Persistent=true` so a machine that was asleep still checks,
-/// `RandomizedDelaySec` so a fleet does not stampede one repo server) running
-/// the query and writing `/run/pkg/update-available.json`, which anything --
-/// a motd drop-in, an applet, a Nagios check -- reads as a plain file. Not a
-/// daemon and not a D-Bus service: nothing here needs a resident process, and
-/// the repo stays a dumb static tree (`docs/design/repo.md`: no list or
-/// search endpoint, so no server push either).
-///
-/// The unit files are packaging, not code, which is why they are not here.
+/// Converge the installed set onto what the chain's pins name: identity by
+/// payload digest, first pinning repo answers, a shed subpkg is removed.
 pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     if let Some(file) = &args.to {
         return super::upgrade_to::run(ctx, &args, file);

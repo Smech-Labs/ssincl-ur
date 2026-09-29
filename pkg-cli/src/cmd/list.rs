@@ -334,24 +334,11 @@ impl Cover {
 struct SetSummary {
     name: String,
     repos: Vec<String>,
-    /// Packages this set's closure reaches that its membership never names --
-    /// the libX11 behind an `xorg-server` member. `None` when no dependency
-    /// graph was available (`--collapse=sets`, or a `--all` listing, where
-    /// reachability is not a question about the rows being listed).
-    ///
-    /// Counted in package names, like members are, so the two halves of the
-    /// bracket are denominated the same way and neither moves with the
-    /// collapse level. Credited per root, so a library two roots both reach is
-    /// counted by both -- same rule, and same price, as `present`.
+    /// Package names the set's closure reaches beyond its members (the libX11
+    /// behind `xorg-server`); `None` without a dependency graph. Per root.
     deps: Option<usize>,
-    /// Members present in the listed set, out of the flattened membership.
-    ///
-    /// Counted independently per set, so a member two sets both name is
-    /// credited to both. The question a `+set` row answers is what that set
-    /// accounts for on this machine -- not how many lines it happened to be
-    /// the first to remove, which is bookkeeping nobody asked for. The prices
-    /// of that: these numbers do not sum to the rows the collapse hid, because
-    /// a row covered by three sets is hidden once and credited three times.
+    /// Members present, credited to every set naming them, so the counts do
+    /// not sum to the rows the collapse hid.
     present: usize,
     total: usize,
     /// Why the set explains nothing -- the chain no longer defines it, or its

@@ -1,28 +1,6 @@
-//! Where pkg keeps its caches. There are two, scoped differently on purpose.
-//!
-//! **Metadata** is per-user. `pkg check-update` must work for an unprivileged
-//! operator, a desktop applet, and a user timer, so its cache follows `$HOME`.
-//! Root always gets `/var/cache/pkg`; the files are a few KB and duplicating
-//! them costs nothing.
-//!
-//! **Staged blobs follow the state root**, not `$HOME`. They are written by
-//! one invocation and read by another, and the two are routinely different
-//! users: staging is something an operator does, applying is something root
-//! does. Keying that cache on `$HOME` meant `pkg stage-update` wrote to
-//! `~/.cache` while `sudo pkg upgrade` looked in `/root/.cache` -- sudo sets
-//! HOME from the target user under the default `env_reset` -- so the staged
-//! bytes were silently invisible and the upgrade re-fetched everything. The
-//! cache has to be keyed on something both invocations already agree about,
-//! and `--state-root` is exactly that: it identifies the system being
-//! operated on, which is what the blobs are for.
-//!
-//! The consequence is that staging needs write access to the state root. That
-//! is correct rather than unfortunate -- pre-loading bytes for a system
-//! upgrade is a system operation, and the command that consumes them needs
-//! the same privilege anyway.
-//!
-//! Neither cache is ever `/tmp`, which is frequently a small tmpfs; a staged
-//! upgrade is measured in hundreds of MB.
+//! Where pkg keeps its caches: metadata per user (root: /var/cache/pkg), and
+//! staged blobs under the state root, since a user stages what root applies and
+//! sudo resets HOME. Never /tmp, which is often a small tmpfs.
 
 use std::path::{Path, PathBuf};
 

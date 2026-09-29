@@ -230,17 +230,8 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
         Command::Repair(a) => repair::run(ctx, a),
         Command::Info(a) => info::run(ctx, a),
         Command::Sbom(a) => sbom::run(ctx, a),
-        // Every compose backend needs uid-0 semantics: extraction chowns to
-        // 0:0 and sets setuid bits, and the backend then reads those back off
-        // the staging tree. Done here rather than in each backend so there is
-        // one place it can be forgotten, and done BEFORE the backend runs
-        // because unshare(CLONE_NEWUSER) refuses a multi-threaded process --
-        // this is the last point in dispatch that is reliably single-threaded.
-        //
-        // Skipping it does not fail; it produces an image whose whole /usr is
-        // owned by the invoking user and whose setuid binaries are not setuid.
-        // That looks fine until the image is booted, which is why this is not
-        // left to the operator remembering `unshare -Ur`.
+        // uid-0 semantics for every backend (chown 0:0, setuid bits survive);
+        // here because unshare(CLONE_NEWUSER) refuses a multi-threaded process.
         Command::Compose(mut a) => {
             match crate::common::userns::enter()? {
                 crate::common::userns::Entered::NewNamespace => {
