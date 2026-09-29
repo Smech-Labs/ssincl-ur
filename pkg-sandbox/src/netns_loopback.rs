@@ -69,7 +69,7 @@ unsafe fn send_link_up_and_wait(fd: libc::c_int) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     if sent as usize != req.len() {
-        return Err(io::Error::other("short netlink send"));
+        return Err(io::Error::from_raw_os_error(libc::EIO));
     }
 
     // NLMSG_ERROR is the only response we expect (with NLM_F_ACK set).
@@ -80,16 +80,52 @@ unsafe fn send_link_up_and_wait(fd: libc::c_int) -> io::Result<()> {
     if n < 0 {
         return Err(io::Error::last_os_error());
     }
-    if (n as usize) < 20 {
-        return Err(io::Error::other("truncated netlink ack"));
+    check_ack(&resp[..n as usize])
+}
+
+/// Post-fork, so errors are raw errnos: `io::Error::other` allocates, and
+/// std forwards only the errno anyway.
+fn check_ack(resp: &[u8]) -> io::Result<()> {
+    if resp.len() < 20 {
+        return Err(io::Error::from_raw_os_error(libc::EPROTO));
     }
     let nlmsg_type = u16::from_ne_bytes([resp[4], resp[5]]);
     if nlmsg_type != NLMSG_ERROR {
-        return Err(io::Error::other("unexpected netlink response type"));
+        return Err(io::Error::from_raw_os_error(libc::EPROTO));
     }
     let errno = i32::from_ne_bytes([resp[16], resp[17], resp[18], resp[19]]);
     if errno != 0 {
         return Err(io::Error::from_raw_os_error(-errno));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ack(nlmsg_type: u16, errno: i32) -> [u8; 36] {
+        let mut r = [0u8; 36];
+        r[4..6].copy_from_slice(&nlmsg_type.to_ne_bytes());
+        r[16..20].copy_from_slice(&errno.to_ne_bytes());
+        r
+    }
+
+    #[test]
+    fn a_zero_error_ack_is_success() {
+        check_ack(&ack(NLMSG_ERROR, 0)).unwrap();
+    }
+
+    #[test]
+    fn a_negative_errno_in_the_ack_comes_back_as_that_errno() {
+        let e = check_ack(&ack(NLMSG_ERROR, -libc::EPERM)).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EPERM));
+    }
+
+    #[test]
+    fn a_short_or_mistyped_response_is_eproto() {
+        for resp in [&ack(NLMSG_ERROR, 0)[..19], &ack(libc::RTM_NEWLINK, 0)[..]] {
+            assert_eq!(check_ack(resp).unwrap_err().raw_os_error(), Some(libc::EPROTO));
+        }
+    }
 }

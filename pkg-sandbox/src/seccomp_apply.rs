@@ -208,7 +208,8 @@ pub fn apply(layers: &[BpfProgram]) -> std::io::Result<()> {
     for bpf in layers {
         seccompiler::apply_filter(bpf).map_err(|e| match e {
             seccompiler::Error::Prctl(io) | seccompiler::Error::Seccomp(io) => io,
-            other => std::io::Error::other(other.to_string()),
+            // Post-fork: no allocating io::Error, and std keeps only the errno.
+            _ => std::io::Error::from_raw_os_error(libc::EINVAL),
         })?;
     }
     Ok(())

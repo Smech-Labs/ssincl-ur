@@ -1369,7 +1369,7 @@ unsafe fn write_all_fd(fd: i32, data: &[u8]) -> std::io::Result<()> {
             return Err(std::io::Error::last_os_error());
         }
         if r == 0 {
-            return Err(std::io::Error::other("short write to idmap sync pipe"));
+            return Err(std::io::Error::from_raw_os_error(libc::EIO));
         }
         written += r as usize;
     }
@@ -1585,37 +1585,15 @@ fn invoke_idmap_helper(
 }
 
 unsafe fn write_proc_file(path_with_nul: &[u8], data: &[u8]) -> std::io::Result<()> {
-    let fd = unsafe {
-        libc::open(
-            path_with_nul.as_ptr() as *const libc::c_char,
-            libc::O_WRONLY | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let mut written: usize = 0;
-    while written < data.len() {
-        let r = unsafe {
-            libc::write(
-                fd,
-                data.as_ptr().add(written) as *const libc::c_void,
-                data.len() - written,
-            )
-        };
-        if r < 0 {
-            let err = std::io::Error::last_os_error();
-            unsafe { libc::close(fd) };
-            return Err(err);
+    unsafe {
+        let fd = libc::open(path_with_nul.as_ptr() as *const libc::c_char, libc::O_WRONLY | libc::O_CLOEXEC);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
         }
-        if r == 0 {
-            unsafe { libc::close(fd) };
-            return Err(std::io::Error::other("short write to proc file"));
-        }
-        written += r as usize;
+        let r = write_all_fd(fd, data);
+        libc::close(fd);
+        r
     }
-    unsafe { libc::close(fd) };
-    Ok(())
 }
 
 #[cfg(test)]
