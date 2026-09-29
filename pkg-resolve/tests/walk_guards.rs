@@ -239,3 +239,37 @@ fn an_installed_provider_is_ranked_by_the_repo_not_by_version() {
     let names: Vec<String> = closure.install.iter().map(|s| s.id.to_string()).collect();
     assert_eq!(names, ["curl/bin", "zlib/lib"]);
 }
+
+#[test]
+fn removing_and_placing_one_single_installable_id_is_contradictory() {
+    let state = StateView::from_manifests([simple("foo", "lib", "1")]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "lib", "2"));
+    let resolver = Resolver::from_both(&repo, &state);
+    for goals in [
+        vec![Goal::Remove(id("foo", "lib")), Goal::Install(PackageSpec::any(id("foo", "lib")))],
+        vec![Goal::Converge(Selected::from_manifest(&simple("foo", "lib", "2"))), Goal::Remove(id("foo", "lib"))],
+        vec![
+            Goal::RemoveOne(Selected::from_manifest(&simple("foo", "lib", "1"))),
+            Goal::Install(PackageSpec::any(id("foo", "lib"))),
+        ],
+    ] {
+        let err = resolver.resolve_forced(&goals).unwrap_err();
+        assert_eq!(err, ResolutionError::ContradictoryGoals(id("foo", "lib")));
+    }
+}
+
+#[test]
+fn dropping_one_kernel_while_adding_another_is_coherent() {
+    let kernel = |v: &str| common::manifest("kernel", "bin", v, &[], &[], &[], true);
+    let state = StateView::from_manifests([kernel("6.1"), kernel("6.5")]);
+    let mut repo = RepoIndex::new();
+    repo.insert(kernel("6.9"));
+    let goals = [
+        Goal::RemoveOne(Selected::from_manifest(&kernel("6.1"))),
+        Goal::Install(PackageSpec::exact(id("kernel", "bin"), "6.9")),
+    ];
+    let closure = Resolver::from_both(&repo, &state).resolve(&goals).unwrap();
+    assert_eq!(closure.remove.len(), 1);
+    assert_eq!(closure.install.len(), 1);
+}

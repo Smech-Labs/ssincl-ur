@@ -30,6 +30,9 @@ pub enum ResolutionError {
     #[error("hold on not-installed package: '{0}' is not present in state; there is nothing to pin")]
     HoldOnNonInstalled(PackageId),
 
+    #[error("contradictory goals: '{0}' is both removed and installed")]
+    ContradictoryGoals(PackageId),
+
     #[error(
         "cannot remove '{being_removed}': '{dependent}' still requires '{requirement}'"
     )]

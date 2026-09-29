@@ -338,6 +338,30 @@ impl<'a> Session<'a> {
                 self.holds.insert(id.clone());
             }
         }
+        let placed: BTreeSet<&PackageId> = goals
+            .iter()
+            .filter_map(|g| match g {
+                Goal::Install(spec) => Some(&spec.id),
+                Goal::Converge(sel) => Some(&sel.id),
+                _ => None,
+            })
+            .collect();
+        for g in goals {
+            // Dropping one multi-installable instance while adding another is
+            // coherent; anything else asks for two final states.
+            let removed = match g {
+                Goal::Remove(id) => id,
+                Goal::RemoveOne(sel)
+                    if !self.installed_versions(&sel.id).iter().any(|m| m.multi_installable.enabled) =>
+                {
+                    &sel.id
+                }
+                _ => continue,
+            };
+            if placed.contains(removed) {
+                return Err(ResolutionError::ContradictoryGoals(removed.clone()));
+            }
+        }
         for g in goals {
             match g {
                 Goal::Hold(_) => {}

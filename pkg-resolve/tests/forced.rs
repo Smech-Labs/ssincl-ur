@@ -267,10 +267,17 @@ fn is_relaxable_covers_exactly_the_documented_variants() {
         requirement: "x".into(),
     }
     .is_relaxable());
+    assert!(ResolutionError::DependentBlocksReplacement {
+        being_replaced: id(),
+        dependent: id(),
+        requirement: "x".into(),
+    }
+    .is_relaxable());
     for strict in [
         ResolutionError::NotFound(id()),
         ResolutionError::HoldViolated { id: id(), version: "1.0".into() },
         ResolutionError::HoldOnNonInstalled(id()),
+        ResolutionError::ContradictoryGoals(id()),
         ResolutionError::MultiVersionDisallowed("a/bin".into()),
         ResolutionError::BadConstraint("junk".into()),
         ResolutionError::BadVersion("junk".into()),
