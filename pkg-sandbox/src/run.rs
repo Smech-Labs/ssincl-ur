@@ -535,7 +535,27 @@ struct PivotRootSpec {
     /// landlock would not associate with the `/usr` rule, and
     /// every binary load would EACCES.
     usrmerge_links: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Host device nodes bound one by one onto empty files in the new
+    /// `/dev` tmpfs: `(host node, target)`.
+    dev_nodes: Vec<(Vec<u8>, Vec<u8>)>,
+    dev_pts: Vec<u8>,
+    dev_shm: Vec<u8>,
+    /// `(linkpath, target)` symlinks inside the new `/dev`.
+    dev_links: Vec<(Vec<u8>, Vec<u8>)>,
 }
+
+/// The only host device nodes a pivoted sandbox sees. Everything else a
+/// build could open through a host /dev bind (kvm, fuse, dri render nodes,
+/// block devices) stays out, whatever landlock grants on /dev.
+const DEV_NODES: [&str; 6] = ["null", "zero", "full", "random", "urandom", "tty"];
+
+const DEV_LINKS: [(&str, &str); 5] = [
+    ("ptmx", "pts/ptmx"),
+    ("fd", "/proc/self/fd"),
+    ("stdin", "/proc/self/fd/0"),
+    ("stdout", "/proc/self/fd/1"),
+    ("stderr", "/proc/self/fd/2"),
+];
 
 fn nul_path(p: &Path) -> Vec<u8> {
     let mut v = p.as_os_str().as_encoded_bytes().to_vec();
@@ -601,6 +621,16 @@ fn build_pivot_root_spec(
         usr_target: nul_join("usr"),
         etc_target: nul_join("etc"),
         dev_target: nul_join("dev"),
+        dev_nodes: DEV_NODES
+            .iter()
+            .map(|n| (nul_path(&Path::new("/dev").join(n)), nul_join(&format!("dev/{n}"))))
+            .collect(),
+        dev_pts: nul_join("dev/pts"),
+        dev_shm: nul_join("dev/shm"),
+        dev_links: DEV_LINKS
+            .iter()
+            .map(|(l, t)| (nul_join(&format!("dev/{l}")), nul_path(Path::new(t))))
+            .collect(),
         proc_target: nul_join("proc"),
         tmp_target: nul_join("tmp"),
         build_target: nul_join("build"),
@@ -621,21 +651,24 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
     unsafe {
         let null_ptr = std::ptr::null::<libc::c_char>();
         let tmpfs_fs = c"tmpfs".as_ptr();
-        let dev_source = c"/dev".as_ptr();
         let proc_fs = c"proc".as_ptr();
         let slash = c"/".as_ptr();
         let oldroot_after_pivot = c"/oldroot".as_ptr();
 
-        let do_mount = |source: *const libc::c_char,
-                        target: *const libc::c_char,
-                        fstype: *const libc::c_char,
-                        flags: libc::c_ulong|
+        let do_mount_data = |source: *const libc::c_char,
+                             target: *const libc::c_char,
+                             fstype: *const libc::c_char,
+                             flags: libc::c_ulong,
+                             data: *const libc::c_char|
          -> std::io::Result<()> {
-            if libc::mount(source, target, fstype, flags, std::ptr::null()) != 0 {
+            if libc::mount(source, target, fstype, flags, data as *const libc::c_void) != 0 {
                 Err(std::io::Error::last_os_error())
             } else {
                 Ok(())
             }
+        };
+        let do_mount = |source, target, fstype, flags| {
+            do_mount_data(source, target, fstype, flags, std::ptr::null())
         };
 
 
@@ -672,11 +705,7 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
             }
         }
 
-        // 3. Bind-mount host (or sysroot) /usr, /etc, /dev into
-        //    the new root. /dev comes from the host: pkg-sandbox
-        //    relies on landlock to restrict per-phase /dev access
-        //    rather than carving a custom devtmpfs (which would
-        //    need device nodes the userns child can't create).
+        // 3. Bind-mount host (or sysroot) /usr and /etc into the new root.
         do_mount(
             spec.usr_source.as_ptr() as *const _,
             spec.usr_target.as_ptr() as *const _,
@@ -689,12 +718,55 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
             null_ptr,
             libc::MS_BIND | libc::MS_REC,
         )?;
-        do_mount(
-            dev_source,
+
+        // 3b. A curated /dev: a tmpfs holding the standard nodes bound from
+        //     the host, a private devpts and a private /dev/shm. The userns
+        //     child cannot mknod, so the nodes are binds onto empty files.
+        do_mount_data(
+            tmpfs_fs,
             spec.dev_target.as_ptr() as *const _,
-            null_ptr,
-            libc::MS_BIND | libc::MS_REC,
+            tmpfs_fs,
+            libc::MS_NOSUID | libc::MS_NOEXEC,
+            c"mode=0755".as_ptr(),
         )?;
+        for (source, target) in &spec.dev_nodes {
+            let fd = libc::open(
+                target.as_ptr() as *const libc::c_char,
+                libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC,
+                0o666,
+            );
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(fd);
+            do_mount(source.as_ptr() as *const _, target.as_ptr() as *const _, null_ptr, libc::MS_BIND)?;
+        }
+        for dir in [&spec.dev_pts, &spec.dev_shm] {
+            if libc::mkdir(dir.as_ptr() as *const libc::c_char, 0o755) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        do_mount_data(
+            c"devpts".as_ptr(),
+            spec.dev_pts.as_ptr() as *const _,
+            c"devpts".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NOEXEC,
+            c"newinstance,ptmxmode=0666,mode=0620".as_ptr(),
+        )?;
+        do_mount_data(
+            tmpfs_fs,
+            spec.dev_shm.as_ptr() as *const _,
+            tmpfs_fs,
+            libc::MS_NOSUID | libc::MS_NODEV,
+            c"mode=1777".as_ptr(),
+        )?;
+        for (linkpath, target) in &spec.dev_links {
+            if libc::symlink(target.as_ptr() as *const libc::c_char, linkpath.as_ptr() as *const libc::c_char)
+                != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
 
         // 4. Fresh procfs reflecting our PID namespace. We are PID 1 in it
         //    and hold CAP_SYS_ADMIN over the owning userns, so mount("proc",

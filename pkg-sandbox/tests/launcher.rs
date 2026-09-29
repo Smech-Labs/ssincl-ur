@@ -643,6 +643,45 @@ fn work_dir_pivot_new_root_is_world_traversable() {
 }
 
 #[test]
+fn work_dir_pivot_has_a_minimal_dev_of_its_own() {
+    // The pivot used to bind the whole host /dev recursively: /dev/kvm and
+    // /dev/fuse were open to the build, and a file in /dev/shm landed on
+    // the host tmpfs and outlived the sandbox.
+    skip_unless_userns!();
+    let host_work = tempfile::tempdir().unwrap();
+    let marker = format!("pkg-sandbox-shm-{}", std::process::id());
+    let mut spec = SandboxSpec::deny_all("/build");
+    spec.uid_map = root_uidmap();
+    spec.timeout = Duration::from_secs(10);
+    spec.syscall_allow = SyscallProfile::Build;
+    spec.fs_allow = vec![
+        FsRule::new("/usr", FsAccess::RX),
+        FsRule::new("/etc/ld.so.cache", FsAccess::RO),
+        FsRule::new("/build", FsAccess::RW),
+        FsRule::new("/dev", FsAccess::RW),
+    ];
+    spec.work_dir = Some(host_work.path().to_path_buf());
+    let script = format!(
+        "for n in kvm fuse mem sda; do test -e /dev/$n && echo leaked=$n; done; \
+         echo x > /dev/shm/{marker} && echo shm-ok; \
+         echo x > /dev/null && echo null-ok; \
+         test \"$(head -c 8 /dev/urandom | wc -c)\" = 8 && echo urandom-ok; \
+         test \"$(head -c 8 /dev/zero | wc -c)\" = 8 && echo zero-ok; \
+         exec 3<>/dev/ptmx && test -e /dev/pts/0 && echo pty-ok"
+    );
+    let o = spawn_command(spec, Command::new("/bin/sh").arg("-c").arg(script)).unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(!out.contains("leaked="), "host device nodes visible: {out:?}");
+    for ok in ["shm-ok", "null-ok", "urandom-ok", "zero-ok", "pty-ok"] {
+        assert!(out.contains(ok), "missing {ok}: {out:?} stderr={:?}", String::from_utf8_lossy(&o.stderr));
+    }
+    let host_shm = std::path::Path::new("/dev/shm").join(&marker);
+    let leaked = host_shm.exists();
+    let _ = std::fs::remove_file(&host_shm);
+    assert!(!leaked, "a /dev/shm write inside the sandbox landed on the host");
+}
+
+#[test]
 fn work_dir_pivot_does_not_leak_to_host_namespace() {
     // The pivot happens entirely inside the child's mount
     // namespace. The host's view must be unchanged after the

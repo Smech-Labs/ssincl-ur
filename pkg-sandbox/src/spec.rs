@@ -90,9 +90,11 @@ pub struct SandboxSpec {
     ///   1. tmpfs-mounts a scratch directory as the future root,
     ///   2. mkdir's `/usr` `/etc` `/proc` `/dev` `/tmp` `/build`
     ///      `/oldroot` inside it,
-    ///   3. bind-mounts host `/usr` `/etc` `/dev` onto the
-    ///      corresponding new-root targets (or the sysroot
-    ///      equivalents when `sysroot` is also `Some`),
+    ///   3. bind-mounts host `/usr` `/etc` onto the corresponding
+    ///      new-root targets (or the sysroot equivalents when
+    ///      `sysroot` is also `Some`), and builds a minimal `/dev`:
+    ///      null, zero, full, random, urandom and tty bound from the
+    ///      host, a private devpts and a private `/dev/shm`,
     ///   4. mounts a fresh `proc` at `/proc` and a fresh tmpfs at
     ///      `/tmp`,
     ///   5. bind-mounts `host_dir` onto the new-root `/build`,
