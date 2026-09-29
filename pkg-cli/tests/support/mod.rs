@@ -219,6 +219,54 @@ pub fn sign_in_place(m: &mut Manifest) -> String {
     pkg_sign::encode_pubkey(&pk)
 }
 
+/// A [`repo_server::PublishItem`] for `m`, its payload written under
+/// [`scratch`] where `publish_layer` reads it later.
+pub fn publish_item(m: &Manifest, payload: &[u8]) -> repo_server::PublishItem {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let p = &m.package;
+    let subpkg = p.subpkg.replace('/', "_");
+    let file = format!("item-{seq}-{}-{subpkg}-{}.pkg-data", p.name, p.version);
+    let payload_path = scratch().join(file);
+    std::fs::write(&payload_path, payload).unwrap();
+    repo_server::PublishItem {
+        name: p.name.clone(),
+        subpkg: p.subpkg.clone(),
+        version: p.version.clone(),
+        release: p.release as u64,
+        arch: p.arch.clone(),
+        claimed_sha256: m.payload.sha256.clone(),
+        manifest_bytes: pkg_format::canonical_bytes(m),
+        payload_path,
+    }
+}
+
+/// Each item's name pinned at its own N-V-R.
+pub fn current_of(
+    items: &[repo_server::PublishItem],
+) -> std::collections::BTreeMap<String, repo_server::Nvr> {
+    items
+        .iter()
+        .map(|i| {
+            let nvr = repo_server::Nvr { version: i.version.clone(), release: i.release };
+            (i.name.clone(), nvr)
+        })
+        .collect()
+}
+
+/// Publish `new`, then roll `pins`. A pin set replaces rather than merges, so
+/// every still-current name has to be in it -- as in a real republish.
+pub fn publish_pinned(
+    repo_root: &Path,
+    new: &[repo_server::PublishItem],
+    pins: repo_server::PinSet,
+    signer: &pkg_tuf::Signer,
+) {
+    let repo = repo_server::Repo::open(repo_root).unwrap();
+    repo.publish_layer(new, None, Some(signer)).unwrap();
+    repo.publish_layer(&[], Some(&pins), Some(signer)).unwrap();
+}
+
 /// An unsigned, far-future TUF metadata dir (targets, snapshot, timestamp):
 /// enough for `bundle create --tuf-dir`, which carries it, not verifies it.
 pub fn write_tuf_dir(dir: &Path) {

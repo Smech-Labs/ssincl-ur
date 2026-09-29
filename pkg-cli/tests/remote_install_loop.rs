@@ -18,94 +18,15 @@ use std::path::{Path, PathBuf};
 
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::{payload_store_for, repo_index_for};
-use pkg_format::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    RegularFile, Signature,
-};
 use pkg_install::{Engine, Goal, PackageSpec};
 use pkg_resolve::PackageId;
-use repo_server::{Nvr, PinSet, PublishItem, Repo};
-use sha2::{Digest, Sha256};
+use repo_server::{PinSet, PublishItem};
+use support::{build_payload, current_of, manifest_with_one_file, publish_item, publish_pinned};
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn manifest_with_one_file(
-    name: &str,
-    version: &str,
-    abs_path: &str,
-    content: &[u8],
-) -> Manifest {
-    Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: name.into(),
-            subpkg: "bin".into(),
-            version: version.into(),
-            release: 1,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: "00".repeat(32),
-            size: 0,
-        },
-        deps: Deps::default(),
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Drops::default(),
-        license: License { spdx: "MIT".into(), files: vec![] },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: abs_path.into(),
-            mode: 0o755,
-            sha256: sha256_hex(content),
-            size: content.len() as u64,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    }
-}
-
-/// Build a real payload (`pkg_payload::write_payload`) for `content`
-/// at `abs_path`, finalise the manifest with the computed sha + size,
-/// and return the PublishItem repo-server consumes.
 fn build_item(name: &str, abs_path: &str, content: &[u8]) -> PublishItem {
-    let staging = tempfile::tempdir().unwrap();
-    let rel = abs_path.trim_start_matches('/');
-    let staged = staging.path().join(rel);
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-
-    let mut manifest = manifest_with_one_file(name, "1.0.0", abs_path, content);
-    let mut payload_bytes: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut payload_bytes).unwrap();
-    manifest.payload.size = payload_bytes.len() as u64;
-    manifest.payload.sha256 = sha256_hex(&payload_bytes);
-
-    let manifest_bytes = pkg_format::canonical_bytes(&manifest);
-    // Unique per call: tests run concurrently in one process and several build
-    // an item named "hello", so a pid+name path lets one test's payload
-    // overwrite another's between publish and fetch.
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let payload_path = support::scratch().join(format!("remote-{seq}-{name}.pkg-data"));
-    std::fs::write(&payload_path, &payload_bytes).unwrap();
-    PublishItem {
-        name: manifest.package.name.clone(),
-        subpkg: manifest.package.subpkg.clone(),
-        version: manifest.package.version.clone(),
-        release: manifest.package.release as u64,
-        arch: manifest.package.arch.clone(),
-        claimed_sha256: manifest.payload.sha256.clone(),
-        manifest_bytes,
-        payload_path,
-    }
+    let m = manifest_with_one_file(name, "1.0.0", abs_path, content);
+    let (m, bytes) = build_payload(m, abs_path, content);
+    publish_item(&m, &bytes)
 }
 
 fn fresh_signer() -> pkg_tuf::Signer {
@@ -116,19 +37,9 @@ fn fresh_signer() -> pkg_tuf::Signer {
 /// Publish `item` and pin it current, so it lands in `targets.json` (the
 /// install-latest / search / info hot path reads only the current set now).
 fn publish_current(repo_root: &Path, item: &PublishItem, signer: &pkg_tuf::Signer) {
-    let repo = Repo::open(repo_root).unwrap();
-    repo.publish_layer(std::slice::from_ref(item), None, Some(signer))
-        .unwrap();
-    let mut current = std::collections::BTreeMap::new();
-    current.insert(
-        item.name.clone(),
-        Nvr {
-            version: item.version.clone(),
-            release: item.release,
-        },
-    );
-    repo.publish_layer(&[], Some(&PinSet { current, ..Default::default() }), Some(signer))
-        .unwrap();
+    let items = std::slice::from_ref(item);
+    let pins = PinSet { current: current_of(items), ..Default::default() };
+    publish_pinned(repo_root, items, pins, signer);
 }
 
 fn ctx_with(
@@ -525,16 +436,8 @@ fn install_explicit_version_resolves_a_superseded_pkg_via_archive() {
     // libhistory is not in targets.json (the current set).
     let hist = build_item("libhistory", "/usr/share/libhistory/marker", b"h");
     let curr = build_item("libcurrent", "/usr/share/libcurrent/marker", b"c");
-    let repo = Repo::open(&repo_root).unwrap();
-    repo.publish_layer(&[hist.clone(), curr.clone()], None, Some(&signer))
-        .unwrap();
-    let mut current = std::collections::BTreeMap::new();
-    current.insert(
-        "libcurrent".to_string(),
-        Nvr { version: "1.0.0".into(), release: 1 },
-    );
-    repo.publish_layer(&[], Some(&PinSet { current, ..Default::default() }), Some(&signer))
-        .unwrap();
+    let pins = PinSet { current: current_of(std::slice::from_ref(&curr)), ..Default::default() };
+    publish_pinned(&repo_root, &[hist.clone(), curr.clone()], pins, &signer);
 
     let root_path = repo_root.join("metadata/1.root.json");
     let state_root = tmp.path().join("state");

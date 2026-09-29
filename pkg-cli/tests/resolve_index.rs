@@ -9,44 +9,21 @@ mod support;
 use support::{env_lock, set_cache_home, StaticServer};
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::repo::Facet;
 use pkg_cli::common::repo_index_for;
-use repo_server::{Nvr, PinSet, PublishItem, Repo, RESOLVE_INDEX_FILE};
+use repo_server::{Nvr, PinSet, PublishItem, RESOLVE_INDEX_FILE};
 use sha2::{Digest, Sha256};
 
-use support::manifest_with_one_file;
+use support::{build_payload, current_of, manifest_with_one_file, publish_item, publish_pinned};
 
 fn build_item(name: &str) -> PublishItem {
     let abs_path = format!("/usr/bin/{name}");
     let content = name.as_bytes();
-    let staging = tempfile::tempdir().unwrap();
-    let staged = staging.path().join(abs_path.trim_start_matches('/'));
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-
-    let mut manifest = manifest_with_one_file(name, "1.0.0", &abs_path, content);
-    let mut payload_bytes: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut payload_bytes).unwrap();
-    manifest.payload.size = payload_bytes.len() as u64;
-    manifest.payload.sha256 = hex::encode(Sha256::digest(&payload_bytes));
-
-    static SEQ: AtomicUsize = AtomicUsize::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let payload_path = support::scratch().join(format!("resolveidx-{seq}-{name}.pkg-data"));
-    std::fs::write(&payload_path, &payload_bytes).unwrap();
-    PublishItem {
-        name: manifest.package.name.clone(),
-        subpkg: manifest.package.subpkg.clone(),
-        version: manifest.package.version.clone(),
-        release: manifest.package.release as u64,
-        arch: manifest.package.arch.clone(),
-        claimed_sha256: manifest.payload.sha256.clone(),
-        manifest_bytes: pkg_format::canonical_bytes(&manifest),
-        payload_path,
-    }
+    let m = manifest_with_one_file(name, "1.0.0", &abs_path, content);
+    let (m, bytes) = build_payload(m, &abs_path, content);
+    publish_item(&m, &bytes)
 }
 
 struct Fixture {
@@ -84,29 +61,8 @@ fn fixture_named(names: Vec<String>) -> Fixture {
     let (_, priv_key) = pkg_sign::generate();
     let signer = pkg_tuf::Signer::new(priv_key).expect("tuf signer");
     let items: Vec<PublishItem> = names.iter().map(|n| build_item(n)).collect();
-    let repo = Repo::open(&repo_root).unwrap();
-    repo.publish_layer(&items, None, Some(&signer)).unwrap();
-    let current = items
-        .iter()
-        .map(|i| {
-            (
-                i.name.clone(),
-                Nvr {
-                    version: i.version.clone(),
-                    release: i.release,
-                },
-            )
-        })
-        .collect();
-    repo.publish_layer(
-        &[],
-        Some(&PinSet {
-            current,
-            ..Default::default()
-        }),
-        Some(&signer),
-    )
-    .unwrap();
+    let pins = PinSet { current: current_of(&items), ..Default::default() };
+    publish_pinned(&repo_root, &items, pins, &signer);
     let server = StaticServer::new(repo_root.clone());
     Fixture {
         tmp,
@@ -169,32 +125,15 @@ impl Fixture {
     fn publish_one_more(&mut self, name: &str) {
         self.names.push(name.to_string());
         self.names.sort();
-        let items: Vec<PublishItem> = self.names.iter().map(|n| build_item(n)).collect();
         let new = build_item(name);
-        let repo = Repo::open(&self.repo_root).unwrap();
-        repo.publish_layer(std::slice::from_ref(&new), None, Some(&self.signer))
-            .unwrap();
-        let current = items
+        // Every fixture package is 1.0.0-1, so the pin set needs no rebuild.
+        let current = self
+            .names
             .iter()
-            .map(|i| {
-                (
-                    i.name.clone(),
-                    Nvr {
-                        version: i.version.clone(),
-                        release: i.release,
-                    },
-                )
-            })
+            .map(|n| (n.clone(), Nvr { version: "1.0.0".into(), release: 1 }))
             .collect();
-        repo.publish_layer(
-            &[],
-            Some(&PinSet {
-                current,
-                ..Default::default()
-            }),
-            Some(&self.signer),
-        )
-        .unwrap();
+        let pins = PinSet { current, ..Default::default() };
+        publish_pinned(&self.repo_root, std::slice::from_ref(&new), pins, &self.signer);
     }
 
     /// Drop the index pin entirely, so the client takes the path every repo

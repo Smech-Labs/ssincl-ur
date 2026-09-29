@@ -17,68 +17,22 @@ use std::path::{Path, PathBuf};
 
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::{repo_index_for, trust_state};
-use repo_server::{Nvr, PinSet, PublishItem, Repo};
-use sha2::{Digest, Sha256};
+use repo_server::{PinSet, PublishItem};
 
-use support::manifest_with_one_file;
+use support::{build_payload, current_of, manifest_with_one_file, publish_item, publish_pinned};
 
 const ROLES: [&str; 3] = ["timestamp.json", "snapshot.json", "targets.json"];
 
-/// `payloads` outlives this call, since `publish_layer` reads the file later;
-/// it is the caller's scratch, never the system temp dir.
-fn build_item(payloads: &Path, name: &str, content: &[u8]) -> PublishItem {
-    let staging = tempfile::tempdir().unwrap();
+fn build_item(name: &str, content: &[u8]) -> PublishItem {
     let abs_path = format!("/usr/bin/{name}");
-    let staged = staging.path().join(abs_path.trim_start_matches('/'));
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-
-    let mut manifest = manifest_with_one_file(name, "1.0.0", &abs_path, content);
-    let mut payload_bytes: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut payload_bytes).unwrap();
-    manifest.payload.size = payload_bytes.len() as u64;
-    manifest.payload.sha256 = hex::encode(Sha256::digest(&payload_bytes));
-
-    let manifest_bytes = pkg_format::canonical_bytes(&manifest);
-    let payload_path = payloads.join(format!("{name}.pkg-data"));
-    std::fs::create_dir_all(payloads).unwrap();
-    std::fs::write(&payload_path, &payload_bytes).unwrap();
-    PublishItem {
-        name: manifest.package.name.clone(),
-        subpkg: manifest.package.subpkg.clone(),
-        version: manifest.package.version.clone(),
-        release: manifest.package.release as u64,
-        arch: manifest.package.arch.clone(),
-        claimed_sha256: manifest.payload.sha256.clone(),
-        manifest_bytes,
-        payload_path,
-    }
+    let m = manifest_with_one_file(name, "1.0.0", &abs_path, content);
+    let (m, bytes) = build_payload(m, &abs_path, content);
+    publish_item(&m, &bytes)
 }
 
 fn publish_current(repo_root: &Path, items: &[PublishItem], signer: &pkg_tuf::Signer) {
-    let repo = Repo::open(repo_root).unwrap();
-    repo.publish_layer(items, None, Some(signer)).unwrap();
-    let current = items
-        .iter()
-        .map(|i| {
-            (
-                i.name.clone(),
-                Nvr {
-                    version: i.version.clone(),
-                    release: i.release,
-                },
-            )
-        })
-        .collect();
-    repo.publish_layer(
-        &[],
-        Some(&PinSet {
-            current,
-            ..Default::default()
-        }),
-        Some(signer),
-    )
-    .unwrap();
+    let pins = PinSet { current: current_of(items), ..Default::default() };
+    publish_pinned(repo_root, items, pins, signer);
 }
 
 struct Fixture {
@@ -100,10 +54,9 @@ impl Fixture {
         std::fs::create_dir_all(&state_root).unwrap();
         let (_, priv_key) = pkg_sign::generate();
         let signer = pkg_tuf::Signer::new(priv_key).expect("tuf signer");
-        let payloads = tmp.path().join("payloads");
         publish_current(
             &repo_root,
-            &[build_item(&payloads, "alpha", b"alpha")],
+            &[build_item("alpha", b"alpha")],
             &signer,
         );
         let server = StaticServer::new(repo_root.clone());
@@ -121,10 +74,6 @@ impl Fixture {
 
     /// Scratch for payload files, inside the fixture's own tempdir so they go
     /// away with it.
-    fn payloads(&self) -> PathBuf {
-        self._tmp.path().join("payloads")
-    }
-
     fn anchor(&self) -> PathBuf {
         self.repo_root.join("metadata/1.root.json")
     }
@@ -220,8 +169,8 @@ fn a_replayed_older_set_is_refused_by_the_next_run() {
     publish_current(
         &f.repo_root,
         &[
-            build_item(&f.payloads(), "alpha", b"alpha"),
-            build_item(&f.payloads(), "beta", b"beta"),
+            build_item("alpha", b"alpha"),
+            build_item("beta", b"beta"),
         ],
         &f.signer,
     );
@@ -269,8 +218,8 @@ fn wiping_the_metadata_cache_does_not_disarm_the_floor() {
     publish_current(
         &f.repo_root,
         &[
-            build_item(&f.payloads(), "alpha", b"alpha"),
-            build_item(&f.payloads(), "beta", b"beta"),
+            build_item("alpha", b"alpha"),
+            build_item("beta", b"beta"),
         ],
         &f.signer,
     );
@@ -293,8 +242,8 @@ fn a_machine_with_no_state_accepts_the_same_older_set() {
     publish_current(
         &f.repo_root,
         &[
-            build_item(&f.payloads(), "alpha", b"alpha"),
-            build_item(&f.payloads(), "beta", b"beta"),
+            build_item("alpha", b"alpha"),
+            build_item("beta", b"beta"),
         ],
         &f.signer,
     );

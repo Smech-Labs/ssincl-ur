@@ -7,16 +7,11 @@
 //! the same live server rather than against a mock.
 
 mod support;
-use support::StaticServer;
+use support::{sha256_hex, StaticServer};
 
 use std::path::{Path, PathBuf};
 
-use repo_server::{Nvr, PinSet, PublishItem, Repo};
-use sha2::{Digest, Sha256};
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
+use repo_server::PinSet;
 
 fn fresh_signer() -> pkg_tuf::Signer {
     let (_, priv_key) = pkg_sign::generate();
@@ -39,61 +34,17 @@ fn publish_repo_as(
     attest_stream: Option<&str>,
 ) {
     std::fs::create_dir_all(repo_root).unwrap();
-    let signer = fresh_signer();
     let content = b"#!/bin/sh\necho hi\n";
-
-    let staging = tempfile::tempdir().unwrap();
-    let staged = staging.path().join("usr/bin/hi");
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-
-    let mut manifest = support::fixture_manifest(name, "1.0.0");
-    manifest.files = vec![pkg_format::FileEntry::Regular(pkg_format::RegularFile {
-        path: "/usr/bin/hi".into(),
-        mode: 0o755,
-        sha256: sha256_hex(content),
-        size: content.len() as u64,
-        uid: 0,
-        gid: 0,
-        build_id: None,
-    })];
-    let mut payload_bytes: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut payload_bytes).unwrap();
-    manifest.payload.size = payload_bytes.len() as u64;
-    manifest.payload.sha256 = sha256_hex(&payload_bytes);
-
-    let payload_path = staging.path().join("payload.pkg-data");
-    std::fs::write(&payload_path, &payload_bytes).unwrap();
-    let item = PublishItem {
-        name: manifest.package.name.clone(),
-        subpkg: manifest.package.subpkg.clone(),
-        version: manifest.package.version.clone(),
-        release: manifest.package.release as u64,
-        arch: manifest.package.arch.clone(),
-        claimed_sha256: manifest.payload.sha256.clone(),
-        manifest_bytes: pkg_format::canonical_bytes(&manifest),
-        payload_path,
+    let m = support::manifest_with_one_file(name, "1.0.0", "/usr/bin/hi", content);
+    let (m, bytes) = support::build_payload(m, "/usr/bin/hi", content);
+    let items = [support::publish_item(&m, &bytes)];
+    let pins = PinSet {
+        current: support::current_of(&items),
+        consumes,
+        name: attest_name.map(str::to_string),
+        stream: attest_stream.map(str::to_string),
     };
-
-    let repo = Repo::open(repo_root).unwrap();
-    repo.publish_layer(std::slice::from_ref(&item), None, Some(&signer))
-        .unwrap();
-    let mut current = std::collections::BTreeMap::new();
-    current.insert(
-        item.name.clone(),
-        Nvr { version: item.version.clone(), release: item.release },
-    );
-    repo.publish_layer(
-        &[],
-        Some(&PinSet {
-            current,
-            consumes,
-            name: attest_name.map(str::to_string),
-            stream: attest_stream.map(str::to_string),
-        }),
-        Some(&signer),
-    )
-    .unwrap();
+    support::publish_pinned(repo_root, &items, pins, &fresh_signer());
 }
 
 struct Fixture {

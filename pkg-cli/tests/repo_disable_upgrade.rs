@@ -18,75 +18,26 @@ use support::StaticServer;
 use std::path::{Path, PathBuf};
 
 use pkg_format::Manifest;
-use repo_server::{Nvr, PinSet, PublishItem, Repo};
-use sha2::{Digest, Sha256};
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
+use repo_server::{PinSet, PublishItem};
 
 /// One publishable subpkg. `content` decides the payload digest, which is what
 /// convergence compares -- two repos shipping the same N-V-R with different
 /// bytes is real work, not a no-op.
-fn item(
-    payloads: &Path,
-    name: &str,
-    subpkg: &str,
-    version: &str,
-    content: &[u8],
-) -> (PublishItem, Manifest) {
-    let staging = tempfile::tempdir().unwrap();
-    let rel = format!("usr/bin/{name}-{subpkg}");
-    let staged = staging.path().join(&rel);
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-
-    let mut manifest = support::fixture_manifest(name, version);
-    manifest.package.subpkg = subpkg.to_string();
-    manifest.files = vec![pkg_format::FileEntry::Regular(pkg_format::RegularFile {
-        path: format!("/{rel}"),
-        mode: 0o755,
-        sha256: sha256_hex(content),
-        size: content.len() as u64,
-        uid: 0,
-        gid: 0,
-        build_id: None,
-    })];
-    let mut payload_bytes: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut payload_bytes).unwrap();
-    manifest.payload.size = payload_bytes.len() as u64;
-    manifest.payload.sha256 = sha256_hex(&payload_bytes);
-
-    std::fs::create_dir_all(payloads).unwrap();
-    let payload_path = payloads.join(format!("{}.pkg-data", manifest.payload.sha256));
-    std::fs::write(&payload_path, &payload_bytes).unwrap();
-    let publish = PublishItem {
-        name: manifest.package.name.clone(),
-        subpkg: manifest.package.subpkg.clone(),
-        version: manifest.package.version.clone(),
-        release: manifest.package.release as u64,
-        arch: manifest.package.arch.clone(),
-        claimed_sha256: manifest.payload.sha256.clone(),
-        manifest_bytes: pkg_format::canonical_bytes(&manifest),
-        payload_path,
-    };
-    (publish, manifest)
+fn item(name: &str, subpkg: &str, version: &str, content: &[u8]) -> (PublishItem, Manifest) {
+    let path = format!("/usr/bin/{name}-{subpkg}");
+    let mut m = support::manifest_with_one_file(name, version, &path, content);
+    m.package.subpkg = subpkg.to_string();
+    let (m, bytes) = support::build_payload(m, &path, content);
+    (support::publish_item(&m, &bytes), m)
 }
 
 fn publish(repo_root: &Path, items: &[(PublishItem, Manifest)], consumes: Option<Vec<String>>) {
     std::fs::create_dir_all(repo_root).unwrap();
     let (_, priv_key) = pkg_sign::generate();
     let signer = pkg_tuf::Signer::new(priv_key).unwrap();
-    let repo = Repo::open(repo_root).unwrap();
     let publishes: Vec<PublishItem> = items.iter().map(|(p, _)| p.clone()).collect();
-    repo.publish_layer(&publishes, None, Some(&signer)).unwrap();
-
-    let mut current = std::collections::BTreeMap::new();
-    for (p, _) in items {
-        current.insert(p.name.clone(), Nvr { version: p.version.clone(), release: p.release });
-    }
-    repo.publish_layer(&[], Some(&PinSet { current, consumes, ..Default::default() }), Some(&signer))
-        .unwrap();
+    let pins = PinSet { current: support::current_of(&publishes), consumes, ..Default::default() };
+    support::publish_pinned(repo_root, &publishes, pins, &signer);
 }
 
 /// Base and Common, where:
@@ -107,17 +58,16 @@ struct World {
 fn world() -> World {
     let tmp = tempfile::tempdir().unwrap();
     let serve_root = tmp.path().join("srv");
-    let p = tmp.path().join("payloads");
 
     let base_items = vec![
-        item(&p, "shared", "bin", "1.0.0", b"shared from Base"),
-        item(&p, "widget", "bin", "1.0.0", b"widget from Base"),
+        item("shared", "bin", "1.0.0", b"shared from Base"),
+        item("widget", "bin", "1.0.0", b"widget from Base"),
     ];
     let common_items = vec![
-        item(&p, "shared", "bin", "2.0.0", b"shared from Common"),
-        item(&p, "widget", "bin", "1.0.0", b"widget from Common"),
-        item(&p, "widget", "dev", "1.0.0", b"widget dev, Common only"),
-        item(&p, "solo", "bin", "1.0.0", b"solo, Common only"),
+        item("shared", "bin", "2.0.0", b"shared from Common"),
+        item("widget", "bin", "1.0.0", b"widget from Common"),
+        item("widget", "dev", "1.0.0", b"widget dev, Common only"),
+        item("solo", "bin", "1.0.0", b"solo, Common only"),
     ];
     publish(&serve_root.join("Base"), &base_items, None);
     publish(&serve_root.join("Common"), &common_items, Some(vec!["Base".into()]));
@@ -153,7 +103,7 @@ impl World {
     }
 
     fn add(&self, repo: &str) {
-        let sha = sha256_hex(
+        let sha = support::sha256_hex(
             &std::fs::read(self.serve_root.join(repo).join("metadata/1.root.json")).unwrap(),
         );
         let url = format!("{}/{repo}", self.base_url);

@@ -10,76 +10,28 @@ mod support;
 use support::{env_lock, set_cache_home, StaticServer};
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::repo_index_for;
-use repo_server::{Nvr, PinSet, PublishItem, Repo};
-use sha2::{Digest, Sha256};
+use repo_server::{PinSet, PublishItem};
 
-use support::manifest_with_one_file;
+use support::{build_payload, current_of, manifest_with_one_file, publish_item, publish_pinned};
 
 fn build_item(name: &str, abs_path: &str, content: &[u8]) -> PublishItem {
-    let staging = tempfile::tempdir().unwrap();
-    let staged = staging.path().join(abs_path.trim_start_matches('/'));
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-
-    let mut manifest = manifest_with_one_file(name, "1.0.0", abs_path, content);
-    let mut payload_bytes: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut payload_bytes).unwrap();
-    manifest.payload.size = payload_bytes.len() as u64;
-    manifest.payload.sha256 = hex::encode(Sha256::digest(&payload_bytes));
-
-    let manifest_bytes = pkg_format::canonical_bytes(&manifest);
-    static SEQ: AtomicUsize = AtomicUsize::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let payload_path = support::scratch().join(format!("targetcache-{seq}-{name}.pkg-data"));
-    std::fs::write(&payload_path, &payload_bytes).unwrap();
-    PublishItem {
-        name: manifest.package.name.clone(),
-        subpkg: manifest.package.subpkg.clone(),
-        version: manifest.package.version.clone(),
-        release: manifest.package.release as u64,
-        arch: manifest.package.arch.clone(),
-        claimed_sha256: manifest.payload.sha256.clone(),
-        manifest_bytes,
-        payload_path,
-    }
+    let (m, bytes) =
+        build_payload(manifest_with_one_file(name, "1.0.0", abs_path, content), abs_path, content);
+    publish_item(&m, &bytes)
 }
 
-/// Publish `new_items`, then pin `pinned` as the whole current set. The pin
-/// set replaces rather than merges, so every still-current package has to be
-/// named again -- which is exactly how a real republish behaves.
+/// Publish `new_items`, then pin `pinned` as the whole current set.
 fn publish_current(
     repo_root: &Path,
     new_items: &[PublishItem],
     pinned: &[PublishItem],
     signer: &pkg_tuf::Signer,
 ) {
-    let repo = Repo::open(repo_root).unwrap();
-    repo.publish_layer(new_items, None, Some(signer)).unwrap();
-    let current = pinned
-        .iter()
-        .map(|i| {
-            (
-                i.name.clone(),
-                Nvr {
-                    version: i.version.clone(),
-                    release: i.release,
-                },
-            )
-        })
-        .collect();
-    repo.publish_layer(
-        &[],
-        Some(&PinSet {
-            current,
-            ..Default::default()
-        }),
-        Some(signer),
-    )
-    .unwrap();
+    let pins = PinSet { current: current_of(pinned), ..Default::default() };
+    publish_pinned(repo_root, new_items, pins, signer);
 }
 
 fn ctx_with(repo_dir: PathBuf, state_root: PathBuf, url: String, root: PathBuf) -> Ctx {
