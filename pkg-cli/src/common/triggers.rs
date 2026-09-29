@@ -20,27 +20,37 @@ use crate::common::verbose;
 /// stderr with a short stderr tail); at `-v` a per-trigger line each, `-vv`
 /// the command that ran, `-vvv` the captured stdout/stderr.
 pub fn report(results: &[TriggerResult]) {
+    report_to(results, verbose::level(), &mut |at, line| match at {
+        Some(at) => verbose::log(at, line),
+        None => eprintln!("{line}"),
+    });
+}
+
+/// A line to emit: at a trace level, or `None` for a plain warning.
+type Emit<'a> = dyn FnMut(Option<u8>, String) + 'a;
+
+fn report_to(results: &[TriggerResult], level: u8, emit: &mut Emit<'_>) {
     if results.is_empty() {
         return;
     }
     let failed = count_failed(results);
     let skipped = count_skipped(results);
 
-    if verbose::enabled(1) {
-        verbose::log(1, format!("triggers: {}", tally(results.len(), failed, skipped)));
+    if level >= 1 {
+        emit(Some(1), format!("triggers: {}", tally(results.len(), failed, skipped)));
         for r in results {
-            verbose::log(
-                1,
+            emit(
+                Some(1),
                 format!("  {} {} ({:.3}s)", verdict(&r.status), r.rule_name, r.duration.as_secs_f64()),
             );
-            if verbose::enabled(2) {
+            if level >= 2 {
                 if let Some(cmd) = command_line(r) {
-                    verbose::log(2, format!("    $ {cmd}"));
+                    emit(Some(2), format!("    $ {cmd}"));
                 }
             }
-            if verbose::enabled(3) {
-                emit_stream("out", &r.stdout);
-                emit_stream("err", &r.stderr);
+            if level >= 3 {
+                emit_stream(emit, "out", &r.stdout);
+                emit_stream(emit, "err", &r.stderr);
             }
         }
         return;
@@ -48,9 +58,9 @@ pub fn report(results: &[TriggerResult]) {
 
     for r in results {
         if r.status.is_failure() {
-            eprintln!("warning: trigger {} failed: {}", r.rule_name, verdict(&r.status));
+            emit(None, format!("warning: trigger {} failed: {}", r.rule_name, verdict(&r.status)));
             for line in tail(&r.stderr, 3) {
-                eprintln!("    {line}");
+                emit(None, format!("    {line}"));
             }
         }
     }
@@ -132,9 +142,9 @@ pub(crate) fn render_command(program: &str, args: &[String]) -> String {
     s
 }
 
-fn emit_stream(tag: &str, bytes: &[u8]) {
+fn emit_stream(emit: &mut Emit<'_>, tag: &str, bytes: &[u8]) {
     for line in String::from_utf8_lossy(bytes).lines() {
-        verbose::log(3, format!("    {tag}| {line}"));
+        emit(Some(3), format!("    {tag}| {line}"));
     }
 }
 
@@ -177,6 +187,52 @@ mod tests {
             stderr: Vec::new(),
             duration: std::time::Duration::from_millis(1),
         }
+    }
+
+    fn reported(results: &[TriggerResult], level: u8) -> Vec<(Option<u8>, String)> {
+        let mut out = Vec::new();
+        report_to(results, level, &mut |at, line| out.push((at, line)));
+        out
+    }
+
+    fn three() -> Vec<TriggerResult> {
+        let mut failed = result_with(ExecStatus::NonZero(1));
+        failed.stderr = b"e1\ne2\ne3\ne4\ne5\n".to_vec();
+        failed.stdout = b"o1\n".to_vec();
+        vec![
+            result_with(ExecStatus::Success),
+            result_with(ExecStatus::Skipped("no tool".into())),
+            failed,
+        ]
+    }
+
+    #[test]
+    fn quietly_only_a_failure_is_reported_with_its_stderr_tail() {
+        let lines: Vec<String> = reported(&three(), 0).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(lines, ["warning: trigger r failed: exit 1", "    e3", "    e4", "    e5"]);
+        let clean = [result_with(ExecStatus::Success), result_with(ExecStatus::Skipped("x".into()))];
+        assert!(reported(&clean, 0).is_empty());
+    }
+
+    #[test]
+    fn verbose_levels_add_a_line_per_rule_then_the_command_then_the_streams() {
+        let v1 = reported(&three(), 1);
+        assert_eq!(v1[0], (Some(1), "triggers: 2 ran, 1 failed, 1 skipped".to_string()));
+        assert_eq!(v1.len(), 4, "{v1:?}");
+        assert!(v1[3].1.starts_with("  exit 1 r ("), "{v1:?}");
+        assert!(v1.iter().all(|(at, l)| *at == Some(1) && !l.starts_with("warning")), "{v1:?}");
+
+        let mut depmod = result_with(ExecStatus::Success);
+        depmod.argv = vec!["/usr/bin/depmod".into(), "-a".into(), "6.1".into()];
+        let mut ldconfig = result_with(ExecStatus::Success);
+        ldconfig.rule_name = "ldconfig".into();
+        let v2: Vec<String> = reported(&[depmod, ldconfig], 2).into_iter().map(|(_, l)| l).collect();
+        assert!(v2.contains(&"    $ /usr/bin/depmod -a 6.1".to_string()), "{v2:?}");
+        assert!(v2.iter().any(|l| l.starts_with("    $ ") && l.contains("ldconfig")), "{v2:?}");
+
+        let v3 = reported(&three(), 3);
+        assert!(v3.contains(&(Some(3), "    out| o1".to_string())), "{v3:?}");
+        assert!(v3.contains(&(Some(3), "    err| e1".to_string())), "{v3:?}");
     }
 
     // A skipped rule names a tool this system does not have. Counting it
