@@ -232,3 +232,31 @@ there are no arbitrary `%post` scripts to un-run -- but "best-effort converge
 onto generation N" is the honest promise. Real atomic rollback is what slices
 and images are for; see `install.md` on FHS trading atomicity for
 compatibility.
+
+### The local transaction ledger
+
+Not built yet. `pkg-state` records what IS installed, never what WAS: its
+`plan.toml` journal is crash recovery only, carries no timestamp, outcome or
+digests, and is gone once the transaction settles. So "undo my last
+transaction" is unanswerable locally. Reverting a package is already
+expressible (`pkg_resolve::Goal::Converge`), but converging needs a point to
+converge onto, and after a commit nothing on the machine remembers which
+digests were installed an hour ago.
+
+Shape, when it is built:
+
+- Append-only, one bounded, prunable record per committed transaction: the
+  transaction id, wall-clock time, and the (id, digest) pairs on both sides
+  of every add, remove and replacement.
+- Digests, not N-V-Rs. Two repos can publish the same N-V-R with different
+  payloads, so an N-V-R does not identify what was installed.
+- Pruning sets how far back a local revert can reach, so retention is a
+  policy knob that must agree with the revert horizon above, not an
+  implementation detail.
+- It is not a rollback engine. The ledger answers what was installed;
+  deciding to go back is `pkg-cli`'s call and applying it is `pkg-install`'s,
+  through the same plan/apply path as any other transaction.
+
+Holds have the same gap: nothing persists one, so `pkg_resolve::Goal::Hold`
+has no durable source. Whether holds belong in the state root or in
+`/etc/pkg` beside the repo config is open.
