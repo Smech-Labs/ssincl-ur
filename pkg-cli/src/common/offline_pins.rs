@@ -254,11 +254,10 @@ pub fn sanitize(raw: &str) -> String {
 /// Wall-clock time as RFC3339 UTC. Informational only; a clock that refuses to
 /// format is not a reason to fail an export.
 pub fn now_utc() -> String {
-    use time::OffsetDateTime;
-    use time::format_description::well_known::Rfc3339;
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    sbom_core::rfc3339(secs)
 }
 
 #[cfg(test)]
