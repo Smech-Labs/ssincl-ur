@@ -792,18 +792,7 @@ impl<'a> Session<'a> {
         let mut out: Vec<&'a Manifest> = Vec::new();
         for (id, installed) in self.state.into_iter().flat_map(StateView::buckets) {
             for m in installed {
-                if self.is_removed(m) {
-                    continue;
-                }
-                let sel = Selected::from_manifest(m);
-                if self.chosen_contains(&sel) {
-                    continue;
-                }
-                if !m.multi_installable.enabled
-                    && self.chosen_for_id(id).any(|c| !c.multi_installable.enabled)
-                {
-                    // Single-installable replaced by a chosen non-multi
-                    // version of the same id: drop the initial entry.
+                if self.departs(id, m) || self.chosen_contains(&Selected::from_manifest(m)) {
                     continue;
                 }
                 out.push(m);
@@ -815,6 +804,19 @@ impl<'a> Session<'a> {
             }
         }
         out
+    }
+
+    /// An installed instance leaves the final set when it is removed, or
+    /// when a different chosen build of its single-installable id replaces
+    /// it.
+    fn departs(&self, id: &PackageId, m: &Manifest) -> bool {
+        if self.is_removed(m) {
+            return true;
+        }
+        !m.multi_installable.enabled
+            && self
+                .chosen_for_id(id)
+                .any(|c| !c.multi_installable.enabled && c.payload.sha256 != m.payload.sha256)
     }
 
     fn check_global_conflicts(&mut self) -> Result<(), ResolutionError> {
@@ -860,64 +862,48 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// Refuse a closure that takes away what a surviving installed package
+    /// requires, whether by removing its provider or by replacing it with
+    /// a build that no longer satisfies the require.
     fn check_dependents(&mut self) -> Result<(), ResolutionError> {
-        if self.explicit_remove.is_empty() {
+        let this = &*self;
+        let departing: Vec<&'a Manifest> = this
+            .state
+            .into_iter()
+            .flat_map(StateView::buckets)
+            .flat_map(|(id, installed)| installed.iter().filter(move |m| this.departs(id, m)))
+            .collect();
+        if departing.is_empty() {
             return Ok(());
         }
-        let initial_set: Vec<&Manifest> = self.initial_manifests().collect();
         let final_set = self.final_manifests();
+        let interp_keys: BTreeSet<&str> = final_set
+            .iter()
+            .flat_map(|m| m.deps.requires.keys())
+            .filter(|k| k.namespace.as_str() == "interp")
+            .map(|k| k.name.as_str())
+            .collect();
+        let departing = ProviderIndex::new(&departing, &interp_keys);
+        let remaining = ProviderIndex::new(&final_set, &interp_keys);
         for m in &final_set {
-            let dependent = PackageId::from_manifest(m);
             for (key, constraint_str) in &m.deps.requires {
                 let constraint = VersionConstraint::parse(constraint_str)?;
-                if requirement_satisfied(&final_set, key, &constraint) {
-                    continue;
-                }
-                // Pre-existing inconsistency: the requirement was already
-                // unsatisfied before any goal applied. Not this remove's
-                // fault; the input state is broken and the user has bigger
-                // problems than a refused remove.
-                if !requirement_satisfied(&initial_set, key, &constraint) {
-                    continue;
-                }
-                let Some(being_removed) = self.find_blame_in_removed(key, &constraint) else {
+                // A require nothing departing satisfied was either never
+                // satisfied or still is; neither is this closure's doing.
+                let Some(gone) = departing.find(key, &constraint) else {
                     continue;
                 };
+                if remaining.find(key, &constraint).is_some() {
+                    continue;
+                }
                 self.relax_or_fail(ResolutionError::DependentBlocksRemoval {
-                    being_removed,
-                    dependent: dependent.clone(),
+                    being_removed: PackageId::from_manifest(gone),
+                    dependent: PackageId::from_manifest(m),
                     requirement: format!("{} {}", key, constraint_str),
                 })?;
             }
         }
         Ok(())
-    }
-
-    fn find_blame_in_removed(
-        &self,
-        key: &Capability,
-        constraint: &VersionConstraint,
-    ) -> Option<PackageId> {
-        for sel in &self.explicit_remove {
-            let Some(m) = self
-                .installed_versions(&sel.id)
-                .into_iter()
-                .find(|m| m.payload.sha256 == sel.digest)
-            else {
-                continue;
-            };
-            if let Some((name, sub)) = parse_pkg_id(key) {
-                if sel.id.name == name
-                    && sel.id.subpkg == sub
-                    && constraint.matches(&m.package.version)
-                {
-                    return Some(sel.id.clone());
-                }
-            } else if provides(m, key, constraint) {
-                return Some(sel.id.clone());
-            }
-        }
-        None
     }
 
     fn into_closure(self) -> Closure {
@@ -1081,18 +1067,72 @@ fn interp_bindir(path: &str) -> bool {
     )
 }
 
-fn requirement_satisfied(
-    final_set: &[&Manifest],
-    key: &Capability,
-    constraint: &VersionConstraint,
-) -> bool {
-    if let Some((name, sub)) = parse_pkg_id(key) {
-        let needle = PackageId::new(name, sub);
-        return final_set
-            .iter()
-            .any(|m| PackageId::from_manifest(m) == needle && constraint.matches(&m.package.version));
+fn satisfies(m: &Manifest, key: &Capability, constraint: &VersionConstraint) -> bool {
+    match parse_pkg_id(key) {
+        Some((name, sub)) => {
+            m.package.name == name && m.package.subpkg == sub && constraint.matches(&m.package.version)
+        }
+        None => provides(m, key, constraint),
     }
-    final_set.iter().any(|m| provides(m, key, constraint))
+}
+
+/// The manifests of one set grouped by what they could satisfy, so the
+/// dependent check does not rescan the whole set for every require.
+struct ProviderIndex<'m> {
+    by_id: BTreeMap<(&'m str, &'m str), Vec<&'m Manifest>>,
+    by_cap: BTreeMap<&'m Capability, Vec<&'m Manifest>>,
+    by_interp: BTreeMap<&'m str, Vec<&'m Manifest>>,
+}
+
+impl<'m> ProviderIndex<'m> {
+    /// Only files named by `interp_keys` are indexed: every other shipped
+    /// path is irrelevant, and a system carries far more of them.
+    fn new(set: &[&'m Manifest], interp_keys: &BTreeSet<&str>) -> Self {
+        let mut idx = ProviderIndex {
+            by_id: BTreeMap::new(),
+            by_cap: BTreeMap::new(),
+            by_interp: BTreeMap::new(),
+        };
+        for &m in set {
+            idx.by_id
+                .entry((m.package.name.as_str(), m.package.subpkg.as_str()))
+                .or_default()
+                .push(m);
+            for cap in m.deps.provides.keys() {
+                idx.by_cap.entry(cap).or_default().push(m);
+            }
+            if interp_keys.is_empty() {
+                continue;
+            }
+            for f in &m.files {
+                if matches!(f, FileEntry::Directory(_)) {
+                    continue;
+                }
+                let path = f.path();
+                if interp_keys.contains(path) {
+                    idx.by_interp.entry(path).or_default().push(m);
+                }
+                let base = interp_basename(path);
+                if interp_bindir(path) && interp_keys.contains(base) {
+                    idx.by_interp.entry(base).or_default().push(m);
+                }
+            }
+        }
+        idx
+    }
+
+    fn find(&self, key: &Capability, constraint: &VersionConstraint) -> Option<&'m Manifest> {
+        let candidates = match parse_pkg_id(key) {
+            Some(id) => self.by_id.get(&id),
+            None if key.namespace.as_str() == "interp" => self.by_interp.get(key.name.as_str()),
+            None => self.by_cap.get(key),
+        };
+        candidates
+            .into_iter()
+            .flatten()
+            .copied()
+            .find(|m| satisfies(m, key, constraint))
+    }
 }
 
 /// Which refusal explains an unplaceable provider best: a hold is a

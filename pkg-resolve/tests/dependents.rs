@@ -1,7 +1,8 @@
 mod common;
 
 use common::{manifest, sel, simple};
-use pkg_resolve::{Goal, PackageId, RepoIndex, ResolutionError, Resolver, StateView};
+use pkg_format::{Capability, Manifest, ProvideAttrs};
+use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, ResolutionError, Resolver, StateView};
 
 #[test]
 fn direct_dependent_blocks_remove() {
@@ -227,4 +228,88 @@ fn install_does_not_trigger_dependent_check() {
         ))])
         .unwrap();
     assert_eq!(closure.install, vec![sel("hello", "bin", "1.0.0")]);
+}
+
+// Review 2026-09-28 F-4: replacing an installed build must re-check the
+// installed packages that are not part of the goal.
+
+fn upgrade_breaking_bar() -> (StateView, RepoIndex) {
+    let state = StateView::from_manifests([
+        simple("foo", "lib", "1"),
+        manifest("bar", "bin", "1", &[("foo/lib", "<2")], &[], &[], false),
+    ]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "lib", "2"));
+    (state, repo)
+}
+
+fn assert_bar_blocks_foo(err: &ResolutionError) {
+    match err {
+        ResolutionError::DependentBlocksRemoval { being_removed, dependent, .. } => {
+            assert_eq!(being_removed, &PackageId::new("foo", "lib"));
+            assert_eq!(dependent, &PackageId::new("bar", "bin"));
+        }
+        other => panic!("expected DependentBlocksRemoval, got {other:?}"),
+    }
+}
+
+#[test]
+fn scoped_converge_that_breaks_an_installed_dependent_is_refused() {
+    let (state, repo) = upgrade_breaking_bar();
+    let err = Resolver::from_both(&repo, &state)
+        .resolve(&[Goal::Converge(sel("foo", "lib", "2"))])
+        .unwrap_err();
+    assert_bar_blocks_foo(&err);
+}
+
+#[test]
+fn install_of_an_exact_version_that_breaks_a_dependent_is_refused() {
+    let (state, repo) = upgrade_breaking_bar();
+    let err = Resolver::from_both(&repo, &state)
+        .resolve(&[Goal::Install(PackageSpec::exact(PackageId::new("foo", "lib"), "2"))])
+        .unwrap_err();
+    assert_bar_blocks_foo(&err);
+}
+
+#[test]
+fn scoped_converge_that_drops_a_linked_soname_is_refused() {
+    let lib = |v: &str, so: &str| -> Manifest {
+        let mut m = simple("foo", "lib", v);
+        m.deps.provides.insert(Capability::soname(so), ProvideAttrs::default());
+        m
+    };
+    let mut bar = simple("bar", "bin", "1");
+    bar.deps.requires.insert(Capability::soname("libfoo.so.1"), String::new());
+    let state = StateView::from_manifests([lib("1", "libfoo.so.1"), bar]);
+    let mut repo = RepoIndex::new();
+    repo.insert(lib("2", "libfoo.so.2"));
+    let err = Resolver::from_both(&repo, &state)
+        .resolve(&[Goal::Converge(sel("foo", "lib", "2"))])
+        .unwrap_err();
+    assert_bar_blocks_foo(&err);
+}
+
+#[test]
+fn forced_scoped_converge_breaks_the_dependent_and_says_so() {
+    let (state, repo) = upgrade_breaking_bar();
+    let (closure, relaxed) = Resolver::from_both(&repo, &state)
+        .resolve_forced(&[Goal::Converge(sel("foo", "lib", "2"))])
+        .unwrap();
+    assert_eq!(closure.upgrade, vec![(sel("foo", "lib", "1"), sel("foo", "lib", "2"))]);
+    assert_eq!(relaxed.len(), 1, "{relaxed:?}");
+    assert_bar_blocks_foo(&relaxed[0]);
+}
+
+#[test]
+fn an_upgrade_the_dependent_still_accepts_is_not_refused() {
+    let state = StateView::from_manifests([
+        simple("foo", "lib", "1"),
+        manifest("bar", "bin", "1", &[("foo/lib", ">=1")], &[], &[], false),
+    ]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "lib", "2"));
+    let closure = Resolver::from_both(&repo, &state)
+        .resolve(&[Goal::Converge(sel("foo", "lib", "2"))])
+        .unwrap();
+    assert_eq!(closure.upgrade, vec![(sel("foo", "lib", "1"), sel("foo", "lib", "2"))]);
 }

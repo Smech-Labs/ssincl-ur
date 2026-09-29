@@ -11,7 +11,7 @@ mod common;
 use std::time::Instant;
 
 use common::{manifest, simple};
-use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver};
+use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver, Selected, StateView};
 
 const PACKAGES: usize = 10_000;
 const FEDORA_SCALE: usize = 70_000;
@@ -162,6 +162,47 @@ fn seventy_thousand_independent_installs_resolve_under_budget() {
         assert!(
             elapsed.as_millis() <= RESOLVE_BUDGET_MS,
             "70k independent-goal resolve took {:?} (release budget {RESOLVE_BUDGET_MS}ms)",
+            elapsed
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn converging_every_package_of_a_10k_chain_state_resolves_under_budget() {
+    // A whole-system `pkg upgrade`: every installed instance is replaced,
+    // so the dependent check weighs every require against every departing
+    // build. A per-require rescan of the set would be quadratic here.
+    let names: Vec<String> = (0..PACKAGES).map(|i| format!("pkg{i:05}")).collect();
+    let chain = |version: &str| -> Vec<pkg_format::Manifest> {
+        (0..PACKAGES)
+            .map(|i| {
+                let next = names.get(i + 1).map(|n| format!("{n}/bin"));
+                let requires: Vec<(&str, &str)> =
+                    next.as_deref().map(|k| vec![(k, ">=1.0.0")]).unwrap_or_default();
+                manifest(&names[i], "bin", version, &requires, &[], &[], false)
+            })
+            .collect()
+    };
+    let state = StateView::from_manifests(chain("1.0.0"));
+    let mut repo = RepoIndex::new();
+    let upgraded = chain("2.0.0");
+    let goals: Vec<Goal> = upgraded.iter().map(|m| Goal::Converge(Selected::from_manifest(m))).collect();
+    for m in upgraded {
+        repo.insert(m);
+    }
+
+    let resolver = Resolver::from_both(&repo, &state);
+    let start = Instant::now();
+    let closure = resolver.resolve(&goals).expect("resolves");
+    let elapsed = start.elapsed();
+
+    assert_eq!(closure.upgrade.len(), PACKAGES);
+    eprintln!("resolve(10k chain state, converge all): {elapsed:?}");
+    if !cfg!(debug_assertions) {
+        assert!(
+            elapsed.as_millis() <= RESOLVE_BUDGET_MS,
+            "10k converge-all resolve took {:?} (release budget {RESOLVE_BUDGET_MS}ms)",
             elapsed
         );
     }
