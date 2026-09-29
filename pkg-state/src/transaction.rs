@@ -228,7 +228,7 @@ impl<'a> Transaction<'a> {
 
         maybe_crash_at("after-plan-write");
 
-        let apply = (|| -> Result<(Vec<PackageId>, Vec<PackageId>), Error> {
+        let apply = (|| -> Result<(), Error> {
             let mut dirs_to_fsync: BTreeSet<PathBuf> = BTreeSet::new();
             let record = |dirs: &mut BTreeSet<PathBuf>, dir: PathBuf| {
                 if let Some(parent) = dir.parent() {
@@ -244,7 +244,6 @@ impl<'a> Transaction<'a> {
             // multi-installable variant. Renaming the directory carries
             // those off to backup/ with no plan entry naming them, and
             // the txn dir is deleted at the end of a successful commit.
-            let mut applied_removes = Vec::new();
             for id in self.removes.keys().chain(displaced.iter()) {
                 let rel = id.relative_path();
                 let target = installed.join(&rel);
@@ -255,9 +254,6 @@ impl<'a> Transaction<'a> {
                 fs::rename(&from, &to).map_err(|e| Error::io(&from, e))?;
                 record(&mut dirs_to_fsync, backup);
                 record(&mut dirs_to_fsync, prune_if_empty(&target));
-                if self.removes.contains_key(id) {
-                    applied_removes.push(id.clone());
-                }
             }
 
             maybe_crash_at("after-removes-before-adds");
@@ -269,7 +265,6 @@ impl<'a> Transaction<'a> {
             // under the target, which is exactly the prefix-subpkg and
             // variant case above; a file rename is still the atomic
             // replace the commit guarantee rests on.
-            let mut applied_adds = Vec::new();
             for id in self.adds.keys() {
                 let rel = id.relative_path();
                 let staged = self.txn_dir.join("add").join(&rel);
@@ -280,7 +275,6 @@ impl<'a> Transaction<'a> {
                 fs::rename(&from, &to).map_err(|e| Error::io(&to, e))?;
                 record(&mut dirs_to_fsync, staged);
                 record(&mut dirs_to_fsync, target);
-                applied_adds.push(id.clone());
             }
 
             // Without this, a successful commit can be lost on crash: the file
@@ -291,17 +285,14 @@ impl<'a> Transaction<'a> {
                 fsync_dir(dir)?;
             }
 
-            Ok((applied_removes, applied_adds))
+            Ok(())
         })();
 
         // Every failure above is before the applied marker.
-        let (applied_removes, applied_adds) = match apply {
-            Ok(v) => v,
-            Err(e) => {
-                self.roll_back_inline(&installed, &plan);
-                return Err(e);
-            }
-        };
+        if let Err(e) = apply {
+            self.roll_back_inline(&installed, &plan);
+            return Err(e);
+        }
 
         maybe_crash_at("after-fsync-before-marker");
 
@@ -329,13 +320,9 @@ impl<'a> Transaction<'a> {
 
         maybe_crash_at("after-marker");
 
-        let added: Vec<(PackageId, Manifest)> = self
-            .adds
-            .iter()
-            .filter(|(id, _)| applied_adds.contains(id))
-            .map(|(id, m)| (id.clone(), m.clone()))
-            .collect();
-        self.state.apply_committed(added, applied_removes);
+        let removed: Vec<PackageId> = self.removes.keys().cloned().collect();
+        let added: Vec<_> = std::mem::take(&mut self.adds).into_iter().collect();
+        self.state.apply_committed(added, removed);
 
         let _ = crate::state::retire_txn_dir(&self.txn_dir);
         Ok(())
