@@ -563,8 +563,19 @@ fn publish(
             payload_path: payload.clone(),
         })
         .collect();
-    let existing = std::fs::read(out.join(repo_server::PROVISIONAL_PINS_FILE)).ok();
-    let pins = pins_with(existing.as_deref(), &head.name, &head.version, head.release);
+    let pins_path = out.join(repo_server::PROVISIONAL_PINS_FILE);
+    let existing = match std::fs::read(&pins_path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => return Err(Error::Io { path: pins_path, source }),
+    };
+    let pins = pins_with(existing.as_deref(), &head.name, &head.version, head.release)
+        .map_err(|e| {
+            Error::Build(format!(
+                "{}: {e}; refusing to replace it, which would drop every other package's pin",
+                pins_path.display()
+            ))
+        })?;
     match repo.publish_layer(&items, Some(&pins), Some(&signer)) {
         Ok(PublishOutcome::Committed { .. }) | Ok(PublishOutcome::NoOp) => {}
         Ok(PublishOutcome::Rejected { reason }) => {
@@ -593,12 +604,18 @@ fn publish(
 /// The repo's pins with this build's N-V-R set. An explicit pin map replaces
 /// the published one wholesale, so everything else built into the repo
 /// earlier has to be carried over or it drops out of the current set.
-fn pins_with(existing: Option<&[u8]>, name: &str, version: &str, release: u32) -> PinSet {
-    let mut pins = existing
-        .and_then(crate::common::chain::parse_pins)
-        .unwrap_or_default();
+fn pins_with(
+    existing: Option<&[u8]>,
+    name: &str,
+    version: &str,
+    release: u32,
+) -> Result<PinSet, String> {
+    let mut pins = match existing {
+        Some(bytes) => crate::common::chain::parse_pins_strict(bytes)?,
+        None => Default::default(),
+    };
     pins.insert(name.to_string(), (version.to_string(), release));
-    PinSet {
+    Ok(PinSet {
         current: pins
             .into_iter()
             .map(|(n, (version, release))| {
@@ -612,7 +629,7 @@ fn pins_with(existing: Option<&[u8]>, name: &str, version: &str, release: u32) -
             })
             .collect(),
         ..Default::default()
-    }
+    })
 }
 
 fn report(ctx: &Ctx, out: &Path, arts: &[Artifact], public_key: &str) {
@@ -966,7 +983,7 @@ mod tests {
     #[test]
     fn pins_carry_earlier_builds_over_and_move_this_one() {
         let existing = br#"{"pins":{"m4":{"version":"1.4","release":2},"which":{"version":"2.25","release":8}}}"#;
-        let p = pins_with(Some(existing), "which", "2.25", 9);
+        let p = pins_with(Some(existing), "which", "2.25", 9).unwrap();
         assert_eq!(p.current.len(), 2);
         assert_eq!(
             p.current["m4"],
@@ -982,9 +999,21 @@ mod tests {
                 release: 9
             }
         );
-        let fresh = pins_with(None, "which", "2.25", 9);
+        let fresh = pins_with(None, "which", "2.25", 9).unwrap();
         assert_eq!(fresh.current.len(), 1);
         assert!(fresh.consumes.is_none());
+    }
+
+    #[test]
+    fn existing_pins_that_do_not_parse_are_refused_not_dropped() {
+        for bad in [
+            &b"garbage"[..],
+            br#"{"pins":{"m4":{"version":"1.4"}}}"#,
+            br#"{"pins":{"m4":{"version":"1.4","release":4294967297}}}"#,
+            br#"{"schema":1}"#,
+        ] {
+            assert!(pins_with(Some(bad), "which", "2.25", 9).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
     }
 
     #[test]

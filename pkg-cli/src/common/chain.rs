@@ -185,6 +185,29 @@ pub fn parse_pins(bytes: &[u8]) -> Option<Pins> {
     Some(out)
 }
 
+/// [`parse_pins`] as repo-server writes the file: an entry without a string
+/// version and a u32 release makes the whole file malformed.
+pub fn parse_pins_strict(bytes: &[u8]) -> Result<Pins, String> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let pins = doc
+        .get("pins")
+        .and_then(|p| p.as_object())
+        .ok_or("no \"pins\" object")?;
+    let mut out = Pins::new();
+    for (name, entry) in pins {
+        let version = entry.get("version").and_then(|x| x.as_str());
+        let release = entry
+            .get("release")
+            .and_then(|x| x.as_u64())
+            .and_then(|r| u32::try_from(r).ok());
+        let (Some(v), Some(r)) = (version, release) else {
+            return Err(format!("pin {name:?} lacks a version or a u32 release"));
+        };
+        out.insert(name.clone(), (v.to_string(), r));
+    }
+    Ok(out)
+}
+
 /// The repos this repo declares it sits on top of, if its pin file carries
 /// the edge. Repo names, highest-precedence-first is the caller's business.
 pub fn parse_consumes(bytes: &[u8]) -> Vec<String> {
