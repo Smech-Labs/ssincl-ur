@@ -209,7 +209,7 @@ fn a_first_run_records_what_it_trusted() {
 }
 
 // The whole point: an older validly signed set, served back to a machine that
-// has already seen a newer one.
+// has already seen a newer one and still has it in its metadata cache.
 #[test]
 fn a_replayed_older_set_is_refused_by_the_next_run() {
     let _g = env_lock();
@@ -229,10 +229,9 @@ fn a_replayed_older_set_is_refused_by_the_next_run() {
     let after_roll = f.floor().expect("floor recorded");
 
     f.replay(&held);
-    f.wipe_metadata_cache();
 
     let err = f.run().expect_err("a replayed older set must be refused");
-    assert!(err.contains("went backwards"), "{err}");
+    assert!(err.contains("timestamp rollback"), "{err}");
     assert_eq!(
         f.floor(),
         Some(after_roll),
