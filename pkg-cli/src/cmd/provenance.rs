@@ -35,6 +35,37 @@ struct VerifiedRecord {
     signed_by: String,
 }
 
+/// Record fields become cache paths and license-corpus file names, so a
+/// record naming `..` or an absolute path is refused before anything is
+/// fetched or written.
+fn validate_paths(record: &pkg_format::provenance::Record) -> Result<(), Error> {
+    let unsafe_field = |what: &str, v: &str| {
+        Err(prov(format!("record names an unsafe path component in {what}: {v:?}")))
+    };
+    for lr in &record.license_ref {
+        if !repo_layout::is_safe_path_component(&lr.spdx) {
+            return unsafe_field("license_ref.spdx", &lr.spdx);
+        }
+    }
+    for i in &record.input {
+        for (what, v) in [
+            ("input.repo", &i.repo),
+            ("input.name", &i.name),
+            ("input.version", &i.version),
+            ("input.arch", &i.arch),
+        ] {
+            if !repo_layout::is_safe_path_component(v) {
+                return unsafe_field(what, v);
+            }
+        }
+        let encoded = repo_layout::encode_subpkg_path(&i.subpkg);
+        if encoded.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+            return unsafe_field("input.subpkg", &i.subpkg);
+        }
+    }
+    Ok(())
+}
+
 fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord, Error> {
     // The target whose provenance we are anchoring on.
     let manifest = read_manifest(meta_path)?;
@@ -133,6 +164,8 @@ fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord,
         .map_err(|e| prov(format!("decode record signature: {e}")))?;
     pkg_sign::verify_bytes(&pubkey, &record.canonical_bytes(), &signature)
         .map_err(|e| prov(format!("record signature INVALID: {e}")))?;
+
+    validate_paths(&record)?;
 
     // 5. Output binding: the target pkg-meta must appear in the SIGNED
     // [[output]], by coordinate AND payload hash.
@@ -1336,6 +1369,9 @@ fn assemble_license_corpus(
             )));
         }
         let dest = dir.join(format!("{}.txt", lr.spdx));
+        if dest.parent() != Some(dir.as_path()) {
+            return Err(prov(format!("license_ref.spdx {:?} is not a file name", lr.spdx)));
+        }
         std::fs::write(&dest, &bytes).map_err(|source| Error::Io {
             path: dest,
             source,
@@ -1618,6 +1654,12 @@ impl Fetcher {
         let rel = path.strip_prefix(&self.tree_root).map_err(|_| {
             FetchError::Other(format!("path {} is outside the provenance cache root", path.display()))
         })?;
+        if !only_normal_components(rel) {
+            return Err(FetchError::Other(format!(
+                "path {} climbs out of the provenance cache root",
+                path.display()
+            )));
+        }
         let parts: Vec<String> = rel
             .components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -1770,12 +1812,22 @@ fn ensure_fetched(path: &Path) -> Result<(), Error> {
 /// `None` means "not read here, read it yourself": no fetcher, a path outside
 /// the cache tree, a name that is not a content address (a pkg-meta), or a
 /// blob that was just fetched.
+fn only_normal_components(rel: &Path) -> bool {
+    rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 fn ensure_fetched_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     FETCHER.with(|slot| {
         let borrow = slot.borrow();
         let Some(f) = borrow.as_ref().filter(|f| path.starts_with(&f.tree_root)) else {
             return Ok(None);
         };
+        if !path.strip_prefix(&f.tree_root).is_ok_and(only_normal_components) {
+            return Err(prov(format!(
+                "path {} climbs out of the provenance cache root",
+                path.display()
+            )));
+        }
         if path.exists() {
             match sha_named(path) {
                 Some(expected) => match std::fs::read(path) {
@@ -2592,6 +2644,66 @@ mod tests {
         let outside = tmp.path().join("work/scratch/file");
         let err = read(&outside).unwrap_err();
         assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn a_record_naming_an_unsafe_path_component_is_refused() {
+        type Poison = fn(&mut Record);
+        let cases: [(&str, Poison); 6] = [
+            ("license_ref.spdx", |r| {
+                r.license_ref.push(pkg_format::provenance::LicenseRef { spdx: "../x".into(), sha256: "0".repeat(64) })
+            }),
+            ("license_ref.spdx", |r| {
+                r.license_ref.push(pkg_format::provenance::LicenseRef { spdx: "/abs".into(), sha256: "0".repeat(64) })
+            }),
+            ("input.repo", |r| r.input[0].repo = "../..".into()),
+            ("input.name", |r| r.input[0].name = "a/b".into()),
+            ("input.subpkg", |r| r.input[0].subpkg = "lib/..".into()),
+            ("input.arch", |r| r.input[0].arch = String::new()),
+        ];
+        for (field, poison) in cases {
+            let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+            poison(&mut record);
+            let (pk, sk) = pkg_sign::generate();
+            let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
+            record.signature = Some(Signature {
+                algorithm: "ed25519".into(),
+                public_key: pkg_sign::encode_pubkey(&pk),
+                value: sig.to_hex(),
+            });
+            let blob = record.signed_bytes();
+            let record_sha = sha256_hex(&blob);
+            let bp = repo_layout::provenance_path(&root, &record_sha).unwrap();
+            std::fs::create_dir_all(bp.parent().unwrap()).unwrap();
+            std::fs::write(&bp, &blob).unwrap();
+            std::fs::write(
+                out_meta.with_file_name("provenance.toml"),
+                stub_bytes("job-x", &format!("sha256:{record_sha}")),
+            )
+            .unwrap();
+            let err = match load_verified_record(&root, &out_meta) {
+                Ok(_) => panic!("{field}: an unsafe record verified"),
+                Err(e) => e,
+            };
+            assert!(
+                matches!(&err, Error::Provenance(m) if m.contains("unsafe path component") && m.contains(field)),
+                "{field}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cache_path_climbing_out_of_the_tree_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree_root = tmp.path().join("cache");
+        let _guard = set_fetcher(Fetcher {
+            tree_root: tree_root.clone(),
+            base_url: "http://127.0.0.1:1/unused".into(),
+            repo_urls: BTreeMap::new(),
+        });
+        let err = ensure_fetched_bytes(&tree_root.join("../x")).unwrap_err();
+        assert!(matches!(&err, Error::Provenance(m) if m.contains("climbs out")), "{err:?}");
+        assert!(!tmp.path().join("x").exists());
     }
 
     /// Build + sign a record binding `out_meta`, pinning one source, write its
