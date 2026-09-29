@@ -605,20 +605,18 @@ impl<'a> Session<'a> {
 
     fn satisfy_one(&mut self, w: &DepWork) -> Result<(), ResolutionError> {
         let constraint = manifest_constraint(&w.requirer, &w.key.to_string(), &w.constraint)?;
-        if parse_pkg_id(&w.key).is_some() {
-            self.satisfy_pkg_id(w, &constraint)
-        } else {
-            self.satisfy_virtual(w, &constraint)
+        match parse_pkg_id(&w.key) {
+            Some((name, sub)) => self.satisfy_pkg_id(w, PackageId::new(name, sub), &constraint),
+            None => self.satisfy_virtual(w, &constraint),
         }
     }
 
     fn satisfy_pkg_id(
         &mut self,
         w: &DepWork,
+        id: PackageId,
         constraint: &VersionConstraint,
     ) -> Result<(), ResolutionError> {
-        let (name, sub) = parse_pkg_id(&w.key).expect("checked above");
-        let id = PackageId::new(name, sub);
         if self
             .chosen_for_id(&id)
             .any(|m| constraint.matches(&m.package.version))
