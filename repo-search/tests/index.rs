@@ -485,3 +485,59 @@ fn sweep_indexes_a_non_utf8_recipe() {
     q.kinds = vec![Kind::RecipeFlag];
     assert_eq!(search(&db, &q).unwrap().len(), 1);
 }
+
+#[test]
+fn symlinks_and_oversized_files_are_not_indexed() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let secret = dir.path().join("secret");
+    fs::write(&secret, "SECRETSEED\n").unwrap();
+
+    let root = dir.path().join("recipes");
+    write_recipe(
+        &root,
+        "p",
+        "[recipe]\nname = \"p\"\n[[patch]]\nfile = \"link.patch\"\n[[patch]]\nfile = \"big.patch\"\n",
+        &[("big.patch", "")],
+    );
+    let patches = root.join("local/recipes/p/patches");
+    symlink(&secret, patches.join("link.patch")).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(patches.join("big.patch"))
+        .unwrap()
+        .set_len((16 << 20) + 1)
+        .unwrap();
+    fs::create_dir_all(root.join("local/recipes/q")).unwrap();
+    symlink(&secret, root.join("local/recipes/q/recipe.toml")).unwrap();
+
+    let (_d, repo_root, _r) = fixture();
+    let linked = repo_root.join("pkgs/zz/main/1/1/x86_64");
+    fs::create_dir_all(&linked).unwrap();
+    symlink(&secret, linked.join("pkg-meta")).unwrap();
+
+    let db = open_in_memory().unwrap();
+    let s = sweep_recipes(&db, &root).unwrap();
+    assert_eq!((s.indexed, s.malformed), (1, 0));
+    assert_eq!(reconcile(&db, "stage0", &repo_root).unwrap().indexed, 2);
+    assert!(search(&db, &Query::new("SECRETSEED")).unwrap().is_empty());
+    let docs = documents_from_recipe(&root.join("local/recipes/p"), "k").unwrap();
+    assert!(docs.iter().all(|d| d.namespace.as_deref() != Some("body")));
+}
+
+#[test]
+fn an_unreadable_pkg_meta_is_counted_once() {
+    let (_d, repo_root, _r) = fixture();
+    let big = repo_root.join("pkgs/big/main/1/1/x86_64");
+    fs::create_dir_all(&big).unwrap();
+    fs::File::create(big.join("pkg-meta"))
+        .unwrap()
+        .set_len((64 << 20) + 1)
+        .unwrap();
+    let db = open_in_memory().unwrap();
+    let s = reconcile(&db, "stage0", &repo_root).unwrap();
+    assert_eq!((s.indexed, s.malformed), (2, 1));
+    let s = reconcile(&db, "stage0", &repo_root).unwrap();
+    assert_eq!((s.skipped, s.malformed), (3, 0));
+    assert!(index_target(&db, "stage0", &big.join("pkg-meta")).is_err());
+}

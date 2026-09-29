@@ -3,7 +3,7 @@
 //! re-host the writer role without a rewrite.
 
 use std::collections::HashSet;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -13,13 +13,19 @@ use crate::error::Error;
 use crate::model::{Document, SweepStats};
 use crate::{pkgmeta, recipe};
 
+const FILE_CAP: u64 = 64 << 20;
+pub(crate) const PATCH_CAP: u64 = 16 << 20;
+
 /// Re-index a single published target's pkg-meta. Called on publish. A no-op
 /// if the file's content hash is unchanged since the last index. The
 /// source_key (and UI back-link) is the pkg-meta path itself, which is exactly
 /// what [`reconcile`] reproduces from a filesystem walk, so the two paths
 /// agree on keys.
 pub fn index_target(db: &Connection, repo: &str, pkg_meta_path: &Path) -> Result<(), Error> {
-    let bytes = read(pkg_meta_path)?;
+    let bytes = read_indexed(pkg_meta_path, FILE_CAP)?.ok_or_else(|| Error::Unindexable {
+        path: pkg_meta_path.display().to_string(),
+        cap: FILE_CAP,
+    })?;
     let hash = sha256_hex(&bytes);
     let source_key = pkg_meta_path.to_string_lossy();
     if watermark(db, &source_key)? == Some(hash.clone()) {
@@ -62,8 +68,8 @@ fn sweep_recipes_inner(
         let source_key = toml_path.to_string_lossy().into_owned();
         seen.push(source_key.clone());
         let recipe_dir = toml_path.parent().unwrap_or(recipes_root);
-        let read_and_hash = read(&toml_path)
-            .and_then(|bytes| Ok((hash_recipe(recipe_dir, &bytes)?, bytes)));
+        let read_and_hash = read_indexed(&toml_path, FILE_CAP)
+            .and_then(|bytes| Ok((hash_recipe(recipe_dir, bytes.as_deref())?, bytes)));
         let (hash, bytes) = match read_and_hash {
             Ok(v) => v,
             Err(e) => {
@@ -80,12 +86,19 @@ fn sweep_recipes_inner(
             stats.skipped += 1;
             continue;
         }
-        match recipe::documents_from_bytes(recipe_dir, &toml_path, &bytes, &source_key) {
+        let docs = match &bytes {
+            Some(b) => recipe::documents_from_bytes(recipe_dir, &toml_path, b, &source_key),
+            None => Err(Error::Unindexable {
+                path: toml_path.display().to_string(),
+                cap: FILE_CAP,
+            }),
+        };
+        match docs {
             Ok(docs) => {
                 replace_source(db, &source_key, &docs, &hash)?;
                 stats.indexed += 1;
             }
-            Err(e @ Error::Recipe { .. }) => {
+            Err(e @ (Error::Recipe { .. } | Error::Unindexable { .. })) => {
                 // Watermarked empty, like a malformed pkg-meta: logged once,
                 // then skipped until the file changes. The TOML message quotes
                 // the offending line after its first, so keep only that.
@@ -141,23 +154,29 @@ fn reconcile_inner(
         let source_key = path.to_string_lossy().into_owned();
         seen.push(source_key.clone());
 
-        let bytes = read(&path)?;
-        let hash = sha256_hex(&bytes);
+        let bytes = read_indexed(&path, FILE_CAP)?;
+        let hash = gate_hash(bytes.as_deref());
         if !force && watermark(db, &source_key)? == Some(hash.clone()) {
             stats.skipped += 1;
             continue;
         }
-        let manifest = match pkg_format::parse(&bytes) {
+        let parsed = match &bytes {
+            Some(b) => pkg_format::parse(b).map_err(|source| Error::PkgMeta {
+                path: path.display().to_string(),
+                source,
+            }),
+            None => Err(Error::Unindexable {
+                path: path.display().to_string(),
+                cap: FILE_CAP,
+            }),
+        };
+        let manifest = match parsed {
             Ok(m) => m,
-            Err(source) => {
+            Err(err) => {
                 // A single malformed published artifact must not abort the
                 // whole repo reconcile, nor re-log every tick. Watermark this
                 // exact content (clearing any stale docs) so it is surfaced
                 // once, then skipped until the on-disk file changes.
-                let err = Error::PkgMeta {
-                    path: path.display().to_string(),
-                    source,
-                };
                 eprintln!("search-index: reconcile {repo}: skipping malformed {err}");
                 replace_source(db, &source_key, &[], &hash)?;
                 stats.malformed += 1;
@@ -290,26 +309,25 @@ fn watermark(db: &Connection, source_key: &str) -> Result<Option<String>, Error>
 
 /// Recipe watermark covers recipe.toml plus the body of each referenced patch,
 /// so a patch edit that leaves recipe.toml untouched is still detected.
-fn hash_recipe(recipe_dir: &Path, toml_bytes: &[u8]) -> Result<String, Error> {
+fn hash_recipe(recipe_dir: &Path, toml_bytes: Option<&[u8]>) -> Result<String, Error> {
+    let Some(toml_bytes) = toml_bytes else {
+        return Ok(gate_hash(None));
+    };
     let mut hasher = Sha256::new();
     hasher.update(toml_bytes);
     for file in patch_files(&String::from_utf8_lossy(toml_bytes)) {
         let Some(p) = recipe::patch_path(recipe_dir, &file) else {
             continue;
         };
-        match std::fs::read(&p) {
-            Ok(b) => {
+        match read_indexed(&p, PATCH_CAP) {
+            Ok(Some(b)) => {
                 hasher.update(b"\0patch\0");
                 hasher.update(file.as_bytes());
                 hasher.update(b);
             }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(Error::Io {
-                    path: p.display().to_string(),
-                    source,
-                });
-            }
+            Ok(None) => {}
+            Err(Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(hex::encode(hasher.finalize()))
@@ -342,23 +360,15 @@ fn find_files(root: &Path, filename: &str) -> Result<Vec<PathBuf>, Error> {
             // A root that does not exist yet yields an empty set, not an error
             // -- a fresh instance may have no repo or no recipes.
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(source) => {
-                return Err(Error::Io {
-                    path: dir.display().to_string(),
-                    source,
-                });
-            }
+            Err(e) => return Err(Error::io(&dir)(e)),
         };
         for entry in entries {
-            let entry = entry.map_err(|source| Error::Io {
-                path: dir.display().to_string(),
-                source,
-            })?;
+            let entry = entry.map_err(Error::io(&dir))?;
             let path = entry.path();
-            let ft = entry.file_type().map_err(|source| Error::Io {
-                path: path.display().to_string(),
-                source,
-            })?;
+            let ft = entry.file_type().map_err(Error::io(&path))?;
+            if ft.is_symlink() {
+                continue;
+            }
             if ft.is_dir() {
                 stack.push(path);
             } else if entry.file_name() == filename {
@@ -369,11 +379,26 @@ fn find_files(root: &Path, filename: &str) -> Result<Vec<PathBuf>, Error> {
     Ok(out)
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, Error> {
-    std::fs::read(path).map_err(|source| Error::Io {
-        path: path.display().to_string(),
-        source,
-    })
+/// Read a file the walk found, or None when it is not a regular file (a
+/// symlink, a fifo, a device) or is larger than `cap`: the swept trees are
+/// dispatch-owned, but a planted link must not index a secret or OOM the
+/// dispatcher.
+pub(crate) fn read_indexed(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, Error> {
+    let meta = std::fs::symlink_metadata(path).map_err(Error::io(path))?;
+    if !meta.file_type().is_file() || meta.len() > cap {
+        return Ok(None);
+    }
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(cap + 1).read_to_end(&mut buf))
+        .map_err(Error::io(path))?;
+    Ok((buf.len() as u64 <= cap).then_some(buf))
+}
+
+/// The watermark of a file [`read_indexed`] refused, so it is logged once and
+/// then skipped like any other unchanged source.
+fn gate_hash(bytes: Option<&[u8]>) -> String {
+    bytes.map_or_else(|| "unindexable".to_string(), sha256_hex)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

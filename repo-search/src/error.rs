@@ -23,6 +23,9 @@ pub enum Error {
         source: toml::de::Error,
     },
 
+    #[error("{path}: not a regular file of at most {cap} bytes")]
+    Unindexable { path: String, cap: u64 },
+
     #[error("empty query")]
     EmptyQuery,
 
@@ -31,4 +34,13 @@ pub enum Error {
 
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+}
+
+impl Error {
+    pub(crate) fn io(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+        move |source| Error::Io {
+            path: path.display().to_string(),
+            source,
+        }
+    }
 }

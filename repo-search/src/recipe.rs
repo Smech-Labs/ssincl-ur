@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::error::Error;
+use crate::index::{PATCH_CAP, read_indexed};
 use crate::model::{Document, Kind};
 
 /// Sections the generic walk skips because an explicit handler gives them a
@@ -63,10 +64,7 @@ struct PatchEntry {
 /// is the stable back-link (canonically the recipe.toml path).
 pub fn documents_from_recipe(recipe_dir: &Path, source_key: &str) -> Result<Vec<Document>, Error> {
     let toml_path = recipe_dir.join("recipe.toml");
-    let bytes = std::fs::read(&toml_path).map_err(|source| Error::Io {
-        path: toml_path.display().to_string(),
-        source,
-    })?;
+    let bytes = std::fs::read(&toml_path).map_err(Error::io(&toml_path))?;
     documents_from_bytes(recipe_dir, &toml_path, &bytes, source_key)
 }
 
@@ -123,20 +121,19 @@ pub(crate) fn documents_from_bytes(
         let Some(patch_path) = patch_path(recipe_dir, &p.file) else {
             continue;
         };
-        match std::fs::read(&patch_path) {
-            Ok(body) => {
+        match read_indexed(&patch_path, PATCH_CAP) {
+            Ok(Some(body)) => {
                 let body = String::from_utf8_lossy(&body).into_owned();
                 docs.push(base(Kind::Patch, Some("body".to_string()), body));
             }
+            Ok(None) => eprintln!(
+                "search-index: {}: patch body not indexed, not a regular file of at most {PATCH_CAP} bytes",
+                patch_path.display()
+            ),
             // A referenced-but-missing patch file is a recipe defect, not a
             // search-index error: index the name, skip the absent body.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(Error::Io {
-                    path: patch_path.display().to_string(),
-                    source,
-                });
-            }
+            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
 
