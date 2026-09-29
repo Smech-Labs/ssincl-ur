@@ -351,15 +351,19 @@ impl<'a> Session<'a> {
     }
 
     fn install_goal(&mut self, spec: &PackageSpec) -> Result<(), ResolutionError> {
-        for m in self.installed_versions(&spec.id) {
-            if spec.constraint.matches(&m.package.version) {
-                let sel = Selected::from_manifest(m);
-                if !self.chosen_contains(&sel) {
-                    self.choose_goal(sel, m)?;
-                    self.enqueue_requires(m);
-                }
-                return Ok(());
+        // highest, not first: state order is insert order
+        let best_installed = self
+            .installed_versions(&spec.id)
+            .iter()
+            .filter(|m| spec.constraint.matches(&m.package.version))
+            .max_by(|a, b| nvr_cmp(a, b));
+        if let Some(m) = best_installed {
+            let sel = Selected::from_manifest(m);
+            if !self.chosen_contains(&sel) {
+                self.choose_goal(sel, m)?;
+                self.enqueue_requires(m);
             }
+            return Ok(());
         }
         let candidate = self.pick_candidate(&spec.id, &spec.constraint)?;
         let installed = self.installed_versions(&spec.id);

@@ -315,3 +315,22 @@ fn dep_satisfaction_from_state_picks_highest_regardless_of_insert_order() {
         "closure must be invariant under state-insert ordering of multi-installable peers"
     );
 }
+
+#[test]
+fn an_install_goal_met_by_installed_instances_anchors_the_highest() {
+    // Found by the insertion-order proptest: install_goal took the first
+    // matching installed instance, so which instance's requires the walk
+    // followed depended on load order.
+    let mut old = multi("kernel", "bin", "6.1");
+    old.deps.requires.insert(pkg_format::Capability::package("ghost/bin"), String::new());
+    let new = multi("kernel", "bin", "6.5");
+    let goal = [Goal::Install(pkg_resolve::PackageSpec::any(PackageId::new("kernel", "bin")))];
+    let repo = RepoIndex::new();
+    for state in [
+        StateView::from_manifests([old.clone(), new.clone()]),
+        StateView::from_manifests([new.clone(), old.clone()]),
+    ] {
+        let closure = Resolver::from_both(&repo, &state).resolve(&goal).unwrap();
+        assert_eq!(closure, Default::default());
+    }
+}
