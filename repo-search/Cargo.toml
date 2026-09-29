@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "FTS5 search index over a host's packages and recipes: file paths, capabilities (provides/requires), source URLs, and recipe content (flags, patches), as kind-faceted documents. Library crate plus a thin CLI; the dispatcher is the single writer, dispatch-web and the CLI read. A derived cache, regenerable from on-disk artifacts. See docs/components/repo-search.md."
+description = "FTS5 search index over a host's packages and recipes: file paths, capabilities (provides/requires), source URLs, and recipe content (flags, patches), as kind-faceted documents. Library crate plus a thin CLI; the dispatcher writes it (as does an on-demand `repo-search reindex`), dispatch-web and the CLI read it. A derived cache, regenerable from on-disk artifacts. See docs/components/repo-search.md."
 
 [[bin]]
 name = "repo-search"
