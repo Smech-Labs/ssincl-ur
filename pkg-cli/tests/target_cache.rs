@@ -304,3 +304,32 @@ fn a_tampered_cache_entry_is_refused_and_dropped() {
         repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("index after repair");
     assert_eq!(idx.manifests().count(), 3);
 }
+
+#[test]
+fn reading_a_whole_manifest_does_not_fetch_current_json_again() {
+    let _g = env_lock();
+    let f = fixture();
+    set_cache_home(&f._tmp.path().join("cache"));
+    pkg_cli::common::forget_tuf_clients();
+
+    let heads =
+        repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Resolve).expect("index");
+    let cold = f.server.take_hits();
+    assert!(
+        cold.iter().any(|h| h.ends_with("current.json")),
+        "the index build fetches current.json: {cold:?}"
+    );
+
+    use pkg_install::ManifestSource;
+    let ctx = f.ctx();
+    let source =
+        pkg_cli::common::full_manifests::FullManifests::new(&ctx, &heads).expect("source");
+    let head = heads.manifests().next().expect("a head");
+    let sel = pkg_resolve::Selected::from_manifest(head);
+    assert!(source.full(&sel).is_some(), "whole manifest for {}", head.package.name);
+    let after = f.server.take_hits();
+    assert!(
+        !after.iter().any(|h| h.ends_with("current.json")),
+        "current.json is already in the target cache: {after:?}"
+    );
+}

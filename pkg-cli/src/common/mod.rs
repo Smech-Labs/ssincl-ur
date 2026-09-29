@@ -940,10 +940,7 @@ pub(crate) fn tuf_current(
     let view = client
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-    let current = client
-        .fetch_current(&view)
-        .map_err(|e| Error::Resolve(format!("fetch current.json: {e}")))?
-        .map(std::sync::Arc::new);
+    let current = current_map(&client, &view)?.map(std::sync::Arc::new);
     map.insert(key, current.clone());
     Ok(current)
 }
@@ -1393,6 +1390,22 @@ fn archived_of(
     Ok(out)
 }
 
+/// The bounded current set as one hash-pinned target, or None when the repo's
+/// producer predates the split. Through the content-addressed target cache, not
+/// `TufClient::fetch_current`, which streams 4.2 MiB from the network per call.
+fn current_map(
+    client: &pkg_fetch_blob::TufClient,
+    view: &pkg_fetch_blob::TufView,
+) -> Result<Option<pkg_fetch_blob::TargetMapView>, Error> {
+    let Some(target) = view.target(pkg_fetch_blob::CURRENT_TARGET_KEY) else {
+        return Ok(None);
+    };
+    let bytes = target_bytes_cached(client, pkg_fetch_blob::CURRENT_TARGET_KEY, target)?;
+    pkg_fetch_blob::parse_target_map(&bytes, pkg_fetch_blob::CURRENT_TARGET_KEY)
+        .map(Some)
+        .map_err(|e| Error::Resolve(format!("current.json: {e}")))
+}
+
 /// Build the [`RepoIndex`](pkg_resolve::RepoIndex) for a single remote TUF repo -- verbatim the logic
 /// the single-`--repo-url` path has always run.
 fn remote_index_one(
@@ -1409,26 +1422,7 @@ fn remote_index_one(
     let view = client
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-    // The bounded current set as one hash-pinned target, when the repo
-    // publishes it. A repo whose producer predates the split pins none and
-    // answers None, which is the fallback rather than a failure.
-    //
-    // Through the content-addressed target cache, not TufClient::fetch_current:
-    // that streams from the network every call, and this is 4.2 MiB against
-    // Common on a path every index build takes. Cached, it is fetched once per
-    // roll -- the same treatment the resolve index gets, and for the same
-    // reason.
-    let current = match view.target(pkg_fetch_blob::CURRENT_TARGET_KEY) {
-        Some(target) => {
-            let bytes =
-                target_bytes_cached(&client, pkg_fetch_blob::CURRENT_TARGET_KEY, target)?;
-            Some(
-                pkg_fetch_blob::parse_target_map(&bytes, pkg_fetch_blob::CURRENT_TARGET_KEY)
-                    .map_err(|e| Error::Resolve(format!("current.json: {e}")))?,
-            )
-        }
-        None => None,
-    };
+    let current = current_map(&client, &view)?;
     index_cached(
         &client,
         Enumeration::Current(&view, current.as_ref()),
