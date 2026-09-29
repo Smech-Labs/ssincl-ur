@@ -139,7 +139,7 @@ pub fn load(lookup: &Lookup, label: &str) -> Option<Hit> {
         let _ = std::fs::remove_file(&path);
         return None;
     };
-    touch(&path);
+    super::cache::touch(&path, path.metadata().and_then(|m| m.modified()).ok(), TTL);
     let n = entry.manifests.len();
     let size = super::units::bytes(bytes.len() as u64);
     let took = t.elapsed().as_secs_f64();
@@ -190,7 +190,7 @@ pub fn store<M: std::borrow::Borrow<Manifest>>(
     let bytes = index_codec::encode(&lookup.exact, tokens, skipped, manifests);
     let encoded = t.elapsed();
     let t = std::time::Instant::now();
-    if write_atomic(&path, &bytes).is_ok() {
+    if super::cache::write_unsynced(&path, &bytes).is_ok() {
         verbose::log(
             2,
             format!(
@@ -205,52 +205,13 @@ pub fn store<M: std::borrow::Borrow<Manifest>>(
     prune_if_due(&dir);
 }
 
-/// Write and rename, deliberately WITHOUT the fsync `repo_layout::atomic_write`
-/// does. The rename is what readers need -- nobody ever sees a partial file --
-/// and durability across a crash is worth nothing for a derived cache: the
-/// entry would simply be rebuilt. fsyncing 22 MiB cost more than the whole
-/// index build it was saving (1.87s cold against 0.59s uncached).
-///
-/// The tmp name carries the pid so two concurrent runs racing to populate the
-/// same entry each write their own and the later rename wins, rather than one
-/// truncating the other's file mid-write.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".tmp.{}", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
-fn touch(path: &Path) {
-    let now = std::time::SystemTime::now();
-    if let Ok(m) = path.metadata().and_then(|m| m.modified()) {
-        if now.duration_since(m).unwrap_or_default() < TTL / 2 {
-            return;
-        }
-    }
-    if let Ok(f) = std::fs::File::options().write(true).open(path) {
-        let _ = f.set_times(std::fs::FileTimes::new().set_modified(now));
-    }
-}
-
 /// Drop entries untouched for longer than [`TTL`], at most once per
 /// [`PRUNE_EVERY`]. Same stamp-file shape as the target cache, and the same
 /// reason: whoever runs `pkg` writes this, so whoever runs `pkg` collects it.
 fn prune_if_due(dir: &Path) {
-    let stamp = dir.join(".last-prune");
-    let now = std::time::SystemTime::now();
-    if let Ok(m) = stamp.metadata().and_then(|m| m.modified()) {
-        if now.duration_since(m).unwrap_or_default() < PRUNE_EVERY {
-            return;
-        }
-    }
-    if std::fs::write(&stamp, b"").is_err() {
+    let Some(now) = super::cache::claim_sweep(dir, PRUNE_EVERY) else {
         return;
-    }
+    };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };

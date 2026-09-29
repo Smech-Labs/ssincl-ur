@@ -114,20 +114,59 @@ pub const TARGET_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 
 /// saves.
 const TARGET_PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
-/// Mark `path` as used, so the sweep does not expire a manifest that is still
-/// current. Only writes when the entry is over halfway to expiry, so a warm
-/// run of 19,000 cached manifests normally issues no timestamp updates at
-/// all; best-effort, since a read-only cache is still a usable one.
-pub fn touch_target(path: &Path, modified: Option<std::time::SystemTime>) {
+/// Write and rename, deliberately WITHOUT the fsync `repo_layout::atomic_write`
+/// does. The rename is what readers need -- nobody ever sees a partial file --
+/// and durability across a crash is worth nothing for a derived cache: the
+/// entry would simply be rebuilt. fsyncing 22 MiB cost more than the whole
+/// index build it was saving (1.87s cold against 0.59s uncached).
+///
+/// The tmp name carries the pid so two concurrent runs racing to populate the
+/// same entry each write their own and the later rename wins.
+pub fn write_unsynced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp.{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Mark `path` as used, so a sweep does not expire an entry that is still
+/// wanted. Only writes when the entry is over halfway to `ttl`, so a warm run
+/// of 19,000 cached manifests normally issues no timestamp updates at all;
+/// best-effort, since a read-only cache is still a usable one.
+pub fn touch(path: &Path, modified: Option<std::time::SystemTime>, ttl: std::time::Duration) {
     let now = std::time::SystemTime::now();
     if let Some(m) = modified {
-        if now.duration_since(m).unwrap_or_default() < TARGET_TTL / 2 {
+        if now.duration_since(m).unwrap_or_default() < ttl / 2 {
             return;
         }
     }
     if let Ok(f) = std::fs::File::options().write(true).open(path) {
         let _ = f.set_times(std::fs::FileTimes::new().set_modified(now));
     }
+}
+
+/// Claim a sweep of `dir` if none ran within `every`, returning the time it
+/// was claimed at. The stamp is written before the walk so two pkg processes
+/// starting together do not both walk the tree.
+pub fn claim_sweep(dir: &Path, every: std::time::Duration) -> Option<std::time::SystemTime> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let stamp = dir.join(".last-prune");
+    let now = std::time::SystemTime::now();
+    if let Ok(m) = stamp.metadata().and_then(|m| m.modified()) {
+        if now.duration_since(m).unwrap_or_default() < every {
+            return None;
+        }
+    }
+    std::fs::write(&stamp, b"").ok()?;
+    Some(now)
 }
 
 /// Drop target-cache entries untouched for longer than [`TARGET_TTL`], at
@@ -140,22 +179,7 @@ pub fn touch_target(path: &Path, modified: Option<std::time::SystemTime>) {
 /// exists. A cache that cannot be swept (read-only, missing) is not an
 /// error -- there is nothing to collect.
 pub fn prune_targets_if_due(dir: &Path) -> Option<(usize, u64)> {
-    if !dir.is_dir() {
-        return None;
-    }
-    let stamp = dir.join(".last-prune");
-    let now = std::time::SystemTime::now();
-    if let Ok(m) = stamp.metadata().and_then(|m| m.modified()) {
-        if now.duration_since(m).unwrap_or_default() < TARGET_PRUNE_EVERY {
-            return None;
-        }
-    }
-    // Claim the sweep before doing it, so two pkg processes starting together
-    // do not both walk the tree.
-    if std::fs::write(&stamp, b"").is_err() {
-        return None;
-    }
-    Some(sweep_expired(dir, now, TARGET_TTL))
+    claim_sweep(dir, TARGET_PRUNE_EVERY).map(|now| sweep_expired(dir, now, TARGET_TTL))
 }
 
 /// Drop metadata-cache entries untouched for longer than [`TARGET_TTL`], at
@@ -173,20 +197,7 @@ pub fn prune_targets_if_due(dir: &Path) -> Option<(usize, u64)> {
 /// Entries are re-fetchable in one GET, so expiring a live one costs the
 /// same single request the target sweep's does.
 pub fn prune_metadata_if_due(dir: &Path) -> Option<(usize, u64)> {
-    if !dir.is_dir() {
-        return None;
-    }
-    let stamp = dir.join(".last-prune");
-    let now = std::time::SystemTime::now();
-    if let Ok(m) = stamp.metadata().and_then(|m| m.modified()) {
-        if now.duration_since(m).unwrap_or_default() < TARGET_PRUNE_EVERY {
-            return None;
-        }
-    }
-    if std::fs::write(&stamp, b"").is_err() {
-        return None;
-    }
-    Some(sweep_flat_expired(dir, now, TARGET_TTL))
+    claim_sweep(dir, TARGET_PRUNE_EVERY).map(|now| sweep_flat_expired(dir, now, TARGET_TTL))
 }
 
 /// The metadata sweep's walk: one flat directory, and the `.json` sidecar is
@@ -501,8 +512,8 @@ mod tests {
         let fresh = entry_at(dir, &"bb".repeat(32), std::time::SystemTime::now(), fresh_age);
 
         let meta = |p: &Path| p.metadata().unwrap().modified().ok();
-        touch_target(&aging, meta(&aging));
-        touch_target(&fresh, meta(&fresh));
+        touch(&aging, meta(&aging), TARGET_TTL);
+        touch(&fresh, meta(&fresh), TARGET_TTL);
 
         assert!(age_of(&aging) < std::time::Duration::from_secs(60), "the aging entry was renewed");
         assert!(
@@ -515,7 +526,7 @@ mod tests {
     fn touching_an_entry_with_no_known_mtime_still_renews_it() {
         let tmp = tempfile::tempdir().unwrap();
         let p = entry_at(tmp.path(), &"aa".repeat(32), std::time::SystemTime::now(), TARGET_TTL * 2);
-        touch_target(&p, None);
+        touch(&p, None, TARGET_TTL);
         assert!(age_of(&p) < std::time::Duration::from_secs(60));
     }
 }

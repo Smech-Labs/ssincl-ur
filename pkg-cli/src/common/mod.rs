@@ -1800,9 +1800,10 @@ fn target_bytes_cached(
         if let Ok(path) = repo_layout::data_path(&cache::targets_dir(), sha) {
             if let Ok(bytes) = std::fs::read(&path) {
                 if &hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)) == sha {
-                    cache::touch_target(
+                    cache::touch(
                         &path,
                         path.metadata().ok().and_then(|m| m.modified().ok()),
+                        cache::TARGET_TTL,
                     );
                     return Ok(bytes);
                 }
@@ -1818,10 +1819,7 @@ fn target_bytes_cached(
         .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
     if let Some(sha) = target.hashes.get("sha256") {
         if let Ok(path) = repo_layout::data_path(&cache::targets_dir(), sha) {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = repo_layout::atomic_write(&path, &bytes);
+            let _ = cache::write_unsynced(&path, &bytes);
         }
     }
     Ok(bytes)
@@ -1851,7 +1849,7 @@ fn ensure_cached(
             // "is it here" and "is it close enough to expiry to touch".
             if let Ok(meta) = path.metadata() {
                 if meta.is_file() {
-                    cache::touch_target(path, meta.modified().ok());
+                    cache::touch(path, meta.modified().ok(), cache::TARGET_TTL);
                     out.push(TargetBytes::Cached(path.clone(), sha.clone()));
                     steps.tick();
                     continue;
@@ -1874,7 +1872,7 @@ fn ensure_cached(
         // full HOME still has to run pkg -- so the bytes ride along in memory
         // instead. Normally nothing takes this branch and memory stays flat.
         out.push(match &sha {
-            Some((sha, path)) if store_target(path, &bytes).is_ok() => {
+            Some((sha, path)) if cache::write_unsynced(path, &bytes).is_ok() => {
                 TargetBytes::Cached(path.clone(), sha.clone())
             }
             _ => TargetBytes::Held(bytes),
@@ -1905,29 +1903,6 @@ fn cached_target(
     target_cache_path(enumeration, key, dir)
         .map(|(_, p)| p)
         .filter(|p| p.is_file())
-}
-
-/// Write `bytes` to its content-addressed path via a temporary in the same
-/// directory, so a reader never sees a half-written entry and two pkg
-/// processes racing on the same target both end up with the right file.
-fn store_target(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    std::fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("target"),
-        std::process::id()
-    ));
-    std::fs::write(&tmp, bytes)?;
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
 }
 
 /// Read, verify and parse each source, in `sources` order, across the same
