@@ -126,19 +126,29 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
-    apply_goals(
+    let mut plan_fields = JsonFields::new();
+    plan_fields.insert(
+        "orphaned".into(),
+        orphaned.iter().map(|id| id.to_string()).collect::<Vec<_>>().into(),
+    );
+    plan_fields.insert("held_roots".into(), held_roots.clone().into());
+    apply_goals_with(
         ctx,
         &repo_idx,
         &manifests,
         &*store,
         goals,
-        orphaned.len() + held_roots.len(),
-        args.dry_run,
-        args.force,
-        args.keep_staged,
-        // Online: the payloads cross a network, so pulling them concurrently
-        // before extraction is the whole point.
-        true,
+        &ApplyRun {
+            held: orphaned.len() + held_roots.len(),
+            dry_run: args.dry_run,
+            force: args.force,
+            keep_staged: args.keep_staged,
+            // Online: the payloads cross a network, so pulling them
+            // concurrently before extraction is the whole point.
+            prefetch: true,
+            plan_fields,
+            ..ApplyRun::default()
+        },
     )
 }
 
@@ -453,18 +463,12 @@ fn reclaim_installed(state_root: &std::path::Path) -> (usize, u64) {
 /// Packages no repo in the chain pins any more. They are held, not removed:
 /// no pin means no answer, and guessing one is how a system silently loses a
 /// package that merely moved between repos.
+/// Under --json these ride in the plan document instead.
 fn report_orphaned(orphaned: &[PackageId], json: bool) {
-    if orphaned.is_empty() {
+    if orphaned.is_empty() || json {
         return;
     }
     let names: Vec<String> = orphaned.iter().map(|id| id.to_string()).collect();
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({ "orphaned": names, "action": "held" })
-        );
-        return;
-    }
     println!(
         "held (no repo in the chain pins these): {}",
         names.join(", ")
@@ -474,11 +478,7 @@ fn report_orphaned(orphaned: &[PackageId], json: bool) {
 /// Selection roots a bare upgrade could not expand. Held like an orphan, and
 /// never a reason to stop: the rest of the roots still converge.
 fn report_held_roots(held: &[String], json: bool) {
-    if held.is_empty() {
-        return;
-    }
-    if json {
-        println!("{}", serde_json::json!({ "held_roots": held, "action": "held" }));
+    if held.is_empty() || json {
         return;
     }
     println!("held (selection roots the chain cannot answer): {}", held.join(", "));

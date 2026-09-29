@@ -483,10 +483,10 @@ fn a_subpkg_the_index_left_out_as_ambiguous_is_held_not_removed() {
         .flat_map(|r| r.as_array().unwrap())
         .collect();
     assert!(removes.is_empty(), "foo/bin must not be removed: {stdout}");
-    assert!(
-        docs.iter().any(|d| d["orphaned"].as_array().is_some_and(|o| o.iter().any(|n| n == "foo/bin"))),
-        "foo/bin must be reported held: {stdout}"
-    );
+    assert_eq!(docs.len(), 1, "a dry run is the plan document alone: {stdout}");
+    assert_eq!(docs[0]["kind"], "plan");
+    assert_eq!(docs[0]["orphaned"], serde_json::json!(["foo/bin"]), "{stdout}");
+    assert_eq!(docs[0]["held_roots"], serde_json::json!([]), "{stdout}");
 }
 
 /// A package upgraded to a build that gained a NEW runtime requires must pull

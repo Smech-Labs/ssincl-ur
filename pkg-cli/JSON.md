@@ -586,6 +586,22 @@ Note: stdout therefore contains two JSON documents back-to-back when an
 apply runs. Consumers should use a streaming parser or split on top-level
 braces. (Open question: pin to a single envelope. Tracked in STATUS notes.)
 
+`pkg upgrade` adds two fields to its plan document:
+
+```
+{
+  ...the plan fields above...,
+  "orphaned":   [ "<name>/<subpkg>", ... ],
+  "held_roots": [ "<root>", ... ]
+}
+```
+
+`orphaned` lists installed subpackages held because no repo in the chain
+pins their name, or because the repo that does left one of that name's
+manifests out of its index. `held_roots` lists selection roots the chain
+cannot expand. Both are held, never removed, and both are empty lists when
+there are none.
+
 ### `pkg upgrade --to <FILE>`
 
 The same two documents, with fields added and none changed, so a consumer of
