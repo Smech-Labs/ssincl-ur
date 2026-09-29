@@ -505,7 +505,8 @@ pub struct ProvRebuildArgs {
                 build tree. Defaults to a disk-backed per-user dir under \
                 $XDG_CACHE_HOME/pkg/rebuild (else ~/.cache/pkg/rebuild), removed \
                 on exit -- never /tmp, which is often a small tmpfs a full \
-                sysroot would overflow. Point it at a large mount for big builds."
+                sysroot would overflow. Point it at a large mount for big builds; \
+                a directory named here must be new, empty, or one pkg made."
     )]
     pub work: Option<PathBuf>,
 
@@ -1520,7 +1521,9 @@ pub struct BuildArgs {
         long,
         help = "Scratch dir for the sysroot, source cache and build tree. Defaults \
                 to $XDG_CACHE_HOME/pkg/build/<name>-<version>-<release> (else \
-                ~/.cache/pkg/build/...) -- never /tmp, which a sysroot would overflow."
+                ~/.cache/pkg/build/...) -- never /tmp, which a sysroot would overflow. \
+                Removed after a successful build unless --keep, so a directory named \
+                here must be new, empty, or one pkg made."
     )]
     pub work: Option<PathBuf>,
 

@@ -939,7 +939,10 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // Scratch layout: sysroot / cache / build all under one work dir, so
     // --keep or the temp cleanup is a single subtree.
     let work = match &args.work {
-        Some(w) => w.clone(),
+        Some(w) => {
+            super::build::claim_work_dir(w)?;
+            w.clone()
+        }
         None => default_work_dir(&record_sha),
     };
     let sysroot = work.join("sysroot");
@@ -1058,7 +1061,11 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     let report = assess(root, &record, &built.manifests);
 
     if !args.keep {
-        let _ = std::fs::remove_dir_all(&work);
+        // Through remove_tree: the sysroot holds 0555 dirs a plain
+        // remove_dir_all cannot empty as a non-root user.
+        if let Err(e) = super::build::remove_tree(&work) {
+            eprintln!("rebuild: could not remove scratch tree {}: {e}", work.display());
+        }
     } else {
         eprintln!("rebuild: kept scratch tree at {}", work.display());
     }

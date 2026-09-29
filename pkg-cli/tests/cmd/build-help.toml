@@ -39,7 +39,7 @@ Options:
           Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
 
       --work <WORK>
-          Scratch dir for the sysroot, source cache and build tree. Defaults to $XDG_CACHE_HOME/pkg/build/<name>-<version>-<release> (else ~/.cache/pkg/build/...) -- never /tmp, which a sysroot would overflow.
+          Scratch dir for the sysroot, source cache and build tree. Defaults to $XDG_CACHE_HOME/pkg/build/<name>-<version>-<release> (else ~/.cache/pkg/build/...) -- never /tmp, which a sysroot would overflow. Removed after a successful build unless --keep, so a directory named here must be new, empty, or one pkg made.
 
       --keep
           Keep the scratch dir after a successful build; a failed build always keeps it

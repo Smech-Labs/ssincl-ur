@@ -92,6 +92,9 @@ pub fn run(ctx: &Ctx, args: BuildArgs) -> Result<(), Error> {
             work.display()
         ),
     );
+    if args.work.is_some() {
+        claim_work_dir(&work)?;
+    }
 
     let result = build_in(ctx, &args, &tree, key, &work);
     if work.exists() {
@@ -655,6 +658,29 @@ fn report(ctx: &Ctx, out: &Path, arts: &[Artifact], public_key: &str) {
 /// Remove a scratch tree. A composed sysroot carries 0555 dirs
 /// (`/usr/include`) whose entries an unprivileged owner cannot unlink, so
 /// every dir is opened up first.
+const WORK_MARKER: &str = ".pkg-work";
+
+/// A `--work` the operator names is removed whole after a successful run, so
+/// it has to be pkg's: new, empty, or marked by an earlier run.
+pub(crate) fn claim_work_dir(work: &Path) -> Result<(), Error> {
+    let io = |source| Error::Io { path: work.to_path_buf(), source };
+    match std::fs::read_dir(work) {
+        Ok(mut entries) => {
+            if entries.next().is_some() && !work.join(WORK_MARKER).is_file() {
+                return Err(Error::InvalidArg(format!(
+                    "--work {} is not empty and was not made by pkg; it is removed after a \
+                     successful run, so name a new or empty directory",
+                    work.display()
+                )));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io(e)),
+    }
+    std::fs::create_dir_all(work).map_err(io)?;
+    std::fs::write(work.join(WORK_MARKER), b"").map_err(io)
+}
+
 pub(crate) fn remove_tree(dir: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() => {
@@ -685,6 +711,26 @@ fn make_writable(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_work_dir_must_be_new_empty_or_pkgs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fresh = tmp.path().join("fresh");
+        claim_work_dir(&fresh).unwrap();
+        assert!(fresh.join(WORK_MARKER).is_file());
+        claim_work_dir(&fresh).unwrap();
+
+        let project = tmp.path().join("proj");
+        std::fs::create_dir_all(project.join("build")).unwrap();
+        std::fs::write(project.join("recipe.toml"), b"keep").unwrap();
+        let err = claim_work_dir(&project).unwrap_err().to_string();
+        assert!(err.contains("not made by pkg"), "{err}");
+        assert!(project.join("build").is_dir() && !project.join(WORK_MARKER).exists());
+
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        claim_work_dir(&empty).unwrap();
+    }
     use pkg_format::{
         Deps, Drops, License, MultiInstallable, PackageHeader, PayloadRef, Signature,
     };
