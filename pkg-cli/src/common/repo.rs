@@ -220,18 +220,11 @@ pub fn pin_tier(repo_dir: &Path, provisional: bool) -> Result<Option<PathBuf>, E
 /// manifest anywhere in history fail every command, which is how a typo in a
 /// long-superseded ca-trust build took out the whole local path.
 fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<RepoIndex, Error> {
-    let lookup = published_key(repo_dir, pins_path, facet);
-    let reusable = match lookup.as_ref().and_then(|l| index_cache::load(l, "pins")) {
-        Some(index_cache::Hit::Whole(manifests, _)) => return Ok(index_of(manifests)),
-        Some(index_cache::Hit::Reusable(map)) => Some(map),
-        None => None,
-    };
-    let pins = read_pin_file(pins_path)?;
-
     // Flat dev layout (no pkgs/): no canonical paths to resolve against, and
     // such fixtures are tiny, so the walk-and-filter shape is fine there.
     let pkgs_root = repo_dir.join("pkgs");
     if !pkgs_root.is_dir() {
+        let pins = read_pin_file(pins_path)?;
         let full = load(repo_dir, facet)?;
         let mut idx = RepoIndex::new();
         for id in full.ids() {
@@ -247,50 +240,47 @@ fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<Rep
         return Ok(idx);
     }
 
-    let mut wanted = Vec::new();
-    for (name, (version, release)) in &pins {
-        // The pin file is unsigned local input, and each name becomes a path.
-        if !repo_layout::is_safe_path_component(name) {
-            return Err(Error::Manifest {
-                path: pins_path.to_path_buf(),
-                source: format!("pin names an unsafe package name {name:?}").into(),
-            });
-        }
-        let name_dir = pkgs_root.join(name);
-        if !name_dir.is_dir() {
-            continue;
-        }
-        for path in pkg_metas_under(&name_dir)? {
-            // The subpkg is variable-depth, so anchor version/release/arch off
-            // the pkg-meta leaf -- repo-layout owns that parse.
-            let Some(rel) = path.strip_prefix(repo_dir).ok().and_then(Path::to_str) else {
+    cached(repo_dir, pins_path, facet, "pins", || {
+        let pins = read_pin_file(pins_path)?;
+        let mut wanted = Vec::new();
+        for (name, (version, release)) in &pins {
+            // The pin file is unsigned local input, and each name becomes a path.
+            if !repo_layout::is_safe_path_component(name) {
+                return Err(Error::Manifest {
+                    path: pins_path.to_path_buf(),
+                    source: format!("pin names an unsafe package name {name:?}").into(),
+                });
+            }
+            let name_dir = pkgs_root.join(name);
+            if !name_dir.is_dir() {
                 continue;
-            };
-            let Some(t) = repo_layout::parse_pkgs_target_key(rel) else {
-                continue;
-            };
-            if t.version == *version && t.release == release.to_string() {
-                wanted.push(path);
+            }
+            for path in pkg_metas_under(&name_dir)? {
+                // The subpkg is variable-depth, so anchor version/release/arch off
+                // the pkg-meta leaf -- repo-layout owns that parse.
+                let Some(rel) = path.strip_prefix(repo_dir).ok().and_then(Path::to_str) else {
+                    continue;
+                };
+                let Some(t) = repo_layout::parse_pkgs_target_key(rel) else {
+                    continue;
+                };
+                if t.version == *version && t.release == release.to_string() {
+                    wanted.push(path);
+                }
             }
         }
-    }
-    // Worth its own line: on a cache miss the walk is about half the build,
-    // and it is the half a hit skips entirely.
-    crate::common::verbose::log(
-        2,
-        format!(
-            "pins {}: {} current manifest(s) selected",
-            repo_dir.display(),
-            wanted.len()
-        ),
-    );
-    let (tokens, manifests) = read_or_reuse(&wanted, facet, reusable, "pins")?;
-    if manifests.len() >= index_cache::MIN_MANIFESTS {
-        if let Some(lookup) = lookup {
-            index_cache::store(&lookup, &tokens, &[], &manifests, "pins");
-        }
-    }
-    Ok(index_of(manifests))
+        // Worth its own line: on a cache miss the walk is about half the build,
+        // and it is the half a hit skips entirely.
+        crate::common::verbose::log(
+            2,
+            format!(
+                "pins {}: {} current manifest(s) selected",
+                repo_dir.display(),
+                wanted.len()
+            ),
+        );
+        Ok(wanted)
+    })
 }
 
 fn read_pin_file(pins_path: &Path) -> Result<BTreeMap<String, (String, u32)>, Error> {
@@ -352,15 +342,11 @@ fn pkg_metas_under(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 /// missing from disk is a repo inconsistency and errors loudly rather than
 /// being skipped.
 fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<RepoIndex, Error> {
-    let lookup = published_key(repo_dir, targets_path, facet);
-    let reusable = match lookup
-        .as_ref()
-        .and_then(|l| index_cache::load(l, "targets"))
-    {
-        Some(index_cache::Hit::Whole(manifests, _)) => return Ok(index_of(manifests)),
-        Some(index_cache::Hit::Reusable(map)) => Some(map),
-        None => None,
-    };
+    cached(repo_dir, targets_path, facet, "targets", || select_pointer(repo_dir, targets_path))
+}
+
+/// The pkg-meta paths the signed pointer names as current.
+fn select_pointer(repo_dir: &Path, targets_path: &Path) -> Result<Vec<PathBuf>, Error> {
     #[derive(serde::Deserialize)]
     struct Envelope {
         signed: pkg_tuf::Targets,
@@ -388,18 +374,41 @@ fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<Re
             source: Box::new(e),
         }
     })?;
-    let wanted: Vec<PathBuf> = current
+    Ok(current
         .keys()
         .filter(|k| pkg_tuf::is_pkg_meta_key(k))
         .map(|k| repo_dir.join(k))
-        .collect();
-    let (tokens, manifests) = read_or_reuse(&wanted, facet, reusable, "targets")?;
+        .collect())
+}
+
+/// The index of the manifests a pointer names, through the index cache. A
+/// whole hit never calls `select`; otherwise its paths are parsed, reusing
+/// what the cache still holds, and stored when the set is worth caching.
+fn cached(
+    repo_dir: &Path,
+    pointer: &Path,
+    facet: Facet,
+    label: &str,
+    select: impl FnOnce() -> Result<Vec<PathBuf>, Error>,
+) -> Result<RepoIndex, Error> {
+    let lookup = published_key(repo_dir, pointer, facet);
+    let reusable = match lookup.as_ref().and_then(|l| index_cache::load(l, label)) {
+        Some(index_cache::Hit::Whole(manifests, _)) => {
+            return Ok(RepoIndex::from_manifests(manifests))
+        }
+        Some(index_cache::Hit::Reusable(map)) => Some(map),
+        None => None,
+    };
+    let wanted = select()?;
+    let (tokens, manifests) = read_or_reuse(&wanted, facet, reusable, label)?;
     if manifests.len() >= index_cache::MIN_MANIFESTS {
         if let Some(lookup) = lookup {
-            index_cache::store(&lookup, &tokens, &[], &manifests, "targets");
+            index_cache::store(&lookup, &tokens, &[], &manifests, label);
         }
     }
-    Ok(index_of(manifests))
+    // Insertion order is preserved by the cache encoding, so a hit
+    // reproduces the candidate ordering the parse produced.
+    Ok(RepoIndex::from_manifests(manifests))
 }
 
 fn load_flat(dir: &Path, idx: &mut RepoIndex, facet: Facet) -> Result<(), Error> {
@@ -601,16 +610,6 @@ fn read_or_reuse(
         }
     }
     Ok((tokens, out))
-}
-
-/// Rebuild an index from a cache hit. Insertion order is preserved by the
-/// encoding, so this reproduces the candidate ordering the parse produced.
-fn index_of(manifests: Vec<Manifest>) -> RepoIndex {
-    let mut idx = RepoIndex::new();
-    for m in manifests {
-        idx.insert(m);
-    }
-    idx
 }
 
 /// Manifest count below which parsing stays on the calling thread.
