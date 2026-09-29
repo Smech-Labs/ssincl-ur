@@ -345,13 +345,19 @@ pub enum SyscallProfile {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetMode {
-    /// No network namespace; deny all socket() calls via seccomp.
+    /// Own network namespace with no interface up, loopback included.
+    /// socket() and connect() stay allowed: the netns scopes AF_INET and
+    /// abstract AF_UNIX sockets, but pathname AF_UNIX sockets resolve
+    /// through the filesystem. A pivoted sandbox (`work_dir`) sees none of
+    /// the host's; a no-pivot one gets an empty `/run` and still reaches
+    /// sockets elsewhere in the host tree, such as `/tmp`.
     #[default]
     None,
-    /// Own network namespace with only `lo` brought up.
+    /// Own network namespace with only `lo` brought up. Pathname sockets
+    /// as for `None`.
     Loopback,
-    /// Inherit host network. Reproducibility CI flags packages that
-    /// build with this enabled.
+    /// Inherit host network, and in a no-pivot sandbox the host's `/run`.
+    /// Reproducibility CI flags packages that build with this enabled.
     Full,
 }
 

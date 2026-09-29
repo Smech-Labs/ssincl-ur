@@ -437,6 +437,31 @@ fn a_shell_still_forks_and_reaps_children_under_the_clone_filter() {
 }
 
 #[cfg(target_arch = "x86_64")]
+#[test]
+fn a_no_pivot_sandbox_cannot_reach_host_sockets_under_run() {
+    // Landlock V3 does not mediate connect(2) and an empty netns scopes only
+    // AF_INET and abstract sockets, so a no-pivot sandbox reached the
+    // session bus under /run/user/<uid> and authenticated to it.
+    skip_unless_userns!();
+    let runtime = std::path::PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+    if !runtime.is_dir() {
+        eprintln!("skipping: no {} on this host", runtime.display());
+        return;
+    }
+    let sock = runtime.join(format!("pkg-sandbox-escape-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock);
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let mut spec = build_spec();
+    spec.fs_allow.push(FsRule::new(std::path::Path::new(probe).parent().unwrap(), FsAccess::RX));
+    let o = spawn_command(spec, Command::new(probe).arg("connect-unix").arg(sock.to_str().unwrap()));
+    drop(listener);
+    let _ = std::fs::remove_file(&sock);
+    let out = String::from_utf8_lossy(&o.unwrap().stdout).into_owned();
+    assert!(out.contains(&format!("connect errno={}", libc::ENOENT)), "{out:?}");
+}
+
+#[cfg(target_arch = "x86_64")]
 fn probe_dangerous_syscall_must_die(name: &str) {
     if !common::userns_available() {
         eprintln!("skipping {name}: unprivileged userns not available");

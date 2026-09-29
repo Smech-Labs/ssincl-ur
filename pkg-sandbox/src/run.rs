@@ -210,6 +210,11 @@ where
         Some(root) => build_sysroot_mounts(root, spec.sysroot_binds.as_deref()),
         None => Vec::new(),
     };
+    let run_masks = if spec.work_dir.is_none() && spec.net != NetMode::Full {
+        run_masks(&mounts)
+    } else {
+        Vec::new()
+    };
 
     // When work_dir is set, the child pivot_roots into a tmpfs
     // root we build inside its namespace. The scratch tempdir
@@ -295,6 +300,7 @@ where
         net: spec.net,
         hostname: spec.hostname.as_ref().map(|h| h.as_bytes().to_vec()),
         mounts,
+        run_masks,
         pivot,
         cwd_after_pivot,
         landlock: landlock_plan,
@@ -890,6 +896,25 @@ fn build_sysroot_mounts(sysroot: &Path, subs: Option<&[String]>) -> Vec<MountSpe
     out
 }
 
+/// Where a no-pivot sandbox gets an empty tmpfs instead of the host's
+/// directory. Landlock V3 does not mediate connect(2) and a netns scopes
+/// only abstract sockets, so the host's pathname sockets under /run (the
+/// session and system bus, systemd, container engines) would be reachable.
+/// A sysroot bind of `run` or `var` already replaces that view, so those
+/// are left alone; a sysroot without `run/` gets the mask.
+fn run_masks(mounts: &[MountSpec]) -> Vec<Vec<u8>> {
+    let bound = |target: &[u8]| mounts.iter().any(|m| m.target == target);
+    let mut out = Vec::new();
+    if !bound(b"/run\0") && Path::new("/run").is_dir() {
+        out.push(b"/run\0".to_vec());
+    }
+    let var_run_is_dir = std::fs::symlink_metadata("/var/run").is_ok_and(|m| m.is_dir());
+    if !bound(b"/var\0") && var_run_is_dir {
+        out.push(b"/var/run\0".to_vec());
+    }
+    out
+}
+
 /// Runs in the child after fork, before exec. Async-signal-safe context:
 /// no allocations, only libc syscalls and reads from pre-allocated bytes.
 /// Unshare a UTS namespace and set a canonical nodename + empty NIS
@@ -1021,6 +1046,8 @@ struct ChildSetup {
     /// Raw bytes, no NUL: sethostname takes an explicit length.
     hostname: Option<Vec<u8>>,
     mounts: Vec<MountSpec>,
+    /// Empty tmpfs mounts over host /run (see `run_masks`).
+    run_masks: Vec<Vec<u8>>,
     pivot: Option<PivotRootSpec>,
     /// The working directory in the post-pivot view, which does not exist
     /// on the host, so it is entered here rather than through std.
@@ -1115,6 +1142,18 @@ unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
                     null_ptr,
                     libc::MS_BIND | libc::MS_REC,
                     std::ptr::null(),
+                ) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            for target in &c.run_masks {
+                if libc::mount(
+                    c"tmpfs".as_ptr(),
+                    target.as_ptr() as *const libc::c_char,
+                    c"tmpfs".as_ptr(),
+                    libc::MS_NOSUID | libc::MS_NODEV,
+                    c"mode=0755".as_ptr() as *const libc::c_void,
                 ) != 0
                 {
                     return Err(std::io::Error::last_os_error());
@@ -1635,5 +1674,16 @@ mod helper_tests {
     fn parent_pid_matches_getppid() {
         let me = unsafe { libc::getpid() };
         assert_eq!(parent_pid(me), Some(unsafe { libc::getppid() }));
+    }
+
+    #[test]
+    fn run_is_masked_unless_a_sysroot_bind_covers_it() {
+        let bind = |t: &str| MountSpec { source: b"/x\0".to_vec(), target: format!("{t}\0").into_bytes() };
+        let masks = |m: &[MountSpec]| -> Vec<String> {
+            run_masks(m).iter().map(|t| String::from_utf8_lossy(&t[..t.len() - 1]).into_owned()).collect()
+        };
+        assert!(masks(&[]).contains(&"/run".to_string()));
+        assert!(!masks(&[bind("/usr"), bind("/run")]).contains(&"/run".to_string()));
+        assert!(!masks(&[bind("/var")]).contains(&"/var/run".to_string()));
     }
 }

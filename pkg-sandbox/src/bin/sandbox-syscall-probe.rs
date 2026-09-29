@@ -94,6 +94,18 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
 
+    if syscall == "connect-unix" {
+        let Some(path) = std::env::args().nth(2) else {
+            let _ = writeln!(std::io::stderr(), "usage: sandbox-syscall-probe connect-unix <path>");
+            return std::process::ExitCode::from(2);
+        };
+        match std::os::unix::net::UnixStream::connect(&path) {
+            Ok(_) => println!("connect ok"),
+            Err(e) => println!("connect errno={}", e.raw_os_error().unwrap_or(0)),
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+
     let nr: libc::c_long = match syscall.as_str() {
         "kexec_load" => libc::SYS_kexec_load,
         "reboot" => libc::SYS_reboot,
