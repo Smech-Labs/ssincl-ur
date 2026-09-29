@@ -1083,6 +1083,13 @@ pub struct ComposeArgs {
     /// The explicit per-backend form. Mutually exclusive with --composition.
     #[command(subcommand)]
     pub backend: Option<ComposeBackend>,
+    #[command(flatten)]
+    pub reports: ArtifactReports,
+}
+
+/// The sidecar documents a compose can write beside its artifact.
+#[derive(Args, Debug, Clone, Default)]
+pub struct ArtifactReports {
     #[arg(
         long,
         value_name = "FORMAT",
@@ -1103,6 +1110,17 @@ pub struct ComposeArgs {
                 inside the image, at the paths the report names."
     )]
     pub licenses: bool,
+}
+
+/// What a per-backend compose is built from.
+#[derive(Args, Debug, Clone)]
+pub struct ComposeInputs {
+    #[arg(long = "closure", required = true, help = "Package specs to compose from: a bare name, name/subpkg, or +set. No version pins -- an artifact is built from the repo's current set")]
+    pub closure: Vec<String>,
+    #[arg(long, required = true, help = "Hex-encoded Ed25519 public key to trust (repeatable)")]
+    pub trust_key: Vec<String>,
+    #[arg(long, help = "Compute plan only; do not write")]
+    pub dry_run: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1121,103 +1139,37 @@ pub enum ComposeBackend {
 pub struct ComposeRootArgs {
     #[arg(long, required = true, help = "Target root directory to materialize the closure into")]
     pub output: PathBuf,
-    #[arg(long = "closure", required = true, help = "Package specs to compose from: a bare name, name/subpkg, or +set. No version pins -- an artifact is built from the repo's current set")]
-    pub closure: Vec<String>,
-    #[arg(long, required = true, help = "Hex-encoded Ed25519 public key to trust (repeatable)")]
-    pub trust_key: Vec<String>,
+    #[command(flatten)]
+    pub inputs: ComposeInputs,
     #[arg(
         long = "state-dir",
         help = "Directory for the pkg-state DB (default: <output>/var/lib/pkg, the same path a live system uses, keeping the root self-contained)"
     )]
     pub state_dir: Option<PathBuf>,
-    #[arg(long, help = "Compute plan only; do not write")]
-    pub dry_run: bool,
-    #[arg(
-        long,
-        value_name = "FORMAT",
-        value_delimiter = ',',
-        help = "Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, \
-                or both. The component list is the resolved closure, not a \
-                scan of the produced tree, and the document reproduces with \
-                the artifact."
-    )]
-    pub sbom: Vec<String>,
-    #[arg(
-        long,
-        help = "Also write a licence report beside the artifact. The SBOM \
-                already states every declared expression; this is the detail \
-                that does not fit one -- which file in each package the \
-                scanner matched and as what, and how much of the closure \
-                could not be identified. Licence text is not carried: it is \
-                inside the image, at the paths the report names."
-    )]
-    pub licenses: bool,
+    #[command(flatten)]
+    pub reports: ArtifactReports,
 }
 
 #[derive(Args, Debug)]
 pub struct ComposeSliceArgs {
     #[arg(long, required = true)]
     pub output: PathBuf,
-    #[arg(long = "closure", required = true, help = "Package specs to compose from: a bare name, name/subpkg, or +set. No version pins -- an artifact is built from the repo's current set")]
-    pub closure: Vec<String>,
-    #[arg(long, required = true, help = "Hex-encoded Ed25519 public key to trust (repeatable)")]
-    pub trust_key: Vec<String>,
-    #[arg(long, help = "Compute plan only; do not write")]
-    pub dry_run: bool,
-    #[arg(
-        long,
-        value_name = "FORMAT",
-        value_delimiter = ',',
-        help = "Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, \
-                or both. The component list is the resolved closure, not a \
-                scan of the produced tree, and the document reproduces with \
-                the artifact."
-    )]
-    pub sbom: Vec<String>,
-    #[arg(
-        long,
-        help = "Also write a licence report beside the artifact. The SBOM \
-                already states every declared expression; this is the detail \
-                that does not fit one -- which file in each package the \
-                scanner matched and as what, and how much of the closure \
-                could not be identified. Licence text is not carried: it is \
-                inside the image, at the paths the report names."
-    )]
-    pub licenses: bool,
+    #[command(flatten)]
+    pub inputs: ComposeInputs,
+    #[command(flatten)]
+    pub reports: ArtifactReports,
 }
 
 #[derive(Args, Debug)]
 pub struct ComposeOciArgs {
     #[arg(long, required = true)]
     pub output: PathBuf,
-    #[arg(long = "closure", required = true)]
-    pub closure: Vec<String>,
-    #[arg(long, required = true)]
-    pub trust_key: Vec<String>,
+    #[command(flatten)]
+    pub inputs: ComposeInputs,
     #[arg(long, value_enum, default_value_t = OciLayout::Merged, help = "Layer layout")]
     pub layout: OciLayout,
-    #[arg(long)]
-    pub dry_run: bool,
-    #[arg(
-        long,
-        value_name = "FORMAT",
-        value_delimiter = ',',
-        help = "Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, \
-                or both. The component list is the resolved closure, not a \
-                scan of the produced tree, and the document reproduces with \
-                the artifact."
-    )]
-    pub sbom: Vec<String>,
-    #[arg(
-        long,
-        help = "Also write a licence report beside the artifact. The SBOM \
-                already states every declared expression; this is the detail \
-                that does not fit one -- which file in each package the \
-                scanner matched and as what, and how much of the closure \
-                could not be identified. Licence text is not carried: it is \
-                inside the image, at the paths the report names."
-    )]
-    pub licenses: bool,
+    #[command(flatten)]
+    pub reports: ArtifactReports,
 }
 
 #[derive(Args, Debug)]
@@ -1233,34 +1185,12 @@ pub struct ComposeImageArgs {
                 `pkg compose --help`."
     )]
     pub target: Option<PathBuf>,
-    #[arg(long = "closure", required = true)]
-    pub closure: Vec<String>,
-    #[arg(long, required = true)]
-    pub trust_key: Vec<String>,
+    #[command(flatten)]
+    pub inputs: ComposeInputs,
     #[arg(long, help = "Write --target even though it is not an empty whole disk")]
     pub force: bool,
-    #[arg(long)]
-    pub dry_run: bool,
-    #[arg(
-        long,
-        value_name = "FORMAT",
-        value_delimiter = ',',
-        help = "Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, \
-                or both. The component list is the resolved closure, not a \
-                scan of the produced tree, and the document reproduces with \
-                the artifact."
-    )]
-    pub sbom: Vec<String>,
-    #[arg(
-        long,
-        help = "Also write a licence report beside the artifact. The SBOM \
-                already states every declared expression; this is the detail \
-                that does not fit one -- which file in each package the \
-                scanner matched and as what, and how much of the closure \
-                could not be identified. Licence text is not carried: it is \
-                inside the image, at the paths the report names."
-    )]
-    pub licenses: bool,
+    #[command(flatten)]
+    pub reports: ArtifactReports,
 }
 
 #[derive(Args, Debug)]
@@ -1321,6 +1251,32 @@ pub struct BundleCreateArgs {
     pub from_repo_dir: Option<PathBuf>,
 }
 
+/// What a hand-carried bundle's manifests are verified against.
+#[derive(Args, Debug, Clone, Default)]
+pub struct BundleTrustArgs {
+    #[arg(
+        long,
+        help = "Hex-encoded Ed25519 public key a bundled manifest may be signed \
+                with, in addition to the keys that signed what this system \
+                already runs. Repeatable. Needed only for a key this system has \
+                never installed from -- a rotated signing key, a new repo, or a \
+                first bundle onto a system with nothing installed."
+    )]
+    pub trust_key: Vec<String>,
+    #[arg(long, help = "File holding a hex-encoded trust key. Repeatable.")]
+    pub trust_key_file: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Proceed without checking manifest signatures, including against \
+                the keys this system already runs software from. A bundle \
+                crosses an air gap with no TUF transport to vouch for it, so \
+                this discards the only trust left on that path. Lab use: the key \
+                each installed manifest names becomes trusted for later bundles \
+                until that package is removed."
+    )]
+    pub no_verify: bool,
+}
+
 #[derive(Args, Debug)]
 pub struct BundleInstallArgs {
     #[arg(required = true, help = "The .pkgtar to install")]
@@ -1343,29 +1299,8 @@ pub struct BundleInstallArgs {
     )]
     pub full_closure: bool,
 
-    #[arg(
-        long,
-        help = "Hex-encoded Ed25519 public key a bundled manifest may be signed \
-                with, in addition to the keys that signed what this system \
-                already runs. Repeatable. Needed only for a key this system has \
-                never installed from -- a rotated signing key, a new repo, or a \
-                first bundle onto a system with nothing installed."
-    )]
-    pub trust_key: Vec<String>,
-
-    #[arg(long, help = "File holding a hex-encoded trust key. Repeatable.")]
-    pub trust_key_file: Vec<PathBuf>,
-
-    #[arg(
-        long,
-        help = "Install without checking manifest signatures, including against \
-                the keys this system already runs software from. A bundle \
-                carries no TUF transport to vouch for it, so this discards the \
-                only trust left on that path. Lab use: the key each installed \
-                manifest names becomes trusted for later bundles until that \
-                package is removed."
-    )]
-    pub no_verify: bool,
+    #[command(flatten)]
+    pub trust: BundleTrustArgs,
 
     #[arg(long, help = "Compute plan only; do not apply")]
     pub dry_run: bool,
@@ -1454,27 +1389,8 @@ pub struct OfflineBundleCreateArgs {
 pub struct OfflineUpgradeArgs {
     #[arg(required = true, help = "The .pkgtar built for this system")]
     pub bundle: PathBuf,
-    #[arg(
-        long,
-        help = "Hex-encoded Ed25519 public key a bundled manifest may be signed \
-                with, in addition to the keys that signed what this system \
-                already runs. Repeatable. Needed only for a key this system has \
-                never installed from -- a rotated signing key, a new repo, or a \
-                first bundle onto a system with nothing installed."
-    )]
-    pub trust_key: Vec<String>,
-    #[arg(long, help = "File holding a hex-encoded trust key. Repeatable.")]
-    pub trust_key_file: Vec<PathBuf>,
-    #[arg(
-        long,
-        help = "Apply without checking manifest signatures, including against \
-                the keys this system already runs software from. A bundle \
-                crosses an air gap with no TUF transport to vouch for it, so \
-                this discards the only trust left on that path. Lab use: the key \
-                each installed manifest names becomes trusted for later bundles \
-                until that package is removed."
-    )]
-    pub no_verify: bool,
+    #[command(flatten)]
+    pub trust: BundleTrustArgs,
     #[arg(long, help = "Compute plan only; do not apply")]
     pub dry_run: bool,
     #[arg(

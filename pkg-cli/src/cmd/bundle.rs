@@ -150,12 +150,7 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
     // The keys that signed what this system already runs -- read before the
     // bundle, since a bundle must not get a say in what vouches for it.
     let known = crate::common::signers::installed_owners(ctx);
-    let trusted = super::offline::bundle_trust_keys(
-        &args.trust_key,
-        &args.trust_key_file,
-        args.no_verify,
-        known,
-    )?;
+    let trusted = super::offline::bundle_trust_keys(&args.trust, known)?;
 
     let (index, data_blobs) = super::offline::open_verified_bundle(&args.bundle, &trusted)?;
     let goals = install_goals(&index, &args, ctx)?;

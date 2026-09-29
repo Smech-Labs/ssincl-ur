@@ -45,7 +45,7 @@ Options:
           Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
 
       --no-verify
-          Install without checking manifest signatures, including against the keys this system already runs software from. A bundle carries no TUF transport to vouch for it, so this discards the only trust left on that path. Lab use: the key each installed manifest names becomes trusted for later bundles until that package is removed.
+          Proceed without checking manifest signatures, including against the keys this system already runs software from. A bundle crosses an air gap with no TUF transport to vouch for it, so this discards the only trust left on that path. Lab use: the key each installed manifest names becomes trusted for later bundles until that package is removed.
 
       --dry-run
           Compute plan only; do not apply

@@ -20,7 +20,7 @@ Options:
           Assume yes: skip the confirmation prompt for system-modifying operations. The prompt is governed by the top-level `confirm` setting in /etc/pkg.toml (none | dangerous | destructive | all; default destructive). --yes is also how a script or --json run proceeds non-interactively, since a prompt cannot be answered without a terminal.
 
       --closure <CLOSURE>
-          
+          Package specs to compose from: a bare name, name/subpkg, or +set. No version pins -- an artifact is built from the repo's current set
 
       --collapse <LEVEL>
           How far a human listing collapses the subpackages autobuilder-classify split a package into. `main` collapses each package's runtime subpackages (bin, lib, data, boot, mod, ...) into one row carrying the classes in brackets -- `name V-R [/bin, /lib]` -- and leaves non-runtime ones (dev, man, doc, lang, server, debug, debugsrc, source) on their own `name/subpkg` row; `none` is one row per subpackage. `sets` and `roots` collapse further, onto what the operator selected, and only `pkg list` can answer them: `roots` (its default) shows one row per selection root covering every row that root's members and their dependency closure account for, and `sets` covers only what a set literally names. Everything else -- the transaction plan, a compose closure, search results -- defaults to `main`. Presentation only: JSON is always the flat per-subpackage list.
@@ -32,19 +32,19 @@ Options:
           - roots: Rows any selection root -- set or package -- reaches collapse into that root's row, membership and dependency closure alike
 
       --trust-key <TRUST_KEY>
-          
+          Hex-encoded Ed25519 public key to trust (repeatable)
 
   -v, --verbose...
           Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
 
-      --force
-          Write --target even though it is not an empty whole disk
+      --dry-run
+          Compute plan only; do not write
 
       --no-progress
           Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
 
-      --dry-run
-          
+      --force
+          Write --target even though it is not an empty whole disk
 
       --state-root <STATE_ROOT>
           Root directory holding pkg-state (installed/, installed.staging/, index/)

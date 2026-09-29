@@ -31,17 +31,17 @@ Options:
       --trust-key <TRUST_KEY>
           Hex-encoded Ed25519 public key to trust (repeatable)
 
-      --state-dir <STATE_DIR>
-          Directory for the pkg-state DB (default: <output>/var/lib/pkg, the same path a live system uses, keeping the root self-contained)
+      --dry-run
+          Compute plan only; do not write
 
   -v, --verbose...
           Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
 
-      --dry-run
-          Compute plan only; do not write
-
       --no-progress
           Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
+
+      --state-dir <STATE_DIR>
+          Directory for the pkg-state DB (default: <output>/var/lib/pkg, the same path a live system uses, keeping the root self-contained)
 
       --sbom <FORMAT>
           Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, or both. The component list is the resolved closure, not a scan of the produced tree, and the document reproduces with the artifact.

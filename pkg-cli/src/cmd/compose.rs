@@ -3,7 +3,10 @@ use std::path::Path;
 use pkg_resolve::{Goal, Resolver};
 use pkg_sign::PublicKey;
 
-use crate::cli::{ComposeImageArgs, ComposeOciArgs, ComposeRootArgs, ComposeSliceArgs};
+use crate::cli::{
+    ArtifactReports, ComposeImageArgs, ComposeInputs, ComposeOciArgs, ComposeRootArgs,
+    ComposeSliceArgs,
+};
 use crate::cmd::{Ctx, Error};
 use crate::common::{
     collapse, payload_store_for, sets::expand_set_specs,
@@ -102,18 +105,12 @@ struct Prepared {
 
 /// Resolve `specs` and print the plan for `named`. `None` under `dry_run`,
 /// which stops before any payload is looked at.
-fn prepare(
-    ctx: &Ctx,
-    specs: &[String],
-    trust_key: &[String],
-    named: &Path,
-    dry_run: bool,
-) -> Result<Option<Prepared>, Error> {
+fn prepare(ctx: &Ctx, inputs: &ComposeInputs, named: &Path) -> Result<Option<Prepared>, Error> {
     let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
-    let trusted = parse_keys(trust_key)?;
-    let closure = resolve_closure(ctx, &heads, specs, &crate::common::repo_labels(ctx))?;
+    let trusted = parse_keys(&inputs.trust_key)?;
+    let closure = resolve_closure(ctx, &heads, &inputs.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx, named)?;
-    if dry_run {
+    if inputs.dry_run {
         return Ok(None);
     }
     let repo_idx = closure_index(ctx, &heads, &closure)?;
@@ -137,8 +134,7 @@ fn closure_store(
 }
 
 pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
-    let Some(prep) = prepare(ctx, &args.closure, &args.trust_key, &args.output, args.dry_run)?
-    else {
+    let Some(prep) = prepare(ctx, &args.inputs, &args.output)? else {
         return Ok(());
     };
     // Default the pkg-state DB inside the target root so the produced tree is
@@ -177,26 +173,21 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
         println!("composed target root: {}", out.artifact.display());
         println!("  pkg-state: {}", state_root.display());
     }
-    crate::cmd::sbom::emit_sidecars(ctx, &args.sbom, args.licenses, "fhs", &out.artifact, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, &args.reports, "fhs", &out.artifact, &sbom)?;
     Ok(())
 }
 
 /// A `type = "pins"` composition: the closure written as a pins file, and
 /// nothing materialized. See docs/design/images.md, "`pins`".
-#[allow(clippy::too_many_arguments)]
 fn pins(
     ctx: &Ctx,
     name: &str,
     output: std::path::PathBuf,
-    specs: &[String],
-    trust_key: &[String],
-    dry_run: bool,
-    sbom_formats: &[String],
-    licenses: bool,
+    inputs: &ComposeInputs,
+    reports: &ArtifactReports,
 ) -> Result<(), Error> {
     use crate::common::offline_pins::{sanitize, PinsFile};
-    let Some(Prepared { trusted, sbom, .. }) = prepare(ctx, specs, trust_key, &output, dry_run)?
-    else {
+    let Some(Prepared { trusted, sbom, .. }) = prepare(ctx, inputs, &output)? else {
         return Ok(());
     };
     // Nothing is extracted, so this is the only place a signature is checked.
@@ -219,13 +210,12 @@ fn pins(
     if !ctx.json {
         println!("composed pins: {} ({} subpkg(s))", output.display(), pins.installed.len());
     }
-    crate::cmd::sbom::emit_sidecars(ctx, sbom_formats, licenses, "pins", &output, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, reports, "pins", &output, &sbom)?;
     Ok(())
 }
 
 pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
-    let Some(prep) = prepare(ctx, &args.closure, &args.trust_key, &args.output, args.dry_run)?
-    else {
+    let Some(prep) = prepare(ctx, &args.inputs, &args.output)? else {
         return Ok(());
     };
     let store = closure_store(ctx, &prep)?;
@@ -250,7 +240,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
     if !ctx.json {
         println!("composed slice: {}", args.output.display());
     }
-    crate::cmd::sbom::emit_sidecars(ctx, &args.sbom, args.licenses, "slice", &args.output, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, &args.reports, "slice", &args.output, &sbom)?;
     Ok(())
 }
 
@@ -262,8 +252,7 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
 /// `[oci]` table reaches compose-oci instead of every knob being a built-in
 /// default. Same split as [`image_with_format`] for the disk backend.
 pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -> Result<(), Error> {
-    let Some(prep) = prepare(ctx, &args.closure, &args.trust_key, &args.output, args.dry_run)?
-    else {
+    let Some(prep) = prepare(ctx, &args.inputs, &args.output)? else {
         return Ok(());
     };
     let layout = match args.layout {
@@ -293,7 +282,7 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
     if !ctx.json {
         println!("composed oci image: {}", args.output.display());
     }
-    crate::cmd::sbom::emit_sidecars(ctx, &args.sbom, args.licenses, "oci", &args.output, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, &args.reports, "oci", &args.output, &sbom)?;
     Ok(())
 }
 
@@ -325,12 +314,12 @@ pub fn image_with_format(
     // multi-minute compose that fails at the end over a flag combination is
     // the worst place to learn about it.
     if args.target.is_some() {
-        crate::cmd::sbom::refuse_device_target(&args.sbom, args.licenses)?;
+        crate::cmd::sbom::refuse_device_target(&args.reports)?;
     }
     // A dry run returns before the device is even looked at: it is the
     // installer's network pre-flight and its size floor, and it runs while the
     // operator is still choosing a disk.
-    let Some(prep) = prepare(ctx, &args.closure, &args.trust_key, &named, args.dry_run)? else {
+    let Some(prep) = prepare(ctx, &args.inputs, &named)? else {
         return Ok(());
     };
 
@@ -443,7 +432,7 @@ pub fn image_with_format(
     }
     // Beside the published image, not the raw intermediate: the intermediate
     // is scratch, and the pair that travels together is image + document.
-    crate::cmd::sbom::emit_sidecars(ctx, &args.sbom, args.licenses, "image", &output, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, &args.reports, "image", &output, &sbom)?;
     Ok(())
 }
 
@@ -791,6 +780,11 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
         );
     }
 
+    let inputs = ComposeInputs {
+        closure,
+        trust_key,
+        dry_run: args.dry_run,
+    };
     match doc.meta.kind {
         Kind::Disk => {
             let d = doc.disk_or_default();
@@ -831,7 +825,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                     "hybrid" => compose_disk::Firmware::Hybrid,
                     _ => compose_disk::Firmware::Uefi,
                 },
-                roots: crate::common::roots::roots_of(&closure),
+                roots: crate::common::roots::roots_of(&inputs.closure),
                 ..compose_disk::DiskImageSpec::default()
             };
             image_with_format(
@@ -839,12 +833,9 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 crate::cli::ComposeImageArgs {
                     output: args.target.is_none().then_some(output),
                     target: args.target.clone(),
-                    closure,
-                    trust_key: trust_key.clone(),
+                    inputs,
                     force: args.force,
-                    dry_run: args.dry_run,
-                    sbom: args.sbom.clone(),
-                    licenses: args.licenses,
+                    reports: args.reports.clone(),
                 },
                 spec,
                 format,
@@ -854,11 +845,8 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
             ctx,
             crate::cli::ComposeSliceArgs {
                 output,
-                closure,
-                trust_key: trust_key.clone(),
-                dry_run: args.dry_run,
-                sbom: args.sbom.clone(),
-                licenses: args.licenses,
+                inputs,
+                reports: args.reports.clone(),
             },
         ),
         Kind::Oci => {
@@ -867,12 +855,9 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 ctx,
                 crate::cli::ComposeOciArgs {
                     output,
-                    closure,
-                    trust_key: trust_key.clone(),
+                    inputs,
                     layout,
-                    dry_run: args.dry_run,
-                    sbom: args.sbom.clone(),
-                    licenses: args.licenses,
+                    reports: args.reports.clone(),
                 },
                 spec,
             )
@@ -881,15 +866,12 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
             ctx,
             crate::cli::ComposeRootArgs {
                 output,
-                closure,
-                trust_key: trust_key.clone(),
+                inputs,
                 state_dir: None,
-                dry_run: args.dry_run,
-                sbom: args.sbom.clone(),
-                licenses: args.licenses,
+                reports: args.reports.clone(),
             },
         ),
-        Kind::Pins => pins(ctx, &name, output, &closure, &trust_key, args.dry_run, &args.sbom, args.licenses),
+        Kind::Pins => pins(ctx, &name, output, &inputs, &args.reports),
         // pkgtar is `pkg bundle create`, which needs a --tuf-dir this
         // descriptor has no field for. Refused by name rather than composed
         // into something else.

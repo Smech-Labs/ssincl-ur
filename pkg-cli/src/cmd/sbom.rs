@@ -113,8 +113,7 @@ pub fn collect_closure(
 /// be bending a standard to hold something it does not model.
 pub fn emit_sidecars(
     ctx: &Ctx,
-    formats: &[String],
-    licenses: bool,
+    reports: &crate::cli::ArtifactReports,
     kind: &str,
     artifact: &Path,
     manifests: &[(PackageId, Manifest)],
@@ -123,8 +122,8 @@ pub fn emit_sidecars(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| artifact.display().to_string());
-    if !formats.is_empty() {
-        let formats = parse_formats(formats)?;
+    if !reports.sbom.is_empty() {
+        let formats = parse_formats(&reports.sbom)?;
         let doc = document(
             Subject::Composition { kind: kind.to_string() },
             name.clone(),
@@ -144,7 +143,7 @@ pub fn emit_sidecars(
             }
         }
     }
-    if licenses {
+    if reports.licenses {
         let body = crate::cmd::license::composition_report(kind, &name, manifests);
         let path = beside(artifact, "licenses.json");
         write_document(&path, &body)?;
@@ -158,8 +157,8 @@ pub fn emit_sidecars(
 /// A device target publishes no file, so there is nowhere beside it to put a
 /// sidecar. Refused early, before a multi-minute compose, rather than
 /// discovered at the end.
-pub fn refuse_device_target(formats: &[String], licenses: bool) -> Result<(), Error> {
-    if formats.is_empty() && !licenses {
+pub fn refuse_device_target(reports: &crate::cli::ArtifactReports) -> Result<(), Error> {
+    if reports.sbom.is_empty() && !reports.licenses {
         return Ok(());
     }
     Err(Error::Sbom(

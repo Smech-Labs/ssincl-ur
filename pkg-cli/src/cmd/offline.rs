@@ -456,7 +456,7 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
     let known = crate::common::offline_pins::PinsFile::owners_of(state.list().map(|(_, m)| m));
     drop(state);
 
-    let trusted = trust_keys(&args, known)?;
+    let trusted = bundle_trust_keys(&args.trust, known)?;
     let (index, data_blobs) = open_verified_bundle(&args.bundle, &trusted)?;
     // The bundle carries exactly one N-V-R per id by construction, so pins
     // derived from its own contents are unambiguous and nothing extra has to
@@ -557,31 +557,22 @@ pub(crate) struct BundleTrust {
     no_verify: bool,
 }
 
-fn trust_keys(
-    args: &OfflineUpgradeArgs,
-    owners: BTreeMap<String, BTreeSet<String>>,
-) -> Result<BundleTrust, Error> {
-    bundle_trust_keys(&args.trust_key, &args.trust_key_file, args.no_verify, owners)
-}
-
 /// The same rule for any hand-carried bundle, whichever command applies it:
 /// `pkg offline upgrade` converging a system, or `pkg bundle install`
 /// installing one. Shared so the two cannot drift into trusting differently.
 pub(crate) fn bundle_trust_keys(
-    trust_key: &[String],
-    trust_key_file: &[PathBuf],
-    no_verify: bool,
+    args: &crate::cli::BundleTrustArgs,
     owners: BTreeMap<String, BTreeSet<String>>,
 ) -> Result<BundleTrust, Error> {
-    let mut hex_keys = trust_key.to_vec();
-    for path in trust_key_file {
+    let mut hex_keys = args.trust_key.clone();
+    for path in &args.trust_key_file {
         let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
             path: path.clone(),
             source,
         })?;
         hex_keys.push(text.trim().to_string());
     }
-    if no_verify {
+    if args.no_verify {
         if !hex_keys.is_empty() {
             return Err(Error::InvalidArg(
                 "--no-verify with a trust key given: say one or the other".into(),
@@ -928,15 +919,11 @@ mod tests {
         assert_eq!(delta_names(&selected, &pins), ["util-linux"].into_iter().collect());
     }
 
-    fn upgrade_args(keys: &[&str], no_verify: bool) -> OfflineUpgradeArgs {
-        OfflineUpgradeArgs {
-            bundle: PathBuf::from("b.pkgtar"),
+    fn trust_args(keys: &[&str], no_verify: bool) -> crate::cli::BundleTrustArgs {
+        crate::cli::BundleTrustArgs {
             trust_key: keys.iter().map(|k| k.to_string()).collect(),
             trust_key_file: Vec::new(),
             no_verify,
-            dry_run: false,
-            force: false,
-            keep_staged: false,
         }
     }
 
@@ -954,7 +941,7 @@ mod tests {
     #[test]
     fn an_operator_key_is_trusted_for_everything_this_run() {
         let rotated = key_hex();
-        let t = trust_keys(&upgrade_args(&[&rotated], false), BTreeMap::new()).expect("ok");
+        let t = bundle_trust_keys(&trust_args(&[&rotated], false), BTreeMap::new()).expect("ok");
         assert!(t.explicit.contains(&rotated));
     }
 
@@ -962,7 +949,7 @@ mod tests {
     /// verify against and it has to stop and ask.
     #[test]
     fn a_system_with_no_state_and_no_key_is_refused_with_a_reason() {
-        let Err(e) = trust_keys(&upgrade_args(&[], false), BTreeMap::new()) else {
+        let Err(e) = bundle_trust_keys(&trust_args(&[], false), BTreeMap::new()) else {
             panic!("nothing to verify against must be refused");
         };
         let msg = format!("{e}");
@@ -972,19 +959,20 @@ mod tests {
 
     #[test]
     fn no_verify_and_a_trust_key_together_are_refused() {
-        assert!(trust_keys(&upgrade_args(&["00".repeat(32).as_str()], true), BTreeMap::new()).is_err());
+        let args = trust_args(&["00".repeat(32).as_str()], true);
+        assert!(bundle_trust_keys(&args, BTreeMap::new()).is_err());
     }
 
     #[test]
     fn a_malformed_trust_key_is_refused_by_name() {
-        let e = trust_keys(&upgrade_args(&["zz"], false), BTreeMap::new()).err().unwrap();
+        let e = bundle_trust_keys(&trust_args(&["zz"], false), BTreeMap::new()).err().unwrap();
         assert!(e.to_string().contains("trust key zz"), "{e}");
     }
 
     /// --no-verify discards even the keys the state would have supplied.
     #[test]
     fn no_verify_accepts_anything() {
-        let t = trust_keys(&upgrade_args(&[], true), owners(&[(&key_hex(), &["x"])])).unwrap();
+        let t = bundle_trust_keys(&trust_args(&[], true), owners(&[(&key_hex(), &["x"])])).unwrap();
         assert!(verify_bundle(&[signed_by("glibc", &pkg_sign::generate().1)], &t).is_ok());
     }
 
@@ -1031,20 +1019,20 @@ mod tests {
     #[test]
     fn a_key_is_trusted_only_for_the_names_it_signs_here() {
         let (base, common, o) = two_repos();
-        let t = trust_keys(&upgrade_args(&[], false), o.clone()).unwrap();
+        let t = bundle_trust_keys(&trust_args(&[], false), o.clone()).unwrap();
         assert!(verify_bundle(&[signed_by("glibc", &base)], &t).is_ok());
         let e = verify_bundle(&[signed_by("glibc", &common)], &t).unwrap_err().to_string();
         assert!(e.contains("does not trust for glibc"), "{e}");
 
         let common_hex = pkg_sign::encode_pubkey(&common.public_key());
-        let t = trust_keys(&upgrade_args(&[&common_hex], false), o).unwrap();
+        let t = bundle_trust_keys(&trust_args(&[&common_hex], false), o).unwrap();
         assert!(verify_bundle(&[signed_by("glibc", &common)], &t).is_ok());
     }
 
     #[test]
     fn a_new_name_rides_with_names_its_signer_is_trusted_for() {
         let (base, _, o) = two_repos();
-        let t = trust_keys(&upgrade_args(&[], false), o).unwrap();
+        let t = bundle_trust_keys(&trust_args(&[], false), o).unwrap();
         let with_glibc = [signed_by("glibc", &base), signed_by("libnew", &base)];
         assert!(verify_bundle(&with_glibc, &t).is_ok());
         let alone = [signed_by("libnew", &base)];
@@ -1057,7 +1045,7 @@ mod tests {
     #[test]
     fn a_tampered_manifest_is_refused_whoever_it_claims() {
         let (base, _, o) = two_repos();
-        let t = trust_keys(&upgrade_args(&[], false), o).unwrap();
+        let t = bundle_trust_keys(&trust_args(&[], false), o).unwrap();
         let mut m = signed_by("glibc", &base);
         m.package.release = 2;
         let e = verify_bundle(&[m], &t).unwrap_err().to_string();
