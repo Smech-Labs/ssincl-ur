@@ -679,6 +679,8 @@ fn write_persist_repart_drop(staging: &Path) -> Result<(), Error> {
 /// find the root block device" -- which its own unit lists under
 /// `SuccessExitStatus`. The partition never grows and nothing reports a
 /// problem; the only symptom is a stick that stays the size of the image.
+/// It still logs "Failed to discover root block device" at error level on
+/// every boot, so with this unit doing its job it is masked.
 ///
 /// live-init is the one component that knows the answer, having read the GPT
 /// to find the partitions in the first place, and it leaves the disk in
@@ -722,6 +724,12 @@ fn write_repart_unit(staging: &Path) -> Result<(), Error> {
             path: link.clone(),
             source,
         }
+    })?;
+    let mask = staging.join("etc/systemd/system/systemd-repart.service");
+    let _ = std::fs::remove_file(&mask);
+    std::os::unix::fs::symlink("/dev/null", &mask).map_err(|source| Error::Io {
+        path: mask.clone(),
+        source,
     })
 }
 
@@ -1093,6 +1101,15 @@ mod tests {
                 .join("etc/systemd/system/sysinit.target.wants/live-repart.service")
                 .is_symlink(),
             "the unit is written but never pulled in"
+        );
+        let mask = live.0.join("etc/systemd/system/systemd-repart.service");
+        assert_eq!(
+            std::fs::read_link(&mask).expect("the shipped unit is masked"),
+            Path::new("/dev/null")
+        );
+        assert!(
+            !plain.0.join("etc/systemd/system/systemd-repart.service").exists(),
+            "a writable root grows through the shipped unit"
         );
     }
 
