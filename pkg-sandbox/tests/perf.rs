@@ -15,9 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use pkg_sandbox::{
-    Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command,
-};
+use pkg_sandbox::{Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command};
 
 #[macro_use]
 mod common;
@@ -50,24 +48,27 @@ fn measure(spec_fn: impl Fn() -> SandboxSpec, label: &str) -> (Duration, Duratio
         let started = Instant::now();
         let out = spawn_command(spec_fn(), Command::new("/bin/true")).unwrap();
         let elapsed = started.elapsed();
-        assert!(out.success(), "/bin/true launch failed mid-benchmark: {out:?}");
+        assert!(
+            out.success(),
+            "/bin/true launch failed mid-benchmark: {out:?}"
+        );
         samples.push(elapsed);
     }
     samples.sort();
     let median = samples[ITERATIONS / 2];
     let p95 = samples[(ITERATIONS * 95) / 100];
     let max = *samples.last().unwrap();
-    eprintln!(
-        "[perf {label}] n={ITERATIONS} median={median:?} p95={p95:?} max={max:?}",
-    );
+    eprintln!("[perf {label}] n={ITERATIONS} median={median:?} p95={p95:?} max={max:?}",);
     (median, p95, max)
 }
 
 #[test]
 fn setup_budget_minimal_netmode_none() {
     skip_unless_userns!();
-    let (median, p95, _max) =
-        measure(|| launchable(SyscallProfile::Minimal, NetMode::None), "Minimal/None");
+    let (median, p95, _max) = measure(
+        || launchable(SyscallProfile::Minimal, NetMode::None),
+        "Minimal/None",
+    );
     assert!(
         median <= SETUP_BUDGET_MEDIAN,
         "median {median:?} exceeds budget {SETUP_BUDGET_MEDIAN:?}",
@@ -84,8 +85,10 @@ fn setup_budget_build_netmode_loopback() {
     // is larger than Minimal). Both costs are part of the steady-state
     // setup overhead and must still fit the same budget.
     skip_unless_userns!();
-    let (median, p95, _max) =
-        measure(|| launchable(SyscallProfile::Build, NetMode::Loopback), "Build/Loopback");
+    let (median, p95, _max) = measure(
+        || launchable(SyscallProfile::Build, NetMode::Loopback),
+        "Build/Loopback",
+    );
     assert!(
         median <= SETUP_BUDGET_MEDIAN,
         "median {median:?} exceeds budget {SETUP_BUDGET_MEDIAN:?}",

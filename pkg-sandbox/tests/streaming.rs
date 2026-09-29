@@ -88,7 +88,9 @@ impl Write for SharedVec {
 }
 
 fn count_open_fds() -> usize {
-    std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0)
+    std::fs::read_dir("/proc/self/fd")
+        .map(|d| d.count())
+        .unwrap_or(0)
 }
 
 #[test]
@@ -110,7 +112,14 @@ fn streaming_multi_range_does_not_leak_fds() {
     };
     // Confirm the newuidmap/newgidmap helpers actually work here; skip
     // rather than fail where they're absent.
-    if spawn_command_streaming(spec(&uidmap), Command::new("/usr/bin/true"), SharedVec::new(), SharedVec::new()).is_err() {
+    if spawn_command_streaming(
+        spec(&uidmap),
+        Command::new("/usr/bin/true"),
+        SharedVec::new(),
+        SharedVec::new(),
+    )
+    .is_err()
+    {
         eprintln!("skipping: multi-range idmap helpers unavailable");
         return;
     }
@@ -148,7 +157,12 @@ fn streaming_captures_full_byte_count() {
         spawn_command_streaming(shell_spec(), cmd, stdout.clone(), stderr.clone()).unwrap();
     assert!(status.success(), "/usr/bin/yes pipeline failed: {status:?}");
     let out = stdout.take();
-    assert_eq!(out.len(), 300_000, "sink got {} bytes, want 300000", out.len());
+    assert_eq!(
+        out.len(),
+        300_000,
+        "sink got {} bytes, want 300000",
+        out.len()
+    );
     assert!(stderr.take().is_empty());
 }
 
@@ -173,7 +187,12 @@ fn streaming_delivers_bytes_before_child_exits() {
         chunks.push((at.duration_since(started), bytes));
     }
     let total: Vec<u8> = chunks.iter().flat_map(|(_, b)| b.iter().copied()).collect();
-    assert_eq!(total, b"firstsecond", "got: {:?}", String::from_utf8_lossy(&total));
+    assert_eq!(
+        total,
+        b"firstsecond",
+        "got: {:?}",
+        String::from_utf8_lossy(&total)
+    );
 
     // The crucial assertion: the first chunk arrived before the sleep ended.
     // Use a wide margin (250ms) so this is not flaky on slow CI: even with

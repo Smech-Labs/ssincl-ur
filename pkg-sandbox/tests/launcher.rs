@@ -71,7 +71,10 @@ fn userns_root_mapping_makes_id_zero_inside() {
         .arg("-c")
         .arg(r#"[ "$(id -u)" = "0" ] && [ "$(id -g)" = "0" ]"#);
     let o = spawn_command(spec, cmd).unwrap();
-    assert!(o.success(), "uid/gid not mapped to root inside userns: {o:?}");
+    assert!(
+        o.success(),
+        "uid/gid not mapped to root inside userns: {o:?}"
+    );
 }
 
 #[test]
@@ -139,9 +142,14 @@ fn a_missing_fs_allow_path_is_named_and_not_mistaken_for_a_missing_program() {
     // as a bare "spawn failed: No such file or directory".
     skip_unless_userns!();
     let mut spec = launchable("/tmp");
-    spec.fs_allow.push(FsRule::new("/nonexistent/pkg-sandbox-grant", FsAccess::RO));
+    spec.fs_allow
+        .push(FsRule::new("/nonexistent/pkg-sandbox-grant", FsAccess::RO));
     match spawn_command(spec, Command::new("/bin/true")).unwrap_err() {
-        Error::SandboxSetup { step: "landlock", path: Some(p), source } => {
+        Error::SandboxSetup {
+            step: "landlock",
+            path: Some(p),
+            source,
+        } => {
             assert_eq!(p, PathBuf::from("/nonexistent/pkg-sandbox-grant"));
             assert_eq!(source.raw_os_error(), Some(libc::ENOENT));
         }
@@ -212,12 +220,28 @@ fn a_refusing_idmap_helper_errors_instead_of_hanging() {
     }
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
-    let unowned = IdRange { inside: 1, outside: 4_000_000_000, count: 1000 };
+    let unowned = IdRange {
+        inside: 1,
+        outside: 4_000_000_000,
+        count: 1000,
+    };
     let mut spec = launchable("/tmp");
-    spec.uid_map.uid_ranges =
-        vec![IdRange { inside: 0, outside: uid, count: 1 }, unowned];
-    spec.uid_map.gid_ranges =
-        vec![IdRange { inside: 0, outside: gid, count: 1 }, unowned];
+    spec.uid_map.uid_ranges = vec![
+        IdRange {
+            inside: 0,
+            outside: uid,
+            count: 1,
+        },
+        unowned,
+    ];
+    spec.uid_map.gid_ranges = vec![
+        IdRange {
+            inside: 0,
+            outside: gid,
+            count: 1,
+        },
+        unowned,
+    ];
 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -239,17 +263,39 @@ fn concurrent_multi_range_spawns_with_a_refusing_helper_do_not_deadlock() {
     let uid_map = multi_range_or_skip!();
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
-    let unowned = IdRange { inside: 1, outside: 4_000_000_000, count: 1000 };
+    let unowned = IdRange {
+        inside: 1,
+        outside: 4_000_000_000,
+        count: 1000,
+    };
     let refusing = pkg_sandbox::UidMap {
-        uid_ranges: vec![IdRange { inside: 0, outside: uid, count: 1 }, unowned],
-        gid_ranges: vec![IdRange { inside: 0, outside: gid, count: 1 }, unowned],
+        uid_ranges: vec![
+            IdRange {
+                inside: 0,
+                outside: uid,
+                count: 1,
+            },
+            unowned,
+        ],
+        gid_ranges: vec![
+            IdRange {
+                inside: 0,
+                outside: gid,
+                count: 1,
+            },
+            unowned,
+        ],
     };
 
     let (tx, rx) = std::sync::mpsc::channel();
     for i in 0..16 {
         let tx = tx.clone();
         let mut spec = launchable("/tmp");
-        spec.uid_map = if i % 2 == 0 { uid_map.clone() } else { refusing.clone() };
+        spec.uid_map = if i % 2 == 0 {
+            uid_map.clone()
+        } else {
+            refusing.clone()
+        };
         std::thread::spawn(move || {
             let r = spawn_command(spec, Command::new("/bin/true"));
             let _ = tx.send((i, r.map(|o| o.success()).map_err(|e| e.to_string())));
@@ -265,7 +311,10 @@ fn concurrent_multi_range_spawns_with_a_refusing_helper_do_not_deadlock() {
         if i % 2 == 0 {
             assert_eq!(r, Ok(true), "valid multi-range spawn {i} failed");
         } else {
-            assert!(r.is_err(), "refusing multi-range spawn {i} succeeded: {r:?}");
+            assert!(
+                r.is_err(),
+                "refusing multi-range spawn {i} succeeded: {r:?}"
+            );
         }
     }
 }
@@ -351,7 +400,10 @@ fn netmode_loopback_brings_lo_up_inside_netns() {
         r#"flags=$(/usr/bin/cat /sys/class/net/lo/flags); /usr/bin/test $((flags & 1)) -eq 1"#,
     );
     let o = spawn_command(spec, cmd).unwrap();
-    assert!(o.success(), "lo IFF_UP not set after NetMode::Loopback: {o:?}");
+    assert!(
+        o.success(),
+        "lo IFF_UP not set after NetMode::Loopback: {o:?}"
+    );
 }
 
 #[test]
@@ -409,9 +461,9 @@ fn netmode_none_unshares_network_namespace() {
     spec.syscall_allow = SyscallProfile::Build;
     spec.fs_allow.push(FsRule::new("/proc", FsAccess::RO));
     spec.env.push(("PARENT_NET_NS".into(), parent_link));
-    let cmd = Command::new("/bin/sh").arg("-c").arg(
-        r#"child=$(/usr/bin/readlink /proc/self/ns/net); [ "$child" != "$PARENT_NET_NS" ]"#,
-    );
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#"child=$(/usr/bin/readlink /proc/self/ns/net); [ "$child" != "$PARENT_NET_NS" ]"#);
     let o = spawn_command(spec, cmd).unwrap();
     assert!(o.success(), "child net ns matched parent: {o:?}");
 }
@@ -427,9 +479,9 @@ fn netmode_none_has_empty_route_table() {
     spec.net = NetMode::None;
     spec.syscall_allow = SyscallProfile::Build;
     spec.fs_allow.push(FsRule::new("/proc", FsAccess::RO));
-    let cmd = Command::new("/bin/sh").arg("-c").arg(
-        r#"lines=$(/usr/bin/wc -l < /proc/net/route); [ "$lines" = "0" ]"#,
-    );
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#"lines=$(/usr/bin/wc -l < /proc/net/route); [ "$lines" = "0" ]"#);
     let o = spawn_command(spec, cmd).unwrap();
     assert!(
         o.success(),
@@ -571,8 +623,7 @@ fn work_dir_pivot_scratch_lands_in_scratch_base_not_system_tmp() {
     // Deliberately NOT tempfile::tempdir(): that lands on /tmp, the very
     // filesystem this field exists to escape. CARGO_TARGET_TMPDIR is under
     // target/, on whatever real filesystem the checkout lives on.
-    let scratch_base =
-        tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let scratch_base = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
 
     let mut spec = SandboxSpec::deny_all("/build");
     spec.uid_map = root_uidmap();
@@ -705,14 +756,24 @@ fn work_dir_pivot_has_a_minimal_dev_of_its_own() {
     );
     let o = spawn_command(spec, Command::new("/bin/sh").arg("-c").arg(script)).unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
-    assert!(!out.contains("leaked="), "host device nodes visible: {out:?}");
+    assert!(
+        !out.contains("leaked="),
+        "host device nodes visible: {out:?}"
+    );
     for ok in ["shm-ok", "null-ok", "urandom-ok", "zero-ok", "pty-ok"] {
-        assert!(out.contains(ok), "missing {ok}: {out:?} stderr={:?}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            out.contains(ok),
+            "missing {ok}: {out:?} stderr={:?}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     }
     let host_shm = std::path::Path::new("/dev/shm").join(&marker);
     let leaked = host_shm.exists();
     let _ = std::fs::remove_file(&host_shm);
-    assert!(!leaked, "a /dev/shm write inside the sandbox landed on the host");
+    assert!(
+        !leaked,
+        "a /dev/shm write inside the sandbox landed on the host"
+    );
 }
 
 #[test]

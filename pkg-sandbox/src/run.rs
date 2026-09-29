@@ -171,7 +171,11 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<Output, Error> {
     )?;
     let stdout = take_shared_buf(&stdout_arc);
     let stderr = take_shared_buf(&stderr_arc);
-    Ok(Output { status, stdout, stderr })
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Like `spawn_command` but pipes child stdout/stderr into caller-supplied
@@ -197,8 +201,7 @@ where
     W2: Write + Send + 'static,
 {
     spec.validate()?;
-    let needs_helpers =
-        spec.uid_map.uid_ranges.len() > 1 || spec.uid_map.gid_ranges.len() > 1;
+    let needs_helpers = spec.uid_map.uid_ranges.len() > 1 || spec.uid_map.gid_ranges.len() > 1;
     if needs_helpers {
         ensure_idmap_helpers_available()?;
     }
@@ -223,11 +226,8 @@ where
     // pinned while the build runs.
     let (pivot, _scratch_keepalive) = match &spec.work_dir {
         Some(wd) => {
-            let (p, td) = build_pivot_root_spec(
-                wd,
-                spec.sysroot.as_deref(),
-                spec.scratch_base.as_deref(),
-            )?;
+            let (p, td) =
+                build_pivot_root_spec(wd, spec.sysroot.as_deref(), spec.scratch_base.as_deref())?;
             (Some(p), Some(td))
         }
         None => (None, None),
@@ -280,8 +280,18 @@ where
             // proceed_wr is owned here so it closes on every exit path, panics
             // included: the child reads EOF as "the helper failed" and bails.
             let pid = read_child_pid(pid_rd)?;
-            invoke_idmap_helper("/usr/bin/newuidmap", pid, &uid_ranges, Error::NewuidmapFailed)?;
-            invoke_idmap_helper("/usr/bin/newgidmap", pid, &gid_ranges, Error::NewgidmapFailed)?;
+            invoke_idmap_helper(
+                "/usr/bin/newuidmap",
+                pid,
+                &uid_ranges,
+                Error::NewuidmapFailed,
+            )?;
+            invoke_idmap_helper(
+                "/usr/bin/newgidmap",
+                pid,
+                &gid_ranges,
+                Error::NewgidmapFailed,
+            )?;
             wake_child(proceed_wr.as_raw_fd())?;
             Ok(())
         });
@@ -317,15 +327,16 @@ where
     drop(parent_child_ends);
     drop(pid1_wr);
     drop(step_wr);
-    let spawn_result = spawn_result.map_err(|e| setup_error(read_step(&step_rd), e, &spec.fs_allow));
+    let spawn_result =
+        spawn_result.map_err(|e| setup_error(read_step(&step_rd), e, &spec.fs_allow));
     // The helper may still be blocked on a pipe whether spawn succeeded or
     // failed, so always join it before deciding which error to report.
     let helper_fail = match helper_handle.map(|h| h.join()) {
         None | Some(Ok(Ok(()))) => None,
         Some(Ok(Err(f))) => Some(f),
-        Some(Err(_)) => Some(HelperFail::Failed(Error::IdmapSyncPipe(std::io::Error::other(
-            "idmap helper thread panicked",
-        )))),
+        Some(Err(_)) => Some(HelperFail::Failed(Error::IdmapSyncPipe(
+            std::io::Error::other("idmap helper thread panicked"),
+        ))),
     };
     if let Some(fail) = helper_fail {
         let spawn_err = match spawn_result {
@@ -603,7 +614,10 @@ fn build_pivot_root_spec(
     let (usr_source, etc_source) = match sysroot {
         Some(sr) => {
             let etc = sr.join("etc");
-            (nul_path(&sr.join("usr")), etc.is_dir().then(|| nul_path(&etc)))
+            (
+                nul_path(&sr.join("usr")),
+                etc.is_dir().then(|| nul_path(&etc)),
+            )
         }
         None => (b"/usr\0".to_vec(), Some(b"/etc\0".to_vec())),
     };
@@ -628,7 +642,12 @@ fn build_pivot_root_spec(
         dev_target: nul_join("dev"),
         dev_nodes: DEV_NODES
             .iter()
-            .map(|n| (nul_path(&Path::new("/dev").join(n)), nul_join(&format!("dev/{n}"))))
+            .map(|n| {
+                (
+                    nul_path(&Path::new("/dev").join(n)),
+                    nul_join(&format!("dev/{n}")),
+                )
+            })
             .collect(),
         dev_pts: nul_join("dev/pts"),
         dev_shm: nul_join("dev/shm"),
@@ -676,7 +695,6 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
             do_mount_data(source, target, fstype, flags, std::ptr::null())
         };
 
-
         // 1. tmpfs as the future new root, mounted on top of the
         //    host scratch dir. From this point on everything we do
         //    inside it stays inside the namespace.
@@ -718,7 +736,12 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
             libc::MS_BIND | libc::MS_REC,
         )?;
         if let Some(etc) = &spec.etc_source {
-            do_mount(etc.as_ptr() as *const _, spec.etc_target.as_ptr() as *const _, null_ptr, libc::MS_BIND | libc::MS_REC)?;
+            do_mount(
+                etc.as_ptr() as *const _,
+                spec.etc_target.as_ptr() as *const _,
+                null_ptr,
+                libc::MS_BIND | libc::MS_REC,
+            )?;
         }
 
         // 3b. A curated /dev: a tmpfs holding the standard nodes bound from
@@ -741,7 +764,12 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
                 return Err(std::io::Error::last_os_error());
             }
             libc::close(fd);
-            do_mount(source.as_ptr() as *const _, target.as_ptr() as *const _, null_ptr, libc::MS_BIND)?;
+            do_mount(
+                source.as_ptr() as *const _,
+                target.as_ptr() as *const _,
+                null_ptr,
+                libc::MS_BIND,
+            )?;
         }
         for dir in [&spec.dev_pts, &spec.dev_shm] {
             if libc::mkdir(dir.as_ptr() as *const libc::c_char, 0o755) != 0 {
@@ -763,8 +791,10 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
             c"mode=1777".as_ptr(),
         )?;
         for (linkpath, target) in &spec.dev_links {
-            if libc::symlink(target.as_ptr() as *const libc::c_char, linkpath.as_ptr() as *const libc::c_char)
-                != 0
+            if libc::symlink(
+                target.as_ptr() as *const libc::c_char,
+                linkpath.as_ptr() as *const libc::c_char,
+            ) != 0
             {
                 return Err(std::io::Error::last_os_error());
             }
@@ -775,12 +805,7 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
         //    ...) is now permitted -- and gives /proc/<pid> consistent with
         //    the namespace's PIDs instead of leaking the host's. Plus a fresh
         //    tmpfs at /tmp.
-        do_mount(
-            proc_fs,
-            spec.proc_target.as_ptr() as *const _,
-            proc_fs,
-            0,
-        )?;
+        do_mount(proc_fs, spec.proc_target.as_ptr() as *const _, proc_fs, 0)?;
         do_mount(tmpfs_fs, spec.tmp_target.as_ptr() as *const _, tmpfs_fs, 0)?;
 
         // 4b. Usrmerge-style top-level symlinks: /bin -> usr/bin
@@ -879,7 +904,10 @@ fn build_sysroot_mounts(sysroot: &Path, subs: Option<&[String]>) -> Vec<MountSpe
         if !src.is_dir() {
             continue;
         }
-        out.push(MountSpec { source: nul_path(&src), target: nul_path(&Path::new("/").join(sub)) });
+        out.push(MountSpec {
+            source: nul_path(&src),
+            target: nul_path(&Path::new("/").join(sub)),
+        });
     }
     out
 }
@@ -1011,7 +1039,10 @@ unsafe fn supervise_pid1_and_exit(pid1: libc::pid_t, pid1_report: libc::c_int) -
             // but suppress our own core: the payload's core is governed
             // separately by the seccomp deny action, and a second dump from
             // this supervisor would be pure churn.
-            let no_core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            let no_core = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
             libc::setrlimit(libc::RLIMIT_CORE, &no_core);
             libc::signal(sig, libc::SIG_DFL);
             libc::raise(sig);
@@ -1025,8 +1056,15 @@ unsafe fn supervise_pid1_and_exit(pid1: libc::pid_t, pid1_report: libc::c_int) -
 /// the child itself; multi-range maps need the setuid helpers, which the
 /// parent runs against the child's PID while it waits on `proceed_rd`.
 enum Idmap {
-    Direct { uid: Vec<u8>, gid: Vec<u8> },
-    Helper { pid_wr: libc::c_int, proceed_rd: libc::c_int, close: [libc::c_int; 2] },
+    Direct {
+        uid: Vec<u8>,
+        gid: Vec<u8>,
+    },
+    Helper {
+        pid_wr: libc::c_int,
+        proceed_rd: libc::c_int,
+        close: [libc::c_int; 2],
+    },
 }
 
 /// Everything the child needs between fork and exec, built in the parent
@@ -1123,7 +1161,11 @@ unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
 
 /// Async-signal-safe: only libc syscalls over the parent's pre-built
 /// buffers, no allocation.
-unsafe fn child_setup_steps(c: &ChildSetup, step: &mut Step, rule: &mut u32) -> std::io::Result<()> {
+unsafe fn child_setup_steps(
+    c: &ChildSetup,
+    step: &mut Step,
+    rule: &mut u32,
+) -> std::io::Result<()> {
     unsafe {
         if let Idmap::Helper { close, .. } = &c.idmap {
             for fd in close {
@@ -1148,7 +1190,9 @@ unsafe fn child_setup_steps(c: &ChildSetup, step: &mut Step, rule: &mut u32) -> 
                     write_proc_file(b"/proc/self/gid_map\0", gid)?;
                 }
             }
-            Idmap::Helper { pid_wr, proceed_rd, .. } => {
+            Idmap::Helper {
+                pid_wr, proceed_rd, ..
+            } => {
                 let mut buf = [0u8; 16];
                 let len = format_pid_into(libc::getpid(), &mut buf);
                 write_all_fd(*pid_wr, &buf[..len])?;
@@ -1197,8 +1241,13 @@ unsafe fn child_setup_steps(c: &ChildSetup, step: &mut Step, rule: &mut u32) -> 
             return Err(std::io::Error::last_os_error());
         }
         let null_ptr = std::ptr::null::<libc::c_char>();
-        if libc::mount(null_ptr, c"/".as_ptr(), null_ptr, libc::MS_REC | libc::MS_PRIVATE, std::ptr::null())
-            != 0
+        if libc::mount(
+            null_ptr,
+            c"/".as_ptr(),
+            null_ptr,
+            libc::MS_REC | libc::MS_PRIVATE,
+            std::ptr::null(),
+        ) != 0
         {
             return Err(std::io::Error::last_os_error());
         }
@@ -1231,7 +1280,14 @@ unsafe fn child_setup_steps(c: &ChildSetup, step: &mut Step, rule: &mut u32) -> 
                     return Err(std::io::Error::last_os_error());
                 }
             }
-            if libc::mount(c"proc".as_ptr(), c"/proc".as_ptr(), c"proc".as_ptr(), 0, std::ptr::null()) != 0 {
+            if libc::mount(
+                c"proc".as_ptr(),
+                c"/proc".as_ptr(),
+                c"proc".as_ptr(),
+                0,
+                std::ptr::null(),
+            ) != 0
+            {
                 return Err(std::io::Error::last_os_error());
             }
         }
@@ -1293,9 +1349,16 @@ unsafe fn drop_capabilities() -> std::io::Result<()> {
                 return Err(std::io::Error::last_os_error());
             }
         }
-        let header = CapHeader { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+        let header = CapHeader {
+            version: LINUX_CAPABILITY_VERSION_3,
+            pid: 0,
+        };
         let data = [
-            CapData { effective: BUILD_CAPS as u32, permitted: BUILD_CAPS as u32, inheritable: 0 },
+            CapData {
+                effective: BUILD_CAPS as u32,
+                permitted: BUILD_CAPS as u32,
+                inheritable: 0,
+            },
             CapData {
                 effective: (BUILD_CAPS >> 32) as u32,
                 permitted: (BUILD_CAPS >> 32) as u32,
@@ -1366,12 +1429,22 @@ fn create_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
 /// reports right after its fork. `None` if no pid arrives or PID 1 is
 /// already gone; the group kill is then all there is, as before.
 fn open_pid1(rd: OwnedFd, supervisor: libc::pid_t) -> Option<OwnedFd> {
-    let mut pfd = libc::pollfd { fd: rd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    let mut pfd = libc::pollfd {
+        fd: rd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
     if unsafe { libc::poll(&mut pfd, 1, 1000) } != 1 {
         return None;
     }
     let mut buf = [0u8; 4];
-    let n = unsafe { libc::read(rd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+    let n = unsafe {
+        libc::read(
+            rd.as_raw_fd(),
+            buf.as_mut_ptr() as *mut libc::c_void,
+            buf.len(),
+        )
+    };
     if n != 4 {
         return None;
     }
@@ -1394,7 +1467,13 @@ fn parent_pid(pid: libc::pid_t) -> Option<libc::pid_t> {
 
 fn read_step(rd: &OwnedFd) -> Option<[u8; 5]> {
     let mut report = [0u8; 5];
-    let n = unsafe { libc::read(rd.as_raw_fd(), report.as_mut_ptr() as *mut libc::c_void, report.len()) };
+    let n = unsafe {
+        libc::read(
+            rd.as_raw_fd(),
+            report.as_mut_ptr() as *mut libc::c_void,
+            report.len(),
+        )
+    };
     (n == 5).then_some(report)
 }
 
@@ -1407,9 +1486,15 @@ fn setup_error(report: Option<[u8; 5]>, e: std::io::Error, fs_allow: &[crate::Fs
     if step == Step::UserNamespace {
         return Error::UsernsSetup(e);
     }
-    let rule = report.map(|r| u32::from_ne_bytes([r[1], r[2], r[3], r[4]])).unwrap_or(u32::MAX);
+    let rule = report
+        .map(|r| u32::from_ne_bytes([r[1], r[2], r[3], r[4]]))
+        .unwrap_or(u32::MAX);
     let path = fs_allow.get(rule as usize).map(|r| r.path.clone());
-    Error::SandboxSetup { step: step.name(), path, source: e }
+    Error::SandboxSetup {
+        step: step.name(),
+        path,
+        source: e,
+    }
 }
 
 /// Why the idmap helper thread gave up. `NoPid` is EOF before the child
@@ -1442,7 +1527,13 @@ fn helper_failure_error(fail: HelperFail, spawn_err: Option<Error>) -> Error {
 fn read_child_pid(rd: OwnedFd) -> Result<libc::pid_t, HelperFail> {
     let mut buf = [0u8; 16];
     let n = loop {
-        let n = unsafe { libc::read(rd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        let n = unsafe {
+            libc::read(
+                rd.as_raw_fd(),
+                buf.as_mut_ptr() as *mut libc::c_void,
+                buf.len(),
+            )
+        };
         if n >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
             break n;
         }
@@ -1457,8 +1548,10 @@ fn read_child_pid(rd: OwnedFd) -> Result<libc::pid_t, HelperFail> {
         .ok()
         .and_then(|s| s.trim().parse::<libc::pid_t>().ok())
         .ok_or_else(|| {
-            Error::IdmapSyncPipe(std::io::Error::other("PID bytes on the sync pipe are not a number"))
-                .into()
+            Error::IdmapSyncPipe(std::io::Error::other(
+                "PID bytes on the sync pipe are not a number",
+            ))
+            .into()
         })
 }
 
@@ -1560,7 +1653,10 @@ fn invoke_idmap_helper(
 
 unsafe fn write_proc_file(path_with_nul: &[u8], data: &[u8]) -> std::io::Result<()> {
     unsafe {
-        let fd = libc::open(path_with_nul.as_ptr() as *const libc::c_char, libc::O_WRONLY | libc::O_CLOEXEC);
+        let fd = libc::open(
+            path_with_nul.as_ptr() as *const libc::c_char,
+            libc::O_WRONLY | libc::O_CLOEXEC,
+        );
         if fd < 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -1576,7 +1672,11 @@ mod sysroot_mount_tests {
 
     fn targets(m: &[MountSpec]) -> Vec<String> {
         m.iter()
-            .map(|s| std::str::from_utf8(&s.target[..s.target.len() - 1]).unwrap().to_string())
+            .map(|s| {
+                std::str::from_utf8(&s.target[..s.target.len() - 1])
+                    .unwrap()
+                    .to_string()
+            })
             .collect()
     }
 
@@ -1610,8 +1710,10 @@ mod sysroot_mount_tests {
         for sub in ["usr", "etc", "var", "run", "opt"] {
             std::fs::create_dir_all(tmp.path().join(sub)).unwrap();
         }
-        let subs: Vec<String> =
-            ["usr", "etc", "var", "run"].iter().map(|s| s.to_string()).collect();
+        let subs: Vec<String> = ["usr", "etc", "var", "run"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let mounts = build_sysroot_mounts(tmp.path(), Some(&subs));
         assert_eq!(targets(&mounts), vec!["/usr", "/etc", "/var", "/run"]);
 
@@ -1652,8 +1754,10 @@ mod sysroot_mount_tests {
         for sub in ["usr", "etc", "var", "run"] {
             std::fs::create_dir_all(stage.join(sub)).unwrap();
         }
-        let subs: Vec<String> =
-            ["usr", "etc", "var", "run"].iter().map(|s| s.to_string()).collect();
+        let subs: Vec<String> = ["usr", "etc", "var", "run"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
 
         // tmp is under /tmp here, so nothing is in the way and the declared
         // order stands.
@@ -1663,7 +1767,10 @@ mod sysroot_mount_tests {
         );
 
         // The real shape: a sysroot whose path starts with /var.
-        let ordered = bind_order(Path::new("/var/tmp/stage"), vec!["usr", "etc", "var", "run"]);
+        let ordered = bind_order(
+            Path::new("/var/tmp/stage"),
+            vec!["usr", "etc", "var", "run"],
+        );
         assert_eq!(ordered, vec!["usr", "etc", "run", "var"]);
     }
 }
@@ -1676,7 +1783,9 @@ mod helper_tests {
     fn a_child_that_never_sent_its_pid_reports_its_own_spawn_error() {
         let e = helper_failure_error(
             HelperFail::NoPid,
-            Some(Error::UsernsSetup(std::io::Error::from_raw_os_error(libc::EPERM))),
+            Some(Error::UsernsSetup(std::io::Error::from_raw_os_error(
+                libc::EPERM,
+            ))),
         );
         assert!(
             matches!(&e, Error::UsernsSetup(io) if io.raw_os_error() == Some(libc::EPERM)),
@@ -1716,8 +1825,13 @@ mod helper_tests {
     #[test]
     fn the_drainer_retries_an_interrupted_read() {
         let buf = Arc::new(Mutex::new(Vec::new()));
-        let reader = InterruptOnce { interrupted: false, data: b"after-eintr" };
-        spawn_pipe_drainer(reader, SharedBuf(Arc::clone(&buf))).join().unwrap();
+        let reader = InterruptOnce {
+            interrupted: false,
+            data: b"after-eintr",
+        };
+        spawn_pipe_drainer(reader, SharedBuf(Arc::clone(&buf)))
+            .join()
+            .unwrap();
         assert_eq!(*buf.lock().unwrap(), b"after-eintr");
     }
 
@@ -1737,9 +1851,15 @@ mod helper_tests {
 
     #[test]
     fn run_is_masked_unless_a_sysroot_bind_covers_it() {
-        let bind = |t: &str| MountSpec { source: b"/x\0".to_vec(), target: format!("{t}\0").into_bytes() };
+        let bind = |t: &str| MountSpec {
+            source: b"/x\0".to_vec(),
+            target: format!("{t}\0").into_bytes(),
+        };
         let masks = |m: &[MountSpec]| -> Vec<String> {
-            run_masks(m).iter().map(|t| String::from_utf8_lossy(&t[..t.len() - 1]).into_owned()).collect()
+            run_masks(m)
+                .iter()
+                .map(|t| String::from_utf8_lossy(&t[..t.len() - 1]).into_owned())
+                .collect()
         };
         assert!(masks(&[]).contains(&"/run".to_string()));
         assert!(!masks(&[bind("/usr"), bind("/run")]).contains(&"/run".to_string()));
@@ -1748,7 +1868,10 @@ mod helper_tests {
 
     #[test]
     fn a_spawn_failure_names_the_step_and_landlock_rule_behind_it() {
-        let rules = [crate::FsRule::new("/usr", crate::FsAccess::RX), crate::FsRule::new("/gone", crate::FsAccess::RO)];
+        let rules = [
+            crate::FsRule::new("/usr", crate::FsAccess::RX),
+            crate::FsRule::new("/gone", crate::FsAccess::RO),
+        ];
         let eno = || std::io::Error::from_raw_os_error(libc::ENOENT);
         let report = |step: Step, rule: u32| {
             let mut r = [step as u8, 0, 0, 0, 0];
@@ -1756,13 +1879,24 @@ mod helper_tests {
             Some(r)
         };
         assert!(matches!(setup_error(None, eno(), &rules), Error::Spawn(_)));
-        assert!(matches!(setup_error(report(Step::UserNamespace, u32::MAX), eno(), &rules), Error::UsernsSetup(_)));
+        assert!(matches!(
+            setup_error(report(Step::UserNamespace, u32::MAX), eno(), &rules),
+            Error::UsernsSetup(_)
+        ));
         match setup_error(report(Step::Landlock, 1), eno(), &rules) {
-            Error::SandboxSetup { step: "landlock", path: Some(p), .. } => assert_eq!(p, Path::new("/gone")),
+            Error::SandboxSetup {
+                step: "landlock",
+                path: Some(p),
+                ..
+            } => assert_eq!(p, Path::new("/gone")),
             other => panic!("got {other:?}"),
         }
         match setup_error(report(Step::Mounts, u32::MAX), eno(), &rules) {
-            Error::SandboxSetup { step: "mounts", path: None, .. } => {}
+            Error::SandboxSetup {
+                step: "mounts",
+                path: None,
+                ..
+            } => {}
             other => panic!("got {other:?}"),
         }
         for (i, step) in STEPS.iter().enumerate() {

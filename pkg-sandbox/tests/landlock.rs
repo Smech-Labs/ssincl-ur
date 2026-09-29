@@ -11,9 +11,7 @@
 
 use std::time::Duration;
 
-use pkg_sandbox::{
-    Command, Error, FsAccess, FsRule, SandboxSpec, spawn_command,
-};
+use pkg_sandbox::{Command, Error, FsAccess, FsRule, SandboxSpec, spawn_command};
 
 #[macro_use]
 mod common;
@@ -44,8 +42,15 @@ fn read_outside_allow_is_denied() {
     let spec = launchable_with_allow("/", basic_allow());
     let cmd = Command::new("/usr/bin/cat").arg("/etc/passwd");
     let s = spawn_command(spec, cmd).unwrap();
-    assert_eq!(s.status.code, Some(1), "cat /etc/passwd should be denied by landlock: {s:?}");
-    assert!(String::from_utf8_lossy(&s.stderr).contains("Permission denied"), "{s:?}");
+    assert_eq!(
+        s.status.code,
+        Some(1),
+        "cat /etc/passwd should be denied by landlock: {s:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&s.stderr).contains("Permission denied"),
+        "{s:?}"
+    );
 }
 
 #[test]
@@ -57,17 +62,17 @@ fn read_inside_allow_is_permitted() {
     let spec = launchable_with_allow("/", allow);
     let cmd = Command::new("/usr/bin/cat").arg("/etc/passwd");
     let s = spawn_command(spec, cmd).unwrap();
-    assert!(s.success(), "cat /etc/passwd failed despite RO on /etc: {s:?}");
+    assert!(
+        s.success(),
+        "cat /etc/passwd failed despite RO on /etc: {s:?}"
+    );
 }
 
 #[test]
 fn write_to_read_only_path_is_denied() {
     skip_unless_userns!();
-    let dir = std::env::temp_dir().join(format!(
-        "pkg-sandbox-ro-{}-{}",
-        std::process::id(),
-        line!()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("pkg-sandbox-ro-{}-{}", std::process::id(), line!()));
     std::fs::create_dir_all(&dir).unwrap();
     let target = dir.join("victim");
     std::fs::write(&target, "original").unwrap();
@@ -82,7 +87,10 @@ fn write_to_read_only_path_is_denied() {
         .arg(format!("echo overwritten > {}", target.display()));
     let s = spawn_command(spec, cmd).unwrap();
     assert!(!s.success(), "write succeeded despite RO allow: {s:?}");
-    assert!(String::from_utf8_lossy(&s.stderr).contains("Permission denied"), "{s:?}");
+    assert!(
+        String::from_utf8_lossy(&s.stderr).contains("Permission denied"),
+        "{s:?}"
+    );
 
     let after = std::fs::read_to_string(&target).unwrap();
     assert_eq!(after, "original", "file content was modified: {after:?}");
@@ -93,11 +101,8 @@ fn write_to_read_only_path_is_denied() {
 #[test]
 fn write_to_rw_path_is_permitted() {
     skip_unless_userns!();
-    let dir = std::env::temp_dir().join(format!(
-        "pkg-sandbox-rw-{}-{}",
-        std::process::id(),
-        line!()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("pkg-sandbox-rw-{}-{}", std::process::id(), line!()));
     std::fs::create_dir_all(&dir).unwrap();
 
     let mut allow = basic_allow();
@@ -160,8 +165,14 @@ fn read_only_file_rule_only_grants_that_one_file() {
     let spec = launchable_with_allow("/", basic_allow());
     let denied = Command::new("/usr/bin/cat").arg("/etc/passwd");
     let s = spawn_command(spec, denied).unwrap();
-    assert!(!s.success(), "/etc/passwd readable via single-file allow leak: {s:?}");
-    assert!(String::from_utf8_lossy(&s.stderr).contains("Permission denied"), "{s:?}");
+    assert!(
+        !s.success(),
+        "/etc/passwd readable via single-file allow leak: {s:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&s.stderr).contains("Permission denied"),
+        "{s:?}"
+    );
 }
 
 #[test]
@@ -218,4 +229,3 @@ fn newly_created_file_in_rw_allow_inherits_landlock_on_write_path() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-

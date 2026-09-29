@@ -97,8 +97,10 @@ pub fn compile(
     let allow: BTreeMap<i64, Vec<seccompiler::SeccompRule>> =
         allow_nrs.iter().map(|nr| (*nr, Vec::new())).collect();
 
-    let deny: BTreeMap<i64, Vec<seccompiler::SeccompRule>> =
-        deny_set(&allow_nrs).iter().map(|nr| (*nr, Vec::new())).collect();
+    let deny: BTreeMap<i64, Vec<seccompiler::SeccompRule>> = deny_set(&allow_nrs)
+        .iter()
+        .map(|nr| (*nr, Vec::new()))
+        .collect();
 
     let mut layers: Vec<BpfProgram> = Vec::new();
 
@@ -115,8 +117,13 @@ pub fn compile(
     let ns_rules = CLONE_NS_FLAGS
         .iter()
         .map(|&flag| {
-            let cond = SeccompCondition::new(0, SeccompCmpArgLen::Qword, SeccompCmpOp::MaskedEq(flag), flag)
-                .map_err(compile_err)?;
+            let cond = SeccompCondition::new(
+                0,
+                SeccompCmpArgLen::Qword,
+                SeccompCmpOp::MaskedEq(flag),
+                flag,
+            )
+            .map_err(compile_err)?;
             SeccompRule::new(vec![cond]).map_err(compile_err)
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -918,7 +925,11 @@ mod tests {
     #[test]
     fn build_compiles_to_a_deny_then_gap_layer_stack() {
         let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Fatal).unwrap();
-        assert_eq!(layers.len(), 4, "expected deny, clone, clone3 and gap layers");
+        assert_eq!(
+            layers.len(),
+            4,
+            "expected deny, clone, clone3 and gap layers"
+        );
         let deny = rets(&layers[0]);
         let gap = rets(&layers[3]);
         assert!(
@@ -947,7 +958,11 @@ mod tests {
     #[test]
     fn softgap_keeps_deny_kill_but_makes_the_gap_return_enosys() {
         let layers = compile(&SyscallProfile::Build, SeccompDenyAction::SoftGap).unwrap();
-        assert_eq!(layers.len(), 4, "expected deny, clone, clone3 and gap layers");
+        assert_eq!(
+            layers.len(),
+            4,
+            "expected deny, clone, clone3 and gap layers"
+        );
         let deny = rets(&layers[0]);
         let gap = rets(&layers[3]);
         assert!(
@@ -973,7 +988,11 @@ mod tests {
         // default produce a fatal SIGSYS. A TRAP would core a gap; assert
         // there is none, and that the deny and gap layers return ENOSYS.
         let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Errno).unwrap();
-        assert_eq!(layers.len(), 4, "expected deny, clone, clone3 and gap layers");
+        assert_eq!(
+            layers.len(),
+            4,
+            "expected deny, clone, clone3 and gap layers"
+        );
         let enosys = RET_ERRNO | (DENY_ERRNO & DATA_MASK);
         for layer in &layers {
             assert!(
@@ -997,7 +1016,10 @@ mod tests {
             .into_iter()
             .filter(|k| k & ACTION_MASK == RET_TRAP)
             .collect();
-        assert!(!traps.is_empty(), "gap layer must TRAP non-allowlisted syscalls");
+        assert!(
+            !traps.is_empty(),
+            "gap layer must TRAP non-allowlisted syscalls"
+        );
         for k in traps {
             assert_eq!(
                 k & DATA_MASK,
@@ -1014,7 +1036,10 @@ mod tests {
         // so the child calls setsid(2) before exec. It must resolve and be in
         // the Build allowlist, or the whole meson test suite dies with SIGSYS
         // before any test body runs (linux-pam, p11-kit regression).
-        assert!(name_to_nr("setsid").is_some(), "setsid must resolve to a syscall nr");
+        assert!(
+            name_to_nr("setsid").is_some(),
+            "setsid must resolve to a syscall nr"
+        );
         assert!(
             BUILD_EXTRA.contains(&"setsid"),
             "setsid must be in the Build allowlist",
@@ -1032,7 +1057,10 @@ mod tests {
         // not glibc's prlimit64 route; without it every Go binary dies with
         // SIGSYS under Fatal before main (golang bootstrap regression).
         let setrlimit = name_to_nr("setrlimit").expect("setrlimit must resolve to a syscall nr");
-        assert!(MINIMAL.contains(&"setrlimit"), "setrlimit must be in the Minimal allowlist");
+        assert!(
+            MINIMAL.contains(&"setrlimit"),
+            "setrlimit must be in the Minimal allowlist"
+        );
         assert!(
             !deny_set(&BTreeSet::new()).contains(&setrlimit),
             "setrlimit must never be on the dangerous deny set",

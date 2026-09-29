@@ -125,7 +125,10 @@ mod tests {
     #[test]
     fn a_short_or_mistyped_response_is_eproto() {
         for resp in [&ack(NLMSG_ERROR, 0)[..19], &ack(libc::RTM_NEWLINK, 0)[..]] {
-            assert_eq!(check_ack(resp).unwrap_err().raw_os_error(), Some(libc::EPROTO));
+            assert_eq!(
+                check_ack(resp).unwrap_err().raw_os_error(),
+                Some(libc::EPROTO)
+            );
         }
     }
 }

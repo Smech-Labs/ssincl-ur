@@ -8,8 +8,7 @@
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, Error, FsAccess, FsRule, SandboxSpec, SeccompDenyAction, SyscallProfile,
-    spawn_command,
+    Command, Error, FsAccess, FsRule, SandboxSpec, SeccompDenyAction, SyscallProfile, spawn_command,
 };
 
 #[macro_use]
@@ -843,9 +842,17 @@ fn custom_profile_resolves_all_x86_legacy_names() {
     // immediately, before any fork. We don't care if the child runs cleanly;
     // we only assert compile() resolved every name.
     let names: Vec<String> = [
-        "creat", "link", "mknod", "renameat", "getdents",
-        "futimesat", "utime", "utimes",
-        "lstat", "lchown", "chown",
+        "creat",
+        "link",
+        "mknod",
+        "renameat",
+        "getdents",
+        "futimesat",
+        "utime",
+        "utimes",
+        "lstat",
+        "lchown",
+        "chown",
     ]
     .into_iter()
     .map(String::from)
@@ -878,9 +885,11 @@ fn duplicate_names_in_custom_are_deduplicated() {
     // duplicates sprinkled in. If dedup were broken, SeccompFilter::new
     // would refuse the duplicate entries.
     s.syscall_allow = SyscallProfile::Custom(vec![
-        "execve".into(), "execve".into(),
+        "execve".into(),
+        "execve".into(),
         "exit_group".into(),
-        "brk".into(), "brk".into(),
+        "brk".into(),
+        "brk".into(),
         "mmap".into(),
         "mprotect".into(),
         "munmap".into(),

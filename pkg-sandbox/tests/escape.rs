@@ -10,9 +10,7 @@
 
 use std::time::Duration;
 
-use pkg_sandbox::{
-    Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command,
-};
+use pkg_sandbox::{Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command};
 
 #[macro_use]
 mod common;
@@ -86,7 +84,10 @@ fn mount_syscall_is_killed_by_seccomp_under_build_profile() {
     let s = String::from_utf8_lossy(&o.stdout);
     // Whether mount(8) reaches mount(2) or fsopen(2) first, both are on
     // the deny layer: SIGSYS, which sh reports as 128 + 31.
-    assert!(s.contains("exit=159"), "mount must die with SIGSYS inside the sandbox; got: {s:?}");
+    assert!(
+        s.contains("exit=159"),
+        "mount must die with SIGSYS inside the sandbox; got: {s:?}"
+    );
 }
 
 #[test]
@@ -295,15 +296,24 @@ fn a_pid1_that_leaves_the_group_and_clears_pdeathsig_still_dies_at_timeout() {
     spec.timeout = Duration::from_secs(2);
     spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
 
-    let cmd = Command::new(probe).arg("detach").arg(alive.to_str().unwrap());
+    let cmd = Command::new(probe)
+        .arg("detach")
+        .arg(alive.to_str().unwrap());
     let o = spawn_command(spec, cmd).expect("a timed-out run must still return its status");
-    assert!(String::from_utf8_lossy(&o.stdout).contains("detached"), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("detached"),
+        "{o:?}"
+    );
     assert!(o.status.timed_out, "{o:?}");
 
     let len = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let before = len(&alive);
     std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(len(&alive), before, "the detached PID 1 outlived the launcher");
+    assert_eq!(
+        len(&alive),
+        before,
+        "the detached PID 1 outlived the launcher"
+    );
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -313,7 +323,10 @@ fn host_shm_segment_is_invisible(uid_map: pkg_sandbox::UidMap) {
     let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
     let mut spec = build_spec();
     spec.uid_map = uid_map;
-    spec.fs_allow.push(FsRule::new(std::path::Path::new(probe).parent().unwrap(), FsAccess::RX));
+    spec.fs_allow.push(FsRule::new(
+        std::path::Path::new(probe).parent().unwrap(),
+        FsAccess::RX,
+    ));
     let o = spawn_command(spec, Command::new(probe).arg("shmstat").arg(id.to_string()));
     unsafe { libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut()) };
     let o = o.unwrap();
@@ -359,13 +372,25 @@ fn the_payload_keeps_only_the_build_capabilities() {
     // capability, CAP_SYS_ADMIN and CAP_NET_ADMIN included: rtnetlink and
     // net/sched were reachable against its netns.
     skip_unless_userns!();
-    let o = spawn_command(build_spec(), Command::new("/usr/bin/cat").arg("/proc/self/status")).unwrap();
+    let o = spawn_command(
+        build_spec(),
+        Command::new("/usr/bin/cat").arg("/proc/self/status"),
+    )
+    .unwrap();
     assert!(o.success(), "{o:?}");
     let status = String::from_utf8_lossy(&o.stdout);
     for key in ["CapEff:", "CapPrm:", "CapBnd:"] {
-        assert_eq!(capability_line(&status, key), BUILD_CAPS, "{key} in {status}");
+        assert_eq!(
+            capability_line(&status, key),
+            BUILD_CAPS,
+            "{key} in {status}"
+        );
     }
-    assert_eq!(capability_line(&status, "CapInh:"), "0000000000000000", "{status}");
+    assert_eq!(
+        capability_line(&status, "CapInh:"),
+        "0000000000000000",
+        "{status}"
+    );
 }
 
 #[test]
@@ -386,24 +411,32 @@ fn the_multi_range_payload_keeps_only_the_build_capabilities() {
 #[test]
 fn a_build_cannot_configure_its_own_network_namespace() {
     skip_unless_userns!();
-    let Some(ip) = ["/usr/sbin/ip", "/usr/bin/ip"].into_iter().find(|p| std::path::Path::new(p).exists())
+    let Some(ip) = ["/usr/sbin/ip", "/usr/bin/ip"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
     else {
         eprintln!("skipping: ip(8) not present on this host");
         return;
     };
-    let cmd = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!("{ip} addr add 10.9.9.9/32 dev lo 2>&1; echo exit=$?"));
+    let cmd = Command::new("/bin/sh").arg("-c").arg(format!(
+        "{ip} addr add 10.9.9.9/32 dev lo 2>&1; echo exit=$?"
+    ));
     let o = spawn_command(build_spec(), cmd).unwrap();
     let s = String::from_utf8_lossy(&o.stdout);
-    assert!(s.contains("Operation not permitted") && !s.contains("exit=0"), "{s:?}");
+    assert!(
+        s.contains("Operation not permitted") && !s.contains("exit=0"),
+        "{s:?}"
+    );
 }
 
 #[cfg(target_arch = "x86_64")]
 fn probe_returns(name: &str) -> String {
     let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
     let mut spec = build_spec();
-    spec.fs_allow.push(FsRule::new(std::path::Path::new(probe).parent().unwrap(), FsAccess::RX));
+    spec.fs_allow.push(FsRule::new(
+        std::path::Path::new(probe).parent().unwrap(),
+        FsAccess::RX,
+    ));
     let o = spawn_command(spec, Command::new(probe).arg(name)).unwrap();
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
@@ -413,7 +446,10 @@ fn probe_returns(name: &str) -> String {
 fn clone_with_a_namespace_flag_is_refused() {
     skip_unless_userns!();
     let out = probe_returns("clone-newuser");
-    assert!(out.contains(&format!("ret=-1 errno={}", libc::EPERM)), "{out:?}");
+    assert!(
+        out.contains(&format!("ret=-1 errno={}", libc::EPERM)),
+        "{out:?}"
+    );
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -421,15 +457,23 @@ fn clone_with_a_namespace_flag_is_refused() {
 fn clone3_reads_as_absent_so_libc_falls_back_to_clone() {
     skip_unless_userns!();
     let out = probe_returns("clone3");
-    assert!(out.contains(&format!("ret=-1 errno={}", libc::ENOSYS)), "{out:?}");
+    assert!(
+        out.contains(&format!("ret=-1 errno={}", libc::ENOSYS)),
+        "{out:?}"
+    );
 }
 
 #[test]
 fn a_shell_still_forks_and_reaps_children_under_the_clone_filter() {
     skip_unless_userns!();
-    let cmd = Command::new("/bin/sh").arg("-c").arg("/bin/true & wait $!; echo reaped=$?");
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("/bin/true & wait $!; echo reaped=$?");
     let o = spawn_command(build_spec(), cmd).unwrap();
-    assert!(String::from_utf8_lossy(&o.stdout).contains("reaped=0"), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("reaped=0"),
+        "{o:?}"
+    );
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -449,12 +493,23 @@ fn a_no_pivot_sandbox_cannot_reach_host_sockets_under_run() {
     let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
     let mut spec = build_spec();
-    spec.fs_allow.push(FsRule::new(std::path::Path::new(probe).parent().unwrap(), FsAccess::RX));
-    let o = spawn_command(spec, Command::new(probe).arg("connect-unix").arg(sock.to_str().unwrap()));
+    spec.fs_allow.push(FsRule::new(
+        std::path::Path::new(probe).parent().unwrap(),
+        FsAccess::RX,
+    ));
+    let o = spawn_command(
+        spec,
+        Command::new(probe)
+            .arg("connect-unix")
+            .arg(sock.to_str().unwrap()),
+    );
     drop(listener);
     let _ = std::fs::remove_file(&sock);
     let out = String::from_utf8_lossy(&o.unwrap().stdout).into_owned();
-    assert!(out.contains(&format!("connect errno={}", libc::ENOENT)), "{out:?}");
+    assert!(
+        out.contains(&format!("connect errno={}", libc::ENOENT)),
+        "{out:?}"
+    );
 }
 
 #[cfg(target_arch = "x86_64")]

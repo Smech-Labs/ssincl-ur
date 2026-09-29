@@ -391,8 +391,15 @@ impl UidMap {
         }
         for r in self.uid_ranges.iter().chain(&self.gid_ranges) {
             // The kernel rejects an extent whose end wraps u32.
-            if r.count == 0 || r.inside.checked_add(r.count).is_none() || r.outside.checked_add(r.count).is_none() {
-                return Err(Error::InvalidIdRange { inside: r.inside, outside: r.outside, count: r.count });
+            if r.count == 0
+                || r.inside.checked_add(r.count).is_none()
+                || r.outside.checked_add(r.count).is_none()
+            {
+                return Err(Error::InvalidIdRange {
+                    inside: r.inside,
+                    outside: r.outside,
+                    count: r.count,
+                });
             }
         }
         for ranges in [&self.uid_ranges, &self.gid_ranges] {
@@ -417,10 +424,16 @@ fn check_no_overlap(ranges: &[IdRange], start: fn(&IdRange) -> u32) -> Result<()
 
 fn validate_path(field: &'static str, path: &Path) -> Result<(), Error> {
     if !path.is_absolute() {
-        return Err(Error::RelativePath { field, path: path.to_path_buf() });
+        return Err(Error::RelativePath {
+            field,
+            path: path.to_path_buf(),
+        });
     }
     if path.as_os_str().as_encoded_bytes().contains(&0) {
-        return Err(Error::NulInPath { field, path: path.to_path_buf() });
+        return Err(Error::NulInPath {
+            field,
+            path: path.to_path_buf(),
+        });
     }
     Ok(())
 }

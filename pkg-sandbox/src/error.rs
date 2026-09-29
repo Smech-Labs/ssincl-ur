@@ -34,8 +34,14 @@ pub enum Error {
     #[error("uid/gid map ranges overlap or are non-monotonic")]
     OverlappingUidMap,
 
-    #[error("uid/gid map range inside={inside} outside={outside} count={count} is empty or runs past u32")]
-    InvalidIdRange { inside: u32, outside: u32, count: u32 },
+    #[error(
+        "uid/gid map range inside={inside} outside={outside} count={count} is empty or runs past u32"
+    )]
+    InvalidIdRange {
+        inside: u32,
+        outside: u32,
+        count: u32,
+    },
 
     #[error("hostname must be 1 to 64 bytes with no NUL: {0:?}")]
     InvalidHostname(String),
@@ -49,7 +55,9 @@ pub enum Error {
     #[error("sysroot_binds entry {0:?} is not a single path component")]
     InvalidSysrootBind(String),
 
-    #[error("sysroot_binds cannot be combined with work_dir: the pivot binds only the sysroot's usr and etc")]
+    #[error(
+        "sysroot_binds cannot be combined with work_dir: the pivot binds only the sysroot's usr and etc"
+    )]
     SysrootBindsWithPivot,
 
     #[error("invalid seccomp deny action {0:?} (expected \"fatal\", \"softgap\", or \"errno\")")]
@@ -68,7 +76,11 @@ pub enum Error {
         "sandbox setup failed at {step}{}: {source}",
         path.as_ref().map(|p| format!(" ({p:?})")).unwrap_or_default()
     )]
-    SandboxSetup { step: &'static str, path: Option<PathBuf>, source: std::io::Error },
+    SandboxSetup {
+        step: &'static str,
+        path: Option<PathBuf>,
+        source: std::io::Error,
+    },
 
     #[error("landlock ABI v3 (Linux 6.2+) is required to confine the sandbox: {0}")]
     LandlockUnsupported(String),

@@ -41,7 +41,8 @@ const ACCESS_FS_ALL_V3: u64 = (1 << 15) - 1;
 const ACCESS_READ: u64 = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
 const ACCESS_WRITE: u64 = ACCESS_FS_ALL_V3 & !ACCESS_READ;
 /// Rights valid on a non-directory; the rest make landlock_add_rule EINVAL.
-const ACCESS_FILE: u64 = ACCESS_FS_EXECUTE | ACCESS_FS_WRITE_FILE | ACCESS_FS_READ_FILE | ACCESS_FS_TRUNCATE;
+const ACCESS_FILE: u64 =
+    ACCESS_FS_EXECUTE | ACCESS_FS_WRITE_FILE | ACCESS_FS_READ_FILE | ACCESS_FS_TRUNCATE;
 
 #[repr(C)]
 struct RulesetAttr {
@@ -74,9 +75,15 @@ pub struct LandlockPlan {
 pub fn plan(rules: &[FsRule]) -> LandlockPlan {
     let rules = rules
         .iter()
-        .map(|rule| PlannedRule { path: crate::run::nul_path(&rule.path), access: build_access(rule.access) })
+        .map(|rule| PlannedRule {
+            path: crate::run::nul_path(&rule.path),
+            access: build_access(rule.access),
+        })
         .collect();
-    LandlockPlan { handled: ACCESS_FS_ALL_V3, rules }
+    LandlockPlan {
+        handled: ACCESS_FS_ALL_V3,
+        rules,
+    }
 }
 
 /// The running kernel's landlock ABI must be at least ABI_TARGET. Checked
@@ -93,10 +100,14 @@ pub fn check_abi() -> Result<(), crate::Error> {
     };
     if abi < 0 {
         let e = std::io::Error::last_os_error();
-        return Err(crate::Error::LandlockUnsupported(format!("landlock is not available: {e}")));
+        return Err(crate::Error::LandlockUnsupported(format!(
+            "landlock is not available: {e}"
+        )));
     }
     if abi < ABI_TARGET {
-        return Err(crate::Error::LandlockUnsupported(format!("this kernel offers ABI v{abi}")));
+        return Err(crate::Error::LandlockUnsupported(format!(
+            "this kernel offers ABI v{abi}"
+        )));
     }
     Ok(())
 }
@@ -106,7 +117,10 @@ pub fn check_abi() -> Result<(), crate::Error> {
 /// makes exec of a non-allowed binary fail. `failed_rule` is left at the
 /// index of the rule being added when an error returns.
 pub fn apply(plan: &LandlockPlan, failed_rule: &mut u32) -> std::io::Result<()> {
-    let attr = RulesetAttr { handled_access_fs: plan.handled, handled_access_net: 0 };
+    let attr = RulesetAttr {
+        handled_access_fs: plan.handled,
+        handled_access_net: 0,
+    };
     let ruleset_fd = unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
@@ -122,8 +136,12 @@ pub fn apply(plan: &LandlockPlan, failed_rule: &mut u32) -> std::io::Result<()> 
 
     for (i, rule) in plan.rules.iter().enumerate() {
         *failed_rule = i as u32;
-        let parent_fd =
-            unsafe { libc::open(rule.path.as_ptr() as *const libc::c_char, libc::O_PATH | libc::O_CLOEXEC) };
+        let parent_fd = unsafe {
+            libc::open(
+                rule.path.as_ptr() as *const libc::c_char,
+                libc::O_PATH | libc::O_CLOEXEC,
+            )
+        };
         if parent_fd < 0 {
             let e = std::io::Error::last_os_error();
             unsafe { libc::close(ruleset_fd) };
@@ -144,7 +162,10 @@ pub fn apply(plan: &LandlockPlan, failed_rule: &mut u32) -> std::io::Result<()> 
             unsafe { libc::close(parent_fd) };
             continue;
         }
-        let pb = PathBeneathAttr { allowed_access: access, parent_fd };
+        let pb = PathBeneathAttr {
+            allowed_access: access,
+            parent_fd,
+        };
         let rc = unsafe {
             libc::syscall(
                 libc::SYS_landlock_add_rule,

@@ -8,8 +8,16 @@ pub fn root_uidmap() -> UidMap {
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
     UidMap {
-        uid_ranges: vec![IdRange { inside: 0, outside: uid, count: 1 }],
-        gid_ranges: vec![IdRange { inside: 0, outside: gid, count: 1 }],
+        uid_ranges: vec![IdRange {
+            inside: 0,
+            outside: uid,
+            count: 1,
+        }],
+        gid_ranges: vec![IdRange {
+            inside: 0,
+            outside: gid,
+            count: 1,
+        }],
     }
 }
 
@@ -80,12 +88,28 @@ pub fn multi_range_uidmap() -> Option<UidMap> {
     let (sg_start, sg_count) = read_first_subid("/etc/subgid", gid, name.as_deref())?;
     Some(UidMap {
         uid_ranges: vec![
-            IdRange { inside: 0, outside: uid, count: 1 },
-            IdRange { inside: 1, outside: su_start, count: su_count },
+            IdRange {
+                inside: 0,
+                outside: uid,
+                count: 1,
+            },
+            IdRange {
+                inside: 1,
+                outside: su_start,
+                count: su_count,
+            },
         ],
         gid_ranges: vec![
-            IdRange { inside: 0, outside: gid, count: 1 },
-            IdRange { inside: 1, outside: sg_start, count: sg_count },
+            IdRange {
+                inside: 0,
+                outside: gid,
+                count: 1,
+            },
+            IdRange {
+                inside: 1,
+                outside: sg_start,
+                count: sg_count,
+            },
         ],
     })
 }

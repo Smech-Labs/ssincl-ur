@@ -38,7 +38,10 @@ fn main() -> std::process::ExitCode {
     // file so the test can see whether anything is still running.
     if syscall == "detach" {
         let Some(path) = std::env::args().nth(2) else {
-            let _ = writeln!(std::io::stderr(), "usage: sandbox-syscall-probe detach <file>");
+            let _ = writeln!(
+                std::io::stderr(),
+                "usage: sandbox-syscall-probe detach <file>"
+            );
             return std::process::ExitCode::from(2);
         };
         unsafe {
@@ -48,7 +51,11 @@ fn main() -> std::process::ExitCode {
         println!("detached");
         let _ = std::io::stdout().flush();
         for _ in 0..15 {
-            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(&path) {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&path)
+            {
                 let _ = writeln!(f, "alive");
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -59,8 +66,14 @@ fn main() -> std::process::ExitCode {
     // IPC_STAT a SysV shm segment id the host created: only reachable when
     // the sandbox shares the host's IPC namespace.
     if syscall == "shmstat" {
-        let Some(id) = std::env::args().nth(2).and_then(|a| a.parse::<libc::c_int>().ok()) else {
-            let _ = writeln!(std::io::stderr(), "usage: sandbox-syscall-probe shmstat <shmid>");
+        let Some(id) = std::env::args()
+            .nth(2)
+            .and_then(|a| a.parse::<libc::c_int>().ok())
+        else {
+            let _ = writeln!(
+                std::io::stderr(),
+                "usage: sandbox-syscall-probe shmstat <shmid>"
+            );
             return std::process::ExitCode::from(2);
         };
         let mut ds: libc::shmid_ds = unsafe { std::mem::zeroed() };
@@ -96,7 +109,10 @@ fn main() -> std::process::ExitCode {
 
     if syscall == "connect-unix" {
         let Some(path) = std::env::args().nth(2) else {
-            let _ = writeln!(std::io::stderr(), "usage: sandbox-syscall-probe connect-unix <path>");
+            let _ = writeln!(
+                std::io::stderr(),
+                "usage: sandbox-syscall-probe connect-unix <path>"
+            );
             return std::process::ExitCode::from(2);
         };
         match std::os::unix::net::UnixStream::connect(&path) {
