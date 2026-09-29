@@ -589,6 +589,27 @@ fn a_trust_key_file_is_accepted() {
     assert!(plan.contains("~ libfoo/bin 1.0.0-1 -> 2.0.0-1"), "{plan}");
 }
 
+/// A blob the store cannot produce is named by digest and package, not blamed
+/// on --payload-dir.
+#[test]
+fn a_missing_payload_names_the_blob_and_the_package() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+    let blob = repo_layout::data_path(&env.repo, &new.manifest.payload.sha256).unwrap();
+    std::fs::remove_file(blob).unwrap();
+
+    let out = env.bundle_create(&[]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(&new.manifest.payload.sha256) && err.contains("libfoo/bin 2.0.0-1"), "{err}");
+}
+
 /// The hostname stamp is convenience, so nothing stops a bundle reaching the
 /// wrong machine. It must then be inert, not destructive.
 #[test]

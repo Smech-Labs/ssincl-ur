@@ -300,15 +300,15 @@ fn collect(
                 ))
             })?;
         let key = digest_key(&m.payload.sha256)?;
-        let mut reader = store.open(&m.payload.sha256).map_err(|source| Error::Io {
-            path: ctx.payload_dir.clone(),
-            source,
-        })?;
+        let payload_err = |e: std::io::Error| {
+            Error::Offline(format!(
+                "payload {} for {}/{} {}-{}: {e}",
+                m.payload.sha256, m.package.name, m.package.subpkg, m.package.version, m.package.release
+            ))
+        };
+        let mut reader = store.open(&m.payload.sha256).map_err(payload_err)?;
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).map_err(|source| Error::Io {
-            path: ctx.payload_dir.clone(),
-            source,
-        })?;
+        reader.read_to_end(&mut bytes).map_err(payload_err)?;
         drop(reader);
         data_blobs.insert(key, bytes);
         manifests.push(m);

@@ -133,15 +133,17 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
             return Err(Error::Bundle("payload sha256 not 32 bytes".into()));
         }
         sha.copy_from_slice(&raw);
-        let mut reader = store.open(&m.payload.sha256).map_err(|e| Error::Io {
-            path: ctx.payload_dir.clone(),
-            source: e,
-        })?;
+        // The store may be remote or span several repos; payload_dir is not
+        // where the failure was.
+        let payload_err = |e: std::io::Error| {
+            Error::Bundle(format!(
+                "payload {} for {}/{} {}-{}: {e}",
+                m.payload.sha256, m.package.name, m.package.subpkg, m.package.version, m.package.release
+            ))
+        };
+        let mut reader = store.open(&m.payload.sha256).map_err(payload_err)?;
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).map_err(|e| Error::Io {
-            path: ctx.payload_dir.clone(),
-            source: e,
-        })?;
+        reader.read_to_end(&mut bytes).map_err(payload_err)?;
         data_blobs.insert(sha, bytes);
         manifests.push(m.clone());
     }
