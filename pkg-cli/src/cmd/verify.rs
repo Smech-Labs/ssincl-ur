@@ -13,6 +13,8 @@ use crate::common::{subpkg::expand_installed, verbose};
 /// `path` is the manifest path so callers (e.g. `repair`) can act on failures.
 pub(crate) struct Line {
     pub(crate) ok: bool,
+    /// The file could not be read, which says nothing about drift.
+    pub(crate) io: bool,
     pub(crate) text: String,
     pub(crate) path: String,
 }
@@ -28,6 +30,7 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
     let mut records = Vec::new();
     let mut total = 0usize;
     let mut failed = 0usize;
+    let mut unreadable = 0usize;
     let p = verbose::phase(format!("verify {} subpkg(s)", wanted.len()));
     for (id, m) in state.list() {
         if !wanted.iter().any(|w| w.name == id.name && w.subpkg == id.subpkg) {
@@ -40,6 +43,9 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
             let line = check(&args.root, f);
             if !line.ok {
                 failed += 1;
+            }
+            if line.io {
+                unreadable += 1;
             }
             verbose::log(3, format!("{} {}", if line.ok { "ok  " } else { "FAIL" }, line.path));
             lines.push(line);
@@ -74,6 +80,10 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
 
     if failed == 0 {
         Ok(())
+    } else if failed == unreadable {
+        Err(Error::Verify(format!(
+            "{failed} of {total} files could not be read (permission?); re-run as root"
+        )))
     } else {
         Err(Error::Verify(format!(
             "{failed} of {total} files failed verification; run 'pkg repair {}' to restore them from the package",
@@ -92,7 +102,8 @@ pub(crate) fn check(root: &Path, f: &FileEntry) -> Line {
     let disk = rooted(root, path);
     let meta = match std::fs::symlink_metadata(&disk) {
         Ok(m) => m,
-        Err(_) => return fail("missing", path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return fail("missing", path),
+        Err(_) => return fail("io", path),
     };
     let ft = meta.file_type();
     match f {
@@ -108,7 +119,7 @@ pub(crate) fn check(root: &Path, f: &FileEntry) -> Line {
                 return fail("type", path);
             }
             match std::fs::read_link(&disk) {
-                Ok(t) if t == PathBuf::from(&s.target) => ok("l", path),
+                Ok(t) if t.as_path() == Path::new(&s.target) => ok("l", path),
                 Ok(_) => fail("target", path),
                 Err(_) => fail("io", path),
             }
@@ -148,9 +159,86 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
 }
 
 fn ok(kind: &str, path: &str) -> Line {
-    Line { ok: true, text: format!("ok    {kind} {path}"), path: path.to_string() }
+    Line { ok: true, io: false, text: format!("ok    {kind} {path}"), path: path.to_string() }
 }
 
 fn fail(code: &str, path: &str) -> Line {
-    Line { ok: false, text: format!("FAIL  {code} {path}"), path: path.to_string() }
+    Line { ok: false, io: code == "io", text: format!("FAIL  {code} {path}"), path: path.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pkg_format::{DirectoryEntry, RegularFile, SymlinkEntry};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    fn regular(path: &str, content: &[u8], mode: u32) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.into(),
+            mode,
+            sha256: hex::encode(Sha256::digest(content)),
+            size: content.len() as u64,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })
+    }
+
+    fn write(root: &Path, rel: &str, content: &[u8], mode: u32) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, content).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn verdict(root: &Path, f: &FileEntry) -> String {
+        check(root, f).text.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_same_size_substitution_fails_on_sha256() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "usr/bin/foo", b"abcd", 0o755);
+        assert_eq!(verdict(t.path(), &regular("/usr/bin/foo", b"abcd", 0o755)), "ok f");
+        assert_eq!(verdict(t.path(), &regular("/usr/bin/foo", b"abce", 0o755)), "FAIL sha256");
+    }
+
+    #[test]
+    fn a_mode_change_fails_on_mode() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "usr/bin/foo", b"abcd", 0o4755);
+        assert_eq!(verdict(t.path(), &regular("/usr/bin/foo", b"abcd", 0o755)), "FAIL mode");
+    }
+
+    #[test]
+    fn the_wrong_kind_of_entry_fails_on_type() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "f", b"x", 0o644);
+        std::os::unix::fs::symlink("f", t.path().join("l")).unwrap();
+        let dir = |p: &str| FileEntry::Directory(DirectoryEntry { path: p.into(), mode: 0o755, uid: 0, gid: 0 });
+        let link = |p: &str, target: &str| {
+            FileEntry::Symlink(SymlinkEntry { path: p.into(), target: target.into(), uid: 0, gid: 0 })
+        };
+        assert_eq!(verdict(t.path(), &dir("/f")), "FAIL type");
+        assert_eq!(verdict(t.path(), &link("/f", "x")), "FAIL type");
+        assert_eq!(verdict(t.path(), &regular("/l", b"x", 0o644)), "FAIL type");
+        assert_eq!(verdict(t.path(), &link("/l", "f")), "ok l");
+        assert_eq!(verdict(t.path(), &link("/l", "g")), "FAIL target");
+        assert_eq!(verdict(t.path(), &dir("/")), "ok d");
+    }
+
+    #[test]
+    fn an_unreadable_parent_is_io_not_missing() {
+        if std::fs::metadata("/proc/self").unwrap().uid() == 0 {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "etc/secret/a.conf", b"x", 0o644);
+        let parent = t.path().join("etc/secret");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let line = check(t.path(), &regular("/etc/secret/a.conf", b"x", 0o644));
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(line.io && line.text.starts_with("FAIL  io"), "{}", line.text);
+        assert_eq!(verdict(t.path(), &regular("/etc/nothere", b"x", 0o644)), "FAIL missing");
+    }
 }

@@ -33,13 +33,14 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
         if !wanted.iter().any(|w| w.name == id.name && w.subpkg == id.subpkg) {
             continue;
         }
-        let failing: Vec<String> = m
-            .files
-            .iter()
-            .map(|f| check(&args.root, f))
-            .filter(|l| !l.ok)
-            .map(|l| l.path.clone())
-            .collect();
+        let mut failing: Vec<String> = Vec::new();
+        for l in m.files.iter().map(|f| check(&args.root, f)).filter(|l| !l.ok) {
+            if l.io {
+                eprintln!("warning: cannot read {}; not repaired", l.path);
+            } else {
+                failing.push(l.path);
+            }
+        }
         for f in &failing {
             verbose::log(3, format!("drifted {}/{}: {f}", id.name, id.subpkg));
         }

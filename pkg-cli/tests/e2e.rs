@@ -335,6 +335,16 @@ fn repair_restores_a_drifted_file_verify_recommends_it() {
     let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("nothing to repair"));
+
+    // A same-size, one-byte flip only the digest sees is restored too.
+    let mut flipped = content.to_vec();
+    flipped[0] ^= 1;
+    std::fs::write(&disk, &flipped).unwrap();
+    let out = run(&["verify", "--state-root", sr, "--root", rt, "foo"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("FAIL  sha256"));
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read(&disk).unwrap(), content);
 }
 
 #[test]
