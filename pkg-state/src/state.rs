@@ -92,22 +92,9 @@ impl State {
         &self.roots
     }
 
-    /// Read-modify-write the selection roots under the store lock.
-    ///
-    /// The `Roots` handed to `f` is re-read from disk inside the lock, not the
-    /// snapshot `open` took -- another process may have written since. Writes
-    /// only if `f` left the set different from what was on disk. Independent of
-    /// the manifest transaction: roots record intent, the installed set records
-    /// reality, and converge reconciles the two, so a crash between a manifest
-    /// commit and a roots write leaves only a benign skew (an unrooted install
-    /// is a dependency; a root naming a not-yet-installed package is resolved
-    /// on the next converge).
-    ///
-    /// Must not be called while a `Transaction` is live on the same store:
-    /// flock is not recursive, so this would deadlock against the caller's own
-    /// lock. Within one `State` the borrow checker forbids it (`Transaction`
-    /// holds `&mut State`); across two `State`s on one root it is the caller's
-    /// contract to keep, by dropping the transaction first.
+    /// Read-modify-write the selection roots under the store lock; `f` sees
+    /// roots re-read inside the lock. Deadlocks if a `Transaction` is live on
+    /// the same store through another `State`: flock is not recursive.
     pub fn update_roots<T>(&mut self, f: impl FnOnce(&mut Roots) -> T) -> Result<T, Error> {
         let _lock = StoreLock::acquire(&self.lock_path())?;
         let path = self.root.join(ROOTS_FILE);
@@ -229,12 +216,7 @@ fn load_all(installed: &Path) -> Result<BTreeMap<PackageId, Manifest>, Error> {
     Ok(out)
 }
 
-// Scan the staging directory for orphan transaction directories (process
-// killed mid-commit, txn-X/ left behind) and resolve each to a coherent
-// state. Three-way decision per orphan:
-//   * applied marker present  -> commit fully durable; just clean up
-//   * plan.toml present        -> commit incomplete; roll back per plan
-//   * neither                  -> commit never started; discard
+// Resolve every txn dir a dead writer left, per `TxnState`.
 pub(crate) fn recover_orphan_txns(staging: &Path, installed: &Path) -> Result<(), Error> {
     for txn_dir in txn_dirs(staging)? {
         recover_one(&txn_dir, installed)?;

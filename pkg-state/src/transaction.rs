@@ -159,24 +159,9 @@ impl<'a> Transaction<'a> {
         let installed = self.state.installed_dir();
         let backup_root = self.txn_dir.join("backup");
 
-        // An add whose id is already installed and not also staged for
-        // removal overwrites a manifest that exists nowhere else. The
-        // rollback's DropAdd step deletes installed/<rel>/manifest.toml
-        // whether or not the add put it there, so without a backup an
-        // interrupted in-place replacement leaves the package
-        // unregistered with its files still in the rootfs. Back it up
-        // like a remove and name it in the plan's remove list -- that
-        // list means "restore this from backup/ on rollback", which is
-        // exactly right. It is not an applied remove: the transaction
-        // still ends with the id installed, at different bytes.
-        //
-        // Asked of the store, and an occupant with a different id is
-        // refused: backing it up under the add's id would unregister it.
-        //
-        // Compared by path rather than by id, because two ids can name
-        // one directory (see `check_no_path_alias`): a transaction that
-        // moves a package across the subpkg/variant split removes one id
-        // and adds the other, and the remove already covers the manifest.
+        // An in-place add overwrites the only copy of the old manifest, so it
+        // is backed up and planned as a remove for rollback to restore. By
+        // path, since a staged remove of an alias id already covers it.
         let staged_out: BTreeSet<PathBuf> =
             self.removes.iter().map(PackageId::relative_path).collect();
         let mut displaced: Vec<PackageId> = Vec::new();
@@ -197,11 +182,7 @@ impl<'a> Transaction<'a> {
             displaced.push(id.clone());
         }
 
-        // Persist a plan.toml describing the operations so State::open
-        // can roll the transaction back if we crash before the applied
-        // marker is written. Without this, recovery has no way to know
-        // which installed/ entries are partial adds vs which were
-        // already there.
+        // Without a plan, recovery cannot tell a landed add from what was there.
         let plan = Plan {
             adds: self.adds.keys().map(PlanEntry::from).collect(),
             removes: self
@@ -213,17 +194,7 @@ impl<'a> Transaction<'a> {
         };
         plan.write_durably(&self.txn_dir.join(PLAN_FILE))?;
 
-        // From this point on, installed/ may be partially mutated and
-        // the txn_dir holds the only path back -- backup/<id>/ entries
-        // produced by the remove loop, plan.toml itself for the
-        // recovery path. Mark the transaction "finished" so that an
-        // error returned below does NOT cause Drop to remove the
-        // txn_dir; State::open's recover_orphan_txns will read
-        // plan.toml and roll back from backup. Without this, a
-        // transient I/O error mid-rename loses the backed-up packages
-        // forever. Pre-plan errors do not reach this point, so the
-        // trivial "added staged, never committed" path is still
-        // cleaned up by Drop.
+        // From here the txn dir is the only way back: Drop must not remove it.
         self.finished = true;
 
         maybe_crash_at("after-plan-write");
@@ -296,11 +267,6 @@ impl<'a> Transaction<'a> {
 
         maybe_crash_at("after-fsync-before-marker");
 
-        // The applied marker says "every rename is durable; on the next
-        // open, do not roll back -- just clean up." Recovery uses the
-        // marker plus plan.toml to make a three-way decision: marker
-        // present -> cleanup, plan present without marker -> roll back
-        // per plan, neither -> discard (commit never started).
         if let Err(e) =
             write_applied_marker(&self.txn_dir).and_then(|()| maybe_fail_at("after-marker-write"))
         {
