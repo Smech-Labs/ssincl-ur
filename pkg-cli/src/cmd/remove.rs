@@ -165,13 +165,7 @@ fn reverse_dep_closure(
     manifests: &[(PackageId, Manifest)],
     seed: BTreeSet<PackageId>,
 ) -> BTreeSet<PackageId> {
-    let is_runtime = |ns: &str| ns == "soname" || ns == "package";
-    let provides = |m: &Manifest| -> Vec<String> {
-        m.deps.provides.keys().filter(|c| is_runtime(c.namespace.as_str())).map(|c| c.to_string()).collect()
-    };
-    let requires = |m: &Manifest| -> Vec<String> {
-        m.deps.requires.keys().filter(|c| is_runtime(c.namespace.as_str())).map(|c| c.to_string()).collect()
-    };
+    use crate::common::depgraph::{runtime_provides as provides, runtime_requires as requires};
 
     let mut removal = seed;
     loop {
@@ -266,6 +260,19 @@ mod tests {
         assert!(out.contains(&PackageId::new("xfce4-panel", "lib")));
         assert!(out.contains(&PackageId::new("whiskermenu", "lib")));
         assert!(!out.contains(&PackageId::new("mousepad", "bin")));
+    }
+
+    #[test]
+    fn closure_follows_a_package_coordinate_require() {
+        let all = vec![
+            m("attr", "data", &[], &[]),
+            m("attr", "bin", &[], &["package:attr/data"]),
+            m("other", "bin", &[], &["package:other/data"]),
+        ];
+        let seed: BTreeSet<PackageId> = [PackageId::new("attr", "data")].into_iter().collect();
+        let out = reverse_dep_closure(&all, seed);
+        assert!(out.contains(&PackageId::new("attr", "bin")));
+        assert!(!out.contains(&PackageId::new("other", "bin")));
     }
 
     #[test]

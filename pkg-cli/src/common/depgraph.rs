@@ -24,6 +24,26 @@ pub fn is_runtime_namespace(ns: &str) -> bool {
     ns == "soname" || ns == "package"
 }
 
+/// Every runtime capability `m` answers: its declared provides plus the
+/// `package:name/subpkg` coordinate, which no manifest declares but every
+/// `package:` require in `extra_requires` and bin -> data names.
+pub fn runtime_provides(m: &Manifest) -> impl Iterator<Item = String> + '_ {
+    m.deps
+        .provides
+        .keys()
+        .filter(|c| is_runtime_namespace(c.namespace.as_str()))
+        .map(|c| c.to_string())
+        .chain(std::iter::once(format!("package:{}/{}", m.package.name, m.package.subpkg)))
+}
+
+pub fn runtime_requires(m: &Manifest) -> impl Iterator<Item = String> + '_ {
+    m.deps
+        .requires
+        .keys()
+        .filter(|c| is_runtime_namespace(c.namespace.as_str()))
+        .map(|c| c.to_string())
+}
+
 /// The installed set as a capability graph: who provides what, and who
 /// requires what.
 ///
@@ -40,15 +60,12 @@ impl DepGraph {
         let mut providers: BTreeMap<String, Vec<PackageId>> = BTreeMap::new();
         let mut requires: BTreeMap<PackageId, Vec<String>> = BTreeMap::new();
         for (id, m) in manifests {
-            for c in m.deps.provides.keys() {
-                if is_runtime_namespace(c.namespace.as_str()) {
-                    providers.entry(c.to_string()).or_default().push(id.clone());
-                }
+            for c in runtime_provides(m) {
+                providers.entry(c).or_default().push(id.clone());
             }
-            let reqs = m.deps.requires.keys().filter(|c| is_runtime_namespace(c.namespace.as_str()));
             // extend rather than insert: a multi-installable name holds several
             // manifests under one id, and every one of their edges is real.
-            requires.entry(id).or_default().extend(reqs.map(|c| c.to_string()));
+            requires.entry(id).or_default().extend(runtime_requires(m));
         }
         DepGraph { providers, requires }
     }
@@ -250,6 +267,14 @@ mod tests {
             manifest("musl", &["package:libc"], &[]),
         ];
         assert_eq!(names(&graph(&ms).reachable(&seed(&["app"]))), ["app", "glibc", "musl"]);
+    }
+
+    #[test]
+    fn a_package_coordinate_require_reaches_that_subpkg() {
+        let ms = vec![manifest("app", &[], &["package:attr/lib"]), manifest("attr", &[], &[])];
+        let g = graph(&ms);
+        assert_eq!(names(&g.reachable(&seed(&["app"]))), ["app", "attr"]);
+        assert_eq!(g.edges(&PackageId::new("app", "lib")), seed(&["attr"]));
     }
 
     #[test]
