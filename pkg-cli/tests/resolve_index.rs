@@ -533,7 +533,17 @@ fn a_tampered_cached_index_is_refused_and_dropped() {
         pkg_format::index::decode(&forged).is_some(),
         "the forgery must be readable"
     );
-    std::fs::write(&entries[0], &forged).unwrap();
+    // By content, not position: the entries are named by hash, and the
+    // first by path order happens to be current.json.
+    let is_index = |p: &&PathBuf| {
+        std::fs::read(p).ok().and_then(|b| pkg_format::index::decode(&b)).is_some()
+    };
+    let indexes: Vec<&PathBuf> = entries.iter().filter(is_index).collect();
+    assert_eq!(indexes.len(), 1, "{entries:?}");
+    let index_entry = indexes[0].clone();
+    let current_entry = entries.iter().find(|p| **p != index_entry).unwrap().clone();
+    let current_before = std::fs::read(&current_entry).unwrap();
+    std::fs::write(&index_entry, &forged).unwrap();
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index after tampering");
     assert_eq!(
@@ -544,10 +554,11 @@ fn a_tampered_cached_index_is_refused_and_dropped() {
     // Dropped and re-fetched, not left to fail again. The path is derived
     // from the pinned hash, so the repaired entry lands back at it.
     assert_ne!(
-        std::fs::read(&entries[0]).expect("entry repaired"),
+        std::fs::read(&index_entry).expect("entry repaired"),
         forged,
         "the forgery was left in the cache to be re-read next run"
     );
+    assert_eq!(std::fs::read(&current_entry).unwrap(), current_before);
 }
 
 fn cached_targets(cache_home: &Path) -> Vec<PathBuf> {
