@@ -342,7 +342,12 @@ fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<Re
     // current.json holds the set once the repo has rolled under the split;
     // before that targets.json still carries the keys. Reading only
     // targets.json indexes an empty repo rather than reporting anything.
-    let current_json = std::fs::read(repo_dir.join(pkg_tuf::CURRENT_TARGET_KEY)).ok();
+    let current_path = repo_dir.join(pkg_tuf::CURRENT_TARGET_KEY);
+    let current_json = match std::fs::read(&current_path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => return Err(Error::Io { path: current_path, source }),
+    };
     let current = pkg_tuf::current_set(&env.signed, current_json.as_deref()).map_err(|e| {
         Error::Manifest {
             path: repo_dir.join(pkg_tuf::CURRENT_TARGET_KEY),
@@ -1034,6 +1039,18 @@ mod tests {
         let loaded = load_current(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert_eq!(loaded.index.candidates(&id).len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_current_json_is_an_io_error_naming_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &fixture("libfoo", "1.0.0"));
+        write_targets_pointer(tmp.path(), &["metadata/current.json"]);
+        std::fs::create_dir_all(tmp.path().join("metadata/current.json")).unwrap();
+        match load_current(tmp.path(), Facet::Full) {
+            Err(Error::Io { path, .. }) => assert!(path.ends_with("metadata/current.json")),
+            other => panic!("{:?}", other.map(|_| ())),
+        }
     }
 
     #[test]
