@@ -380,6 +380,13 @@ impl CompositionToml {
                         r.name
                     )))
                 }
+                (Some(_), None) if r.tuf_root.is_some() => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [[repos]] #{i} ({}) sets tuf_root on a path repo; tuf_root \
+                         applies only to url repos, and a path repo is not verified",
+                        r.name
+                    )))
+                }
                 _ => {}
             }
         }
@@ -720,6 +727,17 @@ type = "disk"
 [packages]
 needed = ["+sys", "openssh/server"]
 "#;
+
+    #[test]
+    fn a_path_repo_with_a_trust_anchor_is_refused() {
+        let e = parse(
+            "[composition]\nname = \"t\"\ntype = \"slice\"\n[packages]\nneeded = [\"x\"]\n\
+             [[repos]]\nname = \"M\"\npath = \"/mnt/m\"\ntuf_root = \"/t\"\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("sets tuf_root on a path repo"), "{e}");
+    }
 
     #[test]
     fn an_unknown_oci_layer_strategy_is_refused() {

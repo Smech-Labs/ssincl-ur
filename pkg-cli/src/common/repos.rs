@@ -240,6 +240,9 @@ fn validate(raw: RawRepo, path: &Path) -> Result<RepoConfig, Error> {
         (Some(_), None) if raw.tuf_root.is_none() => {
             return Err(bad("url needs tuf_root; remote manifests need a trust anchor"));
         }
+        (None, Some(_)) if raw.tuf_root.is_some() => {
+            return Err(bad("tuf_root applies only to url repos; a path repo is not verified"));
+        }
         _ => {}
     }
     Ok(RepoConfig {
@@ -402,6 +405,14 @@ mod tests {
             "name = \"Base\"\nurl = \"http://h/B\"\ntuf_root = \"/t\"\npath = \"/r\"\n",
         );
         assert!(matches!(load_dir(tmp.path()), Err(Error::Invalid { .. })));
+    }
+
+    #[test]
+    fn a_path_repo_with_a_trust_anchor_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "a.toml", "name = \"M\"\npath = \"/mnt/m\"\ntuf_root = \"/t\"\n");
+        let e = load_dir(tmp.path()).unwrap_err().to_string();
+        assert!(e.contains("tuf_root applies only to url repos"), "{e}");
     }
 
     #[test]
