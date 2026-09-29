@@ -919,3 +919,83 @@ fn recovery_stops_on_a_plan_it_cannot_stat() {
     assert!(State::open(tmp.path()).is_err(), "ELOOP must stop recovery");
     assert!(txn.join("backup/foo/bin/manifest.toml").is_file());
 }
+
+// A commit killed part way through a loop over several entries: some of
+// the renames landed, some did not. Readers and recovery must both give
+// back exactly the pre-state.
+fn plant_manifest(dir: &std::path::Path, m: &pkg_format::Manifest) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("manifest.toml"), pkg_format::canonical_bytes(m)).unwrap();
+}
+
+fn versioned(name: &str, version: &str) -> pkg_format::Manifest {
+    let mut m = manifest(name, "bin", vec![regular(&format!("/usr/bin/{name}"))]);
+    m.package.version = version.into();
+    m
+}
+
+fn assert_versions(root: &std::path::Path, want: &[(&str, &str)]) {
+    let got = |s: &State| -> Vec<(String, String)> {
+        s.list()
+            .map(|(id, m)| (id.name.clone(), m.package.version.clone()))
+            .collect()
+    };
+    let want: Vec<(String, String)> = want
+        .iter()
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .collect();
+    assert_eq!(got(&State::open_readonly(root).unwrap()), want, "reader");
+    assert_eq!(got(&State::open(root).unwrap()), want, "recovery");
+    assert_staging_empty(root, "recovery retires the txn dir");
+}
+
+const UPGRADE_P_Q: &[u8] = b"[[add]]\nname = \"p\"\nsubpkg = \"bin\"\n\
+    [[add]]\nname = \"q\"\nsubpkg = \"bin\"\n\
+    [[remove]]\nname = \"p\"\nsubpkg = \"bin\"\n\
+    [[remove]]\nname = \"q\"\nsubpkg = \"bin\"\n";
+
+#[test]
+fn recovery_of_one_of_two_removes_landed() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let _seed = State::open(root).unwrap();
+    let txn = root.join("installed.staging/txn-99999-90");
+    fs::create_dir_all(&txn).unwrap();
+    fs::write(txn.join("plan.toml"), UPGRADE_P_Q).unwrap();
+    plant_manifest(&txn.join("backup/p/bin"), &versioned("p", "1.0.0"));
+    plant_manifest(&root.join("installed/q/bin"), &versioned("q", "1.0.0"));
+
+    assert_versions(root, &[("p", "1.0.0"), ("q", "1.0.0")]);
+}
+
+#[test]
+fn recovery_of_one_of_two_adds_landed_after_both_removes() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let _seed = State::open(root).unwrap();
+    let txn = root.join("installed.staging/txn-99999-91");
+    fs::create_dir_all(&txn).unwrap();
+    fs::write(txn.join("plan.toml"), UPGRADE_P_Q).unwrap();
+    plant_manifest(&txn.join("backup/p/bin"), &versioned("p", "1.0.0"));
+    plant_manifest(&txn.join("backup/q/bin"), &versioned("q", "1.0.0"));
+    plant_manifest(&root.join("installed/p/bin"), &versioned("p", "2.0.0"));
+
+    assert_versions(root, &[("p", "1.0.0"), ("q", "1.0.0")]);
+}
+
+#[test]
+fn recovery_of_one_of_two_fresh_adds_landed() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    commit_one(root, versioned("s", "1.0.0"));
+    let txn = root.join("installed.staging/txn-99999-92");
+    fs::create_dir_all(&txn).unwrap();
+    fs::write(
+        txn.join("plan.toml"),
+        b"[[add]]\nname = \"x\"\nsubpkg = \"bin\"\n[[add]]\nname = \"y\"\nsubpkg = \"bin\"\n",
+    )
+    .unwrap();
+    plant_manifest(&root.join("installed/x/bin"), &versioned("x", "1.0.0"));
+
+    assert_versions(root, &[("s", "1.0.0")]);
+}
