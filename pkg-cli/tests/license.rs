@@ -358,6 +358,13 @@ fn text_refuses_a_package_that_is_not_installed() {
 }
 
 #[test]
+fn two_reports_at_once_are_refused_without_counting_them() {
+    let (state, _lic, _t) = machine();
+    let e = stderr(&run(&state, &["license", "--summary", "--check"]));
+    assert!(e.contains("--summary, --check are different reports"), "{e}");
+}
+
+#[test]
 fn text_and_files_need_a_package_and_unknown_refuses_one() {
     let (state, _lic, _t) = machine();
     for flag in ["--text", "--files"] {

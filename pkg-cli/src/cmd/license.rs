@@ -248,7 +248,7 @@ fn chosen_report(args: &LicenseArgs) -> Result<Report, Error> {
     .collect();
     if picked.len() > 1 {
         return Err(Error::License(format!(
-            "{} are four different reports; ask for one",
+            "{} are different reports; ask for one",
             picked.iter().map(|(f, _)| *f).collect::<Vec<_>>().join(", ")
         )));
     }
