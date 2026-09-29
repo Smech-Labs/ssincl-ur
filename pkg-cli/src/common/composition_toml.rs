@@ -339,6 +339,15 @@ impl CompositionToml {
             }
         }
 
+        if let Some(oci) = &self.oci {
+            if !matches!(oci.layer_strategy.as_str(), "" | "merged" | "per-slice") {
+                return Err(Error::InvalidArg(format!(
+                    "{where_}: [oci].layer_strategy = \"{}\"; expected merged or per-slice",
+                    oci.layer_strategy
+                )));
+            }
+        }
+
         if let Some(slice) = &self.slice {
             if !matches!(slice.mode.as_str(), "" | "base") || slice.base.is_some() {
                 return Err(Error::InvalidArg(format!(
@@ -711,6 +720,21 @@ type = "disk"
 [packages]
 needed = ["+sys", "openssh/server"]
 "#;
+
+    #[test]
+    fn an_unknown_oci_layer_strategy_is_refused() {
+        let oci = |strategy: &str| {
+            parse(&format!(
+                "[composition]\nname = \"t\"\ntype = \"oci\"\n\
+                 [packages]\nneeded = [\"+sys\"]\n[oci]\nlayer_strategy = \"{strategy}\""
+            ))
+        };
+        let e = oci("per-layer").unwrap_err().to_string();
+        assert!(e.contains("[oci].layer_strategy = \"per-layer\""), "{e}");
+        for ok in ["", "merged", "per-slice"] {
+            oci(ok).expect(ok);
+        }
+    }
 
     #[test]
     fn an_additive_slice_is_refused_until_it_is_implemented() {

@@ -112,8 +112,8 @@ fn compose_oci_bad_layout_errors() {
         "--trust-key", &pkg_sign::encode_pubkey(&pubkey),
         "--layout", "weird",
     ]);
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown oci layout"));
+    assert_eq!(out.status.code(), Some(2), "refused by the argument parser, before any fetch");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid value 'weird' for '--layout"));
 }
 
 #[test]

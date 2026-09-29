@@ -837,6 +837,15 @@ pub enum Collapse {
     Roots,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum OciLayout {
+    /// The whole closure in one layer.
+    Merged,
+    /// One layer per slice.
+    #[value(alias = "perslice")]
+    PerSlice,
+}
+
 #[derive(Args, Debug)]
 pub struct ListArgs {
     #[arg(
@@ -1161,8 +1170,8 @@ pub struct ComposeOciArgs {
     pub closure: Vec<String>,
     #[arg(long, required = true)]
     pub trust_key: Vec<String>,
-    #[arg(long, default_value = "merged", help = "Layer layout: merged | per-slice")]
-    pub layout: String,
+    #[arg(long, value_enum, default_value_t = OciLayout::Merged, help = "Layer layout")]
+    pub layout: OciLayout,
     #[arg(long)]
     pub dry_run: bool,
     #[arg(

@@ -251,10 +251,9 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
         return Ok(());
     }
     let repo_idx = closure_index(ctx, &heads, &closure)?;
-    let layout = match args.layout.as_str() {
-        "merged" => compose_oci::OciLayout::Merged,
-        "per-slice" | "perslice" => compose_oci::OciLayout::PerSlice,
-        other => return Err(Error::InvalidArg(format!("unknown oci layout '{}'", other))),
+    let layout = match args.layout {
+        crate::cli::OciLayout::Merged => compose_oci::OciLayout::Merged,
+        crate::cli::OciLayout::PerSlice => compose_oci::OciLayout::PerSlice,
     };
     // Through the shared seam, not a bare FilesystemStore: that is what spans
     // every repo in a chain (a closure resolved across Base+Common has
@@ -848,12 +847,11 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
             },
         ),
         Kind::Oci => {
-            let layout = doc
-                .oci
-                .as_ref()
-                .map(|o| o.layer_strategy.clone())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "merged".to_string());
+            // Validated at parse time: empty, merged or per-slice.
+            let layout = match doc.oci.as_ref().map(|o| o.layer_strategy.as_str()) {
+                Some("per-slice") => crate::cli::OciLayout::PerSlice,
+                _ => crate::cli::OciLayout::Merged,
+            };
             // The descriptor's own words, not defaults. [oci].labels was
             // parsed and then dropped on the floor before this; an image
             // whose author wrote labels and got none is the silent-ignore

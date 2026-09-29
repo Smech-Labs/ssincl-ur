@@ -32,7 +32,11 @@ Options:
           
 
       --layout <LAYOUT>
-          Layer layout: merged | per-slice
+          Layer layout
+
+          Possible values:
+          - merged:    The whole closure in one layer
+          - per-slice: One layer per slice
           
           [default: merged]
 
