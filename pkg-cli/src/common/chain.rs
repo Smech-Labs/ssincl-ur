@@ -180,6 +180,10 @@ pub fn parse_pins(bytes: &[u8]) -> Option<Pins> {
 /// [`parse_pins`], saying why a file is refused.
 pub fn parse_pins_strict(bytes: &[u8]) -> Result<Pins, String> {
     let doc: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    pins_of(&doc)
+}
+
+fn pins_of(doc: &serde_json::Value) -> Result<Pins, String> {
     let pins = doc
         .get("pins")
         .and_then(|p| p.as_object())
@@ -199,12 +203,46 @@ pub fn parse_pins_strict(bytes: &[u8]) -> Result<Pins, String> {
     Ok(out)
 }
 
-/// The repos this repo declares it sits on top of, if its pin file carries
-/// the edge. Repo names, highest-precedence-first is the caller's business.
+/// A pin file read once: the pin map plus the repo-level facts published
+/// beside it. Every field is empty for bytes that are not JSON.
+#[derive(Debug, Default)]
+pub struct PinFile {
+    /// `None` when the file carries no pin map, or one [`parse_pins`] refuses.
+    pub pins: Option<Pins>,
+    /// The repos this repo declares it sits on top of.
+    pub consumes: Vec<String>,
+    /// The name the repo states for itself. Not derivable from its URL: the
+    /// last path segment is `Base` for both `/Sandcastle/Base` and a flat
+    /// `/Base`, and the two are different repos once streams exist.
+    pub name: Option<String>,
+    /// The product line the repo belongs to.
+    pub stream: Option<String>,
+}
+
+impl PinFile {
+    pub fn parse(bytes: &[u8]) -> Self {
+        let Ok(doc) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            return Self::default();
+        };
+        Self {
+            pins: pins_of(&doc)
+                .map_err(|e| crate::common::verbose::log(1, format!("pin file refused: {e}")))
+                .ok(),
+            consumes: consumes_of(&doc),
+            name: str_field(&doc, "name"),
+            stream: str_field(&doc, "stream"),
+        }
+    }
+}
+
+/// [`PinFile::consumes`] alone.
 pub fn parse_consumes(bytes: &[u8]) -> Vec<String> {
-    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-        return Vec::new();
-    };
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .map(|doc| consumes_of(&doc))
+        .unwrap_or_default()
+}
+
+fn consumes_of(doc: &serde_json::Value) -> Vec<String> {
     doc.get("consumes")
         .and_then(|c| c.as_array())
         .map(|a| {
@@ -215,25 +253,7 @@ pub fn parse_consumes(bytes: &[u8]) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The name a repo states for itself in its pin file, if it states one.
-///
-/// A repo's name is not derivable from its URL: the last path segment is
-/// `Base` for both `/Sandcastle/Base` and a flat `/Base`, and the two are
-/// different repos once streams exist. The producer publishes the answer into
-/// the same hash-pinned target that carries the pins and the consume edge, so
-/// it arrives through the same signature chain rather than being guessed.
-pub fn parse_name(bytes: &[u8]) -> Option<String> {
-    parse_str_field(bytes, "name")
-}
-
-/// The product line a repo belongs to, if it belongs to one. Same shape and
-/// same provenance as [`parse_name`].
-pub fn parse_stream(bytes: &[u8]) -> Option<String> {
-    parse_str_field(bytes, "stream")
-}
-
-fn parse_str_field(bytes: &[u8], key: &str) -> Option<String> {
-    let doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+fn str_field(doc: &serde_json::Value, key: &str) -> Option<String> {
     doc.get(key)
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
@@ -333,14 +353,19 @@ mod tests {
 
     #[test]
     fn the_repo_facts_beside_the_pins_read_only_real_strings() {
-        let doc = br#"{"name":"","stream":7,"consumes":["Base",3,"Core"]}"#;
-        assert_eq!(parse_name(doc), None);
-        assert_eq!(parse_stream(doc), None);
-        assert_eq!(parse_consumes(doc), ["Base", "Core"]);
+        let doc = PinFile::parse(br#"{"name":"","stream":7,"consumes":["Base",3,"Core"]}"#);
+        assert_eq!(doc.name, None);
+        assert_eq!(doc.stream, None);
+        assert_eq!(doc.pins, None);
+        assert_eq!(doc.consumes, ["Base", "Core"]);
         assert!(parse_consumes(b"{}").is_empty() && parse_consumes(b"junk").is_empty());
-        let full = br#"{"name":"Sandcastle-Base","stream":"Sandcastle"}"#;
-        assert_eq!(parse_name(full).as_deref(), Some("Sandcastle-Base"));
-        assert_eq!(parse_stream(full).as_deref(), Some("Sandcastle"));
+        assert!(PinFile::parse(b"junk").consumes.is_empty());
+        let full = PinFile::parse(
+            br#"{"name":"Sandcastle-Base","stream":"Sandcastle","pins":{"m4":{"version":"1.4","release":2}}}"#,
+        );
+        assert_eq!(full.name.as_deref(), Some("Sandcastle-Base"));
+        assert_eq!(full.stream.as_deref(), Some("Sandcastle"));
+        assert_eq!(full.pins.unwrap()["m4"], ("1.4".to_string(), 2));
     }
 
     const BASE_BUILD: &str = "e765865c4cf4b16f94b8c6bc260e422ffb3db11a3ccb8d2243df2170a9ed375d";

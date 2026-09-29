@@ -550,12 +550,9 @@ fn local_chain_repo(
     p.done_with(index_detail(&index));
     let meta = dir.join("metadata");
     let pins = local_pins(&meta, provisional)?.unwrap_or_else(|| chain::pins_from_index(&index));
-    let pins_bytes = std::fs::read(meta.join("provisional_pins.json")).ok();
-    let consumes = pins_bytes
-        .as_deref()
-        .map(chain::parse_consumes)
+    let chain::PinFile { consumes, stream, .. } = std::fs::read(meta.join("provisional_pins.json"))
+        .map(|b| chain::PinFile::parse(&b))
         .unwrap_or_default();
-    let stream = pins_bytes.as_deref().and_then(chain::parse_stream);
     let sets = read_sets(&meta.join("sets.json"));
     Ok((
         chain::ChainRepo {
@@ -860,16 +857,11 @@ fn remote_chain_repo(
     // carries arrive verified through the same signature chain as the
     // manifests. A repo that predates it falls back to the pointer-derived
     // current set and no edge.
-    let raw = remote_pins_bytes(url, root_path)?;
-    let pins = raw
-        .as_deref()
-        .and_then(chain::parse_pins)
-        .unwrap_or_else(|| chain::pins_from_index(&index));
-    let consumes = raw
-        .as_deref()
-        .map(chain::parse_consumes)
+    let file = remote_pins_bytes(url, root_path)?
+        .map(|b| chain::PinFile::parse(&b))
         .unwrap_or_default();
-    let stream = raw.as_deref().and_then(chain::parse_stream);
+    let pins = file.pins.unwrap_or_else(|| chain::pins_from_index(&index));
+    let (consumes, stream) = (file.consumes, file.stream);
     let sets = remote_sets_bytes(url, root_path)?
         .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
         .unwrap_or_default();

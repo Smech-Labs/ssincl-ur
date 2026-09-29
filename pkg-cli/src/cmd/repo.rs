@@ -583,17 +583,15 @@ fn live_check(url: &str, root_bytes: &[u8]) -> Result<LiveCheck, Error> {
     };
     let pins = optional("metadata/provisional_pins.json")?;
     let sets = optional("metadata/sets.json")?.is_some();
-    let attested = pins.as_deref().map(chain::parse_consumes).unwrap_or_default();
-    let attested_name = pins.as_deref().and_then(chain::parse_name);
-    let attested_stream = pins.as_deref().and_then(chain::parse_stream);
+    let file = pins.as_deref().map(chain::PinFile::parse).unwrap_or_default();
     p.done_with(format!("{packages} package manifest(s)"));
     Ok(LiveCheck {
         packages,
         pins: pins.is_some(),
         sets,
-        attested,
-        attested_name,
-        attested_stream,
+        attested: file.consumes,
+        attested_name: file.name,
+        attested_stream: file.stream,
     })
 }
 
