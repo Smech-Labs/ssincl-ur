@@ -644,6 +644,29 @@ fn remove_drops_the_drop_in_and_the_anchor() {
     assert!(!anchor.exists(), "anchor left behind");
 }
 
+/// A removed repo's anti-rollback floor goes with it, so re-adding it with a
+/// fresh root starts from first contact instead of a floor it can never meet.
+#[test]
+fn remove_drops_the_repo_trust_floor() {
+    let fx = Fixture::with_repos(&["Common"]);
+    let state = fx.repos_dir.parent().unwrap().join("state");
+    let sr = state.to_str().unwrap();
+    let sha = fx.anchor_sha("Common");
+    let url = fx.url("Common");
+    let out = fx.pkg(&["--state-root", sr, "repo", "add", &url, "--fingerprint", &sha]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = fx.pkg(&["--state-root", sr, "list", "--all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let floors = || std::fs::read_dir(state.join("trust")).map_or(0, |d| {
+        d.filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".json")).count()
+    });
+    assert_eq!(floors(), 1, "no floor recorded to remove");
+
+    let out = fx.pkg(&["--state-root", sr, "repo", "remove", "Common", "--yes"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(floors(), 0);
+}
+
 #[test]
 fn remove_keep_anchor_leaves_the_anchor() {
     let fx = Fixture::with_repos(&["Common"]);

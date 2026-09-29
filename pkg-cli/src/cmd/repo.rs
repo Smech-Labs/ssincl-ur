@@ -279,8 +279,18 @@ pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {
         )?;
     }
 
+    // Read before the anchor goes: the floor is keyed on its content.
+    let floor = match (&target.config.url, &target.config.tuf_root) {
+        (Some(url), Some(root)) => std::fs::read(root)
+            .ok()
+            .map(|bytes| (url, crate::common::trust_state::Anchor::new(root, &bytes))),
+        _ => None,
+    };
     std::fs::remove_file(&target.path)
         .map_err(|source| Error::Io { path: target.path.clone(), source })?;
+    if let Some((url, anchor)) = &floor {
+        crate::common::trust_state::forget(url, anchor);
+    }
     if let Some(a) = anchor {
         std::fs::remove_file(a).map_err(|source| Error::Io { path: a.clone(), source })?;
     }

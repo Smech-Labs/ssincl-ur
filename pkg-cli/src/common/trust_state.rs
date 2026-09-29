@@ -48,27 +48,48 @@ fn dir() -> Option<PathBuf> {
     ROOT.read().ok()?.as_ref().map(|r| r.join("trust"))
 }
 
-/// One repo's file name: a digest of the URL and the trust anchor together.
+/// A repo's trust anchor: where it lives, and what it says.
+pub struct Anchor {
+    pub path: PathBuf,
+    digest: String,
+}
+
+impl Anchor {
+    pub fn new(path: &Path, bytes: &[u8]) -> Self {
+        Anchor { path: path.to_path_buf(), digest: format!("{:x}", Sha256::digest(bytes)) }
+    }
+}
+
+/// One repo's file name: a digest of the URL and the anchor's content.
 ///
 /// Both halves, because both are half of a repo's identity -- the same URL
 /// verified under a different root is a different trust relationship and must
-/// not inherit the other's floor. A digest rather than the URL itself because
-/// a URL is not a file name.
-fn key(url: &str, root_path: &Path) -> String {
+/// not inherit the other's floor. The content, not the path: a repo removed
+/// and re-added with a new root lands at the same anchor path. The anchor
+/// file is never rewritten (rotation is in memory), so the key is stable
+/// across rotations.
+fn key(url: &str, anchor: &Anchor) -> String {
     let mut h = Sha256::new();
     h.update(url.as_bytes());
     h.update(b"\n");
-    h.update(root_path.as_os_str().as_encoded_bytes());
+    h.update(anchor.digest.as_bytes());
     format!("{:x}", h.finalize())
 }
 
-fn path(url: &str, root_path: &Path) -> Option<PathBuf> {
-    Some(dir()?.join(format!("{}.json", key(url, root_path))))
+fn path(url: &str, anchor: &Anchor) -> Option<PathBuf> {
+    Some(dir()?.join(format!("{}.json", key(url, anchor))))
+}
+
+/// Drop this repo's floor, for a repo being removed.
+pub fn forget(url: &str, anchor: &Anchor) {
+    if let Some(p) = path(url, anchor) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// The floor recorded for this repo, or `None` for first contact.
-pub fn load(url: &str, root_path: &Path) -> Option<TrustedVersions> {
-    let bytes = std::fs::read(path(url, root_path)?).ok()?;
+pub fn load(url: &str, anchor: &Anchor) -> Option<TrustedVersions> {
+    let bytes = std::fs::read(path(url, anchor)?).ok()?;
     let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let field = |k: &str| doc.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
     Some(TrustedVersions {
@@ -96,19 +117,14 @@ pub fn load(url: &str, root_path: &Path) -> Option<TrustedVersions> {
 /// dropped for the same reason.
 ///
 /// Best-effort by construction: see the module note.
-pub fn record(
-    url: &str,
-    root_path: &Path,
-    seen: TrustedVersions,
-    floor: Option<TrustedVersions>,
-) {
-    let Some(path) = path(url, root_path) else {
+pub fn record(url: &str, anchor: &Anchor, seen: TrustedVersions, floor: Option<TrustedVersions>) {
+    let Some(path) = path(url, anchor) else {
         return;
     };
     let Some(_lock) = lock(path.parent().expect("a file under the trust dir")) else {
         return;
     };
-    let held = load(url, root_path).unwrap_or_default();
+    let held = load(url, anchor).unwrap_or_default();
     let base = match seen.root.cmp(&held.root) {
         std::cmp::Ordering::Less => return,
         std::cmp::Ordering::Equal => held,
@@ -127,7 +143,7 @@ pub fn record(
         // Carried for the operator reading the directory, not for the
         // comparison: the file name is a digest and says nothing on its own.
         "url": url,
-        "trust_root": root_path.to_string_lossy(),
+        "trust_root": anchor.path.to_string_lossy(),
         "root": merged.root,
         "timestamp": merged.timestamp,
         "snapshot": merged.snapshot,
@@ -178,7 +194,7 @@ mod tests {
         let _g = guard();
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
-        let anchor = Path::new("/etc/pkg/trust/Base.root.json");
+        let anchor = &Anchor::new(Path::new("/etc/pkg/trust/Base.root.json"), b"root v1");
         assert_eq!(load("http://repo.example/Base", anchor), None);
         record("http://repo.example/Base", anchor, versions(1, 42, 42, 40), None);
         assert_eq!(
@@ -195,10 +211,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
         let url = "http://repo.example/Base";
-        let anchor = Path::new("/etc/pkg/trust/Base.root.json");
+        let anchor = &Anchor::new(Path::new("/etc/pkg/trust/Base.root.json"), b"root v1");
         let held = lock(&tmp.path().join("trust")).expect("lock");
 
-        let late = std::thread::spawn(move || record(url, anchor, versions(1, 100, 100, 100), None));
+        let late = std::thread::spawn(move || {
+            let anchor = &Anchor::new(Path::new("/etc/pkg/trust/Base.root.json"), b"root v1");
+            record(url, anchor, versions(1, 100, 100, 100), None)
+        });
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert_eq!(load(url, anchor), None, "wrote without the lock");
 
@@ -217,17 +236,32 @@ mod tests {
     }
 
     // Two repos at one URL under different anchors are different trust
-    // relationships; one must not inherit the other's floor.
+    // relationships; one must not inherit the other's floor, even when the
+    // new root was written to the old anchor's path.
     #[test]
-    fn the_anchor_is_part_of_the_identity() {
+    fn the_anchor_content_is_part_of_the_identity() {
         let _g = guard();
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
-        record(
-            "http://repo.example/Base",
-            Path::new("/a.json"),
-            versions(1, 9, 9, 9), None);
-        assert_eq!(load("http://repo.example/Base", Path::new("/b.json")), None);
+        let url = "http://repo.example/Base";
+        let at = Path::new("/etc/pkg/trust/Base.root.json");
+        record(url, &Anchor::new(at, b"root A"), versions(1, 9, 9, 9), None);
+        assert_eq!(load(url, &Anchor::new(at, b"root B")), None);
+        assert_eq!(
+            load(url, &Anchor::new(Path::new("/elsewhere.json"), b"root A")),
+            Some(versions(1, 9, 9, 9))
+        );
+    }
+
+    #[test]
+    fn forget_drops_the_floor() {
+        let _g = guard();
+        let tmp = tempfile::tempdir().unwrap();
+        set_root(tmp.path());
+        let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
+        record("u", anchor, versions(1, 9, 9, 9), None);
+        forget("u", anchor);
+        assert_eq!(load("u", anchor), None);
     }
 
     // The cached path reports a timestamp and nothing else. Persisting that
@@ -237,7 +271,7 @@ mod tests {
         let _g = guard();
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
-        let anchor = Path::new("/anchor.json");
+        let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
         record("u", anchor, versions(1, 42, 42, 40), None);
         record("u", anchor, versions(1, 43, 0, 0), None);
         assert_eq!(load("u", anchor), Some(versions(1, 43, 42, 40)));
@@ -250,7 +284,7 @@ mod tests {
         let _g = guard();
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
-        let anchor = Path::new("/anchor.json");
+        let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
         record("u", anchor, versions(1, 50, 50, 50), None);
         record("u", anchor, versions(1, 49, 49, 49), None);
         assert_eq!(load("u", anchor), Some(versions(1, 50, 50, 50)));
@@ -263,7 +297,7 @@ mod tests {
         let _g = guard();
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
-        let anchor = Path::new("/anchor.json");
+        let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
         record("u", anchor, versions(1, 7, 7, 7), None);
         std::fs::write(path("u", anchor).unwrap(), b"{not json").unwrap();
         assert_eq!(load("u", anchor), None);
@@ -279,8 +313,9 @@ mod tests {
         let not_a_dir = tmp.path().join("file");
         std::fs::write(&not_a_dir, b"").unwrap();
         set_root(&not_a_dir);
-        record("u", Path::new("/anchor.json"), versions(1, 1, 1, 1), None);
-        assert_eq!(load("u", Path::new("/anchor.json")), None);
+        let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
+        record("u", anchor, versions(1, 1, 1, 1), None);
+        assert_eq!(load("u", anchor), None);
     }
 
     // A clerk rotation reset the timestamp and snapshot floors a stolen key
@@ -290,7 +325,7 @@ mod tests {
         let _g = guard();
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
-        let anchor = Path::new("/anchor.json");
+        let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
         record("u", anchor, versions(1, 1_000_000, 1_000_000, 40), None);
         record("u", anchor, versions(2, 12, 12, 41), Some(versions(1, 0, 0, 40)));
         assert_eq!(load("u", anchor), Some(versions(2, 12, 12, 41)));
@@ -303,7 +338,7 @@ mod tests {
         let _g = guard();
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
-        let anchor = Path::new("/anchor.json");
+        let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
         record("u", anchor, versions(2, 12, 12, 41), None);
         record("u", anchor, versions(1, 1_000_000, 1_000_000, 40), None);
         assert_eq!(load("u", anchor), Some(versions(2, 12, 12, 41)));

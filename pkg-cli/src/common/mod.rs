@@ -1117,7 +1117,7 @@ pub fn forget_tuf_clients() {
 
 type Clients = std::collections::BTreeMap<
     (String, std::path::PathBuf),
-    std::sync::Arc<pkg_fetch_blob::TufClient>,
+    (std::sync::Arc<pkg_fetch_blob::TufClient>, trust_state::Anchor),
 >;
 static CLIENTS: std::sync::OnceLock<std::sync::Mutex<Clients>> = std::sync::OnceLock::new();
 
@@ -1142,7 +1142,7 @@ fn tuf_client(
         .get_or_init(Default::default)
         .lock()
         .map_err(|e| Error::Resolve(format!("tuf client registry poisoned: {e}")))?;
-    if let Some(c) = map.get(&key) {
+    if let Some((c, _)) = map.get(&key) {
         return Ok(c.clone());
     }
     let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
@@ -1159,11 +1159,12 @@ fn tuf_client(
     // What this machine has already trusted for this repo, so a replayed older
     // set is refused rather than installed. Absent means first contact, which
     // is not something to refuse.
-    if let Some(floor) = trust_state::load(url, root_path) {
+    let anchor = trust_state::Anchor::new(root_path, &root_bytes);
+    if let Some(floor) = trust_state::load(url, &anchor) {
         client = client.with_trusted_versions(floor);
     }
     let client = std::sync::Arc::new(client);
-    map.insert(key, client.clone());
+    map.insert(key, (client.clone(), anchor));
     Ok(client)
 }
 
@@ -1181,7 +1182,7 @@ pub fn record_trusted_versions() {
     let Ok(map) = registry.lock() else {
         return;
     };
-    for ((url, root_path), client) in map.iter() {
+    for ((url, _), (client, anchor)) in map.iter() {
         let seen = client.observed_versions();
         // All zeroes is "this client never verified anything" -- it was built
         // and then the command failed, or took a path that asks nothing.
@@ -1189,7 +1190,7 @@ pub fn record_trusted_versions() {
         if seen == pkg_fetch_blob::TrustedVersions::default() {
             continue;
         }
-        trust_state::record(url, root_path, seen, client.effective_floor());
+        trust_state::record(url, anchor, seen, client.effective_floor());
     }
 }
 

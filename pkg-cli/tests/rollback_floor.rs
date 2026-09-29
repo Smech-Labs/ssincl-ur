@@ -215,7 +215,8 @@ impl Fixture {
     }
 
     fn floor(&self) -> Option<pkg_fetch_blob::TrustedVersions> {
-        trust_state::load(&self.server.base_url, &self.anchor())
+        let bytes = std::fs::read(self.anchor()).unwrap();
+        trust_state::load(&self.server.base_url, &trust_state::Anchor::new(&self.anchor(), &bytes))
     }
 
     fn capture(&self) -> tempfile::TempDir {
