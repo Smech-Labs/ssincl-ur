@@ -266,10 +266,9 @@ pub fn show(ctx: &Ctx, args: SetShowArgs) -> Result<(), Error> {
 
     let chain = build_chain(ctx, false, crate::common::repo::Facet::Resolve)?;
     let merged = chain.merged_sets();
-    if !merged.contains(name) {
+    let Some(entry) = merged.get(name) else {
         return Err(Error::Set(format!("unknown set: +{name}")));
-    }
-    let entry = merged.get(name).expect("contains() was true");
+    };
     verbose::log(1, format!("set show +{name}: {} direct member(s)", entry.members.len()));
 
     // Per-member provenance: which repos, in precedence order, directly list
@@ -315,7 +314,16 @@ pub fn show(ctx: &Ctx, args: SetShowArgs) -> Result<(), Error> {
     let from_of = |m: &str| regs_of.get(m).map(|r| r.join(",")).unwrap_or_default();
     let mut rows: Vec<(String, String, String)> = Vec::new();
     for raw in &order {
-        match pkg_set::parse_member(raw, name).map_err(|e| Error::Set(e.to_string()))? {
+        // One bad member is a row saying so, as it is under --json, not a
+        // failure that hides the rest of the set.
+        let member = match pkg_set::parse_member(raw, name) {
+            Ok(m) => m,
+            Err(e) => {
+                rows.push((raw.clone(), from_of(raw), format!("(invalid: {e})")));
+                continue;
+            }
+        };
+        match member {
             // The member reads as written, coordinate and all -- that is what
             // the operator curated and what install will ask for.
             pkg_set::Member::Package { .. } => {

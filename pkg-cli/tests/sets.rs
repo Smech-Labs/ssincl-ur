@@ -77,6 +77,19 @@ fn set_show_resolves_a_member_and_flags_a_held_one() {
 }
 
 #[test]
+fn set_show_lists_an_invalid_member_instead_of_failing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    repo_with_set(repo);
+    write_sets(repo, &[("demo", &["libfoo", "ghost=1.0"])]);
+    let out = run(&["--repo", repo.to_str().unwrap(), "set", "show", "+demo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("libfoo") && s.contains("1.0.0-1"), "{s}");
+    assert!(s.contains("ghost=1.0") && s.contains("(invalid:"), "{s}");
+}
+
+#[test]
 fn set_show_unknown_set_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path();
