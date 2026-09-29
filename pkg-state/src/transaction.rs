@@ -18,7 +18,7 @@ pub struct Transaction<'a> {
     state: &'a mut State,
     txn_dir: PathBuf,
     adds: BTreeMap<PackageId, Manifest>,
-    removes: BTreeMap<PackageId, ()>,
+    removes: BTreeSet<PackageId>,
     finished: bool,
     /// Held for the whole transaction so no concurrent `State::open` can
     /// mistake this txn dir for an orphan and roll it back mid-commit, and
@@ -43,7 +43,7 @@ impl<'a> Transaction<'a> {
             state,
             txn_dir,
             adds: BTreeMap::new(),
-            removes: BTreeMap::new(),
+            removes: BTreeSet::new(),
             finished: false,
             _lock: lock,
         })
@@ -82,7 +82,7 @@ impl<'a> Transaction<'a> {
             return Ok(());
         };
         let claimed = self.adds.contains_key(&alias)
-            || (self.state.get(&alias).is_some() && !self.removes.contains_key(&alias));
+            || (self.state.get(&alias).is_some() && !self.removes.contains(&alias));
         if claimed {
             return Err(Error::UntrackableId {
                 id: id.clone(),
@@ -108,7 +108,7 @@ impl<'a> Transaction<'a> {
             .state
             .list()
             .map(|(eid, _)| eid)
-            .filter(|eid| !self.removes.contains_key(*eid))
+            .filter(|eid| !self.removes.contains(*eid))
             .chain(self.adds.keys())
             .find(|eid| {
                 eid.name == id.name
@@ -131,7 +131,7 @@ impl<'a> Transaction<'a> {
         if self.state.get(id).is_none() {
             return Err(Error::NotInstalled(id.clone()));
         }
-        self.removes.insert(id.clone(), ());
+        self.removes.insert(id.clone());
         Ok(())
     }
 
@@ -142,9 +142,9 @@ impl<'a> Transaction<'a> {
     }
 
     /// Read-only view of packages staged for removal in this transaction.
-    /// Order is the BTreeMap iteration order (sorted by PackageId).
+    /// Order is the BTreeSet iteration order (sorted by PackageId).
     pub fn staged_removes(&self) -> impl Iterator<Item = &PackageId> {
-        self.removes.keys()
+        self.removes.iter()
     }
 
     /// Read-only borrow of the underlying state. Lets a consumer that holds
@@ -178,7 +178,7 @@ impl<'a> Transaction<'a> {
         // moves a package across the subpkg/variant split removes one id
         // and adds the other, and the remove already covers the manifest.
         let staged_out: BTreeSet<PathBuf> =
-            self.removes.keys().map(PackageId::relative_path).collect();
+            self.removes.iter().map(PackageId::relative_path).collect();
         let mut displaced: Vec<PackageId> = Vec::new();
         for id in self.adds.keys() {
             let rel = id.relative_path();
@@ -206,7 +206,7 @@ impl<'a> Transaction<'a> {
             adds: self.adds.keys().map(PlanEntry::from).collect(),
             removes: self
                 .removes
-                .keys()
+                .iter()
                 .chain(displaced.iter())
                 .map(PlanEntry::from)
                 .collect(),
@@ -244,7 +244,7 @@ impl<'a> Transaction<'a> {
             // multi-installable variant. Renaming the directory carries
             // those off to backup/ with no plan entry naming them, and
             // the txn dir is deleted at the end of a successful commit.
-            for id in self.removes.keys().chain(displaced.iter()) {
+            for id in self.removes.iter().chain(displaced.iter()) {
                 let rel = id.relative_path();
                 let target = installed.join(&rel);
                 let backup = backup_root.join(&rel);
@@ -320,7 +320,7 @@ impl<'a> Transaction<'a> {
 
         maybe_crash_at("after-marker");
 
-        let removed: Vec<PackageId> = self.removes.keys().cloned().collect();
+        let removed: Vec<PackageId> = self.removes.iter().cloned().collect();
         let added: Vec<_> = std::mem::take(&mut self.adds).into_iter().collect();
         self.state.apply_committed(added, removed);
 
@@ -337,8 +337,7 @@ impl<'a> Transaction<'a> {
     }
 
     pub fn rollback(mut self) -> Result<(), Error> {
-        let txn_dir = self.txn_dir.clone();
-        fs::remove_dir_all(&txn_dir).map_err(|e| Error::io(&txn_dir, e))?;
+        fs::remove_dir_all(&self.txn_dir).map_err(|e| Error::io(&self.txn_dir, e))?;
         self.finished = true;
         Ok(())
     }

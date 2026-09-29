@@ -9,7 +9,7 @@ use crate::{Error, MANIFEST_FILE, PackageId};
 pub(crate) const PLAN_FILE: &str = "plan.toml";
 pub(crate) const APPLIED_MARKER: &str = "applied";
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct Plan {
     #[serde(default, rename = "add")]
     pub adds: Vec<PlanEntry>,
