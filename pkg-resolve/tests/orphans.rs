@@ -136,7 +136,7 @@ fn with_edge(mut tool: Manifest, mut provider: Manifest, cap: Capability) -> [Ma
     [tool, provider]
 }
 
-fn remove_orphans(state: &StateView, mode: ResolveMode) -> Result<Vec<Selected>, ResolutionError> {
+fn remove_orphans(state: &StateView, mode: ResolveMode) -> Result<Vec<Selected>, Box<ResolutionError>> {
     let resolver = Resolver::from_state(state).with_mode(mode);
     let orphans = resolver.orphans(&keep(&["tool"]))?;
     let goals: Vec<Goal> = orphans.iter().map(|o| Goal::Remove(o.id.clone())).collect();
