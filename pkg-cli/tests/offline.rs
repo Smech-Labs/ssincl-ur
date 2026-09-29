@@ -452,7 +452,7 @@ fn a_bundle_signed_by_an_unknown_key_is_refused_and_named() {
     let err = failed(&env.offline_upgrade(&[]));
     assert!(err.contains("libfoo/bin"), "the artifact is named: {err}");
     assert!(err.contains("2.0.0"), "{err}");
-    assert!(err.contains("trusted key"), "{err}");
+    assert!(err.contains("signs nothing installed here") && err.contains("--trust-key"), "{err}");
 
     // ... and naming the rotated key deliberately is how it gets applied.
     let rotated = pkg_sign::encode_pubkey(&pk);

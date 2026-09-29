@@ -107,6 +107,21 @@ impl PinsFile {
         }
     }
 
+    /// Each key that signed what a system runs, with the package names it
+    /// signed: what the key is trusted for on a bundle.
+    pub fn owners_of<'a, I>(installed: I) -> BTreeMap<String, BTreeSet<String>>
+    where
+        I: IntoIterator<Item = &'a pkg_format::Manifest>,
+    {
+        let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for m in installed {
+            out.entry(m.signature.public_key.clone())
+                .or_default()
+                .insert(m.package.name.clone());
+        }
+        out
+    }
+
     /// The keys that signed what a system runs, as the receiving side derives
     /// them from its own state. One per repo in practice.
     pub fn keys_of<'a, I>(installed: I) -> BTreeSet<String>

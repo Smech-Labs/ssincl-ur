@@ -194,7 +194,7 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
     // The keys that signed what this system already runs -- read before the
     // bundle, since a bundle must not get a say in what vouches for it.
     let known = match pkg_state::open_readonly(&ctx.state_root) {
-        Ok(state) => crate::common::offline_pins::PinsFile::keys_of(state.list().map(|(_, m)| m)),
+        Ok(state) => crate::common::offline_pins::PinsFile::owners_of(state.list().map(|(_, m)| m)),
         Err(e) => {
             verbose::log(
                 1,
@@ -203,14 +203,14 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
                     ctx.state_root.display()
                 ),
             );
-            std::collections::BTreeSet::new()
+            std::collections::BTreeMap::new()
         }
     };
     let trusted = super::offline::bundle_trust_keys(
         &args.trust_key,
         &args.trust_key_file,
         args.no_verify,
-        &known,
+        known,
     )?;
 
     let f = File::open(&args.bundle).map_err(|e| Error::Io {
@@ -226,7 +226,7 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
         closure.manifests.len(),
         closure.data_blobs.len()
     ));
-    super::offline::verify_manifests(&closure.manifests, &trusted)?;
+    super::offline::verify_bundle(&closure.manifests, &trusted)?;
 
     // A bundle carries exactly one N-V-R per id by construction, so its own
     // manifests are an unambiguous index -- and, being complete manifests,

@@ -456,10 +456,10 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
     // The keys that signed what this system already runs. Deriving them here
     // rather than reading them back out of the pins file is the whole trick:
     // the file crosses untrusted media, this does not.
-    let known = crate::common::offline_pins::PinsFile::keys_of(state.list().map(|(_, m)| m));
+    let known = crate::common::offline_pins::PinsFile::owners_of(state.list().map(|(_, m)| m));
     drop(state);
 
-    let trusted = trust_keys(&args, &known)?;
+    let trusted = trust_keys(&args, known)?;
     let f = std::fs::File::open(&args.bundle).map_err(|source| Error::Io {
         path: args.bundle.clone(),
         source,
@@ -474,7 +474,7 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
         closure.data_blobs.len()
     ));
 
-    verify_manifests(&closure.manifests, &trusted)?;
+    verify_bundle(&closure.manifests, &trusted)?;
 
     let mut index = pkg_resolve::RepoIndex::new();
     for m in &closure.manifests {
@@ -563,34 +563,25 @@ where
     (goals, untouched)
 }
 
-/// The keys a bundled manifest may be signed with: the ones that already
-/// signed what this system runs, plus anything the operator names.
+/// What a hand-carried bundle's manifests may be signed by.
 ///
-/// Online, every manifest arrives through a verified TUF chain. A bundle on
-/// removable media has none of that, and `root.json` deliberately does not
-/// travel inside a `.pkgtar` -- a bundle carrying its own trust anchor would
-/// verify against itself -- so the per-manifest signature is the only trust
-/// left on this path.
-///
-/// It does not follow that the operator must supply the key. Every installed
-/// manifest records the key that signed it, one per repo in practice, so a
-/// system already holds the anchors for the software it is running. Accepting
-/// a bundle signed by one of those extends no new trust: whoever holds that
-/// key could already have shipped this machine anything through its own repo.
-///
-/// So the flags are for the case that genuinely is a new decision -- a rotated
-/// signing key, a repo this system has never installed from, or a first bundle
-/// onto a bare system with no state to learn from. Those still stop and ask.
+/// A key learned from installed state is trusted for the names it already
+/// signs here, never beyond: online, a low-priority repo cannot replace glibc
+/// from Base, and a bundle must not be a way around that. A name new to this
+/// system is accepted from a key that, in the same bundle, signs names it is
+/// trusted for -- it came from that repo. A key the operator names is trusted
+/// for everything, for this run.
+pub(crate) struct BundleTrust {
+    explicit: BTreeSet<String>,
+    owners: BTreeMap<String, BTreeSet<String>>,
+    no_verify: bool,
+}
+
 fn trust_keys(
     args: &OfflineUpgradeArgs,
-    from_state: &BTreeSet<String>,
-) -> Result<Vec<PublicKey>, Error> {
-    bundle_trust_keys(
-        &args.trust_key,
-        &args.trust_key_file,
-        args.no_verify,
-        from_state,
-    )
+    owners: BTreeMap<String, BTreeSet<String>>,
+) -> Result<BundleTrust, Error> {
+    bundle_trust_keys(&args.trust_key, &args.trust_key_file, args.no_verify, owners)
 }
 
 /// The same rule for any hand-carried bundle, whichever command applies it:
@@ -600,8 +591,8 @@ pub(crate) fn bundle_trust_keys(
     trust_key: &[String],
     trust_key_file: &[PathBuf],
     no_verify: bool,
-    from_state: &BTreeSet<String>,
-) -> Result<Vec<PublicKey>, Error> {
+    owners: BTreeMap<String, BTreeSet<String>>,
+) -> Result<BundleTrust, Error> {
     let mut hex_keys = trust_key.to_vec();
     for path in trust_key_file {
         let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
@@ -621,13 +612,12 @@ pub(crate) fn bundle_trust_keys(
              for these manifests -- a bundle crosses an air gap with no TUF \
              transport behind it."
         );
-        return Ok(Vec::new());
+        return Ok(BundleTrust { explicit: BTreeSet::new(), owners, no_verify: true });
     }
-    let explicit = hex_keys.len();
-    hex_keys.extend(from_state.iter().cloned());
-    hex_keys.sort();
-    hex_keys.dedup();
-    if hex_keys.is_empty() {
+    for k in &hex_keys {
+        pkg_sign::decode_pubkey(k).map_err(|e| Error::Offline(format!("trust key {k}: {e}")))?;
+    }
+    if hex_keys.is_empty() && owners.is_empty() {
         return Err(Error::InvalidArg(
             "nothing to verify against: this system has no installed packages to \
              learn a signing key from, so pass --trust-key <hex> or \
@@ -641,17 +631,65 @@ pub(crate) fn bundle_trust_keys(
     verbose::log(
         1,
         format!(
-            "trust: {} key(s) -- {} from installed state, {explicit} given",
-            hex_keys.len(),
-            from_state.len()
+            "trust: {} key(s) from installed state, each for its own names; {} given",
+            owners.len(),
+            hex_keys.len()
         ),
     );
-    hex_keys
-        .iter()
-        .map(|s| {
-            pkg_sign::decode_pubkey(s).map_err(|e| Error::Offline(format!("trust key: {e}")))
-        })
-        .collect()
+    Ok(BundleTrust { explicit: hex_keys.into_iter().collect(), owners, no_verify: false })
+}
+
+/// Every manifest must carry a valid signature by a key trusted for its name,
+/// before anything is planned. A failure names the artifact and the key.
+pub(crate) fn verify_bundle(manifests: &[Manifest], trust: &BundleTrust) -> Result<(), Error> {
+    if trust.no_verify {
+        return Ok(());
+    }
+    let p = verbose::phase(format!("verify {} manifest(s)", manifests.len()));
+    let owned_anywhere = |name: &str| trust.owners.values().any(|names| names.contains(name));
+    for m in manifests {
+        let who = format!(
+            "{}/{} {}-{}",
+            m.package.name, m.package.subpkg, m.package.version, m.package.release
+        );
+        let key_hex = &m.signature.public_key;
+        let key = pkg_sign::decode_pubkey(key_hex)
+            .map_err(|e| Error::Offline(format!("{who}: unreadable signing key: {e}")))?;
+        let sig = pkg_sign::Signature::from_hex(&m.signature.value)
+            .map_err(|e| Error::Offline(format!("{who}: unreadable signature: {e}")))?;
+        pkg_sign::verify(&key, m, &sig)
+            .map_err(|e| Error::Offline(format!("{who}: signature INVALID: {e}")))?;
+        if trust.explicit.contains(key_hex) {
+            continue;
+        }
+        let owned = trust.owners.get(key_hex);
+        if owned.is_some_and(|names| names.contains(&m.package.name)) {
+            continue;
+        }
+        let vouched = owned.is_some_and(|names| {
+            !owned_anywhere(&m.package.name)
+                && manifests
+                    .iter()
+                    .any(|o| &o.signature.public_key == key_hex && names.contains(&o.package.name))
+        });
+        if vouched {
+            continue;
+        }
+        let short = &key_hex[..16.min(key_hex.len())];
+        return Err(Error::Offline(match owned {
+            Some(_) => format!(
+                "{who} is signed by {short}, which this system does not trust for {}; \
+                 pass --trust-key {key_hex} to accept it",
+                m.package.name
+            ),
+            None => format!(
+                "{who} is signed by {short}, which signs nothing installed here; \
+                 pass --trust-key {key_hex} to accept it"
+            ),
+        }));
+    }
+    p.done_with(format!("{} ok", manifests.len()));
+    Ok(())
 }
 
 /// Every manifest must verify under at least one trusted key, before anything
@@ -899,44 +937,25 @@ mod tests {
         pkg_sign::encode_pubkey(&pkg_sign::generate().0)
     }
 
-    /// The common case: the system already runs software signed by this key,
-    /// so accepting a bundle signed by it extends no new trust and needs no
-    /// flag.
-    #[test]
-    fn a_key_from_installed_state_is_enough_on_its_own() {
-        let k = key_hex();
-        let from_state: BTreeSet<String> = [k.clone()].into_iter().collect();
-        let keys = trust_keys(&upgrade_args(&[], false), &from_state).expect("no flag needed");
-        assert_eq!(keys.len(), 1);
-        assert_eq!(pkg_sign::encode_pubkey(&keys[0]), k);
+    fn owners(pairs: &[(&str, &[&str])]) -> BTreeMap<String, BTreeSet<String>> {
+        pairs
+            .iter()
+            .map(|(k, names)| ((*k).to_string(), names.iter().map(|n| n.to_string()).collect()))
+            .collect()
     }
 
-    /// A rotated or foreign key is a real decision, so it comes from the
-    /// operator -- and joins the state's keys rather than replacing them.
     #[test]
-    fn an_operator_key_adds_to_the_state_derived_set() {
-        let installed = key_hex();
+    fn an_operator_key_is_trusted_for_everything_this_run() {
         let rotated = key_hex();
-        let from_state: BTreeSet<String> = [installed.clone()].into_iter().collect();
-        let keys = trust_keys(&upgrade_args(&[&rotated], false), &from_state).expect("both");
-        let got: BTreeSet<String> = keys.iter().map(pkg_sign::encode_pubkey).collect();
-        assert_eq!(got, [installed, rotated].into_iter().collect());
-    }
-
-    /// A duplicate between the two sources is one key, not two.
-    #[test]
-    fn a_key_given_that_state_already_knows_is_not_counted_twice() {
-        let k = key_hex();
-        let from_state: BTreeSet<String> = [k.clone()].into_iter().collect();
-        let keys = trust_keys(&upgrade_args(&[&k], false), &from_state).expect("ok");
-        assert_eq!(keys.len(), 1);
+        let t = trust_keys(&upgrade_args(&[&rotated], false), BTreeMap::new()).expect("ok");
+        assert!(t.explicit.contains(&rotated));
     }
 
     /// A bare system has no state to learn from, so there is nothing to
     /// verify against and it has to stop and ask.
     #[test]
     fn a_system_with_no_state_and_no_key_is_refused_with_a_reason() {
-        let Err(e) = trust_keys(&upgrade_args(&[], false), &BTreeSet::new()) else {
+        let Err(e) = trust_keys(&upgrade_args(&[], false), BTreeMap::new()) else {
             panic!("nothing to verify against must be refused");
         };
         let msg = format!("{e}");
@@ -946,13 +965,95 @@ mod tests {
 
     #[test]
     fn no_verify_and_a_trust_key_together_are_refused() {
-        assert!(trust_keys(&upgrade_args(&["00".repeat(32).as_str()], true), &BTreeSet::new()).is_err());
+        assert!(trust_keys(&upgrade_args(&["00".repeat(32).as_str()], true), BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn a_malformed_trust_key_is_refused_by_name() {
+        let e = trust_keys(&upgrade_args(&["zz"], false), BTreeMap::new()).err().unwrap();
+        assert!(e.to_string().contains("trust key zz"), "{e}");
     }
 
     /// --no-verify discards even the keys the state would have supplied.
     #[test]
-    fn no_verify_yields_no_keys_at_all() {
-        let from_state: BTreeSet<String> = [key_hex()].into_iter().collect();
-        assert!(trust_keys(&upgrade_args(&[], true), &from_state).unwrap().is_empty());
+    fn no_verify_accepts_anything() {
+        let t = trust_keys(&upgrade_args(&[], true), owners(&[(&key_hex(), &["x"])])).unwrap();
+        assert!(verify_bundle(&[signed_by("glibc", &pkg_sign::generate().1)], &t).is_ok());
+    }
+
+    fn signed_by(name: &str, sk: &pkg_sign::PrivateKey) -> Manifest {
+        let mut m = Manifest {
+            meta: Default::default(),
+            package: pkg_format::PackageHeader {
+                name: name.into(),
+                subpkg: "lib".into(),
+                version: "1".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: pkg_format::PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "00".repeat(32),
+                size: 0,
+            },
+            deps: Default::default(),
+            multi_installable: pkg_format::MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: pkg_format::License { spdx: "MIT".into(), files: Vec::new() },
+            files: Vec::new(),
+            signature: pkg_format::Signature {
+                algorithm: "ed25519".into(),
+                public_key: pkg_sign::encode_pubkey(&sk.public_key()),
+                value: String::new(),
+            },
+        };
+        m.signature.value = pkg_sign::sign(sk, &m).to_hex();
+        m
+    }
+
+    /// Base signs glibc here, Common signs firefox.
+    fn two_repos() -> (pkg_sign::PrivateKey, pkg_sign::PrivateKey, BTreeMap<String, BTreeSet<String>>) {
+        let (base, common) = (pkg_sign::generate().1, pkg_sign::generate().1);
+        let o = owners(&[
+            (&pkg_sign::encode_pubkey(&base.public_key()), &["glibc"]),
+            (&pkg_sign::encode_pubkey(&common.public_key()), &["firefox"]),
+        ]);
+        (base, common, o)
+    }
+
+    #[test]
+    fn a_key_is_trusted_only_for_the_names_it_signs_here() {
+        let (base, common, o) = two_repos();
+        let t = trust_keys(&upgrade_args(&[], false), o.clone()).unwrap();
+        assert!(verify_bundle(&[signed_by("glibc", &base)], &t).is_ok());
+        let e = verify_bundle(&[signed_by("glibc", &common)], &t).unwrap_err().to_string();
+        assert!(e.contains("does not trust for glibc"), "{e}");
+
+        let common_hex = pkg_sign::encode_pubkey(&common.public_key());
+        let t = trust_keys(&upgrade_args(&[&common_hex], false), o).unwrap();
+        assert!(verify_bundle(&[signed_by("glibc", &common)], &t).is_ok());
+    }
+
+    #[test]
+    fn a_new_name_rides_with_names_its_signer_is_trusted_for() {
+        let (base, _, o) = two_repos();
+        let t = trust_keys(&upgrade_args(&[], false), o).unwrap();
+        let with_glibc = [signed_by("glibc", &base), signed_by("libnew", &base)];
+        assert!(verify_bundle(&with_glibc, &t).is_ok());
+        let alone = [signed_by("libnew", &base)];
+        assert!(verify_bundle(&alone, &t).is_err());
+        let stranger = [signed_by("libnew", &pkg_sign::generate().1)];
+        let e = verify_bundle(&stranger, &t).unwrap_err().to_string();
+        assert!(e.contains("signs nothing installed here"), "{e}");
+    }
+
+    #[test]
+    fn a_tampered_manifest_is_refused_whoever_it_claims() {
+        let (base, _, o) = two_repos();
+        let t = trust_keys(&upgrade_args(&[], false), o).unwrap();
+        let mut m = signed_by("glibc", &base);
+        m.package.release = 2;
+        let e = verify_bundle(&[m], &t).unwrap_err().to_string();
+        assert!(e.contains("signature INVALID"), "{e}");
     }
 }
