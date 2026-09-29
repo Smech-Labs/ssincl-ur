@@ -337,19 +337,9 @@ impl World {
     fn ctx(&self) -> Ctx {
         let loaded = pkg_cli::common::repos::load_dir(&self.repos_d).unwrap();
         Ctx {
-            state_root: self.state.clone(),
-            repo_dir: self.files.join("no-repo"),
-            payload_dir: self.files.join("no-repo"),
-            repo_url: Vec::new(),
-            tuf_root: Vec::new(),
             repos_dir: self.repos_d.clone(),
             configured: pkg_cli::common::repos::order(loaded).unwrap(),
-            include_subpkgs: Vec::new(),
-            confirm: Default::default(),
-            license: Default::default(),
-            assume_yes: true,
-            collapse: None,
-            json: false,
+            ..support::ctx(self.state.clone(), self.files.join("no-repo"), Vec::new(), Vec::new())
         }
     }
 

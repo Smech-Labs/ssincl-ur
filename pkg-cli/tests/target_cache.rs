@@ -34,24 +34,6 @@ fn publish_current(
     publish_pinned(repo_root, new_items, pins, signer);
 }
 
-fn ctx_with(repo_dir: PathBuf, state_root: PathBuf, url: String, root: PathBuf) -> Ctx {
-    Ctx {
-        state_root,
-        repo_dir: repo_dir.clone(),
-        payload_dir: repo_dir,
-        repo_url: vec![url],
-        tuf_root: vec![root],
-        repos_dir: PathBuf::new(),
-        configured: Vec::new(),
-        include_subpkgs: Vec::new(),
-        confirm: Default::default(),
-        license: Default::default(),
-        assume_yes: true,
-        collapse: None,
-        json: false,
-    }
-}
-
 /// A published repo with three packages, served over counting HTTP.
 struct Fixture {
     _tmp: tempfile::TempDir,
@@ -88,11 +70,11 @@ fn fixture() -> Fixture {
 
 impl Fixture {
     fn ctx(&self) -> Ctx {
-        ctx_with(
-            self.repo_root.clone(),
+        support::ctx(
             self.state_root.clone(),
-            self.server.base_url.clone(),
-            self.repo_root.join("metadata/1.root.json"),
+            self.repo_root.clone(),
+            vec![self.server.base_url.clone()],
+            vec![self.repo_root.join("metadata/1.root.json")],
         )
     }
 }

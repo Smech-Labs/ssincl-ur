@@ -79,21 +79,12 @@ impl Fixture {
     }
 
     fn ctx(&self) -> Ctx {
-        Ctx {
-            state_root: self.state_root.clone(),
-            repo_dir: self.repo_root.clone(),
-            payload_dir: self.repo_root.clone(),
-            repo_url: vec![self.server.base_url.clone()],
-            tuf_root: vec![self.anchor()],
-            repos_dir: PathBuf::new(),
-            configured: Vec::new(),
-            include_subpkgs: Vec::new(),
-            confirm: Default::default(),
-            license: Default::default(),
-            assume_yes: true,
-            collapse: None,
-            json: false,
-        }
+        support::ctx(
+            self.state_root.clone(),
+            self.repo_root.clone(),
+            vec![self.server.base_url.clone()],
+            vec![self.anchor()],
+        )
     }
 
     /// One command: build the index, then persist what it trusted. These are

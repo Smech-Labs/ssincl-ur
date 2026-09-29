@@ -75,21 +75,12 @@ fn fixture_named(names: Vec<String>) -> Fixture {
 
 impl Fixture {
     fn ctx(&self) -> Ctx {
-        Ctx {
-            state_root: self.tmp.path().join("state"),
-            repo_dir: self.repo_root.clone(),
-            payload_dir: self.repo_root.clone(),
-            repo_url: vec![self.server.base_url.clone()],
-            tuf_root: vec![self.repo_root.join("metadata/1.root.json")],
-            repos_dir: PathBuf::new(),
-            configured: Vec::new(),
-            include_subpkgs: Vec::new(),
-            confirm: Default::default(),
-            license: Default::default(),
-            assume_yes: true,
-            collapse: None,
-            json: false,
-        }
+        support::ctx(
+            self.tmp.path().join("state"),
+            self.repo_root.clone(),
+            vec![self.server.base_url.clone()],
+            vec![self.repo_root.join("metadata/1.root.json")],
+        )
     }
 
     /// A cache home nothing has written, so each call is a genuinely cold

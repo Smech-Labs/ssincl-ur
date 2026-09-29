@@ -48,21 +48,8 @@ fn ctx_with(
     repo_url: Option<String>,
     tuf_root: Option<PathBuf>,
 ) -> Ctx {
-    Ctx {
-        state_root,
-        repo_dir: repo_dir.clone(),
-        payload_dir: repo_dir,
-        repo_url: repo_url.into_iter().collect(),
-        tuf_root: tuf_root.into_iter().collect(),
-        repos_dir: PathBuf::new(),
-        configured: Vec::new(),
-        include_subpkgs: Vec::new(),
-        confirm: Default::default(),
-        license: Default::default(),
-        assume_yes: true,
-        collapse: None,
-        json: false,
-    }
+    let (urls, roots) = (repo_url.into_iter().collect(), tuf_root.into_iter().collect());
+    support::ctx(state_root, repo_dir, urls, roots)
 }
 
 #[test]
@@ -158,24 +145,15 @@ fn install_across_two_signed_http_repos_lands_second_repo_package() {
     let base_server = StaticServer::new(base_root.clone());
     let common_server = StaticServer::new(common_root.clone());
 
-    let ctx = Ctx {
-        state_root: state_root.clone(),
-        repo_dir: base_root.clone(),
-        payload_dir: base_root.clone(),
-        repo_url: vec![base_server.base_url.clone(), common_server.base_url.clone()],
-        tuf_root: vec![
+    let ctx = support::ctx(
+        state_root.clone(),
+        base_root.clone(),
+        vec![base_server.base_url.clone(), common_server.base_url.clone()],
+        vec![
             base_root.join("metadata/1.root.json"),
             common_root.join("metadata/1.root.json"),
         ],
-        repos_dir: PathBuf::new(),
-        configured: Vec::new(),
-        include_subpkgs: Vec::new(),
-        confirm: Default::default(),
-        license: Default::default(),
-        assume_yes: true,
-        collapse: None,
-        json: false,
-    };
+    );
 
     let repo_idx = repo_index_for(&ctx, pkg_cli::common::repo::Facet::Full).expect("repo_index_for");
     // The union carries both repos' packages.
@@ -200,21 +178,12 @@ fn repo_index_for_rejects_mismatched_repo_url_and_tuf_root_counts() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("1.root.json");
     std::fs::write(&root, b"not parsed in this path").unwrap();
-    let ctx = Ctx {
-        state_root: tmp.path().to_path_buf(),
-        repo_dir: tmp.path().to_path_buf(),
-        payload_dir: tmp.path().to_path_buf(),
-        repo_url: vec!["http://a.invalid".into(), "http://b.invalid".into()],
-        tuf_root: vec![root],
-        repos_dir: PathBuf::new(),
-        configured: Vec::new(),
-        include_subpkgs: Vec::new(),
-        confirm: Default::default(),
-        license: Default::default(),
-        assume_yes: true,
-        collapse: None,
-        json: false,
-    };
+    let ctx = support::ctx(
+        tmp.path().to_path_buf(),
+        tmp.path().to_path_buf(),
+        vec!["http://a.invalid".into(), "http://b.invalid".into()],
+        vec![root],
+    );
     let err = match repo_index_for(&ctx, pkg_cli::common::repo::Facet::Full) {
         Ok(_) => panic!("expected InvalidArg on count mismatch"),
         Err(e) => e,

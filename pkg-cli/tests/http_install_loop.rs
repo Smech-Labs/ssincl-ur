@@ -69,23 +69,7 @@ impl StubServer {
 }
 
 fn ctx_with(repo_dir: PathBuf, state_root: PathBuf, repo_url: Option<String>) -> Ctx {
-    Ctx {
-        state_root,
-        repo_dir: repo_dir.clone(),
-        // payload_dir is unused when repo_url is set; fall back to
-        // repo_dir for the no-URL branch.
-        payload_dir: repo_dir,
-        repo_url: repo_url.into_iter().collect(),
-        tuf_root: Vec::new(),
-        repos_dir: PathBuf::new(),
-        configured: Vec::new(),
-        include_subpkgs: Vec::new(),
-        confirm: Default::default(),
-        license: Default::default(),
-        assume_yes: true,
-        collapse: None,
-        json: false,
-    }
+    support::ctx(state_root, repo_dir, repo_url.into_iter().collect(), Vec::new())
 }
 
 #[test]

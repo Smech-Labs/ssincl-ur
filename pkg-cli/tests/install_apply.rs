@@ -44,21 +44,7 @@ impl World {
     }
 
     fn ctx(&self) -> Ctx {
-        Ctx {
-            state_root: self.state.clone(),
-            repo_dir: self.repo.clone(),
-            payload_dir: self.repo.clone(),
-            repo_url: Vec::new(),
-            tuf_root: Vec::new(),
-            repos_dir: PathBuf::new(),
-            configured: Vec::new(),
-            include_subpkgs: Vec::new(),
-            confirm: Default::default(),
-            license: Default::default(),
-            assume_yes: true,
-            collapse: None,
-            json: false,
-        }
+        support::ctx(self.state.clone(), self.repo.clone(), Vec::new(), Vec::new())
     }
 
     fn install(&self, specs: &[&str]) {

@@ -18,11 +18,6 @@ use pkg_resolve::Selected;
 
 fn soak_ctx(roots: &[std::path::PathBuf]) -> Ctx {
     Ctx {
-        state_root: std::path::PathBuf::from("/nonexistent"),
-        repo_dir: roots[0].clone(),
-        payload_dir: roots[0].clone(),
-        repo_url: Vec::new(),
-        tuf_root: Vec::new(),
         repos_dir: std::path::PathBuf::from("/nonexistent"),
         configured: roots
             .iter()
@@ -42,12 +37,7 @@ fn soak_ctx(roots: &[std::path::PathBuf]) -> Ctx {
                 stream: None,
             })
             .collect(),
-        include_subpkgs: Vec::new(),
-        confirm: Default::default(),
-        license: Default::default(),
-        assume_yes: true,
-        collapse: None,
-        json: false,
+        ..support::ctx("/nonexistent".into(), roots[0].clone(), Vec::new(), Vec::new())
     }
 }
 
@@ -114,19 +104,8 @@ fn the_flat_dev_layout_is_read_by_extension() {
     std::fs::write(repo.join("README"), b"not a manifest\n").unwrap();
 
     let ctx = Ctx {
-        state_root: tmp.path().join("state"),
-        repo_dir: repo.clone(),
-        payload_dir: repo.clone(),
-        repo_url: Vec::new(),
-        tuf_root: Vec::new(),
         repos_dir: std::path::PathBuf::from("/nonexistent"),
-        configured: Vec::new(),
-        include_subpkgs: Vec::new(),
-        confirm: Default::default(),
-        license: Default::default(),
-        assume_yes: true,
-        collapse: None,
-        json: false,
+        ..support::ctx(tmp.path().join("state"), repo.clone(), Vec::new(), Vec::new())
     };
 
     let heads = pkg_cli::common::repo_index_for(&ctx, Facet::Resolve).expect("index");

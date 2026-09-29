@@ -58,21 +58,7 @@ fn ordinary_repo(root: &Path) {
 }
 
 fn ctx_for(repo: &Path, state: &Path) -> Ctx {
-    Ctx {
-        state_root: state.to_path_buf(),
-        repo_dir: repo.to_path_buf(),
-        payload_dir: repo.to_path_buf(),
-        repo_url: Vec::new(),
-        tuf_root: Vec::new(),
-        repos_dir: PathBuf::new(),
-        configured: Vec::new(),
-        include_subpkgs: Vec::new(),
-        confirm: Default::default(),
-        license: Default::default(),
-        assume_yes: true,
-        collapse: None,
-        json: false,
-    }
+    support::ctx(state.to_path_buf(), repo.to_path_buf(), Vec::new(), Vec::new())
 }
 
 fn ships(idx: &pkg_resolve::RepoIndex, path: &str) -> bool {

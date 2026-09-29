@@ -370,6 +370,31 @@ pub fn files_under(root: &Path) -> Vec<std::path::PathBuf> {
     out
 }
 
+/// A command context over `repo_dir` (also the payload dir), answering yes
+/// to every prompt. `repo_url` and `tuf_root` pair by position.
+pub fn ctx(
+    state_root: std::path::PathBuf,
+    repo_dir: std::path::PathBuf,
+    repo_url: Vec<String>,
+    tuf_root: Vec<std::path::PathBuf>,
+) -> pkg_cli::cmd::Ctx {
+    pkg_cli::cmd::Ctx {
+        state_root,
+        payload_dir: repo_dir.clone(),
+        repo_dir,
+        repo_url,
+        tuf_root,
+        repos_dir: std::path::PathBuf::new(),
+        configured: Vec::new(),
+        include_subpkgs: Vec::new(),
+        confirm: Default::default(),
+        license: Default::default(),
+        assume_yes: true,
+        collapse: None,
+        json: false,
+    }
+}
+
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The environment is process-global and the tests in one binary share it;
