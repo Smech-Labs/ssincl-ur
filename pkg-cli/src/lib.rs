@@ -5,6 +5,8 @@
 //! binary does without spawning a subprocess. Nothing in here is a
 //! stable API for outside consumers -- the binary is the contract.
 
+#![deny(unsafe_code)]
+
 pub mod cli;
 pub mod cmd;
 pub mod common;

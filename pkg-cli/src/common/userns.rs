@@ -20,6 +20,9 @@
 //! nobody can infer from the error they get for skipping it: a composed image
 //! with the wrong ownership throughout, which looks fine until it is booted.
 
+// unshare(2) and mount(2) have no safe wrapper in the dependencies here.
+#![allow(unsafe_code)]
+
 use std::io::Write;
 
 use crate::cmd::Error;

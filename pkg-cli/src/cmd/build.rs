@@ -472,8 +472,7 @@ fn materialize_sysusers(sysroot: &Path) -> Result<(), Error> {
         )));
     }
     // The sandbox maps the invoking user in; give it a name to resolve to.
-    // SAFETY: getuid/getgid cannot fail and touch no memory.
-    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let (uid, gid) = (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw());
     append_row_if_id_absent(
         &sysroot.join("etc/passwd"),
         uid,

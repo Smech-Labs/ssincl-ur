@@ -1041,8 +1041,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // the default reproduces it -- a record from a build with the toggle off,
     // or from a floor without debugedit, must replay explicitly off.
     // autobuilder_core reads the toggle from the process env; set it before
-    // the build reads it. Safe: this is a single-threaded CLI command with no
-    // other threads racing the environment.
+    // the build reads it.
     let want_debugsrc = record.output.iter().any(|o| o.subpkg == "debugsrc");
     verbose::log(
         2,
@@ -1052,7 +1051,12 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
             if want_debugsrc { "a" } else { "no" },
         ),
     );
-    unsafe { std::env::set_var("UR_DEBUGSRC", if want_debugsrc { "1" } else { "0" }) };
+    // SAFETY: no thread exists yet in this process; nothing before
+    // autobuilder_core::run spawns one.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("UR_DEBUGSRC", if want_debugsrc { "1" } else { "0" })
+    };
 
     eprintln!("rebuild: re-running {} build in sandbox", record.recipe.name);
     let built = autobuilder_core::run(&tree, &autobuilder_probes::default_probes(), &config, Some(&sk))
