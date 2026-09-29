@@ -228,32 +228,9 @@ pub fn current_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoI
     Ok(loaded.index)
 }
 
-/// Build the [`pkg_resolve::RepoIndex`] backing `ctx`'s repo
-/// discovery.
-///
-/// Routing rules:
-///
-/// - `ctx.repo_url = Some(url)` + `ctx.tuf_root = Some(path)`
-///   -> TUF discovery. Loads the root from `path`, builds a
-///   [`pkg_fetch_blob::TufClient`], calls [`TufClient::refresh`](pkg_fetch_blob::TufClient::refresh),
-///   walks every `pkgs/<...>/pkg-meta` target key, fetches +
-///   verifies each, parses with `pkg_format::parse`, and inserts
-///   into a fresh [`RepoIndex`](pkg_resolve::RepoIndex).
-///
-/// - `ctx.repo_url = Some(url)` + `ctx.tuf_root = None`
-///   -> [`Error::InvalidArg`]. `--repo-url` for blob fetches is
-///   fine without `--tuf-root`, but if the operator is asking
-///   for *manifest* discovery from a remote there must be a
-///   trust anchor.
-///
-/// - `ctx.repo_url = None` + `ctx.tuf_root = Some(_)`
-///   -> [`Error::InvalidArg`]. A trust anchor with no remote
-///   to anchor against is a misconfiguration.
-///
-/// - both `None` -> local FS via `repo::load(&ctx.repo_dir)`.
-///   Same behaviour as the pre-TUF slice.
+/// The shadowed repo index `ctx` resolves against: the repo chain, or the bare `--repo` directory.
 pub fn repo_index_for(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
-    repo_index_inner(ctx, facet)
+    interp_answerable(facet, |f| repo_index_uncheck(ctx, f), |idx| vec![idx])
 }
 
 /// A current-only repo index plus any pointerless ambiguity (see
@@ -299,42 +276,6 @@ fn is_bare_local(ctx: &Ctx) -> bool {
     ctx.repo_url.is_empty() && ctx.tuf_root.is_empty() && ctx.configured.is_empty()
 }
 
-/// Like [`current_repo`], but tiered for `pkg upgrade`: the local-FS pointer
-/// honors the documented client order `pins.json` (blessed) ->
-/// `provisional_pins.json` (staged) -> `targets.json` -> sole-or-refuse.
-/// `provisional = true` deliberately skips the blessed tier and converges onto
-/// the staged leading edge (`pkg upgrade --provisional`).
-///
-/// The remote/TUF arm resolves through the signed `targets.json` pointer, which
-/// repo-server re-rolls to the current (provisional) pin set on every
-/// registry-pin change -- so for a stage repo that carries no blessed
-/// `pins.json`, `targets.json` already answers "current" and provisional and
-/// blessed coincide. Fetching a distinct blessed `pins.json` over TUF and
-/// selecting from `archive.json` is a follow-up; the signed pointer stays
-/// authoritative here.
-pub fn current_repo_for_upgrade(
-    ctx: &Ctx,
-    provisional: bool,
-    facet: repo::Facet,
-) -> Result<CurrentRepo, Error> {
-    if ctx.repo_url.is_empty() && ctx.tuf_root.is_empty() {
-        let l = interp_answerable(
-            facet,
-            |f| repo::load_current_tiered(&ctx.repo_dir, provisional, f),
-            |l| vec![&l.index],
-        )?;
-        Ok(CurrentRepo {
-            index: l.index,
-            ambiguous: l.ambiguous,
-        })
-    } else {
-        Ok(CurrentRepo {
-            index: repo_index_inner(ctx, facet)?,
-            ambiguous: std::collections::BTreeMap::new(),
-        })
-    }
-}
-
 /// Refuse loudly when `id` has no current pointer and several N-V-Rs
 /// coexist on disk (see [`CurrentRepo`]). A no-op for an unambiguous or
 /// pointer-backed repo.
@@ -378,58 +319,16 @@ fn index_detail(idx: &pkg_resolve::RepoIndex) -> String {
     )
 }
 
-fn repo_index_inner(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
-    interp_answerable(facet, |f| repo_index_uncheck(ctx, f), |idx| vec![idx])
-}
-
 fn repo_index_uncheck(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
     if !is_bare_local(ctx) {
         return Ok(build_chain(ctx, false, facet)?.shadowed_index());
     }
-    match (ctx.repo_url.is_empty(), ctx.tuf_root.is_empty()) {
-        // Local FS: honors the `metadata/targets.json` pointer when present,
-        // else resolves each name by sole-or-refuse (never max over the
-        // on-disk tree).
-        (true, true) => {
-            // The single seam every bare-local command passes through. It is
-            // instrumented here rather than in each command because "which
-            // index did we build, and what did it cost" is the same question
-            // for install, search, query and list alike.
-            let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
-            let idx = repo::load_current(&ctx.repo_dir, facet)?.index;
-            p.done_with(index_detail(&idx));
-            Ok(idx)
-        }
-        (false, true) => Err(Error::InvalidArg(
-            "--repo-url is set but --tuf-root is not; \
-             remote manifest discovery needs an operator-supplied trust root"
-                .into(),
-        )),
-        (true, false) => Err(Error::InvalidArg(
-            "--tuf-root is set but --repo-url is not; \
-             the trust root only applies to a remote repo"
-                .into(),
-        )),
-        // One --repo-url + --tuf-root pair per stage repo, paired by
-        // position. Each pair builds a per-repo index exactly as the
-        // single-remote path always has; the indexes are unioned so the
-        // resolver picks the newest release across the composed repos.
-        (false, false) => {
-            if ctx.repo_url.len() != ctx.tuf_root.len() {
-                return Err(Error::InvalidArg(format!(
-                    "{} --repo-url but {} --tuf-root; each --repo-url needs a \
-                     positionally-paired --tuf-root",
-                    ctx.repo_url.len(),
-                    ctx.tuf_root.len()
-                )));
-            }
-            let mut per_repo = Vec::with_capacity(ctx.repo_url.len());
-            for (url, root_path) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-                per_repo.push(remote_index_one(url, url, root_path, facet)?.0);
-            }
-            Ok(union(per_repo))
-        }
-    }
+    // The single seam every bare-local command passes through, so "which
+    // index did we build, and what did it cost" is instrumented once here.
+    let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
+    let idx = repo::load_current(&ctx.repo_dir, facet)?.index;
+    p.done_with(index_detail(&idx));
+    Ok(idx)
 }
 
 /// Build the ordered [`chain::RepoChain`] the client resolves against: each
@@ -455,8 +354,8 @@ pub fn build_chain(
 /// carries an `interp:` require the resolve facet cannot answer.
 ///
 /// Every index builder goes through here rather than each checking for
-/// itself. The bare-local arms of [`current_repo`], [`current_repo_for_upgrade`]
-/// and [`current_index`] originally did not check at all, so `pkg install`
+/// itself. The bare-local arms of [`current_repo`] and [`current_index`]
+/// originally did not check at all, so `pkg install`
 /// against a plain `--repo` directory refused an interpreter shipped outside
 /// the bindirs -- the one path with no signed metadata is the one most likely
 /// to be pointed at a hand-built repo.
@@ -2117,19 +2016,6 @@ fn parse_one_target(
         .map_err(|e| e.to_string())
 }
 
-/// Fold several per-repo indexes into one. `RepoIndex::insert` appends
-/// candidates, so a package present in more than one repo keeps every
-/// N-V-R and the resolver selects the newest across the union.
-fn union<I: IntoIterator<Item = pkg_resolve::RepoIndex>>(indexes: I) -> pkg_resolve::RepoIndex {
-    let mut merged = pkg_resolve::RepoIndex::new();
-    for idx in indexes {
-        for m in idx.manifests() {
-            merged.insert(m.clone());
-        }
-    }
-    merged
-}
-
 #[cfg(test)]
 mod version_pin_tests {
     use super::reject_version_pins;
@@ -2295,96 +2181,5 @@ mod tests {
         let cr = current_repo(&local_ctx(tmp.path()), repo::Facet::Full).unwrap();
         assert!(cr.ambiguous.is_empty());
         assert_eq!(cr.index.ids().count(), 0);
-    }
-
-    fn manifest(name: &str, ver: &str, release: u32) -> pkg_format::Manifest {
-        use pkg_format::*;
-        Manifest {
-            meta: Default::default(),
-            package: PackageHeader {
-                name: name.into(),
-                subpkg: "lib".into(),
-                version: ver.into(),
-                release,
-                arch: "x86_64".into(),
-            },
-            payload: PayloadRef {
-                algorithm: "tar.zst".into(),
-                sha256: "00".repeat(32),
-                size: 0,
-            },
-            deps: Deps::default(),
-            multi_installable: MultiInstallable { enabled: false },
-            drops: Drops::default(),
-            license: License {
-                spdx: "MIT".into(),
-                files: Vec::new(),
-            },
-            files: Vec::new(),
-            signature: Signature {
-                algorithm: "ed25519".into(),
-                public_key: "00".repeat(32),
-                value: "00".repeat(64),
-            },
-        }
-    }
-
-    fn index_of(ms: &[pkg_format::Manifest]) -> pkg_resolve::RepoIndex {
-        let mut idx = pkg_resolve::RepoIndex::new();
-        for m in ms {
-            idx.insert(m.clone());
-        }
-        idx
-    }
-
-    #[test]
-    fn union_resolves_package_only_in_second_repo() {
-        // Base holds only `audit/lib` at 4.1.4; Common holds `zlib/lib`. A
-        // request for zlib must resolve against the union even though Base
-        // alone cannot satisfy it -- the motivating cross-repo case.
-        let base = index_of(&[manifest("audit", "4.1.4", 1)]);
-        let common = index_of(&[manifest("zlib", "1.3.1", 1)]);
-        let merged = union([base, common]);
-
-        let id = PackageId::new("zlib", "lib");
-        let goals = [pkg_resolve::Goal::Install(pkg_resolve::PackageSpec::any(
-            id.clone(),
-        ))];
-        let closure = pkg_resolve::Resolver::from_repo(&merged)
-            .resolve(&goals)
-            .unwrap();
-        assert!(
-            closure
-                .install
-                .iter()
-                .any(|s| s.id == id && s.version == "1.3.1"),
-            "zlib from the second repo must resolve across the union: {:?}",
-            closure.install
-        );
-    }
-
-    #[test]
-    fn union_picks_newest_release_of_name_in_both_repos() {
-        // `audit/lib` exists in both repos at different releases; the union
-        // keeps both candidates and the resolver selects the newer one.
-        let base = index_of(&[manifest("audit", "4.1.4", 1)]);
-        let common = index_of(&[manifest("audit", "4.1.5", 1)]);
-        let merged = union([base, common]);
-
-        let id = PackageId::new("audit", "lib");
-        assert_eq!(merged.candidates(&id).len(), 2, "union keeps every N-V-R");
-
-        let goals = [pkg_resolve::Goal::Install(pkg_resolve::PackageSpec::any(
-            id.clone(),
-        ))];
-        let closure = pkg_resolve::Resolver::from_repo(&merged)
-            .resolve(&goals)
-            .unwrap();
-        let sel = closure
-            .install
-            .iter()
-            .find(|s| s.id == id)
-            .expect("audit resolved");
-        assert_eq!(sel.version, "4.1.5", "newest release wins across the union");
     }
 }
