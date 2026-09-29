@@ -763,10 +763,15 @@ impl<'a> Session<'a> {
                 if remaining.find(key, &constraint).is_some() {
                     continue;
                 }
-                self.relax_or_fail(ResolutionError::DependentBlocksRemoval {
-                    being_removed: PackageId::from_manifest(gone),
-                    dependent: PackageId::from_manifest(m),
-                    requirement: format!("{} {}", key, constraint_str),
+                let (departing_id, dependent, requirement) = (
+                    PackageId::from_manifest(gone),
+                    PackageId::from_manifest(m),
+                    format!("{} {}", key, constraint_str),
+                );
+                self.relax_or_fail(if self.is_removed(gone) {
+                    ResolutionError::DependentBlocksRemoval { being_removed: departing_id, dependent, requirement }
+                } else {
+                    ResolutionError::DependentBlocksReplacement { being_replaced: departing_id, dependent, requirement }
                 })?;
             }
         }

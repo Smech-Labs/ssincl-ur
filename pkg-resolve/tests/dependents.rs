@@ -245,11 +245,11 @@ fn upgrade_breaking_bar() -> (StateView, RepoIndex) {
 
 fn assert_bar_blocks_foo(err: &ResolutionError) {
     match err {
-        ResolutionError::DependentBlocksRemoval { being_removed, dependent, .. } => {
-            assert_eq!(being_removed, &PackageId::new("foo", "lib"));
+        ResolutionError::DependentBlocksReplacement { being_replaced, dependent, .. } => {
+            assert_eq!(being_replaced, &PackageId::new("foo", "lib"));
             assert_eq!(dependent, &PackageId::new("bar", "bin"));
         }
-        other => panic!("expected DependentBlocksRemoval, got {other:?}"),
+        other => panic!("expected DependentBlocksReplacement, got {other:?}"),
     }
 }
 

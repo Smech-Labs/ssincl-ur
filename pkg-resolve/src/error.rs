@@ -38,6 +38,15 @@ pub enum ResolutionError {
         dependent: PackageId,
         requirement: String,
     },
+
+    #[error(
+        "cannot replace '{being_replaced}': '{dependent}' still requires '{requirement}'"
+    )]
+    DependentBlocksReplacement {
+        being_replaced: PackageId,
+        dependent: PackageId,
+        requirement: String,
+    },
 }
 
 impl ResolutionError {
@@ -46,7 +55,9 @@ impl ResolutionError {
     pub fn is_relaxable(&self) -> bool {
         matches!(
             self,
-            ResolutionError::Conflict(_) | ResolutionError::DependentBlocksRemoval { .. }
+            ResolutionError::Conflict(_)
+                | ResolutionError::DependentBlocksRemoval { .. }
+                | ResolutionError::DependentBlocksReplacement { .. }
         )
     }
 }
