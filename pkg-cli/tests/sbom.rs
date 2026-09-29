@@ -260,28 +260,34 @@ fn compose_root_writes_a_sidecar_for_the_closure_it_composed() {
     write_manifest_canonical(&repo_root, &m);
     write_payload_canonical(&repo_root, &m.payload.sha256, &payload);
 
-    let out = Command::new(pkg_bin())
-        .arg("--repos-dir")
-        .arg(support::empty_repos_dir())
-        .arg("--config")
-        .arg(support::empty_config())
-        .args([
-            "--repo",
-            repo_root.to_str().unwrap(),
-            "compose",
-            "root",
-            "--output",
-            target.to_str().unwrap(),
-            "--closure",
-            "hello",
-            "--trust-key",
-            &trust_key,
-            "--sbom",
-            "spdx,cyclonedx",
-            "--licenses",
-        ])
-        .output()
-        .expect("spawn pkg");
+    let compose = |target: &std::path::Path, sde: Option<&str>| {
+        let mut cmd = Command::new(pkg_bin());
+        cmd.arg("--repos-dir")
+            .arg(support::empty_repos_dir())
+            .arg("--config")
+            .arg(support::empty_config())
+            .args([
+                "--repo",
+                repo_root.to_str().unwrap(),
+                "compose",
+                "root",
+                "--output",
+                target.to_str().unwrap(),
+                "--closure",
+                "hello",
+                "--trust-key",
+                &trust_key,
+                "--sbom",
+                "spdx,cyclonedx",
+                "--licenses",
+            ]);
+        match sde {
+            Some(v) => cmd.env("SOURCE_DATE_EPOCH", v),
+            None => cmd.env_remove("SOURCE_DATE_EPOCH"),
+        };
+        cmd.output().expect("spawn pkg")
+    };
+    let out = compose(&target, None);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let spdx = target.with_file_name("rootfs.spdx.json");
@@ -314,4 +320,14 @@ fn compose_root_writes_a_sidecar_for_the_closure_it_composed() {
     assert_eq!(pkgs.len(), 2, "subject plus one component");
     assert_eq!(pkgs[1]["name"], "hello/bin");
     assert_eq!(pkgs[1]["licenseDeclared"], "GPL-3.0-or-later");
+
+    // A build that sets SOURCE_DATE_EPOCH gets that instant instead.
+    let pinned = target.with_file_name("pinned");
+    let out = compose(&pinned, Some("1700000000"));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(pinned.with_file_name("pinned.spdx.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v["creationInfo"]["created"], "2023-11-14T22:13:20Z");
 }
