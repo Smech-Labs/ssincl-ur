@@ -235,6 +235,13 @@ fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<Rep
 
     let mut wanted = Vec::new();
     for (name, (version, release)) in &pins {
+        // The pin file is unsigned local input, and each name becomes a path.
+        if !repo_layout::is_safe_path_component(name) {
+            return Err(Error::Manifest {
+                path: pins_path.to_path_buf(),
+                source: format!("pin names an unsafe package name {name:?}").into(),
+            });
+        }
         let name_dir = pkgs_root.join(name);
         if !name_dir.is_dir() {
             continue;
@@ -944,6 +951,26 @@ mod tests {
             };
             let err = r.err().map(|e| e.to_string()).unwrap_or_default();
             assert!(err.contains("pkgs/libfoo/bin/1.3.0/1/x86_64/pkg-meta"), "tiered={tiered}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_pin_naming_an_unsafe_package_name_is_refused() {
+        for bad in ["/", "", "..", "a/b"] {
+            let tmp = tempfile::tempdir().unwrap();
+            write_canonical(tmp.path(), &fixture("libfoo", "1.0.0"));
+            let meta = tmp.path().join("metadata");
+            std::fs::create_dir_all(&meta).unwrap();
+            std::fs::write(
+                meta.join("pins.json"),
+                format!("{{\"pins\":{{\"{bad}\":{{\"version\":\"1.0.0\",\"release\":1}}}}}}"),
+            )
+            .unwrap();
+            let err = load_current_tiered(tmp.path(), false, Facet::Full)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(err.contains("pins.json") && err.contains("unsafe"), "{bad:?}: {err}");
         }
     }
 
