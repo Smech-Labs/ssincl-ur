@@ -66,6 +66,8 @@ fn reindex_query_stats_roundtrip_via_data_root() {
     assert!(o.status.success());
     let out = stdout(&o);
     assert!(out.contains("file") && out.contains("packages   2"));
+    let age = out.lines().find_map(|l| l.strip_prefix("index age  ")).unwrap();
+    assert!(age.ends_with('s') && age[..age.len() - 1].parse::<u64>().is_ok(), "{age:?}");
 
     // --full forces re-indexing past the watermark.
     let o = run(&["reindex", "--full", root]);
@@ -276,6 +278,13 @@ fn topology_names_repos_as_the_dispatcher_does() {
     let o = run(&["reindex", "--recipes-root", empty.to_str().unwrap(), root]);
     assert!(stdout(&o).contains("recipes:   0 indexed, 0 skipped"), "{}", stdout(&o));
 
+    // --topology names one elsewhere.
+    let elsewhere = dir.path().join("elsewhere.toml");
+    std::fs::rename(dir.path().join("topology.toml"), &elsewhere).unwrap();
+    let o = run(&["reindex", "--topology", elsewhere.to_str().unwrap(), root]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("published: 0 indexed, 1 skipped"), "{}", stdout(&o));
+
     std::fs::write(dir.path().join("topology.toml"), "[[stage_repos]\n").unwrap();
     let o = run(&["reindex", root]);
     assert!(!o.status.success());
@@ -326,4 +335,60 @@ fn double_dash_ends_options() {
     let o = run(&["query", "--kind", "recipe_flag", "--", "-DCMAKE_BUILD_TYPE", root]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(stdout(&o).contains("bar"));
+}
+
+#[test]
+fn an_unreadable_repo_root_fails() {
+    let (dir, _r, recipes) = fixture();
+    let file = dir.path().join("not-a-dir");
+    std::fs::write(&file, "").unwrap();
+    let o = run(&[
+        "reindex",
+        "--repo-root",
+        file.to_str().unwrap(),
+        "--recipes-root",
+        recipes.to_str().unwrap(),
+        dir.path().to_str().unwrap(),
+    ]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("read "), "{}", stderr(&o));
+}
+
+#[test]
+fn reindex_reports_pruned_sources() {
+    let (dir, repo, _recipes) = fixture();
+    let root = dir.path().to_str().unwrap();
+    run(&["reindex", root]);
+    std::fs::remove_dir_all(repo.join("pkgs/bar")).unwrap();
+    let o = run(&["reindex", root]);
+    assert!(stdout(&o).contains("published: 0 indexed, 1 skipped, 1 pruned"), "{}", stdout(&o));
+}
+
+#[test]
+fn stats_reports_index_age_in_the_largest_whole_unit() {
+    let (dir, _r, _rr) = fixture();
+    let root = dir.path().to_str().unwrap();
+    run(&["reindex", root]);
+    let db = rusqlite::Connection::open(dir.path().join("state/search.sqlite")).unwrap();
+    // A clock tick between the UPDATE and the CLI read can add one second, so
+    // each case lists both acceptable answers.
+    for (ago, want) in [
+        (0, ["0s", "1s"]),
+        (88, ["88s", "89s"]),
+        (90, ["1m", "1m"]),
+        (5398, ["89m", "89m"]),
+        (5400, ["1h", "1h"]),
+        (172_798, ["47h", "47h"]),
+        (172_800, ["2d", "2d"]),
+        (-600, ["0s", "0s"]),
+    ] {
+        db.execute(
+            "UPDATE indexed_sources SET indexed_at = strftime('%s','now') - ?1",
+            [ago],
+        )
+        .unwrap();
+        let out = stdout(&run(&["stats", root]));
+        let age = out.lines().find_map(|l| l.strip_prefix("index age  ")).unwrap();
+        assert!(want.contains(&age), "{ago}s ago: {age}");
+    }
 }

@@ -534,3 +534,53 @@ fn an_unreadable_pkg_meta_is_counted_once() {
     let fresh = open_in_memory().unwrap();
     assert!(index_target(&fresh, "stage0", &big.join("pkg-meta")).is_err());
 }
+
+#[test]
+fn an_unreadable_patch_skips_its_recipe_but_keeps_its_rows() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recipes");
+    let toml = "[recipe]\nname = \"p\"\n[[patch]]\nfile = \"x.patch\"\n";
+    write_recipe(&root, "p", toml, &[("x.patch", "body\n")]);
+    let db = open_in_memory().unwrap();
+    assert_eq!(sweep_recipes(&db, &root).unwrap().indexed, 1);
+
+    let recipe = root.join("local/recipes/p");
+    let patch = recipe.join("patches/x.patch");
+    fs::write(&patch, "changed\n").unwrap();
+    fs::set_permissions(&patch, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&patch).is_ok() {
+        return; // running as root: permissions do not bite
+    }
+    let s = sweep_recipes(&db, &root).unwrap();
+    assert_eq!((s.indexed, s.skipped, s.pruned), (0, 0, 0));
+    assert!(matches!(
+        documents_from_recipe(&recipe, "k"),
+        Err(repo_search::Error::Io { .. })
+    ));
+    let mut q = Query::new("p");
+    q.kinds = vec![Kind::RecipeName];
+    assert_eq!(search(&db, &q).unwrap().len(), 1);
+}
+
+#[test]
+fn sweep_indexes_a_recipe_whose_patch_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recipes");
+    write_recipe(&root, "p", "[recipe]\nname = \"p\"\n[[patch]]\nfile = \"gone.patch\"\n", &[]);
+    let db = open_in_memory().unwrap();
+    assert_eq!(sweep_recipes(&db, &root).unwrap().indexed, 1);
+}
+
+#[test]
+fn a_patch_of_exactly_the_cap_is_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let recipe = dir.path().join("r");
+    fs::create_dir_all(recipe.join("patches")).unwrap();
+    fs::write(recipe.join("recipe.toml"), "[recipe]\nname = \"r\"\n[[patch]]\nfile = \"x.patch\"\n").unwrap();
+    let f = fs::File::create(recipe.join("patches/x.patch")).unwrap();
+    f.set_len(16 << 20).unwrap();
+    let docs = documents_from_recipe(&recipe, "k").unwrap();
+    let body = docs.iter().find(|d| d.namespace.as_deref() == Some("body")).unwrap();
+    assert_eq!(body.text.len(), 16 << 20);
+}

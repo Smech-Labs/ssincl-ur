@@ -465,6 +465,27 @@ proptest::proptest! {
     }
 }
 
+#[test]
+fn scores_are_higher_is_better() {
+    let (_d, repo_root, _r) = fixture();
+    let db = open_in_memory().unwrap();
+    reconcile(&db, "stage0", &repo_root).unwrap();
+    let hits = search(&db, &Query::new("libcrypt.so.1")).unwrap();
+    assert!(hits.len() > 1);
+    assert!(hits.iter().all(|h| h.score > 0.0), "{hits:?}");
+    assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
+}
+
+#[test]
+fn stats_omits_kinds_with_no_rows() {
+    let (_d, repo_root, _r) = fixture();
+    let db = open_in_memory().unwrap();
+    reconcile(&db, "stage0", &repo_root).unwrap();
+    let s = repo_search::stats(&db).unwrap();
+    assert!(s.per_kind.iter().all(|&(_, n)| n > 0), "{:?}", s.per_kind);
+    assert!(!s.per_kind.iter().any(|&(k, _)| k == Kind::RecipeName));
+}
+
 fn doc_count(db: &rusqlite::Connection) -> i64 {
     db.query_row("SELECT count(*) FROM documents", [], |r| r.get(0)).unwrap()
 }
