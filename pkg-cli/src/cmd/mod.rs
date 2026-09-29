@@ -97,8 +97,6 @@ pub enum Error {
         count: usize,
         versions: String,
     },
-    #[error("not implemented: {0}")]
-    NotImplemented(&'static str),
 }
 
 /// Clone so a command can derive a variant of its own invocation context --
