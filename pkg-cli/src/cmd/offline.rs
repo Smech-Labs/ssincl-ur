@@ -23,7 +23,7 @@
 //! them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::{BufWriter, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use pkg_format::Manifest;
@@ -164,16 +164,11 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
 
     let snapshot = super::bundle::read_tuf(&args.tuf_dir)?;
     let out_path = bundle_path(&args, &pins.hostname);
-    let out = std::fs::File::create(&out_path).map_err(|source| Error::Io {
-        path: out_path.clone(),
-        source,
-    })?;
-    pkg_tar::write_bundle(
+    super::bundle::write_bundle_file(
+        &out_path,
         &pkg_tar::Closure { manifests, data_blobs },
         &snapshot,
-        BufWriter::new(out),
-    )
-    .map_err(|e| Error::Bundle(e.to_string()))?;
+    )?;
 
     if ctx.json {
         println!(

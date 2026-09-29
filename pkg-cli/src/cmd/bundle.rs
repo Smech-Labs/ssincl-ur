@@ -150,16 +150,36 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     let snapshot = sign_bundle_metadata(&manifests, key)?;
     let closure = Closure { manifests, data_blobs };
 
-    let out = File::create(&args.output).map_err(|e| Error::Io {
-        path: args.output.clone(),
-        source: e,
-    })?;
-    pkg_tar::write_bundle(&closure, &snapshot, BufWriter::new(out))
-        .map_err(|e| Error::Bundle(e.to_string()))?;
+    write_bundle_file(&args.output, &closure, &snapshot)?;
     if !ctx.json {
         println!("wrote bundle: {}", args.output.display());
     }
     Ok(())
+}
+
+/// Write a bundle beside `path` and rename it into place, so a refused
+/// closure, a full disk or an interrupt never leaves a truncated bundle
+/// under the final name, or clobbers a good one already there.
+pub(crate) fn write_bundle_file(
+    path: &std::path::Path,
+    closure: &Closure,
+    snapshot: &pkg_tar::TufSnapshot,
+) -> Result<(), Error> {
+    use std::io::Write;
+    let mut refused = None;
+    repo_layout::atomic_write_streamed(path, |f| {
+        let mut w = BufWriter::new(f);
+        if let Err(e) = pkg_tar::write_bundle(closure, snapshot, &mut w) {
+            let io = std::io::Error::other(e.to_string());
+            refused = Some(e);
+            return Err(io);
+        }
+        w.flush()
+    })
+    .map_err(|source| match refused.take() {
+        Some(e) => Error::Bundle(e.to_string()),
+        None => Error::Io { path: path.to_path_buf(), source },
+    })
 }
 
 /// Install a hand-carried bundle onto this system.
@@ -606,6 +626,22 @@ mod tests {
             },
             meta_sha256,
         }
+    }
+
+    #[test]
+    fn a_refused_closure_leaves_the_existing_bundle_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("b.pkgtar");
+        std::fs::write(&out, b"a good bundle").unwrap();
+        let mut data_blobs = std::collections::HashMap::new();
+        data_blobs.insert([7u8; 32], b"nobody references this".to_vec());
+        let closure = Closure { manifests: Vec::new(), data_blobs };
+        let snapshot = TufSnapshot { targets: b"{}".to_vec(), snapshot: b"{}".to_vec(), timestamp: b"{}".to_vec() };
+        let err = write_bundle_file(&out, &closure, &snapshot).unwrap_err();
+        assert!(matches!(err, Error::Bundle(_)), "{err:?}");
+        assert_eq!(std::fs::read(&out).unwrap(), b"a good bundle");
+        let names: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 1, "{names:?}");
     }
 
     #[test]
