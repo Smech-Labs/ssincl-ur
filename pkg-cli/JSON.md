@@ -650,6 +650,56 @@ plan would change or break, a file that is neither a pins file nor an
 `image.json`) is the error envelope, exit 1, and nothing is applied. A plan
 with nothing to do is a plan document with empty lists, exit 0.
 
+## `pkg stage-update [NAMES]... [--dry-run] [--provisional] [--verify]`
+
+```
+{
+  "ok": true,
+  "dry_run": <bool>,
+  "blobs_total": <usize>,
+  "blobs": <usize>,
+  "bytes": <u64>
+}
+```
+
+`blobs_total` is how many payloads the upgrade plan needs; `blobs` and
+`bytes` are how many of them this run fetched, or under `--dry-run` would
+fetch.
+
+### `pkg stage-update --prune [--dry-run]`
+
+```
+{ "ok": true, "dry_run": <bool>, "pruned": <usize>, "bytes_freed": <u64> }
+```
+
+Under `--dry-run` the counts are what would be deleted, and nothing is.
+
+## `pkg triggers list`
+
+```
+{
+  "ok": true,
+  "kind": "triggers-list",
+  "rules": [ { "name": "<rule>", "watch": [ "<glob>", ... ], "command": "<command line>" }, ... ]
+}
+```
+
+## `pkg triggers run [--changed <PATH>]...`
+
+```
+{
+  "ok": <bool>,
+  "kind": "triggers-run",
+  "ran": <usize>,
+  "failed": <usize>,
+  "skipped": <usize>,
+  "results": [ { "rule": "<rule>", "status": "<status>", "ok": <bool>, "ms": <u128> }, ... ]
+}
+```
+
+`ok` is false when any rule failed, and the command exits 1. A skipped rule
+(its tool is not installed) is not a failure.
+
 ## `pkg autoremove`
 
 The converge orphan sweep, `remove = installed - closure(roots)`. Its output
