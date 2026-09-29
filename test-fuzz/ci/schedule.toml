@@ -322,3 +322,13 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_cli::common::composition_toml::CompositionToml::parse on composition descriptors, validation included."
+
+[[harness]]
+id              = "repo-search-fts-match"
+crate           = "harnesses/repo-search-fts-match"
+target          = "fts_match"
+seed_corpus     = "harnesses/repo-search-fts-match/seed_corpus/fts_match"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "repo_search::fts_match through search and count_by_kind: never an FTS5 syntax error, facets agree with hits, ASCII text finds its own document."
