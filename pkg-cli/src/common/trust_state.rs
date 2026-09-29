@@ -85,7 +85,8 @@ pub fn load(url: &str, root_path: &Path) -> Option<TrustedVersions> {
 /// that only took the cached path reports a timestamp and leaves the other
 /// three at zero, and those three must keep the values they had. And two
 /// commands can overlap, the later one having started before the repo rolled;
-/// taking the max means the loser of that race cannot lower the floor.
+/// the read-merge-write runs under the trust dir's lock, so the loser of that
+/// race cannot lower the floor.
 ///
 /// Except across a root rotation: a client that followed one compared against
 /// `floor`, the held floor with any role whose keys the rotation replaced
@@ -102,6 +103,9 @@ pub fn record(
     floor: Option<TrustedVersions>,
 ) {
     let Some(path) = path(url, root_path) else {
+        return;
+    };
+    let Some(_lock) = lock(path.parent().expect("a file under the trust dir")) else {
         return;
     };
     let held = load(url, root_path).unwrap_or_default();
@@ -129,22 +133,24 @@ pub fn record(
         "snapshot": merged.snapshot,
         "targets": merged.targets,
     });
-    let Some(parent) = path.parent() else { return };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    // Atomic rename, so a crash or a full disk leaves the previous floor
-    // rather than a half-written one that would parse as zeroes.
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     let Ok(body) = serde_json::to_vec_pretty(&doc) else {
         return;
     };
-    if std::fs::write(&tmp, &body).is_err() {
-        return;
-    }
-    if std::fs::rename(&tmp, &path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let _ = repo_layout::atomic_write(&path, &body);
+}
+
+/// The trust dir's exclusive lock, held until the returned file drops. `None`
+/// when it cannot be taken, and then nothing is recorded.
+fn lock(dir: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(".lock"))
+        .ok()?;
+    f.lock().ok()?;
+    Some(f)
 }
 
 #[cfg(test)]
@@ -179,6 +185,35 @@ mod tests {
             load("http://repo.example/Base", anchor),
             Some(versions(1, 42, 42, 40))
         );
+    }
+
+    // Another command's read-merge-write in progress holds the lock; this one
+    // waits for it and then merges against what that one wrote.
+    #[test]
+    fn a_record_waits_for_the_lock_and_merges_after_it() {
+        let _g = guard();
+        let tmp = tempfile::tempdir().unwrap();
+        set_root(tmp.path());
+        let url = "http://repo.example/Base";
+        let anchor = Path::new("/etc/pkg/trust/Base.root.json");
+        let held = lock(&tmp.path().join("trust")).expect("lock");
+
+        let late = std::thread::spawn(move || record(url, anchor, versions(1, 100, 100, 100), None));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(load(url, anchor), None, "wrote without the lock");
+
+        // What the lock holder writes before releasing: a higher floor.
+        let body = serde_json::json!({"root": 1, "timestamp": 101, "snapshot": 101, "targets": 101});
+        repo_layout::atomic_write(&path(url, anchor).unwrap(), body.to_string().as_bytes()).unwrap();
+        drop(held);
+        late.join().unwrap();
+        assert_eq!(load(url, anchor), Some(versions(1, 101, 101, 101)));
+        let leftovers: Vec<_> = std::fs::read_dir(tmp.path().join("trust"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     // Two repos at one URL under different anchors are different trust
