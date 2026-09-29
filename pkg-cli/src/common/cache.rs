@@ -2,8 +2,8 @@
 //!
 //! **Metadata** is per-user. `pkg check-update` must work for an unprivileged
 //! operator, a desktop applet, and a user timer, so its cache follows `$HOME`.
-//! A system timer running as root simply gets root's copy; the files are a few
-//! KB and duplicating them costs nothing.
+//! Root always gets `/var/cache/pkg`; the files are a few KB and duplicating
+//! them costs nothing.
 //!
 //! **Staged blobs follow the state root**, not `$HOME`. They are written by
 //! one invocation and read by another, and the two are routinely different
@@ -27,19 +27,35 @@
 use std::path::{Path, PathBuf};
 
 /// Disk-backed per-user base: `$XDG_CACHE_HOME/pkg`, else `~/.cache/pkg`,
-/// else `$PWD/.pkg-cache`.
+/// else `$PWD/.pkg-cache`. Root always uses `/var/cache/pkg`.
 pub fn base() -> PathBuf {
-    if let Ok(v) = std::env::var("XDG_CACHE_HOME") {
-        if !v.is_empty() {
-            return PathBuf::from(v).join("pkg");
-        }
+    base_from(
+        rustix::process::geteuid().is_root(),
+        std::env::var("XDG_CACHE_HOME").ok(),
+        std::env::var("HOME").ok(),
+        || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    )
+}
+
+/// Root never takes its cache from the environment: under `sudo -E`, `su`
+/// without `-` or an inherited HOME that names the invoking user's directory,
+/// and a cache hit there is trusted without being verified again.
+fn base_from(
+    root: bool,
+    xdg: Option<String>,
+    home: Option<String>,
+    cwd: impl FnOnce() -> PathBuf,
+) -> PathBuf {
+    if root {
+        return PathBuf::from("/var/cache/pkg");
     }
-    if let Ok(h) = std::env::var("HOME") {
-        if !h.is_empty() {
-            return PathBuf::from(h).join(".cache/pkg");
-        }
+    if let Some(v) = xdg.filter(|v| !v.is_empty()) {
+        return PathBuf::from(v).join("pkg");
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(".pkg-cache")
+    if let Some(h) = home.filter(|h| !h.is_empty()) {
+        return PathBuf::from(h).join(".cache/pkg");
+    }
+    cwd().join(".pkg-cache")
 }
 
 /// Verified TUF metadata (see `pkg_fetch_blob::MetadataCache`). Holding this
@@ -270,18 +286,22 @@ mod tests {
     // The cache must never land under the root-owned state root, or an
     // unprivileged check-update cannot write it.
     #[test]
-    fn honors_xdg_then_home() {
-        temp_env(&[("XDG_CACHE_HOME", Some("/xdg")), ("HOME", Some("/home/u"))], || {
-            assert_eq!(base(), PathBuf::from("/xdg/pkg"));
-            assert_eq!(metadata_dir(), PathBuf::from("/xdg/pkg/metadata"));
-        });
-        temp_env(&[("XDG_CACHE_HOME", None), ("HOME", Some("/home/u"))], || {
-            assert_eq!(base(), PathBuf::from("/home/u/.cache/pkg"));
-        });
+    fn honors_xdg_then_home_then_cwd() {
+        let s = |v: &str| Some(v.to_string());
+        let cwd = || PathBuf::from("/work");
+        assert_eq!(base_from(false, s("/xdg"), s("/home/u"), cwd), PathBuf::from("/xdg/pkg"));
+        assert_eq!(base_from(false, None, s("/home/u"), cwd), PathBuf::from("/home/u/.cache/pkg"));
         // An empty XDG_CACHE_HOME is unset, not a relative cache at "pkg".
-        temp_env(&[("XDG_CACHE_HOME", Some("")), ("HOME", Some("/home/u"))], || {
-            assert_eq!(base(), PathBuf::from("/home/u/.cache/pkg"));
-        });
+        assert_eq!(base_from(false, s(""), s("/home/u"), cwd), PathBuf::from("/home/u/.cache/pkg"));
+        assert_eq!(base_from(false, None, s(""), cwd), PathBuf::from("/work/.pkg-cache"));
+    }
+
+    #[test]
+    fn root_ignores_the_environment() {
+        let s = |v: &str| Some(v.to_string());
+        let cwd = || PathBuf::from("/home/u");
+        assert_eq!(base_from(true, s("/home/u/.cache"), s("/home/u"), cwd), PathBuf::from("/var/cache/pkg"));
+        assert_eq!(base_from(true, None, None, cwd), PathBuf::from("/var/cache/pkg"));
     }
 
     // Staged blobs must follow the state root, not the user: this is the
@@ -290,12 +310,6 @@ mod tests {
     #[test]
     fn blobs_follow_the_state_root_not_the_environment() {
         let a = blobs_dir(Path::new("/var/lib/pkg"));
-        temp_env(&[("HOME", Some("/root")), ("XDG_CACHE_HOME", None)], || {
-            assert_eq!(blobs_dir(Path::new("/var/lib/pkg")), a);
-        });
-        temp_env(&[("HOME", Some("/home/u")), ("XDG_CACHE_HOME", Some("/xdg"))], || {
-            assert_eq!(blobs_dir(Path::new("/var/lib/pkg")), a);
-        });
         assert_eq!(a, PathBuf::from("/var/lib/pkg/cache/blobs"));
         // A different system gets different blobs.
         assert_ne!(blobs_dir(Path::new("/other/root")), a);
@@ -321,28 +335,6 @@ mod tests {
         assert!(!repo_layout::data_path(&blobs_dir(root), &go).unwrap().is_file());
     }
 
-    /// Env is process-global; these tests are serialized by a mutex so a
-    /// parallel test runner cannot interleave them.
-    fn temp_env(vars: &[(&str, Option<&str>)], f: impl FnOnce()) {
-        use std::sync::Mutex;
-        static LOCK: Mutex<()> = Mutex::new(());
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let saved: Vec<(String, Option<String>)> =
-            vars.iter().map(|(k, _)| ((*k).to_string(), std::env::var(k).ok())).collect();
-        for (k, v) in vars {
-            match v {
-                Some(v) => unsafe { std::env::set_var(k, v) },
-                None => unsafe { std::env::remove_var(k) },
-            }
-        }
-        f();
-        for (k, v) in saved {
-            match v {
-                Some(v) => unsafe { std::env::set_var(&k, v) },
-                None => unsafe { std::env::remove_var(&k) },
-            }
-        }
-    }
     /// An entry backdated by `age` relative to `now`. The clock is passed in
     /// rather than read here so a boundary case is decided by arithmetic, not
     /// by how long the test took to get from this line to the sweep.

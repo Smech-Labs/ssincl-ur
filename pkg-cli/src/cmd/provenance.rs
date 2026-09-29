@@ -1746,23 +1746,10 @@ fn sha_named(path: &Path) -> Option<String> {
     (name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())).then(|| name.to_string())
 }
 
-/// Disk-backed per-user base for pkg's scratch: `$XDG_CACHE_HOME/pkg`, else
-/// `~/.cache/pkg`, else `$PWD/.pkg-cache`. Deliberately NEVER `/tmp` -- it is
-/// frequently a small tmpfs, and a rebuild sysroot (hundreds of inputs) fills
-/// RAM instantly. Also not under the root-owned `--state-root`, so provenance
-/// works as a normal user.
+/// pkg's disk-backed per-user cache, never `/tmp`: a rebuild sysroot would
+/// fill a tmpfs.
 pub(super) fn pkg_cache_base() -> PathBuf {
-    if let Ok(v) = std::env::var("XDG_CACHE_HOME") {
-        if !v.is_empty() {
-            return PathBuf::from(v).join("pkg");
-        }
-    }
-    if let Ok(h) = std::env::var("HOME") {
-        if !h.is_empty() {
-            return PathBuf::from(h).join(".cache/pkg");
-        }
-    }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(".pkg-cache")
+    crate::common::cache::base()
 }
 
 /// Where on-demand provenance fetches are cached.

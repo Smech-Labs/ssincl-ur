@@ -35,8 +35,10 @@
 //! Neither is a trust boundary. A local hit re-derives what parsing the same
 //! bytes would have produced; a remote hit is bounded by metadata the TUF
 //! chain already verified this run, and the manifests it describes were
-//! themselves hash-checked before they were ever encoded. A tampered cache
-//! file fails its body digest, which is a miss, which re-parses.
+//! themselves hash-checked before they were ever encoded. The body digest is
+//! unkeyed, so all of this assumes the cache is owned by the user running
+//! pkg, which is why root never takes its cache dir from the environment
+//! (`cache::base`).
 //!
 //! The local key does trust a published repo to move its metadata when its
 //! content moves -- which is what `docs/design/repo.md` states, a pkg-meta
