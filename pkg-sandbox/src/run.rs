@@ -1,12 +1,11 @@
 //! Sandbox launcher.
 //!
-//! Inside the child via `pre_exec`: `unshare(CLONE_NEWUSER)`, write
-//! `/proc/self/setgroups` (deny), `/proc/self/uid_map` and
-//! `/proc/self/gid_map` for the requested mapping; `unshare(CLONE_NEWNET)`
-//! when `NetMode::None` or `NetMode::Loopback` (the latter additionally
-//! brings lo UP via netlink); apply landlock fs rules; install the seccomp
-//! filter. The child then `exec`s the target. The parent polls `try_wait`
-//! against the spec's timeout and `SIGKILL`s the child if it overruns.
+//! Inside the child via `pre_exec` (`child_setup`): `unshare(CLONE_NEWUSER)`
+//! and the uid/gid maps; UTS, network (None and Loopback, the latter with lo
+//! UP), IPC and PID namespaces, the payload becoming PID 1; a mount namespace
+//! with the sysroot binds or the pivot; landlock; the capability drop; the
+//! seccomp filter. The child then `exec`s the target. The parent polls
+//! `try_wait` against the spec's timeout and kills PID 1 if it overruns.
 //!
 //! Seccomp is applied *after* landlock because landlock setup needs the
 //! `landlock_*` syscalls (which we may or may not have in the allowlist)
@@ -460,12 +459,8 @@ where
     })
 }
 
-/// Join a pipe-drainer, but never block longer than `grace` once the
-/// process group has been killed. The drainers normally end the instant the
-/// last pipe write-end closes; a descendant that escaped the group (setsid)
-/// could keep it open indefinitely, so after the grace we abandon the thread
-/// -- it exits on its own when the pipe finally closes -- rather than let it
-/// wedge the caller. Captured output read so far is unaffected.
+/// Join a pipe-drainer, abandoning it after `grace` (see DRAIN_GRACE).
+/// Captured output read so far is unaffected.
 fn join_drainer_bounded(handle: Option<thread::JoinHandle<()>>, grace: Duration) {
     if let Some(h) = handle {
         let start = Instant::now();
@@ -479,11 +474,8 @@ fn join_drainer_bounded(handle: Option<thread::JoinHandle<()>>, grace: Duration)
     }
 }
 
-/// Put the freshly forked child into its own process group (as leader), so
-/// the timeout / cleanup path can SIGKILL the entire test-spawned tree via
-/// killpg. Without a PID namespace, orphaned grandchildren otherwise survive
-/// and keep the stdout/stderr pipe open. Runs in the child between fork and
-/// exec, so it must be async-signal-safe.
+/// Make the child a process-group leader so the timeout path can kill the
+/// supervisor by group; PID 1 itself is killed by pidfd. Async-signal-safe.
 fn new_process_group() -> std::io::Result<()> {
     // SAFETY: setpgid is async-signal-safe; we are in the pre-exec child.
     if unsafe { libc::setpgid(0, 0) } != 0 {
@@ -922,8 +914,6 @@ fn run_masks(mounts: &[MountSpec]) -> Vec<Vec<u8>> {
     out
 }
 
-/// Runs in the child after fork, before exec. Async-signal-safe context:
-/// no allocations, only libc syscalls and reads from pre-allocated bytes.
 /// Unshare a UTS namespace and set a canonical nodename + empty NIS
 /// domainname. No-op when `hostname` is None. Async-signal-safe: only
 /// libc syscalls over the caller's pre-allocated bytes. Requires

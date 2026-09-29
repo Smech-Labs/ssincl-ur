@@ -8,10 +8,11 @@
 //! cloned process via userns + landlock + seccomp"). No external
 //! `bubblewrap`/`firejail` shellouts; pure Rust over kernel features.
 //!
-//! The launcher enforces userns + landlock + (NetMode::None) netns + seccomp
-//! isolation. Seccomp filtering is default-deny: syscalls not named in
-//! `SandboxSpec.syscall_allow` terminate the child with SIGSYS via
-//! `SECCOMP_RET_KILL_PROCESS`. The launcher pipes and captures the child's
+//! The launcher enforces userns + landlock + netns (NetMode::None and
+//! Loopback) + seccomp isolation. The seccomp filter has a deny layer for
+//! known-dangerous syscalls and a gap layer for everything not in
+//! `SandboxSpec.syscall_allow`; what each does to a blocked call is set by
+//! `SeccompDenyAction`. The launcher pipes and captures the child's
 //! stdout/stderr into `Output`; stdin is wired to /dev/null.
 //!
 //! Crate-level safety policy: unsafe is `deny`'d everywhere except three

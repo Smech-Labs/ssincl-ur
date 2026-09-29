@@ -4,13 +4,12 @@
 //! front so that mistakes (relative paths, duplicates, zero timeout)
 //! surface before the sandbox even tries to launch -- the contract is
 //! "if `validate` returns Ok, the spec describes a launchable sandbox".
-//! Whether the kernel will actually accept and enforce it is a separate
-//! concern handled at launch time, in subsequent slices of this crate.
+//! Whether the host kernel supports it (userns, landlock ABI v3) is checked
+//! at launch.
 //!
-//! Default-deny is structural: every collection here is empty by default.
-//! `SandboxSpec::default()` describes a sandbox that can read nothing,
-//! write nothing, make no syscalls beyond the seccomp baseline, and reach
-//! no network.
+//! Default-deny is structural: `SandboxSpec::deny_all()` describes a
+//! sandbox that can read nothing, write nothing, make no syscalls beyond
+//! the Minimal profile, and reach no network.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -50,8 +49,9 @@ pub struct SandboxSpec {
     /// - `<sysroot>/usr` -> `/usr`   (always, if the source exists)
     /// - `<sysroot>/etc` -> `/etc`   (if the source exists)
     ///
-    /// Anything not bound stays as the host kernel surfaces it (so
-    /// `/proc`, `/dev`, `/tmp` are unchanged). Distros where `/bin`,
+    /// Anything not bound stays as the host surfaces it (`/dev`, `/tmp`),
+    /// except `/proc`, a fresh procfs for the sandbox's PID namespace,
+    /// and `/run` (see `NetMode::None`). Distros where `/bin`,
     /// `/sbin`, `/lib`, `/lib64` are symlinks into `/usr` (the
     /// "usrmerge" arrangement -- Fedora, Debian since bookworm,
     /// Arch, etc.) follow those symlinks into the bound `/usr`
@@ -105,11 +105,9 @@ pub struct SandboxSpec {
     /// happens at a fixed `/build` path -- byte-identical across
     /// hosts and across the repro gate's two attempts -- which
     /// retires the class of recipe-level patches that scrub
-    /// embedded build paths. No host-side setup required: the
-    /// scratch mountpoint is created by the parent before fork
-    /// and lives in `/tmp`; the userns child has CAP_SYS_ADMIN
-    /// only inside its own namespace, so the host filesystem is
-    /// not modified beyond the parent's `mkdtemp`.
+    /// embedded build paths. The host filesystem is not modified
+    /// beyond the parent's `mkdtemp` of the scratch mountpoint
+    /// under `scratch_base`.
     ///
     /// `None` is the legacy behaviour: no pivot, the host root is
     /// visible (subject to `sysroot` and landlock).
@@ -137,9 +135,9 @@ pub struct SandboxSpec {
 
 impl SandboxSpec {
     /// A spec that allows nothing beyond the kernel-required baseline:
-    /// no filesystem access, minimal syscall profile, no network, an
-    /// empty uid map, working directory `/`, no inherited environment,
-    /// 60s timeout.
+    /// no filesystem access, minimal syscall profile, no network, no
+    /// inherited environment, 60s timeout. The uid_map is empty and must
+    /// be set before `validate()` or a spawn will accept the spec.
     pub fn deny_all(working_dir: impl Into<PathBuf>) -> SandboxSpec {
         SandboxSpec {
             fs_allow: Vec::new(),
@@ -344,8 +342,9 @@ pub enum SyscallProfile {
     /// Minimal allowlist sufficient for spawning a process and reading
     /// or writing files. Defined by the launcher, not by callers.
     Minimal,
-    /// Minimal plus build-related syscalls (e.g. mmap, clone for
-    /// compilers, ptrace for debuggers). Defined by the launcher.
+    /// Minimal plus build-related syscalls: process spawn and wait for
+    /// compiler drivers, filesystem mutation, sockets, io_uring. ptrace
+    /// and the rest of the deny set stay blocked. Defined by the launcher.
     Build,
     /// Caller-provided allowlist of syscall names. Names are resolved
     /// to numbers per the host architecture at launch time.
