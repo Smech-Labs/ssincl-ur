@@ -331,3 +331,20 @@ fn compose_root_writes_a_sidecar_for_the_closure_it_composed() {
     .unwrap();
     assert_eq!(v["creationInfo"]["created"], "2023-11-14T22:13:20Z");
 }
+
+#[test]
+fn two_repos_carrying_one_nvr_report_the_payload_that_was_selected() {
+    let chosen = manifest("zlib", "lib", "Zlib");
+    let mut other = chosen.clone();
+    other.payload.sha256 = sha256_hex(b"a rebuild in another repo");
+    let mut idx = pkg_resolve::RepoIndex::new();
+    idx.insert(chosen.clone());
+    idx.insert(other);
+    let closure = pkg_resolve::Closure {
+        install: vec![pkg_resolve::Selected::from_manifest(&chosen)],
+        ..Default::default()
+    };
+    let got = pkg_cli::cmd::sbom::collect_closure(&closure, &idx).expect("collect");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].1.payload.sha256, chosen.payload.sha256);
+}

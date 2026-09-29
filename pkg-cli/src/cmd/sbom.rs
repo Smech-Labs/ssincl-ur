@@ -65,19 +65,15 @@ fn installed_document(ctx: &Ctx, name: &Option<String>) -> Result<Document, Erro
         .list()
         .map(|(id, m)| (PackageId::new(id.name.clone(), id.subpkg.clone()), m.clone()))
         .collect();
-    let graph = DepGraph::of(manifests.iter().map(|(id, m)| (id.clone(), m)));
-    let mut doc = document(
+    Ok(document(
         Subject::InstalledSystem,
         name.clone().unwrap_or_else(|| "installed-system".to_string()),
         &manifests,
-        Some(&graph),
         // A report of a live system legitimately says "now" -- but a build
         // that pins the epoch gets what it pinned, so a composed root's own
         // `pkg sbom` can still reproduce.
         sbom_core::source_date_epoch().unwrap_or_else(now),
-    );
-    doc.canonicalize();
-    Ok(doc)
+    ))
 }
 
 /// The closure's manifests, pulled out before the backend consumes it.
@@ -90,24 +86,9 @@ pub fn collect_closure(
     closure: &pkg_resolve::Closure,
     repo_idx: &pkg_resolve::RepoIndex,
 ) -> Result<Vec<(PackageId, Manifest)>, Error> {
-    let by_nvr: BTreeMap<(String, String, String, u32), &Manifest> = repo_idx
-        .manifests()
-        .map(|m| {
-            (
-                (
-                    m.package.name.clone(),
-                    m.package.subpkg.clone(),
-                    m.package.version.clone(),
-                    m.package.release,
-                ),
-                m,
-            )
-        })
-        .collect();
     let mut out: Vec<(PackageId, Manifest)> = Vec::with_capacity(closure.install.len());
     for s in &closure.install {
-        let key = (s.id.name.clone(), s.id.subpkg.clone(), s.version.clone(), s.release);
-        match by_nvr.get(&key) {
+        match repo_idx.exact(s) {
             Some(m) => out.push((s.id.clone(), (*m).clone())),
             // The index is built from this closure, so a miss is a bug here
             // rather than a package problem -- and a document quietly missing
@@ -123,74 +104,53 @@ pub fn collect_closure(
     Ok(out)
 }
 
-/// Write the sidecars for a composed artifact.
-pub fn emit(
+/// Write the sidecars for a composed artifact: an SBOM per format, and the
+/// licence report when `licenses` is set.
+///
+/// The licence report sits beside the SBOM rather than inside it: the SBOM
+/// states every declared expression exactly, in a format an auditor's tooling
+/// already reads, and bending it to also carry per-file scanner evidence would
+/// be bending a standard to hold something it does not model.
+pub fn emit_sidecars(
     ctx: &Ctx,
     formats: &[String],
+    licenses: bool,
     kind: &str,
     artifact: &Path,
     manifests: &[(PackageId, Manifest)],
 ) -> Result<(), Error> {
-    if formats.is_empty() {
-        return Ok(());
-    }
-    let formats = parse_formats(formats)?;
-    let graph = DepGraph::of(manifests.iter().map(|(id, m)| (id.clone(), m)));
     let name = artifact
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| artifact.display().to_string());
-    let mut doc = document(
-        Subject::Composition { kind: kind.to_string() },
-        name,
-        manifests,
-        Some(&graph),
-        // A document shipping alongside an artifact has to reproduce with it,
-        // so there is no wall-clock fallback: an unset SOURCE_DATE_EPOCH
-        // means the epoch, as it does for every other timestamp a compose
-        // pins.
-        sbom_core::source_date_epoch().unwrap_or(0),
-    );
-    doc.canonicalize();
-    verbose::log(1, format!("sbom: {} component(s)", doc.components.len()));
-    for f in &formats {
-        let path = sidecar_path(artifact, *f, true);
-        write_document(&path, &f.render(&doc))?;
-        if !ctx.json {
-            println!("  sbom: {}", path.display());
+    if !formats.is_empty() {
+        let formats = parse_formats(formats)?;
+        let doc = document(
+            Subject::Composition { kind: kind.to_string() },
+            name.clone(),
+            manifests,
+            // A document shipping alongside an artifact has to reproduce with
+            // it, so there is no wall-clock fallback: an unset
+            // SOURCE_DATE_EPOCH means the epoch, as it does for every other
+            // timestamp a compose pins.
+            sbom_core::source_date_epoch().unwrap_or(0),
+        );
+        verbose::log(1, format!("sbom: {} component(s)", doc.components.len()));
+        for f in &formats {
+            let path = beside(artifact, f.extension());
+            write_document(&path, &f.render(&doc))?;
+            if !ctx.json {
+                println!("  sbom: {}", path.display());
+            }
         }
     }
-    Ok(())
-}
-
-/// The licence report beside a composed artifact.
-///
-/// Beside the SBOM rather than inside it: the SBOM states every declared
-/// expression exactly, in a format an auditor's tooling already reads, and
-/// bending it to also carry per-file scanner evidence would be bending a
-/// standard to hold something it does not model. Two documents, each saying
-/// one thing well.
-pub fn emit_licenses(
-    ctx: &Ctx,
-    wanted: bool,
-    kind: &str,
-    artifact: &Path,
-    manifests: &[(PackageId, Manifest)],
-) -> Result<(), Error> {
-    if !wanted {
-        return Ok(());
-    }
-    let name = artifact
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| artifact.display().to_string());
-    let body = crate::cmd::license::composition_report(kind, &name, manifests);
-    let mut path = artifact.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    path.push(".licenses.json");
-    let path = artifact.with_file_name(path);
-    write_document(&path, &body)?;
-    if !ctx.json {
-        println!("  licenses: {}", path.display());
+    if licenses {
+        let body = crate::cmd::license::composition_report(kind, &name, manifests);
+        let path = beside(artifact, "licenses.json");
+        write_document(&path, &body)?;
+        if !ctx.json {
+            println!("  licenses: {}", path.display());
+        }
     }
     Ok(())
 }
@@ -214,9 +174,9 @@ fn document(
     subject: Subject,
     name: String,
     manifests: &[(PackageId, Manifest)],
-    graph: Option<&DepGraph>,
     created: i64,
 ) -> Document {
+    let graph = DepGraph::of(manifests.iter().map(|(id, m)| (id.clone(), m)));
     // Positions first: an edge is an index into the component list, so every
     // component has to have one before any edge can be resolved.
     let index: BTreeMap<&PackageId, usize> =
@@ -224,16 +184,13 @@ fn document(
     let components = manifests
         .iter()
         .map(|(id, m)| {
-            let depends_on: Vec<usize> = match graph {
-                Some(g) => g
-                    .edges(id)
-                    .iter()
-                    .filter_map(|d| index.get(d).copied())
-                    .collect::<BTreeSet<usize>>()
-                    .into_iter()
-                    .collect(),
-                None => Vec::new(),
-            };
+            let depends_on: Vec<usize> = graph
+                .edges(id)
+                .iter()
+                .filter_map(|d| index.get(d).copied())
+                .collect::<BTreeSet<usize>>()
+                .into_iter()
+                .collect();
             Component {
                 name: m.package.name.clone(),
                 subpkg: m.package.subpkg.clone(),
@@ -249,14 +206,16 @@ fn document(
             }
         })
         .collect();
-    Document {
+    let mut doc = Document {
         subject,
         name,
         created,
         tool: Tool { name: "pkg".into(), version: version_stamp::VERSION.to_string() },
         generation: Generation::FromManifests,
         components,
-    }
+    };
+    doc.canonicalize();
+    doc
 }
 
 fn parse_formats(specs: &[String]) -> Result<Vec<Format>, Error> {
@@ -287,9 +246,13 @@ fn sidecar_path(base: &Path, format: Format, append_extension: bool) -> PathBuf 
     if !append_extension {
         return base.to_path_buf();
     }
-    let mut name = base.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    name.push(format!(".{}", format.extension()));
-    base.with_file_name(name)
+    beside(base, format.extension())
+}
+
+fn beside(artifact: &Path, suffix: &str) -> PathBuf {
+    let mut name = artifact.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(format!(".{suffix}"));
+    artifact.with_file_name(name)
 }
 
 fn write_document(path: &Path, body: &str) -> Result<(), Error> {

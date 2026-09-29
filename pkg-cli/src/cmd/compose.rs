@@ -142,8 +142,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
         println!("composed target root: {}", out.artifact.display());
         println!("  pkg-state: {}", state_root.display());
     }
-    crate::cmd::sbom::emit(ctx, &args.sbom, "fhs", &out.artifact, &sbom)?;
-    crate::cmd::sbom::emit_licenses(ctx, args.licenses, "fhs", &out.artifact, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, &args.sbom, args.licenses, "fhs", &out.artifact, &sbom)?;
     Ok(())
 }
 
@@ -190,8 +189,7 @@ fn pins(
     if !ctx.json {
         println!("composed pins: {} ({} subpkg(s))", output.display(), pins.installed.len());
     }
-    crate::cmd::sbom::emit(ctx, sbom_formats, "pins", &output, &sbom)?;
-    crate::cmd::sbom::emit_licenses(ctx, licenses, "pins", &output, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, sbom_formats, licenses, "pins", &output, &sbom)?;
     Ok(())
 }
 
@@ -230,8 +228,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
     if !ctx.json {
         println!("composed slice: {}", args.output.display());
     }
-    crate::cmd::sbom::emit(ctx, &args.sbom, "slice", &args.output, &sbom)?;
-    crate::cmd::sbom::emit_licenses(ctx, args.licenses, "slice", &args.output, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, &args.sbom, args.licenses, "slice", &args.output, &sbom)?;
     Ok(())
 }
 
@@ -282,8 +279,7 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
     if !ctx.json {
         println!("composed oci image: {}", args.output.display());
     }
-    crate::cmd::sbom::emit(ctx, &args.sbom, "oci", &args.output, &sbom)?;
-    crate::cmd::sbom::emit_licenses(ctx, args.licenses, "oci", &args.output, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, &args.sbom, args.licenses, "oci", &args.output, &sbom)?;
     Ok(())
 }
 
@@ -450,8 +446,7 @@ pub fn image_with_format(
     }
     // Beside the published image, not the raw intermediate: the intermediate
     // is scratch, and the pair that travels together is image + document.
-    crate::cmd::sbom::emit(ctx, &args.sbom, "image", &output, &sbom)?;
-    crate::cmd::sbom::emit_licenses(ctx, args.licenses, "image", &output, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, &args.sbom, args.licenses, "image", &output, &sbom)?;
     Ok(())
 }
 
