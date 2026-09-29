@@ -32,7 +32,13 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// One publishable subpkg. `content` decides the payload digest, which is what
 /// convergence compares -- two repos shipping the same N-V-R with different
 /// bytes is real work, not a no-op.
-fn item(name: &str, subpkg: &str, version: &str, content: &[u8]) -> (PublishItem, Manifest) {
+fn item(
+    payloads: &Path,
+    name: &str,
+    subpkg: &str,
+    version: &str,
+    content: &[u8],
+) -> (PublishItem, Manifest) {
     let staging = tempfile::tempdir().unwrap();
     let rel = format!("usr/bin/{name}-{subpkg}");
     let staged = staging.path().join(&rel);
@@ -55,7 +61,8 @@ fn item(name: &str, subpkg: &str, version: &str, content: &[u8]) -> (PublishItem
     manifest.payload.size = payload_bytes.len() as u64;
     manifest.payload.sha256 = sha256_hex(&payload_bytes);
 
-    let payload_path = staging.keep().join("payload.pkg-data");
+    std::fs::create_dir_all(payloads).unwrap();
+    let payload_path = payloads.join(format!("{}.pkg-data", manifest.payload.sha256));
     std::fs::write(&payload_path, &payload_bytes).unwrap();
     let publish = PublishItem {
         name: manifest.package.name.clone(),
@@ -143,16 +150,17 @@ struct World {
 fn world() -> World {
     let tmp = tempfile::tempdir().unwrap();
     let serve_root = tmp.path().join("srv");
+    let p = tmp.path().join("payloads");
 
     let base_items = vec![
-        item("shared", "bin", "1.0.0", b"shared from Base"),
-        item("widget", "bin", "1.0.0", b"widget from Base"),
+        item(&p, "shared", "bin", "1.0.0", b"shared from Base"),
+        item(&p, "widget", "bin", "1.0.0", b"widget from Base"),
     ];
     let common_items = vec![
-        item("shared", "bin", "2.0.0", b"shared from Common"),
-        item("widget", "bin", "1.0.0", b"widget from Common"),
-        item("widget", "dev", "1.0.0", b"widget dev, Common only"),
-        item("solo", "bin", "1.0.0", b"solo, Common only"),
+        item(&p, "shared", "bin", "2.0.0", b"shared from Common"),
+        item(&p, "widget", "bin", "1.0.0", b"widget from Common"),
+        item(&p, "widget", "dev", "1.0.0", b"widget dev, Common only"),
+        item(&p, "solo", "bin", "1.0.0", b"solo, Common only"),
     ];
     publish(&serve_root.join("Base"), &base_items, None);
     publish(&serve_root.join("Common"), &common_items, Some(vec!["Base".into()]));
