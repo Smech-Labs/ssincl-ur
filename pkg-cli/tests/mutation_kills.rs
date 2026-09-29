@@ -6,7 +6,6 @@
 
 mod support;
 
-use std::path::Path;
 use std::process::Command;
 
 use support::{
@@ -29,31 +28,6 @@ fn ok(out: &std::process::Output) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
-}
-
-/// Write a minimal-but-structurally-valid TUF metadata trio into `dir`.
-/// pkg-tar's bundle writer/reader only structurally validate these
-/// (correct envelope, `_type`, spec_version); no signature binding is
-/// required, so empty unsigned envelopes suffice.
-fn write_tuf_dir(dir: &Path) {
-    use pkg_tuf::{Signed, Snapshot, Targets, Timestamp};
-    std::fs::create_dir_all(dir).unwrap();
-    let expires = "2099-01-01T00:00:00Z".to_string();
-    let targets = Signed {
-        signed: Targets::new(1, expires.clone()),
-        signatures: Vec::new(),
-    };
-    let snapshot = Signed {
-        signed: Snapshot::new(1, expires.clone()),
-        signatures: Vec::new(),
-    };
-    let timestamp = Signed {
-        signed: Timestamp::new(1, expires),
-        signatures: Vec::new(),
-    };
-    std::fs::write(dir.join("targets.json"), serde_json::to_vec(&targets).unwrap()).unwrap();
-    std::fs::write(dir.join("snapshot.json"), serde_json::to_vec(&snapshot).unwrap()).unwrap();
-    std::fs::write(dir.join("timestamp.json"), serde_json::to_vec(&timestamp).unwrap()).unwrap();
 }
 
 // query.rs: the installed-package filter is `name == n && subpkg == s`.
@@ -249,7 +223,7 @@ fn bundle_create_then_install_prints_both_success_lines() {
     write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload);
 
     let tuf_dir = tmp.path().join("tuf");
-    write_tuf_dir(&tuf_dir);
+    support::write_tuf_dir(&tuf_dir);
     let bundle = tmp.path().join("closure.pkgtar");
     // The bundle's metadata is signed as it is written; any 32 bytes are a
     // valid Ed25519 seed, so this need not be a generated key.

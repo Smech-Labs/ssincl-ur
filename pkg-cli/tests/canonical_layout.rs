@@ -15,7 +15,6 @@ use std::process::Command;
 use pkg_cli::common::{repo, store::FilesystemStore};
 use pkg_install::{Engine, Goal, PackageSpec};
 use pkg_resolve::PackageId;
-use pkg_tuf::{Sig, Signed, Snapshot as TufRoleSnapshot, Targets, Timestamp};
 use support::{
     build_payload, manifest_with_one_file, pkg_bin, write_manifest_canonical,
     write_payload_canonical,
@@ -105,26 +104,6 @@ fn search_finds_manifest_in_canonical_layout_via_binary() {
     assert!(stdout.contains("libfoo  2.1.0  [/bin]"), "stdout: {}", stdout);
 }
 
-fn write_valid_tuf_dir(dir: &std::path::Path) {
-    std::fs::create_dir_all(dir).unwrap();
-    let expires = "2099-01-01T00:00:00Z".to_string();
-    let targets = Signed {
-        signed: Targets::new(1, expires.clone()),
-        signatures: Vec::<Sig>::new(),
-    };
-    let snapshot = Signed {
-        signed: TufRoleSnapshot::new(1, expires.clone()),
-        signatures: Vec::<Sig>::new(),
-    };
-    let timestamp = Signed {
-        signed: Timestamp::new(1, expires),
-        signatures: Vec::<Sig>::new(),
-    };
-    std::fs::write(dir.join("targets.json"), targets.to_json_bytes().unwrap()).unwrap();
-    std::fs::write(dir.join("snapshot.json"), snapshot.to_json_bytes().unwrap()).unwrap();
-    std::fs::write(dir.join("timestamp.json"), timestamp.to_json_bytes().unwrap()).unwrap();
-}
-
 /// A 32-raw-byte Ed25519 key for `--sign-key`. A bundle's TUF metadata is
 /// signed as the bundle is written, so every `bundle create` needs one; the
 /// default is the `pkg keygen` build key, which a test must not depend on.
@@ -156,7 +135,7 @@ fn bundle_create_reads_blobs_from_canonical_layout() {
     );
     write_manifest_canonical(&repo_root, &manifest);
     write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload_bytes);
-    write_valid_tuf_dir(&tuf_dir);
+    support::write_tuf_dir(&tuf_dir);
 
     let out_path = tmp.path().join("hello.pkgtar");
     let key = sign_key(tmp.path());
@@ -218,7 +197,7 @@ fn bundle_create_reads_blobs_from_a_configured_path_repo() {
     );
     write_manifest_canonical(&repo_root, &manifest);
     write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload_bytes);
-    write_valid_tuf_dir(&tuf_dir);
+    support::write_tuf_dir(&tuf_dir);
     std::fs::write(
         repos_d.join("10-local.toml"),
         format!(

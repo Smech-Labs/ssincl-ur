@@ -75,7 +75,7 @@ impl Env {
         std::fs::create_dir_all(repo.join("metadata")).unwrap();
         std::fs::create_dir_all(&state).unwrap();
         std::fs::create_dir_all(&media).unwrap();
-        write_tuf_dir(&tuf);
+        support::write_tuf_dir(&tuf);
         let _ = pkg_state::open(&state).unwrap();
         let (pk, sk) = pkg_sign::generate();
         Self {
@@ -202,19 +202,6 @@ impl Env {
 struct Pkg {
     manifest: Manifest,
     payload: Vec<u8>,
-}
-
-fn write_tuf_dir(dir: &Path) {
-    use pkg_tuf::{Sig, Signed, Snapshot, Targets, Timestamp};
-    std::fs::create_dir_all(dir).unwrap();
-    let expires = "2099-01-01T00:00:00Z".to_string();
-    let targets = Signed { signed: Targets::new(1, expires.clone()), signatures: Vec::<Sig>::new() };
-    let snapshot =
-        Signed { signed: Snapshot::new(1, expires.clone()), signatures: Vec::<Sig>::new() };
-    let timestamp = Signed { signed: Timestamp::new(1, expires), signatures: Vec::<Sig>::new() };
-    std::fs::write(dir.join("targets.json"), targets.to_json_bytes().unwrap()).unwrap();
-    std::fs::write(dir.join("snapshot.json"), snapshot.to_json_bytes().unwrap()).unwrap();
-    std::fs::write(dir.join("timestamp.json"), timestamp.to_json_bytes().unwrap()).unwrap();
 }
 
 /// The whole point: a system with no route to the repo ends up planning the
