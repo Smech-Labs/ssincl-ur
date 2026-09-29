@@ -251,18 +251,11 @@ fn emit_json(all: bool, rows: &[SetRow]) {
 }
 
 pub fn show(ctx: &Ctx, args: SetShowArgs) -> Result<(), Error> {
-    // Accept the reference with or without the leading sigil; reject an
-    // @repo qualifier, which the grammar forbids on a chain-wide set.
-    let name = args.name.strip_prefix('+').unwrap_or(&args.name);
-    if name.is_empty() {
+    // Accept the reference with or without the leading sigil.
+    let spec = format!("+{}", args.name.strip_prefix('+').unwrap_or(&args.name));
+    let Some(name) = crate::common::sets::set_ref(&spec)? else {
         return Err(Error::Set("empty set name".into()));
-    }
-    if name.contains('@') {
-        return Err(Error::Set(format!(
-            "a set is chain-wide and takes no @repo qualifier: '{}'",
-            args.name
-        )));
-    }
+    };
 
     let chain = build_chain(ctx, false, crate::common::repo::Facet::Resolve)?;
     let merged = chain.merged_sets();
@@ -300,7 +293,7 @@ pub fn show(ctx: &Ctx, args: SetShowArgs) -> Result<(), Error> {
     let expanded = merged.expand(name);
 
     if ctx.json {
-        return show_json(&args.name, name, entry, &order, &regs_of, &contributors, &expanded, &chain);
+        return show_json(name, entry, &order, &regs_of, &contributors, &expanded, &chain);
     }
 
     println!("+{name}");
@@ -365,9 +358,7 @@ pub fn show(ctx: &Ctx, args: SetShowArgs) -> Result<(), Error> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn show_json(
-    raw_ref: &str,
     name: &str,
     entry: &pkg_set::SetEntry,
     order: &[String],
@@ -399,7 +390,7 @@ fn show_json(
     };
     let v = serde_json::json!({
         "ok": true,
-        "set": raw_ref.strip_prefix('+').unwrap_or(raw_ref),
+        "set": name,
         "description": entry.description,
         "defined_in": contributors,
         "members": members,

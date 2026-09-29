@@ -12,6 +12,17 @@
 use crate::cmd::{Ctx, Error};
 use crate::common::chain::RepoChain;
 
+/// The set name `spec` references, or None for a package spec. A set is
+/// chain-wide, so an @repo qualifier on one is a grammar error.
+pub fn set_ref(spec: &str) -> Result<Option<&str>, Error> {
+    match pkg_set::set_ref_name(spec) {
+        Some(name) if name.contains('@') => Err(Error::Set(format!(
+            "a set is chain-wide and takes no @repo qualifier: '{spec}'"
+        ))),
+        other => Ok(other),
+    }
+}
+
 /// The result of substituting every `+name` in a spec list with its members.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SetExpansion {
@@ -50,16 +61,10 @@ pub fn expand_against_chain(chain: &RepoChain, specs: &[String]) -> Result<SetEx
     };
 
     for spec in specs {
-        let Some(name) = pkg_set::set_ref_name(spec) else {
+        let Some(name) = set_ref(spec)? else {
             push_spec(&mut out.specs, spec.clone());
             continue;
         };
-        // A set is chain-wide; an @repo qualifier is a grammar error.
-        if name.contains('@') {
-            return Err(Error::Set(format!(
-                "a set is chain-wide and takes no @repo qualifier: '{spec}'"
-            )));
-        }
         // A miss in every repo is a hard error (docs/design step 2), distinct
         // from a known set whose member happens to be held.
         if !merged.contains(name) {

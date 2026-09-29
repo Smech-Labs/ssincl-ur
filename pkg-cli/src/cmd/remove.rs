@@ -26,12 +26,7 @@ pub fn run_at(
     let mut set_names: Vec<String> = Vec::new();
     let mut pkg_names: Vec<String> = Vec::new();
     for name in &args.names {
-        match pkg_set::set_ref_name(name) {
-            Some(s) if s.contains('@') => {
-                return Err(Error::Set(format!(
-                    "a set is chain-wide and takes no @repo qualifier: '{name}'"
-                )));
-            }
+        match crate::common::sets::set_ref(name)? {
             Some(s) => set_names.push(s.to_string()),
             None => pkg_names.push(name.clone()),
         }
