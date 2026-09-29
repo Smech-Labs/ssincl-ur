@@ -785,3 +785,122 @@ fn recovery_spares_an_installed_alias_the_plan_swaps_across_the_split() {
     );
     assert_staging_empty(tmp.path(), "recovery must clean up the orphan txn dir");
 }
+
+fn commit_one(root: &std::path::Path, m: pkg_format::Manifest) {
+    let mut state = State::open(root).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(m).unwrap();
+    txn.commit().unwrap();
+}
+
+#[test]
+fn begin_recovers_an_orphan_before_committing_over_it() {
+    // A dead writer's add landed without its marker. A State opened before
+    // it died must not commit on top: the next open would drop our add.
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+
+    let orphan = manifest("x", "bin", vec![regular("/usr/bin/x")]);
+    let txn_dir = tmp.path().join("installed.staging/txn-99999-81");
+    fs::create_dir_all(&txn_dir).unwrap();
+    fs::write(
+        txn_dir.join("plan.toml"),
+        b"[[add]]\nname = \"x\"\nsubpkg = \"bin\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(tmp.path().join("installed/x/bin")).unwrap();
+    fs::write(
+        tmp.path().join("installed/x/bin/manifest.toml"),
+        pkg_format::canonical_bytes(&orphan),
+    )
+    .unwrap();
+
+    let mut ours = orphan.clone();
+    ours.package.version = "2.0.0".into();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(ours).unwrap();
+    txn.commit().unwrap();
+
+    let state = State::open(tmp.path()).unwrap();
+    let got = state.get(&PackageId::new("x", "bin")).expect("our add survives");
+    assert_eq!(got.package.version, "2.0.0");
+    assert_staging_empty(tmp.path(), "the orphan is gone");
+}
+
+#[test]
+fn begin_judges_an_alias_against_the_store_not_the_snapshot() {
+    let tmp = TempDir::new().unwrap();
+    let mut stale = State::open(tmp.path()).unwrap();
+    commit_one(
+        tmp.path(),
+        manifest("kernel", "bin/6.1.0-1", vec![regular("/boot/a")]),
+    );
+
+    let mut txn = stale.begin_transaction().unwrap();
+    let err = txn
+        .add(multi_installable_manifest(
+            "kernel",
+            "bin",
+            "6.1.0",
+            1,
+            vec![regular("/boot/b")],
+        ))
+        .expect_err("the alias landed after the snapshot");
+    assert!(matches!(err, pkg_state::Error::UntrackableId { .. }), "{err}");
+}
+
+#[test]
+fn begin_judges_a_mode_conflict_against_the_store_not_the_snapshot() {
+    let tmp = TempDir::new().unwrap();
+    let mut stale = State::open(tmp.path()).unwrap();
+    commit_one(
+        tmp.path(),
+        manifest("kernel", "bin", vec![regular("/boot/a")]),
+    );
+
+    let mut txn = stale.begin_transaction().unwrap();
+    let err = txn
+        .add(multi_installable_manifest(
+            "kernel",
+            "bin",
+            "6.1.0",
+            1,
+            vec![regular("/boot/b")],
+        ))
+        .expect_err("the single-instance package landed after the snapshot");
+    assert!(matches!(err, pkg_state::Error::ModeConflict { .. }), "{err}");
+}
+
+#[test]
+fn commit_refuses_to_displace_a_manifest_of_another_id() {
+    // Belt and braces for the add-time alias check: whatever sits at the
+    // add's directory is backed up under the add's id only if it is that id.
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(multi_installable_manifest(
+        "kernel",
+        "bin",
+        "6.1.0",
+        1,
+        vec![regular("/boot/b")],
+    ))
+    .unwrap();
+
+    let squatter = manifest("kernel", "bin/6.1.0-1", vec![regular("/boot/a")]);
+    let dir = tmp.path().join("installed/kernel/bin/6.1.0-1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("manifest.toml"),
+        pkg_format::canonical_bytes(&squatter),
+    )
+    .unwrap();
+
+    let err = txn.commit().expect_err("must not overwrite another id");
+    assert!(matches!(err, pkg_state::Error::UntrackableId { .. }), "{err}");
+    assert_eq!(
+        fs::read(dir.join("manifest.toml")).unwrap(),
+        pkg_format::canonical_bytes(&squatter)
+    );
+    assert_staging_empty(tmp.path(), "nothing was planned");
+}

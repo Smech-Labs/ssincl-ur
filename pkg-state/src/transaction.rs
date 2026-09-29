@@ -9,6 +9,9 @@ use crate::journal::{APPLIED_MARKER, PLAN_FILE, Plan, PlanEntry, check_id, write
 use crate::lock::StoreLock;
 use crate::{Error, MANIFEST_FILE, PackageId, State};
 
+const ALIAS_OCCUPIED: &str =
+    "a package with a different subpkg/variant split already occupies its directory";
+
 static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub struct Transaction<'a> {
@@ -27,6 +30,10 @@ pub struct Transaction<'a> {
 impl<'a> Transaction<'a> {
     pub(crate) fn begin(state: &'a mut State) -> Result<Self, Error> {
         let lock = StoreLock::acquire(&state.lock_path())?;
+        // Under the lock every txn dir is an orphan. Left for the next open,
+        // its rollback would land on top of what this transaction commits.
+        crate::state::recover_orphan_txns(&state.staging_dir(), &state.installed_dir())?;
+        state.reload_locked()?;
         let n = TXN_COUNTER.fetch_add(1, Ordering::Relaxed);
         let txn_dir = state
             .staging_dir()
@@ -79,7 +86,7 @@ impl<'a> Transaction<'a> {
         if claimed {
             return Err(Error::UntrackableId {
                 id: id.clone(),
-                reason: "a package with a different subpkg/variant split already occupies its directory",
+                reason: ALIAS_OCCUPIED,
             });
         }
         Ok(())
@@ -163,11 +170,8 @@ impl<'a> Transaction<'a> {
         // exactly right. It is not an applied remove: the transaction
         // still ends with the id installed, at different bytes.
         //
-        // Asked of the store, not of the in-memory map: `State` is a
-        // snapshot taken before this transaction took the lock, and
-        // anything committed in between is invisible to it. Nothing has
-        // been renamed yet, so what is on disk here is the pre-commit
-        // truth about which manifests an add would overwrite.
+        // Asked of the store, and an occupant with a different id is
+        // refused: backing it up under the add's id would unregister it.
         //
         // Compared by path rather than by id, because two ids can name
         // one directory (see `check_no_path_alias`): a transaction that
@@ -175,15 +179,23 @@ impl<'a> Transaction<'a> {
         // and adds the other, and the remove already covers the manifest.
         let staged_out: BTreeSet<PathBuf> =
             self.removes.keys().map(PackageId::relative_path).collect();
-        let displaced: Vec<PackageId> = self
-            .adds
-            .keys()
-            .filter(|id| {
-                let rel = id.relative_path();
-                !staged_out.contains(&rel) && installed.join(rel).join(MANIFEST_FILE).is_file()
-            })
-            .cloned()
-            .collect();
+        let mut displaced: Vec<PackageId> = Vec::new();
+        for id in self.adds.keys() {
+            let rel = id.relative_path();
+            let on_disk = installed.join(&rel).join(MANIFEST_FILE);
+            if staged_out.contains(&rel) || !on_disk.is_file() {
+                continue;
+            }
+            let bytes = fs::read(&on_disk).map_err(|e| Error::io(&on_disk, e))?;
+            let existing = pkg_format::parse(&bytes).map_err(|e| Error::parse(&on_disk, e))?;
+            if PackageId::from_manifest(&existing) != *id {
+                return Err(Error::UntrackableId {
+                    id: id.clone(),
+                    reason: ALIAS_OCCUPIED,
+                });
+            }
+            displaced.push(id.clone());
+        }
 
         // Persist a plan.toml describing the operations so State::open
         // can roll the transaction back if we crash before the applied

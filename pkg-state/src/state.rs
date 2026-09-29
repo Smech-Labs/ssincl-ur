@@ -164,6 +164,14 @@ impl State {
         self.root.join(LOCK_FILE)
     }
 
+    // A State is a snapshot taken before any lock; a transaction must judge
+    // against what the store holds once it has the lock.
+    pub(crate) fn reload_locked(&mut self) -> Result<(), Error> {
+        self.manifests = load_all(&self.installed_dir())?;
+        self.index = PathIndex::build(&self.manifests);
+        Ok(())
+    }
+
     pub(crate) fn apply_committed(
         &mut self,
         added: Vec<(PackageId, Manifest)>,
@@ -220,7 +228,7 @@ fn load_all(installed: &Path) -> Result<BTreeMap<PackageId, Manifest>, Error> {
 //   * applied marker present  -> commit fully durable; just clean up
 //   * plan.toml present        -> commit incomplete; roll back per plan
 //   * neither                  -> commit never started; discard
-fn recover_orphan_txns(staging: &Path, installed: &Path) -> Result<(), Error> {
+pub(crate) fn recover_orphan_txns(staging: &Path, installed: &Path) -> Result<(), Error> {
     for txn_dir in txn_dirs(staging)? {
         recover_one(&txn_dir, installed)?;
     }
