@@ -220,6 +220,18 @@ fn verify_sig_rejects_bad_signature() {
     let path = write_manifest(tmp.path(), &m);
     let out = run(&["verify-sig", path.to_str().unwrap()]);
     assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("signature verification failed"));
+
+    // A real signature over other bytes: the manifest was edited after signing.
+    let (pk, sk) = pkg_sign::generate();
+    let mut m = fixture_manifest("libfoo", "1.0.0");
+    m.signature.public_key = pkg_sign::encode_pubkey(&pk);
+    m.signature.value = pkg_sign::sign(&sk, &m).to_hex();
+    m.package.version = "1.0.1".into();
+    let path = write_manifest(tmp.path(), &m);
+    let out = run(&["verify-sig", path.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("signature verification failed"));
 }
 
 #[test]
