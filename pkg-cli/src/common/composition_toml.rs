@@ -442,6 +442,18 @@ impl CompositionToml {
                     )));
                 }
             }
+            for (key, mib) in [
+                ("size_mib", disk.size_mib),
+                ("esp_mib", disk.esp_mib),
+                ("overlay_size_mib", disk.overlay_size_mib),
+                ("seed_mib", disk.seed_mib),
+            ] {
+                if mib.checked_mul(1 << 20).is_none() {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].{key} = {mib} is too large"
+                    )));
+                }
+            }
             if iso && (disk.seed_mib != 0 || self.seed.is_some()) {
                 return Err(Error::InvalidArg(format!(
                     "{where_}: an iso has nowhere to carry a seed; drop [seed] and \
@@ -1022,6 +1034,16 @@ layer_strategy = "merged"
         assert!(msg.contains("esp_mib"), "{msg}");
         assert!(msg.contains(&min.to_string()), "{msg}");
         with_disk(&format!("esp_mib = {min}"), "").expect("the floor itself is fine");
+    }
+
+    #[test]
+    fn a_size_whose_bytes_overflow_is_refused() {
+        for key in ["size_mib", "esp_mib", "overlay_size_mib", "seed_mib"] {
+            let e = with_disk(&format!("{key} = 17592186044416"), "[seed]\npath = \"seed\"")
+                .expect_err(key);
+            let msg = e.to_string();
+            assert!(msg.contains(&format!("[disk].{key} = 17592186044416 is too large")), "{msg}");
+        }
     }
 
     /// An ISO's FAT lives inside the El Torito image and is sized to what it
