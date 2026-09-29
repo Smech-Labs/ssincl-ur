@@ -271,7 +271,7 @@ mod tests {
             );
         }
         let pins: Pins = pins.iter().map(|(n, v)| (n.to_string(), (v.to_string(), 1))).collect();
-        RepoChain::new(vec![ChainRepo { name: "Common".into(), index, pins, sets: sj, stream: None }])
+        RepoChain::new(vec![ChainRepo { name: "Common".into(), index, pins, sets: sj, stream: None, incomplete: Default::default() }])
     }
 
     /// (goals as "name/subpkg N-V-R", held) for the roots against the chain.
@@ -563,6 +563,7 @@ mod tests {
             pins: Pins::new(),
             sets: sj,
             stream: None,
+            incomplete: Default::default(),
         }])
     }
 

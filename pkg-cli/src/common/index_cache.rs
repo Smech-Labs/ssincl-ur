@@ -119,8 +119,9 @@ pub struct Lookup {
 
 /// What was in the slot, if anything readable was.
 pub enum Hit {
-    /// The exact key matched: this is the index, whole.
-    Whole(Vec<Manifest>),
+    /// The exact key matched: this is the index, whole, less the target
+    /// keys the build that wrote it could not read.
+    Whole(Vec<Manifest>, Vec<String>),
     /// The input moved. These manifests are still good, by reuse token;
     /// whatever the caller wants that is not in here has to be parsed.
     Reusable(std::collections::HashMap<String, Manifest>),
@@ -154,7 +155,7 @@ pub fn load(lookup: &Lookup, label: &str) -> Option<Hit> {
                 "warning: skipping unreadable manifest {key} (recorded when this index was built)"
             );
         }
-        return Some(Hit::Whole(entry.manifests));
+        return Some(Hit::Whole(entry.manifests, entry.skipped));
     }
     verbose::log(
         2,

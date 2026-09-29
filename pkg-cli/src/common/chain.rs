@@ -32,6 +32,10 @@ pub struct ChainRepo {
     /// carried the pins above -- not the local drop-in, which can drift.
     /// `None` for a repo in no stream, which is every repo predating them.
     pub stream: Option<String>,
+    /// Names whose index here may be missing a subpkg: a manifest that would
+    /// not parse, or an id left out as ambiguous. Absence from the index says
+    /// nothing about such a name.
+    pub incomplete: BTreeSet<String>,
 }
 
 /// Names a chain spans more than one product line, if it does.
@@ -136,6 +140,12 @@ impl RepoChain {
         let per_repo: Vec<pkg_set::SetsJson> =
             self.repos.iter().map(|r| r.sets.clone()).collect();
         pkg_set::MergedSets::union_chain(&per_repo)
+    }
+
+    /// Whether the repo answering for `name` may have left one of its subpkgs
+    /// out of the index, so a subpkg missing from it proves nothing.
+    pub fn incomplete(&self, name: &str) -> bool {
+        self.winner(name).is_some_and(|r| r.incomplete.contains(name))
     }
 
     /// Every subpkg id the winning repo carries for `name`.
@@ -247,6 +257,7 @@ mod tests {
             pins: Pins::new(),
             sets: pkg_set::SetsJson::default(),
             stream: stream.map(str::to_string),
+            incomplete: BTreeSet::new(),
         }
     }
 
@@ -326,6 +337,7 @@ mod tests {
     fn repo(name: &str, ms: Vec<Manifest>, pins: &[(&str, &str, u32)]) -> ChainRepo {
         ChainRepo {
             stream: None,
+            incomplete: BTreeSet::new(),
             name: name.into(),
             index: RepoIndex::from_manifests(ms),
             pins: pins
@@ -459,8 +471,8 @@ mod tests {
             pkg_set::SetEntry { description: Some("base desc".into()), members: vec!["gcc".into()] },
         );
         let chain = RepoChain::new(vec![
-            ChainRepo { name: "Common".into(), index: RepoIndex::new(), pins: Pins::new(), sets: common, stream: None },
-            ChainRepo { name: "Base".into(), index: RepoIndex::new(), pins: Pins::new(), sets: base, stream: None },
+            ChainRepo { name: "Common".into(), index: RepoIndex::new(), pins: Pins::new(), sets: common, stream: None, incomplete: BTreeSet::new() },
+            ChainRepo { name: "Base".into(), index: RepoIndex::new(), pins: Pins::new(), sets: base, stream: None, incomplete: BTreeSet::new() },
         ]);
         let merged = chain.merged_sets();
         // Union of members, highest-precedence-first order; description from the

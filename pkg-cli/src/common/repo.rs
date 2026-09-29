@@ -195,7 +195,7 @@ pub fn load_current_tiered(
 fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<RepoIndex, Error> {
     let lookup = published_key(repo_dir, pins_path, facet);
     let reusable = match lookup.as_ref().and_then(|l| index_cache::load(l, "pins")) {
-        Some(index_cache::Hit::Whole(manifests)) => return Ok(index_of(manifests)),
+        Some(index_cache::Hit::Whole(manifests, _)) => return Ok(index_of(manifests)),
         Some(index_cache::Hit::Reusable(map)) => Some(map),
         None => None,
     };
@@ -323,7 +323,7 @@ fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<Re
         .as_ref()
         .and_then(|l| index_cache::load(l, "targets"))
     {
-        Some(index_cache::Hit::Whole(manifests)) => return Ok(index_of(manifests)),
+        Some(index_cache::Hit::Whole(manifests, _)) => return Ok(index_of(manifests)),
         Some(index_cache::Hit::Reusable(map)) => Some(map),
         None => None,
     };

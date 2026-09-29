@@ -456,6 +456,39 @@ fn dropped_subpkg_pulls_in_the_split_out_provider() {
     );
 }
 
+/// A pointerless repo leaves foo/bin out as ambiguous (two N-V-Rs on disk)
+/// while foo/data is sole. The index is missing foo/bin, not the build, so
+/// the installed foo/bin is held rather than removed.
+#[test]
+fn a_subpkg_the_index_left_out_as_ambiguous_is_held_not_removed() {
+    let repo = Repo::new();
+    let old_bin = at_release("foo", "1.0", 1);
+    let new_bin = at_release("foo", "1.0", 2);
+    let mut new_data = at_release("foo", "1.0", 2);
+    new_data.package.subpkg = "data".into();
+    repo.publish(&old_bin);
+    repo.publish(&new_bin);
+    repo.publish(&new_data);
+    repo.install(&old_bin);
+
+    let out = repo.upgrade(&["--json"]);
+    let stdout = ok(&out);
+    let docs: Vec<serde_json::Value> = serde_json::Deserializer::from_str(&stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let removes: Vec<&serde_json::Value> = docs
+        .iter()
+        .filter_map(|d| d.get("remove"))
+        .flat_map(|r| r.as_array().unwrap())
+        .collect();
+    assert!(removes.is_empty(), "foo/bin must not be removed: {stdout}");
+    assert!(
+        docs.iter().any(|d| d["orphaned"].as_array().is_some_and(|o| o.iter().any(|n| n == "foo/bin"))),
+        "foo/bin must be reported held: {stdout}"
+    );
+}
+
 /// A package upgraded to a build that gained a NEW runtime requires must pull
 /// that dependency in, even though it was not installed before.
 #[test]

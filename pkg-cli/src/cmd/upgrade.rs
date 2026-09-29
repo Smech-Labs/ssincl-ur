@@ -95,10 +95,9 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
             Some(pinned) => goals.push(Goal::Converge(Selected::from_manifest(pinned))),
             None => {
                 // Only drop a subpkg when the winning repo demonstrably carries
-                // the pinned build WITHOUT it. An empty subpkg set means the
-                // repo cannot answer for the name at all, which is a reason to
-                // hold, never to remove.
-                if chain.subpkgs_of(&id.name).is_empty() {
+                // the pinned build WITHOUT it. No subpkgs at all, or an index
+                // that dropped a manifest of this name, is a reason to hold.
+                if chain.subpkgs_of(&id.name).is_empty() || chain.incomplete(&id.name) {
                     orphaned.push(id.clone());
                 } else {
                     goals.push(Goal::Remove(id.clone()));

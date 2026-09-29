@@ -129,6 +129,7 @@ mod tests {
             pins: pins.iter().map(|n| ((*n).to_string(), ("1.0".to_string(), 1))).collect::<Pins>(),
             sets: sj,
             stream: None,
+            incomplete: Default::default(),
         }
     }
 

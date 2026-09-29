@@ -436,6 +436,7 @@ mod tests {
                         .collect(),
                     sets: pkg_set::SetsJson::default(),
                     stream: None,
+                    incomplete: Default::default(),
                 })
                 .collect(),
         )

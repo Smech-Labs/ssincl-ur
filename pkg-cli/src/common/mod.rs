@@ -425,7 +425,7 @@ fn repo_index_uncheck(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::Repo
             }
             let mut per_repo = Vec::with_capacity(ctx.repo_url.len());
             for (url, root_path) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-                per_repo.push(remote_index_one(url, url, root_path, facet)?);
+                per_repo.push(remote_index_one(url, url, root_path, facet)?.0);
             }
             Ok(union(per_repo))
         }
@@ -645,7 +645,9 @@ fn local_chain_repo(
     // through load_current instead would drop such a name as ambiguous and
     // leave the pin unanswerable.
     let p = verbose::phase(format!("repo {name} (local {})", dir.display()));
-    let index = repo::load_current_tiered(dir, provisional, facet)?.index;
+    let current = repo::load_current_tiered(dir, provisional, facet)?;
+    let index = current.index;
+    let incomplete = current.ambiguous.into_keys().map(|id| id.name).collect();
     p.done_with(index_detail(&index));
     let meta = dir.join("metadata");
     let mut pins = None;
@@ -669,6 +671,7 @@ fn local_chain_repo(
             pins,
             sets,
             stream,
+            incomplete,
         },
         consumes,
     ))
@@ -942,7 +945,7 @@ fn remote_chain_repo(
     root_path: &std::path::Path,
     facet: repo::Facet,
 ) -> Result<(chain::ChainRepo, Vec<String>), Error> {
-    let index = remote_index_one(&name, url, root_path, facet)?;
+    let (index, incomplete) = remote_index_one(&name, url, root_path, facet)?;
     // The pin file is a hash-pinned target, so it and the consume edge it
     // carries arrive verified through the same signature chain as the
     // manifests. A repo that predates it falls back to the pointer-derived
@@ -969,6 +972,7 @@ fn remote_chain_repo(
             pins,
             sets,
             stream,
+            incomplete,
         },
         consumes,
     ))
@@ -1479,7 +1483,7 @@ fn remote_index_one(
     url: &str,
     root_path: &std::path::Path,
     facet: repo::Facet,
-) -> Result<pkg_resolve::RepoIndex, Error> {
+) -> Result<(pkg_resolve::RepoIndex, std::collections::BTreeSet<String>), Error> {
     // Through the shared registry, not a fresh client: that is where the one
     // snapshot per command lives, and where the metadata cache is attached.
     // Building one here meant this path walked the whole chain every command
@@ -1617,7 +1621,7 @@ fn index_cached(
     label: &str,
     url: &str,
     facet: repo::Facet,
-) -> Result<pkg_resolve::RepoIndex, Error> {
+) -> Result<(pkg_resolve::RepoIndex, std::collections::BTreeSet<String>), Error> {
     let keys: Vec<&String> = enumeration.pkg_meta_keys();
 
     // A pkg-meta's reuse token is the sha256 the signed enumeration pins it
@@ -1650,12 +1654,12 @@ fn index_cached(
     let mut reusable = None;
     if cacheable {
         match index_cache::load(&lookup, label) {
-            Some(index_cache::Hit::Whole(manifests)) => {
+            Some(index_cache::Hit::Whole(manifests, skipped)) => {
                 let mut idx = pkg_resolve::RepoIndex::new();
                 for m in manifests {
                     idx.insert(m);
                 }
-                return Ok(idx);
+                return Ok((idx, names_of_keys(&skipped)));
             }
             Some(index_cache::Hit::Reusable(map)) => reusable = Some(map),
             None => {}
@@ -1668,7 +1672,7 @@ fn index_cached(
     let mut index_unusable = None;
     if let (Enumeration::Current(view, _), repo::Facet::Resolve) = (&enumeration, facet) {
         match published_resolve_index(client, view, label, &lookup, &tokens)? {
-            Ok(idx) => return Ok(idx),
+            Ok(idx) => return Ok((idx, std::collections::BTreeSet::new())),
             Err(why) => index_unusable = Some(why),
         }
     }
@@ -1790,7 +1794,16 @@ fn index_cached(
         idx.insert(m);
     }
     verbose::log_tally(&tally, &format!("repo {url}"));
-    Ok(idx)
+    Ok((idx, names_of_keys(&skipped)))
+}
+
+/// Package names of `pkgs/...` target keys. A key that does not parse as one
+/// names no package this could hold back.
+fn names_of_keys(keys: &[String]) -> std::collections::BTreeSet<String> {
+    keys.iter()
+        .filter_map(|k| repo_layout::parse_pkgs_target_key(k))
+        .map(|t| t.name.to_string())
+        .collect()
 }
 
 /// Build the whole index from the repo's published `metadata/resolve-index`,

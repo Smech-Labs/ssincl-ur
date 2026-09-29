@@ -756,6 +756,32 @@ fn an_index_with_a_skipped_manifest_is_cached_with_the_skip_recorded() {
     );
 }
 
+/// An unreadable manifest leaves its name incomplete in the chain, fresh and
+/// from the cache, so upgrade cannot read its absence as a dropped subpkg.
+#[test]
+fn a_skipped_manifest_marks_its_name_incomplete_in_the_chain() {
+    let _g = env_lock();
+    let f = big_fixture();
+    f.unpin_index();
+    f.cold_cache("incomplete-seed");
+    repo_index_for(&f.ctx(), Facet::Full).expect("index");
+    let key = f
+        .server
+        .take_hits()
+        .into_iter()
+        .find(|h| h.ends_with("/pkg-meta") && h.contains("pkg0000"))
+        .expect("a manifest was fetched");
+    f.republish_target(&key, b"this is not a manifest\n");
+
+    f.cold_cache("incomplete");
+    for run in ["fresh", "cached"] {
+        f.next_command();
+        let chain = pkg_cli::common::build_chain(&f.ctx(), false, Facet::Full).expect("chain");
+        assert!(chain.incomplete("pkg0000"), "{run}: skipped name not marked");
+        assert!(!chain.incomplete("pkg0001"), "{run}: a readable name marked");
+    }
+}
+
 /// Planning reads heads; applying reads whole manifests, through the same
 /// target cache. That second read is what a `pkg install` lays files down
 /// from, so it re-hashes against the pin exactly like the first one -- and a
