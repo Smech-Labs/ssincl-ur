@@ -78,6 +78,9 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
 
     use crate::common::confirm;
     confirm::gate(ctx, confirm::Op::Repair, false, true)?;
+    // After the prompt, so an idle prompt never holds up an apply.
+    let _rootfs = lock_rootfs(&args.root)?;
+    unchanged_since_scan(&ctx.state_root, &drifted)?;
 
     // Re-lay the whole payload of each drifted subpkg: extract_to verifies every
     // file's sha against the manifest before atomically renaming it into place,
@@ -122,6 +125,36 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     Ok(())
 }
 
+/// The exclusive flock on the rootfs directory that pkg-install takes around
+/// every apply; holding it keeps a re-lay from landing over a concurrent one.
+fn lock_rootfs(root: &std::path::Path) -> Result<std::fs::File, Error> {
+    let at = |e: std::io::Error| Error::Repair(format!("lock {}: {e}", root.display()));
+    let dir = std::fs::File::open(root).map_err(at)?;
+    rustix::fs::flock(&dir, rustix::fs::FlockOperation::LockExclusive).map_err(|e| at(e.into()))?;
+    Ok(dir)
+}
+
+/// Refuse when a transaction replaced a drifted subpkg between the scan and
+/// the lock: its old payload laid over the new build would be the drift.
+fn unchanged_since_scan(state_root: &std::path::Path, drifted: &[Drifted]) -> Result<(), Error> {
+    let state = pkg_state::open_readonly(state_root).map_err(|e| Error::State(e.to_string()))?;
+    for d in drifted {
+        let (name, subpkg) = (&d.manifest.package.name, &d.manifest.package.subpkg);
+        let same = state.list().any(|(id, m)| {
+            &id.name == name
+                && &id.subpkg == subpkg
+                && m.payload.sha256 == d.manifest.payload.sha256
+        });
+        if !same {
+            return Err(Error::Repair(format!(
+                "{}: changed by another transaction since the scan; nothing restored, re-run",
+                d.label
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// What was restored, or under `--dry-run` what would be.
 fn report(ctx: &Ctx, drifted: &[Drifted], dry_run: bool) {
     let total: usize = drifted.iter().map(|d| d.failing.len()).sum();
@@ -151,5 +184,62 @@ fn report(ctx: &Ctx, drifted: &[Drifted], dry_run: bool) {
         println!("would repair {total} file(s) (dry run; nothing written)");
     } else {
         println!("repaired {total} file(s)");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(sha: &str) -> Manifest {
+        use pkg_format::*;
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: "foo".into(),
+                subpkg: "bin".into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: sha.repeat(32), size: 0 },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: Vec::new() },
+            files: Vec::new(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    fn drifted(m: Manifest) -> Drifted {
+        Drifted { label: "foo/bin".into(), manifest: m, failing: vec!["/usr/bin/foo".into()] }
+    }
+
+    #[test]
+    fn a_subpkg_replaced_after_the_scan_is_not_relaid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = pkg_state::open(tmp.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(manifest("bb")).unwrap();
+        tx.commit().unwrap();
+        drop(state);
+
+        assert!(unchanged_since_scan(tmp.path(), &[drifted(manifest("bb"))]).is_ok());
+        let e = unchanged_since_scan(tmp.path(), &[drifted(manifest("aa"))]).unwrap_err();
+        assert!(e.to_string().contains("changed by another transaction"), "{e}");
+    }
+
+    #[test]
+    fn the_rootfs_lock_is_the_one_an_apply_takes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _held = lock_rootfs(tmp.path()).unwrap();
+        let other = std::fs::File::open(tmp.path()).unwrap();
+        let busy = rustix::fs::flock(&other, rustix::fs::FlockOperation::NonBlockingLockExclusive);
+        assert!(busy.is_err(), "a second exclusive flock on the rootfs dir must wait");
     }
 }
