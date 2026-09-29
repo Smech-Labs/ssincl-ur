@@ -33,7 +33,7 @@ Options:
           - roots: Rows any selection root -- set or package -- reaches collapse into that root's row, membership and dependency closure alike
 
       --no-verify
-          Apply without checking manifest signatures, including against the keys this system already runs software from. A bundle crosses an air gap with no TUF transport to vouch for it, so this discards the only trust left on that path. Lab use.
+          Apply without checking manifest signatures, including against the keys this system already runs software from. A bundle crosses an air gap with no TUF transport to vouch for it, so this discards the only trust left on that path. Lab use: the key each installed manifest names becomes trusted for later bundles until that package is removed.
 
       --dry-run
           Compute plan only; do not apply

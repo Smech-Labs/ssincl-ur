@@ -1337,7 +1337,9 @@ pub struct BundleInstallArgs {
         help = "Install without checking manifest signatures, including against \
                 the keys this system already runs software from. A bundle \
                 carries no TUF transport to vouch for it, so this discards the \
-                only trust left on that path. Lab use."
+                only trust left on that path. Lab use: the key each installed \
+                manifest names becomes trusted for later bundles until that \
+                package is removed."
     )]
     pub no_verify: bool,
 
@@ -1444,7 +1446,9 @@ pub struct OfflineUpgradeArgs {
         help = "Apply without checking manifest signatures, including against \
                 the keys this system already runs software from. A bundle \
                 crosses an air gap with no TUF transport to vouch for it, so \
-                this discards the only trust left on that path. Lab use."
+                this discards the only trust left on that path. Lab use: the key \
+                each installed manifest names becomes trusted for later bundles \
+                until that package is removed."
     )]
     pub no_verify: bool,
     #[arg(long, help = "Compute plan only; do not apply")]
