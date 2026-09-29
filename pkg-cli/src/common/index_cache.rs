@@ -257,6 +257,12 @@ fn prune_if_due(dir: &Path) {
     let mut dropped = 0usize;
     for entry in entries.flatten() {
         let path = entry.path();
+        if super::cache::is_stale_tmp(&path, now) {
+            if std::fs::remove_file(&path).is_ok() {
+                dropped += 1;
+            }
+            continue;
+        }
         if path.extension().and_then(|s| s.to_str()) != Some("idx") {
             continue;
         }
@@ -271,5 +277,23 @@ fn prune_if_due(dir: &Path) {
     }
     if dropped > 0 {
         verbose::log(1, format!("index cache: pruned {dropped} expired entry(s)"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sweep_removes_a_stale_tmp_and_keeps_a_fresh_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, fresh) = (tmp.path().join("k.idx.tmp.4242"), tmp.path().join("k.idx.tmp.4343"));
+        std::fs::write(&old, b"half an index").unwrap();
+        std::fs::write(&fresh, b"being written").unwrap();
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(when).unwrap();
+        prune_if_due(tmp.path());
+        assert!(!old.exists());
+        assert!(fresh.exists());
     }
 }

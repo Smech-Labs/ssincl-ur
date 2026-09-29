@@ -58,6 +58,22 @@ fn base_from(
     cwd().join(".pkg-cache")
 }
 
+/// A `<name>.tmp.<pid>` an interrupted write left behind: old enough that no
+/// live writer can still be renaming it into place.
+pub fn is_stale_tmp(path: &Path, now: std::time::SystemTime) -> bool {
+    let named = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.rsplit_once(".tmp."))
+        .is_some_and(|(_, pid)| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
+    named
+        && std::fs::symlink_metadata(path)
+            .and_then(|m| m.modified())
+            .is_ok_and(|m| now.duration_since(m).unwrap_or_default() > STALE_TMP_AGE)
+}
+
+const STALE_TMP_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// Verified TUF metadata (see `pkg_fetch_blob::MetadataCache`). Holding this
 /// is what makes a cheap "did anything change?" possible at all.
 pub fn metadata_dir() -> PathBuf {

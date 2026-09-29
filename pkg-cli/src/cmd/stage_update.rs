@@ -285,7 +285,7 @@ fn file_sha256(path: &std::path::Path) -> Option<String> {
 /// A hard kill can still strand the temp file itself (`O_TMPFILE` would avoid
 /// even that, at the cost of a syscall dependency here). It is inert: it does
 /// not sit at any blob's path, so nothing will ever read it or mistake it for
-/// a staged payload.
+/// a staged payload, and `--prune` removes it once it is an hour old.
 /// How many blobs are pulled at once.
 ///
 /// One at a time leaves the link idle between requests and, worse, lets a
@@ -407,6 +407,7 @@ fn prune(
     }
     let mut dropped = 0usize;
     let mut freed = 0u64;
+    let now = std::time::SystemTime::now();
     // Canonical layout is data/<2>/<2>/<sha>; walk exactly that depth rather
     // than recursing blindly over whatever else may be under the cache.
     for a in read_dir(&data)? {
@@ -415,10 +416,10 @@ fn prune(
                 let Some(name) = blob.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                if name.len() != 64 || !name.bytes().all(|c| c.is_ascii_hexdigit()) {
-                    continue;
-                }
-                if keep.contains(name) {
+                // A download interrupted mid-stream leaves <sha>.tmp.<pid>.
+                let stale_tmp = cache::is_stale_tmp(&blob, now);
+                let is_blob = name.len() == 64 && name.bytes().all(|c| c.is_ascii_hexdigit());
+                if !stale_tmp && (!is_blob || keep.contains(name)) {
                     continue;
                 }
                 let size = std::fs::metadata(&blob).map(|m| m.len()).unwrap_or(0);
@@ -510,6 +511,26 @@ mod tests {
         assert_eq!(freed, 9);
         assert!(repo_layout::data_path(tmp.path(), &keep_sha).unwrap().is_file());
         assert!(!repo_layout::data_path(tmp.path(), &drop_sha).unwrap().is_file());
+    }
+
+    fn aged(path: &std::path::Path, secs: u64) {
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(when).unwrap();
+    }
+
+    #[test]
+    fn prune_sweeps_an_interrupted_download_once_it_is_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sha = "dd".repeat(32);
+        write_blob(tmp.path(), &sha, b"kept");
+        let dir = repo_layout::data_path(tmp.path(), &sha).unwrap().parent().unwrap().to_path_buf();
+        let (old, fresh) = (dir.join(format!("{sha}.tmp.4242")), dir.join(format!("{sha}.tmp.4343")));
+        std::fs::write(&old, b"partial").unwrap();
+        std::fs::write(&fresh, b"in flight").unwrap();
+        aged(&old, 7200);
+        let keep: BTreeSet<&str> = [sha.as_str()].into_iter().collect();
+        assert_eq!(prune(tmp.path(), &keep, false).unwrap(), (1, 7));
+        assert!(!old.exists() && fresh.exists());
     }
 
     #[test]
