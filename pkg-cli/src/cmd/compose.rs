@@ -264,7 +264,8 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
     // The layout directory is the artifact, so the tree it is built from
     // cannot be the output path -- the same split the disk backend makes.
     let staging = args.output.with_extension("staging");
-    std::fs::create_dir_all(&staging).map_err(|e| Error::Compose(e.to_string()))?;
+    clear_staging(&staging)?;
+    std::fs::create_dir_all(&staging).map_err(|source| Error::Io { path: staging.clone(), source })?;
     let mut composer = compose_oci::open_at(&staging, &args.output, layout, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
     composer.spec = spec;
@@ -376,7 +377,12 @@ pub fn image_with_format(
         (None, Some(out)) => out.with_extension("staging"),
         (None, None) => return Err(Error::InvalidArg("compose image needs --output or --target".into())),
     };
-    std::fs::create_dir_all(&staging).map_err(|e| Error::Compose(e.to_string()))?;
+    // The in-place mountpoint holds no tree of its own; anything else is a
+    // previous compose's closure, which extraction would only add to.
+    if !(args.target.is_some() && spec.installs_in_place()) {
+        clear_staging(&staging)?;
+    }
+    std::fs::create_dir_all(&staging).map_err(|source| Error::Io { path: staging.clone(), source })?;
     // Through the shared seam, not a bare FilesystemStore: that is what spans
     // every repo in a chain (a closure resolved across Base+Common has
     // payloads in both) and what consults the staged-blob cache.
@@ -448,6 +454,43 @@ pub fn image_with_format(
     crate::cmd::sbom::emit(ctx, &args.sbom, "image", &output, &sbom)?;
     crate::cmd::sbom::emit_licenses(ctx, args.licenses, "image", &output, &sbom)?;
     Ok(())
+}
+
+/// Remove a leftover staging tree and compose-disk's `<staging>.work`
+/// sibling. Refused while anything is mounted under either: removal would
+/// descend into the mount.
+fn clear_staging(staging: &Path) -> Result<(), Error> {
+    let work = staging.with_file_name(format!(
+        "{}.work",
+        staging.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+    ));
+    for dir in [staging, work.as_path()] {
+        let Ok(abs) = std::fs::canonicalize(dir) else {
+            continue;
+        };
+        let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
+            .map_err(|source| Error::Io { path: "/proc/self/mountinfo".into(), source })?;
+        if let Some(m) = mounts_under(&mountinfo, &abs).first() {
+            return Err(Error::Compose(format!(
+                "{} is left from an earlier compose and still has {} mounted under it; \
+                 unmount it and remove the tree",
+                dir.display(),
+                m.display()
+            )));
+        }
+        crate::cmd::build::remove_tree(dir).map_err(|source| Error::Io { path: dir.to_path_buf(), source })?;
+    }
+    Ok(())
+}
+
+/// Mount points in `/proc/self/mountinfo` text at or below `dir`.
+fn mounts_under(mountinfo: &str, dir: &Path) -> Vec<std::path::PathBuf> {
+    mountinfo
+        .lines()
+        .filter_map(|l| l.split(' ').nth(4))
+        .map(|m| std::path::PathBuf::from(m.replace("\\040", " ").replace("\\011", "\t")))
+        .filter(|m| m.starts_with(dir))
+        .collect()
 }
 
 /// Where a device install mounts the target's root while installing onto it.
@@ -879,6 +922,38 @@ mod tests {
             Path::new("t.toml"),
         )
         .expect("parse")
+    }
+
+    #[test]
+    fn mounts_under_matches_the_dir_and_below_only() {
+        let info = "22 1 0:21 / /proc rw - proc proc rw\n\
+                    40 22 8:1 / /srv/img.staging/boot rw - ext4 /dev/sda1 rw\n\
+                    41 22 8:2 / /srv/img.staging2 rw - ext4 /dev/sda2 rw\n\
+                    42 22 8:3 / /srv/with\\040space rw - ext4 /dev/sda3 rw\n";
+        assert_eq!(
+            mounts_under(info, Path::new("/srv/img.staging")),
+            [Path::new("/srv/img.staging/boot")]
+        );
+        assert_eq!(mounts_under(info, Path::new("/srv/with space")), [Path::new("/srv/with space")]);
+    }
+
+    #[test]
+    fn clear_staging_removes_a_read_only_tree_and_its_work_sibling() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tmp.path().join("img.staging");
+        let ro = staging.join("usr/share");
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::write(ro.join("f"), b"x").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::create_dir_all(tmp.path().join("img.staging.work/iso-tree")).unwrap();
+        std::fs::write(tmp.path().join("img.qcow2"), b"keep").unwrap();
+
+        clear_staging(&staging).unwrap();
+        assert!(!staging.exists());
+        assert!(!tmp.path().join("img.staging.work").exists());
+        assert!(tmp.path().join("img.qcow2").exists());
+        clear_staging(&staging).unwrap();
     }
 
     fn initrd_of(doc: &CompositionToml) -> Option<compose_disk::Initrd> {

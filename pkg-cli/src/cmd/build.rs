@@ -655,7 +655,7 @@ fn report(ctx: &Ctx, out: &Path, arts: &[Artifact], public_key: &str) {
 /// Remove a scratch tree. A composed sysroot carries 0555 dirs
 /// (`/usr/include`) whose entries an unprivileged owner cannot unlink, so
 /// every dir is opened up first.
-fn remove_tree(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_tree(dir: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() => {
             make_writable(dir)?;

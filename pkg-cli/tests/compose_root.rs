@@ -178,3 +178,53 @@ fn compose_root_dry_run_writes_nothing() {
         "dry-run must not materialize files"
     );
 }
+
+#[test]
+fn a_second_oci_compose_does_not_inherit_the_first_closure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let mut keys = Vec::new();
+    for (name, path) in [("hello", "/usr/bin/hello"), ("extra", "/usr/bin/extra")] {
+        let content = format!("{name}\n");
+        let (mut manifest, payload) = build_payload(
+            manifest_with_one_file(name, "1.0.0", path, content.as_bytes()),
+            path,
+            content.as_bytes(),
+        );
+        keys.push(sign(&mut manifest));
+        write_manifest_canonical(&repo_root, &manifest);
+        write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload);
+    }
+    let output = tmp.path().join("img");
+    let compose = |closure: &[&str]| {
+        let mut cmd = Command::new(pkg_bin());
+        cmd.arg("--repos-dir").arg(support::empty_repos_dir());
+        cmd.args(["--repo", repo_root.to_str().unwrap(), "compose", "oci"]);
+        cmd.args(["--output", output.to_str().unwrap()]);
+        for c in closure {
+            cmd.args(["--closure", c]);
+        }
+        for k in &keys {
+            cmd.args(["--trust-key", k]);
+        }
+        let out = cmd.output().expect("spawn pkg");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    compose(&["hello", "extra"]);
+    let staging = tmp.path().join("img.staging");
+    assert!(staging.join("usr/bin/extra").is_file());
+
+    compose(&["hello"]);
+    assert!(staging.join("usr/bin/hello").is_file());
+    assert!(!staging.join("usr/bin/extra").exists(), "the dropped package's file survived");
+    let installed = std::fs::read_dir(staging.join("var/lib/pkg/installed"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        installed.iter().all(|n| !n.contains("extra")),
+        "the dropped package is still recorded: {installed:?}"
+    );
+}
