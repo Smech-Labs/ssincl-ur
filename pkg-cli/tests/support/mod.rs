@@ -12,11 +12,12 @@ pub fn pkg_bin() -> &'static str {
 }
 
 /// Per-pid scratch under one parent; dead pids' dirs are reaped on first use,
-/// so data that must outlive its builder stays bounded.
+/// so data that must outlive its builder stays bounded. Under the build tree,
+/// not a shared /tmp another user could pre-create.
 pub fn scratch() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let parent = std::env::temp_dir().join("ur-pkgcli-tests");
+        let parent = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ur-pkgcli-tests");
         std::fs::create_dir_all(&parent).unwrap();
         reap_dead_runs(&parent);
         let mine = parent.join(std::process::id().to_string());
