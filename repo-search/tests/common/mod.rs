@@ -79,11 +79,11 @@ pub fn write_recipe(recipes_root: &Path, name: &str, toml: &str, patches: &[(&st
 }
 
 /// A two-package, one-recipe instance under a fresh tempdir. The second tuple
-/// element is the `stage0` repo root (`<tmp>/repo/stage0`), passed straight to
+/// element is the `stage0` repo root (`<tmp>/repos/stage0`), passed straight to
 /// `reconcile` as a single repo's root; the third is the recipe substrate root.
 pub fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let repo_root = dir.path().join("repo");
+    let repo_root = dir.path().join("repos");
     let recipes_root = dir.path().join("recipes");
     write_pkg(
         &repo_root,

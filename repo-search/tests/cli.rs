@@ -5,7 +5,7 @@ mod common;
 
 use std::process::{Command, Output};
 
-use common::fixture;
+use common::{fixture, pkg_meta, write_pkg};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_repo-search"))
@@ -199,4 +199,131 @@ fn missing_path_args_fail() {
             .status
             .success()
     );
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn pkg(repos: &std::path::Path, repo: &str, name: &str) {
+    let file = format!("/usr/bin/{name}");
+    write_pkg(repos, repo, name, "1", &pkg_meta(name, "1", &[&file], &[], &[]));
+}
+
+#[test]
+fn streamed_repos_are_named_stream_dash_name_and_scratch_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let repos = dir.path().join("repos");
+    pkg(&repos, "Sandcastle/Base", "sandbin");
+    pkg(&repos, "Khufu/Base", "khufubin");
+    pkg(&repos, "scratch", "scratchbin");
+    pkg(&repos, "Sandcastle/scratch", "streamscratchbin");
+    pkg(&repos, "stage0", "flatbin");
+    std::fs::write(repos.join("stray"), "").unwrap();
+    let root = dir.path().to_str().unwrap();
+
+    let o = run(&["reindex", root]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("published: 3 indexed"), "{}", stdout(&o));
+    for (repo, hit, miss) in [
+        ("Sandcastle-Base", "sandbin", "khufubin"),
+        ("Khufu-Base", "khufubin", "sandbin"),
+        ("stage0", "flatbin", "sandbin"),
+    ] {
+        let q = |name: &str| run(&["query", &format!("/usr/bin/{name}"), "--repo", repo, root]);
+        assert!(q(hit).status.success(), "{repo} misses {hit}");
+        assert!(!q(miss).status.success(), "{repo} has {miss}");
+    }
+    for name in ["scratchbin", "streamscratchbin"] {
+        assert!(!run(&["query", name, root]).status.success(), "{name} indexed");
+    }
+}
+
+#[test]
+fn topology_names_repos_as_the_dispatcher_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let repos = dir.path().join("repos");
+    let base = repos.join("Sandcastle/Base");
+    pkg(&repos, "Sandcastle/Base", "sandbin");
+    let reg = dir.path().join("recipes/local");
+    common::write_recipe(&dir.path().join("recipes"), "r", "[recipe]\nname = \"r\"\n", &[]);
+    std::fs::write(
+        dir.path().join("topology.toml"),
+        format!(
+            "[[registries]]\nname = \"local\"\ngit_url = \"x\"\nlocal_path = \"{}\"\n\n\
+             [[stage_repos]]\nname = \"SB\"\nroot = \"{}\"\nstream = \"Sandcastle\"\n",
+            reg.display(),
+            base.display()
+        ),
+    )
+    .unwrap();
+    let root = dir.path().to_str().unwrap();
+
+    // The dispatcher indexed it first; a --full CLI run must keep its label.
+    std::fs::create_dir(dir.path().join("state")).unwrap();
+    let db = repo_search::open_or_init(&dir.path().join("state/search.sqlite")).unwrap();
+    repo_search::reconcile(&db, "SB", &base).unwrap();
+    drop(db);
+    let o = run(&["reindex", "--full", root]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("published: 1 indexed"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("recipes:   1 indexed"), "{}", stdout(&o));
+    let o = run(&["query", "/usr/bin/sandbin", "--repo", "SB", root]);
+    assert!(o.status.success(), "{}", stderr(&o));
+
+    // An explicit root flag bypasses the topology.
+    let empty = dir.path().join("empty");
+    let o = run(&["reindex", "--recipes-root", empty.to_str().unwrap(), root]);
+    assert!(stdout(&o).contains("recipes:   0 indexed, 0 skipped"), "{}", stdout(&o));
+
+    std::fs::write(dir.path().join("topology.toml"), "[[stage_repos]\n").unwrap();
+    let o = run(&["reindex", root]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("topology.toml"), "{}", stderr(&o));
+}
+
+#[test]
+fn reindex_reports_malformed_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let repos = dir.path().join("repos");
+    write_pkg(&repos, "stage0", "junk", "1", "garbage");
+    let root = dir.path().to_str().unwrap();
+    let o = run(&["reindex", root]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("published: 0 indexed, 0 skipped, 0 pruned, 1 malformed"));
+    assert!(!stderr(&o).contains("no sources"));
+
+    pkg(&repos, "stage0", "good");
+    common::write_recipe(&dir.path().join("recipes"), "bad", "[recipe", &[]);
+    let o = run(&["reindex", root]);
+    assert!(stdout(&o).contains("recipes:   0 indexed, 0 skipped, 0 pruned, 1 malformed"));
+}
+
+#[test]
+fn unknown_options_and_extra_arguments_fail() {
+    let (dir, _r, _rr) = fixture();
+    let root = dir.path().to_str().unwrap();
+    for args in [
+        &["reindex", "--ful", root][..],
+        &["reindex", root, "extra"],
+        &["query", "--kinds", "file", "x", root],
+        &["query", "x", root, "extra"],
+        &["stats", "--verbose", root],
+        &["stats", root, "extra"],
+    ] {
+        let o = run(args);
+        assert!(!o.status.success(), "{args:?}");
+        let e = stderr(&o);
+        assert!(e.contains("unknown option") || e.contains("unexpected argument"), "{args:?}: {e}");
+    }
+}
+
+#[test]
+fn double_dash_ends_options() {
+    let (dir, _r, _rr) = fixture();
+    let root = dir.path().to_str().unwrap();
+    run(&["reindex", root]);
+    let o = run(&["query", "--kind", "recipe_flag", "--", "-DCMAKE_BUILD_TYPE", root]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("bar"));
 }

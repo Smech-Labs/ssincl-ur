@@ -1,25 +1,13 @@
 //! repo-search CLI -- ad-hoc search, manual reindex, and index stats without
-//! a running dispatch-web.
-//!
-//!   repo-search query <text> [--kind K]... [--repo R] [--limit N] [opts]
-//!   repo-search reindex [--full] [opts]
-//!   repo-search stats [opts]
-//!   repo-search version | help
-//!
-//! Path options (any subcommand):
-//!   <data-root>            derive db/repo/recipes under one root
-//!   --db PATH              the search.sqlite (default <root>/state/search.sqlite)
-//!   --repo-root PATH       published substrate (default <root>/repo)
-//!   --recipes-root PATH    recipe substrate  (default <root>/recipes)
-//!
-//! See docs/components/repo-search.md.
+//! a running dispatch-web. See USAGE and docs/components/repo-search.md.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use repo_search::{Kind, Query};
+use repo_search::{Kind, Query, SweepStats};
+use serde::Deserialize;
 
 const USAGE: &str = "\
 repo-search -- FTS5 search over a host's packages and recipes
@@ -28,19 +16,24 @@ usage:
     repo-search query <text> [--kind K]... [--repo R] [--limit N] [paths]
         Search. --kind one of file|provides|requires|source_url|recipe_flag|
         patch|package|recipe_name (repeatable); --repo scopes to one repo.
-    repo-search reindex [--full] [paths]
+        Arguments after -- are never options: `query -- --disable-ldap`.
+    repo-search reindex [--full] [--topology PATH] [paths]
         Reconcile the published substrate and sweep recipes. Incremental by
         default (watermark-gated). --full forces re-indexing of every source
         past the watermark -- the rebuild button after a feeder-code change,
         which leaves content hashes unchanged so the gated sweep would skip.
+        Repos and recipe trees come from the dispatcher's topology.toml
+        (--topology, or <data-root>/topology.toml when no root flag is given),
+        so repos carry the dispatcher's names. Without one, each repo under
+        --repo-root is named after its directory, <stream>-<name> when nested.
     repo-search stats [paths]
         Per-kind row counts, distinct packages, and index age.
     repo-search version | help
 
 paths (any subcommand):
-    <data-root>          derive all three roots beneath it
+    <data-root>          derive all roots beneath it
     --db PATH            search.sqlite        (default <root>/state/search.sqlite)
-    --repo-root PATH     published pkg-meta    (default <root>/repo)
+    --repo-root PATH     published pkg-meta    (default <root>/repos)
     --recipes-root PATH  recipe tree          (default <root>/recipes)
 ";
 
@@ -71,6 +64,7 @@ struct Paths {
     db: Option<PathBuf>,
     repo_root: Option<PathBuf>,
     recipes_root: Option<PathBuf>,
+    topology: Option<PathBuf>,
 }
 
 impl Paths {
@@ -84,22 +78,39 @@ impl Paths {
     fn repo_root(&self) -> Option<PathBuf> {
         self.repo_root
             .clone()
-            .or_else(|| self.data_root.as_ref().map(|r| r.join("repo")))
+            .or_else(|| self.data_root.as_ref().map(|r| r.join("repos")))
     }
     fn recipes_root(&self) -> Option<PathBuf> {
         self.recipes_root
             .clone()
             .or_else(|| self.data_root.as_ref().map(|r| r.join("recipes")))
     }
+    /// The topology to take repos and recipe trees from, if any. An explicit
+    /// root flag means the caller chose the trees by hand.
+    fn topology(&self) -> Option<PathBuf> {
+        if self.topology.is_some() {
+            return self.topology.clone();
+        }
+        if self.repo_root.is_some() || self.recipes_root.is_some() {
+            return None;
+        }
+        let t = self.data_root.as_ref()?.join("topology.toml");
+        t.exists().then_some(t)
+    }
 }
 
 /// Pull the shared path options out of an argument list, leaving the rest.
+/// Everything after a `--` is left as is.
 fn take_paths(args: &[String]) -> Result<(Paths, Vec<String>), String> {
     let mut paths = Paths::default();
     let mut rest = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
+        if a == "--" {
+            rest.extend_from_slice(&args[i..]);
+            break;
+        }
         let mut want = |target: &mut Option<PathBuf>| -> Result<(), String> {
             i += 1;
             let v = args.get(i).ok_or_else(|| format!("{a} needs a value"))?;
@@ -110,15 +121,38 @@ fn take_paths(args: &[String]) -> Result<(Paths, Vec<String>), String> {
             "--db" => want(&mut paths.db)?,
             "--repo-root" => want(&mut paths.repo_root)?,
             "--recipes-root" => want(&mut paths.recipes_root)?,
+            "--topology" => want(&mut paths.topology)?,
             _ => rest.push(a.clone()),
         }
         i += 1;
     }
-    // A lone non-flag positional that looks like the data-root: only consume it
-    // for path resolution if no explicit --db was given. Subcommands decide
-    // which leftover positionals are theirs; the data-root is the last bare one
-    // when the subcommand has already claimed its own.
     Ok((paths, rest))
+}
+
+/// Split the leftover arguments into flags the subcommand knows and
+/// positionals, failing on an unknown option or more than `max` positionals.
+fn split_rest(
+    rest: &[String],
+    mut flag: impl FnMut(&str, &mut dyn Iterator<Item = &String>) -> Result<bool, String>,
+    max: usize,
+) -> Result<Vec<String>, String> {
+    let mut positionals = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            positionals.extend(it.by_ref().cloned());
+        } else if a.starts_with("--") {
+            if !flag(a, &mut it)? {
+                return Err(format!("unknown option {a:?}"));
+            }
+        } else {
+            positionals.push(a.clone());
+        }
+    }
+    if positionals.len() > max {
+        return Err(format!("unexpected argument {:?}", positionals[max]));
+    }
+    Ok(positionals)
 }
 
 fn cmd_query(args: &[String]) -> ExitCode {
@@ -126,58 +160,42 @@ fn cmd_query(args: &[String]) -> ExitCode {
         Ok(v) => v,
         Err(e) => return fail(&e),
     };
-    let mut text: Option<String> = None;
     let mut kinds: Vec<Kind> = Vec::new();
     let mut repo: Option<String> = None;
     let mut limit: usize = 50;
-    let mut positionals: Vec<String> = Vec::new();
-
-    let mut i = 0;
-    while i < rest.len() {
-        let a = &rest[i];
-        match a.as_str() {
-            "--kind" => {
-                i += 1;
-                let Some(v) = rest.get(i) else {
-                    return fail("--kind needs a value");
-                };
-                match Kind::from_str(v) {
-                    Ok(k) => kinds.push(k),
-                    Err(e) => return fail(&e.to_string()),
+    let parsed = split_rest(
+        &rest,
+        |a, it| {
+            match a {
+                "--kind" => {
+                    let v = it.next().ok_or("--kind needs a value")?;
+                    kinds.push(Kind::from_str(v).map_err(|e| e.to_string())?);
                 }
-            }
-            "--repo" => {
-                i += 1;
-                let Some(v) = rest.get(i) else {
-                    return fail("--repo needs a value");
-                };
-                repo = Some(v.clone());
-            }
-            "--limit" => {
-                i += 1;
-                match rest.get(i).and_then(|v| v.parse::<usize>().ok()) {
-                    Some(n) => limit = n,
-                    None => return fail("--limit needs a number"),
+                "--repo" => {
+                    repo = Some(it.next().ok_or("--repo needs a value")?.clone());
                 }
+                "--limit" => {
+                    limit = it
+                        .next()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .ok_or("--limit needs a number")?;
+                }
+                _ => return Ok(false),
             }
-            _ => positionals.push(a.clone()),
-        }
-        i += 1;
-    }
-
-    // First positional is the query text; a second is the data-root.
-    if let Some(t) = positionals.first() {
-        text = Some(t.clone());
-    }
-    if paths.data_root.is_none() {
-        if let Some(root) = positionals.get(1) {
-            paths.data_root = Some(PathBuf::from(root));
-        }
-    }
-
-    let Some(text) = text else {
+            Ok(true)
+        },
+        2,
+    );
+    let positionals = match parsed {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    let Some(text) = positionals.first().cloned() else {
         return fail("query needs <text>");
     };
+    if paths.data_root.is_none() {
+        paths.data_root = positionals.get(1).map(PathBuf::from);
+    }
     let Some(db_path) = paths.db() else {
         return fail("no index path: pass <data-root> or --db");
     };
@@ -226,19 +244,41 @@ fn cmd_reindex(args: &[String]) -> ExitCode {
         Err(e) => return fail(&e),
     };
     let mut full = false;
-    for a in &rest {
-        if a == "--full" {
-            full = true;
-            continue;
+    let parsed = split_rest(
+        &rest,
+        |a, _| {
+            full |= a == "--full";
+            Ok(a == "--full")
+        },
+        1,
+    );
+    match parsed {
+        Ok(p) => {
+            if paths.data_root.is_none() {
+                paths.data_root = p.first().map(PathBuf::from);
+            }
         }
-        if paths.data_root.is_none() && !a.starts_with("--") {
-            paths.data_root = Some(PathBuf::from(a));
-        }
+        Err(e) => return fail(&e),
     }
-    let (Some(db_path), Some(repo_root), Some(recipes_root)) =
-        (paths.db(), paths.repo_root(), paths.recipes_root())
-    else {
-        return fail("no paths: pass <data-root> or --db/--repo-root/--recipes-root");
+    let (repos, recipe_roots) = match paths.topology() {
+        Some(t) => match topology_roots(&t) {
+            Ok(v) => v,
+            Err(e) => return fail(&e),
+        },
+        None => {
+            let (Some(repo_root), Some(recipes_root)) = (paths.repo_root(), paths.recipes_root())
+            else {
+                return fail("no paths: pass <data-root> or --db/--repo-root/--recipes-root");
+            };
+            match repo_dirs(&repo_root) {
+                Ok(r) => (r, vec![recipes_root]),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), vec![recipes_root]),
+                Err(e) => return fail(&format!("read {}: {e}", repo_root.display())),
+            }
+        }
+    };
+    let Some(db_path) = paths.db() else {
+        return fail("no index path: pass <data-root> or --db");
     };
 
     if let Some(parent) = db_path.parent() {
@@ -250,60 +290,86 @@ fn cmd_reindex(args: &[String]) -> ExitCode {
         Ok(c) => c,
         Err(e) => return fail(&format!("open {}: {e}", db_path.display())),
     };
-    // <repo-root> is the parent of per-repo roots. A repo sits at
-    // <root>/<name> when it belongs to no stream and at <root>/<stream>/<name>
-    // when it does, so both depths are reconciled and a streamed repo is named
-    // <stream>/<name> -- two streams each carrying a Base would otherwise
-    // collide under one label, and walking one level found neither.
-    let mut pub_stats = repo_search::SweepStats::default();
-    match repo_dirs(&repo_root) {
-        Ok(entries) => {
-            for (name, path) in entries {
-                let r = if full {
-                    repo_search::reconcile_forced(&db, &name, &path)
-                } else {
-                    repo_search::reconcile(&db, &name, &path)
-                };
-                match r {
-                    Ok(s) => {
-                        pub_stats.indexed += s.indexed;
-                        pub_stats.skipped += s.skipped;
-                        pub_stats.pruned += s.pruned;
-                    }
-                    Err(e) => return fail(&e.to_string()),
-                }
-            }
+    let mut pub_stats = SweepStats::default();
+    for (name, path) in &repos {
+        let r = if full {
+            repo_search::reconcile_forced(&db, name, path)
+        } else {
+            repo_search::reconcile(&db, name, path)
+        };
+        match r {
+            Ok(s) => add(&mut pub_stats, s),
+            Err(e) => return fail(&e.to_string()),
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return fail(&format!("read {}: {e}", repo_root.display())),
     }
-    let sweep = if full {
-        repo_search::sweep_recipes_forced(&db, &recipes_root)
-    } else {
-        repo_search::sweep_recipes(&db, &recipes_root)
-    };
-    let rec_stats = match sweep {
-        Ok(s) => s,
-        Err(e) => return fail(&e.to_string()),
-    };
-    println!(
-        "published: {} indexed, {} skipped, {} pruned",
-        pub_stats.indexed, pub_stats.skipped, pub_stats.pruned
-    );
-    println!(
-        "recipes:   {} indexed, {} skipped, {} pruned",
-        rec_stats.indexed, rec_stats.skipped, rec_stats.pruned
-    );
-    let touched = pub_stats.indexed + pub_stats.skipped + rec_stats.indexed + rec_stats.skipped;
+    let mut rec_stats = SweepStats::default();
+    for root in &recipe_roots {
+        let r = if full {
+            repo_search::sweep_recipes_forced(&db, root)
+        } else {
+            repo_search::sweep_recipes(&db, root)
+        };
+        match r {
+            Ok(s) => add(&mut rec_stats, s),
+            Err(e) => return fail(&e.to_string()),
+        }
+    }
+    for (label, s) in [("published:", pub_stats), ("recipes:  ", rec_stats)] {
+        println!(
+            "{label} {} indexed, {} skipped, {} pruned, {} malformed",
+            s.indexed, s.skipped, s.pruned, s.malformed
+        );
+    }
+    let touched: u64 = [pub_stats, rec_stats]
+        .iter()
+        .map(|s| s.indexed + s.skipped + s.malformed)
+        .sum();
     if touched == 0 {
         eprintln!(
-            "repo-search: no sources under {} or {}",
-            repo_root.display(),
-            recipes_root.display()
+            "repo-search: no sources in {} repos and {} recipe trees",
+            repos.len(),
+            recipe_roots.len()
         );
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn add(total: &mut SweepStats, s: SweepStats) {
+    total.indexed += s.indexed;
+    total.skipped += s.skipped;
+    total.pruned += s.pruned;
+    total.malformed += s.malformed;
+}
+
+/// The dispatcher's (name, root) pairs and recipe trees, read from its
+/// topology.toml so the CLI labels every repo exactly as the dispatcher does.
+fn topology_roots(path: &Path) -> Result<(Vec<(String, PathBuf)>, Vec<PathBuf>), String> {
+    #[derive(Deserialize)]
+    struct Topology {
+        #[serde(default)]
+        stage_repos: Vec<StageRepo>,
+        #[serde(default)]
+        registries: Vec<Registry>,
+    }
+    #[derive(Deserialize)]
+    struct StageRepo {
+        name: String,
+        root: PathBuf,
+    }
+    #[derive(Deserialize)]
+    struct Registry {
+        local_path: PathBuf,
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let t: Topology = toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    Ok((
+        t.stage_repos.into_iter().map(|s| (s.name, s.root)).collect(),
+        t.registries
+            .into_iter()
+            .map(|r| r.local_path.join("recipes"))
+            .collect(),
+    ))
 }
 
 fn cmd_stats(args: &[String]) -> ExitCode {
@@ -311,10 +377,13 @@ fn cmd_stats(args: &[String]) -> ExitCode {
         Ok(v) => v,
         Err(e) => return fail(&e),
     };
-    if paths.data_root.is_none() {
-        if let Some(a) = rest.iter().find(|a| !a.starts_with("--")) {
-            paths.data_root = Some(PathBuf::from(a));
+    match split_rest(&rest, |_, _| Ok(false), 1) {
+        Ok(p) => {
+            if paths.data_root.is_none() {
+                paths.data_root = p.first().map(PathBuf::from);
+            }
         }
+        Err(e) => return fail(&e),
     }
     let Some(db_path) = paths.db() else {
         return fail("no index path: pass <data-root> or --db");
@@ -362,14 +431,11 @@ fn age(indexed_at: i64) -> String {
     }
 }
 
-/// Every repo directory under `root`, as `(name, path)`.
-///
-/// Two depths: a repo in no stream sits at `<root>/<name>`, one in a stream at
-/// `<root>/<stream>/<name>` and is named `<stream>/<name>` so two streams each
-/// carrying a `Base` stay distinct in the index. A directory is a repo if it
-/// carries `metadata/` or `pkgs/` -- a federated mirror has no metadata of its
-/// own -- and anything else is descended into once. `scratch/` is unsigned and
-/// in-flight, and is skipped at both depths.
+/// Every repo directory under `root`, as `(name, path)`: `<root>/<name>`, or
+/// `<root>/<stream>/<name>` named `<stream>-<name>` as the dispatcher's
+/// topology names streamed repos. A directory is a repo if it carries
+/// `metadata/` or `pkgs/` (a federated mirror has no metadata); `scratch/` is
+/// unsigned and in-flight, and skipped at both depths.
 fn repo_dirs(root: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
     fn is_repo(p: &Path) -> bool {
         p.join("metadata").is_dir() || p.join("pkgs").is_dir()
@@ -400,14 +466,11 @@ fn repo_dirs(root: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
             .unwrap_or_default()
             .into_iter()
             .filter(|(_, c)| is_repo(c))
-            .map(|(child, c)| (format!("{name}/{child}"), c))
+            .map(|(child, c)| (format!("{name}-{child}"), c))
             .collect();
         if nested.is_empty() {
-            // Neither a repo nor a stream holding one. Reconcile it anyway:
-            // this root is also pointed at trees that are not the canonical
-            // layout at all (a bare repo directory, a hand-assembled tree),
-            // and the walk has always tolerated those. Contributing nothing
-            // is the honest outcome when there is nothing to find.
+            // Not the canonical layout (a bare or hand-assembled tree): walk it
+            // anyway, as a repo of its own name.
             out.push((name, path));
         } else {
             out.extend(nested);
