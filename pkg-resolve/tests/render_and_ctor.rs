@@ -53,6 +53,15 @@ fn conflict_reason_renders_no_version_matches_detail() {
     assert!(msg.contains("have: 1.0"), "{msg}");
 }
 
+#[test]
+fn an_empty_available_list_renders_as_none() {
+    let reason = pkg_resolve::ConflictReason::NoVersionMatches {
+        available: Vec::new(),
+        constraint: "*".into(),
+    };
+    assert!(reason.to_string().ends_with("have: (none)"), "{reason}");
+}
+
 // Conflict Display, one-party case (error.rs:64): a capability nothing
 // provides is a missing dependency, not a conflict. Naming the requirer as
 // its own blocker ("xrandr/bin requires 'interp:nickle' but xrandr/bin

@@ -113,7 +113,8 @@ impl std::fmt::Display for ConflictReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ConflictReason::NoVersionMatches { available, constraint } => {
-                write!(f, "no available version matches '{}'; have: {}", constraint, available.join(", "))
+                let have = if available.is_empty() { "(none)".to_string() } else { available.join(", ") };
+                write!(f, "no available version matches '{}'; have: {}", constraint, have)
             }
             ConflictReason::ExplicitConflict { conflict_expr } => {
                 write!(f, "explicit conflict: {}", conflict_expr)

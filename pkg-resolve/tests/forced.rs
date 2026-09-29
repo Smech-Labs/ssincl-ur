@@ -178,7 +178,28 @@ fn a_package_the_repo_does_not_have_still_refuses() {
     let repo = RepoIndex::new();
     let resolver = Resolver::from_repo(&repo);
     let err = resolver.resolve_forced(&[install("ghost")]).unwrap_err();
-    assert!(matches!(err, ResolutionError::Conflict(_) | ResolutionError::NotFound(_)), "{err}");
+    assert!(
+        matches!(err, ResolutionError::NoCandidate { ref name, .. } if name == "ghost/bin"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_dependency_on_a_package_no_repo_has_is_dropped() {
+    let mut repo = RepoIndex::new();
+    repo.insert(manifest("app", "bin", "1.0", &[("ghost/lib", "*")], &[], &[], false));
+    let resolver = Resolver::from_repo(&repo);
+    let err = resolver.resolve(&[install("app")]).unwrap_err();
+    let ResolutionError::Conflict(c) = &err else { panic!("expected Conflict, got {err:?}") };
+    assert_eq!(c.requirer, PackageId::new("app", "bin"));
+    assert!(
+        matches!(&c.reason, pkg_resolve::ConflictReason::MissingProvider { missing } if missing == "ghost/lib"),
+        "{c}"
+    );
+
+    let (closure, relaxed) = resolver.resolve_forced(&[install("app")]).unwrap();
+    assert_eq!(ids(&closure.install), ["app/bin"]);
+    assert_eq!(relaxed, vec![err]);
 }
 
 #[test]

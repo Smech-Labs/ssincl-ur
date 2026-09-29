@@ -62,7 +62,7 @@ fn package_spec_exact_builds_eq_constraint() {
 fn hold_blocks_install_to_a_different_version() {
     // foo/main 1.0 is installed and held; user asks for >=2.0. The held
     // version cannot move and the requested constraint cannot be met
-    // without moving it, so HoldViolated wins over NoCandidate.
+    // without moving it, so HoldViolated wins over the upgrade.
     let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
     repo.insert(simple("foo", "bin", "2.0"));

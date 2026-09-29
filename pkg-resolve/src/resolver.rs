@@ -547,6 +547,12 @@ impl<'a> Session<'a> {
         constraint: &VersionConstraint,
     ) -> Result<&'a Manifest, ResolutionError> {
         let candidates = self.repo.map(|r| r.candidates(id)).unwrap_or(&[]);
+        if candidates.is_empty() {
+            return Err(ResolutionError::NoCandidate {
+                name: id.to_string(),
+                constraint: constraint.to_string(),
+            });
+        }
         let best = highest(
             candidates
                 .iter()
@@ -1148,6 +1154,12 @@ fn promote_to_requirer(
             requirer: requirer.clone(),
             requirement: requirement.to_string(),
             ..*c
+        })),
+        ResolutionError::NoCandidate { name, .. } => ResolutionError::Conflict(Box::new(Conflict {
+            requirer: requirer.clone(),
+            requirement: requirement.to_string(),
+            conflicting: requirer.clone(),
+            reason: ConflictReason::MissingProvider { missing: name },
         })),
         other => other,
     }
