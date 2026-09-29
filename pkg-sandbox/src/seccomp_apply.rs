@@ -219,7 +219,6 @@ pub fn apply(layers: &[BpfProgram]) -> std::io::Result<()> {
 /// intentionally hand-maintained: it covers what Minimal+Build need plus
 /// the common names callers reach for via `Custom`. Unknown names are a
 /// hard error rather than a silent allow.
-#[allow(clippy::too_many_lines)]
 fn name_to_nr(name: &str) -> Option<libc::c_long> {
     Some(match name {
         "read" => libc::SYS_read,

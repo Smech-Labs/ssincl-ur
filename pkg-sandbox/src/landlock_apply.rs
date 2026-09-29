@@ -2,9 +2,7 @@
 //!
 //! Split across the fork boundary. `plan()` runs in the parent (allocation
 //! is fine there) and turns `SandboxSpec.fs_allow` into raw landlock flag
-//! values plus NUL-terminated path bytes; the flag values come from the
-//! `landlock` crate so the security-relevant mapping stays audited in one
-//! place. `apply()` runs in the child inside `pre_exec`, after userns setup
+//! values plus NUL-terminated path bytes. `apply()` runs in the child inside `pre_exec`, after userns setup
 //! and pivot_root and before exec, and builds the ruleset with landlock
 //! syscalls only -- no heap allocation, no locks, honoring run.rs's
 //! async-signal-safety invariant. The path fds are opened in the child so
@@ -14,10 +12,11 @@
 //!
 //! Mapping `FsAccess { read, write, execute }` to landlock flags:
 //!
-//! - `read`    -> `AccessFs::from_read(abi)`   (READ_FILE + READ_DIR)
-//! - `write`   -> `AccessFs::from_write(abi)`  (WRITE_FILE + REMOVE_* +
-//!   MAKE_REG + MAKE_DIR + MAKE_SYM + TRUNCATE on V3)
-//! - `execute` -> `AccessFs::Execute`
+//! - `read`    -> EXECUTE + READ_FILE + READ_DIR (execute rides along, so
+//!   a build can run what it compiled into an RW tree)
+//! - `write`   -> every other V3 right: WRITE_FILE, REMOVE_*, MAKE_*,
+//!   REFER, TRUNCATE
+//! - `execute` -> EXECUTE
 //!
 //! ABI is currently fixed at V3 (kernel 6.2+). `check_abi` refuses an older
 //! kernel in the parent with a typed error; in the child, 5.13-6.1 would
@@ -28,12 +27,23 @@
 
 use std::os::unix::ffi::OsStrExt;
 
-use landlock::{ABI, Access, AccessFs, BitFlags};
-
 use crate::{FsAccess, FsRule};
 
-const ABI_TARGET: ABI = ABI::V3;
+const ABI_TARGET: libc::c_long = 3;
 const LANDLOCK_RULE_PATH_BENEATH: libc::c_int = 1;
+
+// include/uapi/linux/landlock.h; bits 0-12 are ABI v1, REFER v2, TRUNCATE v3.
+const ACCESS_FS_EXECUTE: u64 = 1 << 0;
+const ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
+const ACCESS_FS_READ_FILE: u64 = 1 << 2;
+const ACCESS_FS_READ_DIR: u64 = 1 << 3;
+const ACCESS_FS_TRUNCATE: u64 = 1 << 14;
+const ACCESS_FS_ALL_V3: u64 = (1 << 15) - 1;
+
+const ACCESS_READ: u64 = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
+const ACCESS_WRITE: u64 = ACCESS_FS_ALL_V3 & !ACCESS_READ;
+/// Rights valid on a non-directory; the rest make landlock_add_rule EINVAL.
+const ACCESS_FILE: u64 = ACCESS_FS_EXECUTE | ACCESS_FS_WRITE_FILE | ACCESS_FS_READ_FILE | ACCESS_FS_TRUNCATE;
 
 #[repr(C)]
 struct RulesetAttr {
@@ -57,11 +67,6 @@ pub struct PlannedRule {
 /// Everything the child needs to build the ruleset without allocating.
 pub struct LandlockPlan {
     handled: u64,
-    /// Access rights valid on a non-directory. Directory-only rights on a
-    /// regular file make `landlock_add_rule` return EINVAL, so the child
-    /// masks a file rule's access down to this before adding it -- matching
-    /// the landlock crate's ACCESS_FILE reduction.
-    file_mask: u64,
     rules: Vec<PlannedRule>,
 }
 
@@ -69,16 +74,15 @@ pub struct LandlockPlan {
 /// rule per `fs_allow` entry, in order, so a failing index names the path.
 /// `SandboxSpec::validate` has already refused a rule with no access.
 pub fn plan(rules: &[FsRule]) -> LandlockPlan {
-    let handled = AccessFs::from_all(ABI_TARGET).bits();
-    let file_mask = AccessFs::from_file(ABI_TARGET).bits();
-    let mut planned = Vec::new();
-    for rule in rules {
-        let access = build_access(rule.access);
-        let mut path = rule.path.as_os_str().as_bytes().to_vec();
-        path.push(0);
-        planned.push(PlannedRule { path, access: access.bits() });
-    }
-    LandlockPlan { handled, file_mask, rules: planned }
+    let rules = rules
+        .iter()
+        .map(|rule| {
+            let mut path = rule.path.as_os_str().as_bytes().to_vec();
+            path.push(0);
+            PlannedRule { path, access: build_access(rule.access) }
+        })
+        .collect();
+    LandlockPlan { handled: ACCESS_FS_ALL_V3, rules }
 }
 
 /// The running kernel's landlock ABI must be at least ABI_TARGET. Checked
@@ -97,7 +101,7 @@ pub fn check_abi() -> Result<(), crate::Error> {
         let e = std::io::Error::last_os_error();
         return Err(crate::Error::LandlockUnsupported(format!("landlock is not available: {e}")));
     }
-    if abi < 3 {
+    if abi < ABI_TARGET {
         return Err(crate::Error::LandlockUnsupported(format!("this kernel offers ABI v{abi}")));
     }
     Ok(())
@@ -140,7 +144,7 @@ pub fn apply(plan: &LandlockPlan, failed_rule: &mut u32) -> std::io::Result<()> 
         }
         let mut access = rule.access;
         if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
-            access &= plan.file_mask;
+            access &= ACCESS_FILE;
         }
         if access == 0 {
             unsafe { libc::close(parent_fd) };
@@ -181,16 +185,33 @@ pub fn apply(plan: &LandlockPlan, failed_rule: &mut u32) -> std::io::Result<()> 
     }
 }
 
-fn build_access(access: FsAccess) -> BitFlags<AccessFs> {
-    let mut flags: BitFlags<AccessFs> = BitFlags::empty();
+fn build_access(access: FsAccess) -> u64 {
+    let mut flags = 0;
     if access.read {
-        flags |= AccessFs::from_read(ABI_TARGET);
+        flags |= ACCESS_READ;
     }
     if access.write {
-        flags |= AccessFs::from_write(ABI_TARGET);
+        flags |= ACCESS_WRITE;
     }
     if access.execute {
-        flags |= BitFlags::from(AccessFs::Execute);
+        flags |= ACCESS_FS_EXECUTE;
     }
     flags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The masks the landlock crate (0.4.4, ABI::V3) produced before these
+    // constants replaced it.
+    #[test]
+    fn access_masks_match_what_the_landlock_crate_gave() {
+        assert_eq!(ACCESS_FS_ALL_V3, 0x7fff);
+        assert_eq!(ACCESS_READ, 0xd);
+        assert_eq!(ACCESS_WRITE, 0x7ff2);
+        assert_eq!(ACCESS_FILE, 0x4007);
+        assert_eq!(build_access(FsAccess::RX), 0xd);
+        assert_eq!(build_access(FsAccess::RWX), 0x7fff);
+    }
 }

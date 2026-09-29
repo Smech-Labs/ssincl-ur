@@ -18,10 +18,6 @@ serde = ["dep:serde"]
 [dependencies]
 thiserror = { workspace = true }
 libc = { workspace = true }
-landlock = { workspace = true }
 seccompiler = { workspace = true }
 tempfile = { workspace = true }
 serde = { workspace = true, optional = true }
-
-[dev-dependencies]
-tempfile = { workspace = true }
