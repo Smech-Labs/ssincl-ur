@@ -564,11 +564,17 @@ mod tests {
         assert_eq!(reclaim_installed(tmp.path()), (0, 0));
     }
 
-    // An unreadable or absent state root must not panic the tail of a
-    // successful upgrade.
     #[test]
     fn reclaiming_without_a_state_root_is_a_noop() {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(reclaim_installed(&tmp.path().join("nope")), (0, 0));
+    }
+
+    #[test]
+    fn reclaiming_from_an_unreadable_state_is_a_noop() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("installed"), b"not a directory").unwrap();
+        assert!(pkg_state::open_readonly(tmp.path()).is_err(), "the error branch is not reached");
+        assert_eq!(reclaim_installed(tmp.path()), (0, 0));
     }
 }

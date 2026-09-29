@@ -51,13 +51,18 @@ pub fn run(ctx: &Ctx, args: TriggersRunArgs) -> Result<(), Error> {
 /// a bare run.
 ///
 /// Best-effort by design: a system with no state DB yet (a rescue shell,
-/// a half-built image) should still be able to regenerate its caches, so
-/// a state error degrades to "no paths" -- the unparameterized rules,
-/// which is all such a system has, still run.
+/// a half-built image) opens as empty and still regenerates its caches. A
+/// state that cannot be read degrades the same way, but says so.
 fn installed_paths(ctx: &Ctx) -> Vec<PathBuf> {
-    let Ok(state) = pkg_state::open_readonly(&ctx.state_root) else {
-        verbose::log(1, "no package state; parameterized rules have nothing to name");
-        return Vec::new();
+    let state = match pkg_state::open_readonly(&ctx.state_root) {
+        Ok(state) => state,
+        Err(e) => {
+            eprintln!(
+                "warning: cannot read installed state ({e}); parameterized trigger rules \
+                 have nothing to act on"
+            );
+            return Vec::new();
+        }
     };
     let paths: Vec<PathBuf> = state
         .list()
@@ -181,14 +186,61 @@ mod tests {
         }
     }
 
-    // A rescue shell or a half-built image has no state DB, and still
-    // wants its caches regenerated. The parameterized rules have nothing
-    // to name, the rest run.
     #[test]
-    fn installed_paths_degrades_to_empty_without_a_state_db() {
+    fn a_missing_state_root_offers_no_paths() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = ctx_for(&tmp.path().join("nonexistent"));
         assert!(installed_paths(&ctx).is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_state_degrades_to_no_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("installed"), b"not a directory").unwrap();
+        assert!(pkg_state::open_readonly(tmp.path()).is_err(), "the error branch is not reached");
+        assert!(installed_paths(&ctx_for(tmp.path())).is_empty());
+    }
+
+    #[test]
+    fn installed_paths_offers_every_installed_file() {
+        use pkg_format::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let schema = "/usr/share/glib-2.0/schemas/x.gschema.xml";
+        let mut state = pkg_state::open(tmp.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: "x".into(),
+                subpkg: "data".into(),
+                version: "1".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "00".repeat(32), size: 0 },
+            deps: Default::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: License { spdx: "MIT".into(), files: Vec::new() },
+            files: vec![FileEntry::Regular(RegularFile {
+                path: schema.into(),
+                mode: 0o644,
+                sha256: "00".repeat(32),
+                size: 0,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            })],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        })
+        .unwrap();
+        tx.commit().unwrap();
+        drop(state);
+        assert_eq!(installed_paths(&ctx_for(tmp.path())), [PathBuf::from(schema)]);
     }
 
     #[test]
