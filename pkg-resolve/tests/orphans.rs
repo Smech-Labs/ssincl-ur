@@ -9,7 +9,8 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{manifest, simple};
-use pkg_resolve::{Resolver, Selected, StateView};
+use pkg_format::{Capability, Manifest, ProvideAttrs};
+use pkg_resolve::{Goal, ResolutionError, ResolveMode, Resolver, Selected, StateView};
 
 fn keep(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|s| s.to_string()).collect()
@@ -125,4 +126,54 @@ fn resolver_without_state_has_no_orphans() {
     let repo = RepoIndex::new();
     let resolver = Resolver::from_repo(&repo);
     assert!(resolver.orphans(&keep(&["anything"])).unwrap().is_empty());
+}
+
+// Review 2026-09-28 F-3: what orphans() finds, a Remove of it accepts.
+
+fn with_edge(mut tool: Manifest, mut provider: Manifest, cap: Capability) -> [Manifest; 2] {
+    tool.deps.requires.insert(cap.clone(), String::new());
+    provider.deps.provides.insert(cap, ProvideAttrs::default());
+    [tool, provider]
+}
+
+fn remove_orphans(state: &StateView, mode: ResolveMode) -> Result<Vec<Selected>, ResolutionError> {
+    let resolver = Resolver::from_state(state).with_mode(mode);
+    let orphans = resolver.orphans(&keep(&["tool"]))?;
+    let goals: Vec<Goal> = orphans.iter().map(|o| Goal::Remove(o.id.clone())).collect();
+    Ok(resolver.resolve(&goals)?.remove)
+}
+
+#[test]
+fn a_pkgconfig_edge_does_not_block_removing_the_orphan_it_points_at() {
+    let state = StateView::from_manifests(with_edge(
+        simple("tool", "bin", "1"),
+        simple("foo", "dev", "1"),
+        Capability::pkgconfig("foo"),
+    ));
+    let removed = remove_orphans(&state, ResolveMode::Install).unwrap();
+    assert_eq!(orphan_nvrs(&removed), vec!["foo/dev"]);
+}
+
+#[test]
+fn a_rust_tools_rustlib_edge_does_not_block_removing_its_crate() {
+    let state = StateView::from_manifests(with_edge(
+        simple("tool", "bin", "1"),
+        simple("rust-foo", "lib", "1"),
+        Capability::rustlib("foo"),
+    ));
+    let removed = remove_orphans(&state, ResolveMode::Build).unwrap();
+    assert_eq!(orphan_nvrs(&removed), vec!["rust-foo/lib"]);
+}
+
+#[test]
+fn a_runtime_soname_edge_still_blocks_the_remove() {
+    let state = StateView::from_manifests(with_edge(
+        simple("tool", "bin", "1"),
+        simple("foo", "lib", "1"),
+        Capability::soname("libfoo.so.1"),
+    ));
+    let err = Resolver::from_state(&state)
+        .resolve(&[Goal::Remove(pkg_resolve::PackageId::new("foo", "lib"))])
+        .unwrap_err();
+    assert!(matches!(err, ResolutionError::DependentBlocksRemoval { .. }), "{err:?}");
 }

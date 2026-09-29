@@ -567,28 +567,21 @@ impl<'a> Session<'a> {
         })))
     }
 
+    /// Whether this mode follows `key` out of `m` at all. A `rustlib:`
+    /// require on a manifest that provides no `rustlib:` is build
+    /// provenance on a statically linked tool; see [`provides_rustlib`].
+    fn walks_require(&self, m: &Manifest, key: &Capability) -> bool {
+        let ns = key.namespace.as_str();
+        if is_build_provenance_ns(ns) && !self.mode.honors_build_provenance(ns) {
+            return false;
+        }
+        ns != "rustlib" || provides_rustlib(m)
+    }
+
     fn enqueue_requires(&mut self, m: &Manifest) {
         let requirer = PackageId::from_manifest(m);
         for (key, constraint) in &m.deps.requires {
-            // Build-provenance requires (rustlib:, pkgconfig:) drive a compile
-            // sysroot, never the shipped result, and each build context honors
-            // a different subset: Install honors none; Build (the buildroot
-            // runtime-requires closure) honors rustlib but NOT pkgconfig -- a
-            // leaked `pkgconfig:` require from an injected tool (elfutils/dev ->
-            // pkgconfig:liblzma) would wedge every build; SysBuild (the `-sys`
-            // crate sysroot pass) honors both. A non-build-provenance require
-            // (soname:, interp:, package) is always walked.
-            let ns = key.namespace.as_str();
-            if is_build_provenance_ns(ns) && !self.mode.honors_build_provenance(ns) {
-                continue;
-            }
-            // A `rustlib:` require on a package that provides no `rustlib:`
-            // capability is build provenance on a statically-linked binary (a
-            // Rust tool), not a crate-lib link edge. Skip it even when the mode
-            // honors rustlib: forcing the tool's exact build-time crate abis
-            // into a consumer's buildroot is unsatisfiable under a differently-
-            // versioned overlay crate. See [`provides_rustlib`].
-            if ns == "rustlib" && !provides_rustlib(m) {
+            if !self.walks_require(m, key) {
                 continue;
             }
             self.queue.push_back(DepWork {
@@ -887,6 +880,9 @@ impl<'a> Session<'a> {
         let remaining = ProviderIndex::new(&final_set, &interp_keys);
         for m in &final_set {
             for (key, constraint_str) in &m.deps.requires {
+                if !self.walks_require(m, key) {
+                    continue;
+                }
                 let constraint = VersionConstraint::parse(constraint_str)?;
                 // A require nothing departing satisfied was either never
                 // satisfied or still is; neither is this closure's doing.
