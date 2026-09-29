@@ -170,8 +170,8 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<Output, Error> {
         SharedBuf(Arc::clone(&stdout_arc)),
         SharedBuf(Arc::clone(&stderr_arc)),
     )?;
-    let stdout = take_shared_buf(stdout_arc)?;
-    let stderr = take_shared_buf(stderr_arc)?;
+    let stdout = take_shared_buf(&stdout_arc);
+    let stderr = take_shared_buf(&stderr_arc);
     Ok(Output { status, stdout, stderr })
 }
 
@@ -255,8 +255,8 @@ where
         needs_helpers.then(|| MULTI_RANGE_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
     let mut parent_child_ends: Vec<OwnedFd> = Vec::new();
     let (idmap, helper_handle) = if needs_helpers {
-        let (pid_rd, pid_wr) = create_pipe()?;
-        let (proceed_rd, proceed_wr) = create_pipe()?;
+        let (pid_rd, pid_wr) = create_pipe().map_err(Error::IdmapSyncPipe)?;
+        let (proceed_rd, proceed_wr) = create_pipe().map_err(Error::IdmapSyncPipe)?;
         // The fork hands the child a copy of *both* ends of both pipes. Its
         // own copy of proceed_wr would keep the proceed pipe from ever
         // reaching EOF -- the child would be holding open the end it is
@@ -288,8 +288,10 @@ where
         };
         (idmap, None)
     };
+    let (pid1_rd, pid1_wr) = create_pipe().map_err(Error::Spawn)?;
     let setup = ChildSetup {
         idmap,
+        pid1_wr: pid1_wr.as_raw_fd(),
         net: spec.net,
         hostname: spec.hostname.as_ref().map(|h| h.as_bytes().to_vec()),
         mounts,
@@ -304,6 +306,7 @@ where
 
     let spawn_result = std_cmd.spawn();
     drop(parent_child_ends);
+    drop(pid1_wr);
     // The helper may still be blocked on a pipe whether spawn succeeded or
     // failed, so always join it before deciding which error to report.
     let helper_fail = match helper_handle.map(|h| h.join()) {
@@ -328,6 +331,7 @@ where
     }
     drop(_multi_range_guard);
     let mut child = spawn_result.map_err(Error::Spawn)?;
+    let pid1 = open_pid1(pid1_rd, child.id() as libc::pid_t);
 
     // Drain stdout and stderr in dedicated threads. If the child writes
     // more than the pipe buffer (~64 KiB on Linux) and we only read at the
@@ -345,37 +349,39 @@ where
         .map(|r| spawn_pipe_drainer(r, stderr_sink));
 
     // `child` is the supervisor (a process-group leader via setpgid in
-    // pre_exec); the payload runs as PID 1 of a PID namespace nested under it
-    // and inherits that group. Signaling the negative pid reaches both, and
-    // killing PID 1 makes the kernel reap the entire namespace -- so a
-    // descendant that detached with setsid can no longer outlive the kill.
+    // pre_exec); the payload runs as PID 1 of a PID namespace nested under
+    // it. Killing PID 1 makes the kernel reap the entire namespace. PID 1 can
+    // leave the group (setsid) and clear its parent-death signal, so it is
+    // killed through its pidfd; the group kill covers the supervisor.
     let pgid = child.id() as libc::pid_t;
+    let kill_all = || unsafe {
+        if let Some(fd) = &pid1 {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd.as_raw_fd(),
+                libc::SIGKILL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            );
+        }
+        libc::kill(-pgid, libc::SIGKILL);
+    };
     let start = Instant::now();
     let (status, timed_out) = loop {
         if let Some(status) = child.try_wait().map_err(Error::Wait)? {
             break (status, false);
         }
         if start.elapsed() >= spec.timeout {
-            // Kill the whole group, not just the leader: a test harness
-            // (perl's runtests, less's lesstest) spawns children that would
-            // otherwise survive and keep the output pipe open.
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
+            kill_all();
             let status = child.wait().map_err(Error::Wait)?;
             break (status, true);
         }
         thread::sleep(Duration::from_millis(20));
     };
 
-    // Belt-and-suspenders sweep of the group after the supervisor is reaped.
-    // Normally redundant now: the supervisor only exits once PID 1 (and thus
-    // the whole namespace) is gone. Kept as a cheap backstop against the tiny
-    // fork/prctl window where a supervisor could die before PID 1 armed its
-    // parent-death signal.
-    unsafe {
-        libc::kill(-pgid, libc::SIGKILL);
-    }
+    // Normally redundant: the supervisor only exits once PID 1 is gone. A
+    // supervisor killed from outside can leave PID 1 behind, though.
+    kill_all();
 
     // Bounded drain: with the namespace torn down the pipe write-ends close
     // and the drainers see EOF promptly. The PID namespace guarantees no
@@ -410,11 +416,10 @@ impl Write for SharedBuf {
     }
 }
 
-fn take_shared_buf(arc: Arc<Mutex<Vec<u8>>>) -> Result<Vec<u8>, Error> {
-    Arc::try_unwrap(arc)
-        .map_err(|_| Error::Wait(std::io::Error::other("output drainer still holds buffer")))?
-        .into_inner()
-        .map_err(|_| Error::Wait(std::io::Error::other("output buffer mutex poisoned")))
+/// A drainer abandoned after DRAIN_GRACE still holds its clone of the
+/// buffer, so take the bytes rather than demand sole ownership.
+fn take_shared_buf(buf: &Mutex<Vec<u8>>) -> Vec<u8> {
+    std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 fn spawn_pipe_drainer<R, W>(mut reader: R, mut sink: W) -> thread::JoinHandle<()>
@@ -856,7 +861,7 @@ unsafe fn apply_uts_hostname(hostname: Option<&[u8]>) -> std::io::Result<()> {
 /// reap the entire namespace, so a `setsid`-detached descendant (e.g. a
 /// `meson test` child launched with start_new_session) can no longer outlive
 /// the group kill the way it did when the process group was the only boundary.
-unsafe fn enter_pid_namespace() -> std::io::Result<()> {
+unsafe fn enter_pid_namespace(pid1_report: libc::c_int) -> std::io::Result<()> {
     unsafe {
         if libc::unshare(libc::CLONE_NEWPID) != 0 {
             return Err(std::io::Error::last_os_error());
@@ -873,7 +878,7 @@ unsafe fn enter_pid_namespace() -> std::io::Result<()> {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
             return Ok(());
         }
-        supervise_pid1_and_exit(pid);
+        supervise_pid1_and_exit(pid, pid1_report);
     }
 }
 
@@ -882,8 +887,10 @@ unsafe fn enter_pid_namespace() -> std::io::Result<()> {
 /// outcome (a killing signal is re-raised; otherwise the exit code is
 /// propagated). Never returns. Async-signal-safe: only libc syscalls, no
 /// allocations.
-unsafe fn supervise_pid1_and_exit(pid1: libc::pid_t) -> ! {
+unsafe fn supervise_pid1_and_exit(pid1: libc::pid_t, pid1_report: libc::c_int) -> ! {
     unsafe {
+        // The launcher kills PID 1 by pidfd on timeout; it needs the host pid.
+        let _ = write_all_fd(pid1_report, &pid1.to_ne_bytes());
         // Release every fd we inherited from std's spawn machinery. Crucially
         // this drops our copy of std's CLOEXEC exec-status pipe: the launcher
         // blocks in spawn() until that pipe reports EOF, which normally
@@ -936,6 +943,8 @@ enum Idmap {
 /// so the child only issues syscalls over these buffers.
 struct ChildSetup {
     idmap: Idmap,
+    /// The supervisor reports PID 1's host pid here (see `open_pid1`).
+    pid1_wr: libc::c_int,
     net: NetMode,
     /// Raw bytes, no NUL: sethostname takes an explicit length.
     hostname: Option<Vec<u8>>,
@@ -1004,7 +1013,7 @@ unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
         }
         // The payload becomes PID 1, so killing PID 1 reaps the whole
         // namespace. Only PID 1 returns from here; the supervisor never does.
-        enter_pid_namespace()?;
+        enter_pid_namespace(c.pid1_wr)?;
 
         // Always a private mount ns, even with no binds and no pivot: /proc
         // has to be remounted to reflect the PID namespace just entered.
@@ -1108,13 +1117,43 @@ unsafe fn write_all_fd(fd: i32, data: &[u8]) -> std::io::Result<()> {
 /// CLOEXEC pipe (`pipe2(O_CLOEXEC)`). Returns `(read_fd, write_fd)`.
 /// CLOEXEC means the child's copies are closed automatically on
 /// `exec`; pre_exec uses them before exec runs.
-fn create_pipe() -> Result<(OwnedFd, OwnedFd), Error> {
+fn create_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
     let mut fds: [libc::c_int; 2] = [-1, -1];
     let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
     if r != 0 {
-        return Err(Error::IdmapSyncPipe(std::io::Error::last_os_error()));
+        return Err(std::io::Error::last_os_error());
     }
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+/// A pidfd for the namespace's PID 1, from the host pid the supervisor
+/// reports right after its fork. `None` if no pid arrives or PID 1 is
+/// already gone; the group kill is then all there is, as before.
+fn open_pid1(rd: OwnedFd, supervisor: libc::pid_t) -> Option<OwnedFd> {
+    let mut pfd = libc::pollfd { fd: rd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    if unsafe { libc::poll(&mut pfd, 1, 1000) } != 1 {
+        return None;
+    }
+    let mut buf = [0u8; 4];
+    let n = unsafe { libc::read(rd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+    if n != 4 {
+        return None;
+    }
+    let pid = libc::pid_t::from_ne_bytes(buf);
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return None;
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+    // A reaped PID 1's number can be reused before pidfd_open; the pidfd
+    // pins whoever holds it now, so confirm that is still our PID 1.
+    (parent_pid(pid) == Some(supervisor)).then_some(fd)
+}
+
+fn parent_pid(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields = &stat[stat.rfind(')')? + 1..];
+    fields.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// Why the idmap helper thread gave up. `NoPid` is EOF before the child
@@ -1451,5 +1490,19 @@ mod helper_tests {
         let reader = InterruptOnce { interrupted: false, data: b"after-eintr" };
         spawn_pipe_drainer(reader, SharedBuf(Arc::clone(&buf))).join().unwrap();
         assert_eq!(*buf.lock().unwrap(), b"after-eintr");
+    }
+
+    #[test]
+    fn output_is_taken_even_while_an_abandoned_drainer_holds_the_buffer() {
+        let buf = Arc::new(Mutex::new(b"captured".to_vec()));
+        let drainer_copy = Arc::clone(&buf);
+        assert_eq!(take_shared_buf(&buf), b"captured");
+        drop(drainer_copy);
+    }
+
+    #[test]
+    fn parent_pid_matches_getppid() {
+        let me = unsafe { libc::getpid() };
+        assert_eq!(parent_pid(me), Some(unsafe { libc::getppid() }));
     }
 }

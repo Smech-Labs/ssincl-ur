@@ -33,6 +33,29 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
 
+    // Leave both teardown links a PID 1 has: the launcher's process group
+    // (setsid) and the parent-death signal. Then keep writing to the named
+    // file so the test can see whether anything is still running.
+    if syscall == "detach" {
+        let Some(path) = std::env::args().nth(2) else {
+            let _ = writeln!(std::io::stderr(), "usage: sandbox-syscall-probe detach <file>");
+            return std::process::ExitCode::from(2);
+        };
+        unsafe {
+            libc::setsid();
+            libc::prctl(libc::PR_SET_PDEATHSIG, 0);
+        }
+        println!("detached");
+        let _ = std::io::stdout().flush();
+        for _ in 0..15 {
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(&path) {
+                let _ = writeln!(f, "alive");
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+
     let nr: libc::c_long = match syscall.as_str() {
         "kexec_load" => libc::SYS_kexec_load,
         "reboot" => libc::SYS_reboot,

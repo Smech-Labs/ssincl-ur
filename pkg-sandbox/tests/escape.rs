@@ -284,6 +284,33 @@ fn setsid_detached_descendant_dies_when_pid1_exits() {
 }
 
 #[cfg(target_arch = "x86_64")]
+#[test]
+fn a_pid1_that_leaves_the_group_and_clears_pdeathsig_still_dies_at_timeout() {
+    // The timeout kill reached PID 1 only through the process group and
+    // PR_SET_PDEATHSIG, and a payload may undo both: setsid is allowed in
+    // Build and prctl is unfiltered. It then kept writing into the host
+    // tree after the launcher returned.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe).parent().unwrap();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let alive = dir.path().join("alive");
+    let mut spec = build_spec();
+    spec.timeout = Duration::from_secs(2);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let cmd = Command::new(probe).arg("detach").arg(alive.to_str().unwrap());
+    let o = spawn_command(spec, cmd).expect("a timed-out run must still return its status");
+    assert!(String::from_utf8_lossy(&o.stdout).contains("detached"), "{o:?}");
+    assert!(o.status.timed_out, "{o:?}");
+
+    let len = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let before = len(&alive);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(len(&alive), before, "the detached PID 1 outlived the launcher");
+}
+
+#[cfg(target_arch = "x86_64")]
 fn probe_dangerous_syscall_must_die(name: &str) {
     if !common::userns_available() {
         eprintln!("skipping {name}: unprivileged userns not available");
