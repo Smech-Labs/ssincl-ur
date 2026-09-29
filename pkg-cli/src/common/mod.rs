@@ -235,10 +235,10 @@ pub fn current_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoI
 ///
 /// - `ctx.repo_url = Some(url)` + `ctx.tuf_root = Some(path)`
 ///   -> TUF discovery. Loads the root from `path`, builds a
-///   [`pkg_fetch_blob::TufClient`], calls [`TufClient::refresh`],
+///   [`pkg_fetch_blob::TufClient`], calls [`TufClient::refresh`](pkg_fetch_blob::TufClient::refresh),
 ///   walks every `pkgs/<...>/pkg-meta` target key, fetches +
 ///   verifies each, parses with `pkg_format::parse`, and inserts
-///   into a fresh [`RepoIndex`].
+///   into a fresh [`RepoIndex`](pkg_resolve::RepoIndex).
 ///
 /// - `ctx.repo_url = Some(url)` + `ctx.tuf_root = None`
 ///   -> [`Error::InvalidArg`]. `--repo-url` for blob fetches is
@@ -250,7 +250,7 @@ pub fn current_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoI
 ///   -> [`Error::InvalidArg`]. A trust anchor with no remote
 ///   to anchor against is a misconfiguration.
 ///
-/// - both `None` -> local FS via [`repo::load(&ctx.repo_dir)`].
+/// - both `None` -> local FS via `repo::load(&ctx.repo_dir)`.
 ///   Same behaviour as the pre-TUF slice.
 pub fn repo_index_for(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
     repo_index_inner(ctx, facet)
@@ -1022,29 +1022,9 @@ fn remote_pins_bytes(url: &str, root_path: &std::path::Path) -> Result<Option<Ve
     Ok(remote_pins_cached(url, root_path, None)?.map(|(b, _)| b))
 }
 
-/// One TUF client per (repo URL, trust root) for the life of the process.
-///
-/// A client pins the snapshot it first verified, so sharing one across a
-/// command's reads is what makes them coherent: the repo column, the consume
-/// edge and the set overlay all describe the same instant, and a repo that
-/// rolls mid-command cannot have two of its snapshots mixed. It is also what
-/// makes the memo pay -- a listing reads four targets per repo, and building a
-/// client each time meant four timestamp fetches.
-///
-/// Keyed on the root PATH as well as the URL: the trust anchor is half of a
-/// client's identity, and one URL configured under two roots must not share a
-/// snapshot. Process-wide is exactly one command, which is the intended
-/// lifetime of a snapshot.
-/// The repo's `archive.json` view, once per (url, root) per process.
-///
-/// It is a single hash-pinned target, but a large one -- 7.9 MiB for Common --
-/// and the paths that need it ask repeatedly: an explicit-version install
-/// The current set for one repo, memoized per process.
-///
-/// `FullManifests` asks for a target per selected package, about three times
-/// each, and current.json is 4.2 MiB against Common -- so resolving it per
-/// call would re-fetch megabytes per package. Same keying and lifetime as
-/// [`tuf_archive`], for the same reason.
+/// The current set for one repo, memoized per process: `FullManifests` asks
+/// for a target per selected package, and current.json is megabytes. Same
+/// keying and lifetime as [`tuf_client`].
 pub(crate) fn tuf_current(
     url: &str,
     root_path: &std::path::Path,
@@ -1069,8 +1049,8 @@ pub(crate) fn tuf_current(
     Ok(current)
 }
 
-/// resolves against it and then goes back for each selected manifest. Same
-/// keying and same lifetime rationale as [`tuf_client`].
+/// The repo's `archive.json` view, once per (url, root) per process: a large
+/// target the explicit-version paths ask for once per selected manifest.
 fn tuf_archive(
     url: &str,
     root_path: &std::path::Path,
@@ -1099,7 +1079,7 @@ fn tuf_archive(
 /// Drop the per-process client registry, so the next read walks the chain
 /// again and sees whatever the repo has published since.
 ///
-/// A client is deliberately one snapshot ([`tuf_client`]), which is right for
+/// A client is deliberately one snapshot (`tuf_client`), which is right for
 /// a command and wrong for a process that outlives one. Nothing in the CLI
 /// needs this -- one invocation is one command -- but a test that plays
 /// several commands against one server does.
@@ -1142,6 +1122,12 @@ type Archives = std::collections::BTreeMap<
 >;
 static ARCHIVES: std::sync::OnceLock<std::sync::Mutex<Archives>> = std::sync::OnceLock::new();
 
+/// One TUF client per (repo URL, trust root) for the life of the process.
+///
+/// A client pins the snapshot it first verified, so sharing one across a
+/// command's reads keeps them coherent: the repo column, the consume edge and
+/// the set overlay all describe the same instant. Keyed on the root path as
+/// well as the URL, since one URL under two roots must not share a snapshot.
 fn tuf_client(
     url: &str,
     root_path: &std::path::Path,
@@ -1281,7 +1267,7 @@ fn remote_pins_cached(
 /// what to install. Those reads had no business failing a query about local
 /// state because a network fetch failed, and an unreachable repo was being
 /// treated worse than a repo that was never configured. It never covers a
-/// verification failure; see [`unreachable`].
+/// verification failure; see [`unreachable()`].
 fn remote_metadata_cached(
     url: &str,
     root_path: &std::path::Path,
@@ -1508,7 +1494,7 @@ fn archived_of(
     Ok(out)
 }
 
-/// Build the [`RepoIndex`] for a single remote TUF repo -- verbatim the logic
+/// Build the [`RepoIndex`](pkg_resolve::RepoIndex) for a single remote TUF repo -- verbatim the logic
 /// the single-`--repo-url` path has always run.
 fn remote_index_one(
     label: &str,

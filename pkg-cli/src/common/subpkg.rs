@@ -139,7 +139,7 @@ pub fn expand_repo(
 /// installed subpkg of it, unfiltered: removing or querying a package covers
 /// the debug and dev subpkgs an earlier install pulled in.
 ///
-/// The error is the bare "<what> is not installed" sentence; callers pick the
+/// The error is the bare `"<what> is not installed"` sentence; callers pick the
 /// [`Error`] variant and append whatever their command wants to say about it.
 pub fn expand_installed(
     installed: &BTreeSet<PackageId>,
@@ -175,7 +175,7 @@ fn no_package_msg(name: &str, repos: &[String]) -> String {
 
 /// Install goals for `specs`, each `name`, `name/subpkg`, or either with
 /// `=version` appended. A bare name contributes one goal per runtime subpkg.
-/// `repos` labels the searched repos for a not-found error (see [`repo_labels`]).
+/// `repos` labels the searched repos for a not-found error (see [`repo_labels`](crate::common::repo_labels)).
 pub fn expand_goals(
     idx: &RepoIndex,
     specs: &[String],

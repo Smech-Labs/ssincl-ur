@@ -152,7 +152,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     )
 }
 
-/// Stage every payload the plan will extract, [`FETCH_STREAMS`] at a time,
+/// Stage every payload the plan will extract, [`FETCH_STREAMS`](super::stage_update::FETCH_STREAMS) at a time,
 /// and hand back a store that reads them off disk.
 ///
 /// `Ok(None)` when there is nothing worth doing -- a plan with one fetch or

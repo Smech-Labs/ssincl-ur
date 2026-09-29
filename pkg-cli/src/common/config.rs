@@ -1,9 +1,8 @@
 //! `/etc/pkg.toml` -- system-wide client configuration.
 //!
-//! Two tables so far: `[install] include_subpkgs`, the extra subpackages
-//! pulled in on top of a bare name's runtime content for every install (and,
-//! once groups land, every group member), and `[license]`, the licenses this
-//! machine accepts. A missing file is an empty config, the same lenient
+//! Top-level `confirm`, `[install] include_subpkgs` (extra subpackages added
+//! to every bare-name and set-member install) and `[license]` (the licenses
+//! this machine accepts). A missing file is an empty config, the same lenient
 //! treatment as `repos.d`.
 
 use std::path::Path;

@@ -62,7 +62,7 @@ fn resolve_closure(
 ///
 /// So resolve against cheap heads (one 3.1 MiB target for the whole chain),
 /// then fetch whole manifests for the closure alone -- the same shape
-/// `install` has always used via [`FullManifests`], and through the same
+/// `install` has always used via [`FullManifests`](crate::common::full_manifests::FullManifests), and through the same
 /// content-addressed target cache.
 ///
 /// Safe because the composer only ever looks a closure member up:

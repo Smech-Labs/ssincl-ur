@@ -70,22 +70,9 @@ impl DepGraph {
         DepGraph { providers, requires }
     }
 
-    /// Everything reachable from `seed`, `seed` included.
-    ///
-    /// Version ranges on the require are ignored and every installed provider
-    /// of a capability is followed. The resolver picks one provider; this
-    /// picks all of them, which can only over-credit a root -- and
-    /// over-crediting hides a row that something on this machine really does
-    /// need, where under-crediting would report a needed library as
-    /// unexplained. On an installed set the two agree anyway: a capability
-    /// with two live providers is the rare case, not the shape.
     /// The direct edges out of `id`: every package providing a capability it
-    /// requires, deduplicated, `id` itself dropped.
-    ///
-    /// The single-hop form of [`reachable`](Self::reachable), and it follows
-    /// every provider for the same reason. A self-edge is real in the graph
-    /// -- a package can require a capability it also provides -- and means
-    /// nothing to a consumer asking what this package depends on.
+    /// requires, deduplicated, `id` itself dropped. The single-hop form of
+    /// [`reachable`](Self::reachable), following every provider the same way.
     pub fn edges(&self, id: &PackageId) -> BTreeSet<PackageId> {
         let mut out = BTreeSet::new();
         for cap in self.requires.get(id).into_iter().flatten() {
@@ -98,6 +85,10 @@ impl DepGraph {
         out
     }
 
+    /// Everything reachable from `seed`, `seed` included. Version ranges are
+    /// ignored and every installed provider of a capability is followed: that
+    /// can only over-credit a root, where under-crediting would report a
+    /// needed library as unexplained.
     pub fn reachable(&self, seed: &BTreeSet<PackageId>) -> BTreeSet<PackageId> {
         let mut seen = seed.clone();
         let mut queue: Vec<PackageId> = seed.iter().cloned().collect();

@@ -131,7 +131,7 @@ pub fn touch_target(path: &Path, modified: Option<std::time::SystemTime>) {
 }
 
 /// Drop target-cache entries untouched for longer than [`TARGET_TTL`], at
-/// most once per [`TARGET_PRUNE_EVERY`]. Returns `(entries, bytes)` when a
+/// most once per `TARGET_PRUNE_EVERY`. Returns `(entries, bytes)` when a
 /// sweep actually ran.
 ///
 /// Rate-limited through a stamp file rather than a timer or a separate
@@ -159,7 +159,7 @@ pub fn prune_targets_if_due(dir: &Path) -> Option<(usize, u64)> {
 }
 
 /// Drop metadata-cache entries untouched for longer than [`TARGET_TTL`], at
-/// most once per [`TARGET_PRUNE_EVERY`]. Returns `(entries, bytes)` when a
+/// most once per `TARGET_PRUNE_EVERY`. Returns `(entries, bytes)` when a
 /// sweep actually ran.
 ///
 /// The metadata cache needs its own sweep because nothing else can collect

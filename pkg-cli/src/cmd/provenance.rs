@@ -1874,7 +1874,7 @@ fn read_to_string(path: &Path) -> Result<String, Error> {
     })
 }
 
-/// Fetching manifest read: like [`repo::read_manifest`] but pulls the pkg-meta
+/// Fetching manifest read: like [`read_manifest`](crate::common::repo::read_manifest) but pulls the pkg-meta
 /// from the repo server first when a fetcher is installed and the file is
 /// absent.
 fn read_manifest(path: &Path) -> Result<pkg_format::Manifest, Error> {

@@ -264,40 +264,8 @@ fn file_sha256(path: &std::path::Path) -> Option<String> {
     Some(hex::encode(hasher.finalize()))
 }
 
-/// Fetch one blob into the cache, hashing it on the way in and publishing it
-/// only once it is complete and correct.
-///
-/// A download is never written at its final path. It streams into a temp file
-/// beside it and is moved into place by a single `rename(2)`, so the
-/// content-addressed path only ever names a whole, digest-checked payload --
-/// there is no window in which a reader could open a half-written blob, and an
-/// interrupted or failed download leaves the destination untouched. Same
-/// filesystem by construction (the temp sits in the destination's own
-/// directory), which is what makes the rename atomic rather than a copy.
-///
-/// The digest check happens inside that write, so a mismatch lands nothing at
-/// all: the cache never holds bytes that were known wrong on arrival. That is
-/// what lets a later run treat a present blob as a valid one. Belt and braces
-/// against a remote, where `pkg_fetch_blob`'s reader already verifies at EOF --
-/// but the only check at all when staging from a local repo directory, which
-/// does no verification of its own.
-///
-/// A hard kill can still strand the temp file itself (`O_TMPFILE` would avoid
-/// even that, at the cost of a syscall dependency here). It is inert: it does
-/// not sit at any blob's path, so nothing will ever read it or mistake it for
-/// a staged payload, and `--prune` removes it once it is an hour old.
-/// How many blobs are pulled at once.
-///
-/// One at a time leaves the link idle between requests and, worse, lets a
-/// single large payload block every small one behind it: a measured upgrade
-/// spent 104 of its 175 download seconds on one blob while 17 others waited.
-/// The uplink also gives more in aggregate than any one flow -- the mirror
-/// pushes over 16 streams for exactly that reason (repo-server STATUS).
-///
-/// Four rather than sixteen because this is a client, not a bulk push: it is
-/// enough to keep the pipe busy and to stop one big blob serializing the rest,
-/// without a single `pkg upgrade` opening a burst of connections at a repo
-/// that is serving everyone else too.
+/// How many blobs are pulled at once: enough that one large payload does not
+/// serialize the rest, few enough not to burst connections at a shared repo.
 pub(crate) const FETCH_STREAMS: usize = 4;
 
 /// Stage every missing blob, [`FETCH_STREAMS`] at a time.
@@ -352,6 +320,10 @@ pub(crate) fn stage_all(
     Ok((n, bytes))
 }
 
+/// Fetch one blob into the cache: streamed into a temp file beside its final
+/// path, digest-checked on the way in, and renamed into place only when whole
+/// and correct, so the cache never names a partial or wrong payload. A hard
+/// kill can strand the temp file; `--prune` removes it once it is stale.
 pub(crate) fn stage_one(
     store: &(dyn PayloadStore + Sync),
     dir: &std::path::Path,
