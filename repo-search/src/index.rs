@@ -16,21 +16,18 @@ use crate::{pkgmeta, recipe};
 const FILE_CAP: u64 = 64 << 20;
 pub(crate) const PATCH_CAP: u64 = 16 << 20;
 
-/// Re-index a single published target's pkg-meta. Called on publish. A no-op
-/// if the file's content hash is unchanged since the last index. The
-/// source_key (and UI back-link) is the pkg-meta path itself, which is exactly
-/// what [`reconcile`] reproduces from a filesystem walk, so the two paths
-/// agree on keys.
+/// Re-index a single published target's pkg-meta, a no-op if its content hash
+/// is unchanged. For a per-publish hook; nothing calls it in production yet.
+/// The source_key is the pkg-meta path, as [`reconcile`] keys it.
 pub fn index_target(db: &Connection, repo: &str, pkg_meta_path: &Path) -> Result<(), Error> {
-    let bytes = read_indexed(pkg_meta_path, FILE_CAP)?.ok_or_else(|| Error::Unindexable {
+    let source_key = pkg_meta_path.to_string_lossy();
+    let Some((bytes, hash)) = read_gated(db, pkg_meta_path, &source_key, false)? else {
+        return Ok(());
+    };
+    let bytes = bytes.ok_or_else(|| Error::Unindexable {
         path: pkg_meta_path.display().to_string(),
         cap: FILE_CAP,
     })?;
-    let hash = sha256_hex(&bytes);
-    let source_key = pkg_meta_path.to_string_lossy();
-    if watermark(db, &source_key)? == Some(hash.clone()) {
-        return Ok(());
-    }
     let manifest = pkg_format::parse(&bytes).map_err(|source| Error::PkgMeta {
         path: pkg_meta_path.display().to_string(),
         source,
@@ -82,7 +79,7 @@ fn sweep_recipes_inner(
                 continue;
             }
         };
-        if !force && watermark(db, &source_key)? == Some(hash.clone()) {
+        if !force && unchanged(db, &source_key, &hash)? {
             stats.skipped += 1;
             continue;
         }
@@ -154,12 +151,10 @@ fn reconcile_inner(
         let source_key = path.to_string_lossy().into_owned();
         seen.push(source_key.clone());
 
-        let bytes = read_indexed(&path, FILE_CAP)?;
-        let hash = gate_hash(bytes.as_deref());
-        if !force && watermark(db, &source_key)? == Some(hash.clone()) {
+        let Some((bytes, hash)) = read_gated(db, &path, &source_key, force)? else {
             stats.skipped += 1;
             continue;
-        }
+        };
         let parsed = match &bytes {
             Some(b) => pkg_format::parse(b).map_err(|source| Error::PkgMeta {
                 path: path.display().to_string(),
@@ -296,7 +291,22 @@ fn prune_missing(
     Ok(pruned)
 }
 
-fn watermark(db: &Connection, source_key: &str) -> Result<Option<String>, Error> {
+/// Read and hash one pkg-meta; None when its watermark already matches.
+fn read_gated(
+    db: &Connection,
+    path: &Path,
+    source_key: &str,
+    force: bool,
+) -> Result<Option<(Option<Vec<u8>>, String)>, Error> {
+    let bytes = read_indexed(path, FILE_CAP)?;
+    let hash = gate_hash(bytes.as_deref());
+    if !force && unchanged(db, source_key, &hash)? {
+        return Ok(None);
+    }
+    Ok(Some((bytes, hash)))
+}
+
+fn unchanged(db: &Connection, source_key: &str, hash: &str) -> Result<bool, Error> {
     let h = db
         .query_row(
             "SELECT content_hash FROM indexed_sources WHERE source_key = ?1",
@@ -304,7 +314,7 @@ fn watermark(db: &Connection, source_key: &str) -> Result<Option<String>, Error>
             |r| r.get::<_, String>(0),
         )
         .optional()?;
-    Ok(h)
+    Ok(h.as_deref() == Some(hash))
 }
 
 /// Recipe watermark covers recipe.toml plus the body of each referenced patch,

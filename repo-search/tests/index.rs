@@ -539,5 +539,6 @@ fn an_unreadable_pkg_meta_is_counted_once() {
     assert_eq!((s.indexed, s.malformed), (2, 1));
     let s = reconcile(&db, "stage0", &repo_root).unwrap();
     assert_eq!((s.skipped, s.malformed), (3, 0));
-    assert!(index_target(&db, "stage0", &big.join("pkg-meta")).is_err());
+    let fresh = open_in_memory().unwrap();
+    assert!(index_target(&fresh, "stage0", &big.join("pkg-meta")).is_err());
 }
