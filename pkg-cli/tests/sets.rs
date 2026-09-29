@@ -541,8 +541,3 @@ fn autoremove_refuses_when_no_roots_recorded() {
     assert_eq!(v["kind"], "autoremove");
     assert!(v["removed"].as_array().unwrap().is_empty());
 }
-
-// The install/remove *apply* path targets rootfs `/` (pkg-cli hardcodes it),
-// so recording roots post-apply cannot be safely driven through the binary.
-// The recording logic (add_roots / drop_roots) is unit-tested in
-// src/common/roots.rs against a tempdir state instead.

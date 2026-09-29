@@ -28,6 +28,19 @@ pub fn run(ctx: &Ctx, args: AutoremoveArgs) -> Result<(), Error> {
 /// `pkg remove +name` preview the sweep against the post-drop root set without
 /// persisting the drop first.
 pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Result<(), Error> {
+    sweep_at(ctx, roots, dry_run, force, std::path::Path::new("/"), std::path::Path::new("/proc"))
+}
+
+/// [`sweep_with`], landing the removal under `rootfs`. Tests pass a scratch
+/// directory; the binary always passes `/`.
+pub fn sweep_at(
+    ctx: &Ctx,
+    roots: &Roots,
+    dry_run: bool,
+    force: bool,
+    rootfs: &std::path::Path,
+    proc_dir: &std::path::Path,
+) -> Result<(), Error> {
     if roots.is_empty() {
         // An early return still owes -v a line: silence would read as "the
         // command did nothing worth reporting" rather than "it declined".
@@ -90,9 +103,15 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
     p.done_with(format!("{} ids", repo_idx.ids().count()));
     let store = FilesystemStore { dir: ctx.payload_dir.clone() };
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
-    let mut engine =
-        pkg_install::open_with_manifests(&ctx.state_root, &repo_idx, &store, &manifests)
-            .map_err(|e| Error::Install(e.to_string()))?;
+    let mut engine = pkg_install::Engine::open_full(
+        &ctx.state_root,
+        &repo_idx,
+        &manifests,
+        &store,
+        rootfs.to_path_buf(),
+        proc_dir.to_path_buf(),
+    )
+    .map_err(|e| Error::Install(e.to_string()))?;
     let p = verbose::phase("resolve + plan");
     let plan = engine
         .plan_with(&goals, pkg_install::PlanOptions { force })

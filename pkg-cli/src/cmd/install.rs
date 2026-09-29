@@ -10,6 +10,17 @@ use crate::common::{
 };
 
 pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
+    run_at(ctx, args, std::path::Path::new("/"), std::path::Path::new("/proc"))
+}
+
+/// [`run`], landing the transaction under `rootfs`. Tests pass a scratch
+/// directory; the binary always passes `/`.
+pub fn run_at(
+    ctx: &Ctx,
+    args: InstallArgs,
+    rootfs: &std::path::Path,
+    proc_dir: &std::path::Path,
+) -> Result<(), Error> {
     // A `+name` set reference expands to its chain-wide member package names
     // before the ordinary spec pipeline runs. A member no repo pins is held
     // and reported here; interactive install proceeds with the rest.
@@ -65,9 +76,15 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     // The index above carries no file lists; the engine takes those, and the
     // canonical bytes it identifies a package by, from here.
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
-    let mut engine =
-        pkg_install::open_with_manifests(&ctx.state_root, &repo_idx, &*store, &manifests)
-            .map_err(|e| Error::Install(e.to_string()))?;
+    let mut engine = pkg_install::Engine::open_full(
+        &ctx.state_root,
+        &repo_idx,
+        &manifests,
+        &*store,
+        rootfs.to_path_buf(),
+        proc_dir.to_path_buf(),
+    )
+    .map_err(|e| Error::Install(e.to_string()))?;
     let p = verbose::phase("resolve + plan");
     let plan = engine
         .plan_with(&goals, pkg_install::PlanOptions { force: args.force })
@@ -392,9 +409,7 @@ pub(crate) fn relaxed_report(plan: &pkg_install::Plan) -> Option<String> {
     Some(out)
 }
 
-/// Render the transaction-result summary. Pure so it is unit-testable
-/// without driving a real `Engine::apply` (which targets rootfs `/` and
-/// cannot be sandboxed from the CLI). Callers `println!` the result.
+/// Render the transaction-result summary. Callers `println!` the result.
 pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
     render_result_with(r, json, &serde_json::Map::new())
 }

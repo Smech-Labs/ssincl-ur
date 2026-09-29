@@ -6,14 +6,14 @@ use crate::cli::{
     SetCmd,
 };
 
-mod autoremove;
+pub mod autoremove;
 mod build;
 mod bundle;
 mod check_update;
 mod completion;
 mod compose;
 mod info;
-mod install;
+pub mod install;
 mod keygen;
 mod license;
 mod list;
