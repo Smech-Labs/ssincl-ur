@@ -614,15 +614,13 @@ pub fn parse_facet(bytes: &[u8], facet: Facet) -> Result<Manifest, pkg_format::E
     }
 }
 
-/// Read + parse one manifest. Every local index path funnels through here, so
-/// it is the single place the `-vvv` per-manifest waterfall has to live: a
-/// local index build is thousands of these, and "which manifests did we read,
-/// and what did each cost" is the only way to see where the seconds went.
+/// Read + parse one whole manifest.
 pub fn read_manifest(path: &Path) -> Result<Manifest, Error> {
     read_manifest_facet(path, Facet::Full)
 }
 
-/// [`read_manifest`] at a chosen [`Facet`].
+/// [`read_manifest`] at a chosen [`Facet`]. Every local index path funnels
+/// through here, so it is where the `-vvv` per-manifest waterfall lives.
 pub fn read_manifest_facet(path: &Path, facet: Facet) -> Result<Manifest, Error> {
     // Gated, not just discarded: this runs tens of thousands of times per
     // cold index build, and `format!` runs before `log` gets to drop it --

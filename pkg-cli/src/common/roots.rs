@@ -55,15 +55,16 @@ pub fn roots_of(specs: &[String]) -> Roots {
     roots
 }
 
-/// Drop the given set names and package names from the selection roots. Returns
-/// which of each were actually present (so the caller can report a no-op) --
-/// read under the store lock, so it never claims a root a concurrent process
-/// had already dropped.
+/// The roots [`drop_roots`] found and removed.
 pub struct Dropped {
     pub sets: Vec<String>,
     pub packages: Vec<String>,
 }
 
+/// Drop the given set names and package names from the selection roots. Returns
+/// which of each were actually present (so the caller can report a no-op) --
+/// read under the store lock, so it never claims a root a concurrent process
+/// had already dropped.
 pub fn drop_roots(
     ctx: &Ctx,
     set_names: &[String],

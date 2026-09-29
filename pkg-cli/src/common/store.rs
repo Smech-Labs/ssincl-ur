@@ -118,13 +118,6 @@ impl PayloadStore for StagedStore {
     }
 }
 
-/// PayloadStore fanning a blob fetch across several remote repos.
-///
-/// One [`pkg_fetch_blob::HttpStore`] per configured `--repo-url`; `open`
-/// tries each in turn and returns the first success. A blob lives in
-/// exactly one of the composed stage repos, so a `NotFound` (or any other
-/// error) from one repo just advances to the next; the last error is
-/// surfaced only when every repo fails.
 /// Local blobs across several repo directories.
 ///
 /// A closure composed from a repo chain spans every repo in it -- Base carries
@@ -223,6 +216,8 @@ fn origin(sha256: &str) -> Option<String> {
 }
 
 /// One HTTP store per remote repo, each beside the URL it was built from.
+/// `open` tries the blob's origin repo first, then the rest; the last error
+/// surfaces only when every repo fails.
 pub struct MultiHttpStore {
     pub stores: Vec<(String, pkg_fetch_blob::HttpStore)>,
 }
