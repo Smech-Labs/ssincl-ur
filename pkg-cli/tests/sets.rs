@@ -14,10 +14,23 @@ fn run(args: &[&str]) -> std::process::Output {
 /// A repo carrying two dependency-free packages, both pinned, and a set that
 /// names one of them plus a member no repo pins (held).
 fn repo_with_set(repo: &std::path::Path) {
+    publish_pinned_pair(repo);
+    write_sets(repo, &[("demo", &["libfoo", "ghost"])]);
+}
+
+fn publish_pinned_pair(repo: &std::path::Path) {
     write_manifest_canonical(repo, &fixture_manifest("libfoo", "1.0.0"));
     write_manifest_canonical(repo, &fixture_manifest("libbar", "2.0.0"));
     support::write_pin_file(repo, "pins.json", &[("libfoo", "1.0.0", 1), ("libbar", "2.0.0", 1)]);
-    write_sets(repo, &[("demo", &["libfoo", "ghost"])]);
+}
+
+/// Empty `repo` and `state` dirs under `tmp`.
+fn repo_state(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let repo = tmp.join("repo");
+    let state = tmp.join("state");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    (repo, state)
 }
 
 #[test]
@@ -204,11 +217,8 @@ fn set_show_rejects_repo_qualifier() {
 /// A repo + state pair with `demo` published (libfoo pinned, ghost held) and
 /// libfoo installed. `roots` names the set roots to record.
 fn repo_and_state(tmp: &std::path::Path, roots: &[&str]) -> (std::path::PathBuf, std::path::PathBuf) {
-    let repo = tmp.join("repo");
-    let state = tmp.join("state");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::create_dir_all(&state).unwrap();
-    repo_with_set(&repo);
+    let (repo, state) = repo_state(tmp);
+    publish_pinned_pair(&repo);
     write_sets(&repo, &[("demo", &["libfoo", "ghost"]), ("other", &["libbar"])]);
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
     record_roots(&state, &[], roots);
@@ -355,10 +365,7 @@ fn list_sets_with_no_roots_says_so() {
 #[test]
 fn autoremove_dry_run_orphans_the_unrooted_package() {
     let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    let state = tmp.path().join("state");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::create_dir_all(&state).unwrap();
+    let (repo, state) = repo_state(tmp.path());
     // libfoo is a root; libbar is an unrooted dependency -> orphan.
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0"), fixture_manifest("libbar", "2.0.0")]);
     record_roots(&state, &["libfoo"], &[]);
@@ -379,10 +386,7 @@ fn autoremove_dry_run_orphans_the_unrooted_package() {
 #[test]
 fn autoremove_keeps_a_coordinate_package_root() {
     let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    let state = tmp.path().join("state");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::create_dir_all(&state).unwrap();
+    let (repo, state) = repo_state(tmp.path());
     let libfoo = fixture_manifest("libfoo", "1.0.0");
     let root = format!("libfoo/{}", libfoo.package.subpkg);
     seed_installed(&state, &[libfoo, fixture_manifest("libbar", "2.0.0")]);
@@ -397,14 +401,6 @@ fn autoremove_keeps_a_coordinate_package_root() {
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("libbar"), "libbar is unrooted and should be planned for removal: {s}");
     assert!(!s.contains("libfoo"), "{root} is a root, libfoo must not be removed: {s}");
-}
-
-fn repo_state(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    let repo = tmp.join("repo");
-    let state = tmp.join("state");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::create_dir_all(&state).unwrap();
-    (repo, state)
 }
 
 // A root nothing installed answers to is dropped, not refused: it is the only
@@ -498,10 +494,7 @@ fn remove_cascade_drops_the_roots_of_the_dependents_it_takes() {
 #[test]
 fn autoremove_holds_on_unresolvable_set_root() {
     let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    let state = tmp.path().join("state");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::create_dir_all(&state).unwrap();
+    let (repo, state) = repo_state(tmp.path());
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
     // A set root the chain cannot resolve (no sets.json defines it) -> hold.
     record_roots(&state, &[], &["ghostset"]);
@@ -518,10 +511,7 @@ fn autoremove_holds_on_unresolvable_set_root() {
 #[test]
 fn autoremove_refuses_when_no_roots_recorded() {
     let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    let state = tmp.path().join("state");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::create_dir_all(&state).unwrap();
+    let (repo, state) = repo_state(tmp.path());
     seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
     // No roots at all -- must NOT orphan everything.
     let out = run(&[
