@@ -87,7 +87,11 @@ impl Atom {
             (Op::Eq, s)
         };
         let version = rest.trim();
-        (!version.is_empty()).then(|| Atom { op, version: version.to_string() })
+        // "> =1.0" must not become "greater than the version '=1.0'".
+        let malformed = version.is_empty()
+            || version.starts_with(['<', '>', '=', '!'])
+            || version.chars().any(|c| c.is_whitespace() || c.is_control());
+        (!malformed).then(|| Atom { op, version: version.to_string() })
     }
 
     pub fn matches(&self, version: &str) -> bool {
@@ -228,6 +232,23 @@ mod tests {
 
     fn ord(a: &str, b: &str) -> Ordering {
         vercmp(a, b)
+    }
+
+    // Found by the constraint_parse fuzz harness: each was accepted with an
+    // operator or junk as its version, and did not survive Display.
+    #[test]
+    fn a_version_that_is_an_operator_or_carries_whitespace_is_rejected() {
+        for s in ["===", "> =1.0", ">\t\t=, <2.0", "<\x0b=1", ">=1.0 2.0", "=1\x10", "!==1"] {
+            assert!(VersionConstraint::parse(s).is_err(), "{s:?} must not parse");
+        }
+    }
+
+    #[test]
+    fn every_accepted_constraint_survives_display() {
+        for s in ["*", "", "1.0", "==1.0", " >= 1.5 , < 2.0 ", "!=2", "<=1~rc1", ">1^git1"] {
+            let c = VersionConstraint::parse(s).unwrap();
+            assert_eq!(VersionConstraint::parse(&c.to_string()).unwrap(), c, "{s:?}");
+        }
     }
 
     #[test]
