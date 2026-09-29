@@ -53,12 +53,14 @@ pub struct Closure {
 }
 
 pub struct RepoIndex;   // new, insert, from_manifests, candidates, by_digest, exact, ids, manifests
+                        // insertion order ranks ids; see "Choosing a provider"
 pub struct StateView;   // new, insert, from_manifests, get, versions, ids, manifests, len
 
 pub enum ResolutionError {
     NoCandidate { .. }, Conflict(Box<Conflict>), BadConstraint(String), BadVersion(String),
     MultiVersionDisallowed(String), NotFound(PackageId), HoldViolated { .. },
-    HoldOnNonInstalled(PackageId), DependentBlocksRemoval { .. },
+    HoldOnNonInstalled(PackageId), ContradictoryGoals(PackageId),
+    DependentBlocksRemoval { .. }, DependentBlocksReplacement { .. },
 }
 impl ResolutionError { pub fn is_relaxable(&self) -> bool; }
 pub struct Conflict { pub requirer, pub requirement, pub conflicting, pub reason: ConflictReason }
@@ -81,7 +83,8 @@ etc.) may have several versions in state at the same time. The
 resolver treats those instances independently:
 
 - `Goal::Install(spec)`: an installed instance whose version satisfies
-  the constraint satisfies the goal. Otherwise the highest matching
+  the constraint satisfies the goal (the highest one, when several do,
+  so the result never depends on load order). Otherwise the highest matching
   candidate is picked. If it is multi-installable and a different
   version is already installed, it is added alongside the existing
   instance(s); the existing instances are not displaced and the closure
@@ -143,6 +146,33 @@ resolver treats those instances independently:
   nothing to pin, and silently accepting it would let the operator
   believe a later install is blocked when it is not.
 
+### Dependents and the walk's boundaries
+
+A closure may not take away what a surviving installed package
+requires. An installed instance departs by removal (`Remove`,
+`RemoveOne`) or by replacement: a different chosen build of its
+single-installable id, whether a goal named it or the walk pulled it
+in. When a surviving installed package required something only a
+departing instance satisfied, resolution fails with
+`DependentBlocksRemoval` or `DependentBlocksReplacement`, naming the
+departing id, the dependent and the require. A require that was already
+unsatisfied before the goals applied is not the closure's doing and
+does not block. Requires the resolve mode does not walk (see "Capability
+matching") are not weighed either, so whatever `orphans` returns can be
+removed. A pure fresh install departs nothing and skips the check.
+
+The dependency walk keeps the same boundaries. It never re-picks an id
+or instance being removed (the require fails with
+`DependentBlocksRemoval`), never places a second build of a
+single-installable id that is already chosen (`Conflict` /
+`NoVersionMatches` naming the chosen build), and never replaces a held
+instance to satisfy a require (`HoldViolated`). For a virtual
+capability it tries the next provider before failing.
+
+A goal list that removes an id and also installs or converges the same
+id asks for two final states at once and fails with
+`ContradictoryGoals`.
+
 **There is no max-over-repo update goal.** The resolver deliberately
 does not offer a "give me the newest build of this name" verb, the way
 `dnf upgrade` does (a `Goal::Upgrade` of that shape existed and was
@@ -162,6 +192,23 @@ Candidate selection still takes the highest match, so newer libraries
 usually satisfy an older consumer; when they do not, resolution fails
 rather than dragging the closure backwards, and the caller widens the
 revert by naming more packages.
+
+Resolving a revert is done; making one stick is not, and none of that is
+this crate's work:
+
+- **Durability.** The next `pkg upgrade` converges every installed
+  package onto its repo pin and undoes the move. `Goal::Hold` is the
+  in-crate half of the answer and has no CLI surface or persistence yet;
+  `pkg-cli`'s `common::repos` carries the local-pin-override design.
+- **Naming the target.** Superseded N-V-Rs live in the repo's cold
+  `archive.json`, not `targets.json`, so a revert needs the history
+  index (`pkg-cli`'s `repo_index_for_history`).
+- **A revert horizon.** Whether the old artifact still exists is a
+  producer-side retention question (`repo-server`).
+- **Whole-system revert.** Needs a point to converge onto: a local
+  transaction ledger (`pkg-state`) or a generation-stamped pin snapshot
+  (`repo-server`). Given either, it is one `Converge` per entry and
+  needs no new resolver capability.
 
 Closures are deterministic. `install`, `remove`, and `upgrade` are
 sorted by `Selected`, which orders on `(id, version, release, digest)`.
@@ -187,6 +234,18 @@ A require is matched per namespace:
   `/usr/sbin`. The constraint is ignored.
 - `pkgconfig`, `perl`: presence of the provide is the whole contract.
 - anything else: the provider's package version against the constraint.
+
+**Choosing a provider.** When nothing already chosen provides a virtual
+capability, the walk picks a provider in two steps: first the package
+id, then the build. Installed providers come before repo ones. Ids are
+ranked by `RepoIndex` insertion order -- the position at which each id
+was first inserted -- so a caller that inserts its repo chain in
+precedence order (as `pkg-cli`'s shadowed index does) makes the
+higher-precedence repo's provider win; an installed id the repo does not
+carry ranks after every repo id, by id order. Within the chosen id the
+highest `(version, release)` wins. Versions are never compared across
+names: a lower-precedence repo, or an unrelated package in the same
+repo, cannot take a soname over by carrying a bigger version number.
 
 `rustlib`, `pkgconfig` and `perlapi` are build-provenance namespaces.
 Which of them a walk honors depends on `ResolveMode`:
@@ -242,8 +301,8 @@ returned in the overrides Vec, all of them rather than the first:
   (`Conflict`/`NoVersionMatches`).
 - an explicit `Conflicts` entry between two members of the closure
   (`Conflict`/`ExplicitConflict`).
-- a removal an installed dependent still needs
-  (`DependentBlocksRemoval`).
+- a removal or replacement an installed dependent still needs
+  (`DependentBlocksRemoval`, `DependentBlocksReplacement`).
 
 Never relaxed, because no override can make them coherent:
 
@@ -251,13 +310,19 @@ Never relaxed, because no override can make them coherent:
   have. Force cannot conjure bytes. This is also what keeps a typo a
   typo.
 - `NoCandidate` / a `Conflict` raised while placing a goal -- same
-  reason: it is the named package itself that cannot be placed.
+  reason: it is the named package itself that cannot be placed. A goal
+  naming an id no repo carries is `NoCandidate`; the same miss on a
+  dependency edge is `Conflict`/`MissingProvider` naming the requirer,
+  and relaxes like any missing provider.
 - `HoldViolated` -- a hold is a standing operator instruction. Silently
   overriding one operator instruction with another flag is how a pin
   stops meaning anything; release the hold instead.
-- `HoldOnNonInstalled`, `MultiVersionDisallowed`, `BadConstraint`,
-  `BadVersion` -- malformed input or an incoherent request, not a
-  safety refusal there is anything to be brave about.
+- `HoldOnNonInstalled`, `MultiVersionDisallowed`, `ContradictoryGoals`,
+  `BadConstraint` -- malformed input or an incoherent request, not a
+  safety refusal there is anything to be brave about. A `BadConstraint`
+  from manifest metadata names the package and the require or conflicts
+  entry it came from. `BadVersion` is reserved and not currently
+  produced: `vercmp` orders any string.
 
 A forced closure is not marked as such. It is an ordinary `Closure`;
 what was given up rides alongside it, and reporting it is the caller's
@@ -327,9 +392,10 @@ repo itself never overlays.
 
 ## Key invariants
 
-- Resolver is deterministic given a fixed repo + state + goals: closures are sorted, candidate selection takes the highest `(version, release)` by `cmp_nvr`, and repo-side ties go to the earliest-indexed candidate.
+- Resolver is deterministic given a fixed repo + state + goals, and independent of the order the caller inserted manifests beyond the provider ranking it chose: closures are sorted, candidate selection takes the highest `(version, release)` by `cmp_nvr` within one id, repo-side ties go to the earliest-indexed candidate, and virtual providers are ranked by id before version.
 - Resolution failures explain *why* (which constraint, which package). `explain_failure` renders the `Conflict` directly, and a one-party failure (missing provider, no version in range) never names the requirer as its own blocker.
-- Multi-installable packages model parallel-installable correctly (kernels, gcc, etc.); a single-installable id never ends up with two chosen versions (`MultiVersionDisallowed`).
+- Multi-installable packages model parallel-installable correctly (kernels, gcc, etc.); a single-installable id never ends up with two chosen versions, whether two goals or a goal and a require ask for them.
+- A closure never breaks an installed package that is not part of it: removals and replacements are both checked against installed dependents.
 - **Convergence is identity, not comparison.** Every goal that follows a
   producer-side pointer -- a pin, a set member -- is a `Converge` keyed on
   the payload digest. Version comparison survives only inside candidate
@@ -350,9 +416,9 @@ repo itself never overlays.
 ## Test requirements
 
 - **Unit:** every goal type, every constraint shape (Requires, Provides, Conflicts, version ranges), every capability namespace and resolve mode. For `Converge`: the already-satisfied case, the downgrade case, the same-N-V-R cross-repo case, the same-digest-new-label relabel case (and its multi-installable counterpart, which stays a no-op), and the digest-not-in-repo `NotFound` case.
-- **Property-based:** random package graphs; resolution either succeeds with a valid closure or fails with a failing constraint identified. 1024 cases always; 10,000 cases under `--ignored`.
+- **Property-based:** random package graphs whose requires point back into the graph, with installed subsets and mixed Install/Converge/Remove goals. A closure that comes back must be sound: one build per single-installable id, every Install goal placed, every brought-in manifest's requires met, and no require that held before lost. Shuffling the repo and state insertion order must not change the result. `vercmp` and `cmp_nvr` are property-tested as total orders. 1024 cases always; 10,000 cases under `--ignored`.
 - **Resolver-equivalence:** known-good resolvable scenarios from RPM produce equivalent closures (`tests/rpm_equivalence.rs`).
-- **Performance:** resolve a 10,000-package goal in under 5 seconds (`tests/perf.rs`, `--release -- --ignored`).
+- **Performance:** resolve a 10,000-package goal in under 5 seconds, including converging every package of a 10,000-package installed chain (`tests/perf.rs`, `--release -- --ignored`).
 
 ## Acceptance criteria for MVP
 
