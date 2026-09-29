@@ -2,13 +2,11 @@
 //! `pkg set list/show`, and the selection-roots converge (`pkg autoremove`,
 //! including the hold-on-unresolvable-set-root and empty-roots guards).
 
-use std::process::Command;
-
 mod support;
-use support::{fixture_manifest, pkg_bin, write_manifest_canonical};
+use support::{fixture_manifest, write_manifest_canonical};
 
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(pkg_bin()).arg("--repos-dir").arg(support::empty_repos_dir()).args(args).output().expect("spawn pkg")
+    support::pkg_cmd().arg("--repos-dir").arg(support::empty_repos_dir()).args(args).output().expect("spawn pkg")
 }
 
 /// Write `metadata/pins.json` naming each `(name, version, release)` current.
@@ -449,7 +447,7 @@ fn autoremove_refuses_when_no_roots_recorded() {
     let out = run(&[
         "--repo", repo.to_str().unwrap(),
         "--state-root", state.to_str().unwrap(),
-        "autoremove",
+        "autoremove", "--dry-run",
     ]);
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
@@ -463,7 +461,7 @@ fn autoremove_refuses_when_no_roots_recorded() {
         "--json",
         "--repo", repo.to_str().unwrap(),
         "--state-root", state.to_str().unwrap(),
-        "autoremove",
+        "autoremove", "--dry-run",
     ]);
     assert!(out.status.success());
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();

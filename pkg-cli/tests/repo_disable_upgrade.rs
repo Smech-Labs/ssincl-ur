@@ -16,12 +16,10 @@ mod support;
 use support::StaticServer;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use pkg_format::Manifest;
 use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use sha2::{Digest, Sha256};
-use support::pkg_bin;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -144,7 +142,7 @@ fn world() -> World {
 
 impl World {
     fn pkg(&self, args: &[&str]) -> std::process::Output {
-        Command::new(pkg_bin())
+        support::pkg_cmd()
             .arg("--repos-dir")
             .arg(&self.repos_dir)
             .arg("--state-root")

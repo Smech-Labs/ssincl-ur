@@ -325,3 +325,14 @@ pub fn set_cache_home(dir: &Path) {
     // env_lock(), so no other thread reads it while this writes.
     unsafe { std::env::set_var("XDG_CACHE_HOME", dir) };
 }
+
+/// `pkg` with nothing of the host's in reach but what the caller passes: an
+/// empty client config, and a cache under this process's scratch instead of
+/// `~/.cache/pkg`. The caller still names `--repos-dir` and `--state-root`.
+pub fn pkg_cmd() -> std::process::Command {
+    let mut cmd = std::process::Command::new(pkg_bin());
+    cmd.arg("--config")
+        .arg(empty_config())
+        .env("XDG_CACHE_HOME", scratch().join("xdg-cache"));
+    cmd
+}

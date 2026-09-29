@@ -156,6 +156,9 @@ fn ctx_with(
 
 #[test]
 fn install_loop_against_signed_http_repo_lands_file() {
+    let _g = support::env_lock();
+    let cache = tempfile::tempdir().unwrap();
+    support::set_cache_home(cache.path());
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     let state_root = tmp.path().join("state");
@@ -216,6 +219,9 @@ fn install_loop_against_signed_http_repo_lands_file() {
 
 #[test]
 fn install_across_two_signed_http_repos_lands_second_repo_package() {
+    let _g = support::env_lock();
+    let cache = tempfile::tempdir().unwrap();
+    support::set_cache_home(cache.path());
     // Two independently-signed stage repos, each on its own HTTP server with
     // its own trust root. The requested package lives only in the SECOND
     // repo; the merged index must resolve it and the multi-store must fetch
@@ -382,8 +388,6 @@ fn repo_index_for_surfaces_bad_root_bytes() {
 
 #[test]
 fn search_finds_manifest_in_signed_http_repo_via_binary() {
-    use std::process::Command;
-    use support::pkg_bin;
 
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
@@ -395,7 +399,7 @@ fn search_finds_manifest_in_signed_http_repo_via_binary() {
     let root_path = repo_root.join("metadata/1.root.json");
     let server = StaticServer::new(repo_root.clone());
 
-    let out = Command::new(pkg_bin())
+    let out = support::pkg_cmd()
         .arg("--repos-dir")
         .arg(support::empty_repos_dir())
         .args([
@@ -419,8 +423,6 @@ fn search_finds_manifest_in_signed_http_repo_via_binary() {
 
 #[test]
 fn info_by_name_looks_up_signed_http_repo_via_binary() {
-    use std::process::Command;
-    use support::pkg_bin;
 
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
@@ -432,7 +434,7 @@ fn info_by_name_looks_up_signed_http_repo_via_binary() {
     let root_path = repo_root.join("metadata/1.root.json");
     let server = StaticServer::new(repo_root.clone());
 
-    let out = Command::new(pkg_bin())
+    let out = support::pkg_cmd()
         .arg("--repos-dir")
         .arg(support::empty_repos_dir())
         .args([
@@ -459,15 +461,13 @@ fn info_path_mode_still_works_against_local_file() {
     // Confirm the existing path-based info call site is preserved
     // by the new dual-mode positional. No --repo-url; just a path
     // arg that names an existing file on disk.
-    use std::process::Command;
-    use support::pkg_bin;
 
     let tmp = tempfile::tempdir().unwrap();
     let item = build_item("libpathmode", "/usr/share/libpathmode/marker", b"x");
     let manifest_path = tmp.path().join("manifest.toml");
     std::fs::write(&manifest_path, &item.manifest_bytes).unwrap();
 
-    let out = Command::new(pkg_bin())
+    let out = support::pkg_cmd()
         .arg("--repos-dir")
         .arg(support::empty_repos_dir())
         .args(["info", manifest_path.to_str().unwrap()])
@@ -484,8 +484,6 @@ fn info_path_mode_still_works_against_local_file() {
 
 #[test]
 fn info_by_unknown_name_without_repo_errors_clearly() {
-    use std::process::Command;
-    use support::pkg_bin;
 
     let tmp = tempfile::tempdir().unwrap();
     let state_root = tmp.path().join("state");
@@ -493,7 +491,7 @@ fn info_by_unknown_name_without_repo_errors_clearly() {
     std::fs::create_dir_all(&state_root).unwrap();
     std::fs::create_dir_all(&repo_dir).unwrap();
 
-    let out = Command::new(pkg_bin())
+    let out = support::pkg_cmd()
         .arg("--repos-dir")
         .arg(support::empty_repos_dir())
         .args([
@@ -517,8 +515,6 @@ fn info_by_unknown_name_without_repo_errors_clearly() {
 
 #[test]
 fn install_explicit_version_resolves_a_superseded_pkg_via_archive() {
-    use std::process::Command;
-    use support::pkg_bin;
 
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
@@ -545,7 +541,7 @@ fn install_explicit_version_resolves_a_superseded_pkg_via_archive() {
     std::fs::create_dir_all(&state_root).unwrap();
     let server = StaticServer::new(repo_root.clone());
     let run = |spec: &str| {
-        Command::new(pkg_bin())
+        support::pkg_cmd()
             .arg("--repos-dir")
             .arg(support::empty_repos_dir())
             .args([

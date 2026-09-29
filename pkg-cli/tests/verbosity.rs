@@ -2,10 +2,8 @@
 //! against the real binary: the tiers are distinct, cumulative, stderr-only,
 //! and no command is silent at `-v`.
 
-use std::process::Command;
-
 mod support;
-use support::{fixture_manifest, pkg_bin, write_manifest_canonical};
+use support::{fixture_manifest, write_manifest_canonical};
 
 fn fixture(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let repo = tmp.join("repo");
@@ -25,7 +23,7 @@ fn run(repo: &std::path::Path, state: &std::path::Path, level: &str, args: &[&st
     }
     argv.extend_from_slice(&["--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap()]);
     argv.extend_from_slice(args);
-    let out = Command::new(pkg_bin())
+    let out = support::pkg_cmd()
         .arg("--repos-dir")
         .arg(support::empty_repos_dir())
         .args(&argv)

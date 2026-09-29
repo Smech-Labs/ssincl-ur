@@ -1,13 +1,11 @@
 //! `pkg search --file` -- the reverse lookup "which package ships this path",
 //! answered from the repo chain and the installed set in one query.
 
-use std::process::Command;
-
 mod support;
-use support::{manifest_with_one_file, pkg_bin, write_manifest_canonical};
+use support::{manifest_with_one_file, write_manifest_canonical};
 
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(pkg_bin()).arg("--repos-dir").arg(support::empty_repos_dir()).args(args).output().expect("spawn pkg")
+    support::pkg_cmd().arg("--repos-dir").arg(support::empty_repos_dir()).args(args).output().expect("spawn pkg")
 }
 
 /// A repo publishing gzip (/usr/bin/gzip) and its debug sibling

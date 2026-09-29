@@ -10,11 +10,9 @@ mod support;
 use support::StaticServer;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use sha2::{Digest, Sha256};
-use support::pkg_bin;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -130,10 +128,16 @@ impl Fixture {
         sha256_hex(&bytes)
     }
 
+    fn state_root(&self) -> PathBuf {
+        self._tmp.path().join("state")
+    }
+
     fn pkg(&self, args: &[&str]) -> std::process::Output {
-        Command::new(pkg_bin())
+        support::pkg_cmd()
             .arg("--repos-dir")
             .arg(&self.repos_dir)
+            .arg("--state-root")
+            .arg(self.state_root())
             .args(args)
             .output()
             .expect("run pkg")
@@ -608,20 +612,16 @@ fn remove_drops_the_drop_in_and_the_anchor() {
 #[test]
 fn remove_drops_the_repo_trust_floor() {
     let fx = Fixture::with_repos(&["Common"]);
-    let state = fx.repos_dir.parent().unwrap().join("state");
-    let sr = state.to_str().unwrap();
-    let sha = fx.anchor_sha("Common");
-    let url = fx.url("Common");
-    let out = fx.pkg(&["--state-root", sr, "repo", "add", &url, "--fingerprint", &sha]);
-    assert!(out.status.success(), "{}", stderr(&out));
-    let out = fx.pkg(&["--state-root", sr, "list", "--all"]);
+    let state = fx.state_root();
+    assert!(fx.add("Common").status.success());
+    let out = fx.pkg(&["list", "--all"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let floors = || std::fs::read_dir(state.join("trust")).map_or(0, |d| {
         d.filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".json")).count()
     });
     assert_eq!(floors(), 1, "no floor recorded to remove");
 
-    let out = fx.pkg(&["--state-root", sr, "repo", "remove", "Common", "--yes"]);
+    let out = fx.pkg(&["repo", "remove", "Common", "--yes"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(floors(), 0);
 }
