@@ -18,24 +18,10 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use pkg_format::Manifest;
-use support::{pkg_bin, write_manifest_canonical, write_payload_canonical};
+use support::{build_payload, pkg_bin, write_manifest_canonical, write_payload_canonical};
 
 const MIB: u64 = 1024 * 1024;
 const DISK_BYTES: u64 = 1024 * MIB;
-
-fn build_payload(mut manifest: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
-    let staging = tempfile::tempdir().unwrap();
-    let staged = staging.path().join(abs_path.trim_start_matches('/'));
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-
-    let mut buf: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
-    manifest.payload.size = buf.len() as u64;
-    manifest.payload.sha256 = support::sha256_hex(&buf);
-    (manifest, buf)
-}
 
 /// A one-package repo plus a `type = "disk"` descriptor naming it. Returns
 /// the descriptor path and the trust key the closure is signed with.

@@ -13,79 +13,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 use pkg_cli::common::{repo, store::FilesystemStore};
-use pkg_format::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    RegularFile, Signature,
-};
 use pkg_install::{Engine, Goal, PackageSpec};
 use pkg_resolve::PackageId;
 use pkg_tuf::{Sig, Signed, Snapshot as TufRoleSnapshot, Targets, Timestamp};
-use sha2::{Digest, Sha256};
-use support::{pkg_bin, write_manifest_canonical, write_payload_canonical};
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    hex::encode(h.finalize())
-}
-
-fn manifest_with_one_file(
-    name: &str,
-    version: &str,
-    abs_path: &str,
-    content: &[u8],
-) -> Manifest {
-    Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: name.into(),
-            subpkg: "bin".into(),
-            version: version.into(),
-            release: 1,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: "00".repeat(32),
-            size: 0,
-        },
-        deps: Deps::default(),
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Drops::default(),
-        license: License {
-            spdx: "MIT".into(),
-            files: vec![],
-        },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: abs_path.into(),
-            mode: 0o755,
-            sha256: sha256_hex(content),
-            size: content.len() as u64,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    }
-}
-
-fn build_payload(mut manifest: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
-    let staging = tempfile::tempdir().unwrap();
-    let rel = abs_path.trim_start_matches('/');
-    let staged = staging.path().join(rel);
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-
-    let mut buf: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
-    manifest.payload.size = buf.len() as u64;
-    manifest.payload.sha256 = sha256_hex(&buf);
-    (manifest, buf)
-}
+use support::{
+    build_payload, manifest_with_one_file, pkg_bin, write_manifest_canonical,
+    write_payload_canonical,
+};
 
 #[test]
 fn install_loop_against_canonical_repo_layout() {

@@ -8,77 +8,10 @@ mod support;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-use pkg_format::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    RegularFile, Signature,
+use support::{
+    build_payload, manifest_with_one_file, pkg_bin, sign_in_place as sign,
+    write_manifest_canonical, write_payload_canonical,
 };
-use sha2::{Digest, Sha256};
-use support::{pkg_bin, write_manifest_canonical, write_payload_canonical};
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn manifest_with_one_file(name: &str, version: &str, abs_path: &str, content: &[u8]) -> Manifest {
-    Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: name.into(),
-            subpkg: "bin".into(),
-            version: version.into(),
-            release: 1,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: "00".repeat(32),
-            size: 0,
-        },
-        deps: Deps::default(),
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Drops::default(),
-        license: License {
-            spdx: "MIT".into(),
-            files: vec![],
-        },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: abs_path.into(),
-            mode: 0o755,
-            sha256: sha256_hex(content),
-            size: content.len() as u64,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    }
-}
-
-fn build_payload(mut manifest: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
-    let staging = tempfile::tempdir().unwrap();
-    let staged = staging.path().join(abs_path.trim_start_matches('/'));
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
-
-    let mut buf: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
-    manifest.payload.size = buf.len() as u64;
-    manifest.payload.sha256 = sha256_hex(&buf);
-    (manifest, buf)
-}
-
-/// Sign `m` in place so compose-core's verify step accepts it; return
-/// the trust-anchor pubkey hex to pass via --trust-key.
-fn sign(m: &mut Manifest) -> String {
-    let (pk, sk) = pkg_sign::generate();
-    m.signature.public_key = pkg_sign::encode_pubkey(&pk);
-    m.signature.value = pkg_sign::sign(&sk, m).to_hex();
-    pkg_sign::encode_pubkey(&pk)
-}
 
 #[test]
 fn compose_root_materializes_signed_closure_into_target_root() {

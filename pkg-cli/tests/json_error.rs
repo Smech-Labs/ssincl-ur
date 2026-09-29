@@ -1,10 +1,8 @@
 mod support;
 
-use std::process::Command;
+use support::pkg_bin;
 
-fn pkg_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_pkg")
-}
+use std::process::Command;
 
 #[test]
 fn verify_error_is_json_when_flag_set() {
