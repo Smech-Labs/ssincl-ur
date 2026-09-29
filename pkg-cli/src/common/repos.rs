@@ -18,25 +18,36 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_REPOS_DIR: &str = "/etc/pkg/repos.d";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One drop-in's repo. Parsed only through [`scan_dir`], which validates it;
+/// a config deserialized any other way has skipped that check.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RepoConfig {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tuf_root: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
+    #[serde(default)]
     pub priority: i64,
+    #[serde(default = "default_true")]
     pub enabled: bool,
     /// Repos this one sits on top of. Operator-asserted here; the repo's own
     /// signed metadata is authoritative when it carries the edge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consumes: Vec<String>,
     /// The product line this repo belongs to, as it attested at add time.
     /// Recorded so `repo list` and the mixed-chain check work without a
     /// fetch; the repo's own signed pin file stays authoritative.
     ///
-    /// `RawRepo` denies unknown fields, so a drop-in carrying this key is
-    /// rejected outright by a `pkg` that predates it. Writing it therefore
-    /// requires the client to be updated before the config is -- which is the
-    /// order an image gives you for free, since both ship together.
+    /// Unknown fields are denied, so a drop-in carrying this key is rejected
+    /// outright by a `pkg` that predates it. Writing it therefore requires the
+    /// client to be updated before the config is -- which is the order an
+    /// image gives you for free, since both ship together. Omitted when
+    /// absent, so a stream-less drop-in is byte-identical to an older one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<String>,
 }
 
@@ -54,23 +65,6 @@ pub enum Error {
     Cycle { name: String },
     #[error("duplicate repo name {name}")]
     Duplicate { name: String },
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawRepo {
-    name: String,
-    url: Option<String>,
-    tuf_root: Option<PathBuf>,
-    path: Option<PathBuf>,
-    #[serde(default)]
-    priority: i64,
-    #[serde(default = "default_true")]
-    enabled: bool,
-    #[serde(default)]
-    consumes: Vec<String>,
-    #[serde(default)]
-    stream: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -94,9 +88,9 @@ pub fn scan_dir(dir: &Path) -> Result<Vec<DropIn>, Error> {
     for path in toml_files(dir)? {
         let bytes = std::fs::read_to_string(&path)
             .map_err(|source| Error::Io { path: path.clone(), source })?;
-        let raw: RawRepo = toml::from_str(&bytes)
+        let config: RepoConfig = toml::from_str(&bytes)
             .map_err(|source| Error::Parse { path: path.clone(), source })?;
-        let config = validate(raw, &path)?;
+        validate(&config, &path)?;
         out.push(DropIn { path, config });
     }
     Ok(out)
@@ -106,40 +100,10 @@ pub fn scan_dir(dir: &Path) -> Result<Vec<DropIn>, Error> {
 /// formatting so a name or path carrying a quote cannot produce a file that
 /// no longer parses back.
 pub fn render(cfg: &RepoConfig) -> Result<String, Error> {
-    let out = OutRepo {
-        name: &cfg.name,
-        url: cfg.url.as_deref(),
-        tuf_root: cfg.tuf_root.as_deref(),
-        path: cfg.path.as_deref(),
-        priority: cfg.priority,
-        enabled: cfg.enabled,
-        consumes: &cfg.consumes,
-        stream: cfg.stream.as_deref(),
-    };
-    toml::to_string(&out).map_err(|e| Error::Invalid {
+    toml::to_string(cfg).map_err(|e| Error::Invalid {
         path: PathBuf::from(&cfg.name),
         msg: format!("cannot render repo config: {e}"),
     })
-}
-
-#[derive(serde::Serialize)]
-struct OutRepo<'a> {
-    name: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    url: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tuf_root: Option<&'a Path>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path: Option<&'a Path>,
-    priority: i64,
-    enabled: bool,
-    #[serde(skip_serializing_if = "<[String]>::is_empty")]
-    consumes: &'a [String],
-    /// Omitted when absent, so a stream-less repo's drop-in is byte-identical
-    /// to what an older `pkg` wrote -- and still parses under that older
-    /// binary, which denies unknown fields.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stream: Option<&'a str>,
 }
 
 fn toml_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
@@ -166,27 +130,21 @@ fn toml_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 /// directory is not an error -- it means "no configured repos", which lets the
 /// CLI flags stand alone.
 pub fn load_dir(dir: &Path) -> Result<Vec<RepoConfig>, Error> {
-    let files = toml_files(dir)?;
     let mut out = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for path in files {
-        let bytes = std::fs::read_to_string(&path)
-            .map_err(|source| Error::Io { path: path.clone(), source })?;
-        let raw: RawRepo = toml::from_str(&bytes)
-            .map_err(|source| Error::Parse { path: path.clone(), source })?;
-        let cfg = validate(raw, &path)?;
-        if !cfg.enabled {
+    for DropIn { config, .. } in scan_dir(dir)? {
+        if !config.enabled {
             continue;
         }
-        if !seen.insert(cfg.name.clone()) {
-            return Err(Error::Duplicate { name: cfg.name });
+        if !seen.insert(config.name.clone()) {
+            return Err(Error::Duplicate { name: config.name });
         }
-        out.push(cfg);
+        out.push(config);
     }
     Ok(out)
 }
 
-fn validate(raw: RawRepo, path: &Path) -> Result<RepoConfig, Error> {
+fn validate(raw: &RepoConfig, path: &Path) -> Result<(), Error> {
     let bad = |msg: &str| Error::Invalid { path: path.to_path_buf(), msg: msg.to_string() };
     if raw.name.trim().is_empty() {
         return Err(bad("name must not be empty"));
@@ -202,16 +160,7 @@ fn validate(raw: RawRepo, path: &Path) -> Result<RepoConfig, Error> {
         }
         _ => {}
     }
-    Ok(RepoConfig {
-        name: raw.name,
-        url: raw.url,
-        tuf_root: raw.tuf_root,
-        path: raw.path,
-        priority: raw.priority,
-        enabled: raw.enabled,
-        consumes: raw.consumes,
-        stream: raw.stream,
-    })
+    Ok(())
 }
 
 /// Order the configured repos into the precedence chain, highest first.
@@ -423,8 +372,19 @@ mod tests {
         let mut cfg = remote("Common", 0, &[]);
         cfg.tuf_root = Some(PathBuf::from("/t/od\"d"));
         let body = render(&cfg).unwrap();
-        let parsed: RawRepo = toml::from_str(&body).unwrap();
+        let parsed: RepoConfig = toml::from_str(&body).unwrap();
         assert_eq!(parsed.tuf_root, cfg.tuf_root);
+    }
+
+    #[test]
+    fn a_drop_in_renders_back_to_its_own_bytes() {
+        let full = "name = \"Common\"\nurl = \"http://h/Common\"\ntuf_root = \"/t\"\n\
+                    priority = 20\nenabled = false\nconsumes = [\"Base\"]\nstream = \"Sandcastle\"\n";
+        let bare = "name = \"Base\"\npath = \"/srv/Base\"\npriority = 0\nenabled = true\n";
+        for body in [full, bare] {
+            let parsed: RepoConfig = toml::from_str(body).unwrap();
+            assert_eq!(render(&parsed).unwrap(), body);
+        }
     }
 
     #[test]
