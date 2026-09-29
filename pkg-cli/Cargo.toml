@@ -20,7 +20,6 @@ pkg-set = { path = "../pkg-set" }
 pkg-install = { path = "../pkg-install" }
 triggers-core = { path = "../triggers-core" }
 triggers-runner = { path = "../triggers-runner" }
-pkg-gc = { path = "../pkg-gc" }
 pkg-tar = { path = "../pkg-tar" }
 pkg-tuf = { path = "../pkg-tuf" }
 pkg-sign = { path = "../pkg-sign" }
@@ -50,21 +49,7 @@ hex = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 trycmd = "0.15"
-serde_json = { workspace = true }
-pkg-format = { path = "../pkg-format" }
-pkg-state = { path = "../pkg-state" }
-pkg-sign = { path = "../pkg-sign" }
-pkg-payload = { path = "../pkg-payload" }
-pkg-install = { path = "../pkg-install" }
-pkg-resolve = { path = "../pkg-resolve" }
-pkg-tuf = { path = "../pkg-tuf" }
-pkg-tar = { path = "../pkg-tar" }
-repo-layout = { path = "../repo-layout" }
-repo-server = { path = "../repo-server" }
-sha2 = { workspace = true }
-hex = { workspace = true }
 # In-process HTTP server for the canonical-layout / http install
 # loop integration tests. Not in the runtime dep graph.
 tiny_http = { workspace = true }

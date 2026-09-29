@@ -2809,7 +2809,6 @@ dependencies = [
  "libc",
  "pkg-fetch-blob",
  "pkg-format",
- "pkg-gc",
  "pkg-install",
  "pkg-payload",
  "pkg-resolve",
