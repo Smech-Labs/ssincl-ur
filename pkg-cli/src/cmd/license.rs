@@ -535,25 +535,7 @@ fn filtered_report(entries: &[Entry], level: Collapse, reason: fn(&Entry) -> Str
 /// when some choice through the expression avoids it.
 fn summary_report(entries: &[Entry], level: Collapse) {
     let rows = rows(entries, level);
-    let mut count: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let (mut unidentified, mut textless) = (0usize, 0usize);
-    for r in &rows {
-        let e = r.first();
-        if e.unidentified() {
-            unidentified += 1;
-        }
-        if e.text.is_empty() {
-            textless += 1;
-        }
-        let required = e.required();
-        for id in e.ids() {
-            let slot = count.entry(id.clone()).or_default();
-            slot.0 += 1;
-            if !required.contains(&id) {
-                slot.1 += 1;
-            }
-        }
-    }
+    let Tally { count, unidentified, textless } = tally(rows.iter().map(|r| *r.first()));
     let mut table: Vec<(&String, &(usize, usize))> = count.iter().collect();
     // Commonest first; ties by id, so the order is stable across runs.
     table.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(b.0)));
@@ -854,15 +836,7 @@ pub fn composition_report(kind: &str, name: &str, manifests: &[(PackageId, Manif
         // installed state rather than of a resolution.
         .map(|(id, m)| Entry::of(&id.name, &id.subpkg, None, m))
         .collect();
-    let (unidentified, textless) = entries.iter().fold((0usize, 0usize), |(u, t), e| {
-        (u + usize::from(e.unidentified()), t + usize::from(e.text.is_empty()))
-    });
-    let mut ids: BTreeMap<String, usize> = BTreeMap::new();
-    for e in &entries {
-        for id in e.ids() {
-            *ids.entry(id).or_default() += 1;
-        }
-    }
+    let Tally { count: ids, unidentified, textless } = tally(&entries);
     let v = serde_json::json!({
         "schema": 1,
         "subject": kind,
@@ -870,7 +844,7 @@ pub fn composition_report(kind: &str, name: &str, manifests: &[(PackageId, Manif
         "packages": entries.iter().map(|e| package_json(e, false)).collect::<Vec<_>>(),
         "licenses": ids
             .iter()
-            .map(|(id, n)| serde_json::json!({ "id": id, "packages": n }))
+            .map(|(id, (n, _))| serde_json::json!({ "id": id, "packages": n }))
             .collect::<Vec<_>>(),
         "totals": {
             "packages": entries.len(),
@@ -882,30 +856,38 @@ pub fn composition_report(kind: &str, name: &str, manifests: &[(PackageId, Manif
     serde_json::to_string_pretty(&v).expect("json")
 }
 
-/// `--summary` is a different question, so it is a different document: the
-/// per-package array would not answer it and the counts are not derivable
-/// from it without redoing the required/optional split.
-fn emit_summary_json(subject: Subject, entries: &[Entry], level: Collapse) {
-    let rows = rows(entries, level);
-    let mut count: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let (mut unidentified, mut textless) = (0usize, 0usize);
-    for r in &rows {
-        let e = r.first();
-        if e.unidentified() {
-            unidentified += 1;
-        }
-        if e.text.is_empty() {
-            textless += 1;
-        }
+/// Per-id package counts, as `(packages, optional)`, and the packages with no
+/// identified licence or no licence text. The one tally every summary reads,
+/// so `--summary` and `--summary --json` cannot disagree.
+struct Tally {
+    count: BTreeMap<String, (usize, usize)>,
+    unidentified: usize,
+    textless: usize,
+}
+
+fn tally<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Tally {
+    let mut t = Tally { count: BTreeMap::new(), unidentified: 0, textless: 0 };
+    for e in entries {
+        t.unidentified += usize::from(e.unidentified());
+        t.textless += usize::from(e.text.is_empty());
         let required = e.required();
         for id in e.ids() {
-            let slot = count.entry(id.clone()).or_default();
+            let slot = t.count.entry(id.clone()).or_default();
             slot.0 += 1;
             if !required.contains(&id) {
                 slot.1 += 1;
             }
         }
     }
+    t
+}
+
+/// `--summary` is a different question, so it is a different document: the
+/// per-package array would not answer it and the counts are not derivable
+/// from it without redoing the required/optional split.
+fn emit_summary_json(subject: Subject, entries: &[Entry], level: Collapse) {
+    let rows = rows(entries, level);
+    let Tally { count, unidentified, textless } = tally(rows.iter().map(|r| *r.first()));
     let licenses: Vec<serde_json::Value> = count
         .iter()
         .map(|(id, (packages, optional))| {

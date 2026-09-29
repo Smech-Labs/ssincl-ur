@@ -560,6 +560,27 @@ fn json_summary_is_its_own_document() {
 }
 
 #[test]
+fn human_and_json_summaries_count_the_same() {
+    let (state, _lic, _t) = machine();
+    let v: serde_json::Value =
+        serde_json::from_str(&stdout(&run(&state, &["--json", "license", "--summary"]))).unwrap();
+    let human = squash(&stdout(&run(&state, &["license", "--summary"])));
+    for l in v["licenses"].as_array().unwrap() {
+        let row = match l["optional"].as_u64().unwrap() {
+            0 => format!("{} {}\n", l["id"].as_str().unwrap(), l["packages"]),
+            n => format!("{} {} ({n} optional)\n", l["id"].as_str().unwrap(), l["packages"]),
+        };
+        assert!(human.contains(&row), "{row:?} missing from {human}");
+    }
+    let t = &v["totals"];
+    let footer = format!(
+        "{} packages, {} distinct ids, {} unidentified, {} without text",
+        t["packages"], t["ids"], t["unidentified"], t["without_text"]
+    );
+    assert!(human.trim_end().ends_with(&footer), "{footer:?} vs {human}");
+}
+
+#[test]
 fn two_reports_at_once_are_refused_by_name() {
     let (state, _lic, _t) = machine();
     let out = run(&state, &["license", "--summary", "--unknown"]);
