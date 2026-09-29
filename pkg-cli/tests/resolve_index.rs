@@ -271,12 +271,7 @@ impl Fixture {
         }
     }
 
-    /// Re-pin `metadata/current.json` at whatever is on disk.
-    ///
-    /// It does NOT rebuild the set from `targets.json`: current.json owns the
-    /// current set now and targets.json carries no pkg-meta to derive one
-    /// from, so deriving would publish an empty repo. Use [`Self::edit_current`]
-    /// to change the set itself.
+    /// Re-pin `metadata/current.json` at its on-disk bytes; [`Self::edit_current`] changes the set.
     fn sync_current(&self, targets: &mut pkg_tuf::Targets) {
         let key = pkg_fetch_blob::CURRENT_TARGET_KEY;
         if !targets.targets.contains_key(key) {
@@ -298,11 +293,7 @@ impl Fixture {
         let mut targets: pkg_tuf::Targets = serde_json::from_value(doc["signed"].clone()).unwrap();
         edit(&mut targets);
         targets.version += 1;
-        // What repo-server's sync_current_index does on every roll: current.json
-        // is DERIVED from the pkgs/ entries in targets.json, so the two cannot
-        // disagree. A fixture that re-signs targets.json without redoing this
-        // publishes a pair no producer can emit, and the client rightly refuses
-        // the bytes as a hash mismatch.
+        // current.json is pinned by targets.json, so re-pin it at its on-disk bytes.
         self.sync_current(&mut targets);
 
         let signed = self.signer.sign_role(targets).unwrap();

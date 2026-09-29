@@ -24,11 +24,8 @@ use support::manifest_with_one_file;
 
 const ROLES: [&str; 3] = ["timestamp.json", "snapshot.json", "targets.json"];
 
-/// `payloads` is the caller's scratch directory, not `std::env::temp_dir()`.
-/// `PublishItem` holds a path that `publish_layer` reads later, so the file has
-/// to outlive this call -- but a test that parks it in the system temp dir
-/// leaks one file per published item, forever, and this workspace's suites have
-/// already put 600k of them in a 1M-inode tmpfs.
+/// `payloads` outlives this call, since `publish_layer` reads the file later;
+/// it is the caller's scratch, never the system temp dir.
 fn build_item(payloads: &Path, name: &str, content: &[u8]) -> PublishItem {
     let staging = tempfile::tempdir().unwrap();
     let abs_path = format!("/usr/bin/{name}");

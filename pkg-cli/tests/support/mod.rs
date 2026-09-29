@@ -11,22 +11,8 @@ pub fn pkg_bin() -> &'static str {
     env!("CARGO_BIN_EXE_pkg")
 }
 
-/// One scratch directory per test process, under a single parent, reaped by
-/// whichever run comes next.
-///
-/// Some test data has to outlive the call that builds it -- repo_server reads
-/// `PublishItem::payload_path` when the layer is published, not when the item
-/// is constructed -- so it cannot live in a `TempDir` the builder drops, and a
-/// test binary has no exit hook to drop one at either. The previous answer was
-/// to write those files loose into the system temp dir and never remove them,
-/// which put 602,608 files in this machine's 1M-inode /tmp and started failing
-/// unrelated work with ENOSPC while 30G was free.
-///
-/// Under one parent keyed by pid, a starting run can clear what dead runs left
-/// behind. The litter is then bounded by the number of test binaries running
-/// at once instead of by how many times the suite has ever been run. A pid
-/// still listed in /proc is left alone, so a concurrent binary is never swept
-/// out from under; at worst a reused pid delays a reap by one run.
+/// Per-pid scratch under one parent; dead pids' dirs are reaped on first use,
+/// so data that must outlive its builder stays bounded.
 pub fn scratch() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
@@ -69,19 +55,8 @@ pub fn placeholder_digest(name: &str, version: &str) -> String {
     out
 }
 
-/// A process-wide empty drop-in repo directory, for `--repos-dir`.
-///
-/// `--repos-dir` defaults to `/etc/pkg/repos.d`, and configured repos take
-/// precedence over the bare `--repo` index (`repo_names` in
-/// pkg-cli/src/common/mod.rs). A test that spawns the binary without it
-/// resolves against whatever repos the HOST has configured: on a machine
-/// with no Ur Project install there are none and the test passes, and on a
-/// configured Ur Project system it searches the real Base and Common and fails
-/// with "no package named X in any enabled repo (searched: Common, Base)".
-///
-/// That is how 65 tests in this suite came to be red on a dogfooding box and
-/// green everywhere else. Any test that spawns `pkg` must pass this, or its
-/// own `--repos-dir`, or it is testing the machine it runs on.
+/// Pass as `--repos-dir` so a spawned pkg never resolves against the host's
+/// `/etc/pkg/repos.d`.
 pub fn empty_repos_dir() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
