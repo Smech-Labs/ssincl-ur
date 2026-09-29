@@ -19,6 +19,9 @@ struct FileHit {
     path: String,
 }
 
+/// A name or capability match: name, subpkg, version, and the capabilities hit.
+type NameHit = (String, String, String, Vec<CapHit>);
+
 const INSTALLED: &str = "installed";
 
 /// Does `path` match the query? Case-sensitive, unlike the name/capability
@@ -92,7 +95,7 @@ fn name_and_cap_hits<'a>(
     manifests: impl Iterator<Item = &'a pkg_format::Manifest>,
     args: &SearchArgs,
     q: &str,
-) -> Vec<(String, String, String, Vec<CapHit>)> {
+) -> Vec<NameHit> {
     manifests
         .filter_map(|m| {
             let name_hit = m.package.name.to_ascii_lowercase().contains(q)
@@ -127,7 +130,7 @@ fn chain_scope(
     ctx: &Ctx,
     args: &SearchArgs,
     q: &str,
-) -> Result<(Vec<FileHit>, Vec<(String, String, String, Vec<CapHit>)>), Error> {
+) -> Result<(Vec<FileHit>, Vec<NameHit>), Error> {
     // Only --file reads the file lists; every other dimension of a search is
     // answered from the head of each manifest.
     let facet = if args.file {
@@ -166,7 +169,7 @@ fn installed_scope(
     ctx: &Ctx,
     args: &SearchArgs,
     q: &str,
-) -> Result<(Vec<FileHit>, Vec<(String, String, String, Vec<CapHit>)>), Error> {
+) -> Result<(Vec<FileHit>, Vec<NameHit>), Error> {
     let p = verbose::phase("scan installed set");
     let state =
         pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
@@ -241,7 +244,7 @@ pub fn run(ctx: &Ctx, args: SearchArgs) -> Result<(), Error> {
 /// one that matched for the same reason. A plain name match -- the noisy case,
 /// where searching `openssl` returned seven rows for one package -- has no
 /// capabilities at all and folds to `openssl [/bin, /data, /lib]`.
-fn name_hit_lines(hits: &[(String, String, String, Vec<CapHit>)], level: Collapse) -> Vec<String> {
+fn name_hit_lines(hits: &[NameHit], level: Collapse) -> Vec<String> {
     let tail = |caps: &[CapHit]| {
         if caps.is_empty() {
             return String::new();

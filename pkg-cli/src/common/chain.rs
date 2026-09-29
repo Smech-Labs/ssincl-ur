@@ -513,6 +513,6 @@ mod tests {
         ]);
         let pins = pins_from_index(&idx);
         assert_eq!(pins.get("a"), Some(&("1.0".to_string(), 1)));
-        assert!(pins.get("b").is_none(), "two N-V-Rs -> no pin, never a max");
+        assert!(!pins.contains_key("b"), "two N-V-Rs -> no pin, never a max");
     }
 }

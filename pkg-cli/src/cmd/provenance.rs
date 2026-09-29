@@ -1045,7 +1045,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     let want_debugsrc = record.output.iter().any(|o| o.subpkg == "debugsrc");
     verbose::log(
         2,
-        &format!(
+        format!(
             "rebuild: debugsrc {} (the record attests {} debugsrc output)",
             if want_debugsrc { "on" } else { "off" },
             if want_debugsrc { "a" } else { "no" },
@@ -2960,7 +2960,7 @@ mod tests {
     // 64-hex payload shas -- pkg_format::parse validates payload.sha256 length,
     // so the published pkg-metas assess loads must carry real-shaped hashes.
     fn hx(c: char) -> String {
-        std::iter::repeat(c).take(64).collect()
+        std::iter::repeat_n(c, 64).collect()
     }
 
     #[test]

@@ -2053,7 +2053,8 @@ fn parse_targets(
         return sources.iter().map(|s| parse_one_target(s, facet)).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let per_worker: Vec<Vec<(usize, Result<(pkg_format::Manifest, u64), String>)>> =
+    type Parsed = Result<(pkg_format::Manifest, u64), String>;
+    let per_worker: Vec<Vec<(usize, Parsed)>> =
         std::thread::scope(|scope| {
             let handles: Vec<_> = (0..workers)
                 .map(|_| {

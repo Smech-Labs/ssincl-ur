@@ -241,10 +241,7 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
         Command::Compose(mut a) => {
             match crate::common::userns::enter()? {
                 crate::common::userns::Entered::NewNamespace => {
-                    crate::common::verbose::log(
-                        1,
-                        "entered a user namespace as uid 0".to_string(),
-                    );
+                    crate::common::verbose::log(1, "entered a user namespace as uid 0");
                 }
                 // Real root is what a device install runs as, and it mounts
                 // the target while writing it. Not fatal: every mount is also
