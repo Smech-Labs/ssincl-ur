@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 68e0191899b274fc336a192e3f616c905f15686adbe132c51ed89797db184e23 # shrinks to name = "manifest.toml", subpkg = "a", variant = None
+cc 10c4003a0cafbb842707f14096668217d7fad47db70672c0d42b9a4473445c44 # shrinks to name = "..", subpkg = "..", variant = None

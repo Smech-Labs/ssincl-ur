@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4e9cb2e9200d0384a476f29bc30869399cdd48dd0cf15a2583f8ccacbb017fce # shrinks to txns = [[Add(Coord { name: "ab", subpkg: "bin/1.0.0-1", multi: false, version: 1 })], [Add(Coord { name: "ab", subpkg: "bin", multi: true, version: 1 }), Remove(0)]]
