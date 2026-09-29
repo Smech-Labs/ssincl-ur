@@ -6,18 +6,8 @@
 //! `pkg stage-update` (see `cmd::stage_update`) -- so nothing is
 //! kept unless an operator asked for it.
 //!
-//! ### What's not in here (yet): an eviction policy
-//!
-//! The staged cache is bounded only by `stage-update --prune`, which an
-//! operator has to run. There is no disk budget and no automatic eviction,
-//! because both need a number nobody has picked: how much of a machine's
-//! disk may staged bytes occupy before something is dropped, and which
-//! blobs go first when the answer is "too much". A wrong guess here is
-//! worse than the explicit flag -- silently evicting what an operator staged
-//! for an offline upgrade defeats the point of staging it.
-//!
-//! Until then the failure mode is bounded and visible: staged bytes for a
-//! plan that was never applied sit there until pruned.
+//! The staged cache has no disk budget; `stage-update --prune` bounds it
+//! (pkg-stage-update(1), "BOUNDING THE CACHE").
 
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
