@@ -11,16 +11,15 @@
 //! must not take the protection with it.
 
 mod support;
+use support::StaticServer;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, mpsc};
-use std::thread;
+use std::sync::{Mutex, MutexGuard};
 
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::{repo_index_for, trust_state};
 use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use sha2::{Digest, Sha256};
-use tiny_http::{Method, Response, Server, StatusCode};
 
 use support::manifest_with_one_file;
 
@@ -91,50 +90,6 @@ fn publish_current(repo_root: &Path, items: &[PublishItem], signer: &pkg_tuf::Si
         Some(signer),
     )
     .unwrap();
-}
-
-struct StaticServer {
-    base_url: String,
-    _shutdown: mpsc::Sender<()>,
-}
-
-impl StaticServer {
-    fn new(root: PathBuf) -> Self {
-        let server = Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip addr");
-        let base_url = format!("http://{}:{}", addr.ip(), addr.port());
-        let (tx, rx) = mpsc::channel::<()>();
-        thread::spawn(move || {
-            loop {
-                if rx.try_recv().is_ok() {
-                    break;
-                }
-                match server.recv_timeout(std::time::Duration::from_millis(50)) {
-                    Ok(Some(req)) => {
-                        if req.method() != &Method::Get {
-                            let _ = req.respond(Response::empty(StatusCode(405)));
-                            continue;
-                        }
-                        let rel = req.url().trim_start_matches('/').to_string();
-                        match std::fs::read(root.join(&rel)) {
-                            Ok(bytes) => {
-                                let _ = req.respond(Response::from_data(bytes));
-                            }
-                            Err(_) => {
-                                let _ = req.respond(Response::empty(404));
-                            }
-                        }
-                    }
-                    Ok(None) => continue,
-                    Err(_) => break,
-                }
-            }
-        });
-        Self {
-            base_url,
-            _shutdown: tx,
-        }
-    }
 }
 
 struct Fixture {

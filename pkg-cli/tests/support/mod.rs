@@ -240,3 +240,69 @@ pub fn sign_in_place(m: &mut Manifest) -> String {
     m.signature.value = pkg_sign::sign(&sk, m).to_hex();
     pkg_sign::encode_pubkey(&pk)
 }
+
+/// A loopback server for a directory tree, logging each path it is asked
+/// for. Dropping it stops the thread and closes the port.
+pub struct StaticServer {
+    pub base_url: String,
+    hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StaticServer {
+    pub fn new(root: std::path::PathBuf) -> Self {
+        use tiny_http::{Method, Response, Server, StatusCode};
+        let server = Server::http("127.0.0.1:0").expect("bind");
+        let addr = server.server_addr().to_ip().expect("ip addr");
+        let base_url = format!("http://{}:{}", addr.ip(), addr.port());
+        let (stop, rx) = std::sync::mpsc::channel::<()>();
+        let hits = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&hits);
+        let handle = std::thread::spawn(move || loop {
+            // A sent stop and a dropped sender both end the loop.
+            if !matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                break;
+            }
+            match server.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(Some(req)) => {
+                    if req.method() != &Method::Get {
+                        let _ = req.respond(Response::empty(StatusCode(405)));
+                        continue;
+                    }
+                    let rel = req.url().trim_start_matches('/').to_string();
+                    seen.lock().unwrap().push(rel.clone());
+                    match std::fs::read(root.join(&rel)) {
+                        Ok(bytes) => {
+                            let _ = req.respond(Response::from_data(bytes));
+                        }
+                        Err(_) => {
+                            let _ = req.respond(Response::empty(404));
+                        }
+                    }
+                }
+                Ok(None) => continue,
+                Err(_) => break,
+            }
+        });
+        Self { base_url, hits, stop: Some(stop), handle: Some(handle) }
+    }
+
+    /// The paths requested since the last call, in order.
+    pub fn take_hits(&self) -> Vec<String> {
+        std::mem::take(&mut *self.hits.lock().unwrap())
+    }
+
+    pub fn shutdown(self) {}
+}
+
+impl Drop for StaticServer {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}

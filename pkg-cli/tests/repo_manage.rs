@@ -7,16 +7,14 @@
 //! the same live server rather than against a mock.
 
 mod support;
+use support::StaticServer;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc;
-use std::thread;
 
 use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use sha2::{Digest, Sha256};
 use support::pkg_bin;
-use tiny_http::{Method, Response, Server, StatusCode};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -98,45 +96,6 @@ fn publish_repo_as(
         Some(&signer),
     )
     .unwrap();
-}
-
-struct StaticServer {
-    base_url: String,
-    _shutdown: mpsc::Sender<()>,
-}
-
-impl StaticServer {
-    fn new(root: PathBuf) -> Self {
-        let server = Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip addr");
-        let base_url = format!("http://{}:{}", addr.ip(), addr.port());
-        let (tx, rx) = mpsc::channel::<()>();
-        thread::spawn(move || loop {
-            if rx.try_recv().is_ok() {
-                break;
-            }
-            match server.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(Some(req)) => {
-                    if req.method() != &Method::Get {
-                        let _ = req.respond(Response::empty(StatusCode(405)));
-                        continue;
-                    }
-                    let rel = req.url().trim_start_matches('/').to_string();
-                    match std::fs::read(root.join(&rel)) {
-                        Ok(bytes) => {
-                            let _ = req.respond(Response::from_data(bytes));
-                        }
-                        Err(_) => {
-                            let _ = req.respond(Response::empty(404));
-                        }
-                    }
-                }
-                Ok(None) => continue,
-                Err(_) => break,
-            }
-        });
-        Self { base_url, _shutdown: tx }
-    }
 }
 
 struct Fixture {

@@ -11,11 +11,10 @@
 //! closes over the network, not just over a local FS.
 
 mod support;
+use support::StaticServer;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::thread;
 
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::{payload_store_for, repo_index_for};
@@ -27,7 +26,6 @@ use pkg_install::{Engine, Goal, PackageSpec};
 use pkg_resolve::PackageId;
 use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use sha2::{Digest, Sha256};
-use tiny_http::{Method, Response, Server, StatusCode};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -131,51 +129,6 @@ fn publish_current(repo_root: &Path, item: &PublishItem, signer: &pkg_tuf::Signe
     );
     repo.publish_layer(&[], Some(&PinSet { current, ..Default::default() }), Some(signer))
         .unwrap();
-}
-
-/// Static-file server over the tempdir; same shape as the one
-/// in pkg-fetch-blob's TUF tests.
-struct StaticServer {
-    base_url: String,
-    _shutdown: mpsc::Sender<()>,
-}
-
-impl StaticServer {
-    fn new(root: PathBuf) -> Self {
-        let server = Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip addr");
-        let base_url = format!("http://{}:{}", addr.ip(), addr.port());
-        let (tx, rx) = mpsc::channel::<()>();
-        thread::spawn(move || loop {
-            if rx.try_recv().is_ok() {
-                break;
-            }
-            match server.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(Some(req)) => {
-                    if req.method() != &Method::Get {
-                        let _ = req.respond(Response::empty(StatusCode(405)));
-                        continue;
-                    }
-                    let rel = req.url().trim_start_matches('/').to_string();
-                    let path = root.join(&rel);
-                    match std::fs::read(&path) {
-                        Ok(bytes) => {
-                            let _ = req.respond(Response::from_data(bytes));
-                        }
-                        Err(_) => {
-                            let _ = req.respond(Response::empty(404));
-                        }
-                    }
-                }
-                Ok(None) => continue,
-                Err(_) => break,
-            }
-        });
-        Self {
-            base_url,
-            _shutdown: tx,
-        }
-    }
 }
 
 fn ctx_with(

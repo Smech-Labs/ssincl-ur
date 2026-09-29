@@ -6,18 +6,17 @@
 //! and that every way it can be wrong falls back to reading them.
 
 mod support;
+use support::StaticServer;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
-use std::thread;
+use std::sync::{Mutex, MutexGuard};
 
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::repo::Facet;
 use pkg_cli::common::repo_index_for;
 use repo_server::{Nvr, PinSet, PublishItem, Repo, RESOLVE_INDEX_FILE};
 use sha2::{Digest, Sha256};
-use tiny_http::{Method, Response, Server, StatusCode};
 
 use support::manifest_with_one_file;
 
@@ -61,61 +60,10 @@ fn build_item(name: &str) -> PublishItem {
     }
 }
 
-struct CountingServer {
-    base_url: String,
-    hits: Arc<Mutex<Vec<String>>>,
-    _shutdown: mpsc::Sender<()>,
-}
-
-impl CountingServer {
-    fn new(root: PathBuf) -> Self {
-        let server = Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip addr");
-        let base_url = format!("http://{}:{}", addr.ip(), addr.port());
-        let (tx, rx) = mpsc::channel::<()>();
-        let hits = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&hits);
-        thread::spawn(move || loop {
-            if rx.try_recv().is_ok() {
-                break;
-            }
-            match server.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(Some(req)) => {
-                    if req.method() != &Method::Get {
-                        let _ = req.respond(Response::empty(StatusCode(405)));
-                        continue;
-                    }
-                    let rel = req.url().trim_start_matches('/').to_string();
-                    seen.lock().unwrap().push(rel.clone());
-                    match std::fs::read(root.join(&rel)) {
-                        Ok(bytes) => {
-                            let _ = req.respond(Response::from_data(bytes));
-                        }
-                        Err(_) => {
-                            let _ = req.respond(Response::empty(404));
-                        }
-                    }
-                }
-                Ok(None) => continue,
-                Err(_) => break,
-            }
-        });
-        Self {
-            base_url,
-            hits,
-            _shutdown: tx,
-        }
-    }
-
-    fn take_hits(&self) -> Vec<String> {
-        std::mem::take(&mut *self.hits.lock().unwrap())
-    }
-}
-
 struct Fixture {
     tmp: tempfile::TempDir,
     repo_root: PathBuf,
-    server: CountingServer,
+    server: StaticServer,
     signer: pkg_tuf::Signer,
     names: Vec<String>,
 }
@@ -170,7 +118,7 @@ fn fixture_named(names: Vec<String>) -> Fixture {
         Some(&signer),
     )
     .unwrap();
-    let server = CountingServer::new(repo_root.clone());
+    let server = StaticServer::new(repo_root.clone());
     Fixture {
         tmp,
         repo_root,

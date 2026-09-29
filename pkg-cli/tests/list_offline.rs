@@ -12,65 +12,14 @@
 //! stopped and the port closed before the second run.
 
 mod support;
+use support::StaticServer;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc;
-use std::thread;
 
 use pkg_format::Manifest;
 use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use support::{fixture_manifest, pkg_bin};
-use tiny_http::{Method, Response, Server, StatusCode};
-
-/// A static file server that can actually be stopped: the shutdown is sent and
-/// the thread joined, so the listener is closed before the next run starts.
-/// Dropping a channel sender would not do it -- the serve loop tests
-/// `try_recv().is_ok()`, and a disconnected channel is an `Err`.
-struct StaticServer {
-    base_url: String,
-    stop: mpsc::Sender<()>,
-    handle: thread::JoinHandle<()>,
-}
-
-impl StaticServer {
-    fn new(root: PathBuf) -> Self {
-        let server = Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip addr");
-        let base_url = format!("http://{}:{}", addr.ip(), addr.port());
-        let (stop, rx) = mpsc::channel::<()>();
-        let handle = thread::spawn(move || loop {
-            if rx.try_recv().is_ok() {
-                break;
-            }
-            match server.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(Some(req)) => {
-                    if req.method() != &Method::Get {
-                        let _ = req.respond(Response::empty(StatusCode(405)));
-                        continue;
-                    }
-                    let path = root.join(req.url().trim_start_matches('/'));
-                    match std::fs::read(&path) {
-                        Ok(bytes) => {
-                            let _ = req.respond(Response::from_data(bytes));
-                        }
-                        Err(_) => {
-                            let _ = req.respond(Response::empty(404));
-                        }
-                    }
-                }
-                Ok(None) => continue,
-                Err(_) => break,
-            }
-        });
-        Self { base_url, stop, handle }
-    }
-
-    fn shutdown(self) {
-        let _ = self.stop.send(());
-        let _ = self.handle.join();
-    }
-}
 
 fn publish_item(manifest: &Manifest, tmp: &Path, payload: &[u8]) -> PublishItem {
     let manifest_bytes = pkg_format::canonical_bytes(manifest);
