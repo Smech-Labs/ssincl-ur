@@ -515,18 +515,20 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
     // this command exists to avoid.
     // Offline: the index carries full manifests and is its own source, since
     // there is nothing to go back to for the rest.
-    super::upgrade::apply_goals(
+    super::upgrade::apply_goals_with(
         ctx,
         &repo_idx,
         &repo_idx,
         &store as &(dyn PayloadStore + Sync),
         goals,
-        0,
-        args.dry_run,
-        args.force,
-        args.keep_staged,
-        // Offline by definition: the bytes are on disk already.
-        false,
+        &super::upgrade::ApplyRun {
+            dry_run: args.dry_run,
+            force: args.force,
+            keep_staged: args.keep_staged,
+            // Offline by definition: the bytes are on disk already.
+            prefetch: false,
+            ..Default::default()
+        },
     )
 }
 

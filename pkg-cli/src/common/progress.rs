@@ -165,8 +165,8 @@ pub fn enabled() -> bool {
 }
 
 /// Register the payloads a [`pkg_install::Plan`] will pull.
-pub fn expect_fetches(fetches: &[pkg_install::FetchSpec]) {
-    expect(fetches.iter().map(|f| {
+pub fn expect_fetches<'a>(fetches: impl IntoIterator<Item = &'a pkg_install::FetchSpec>) {
+    expect(fetches.into_iter().map(|f| {
         (
             f.data_sha256.clone(),
             format!("{}/{}", f.selected.id.name, f.selected.id.subpkg),
@@ -203,7 +203,7 @@ where
     expect(items);
 }
 
-pub fn expect<I: IntoIterator<Item = (String, String, u64)>>(items: I) {
+fn expect<I: IntoIterator<Item = (String, String, u64)>>(items: I) {
     if !enabled() {
         return;
     }

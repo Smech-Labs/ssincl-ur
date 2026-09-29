@@ -243,19 +243,21 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
     let store = BundleStore {
         blobs: closure.data_blobs,
     };
-    super::upgrade::apply_goals(
+    super::upgrade::apply_goals_with(
         ctx,
         &index,
         &index,
         &store as &(dyn pkg_install::PayloadStore + Sync),
         goals,
-        0,
-        args.dry_run,
-        args.force,
-        args.keep_staged,
-        // A bundle is already local. Prefetching would copy its bytes into the
-        // staged cache only for reclaim to drop them again.
-        false,
+        &super::upgrade::ApplyRun {
+            dry_run: args.dry_run,
+            force: args.force,
+            keep_staged: args.keep_staged,
+            // A bundle is already local. Prefetching would copy its bytes into the
+            // staged cache only for reclaim to drop them again.
+            prefetch: false,
+            ..Default::default()
+        },
     )
 }
 

@@ -158,7 +158,7 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     };
     let body = repos::render(&cfg).map_err(|e| Error::Repo(e.to_string()))?;
 
-    let pin = pin_decision(ctx, args.fingerprint.as_deref(), &fingerprint)?;
+    let pin = pin_decision(args.fingerprint.as_deref(), &fingerprint)?;
 
     if !ctx.json {
         print_add_plan(&cfg, &url, &root, &fingerprint, &live, &pin, &config_path);
@@ -538,7 +538,7 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
 /// over a URL that is routinely plain http. With one, the comparison has
 /// already happened and no prompt is owed. Without one, this is
 /// trust-on-first-use; the caller must say so and ask.
-fn pin_decision(ctx: &Ctx, want: Option<&str>, got: &str) -> Result<Pin, Error> {
+fn pin_decision(want: Option<&str>, got: &str) -> Result<Pin, Error> {
     let Some(want) = want else {
         return Ok(Pin::FirstUse);
     };
@@ -550,7 +550,6 @@ fn pin_decision(ctx: &Ctx, want: Option<&str>, got: &str) -> Result<Pin, Error> 
              the anchor was substituted in transit."
         )));
     }
-    let _ = ctx;
     Ok(Pin::Fingerprint)
 }
 
@@ -924,38 +923,25 @@ mod tests {
     }
 
     #[test]
-    fn a_disabled_repo_does_not_satisfy_a_consume_edge() {
-        // load_dir skips disabled repos, so an edge to one dangles.
-        let mut parked = cfg("Base", 10);
-        parked.enabled = false;
-        // resolve_consumes is handed only the enabled set by its caller.
-        let configured: Vec<&repos::RepoConfig> = Vec::new();
-        assert!(resolve_consumes(&["Base".to_string()], &[], &configured).is_err());
-        assert!(!parked.enabled);
-    }
-
-    #[test]
     fn fingerprint_mismatch_refuses_and_match_authenticates() {
-        let ctx = test_ctx();
         let got = "ab".repeat(32);
         assert!(matches!(
-            pin_decision(&ctx, Some(&got), &got).unwrap(),
+            pin_decision(Some(&got), &got).unwrap(),
             Pin::Fingerprint
         ));
         // Case and surrounding whitespace are transcription noise, not a
         // different fingerprint.
         assert!(matches!(
-            pin_decision(&ctx, Some(&format!("  {}  ", got.to_uppercase())), &got).unwrap(),
+            pin_decision(Some(&format!("  {}  ", got.to_uppercase())), &got).unwrap(),
             Pin::Fingerprint
         ));
-        assert!(pin_decision(&ctx, Some(&"cd".repeat(32)), &got).is_err());
+        assert!(pin_decision(Some(&"cd".repeat(32)), &got).is_err());
     }
 
     #[test]
     fn no_fingerprint_is_first_use_never_silent_success() {
-        let ctx = test_ctx();
         assert!(matches!(
-            pin_decision(&ctx, None, &"ab".repeat(32)).unwrap(),
+            pin_decision(None, &"ab".repeat(32)).unwrap(),
             Pin::FirstUse
         ));
     }

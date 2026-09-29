@@ -183,49 +183,6 @@ fn reclaim_staged(ctx: &Ctx, keep: bool) {
     }
 }
 
-/// Plan a set of convergence goals and apply it: the half of an upgrade that
-/// does not care where the pins came from.
-///
-/// `pkg offline upgrade` resolves against a hand-carried bundle rather than a
-/// repo chain, but everything from here on -- the plan, the report, the
-/// confirmation gate, the transaction, the triggers, the staged-blob reclaim
-/// -- must be identical, or the two paths would drift into answering the same
-/// question differently.
-///
-/// The reclaim lives here rather than in each caller for exactly that reason.
-/// It is keyed on what ends up installed, not on where the bytes came from, so
-/// an offline apply correctly reclaims blobs an earlier online `stage-update`
-/// left behind: those payloads are now on disk, and the staged copies are the
-/// same bytes twice over regardless of which store served them.
-pub(crate) fn apply_goals(
-    ctx: &Ctx,
-    repo_idx: &pkg_resolve::RepoIndex,
-    manifests: &dyn pkg_install::ManifestSource,
-    store: &(dyn PayloadStore + Sync),
-    goals: Vec<Goal>,
-    held: usize,
-    dry_run: bool,
-    force: bool,
-    keep_staged: bool,
-    prefetch: bool,
-) -> Result<(), Error> {
-    apply_goals_with(
-        ctx,
-        repo_idx,
-        manifests,
-        store,
-        goals,
-        &ApplyRun {
-            held,
-            dry_run,
-            force,
-            keep_staged,
-            prefetch,
-            ..ApplyRun::default()
-        },
-    )
-}
-
 pub(crate) type JsonFields = serde_json::Map<String, serde_json::Value>;
 pub(crate) type VetFn<'a> =
     dyn Fn(&pkg_install::Plan) -> Result<Vec<pkg_resolve::ResolutionError>, Error> + 'a;
@@ -293,7 +250,20 @@ fn open_engine<'r, 's>(
     .map_err(|e| Error::Install(e.to_string()))
 }
 
-/// [`apply_goals`], with the hooks and target of [`ApplyRun`].
+/// Plan a set of convergence goals and apply it: the half of an upgrade that
+/// does not care where the pins came from.
+///
+/// `pkg offline upgrade` resolves against a hand-carried bundle rather than a
+/// repo chain, but everything from here on -- the plan, the report, the
+/// confirmation gate, the transaction, the triggers, the staged-blob reclaim
+/// -- must be identical, or the two paths would drift into answering the same
+/// question differently.
+///
+/// The reclaim lives here rather than in each caller for exactly that reason.
+/// It is keyed on what ends up installed, not on where the bytes came from, so
+/// an offline apply correctly reclaims blobs an earlier online `stage-update`
+/// left behind: those payloads are now on disk, and the staged copies are the
+/// same bytes twice over regardless of which store served them.
 pub(crate) fn apply_goals_with(
     ctx: &Ctx,
     repo_idx: &pkg_resolve::RepoIndex,

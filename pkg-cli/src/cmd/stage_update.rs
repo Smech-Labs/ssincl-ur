@@ -108,12 +108,7 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
     let staging: std::collections::BTreeSet<&str> =
         missing.iter().map(|(sha, _)| sha.as_str()).collect();
     progress::expect_fetches(
-        &plan
-            .fetches
-            .iter()
-            .filter(|f| staging.contains(f.data_sha256.as_str()))
-            .cloned()
-            .collect::<Vec<_>>(),
+        plan.fetches.iter().filter(|f| staging.contains(f.data_sha256.as_str())),
     );
     let (fetched, fetched_bytes) = stage_all(&*store, &dir, &missing)?;
     report_plan(ctx, fetched, wanted.len(), fetched_bytes, false);
@@ -164,13 +159,7 @@ pub(crate) fn expect_unstaged(ctx: &Ctx, fetches: &[pkg_install::FetchSpec]) {
         return;
     }
     let dir = cache::blobs_dir(&ctx.state_root);
-    progress::expect_fetches(
-        &fetches
-            .iter()
-            .filter(|f| !is_staged(&dir, &f.data_sha256))
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
+    progress::expect_fetches(fetches.iter().filter(|f| !is_staged(&dir, &f.data_sha256)));
 }
 
 /// Whether a staged blob can be trusted to stand in for a fetch.
