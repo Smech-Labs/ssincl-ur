@@ -963,6 +963,7 @@ fn a_history_build_reuses_the_target_cache() {
     f.server.take_hits();
 
     let hist = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &all_names(&f))
+        .map(|cr| cr.index)
         .expect("history");
     let cold = pkg_meta_gets(&f.server.take_hits()).len();
     assert!(cold > 0, "a cold history build has to read manifests");
@@ -973,6 +974,7 @@ fn a_history_build_reuses_the_target_cache() {
 
     f.next_command();
     let again = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &all_names(&f))
+        .map(|cr| cr.index)
         .expect("history again");
     let warm = f.server.take_hits();
     assert!(
@@ -996,6 +998,7 @@ fn a_history_build_survives_a_listed_manifest_the_repo_no_longer_serves() {
     let f = fixture();
     f.cold_cache("history-gap");
     pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &all_names(&f))
+        .map(|cr| cr.index)
         .expect("history");
     let hits = f.server.take_hits();
     let gone = pkg_meta_gets(&hits)
@@ -1015,6 +1018,7 @@ fn a_history_build_survives_a_listed_manifest_the_repo_no_longer_serves() {
     // beta is still current, so the published index answers for it; only
     // its archived copy is gone.
     let hist = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &all_names(&f))
+        .map(|cr| cr.index)
         .expect("a 404 on one archived manifest must not fail the build");
     assert!(names_of(&hist).contains(&"gamma".to_string()));
 
@@ -1023,6 +1027,7 @@ fn a_history_build_survives_a_listed_manifest_the_repo_no_longer_serves() {
     f.next_command();
     assert!(
         pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &all_names(&f))
+        .map(|cr| cr.index)
             .is_err(),
         "a manifest that fails its pin was skipped like a 404"
     );
@@ -1041,6 +1046,7 @@ fn a_history_build_fetches_only_the_named_packages() {
 
     let names: std::collections::BTreeSet<String> = ["pkg0003".to_string()].into();
     let hist = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &names)
+        .map(|cr| cr.index)
         .expect("history");
     assert_eq!(names_of(&hist), f.names, "the current set is still all there");
 
