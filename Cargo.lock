@@ -3033,6 +3033,7 @@ name = "pkg-state"
 version = "0.0.0"
 dependencies = [
  "pkg-format",
+ "pkg-state",
  "proptest",
  "repo-layout",
  "rustix",
