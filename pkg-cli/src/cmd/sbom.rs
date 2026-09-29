@@ -78,7 +78,7 @@ fn installed_document(ctx: &Ctx, name: &Option<String>) -> Result<Document, Erro
 
 /// The closure's manifests, pulled out before the backend consumes it.
 ///
-/// Split from [`emit`] because `compose_core::compose` takes the closure by
+/// Split from [`emit_sidecars`] because `compose_core::compose` takes the closure by
 /// value and the sidecar must only be written once the artifact exists: a
 /// document describing something that was never produced is worse than no
 /// document. So the facts are collected first and rendered after.
