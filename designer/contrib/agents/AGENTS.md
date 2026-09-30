@@ -9,7 +9,8 @@ their files.
 Before any task that creates, edits, debugs or files a recipe, or
 drives closures and builds, load the `designer-recipe-work` skill. It
 holds the workflow and the pitfalls; this file holds only what you need
-to know first.
+to know first. To work the queue of failed builds, load
+`designer-failure-triage` as well.
 
 ## What you may do
 
@@ -73,6 +74,8 @@ For opencode:
 mkdir -p ~/.config/opencode/skills
 ln -sfn /usr/share/dispatcher/agents/skills/designer-recipe-work \
   ~/.config/opencode/skills/designer-recipe-work
+ln -sfn /usr/share/dispatcher/agents/skills/designer-failure-triage \
+  ~/.config/opencode/skills/designer-failure-triage
 cp -n /usr/share/dispatcher/agents/opencode.json ~/.config/opencode/opencode.json
 ```
 
