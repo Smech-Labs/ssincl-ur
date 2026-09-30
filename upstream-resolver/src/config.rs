@@ -56,7 +56,7 @@ impl Config {
         }
     }
 
-    pub fn validate(&self) -> Result<(), Error> {
+    fn validate(&self) -> Result<(), Error> {
         if self.http_timeout_secs == 0 {
             return Err(Error::ConfigInvalid {
                 field: "http_timeout_secs",

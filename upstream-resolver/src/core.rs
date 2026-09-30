@@ -2,9 +2,7 @@
 //!
 //! Each tool parses its JSON arguments, calls into the focused
 //! modules ([`convention`], [`probe`], [`keycache`]), and returns a
-//! JSON value or a [`ToolError`]. Keeping this here means the MCP and
-//! HTTP surfaces can never diverge in behaviour -- they only differ in
-//! how the result is framed (JSON-RPC content vs HTTP status).
+//! JSON value or a [`ToolError`], so MCP and HTTP cannot diverge.
 
 use std::path::PathBuf;
 
@@ -68,14 +66,14 @@ pub struct Engine<'a> {
 impl<'a> Engine<'a> {
     pub fn new(
         fetcher: &'a dyn Fetcher,
-        cache_dir: impl Into<PathBuf>,
-        bootstrap_list: impl Into<PathBuf>,
+        cache_dir: PathBuf,
+        bootstrap_list: PathBuf,
         cfg: Config,
     ) -> Self {
         Self {
             fetcher,
-            cache_dir: cache_dir.into(),
-            bootstrap_list: bootstrap_list.into(),
+            cache_dir,
+            bootstrap_list,
             cfg,
         }
     }
@@ -170,10 +168,7 @@ fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, ToolError> {
 }
 
 fn req_str(args: &Value, key: &str) -> Result<String, ToolError> {
-    args.get(key)
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
+    opt_str(args, key)
         .ok_or_else(|| ToolError::BadRequest(format!("missing required string field {key:?}")))
 }
 

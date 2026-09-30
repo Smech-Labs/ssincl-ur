@@ -14,6 +14,8 @@
 //! `seed_attach_upstream` write. Both adapters call the shared
 //! wire-agnostic [`core::Engine`].
 
+#![forbid(unsafe_code)]
+
 pub mod config;
 pub mod convention;
 pub mod core;

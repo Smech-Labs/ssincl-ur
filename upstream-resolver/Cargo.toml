@@ -47,13 +47,11 @@ uds-http = { path = "../uds-http" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-# Test-only: mint a fresh PGP keypair / detached signature so the
-# sig_inspect + key_lookup paths are self-contained (no checked-in
-# fixtures, no system gpg). Mirrors pkg-fetch's test pattern.
-pgp = { version = "0.14", default-features = false }
+# Test-only: mint a fresh PGP keypair / detached signature (with the
+# pgp dependency above) so the sig_inspect + key_lookup paths are
+# self-contained. Mirrors pkg-fetch's test pattern.
 rand = "0.8"
 smallvec = "1"
 # Test-only: derive a verification key from a seed + mint PASETO
 # tokens to exercise the HTTP API's RBAC gate end-to-end.
-hex = { workspace = true }
 ed25519-dalek = { workspace = true }

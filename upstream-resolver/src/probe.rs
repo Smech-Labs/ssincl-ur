@@ -266,10 +266,7 @@ impl Fetcher for UreqFetcher {
     }
 }
 
-// Read the body capped at max_bytes. Reads one byte past the cap so an
-// over-limit response is detected and rejected with Error::Oversize
-// rather than silently truncated -- a truncated SHA256SUMS or public
-// key is integrity-material the caller must not treat as complete.
+// One byte past the cap: truncated integrity material must error, not pass as complete.
 fn read_capped(resp: ureq::Response, url: &str, max_bytes: u64) -> Result<Vec<u8>, Error> {
     use std::io::Read;
     let mut buf = Vec::new();
