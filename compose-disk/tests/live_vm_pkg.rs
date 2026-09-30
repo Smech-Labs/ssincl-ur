@@ -2,7 +2,7 @@
 //! root password, for a maintainer-driven qemu bring-up (PATH-TO-BOOTABLE-VM.md
 //! Milestone A shape: writable ext4 + direct-kernel-boot, NOT the spec layout).
 //!
-//! Gated exactly like live_ext4: inert unless COMPOSE_DISK_LIVE_REPO is set.
+//! Inert unless COMPOSE_DISK_LIVE_REPO is set.
 //! Here that variable is a `:`-separated list of stage repos so the closure can
 //! span Base (core) + Common (pkg), e.g.
 //!   COMPOSE_DISK_LIVE_REPO=/data/repo/Base:/data/repo/Common
@@ -196,11 +196,9 @@ fn build_vm_with_pkg() {
     bake_dhcp_network(&staging_dir);
     bake_tuf_root(&staging_dir, &dirs);
 
-    // Image the populated tree. build_ext4 is used here purely as an
-    // `mke2fs -d` wrapper, not the compose-disk spec disk layout.
+    // A bare `mke2fs -d` image of the tree, not the compose-disk disk layout.
     let image_path = out_dir.join("rootfs.ext4");
-    compose_disk::build_ext4(&staging_dir, &image_path, compose_disk::DEFAULT_SIZE_BYTES)
-        .expect("mke2fs image");
+    build_ext4(&staging_dir, &image_path);
 
     // The manifest is the point of the FHS path: assert it got written.
     let installed = state_root.join("installed");
@@ -216,6 +214,21 @@ fn build_vm_with_pkg() {
 /// Every file under `root`, as `/`-rooted paths, for the prebake trigger
 /// matcher (trigger rules match on FHS paths; the runner roots execution
 /// at the staging dir).
+fn build_ext4(staging: &Path, image: &Path) {
+    let _ = std::fs::remove_file(image);
+    let f = std::fs::File::create(image).expect("image");
+    f.set_len(2 * 1024 * 1024 * 1024).expect("size");
+    drop(f);
+    let st = std::process::Command::new("mke2fs")
+        .args(["-q", "-F", "-t", "ext4", "-L", "ur-root"])
+        .args(["-U", "00000000-0000-0000-0000-000000000000", "-d"])
+        .arg(staging)
+        .arg(image)
+        .status()
+        .expect("spawn mke2fs");
+    assert!(st.success(), "mke2fs image");
+}
+
 fn collect_changed(root: &Path) -> Vec<PathBuf> {
     fn rec(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
         let rd = match std::fs::read_dir(dir) {

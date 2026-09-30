@@ -46,7 +46,6 @@ mod selection;
 mod repo;
 mod gpt;
 mod seed;
-mod writable_root;
 
 pub use assemble::{
     assemble_live_raw, assemble_raw, attach_initrd, copy_boot_to_esp, copy_tree_to_esp,
@@ -76,10 +75,8 @@ pub use seed::{
     write_seed, SeedLayout, SeedSpec, DEFAULT_SEED_BYTES, INSTANCE_SETUP_BIN,
     NOCLOUD_LABEL,
 };
-pub use writable_root::{
-    build_ext4, open_writable_root, PayloadStore, RepoIndex, WritableRootComposer,
-    DEFAULT_SIZE_BYTES,
-};
+pub use pkg_install::PayloadStore;
+pub use pkg_resolve::RepoIndex;
 
 /// Disk image total size. `Smallest` lets the backend pick the
 /// smallest viable size for the given closure; `Bytes(n)` pins it.
@@ -252,8 +249,7 @@ pub struct DiskImageComposer<'r, 's> {
     pub roots: compose_core::Roots,
     staging_dir: PathBuf,
     /// Where `finalize` writes the raw image: a sibling of `staging_dir`, so
-    /// it is never nested inside the tree being imaged. Same rule as
-    /// `WritableRootComposer`.
+    /// it is never nested inside the tree being imaged.
     output: PathBuf,
     repo: &'r RepoIndex,
     store: &'s dyn PayloadStore,
@@ -676,9 +672,29 @@ impl DiskImageComposer<'_, '_> {
     /// changed set is `/`-rooted; `triggers-runner` roots execution at the
     /// staging dir and presents it as `/`.
     fn prebake(&self) -> Result<TriggerResults, Error> {
-        let changed = writable_root::collect_changed(&self.staging_dir)?;
+        let changed = collect_changed(&self.staging_dir)?;
         Ok(compose_core::run_prebake_triggers(&self.staging_dir, &changed))
     }
+}
+
+fn collect_changed(root: &Path) -> Result<Vec<PathBuf>, Error> {
+    fn rec(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
+        for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
+            let ent = ent.map_err(|e| Error::io(dir, e))?;
+            let path = ent.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| Error::io(&path, e))?;
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                rec(root, &path, out)?;
+            } else {
+                let rel = path.strip_prefix(root).unwrap();
+                out.push(Path::new("/").join(rel));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    rec(root, root, &mut out)?;
+    Ok(out)
 }
 
 impl Composer for DiskImageComposer<'_, '_> {
@@ -815,4 +831,20 @@ pub(crate) fn write_stand_in(path: &Path, script: &str) {
         }
     }
     panic!("{} stayed busy", path.display());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_changed_returns_root_rooted_paths_for_files_and_symlinks() {
+        let staging = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(staging.path().join("usr/bin")).unwrap();
+        std::fs::write(staging.path().join("usr/bin/sh"), b"x").unwrap();
+        std::os::unix::fs::symlink("sh", staging.path().join("usr/bin/bash")).unwrap();
+        let changed = collect_changed(staging.path()).unwrap();
+        assert!(changed.contains(&PathBuf::from("/usr/bin/sh")));
+        assert!(changed.contains(&PathBuf::from("/usr/bin/bash")));
+    }
 }
