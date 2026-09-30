@@ -42,13 +42,11 @@ pub enum Error {
         source: pkg_format::Error,
     },
 
-    #[error("extract {name}/{subpkg} {version}-{release}.{arch} into {sysroot}: {source}")]
-    Extract {
-        name: String,
-        subpkg: String,
-        version: String,
-        release: u32,
-        arch: String,
+    #[error(transparent)]
+    Extract(Box<ExtractFailure>),
+
+    #[error("deferred directory chmod pass over {sysroot}: {source}")]
+    ChmodPass {
         sysroot: PathBuf,
         #[source]
         source: pkg_payload::Error,
@@ -56,4 +54,17 @@ pub enum Error {
 
     #[error("io: {0}")]
     Io(#[from] io::Error),
+}
+
+#[derive(Debug, Error)]
+#[error("extract {name}/{subpkg} {version}-{release}.{arch} into {sysroot}: {source}")]
+pub struct ExtractFailure {
+    pub name: String,
+    pub subpkg: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    pub sysroot: PathBuf,
+    #[source]
+    pub source: pkg_payload::Error,
 }

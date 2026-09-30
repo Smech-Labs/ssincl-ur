@@ -8,6 +8,9 @@ use pkg_format::Manifest;
 use sha2::{Digest, Sha256};
 
 use crate::Error;
+use crate::error::ExtractFailure;
+
+type Extracted = (InstalledPackage, u64, Vec<(PathBuf, u32)>);
 
 /// Request to populate a sysroot tree from a stage repo.
 ///
@@ -161,8 +164,7 @@ pub fn assemble_deferred_dir_chmod(
     // sequential behaviour documented above.
     let workers = worker_count();
     let next_idx = AtomicUsize::new(0);
-    let results: Mutex<Vec<(InstalledPackage, u64, Vec<(PathBuf, u32)>)>> =
-        Mutex::new(Vec::with_capacity(req.install.len()));
+    let results: Mutex<Vec<Extracted>> = Mutex::new(Vec::with_capacity(req.install.len()));
     let first_err: Mutex<Option<Error>> = Mutex::new(None);
 
     thread::scope(|scope| {
@@ -239,7 +241,7 @@ fn extract_one(
     sysroot: &Path,
     pins: &std::collections::BTreeMap<String, (String, u32)>,
     soft: bool,
-) -> Result<(InstalledPackage, u64, Vec<(PathBuf, u32)>), Error> {
+) -> Result<Extracted, Error> {
     let (name, subpkg) = match spec.split_once('/') {
         Some((n, s)) => (n.to_string(), s.to_string()),
         None => (spec.to_string(), "bin".to_string()),
@@ -296,12 +298,7 @@ pub fn apply_dir_chmod_pass(
     pending: &[(PathBuf, u32)],
     sysroot: &Path,
 ) -> Result<(), Error> {
-    pkg_payload::apply_pending_dir_chmods(pending).map_err(|e| Error::Extract {
-        name: "<deferred chmod pass>".into(),
-        subpkg: "bin".into(),
-        version: String::new(),
-        release: 0,
-        arch: String::new(),
+    pkg_payload::apply_pending_dir_chmods(pending).map_err(|e| Error::ChmodPass {
         sysroot: sysroot.to_path_buf(),
         source: e,
     })
@@ -587,14 +584,16 @@ fn extract(
             pkg_payload::Fsync::Skip,
             pkg_payload::SymlinkDirConflict::KeepDir,
         )
-        .map_err(|e| Error::Extract {
-            name: manifest.package.name.clone(),
-            subpkg: manifest.package.subpkg.clone(),
-            version: manifest.package.version.clone(),
-            release: manifest.package.release,
-            arch: manifest.package.arch.clone(),
-            sysroot: sysroot.to_path_buf(),
-            source: e,
+        .map_err(|e| {
+            Error::Extract(Box::new(ExtractFailure {
+                name: manifest.package.name.clone(),
+                subpkg: manifest.package.subpkg.clone(),
+                version: manifest.package.version.clone(),
+                release: manifest.package.release,
+                arch: manifest.package.arch.clone(),
+                sysroot: sysroot.to_path_buf(),
+                source: e,
+            }))
         })
 }
 
@@ -1109,6 +1108,18 @@ mod tests {
         apply_dir_chmod_pass(&[(dir.clone(), 0o755)], tmp.path()).unwrap();
         let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o755, "pending chmod must reach the directory");
+    }
+
+    #[test]
+    fn apply_dir_chmod_pass_failure_is_a_chmod_pass_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = apply_dir_chmod_pass(&[(tmp.path().join("absent"), 0o755)], tmp.path())
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::ChmodPass { sysroot, .. } if sysroot == tmp.path()),
+            "got {err:?}"
+        );
+        assert!(err.to_string().starts_with("deferred directory chmod pass over "));
     }
 
     /// The summary must not carry the thread pool's completion order.
