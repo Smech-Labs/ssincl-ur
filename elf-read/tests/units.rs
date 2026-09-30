@@ -333,12 +333,14 @@ fn every_truncation_of_a_full_fixture_returns_without_panic() {
         soname: Some("libtrunc.so.1"),
         needed: &["libc.so.6", "libm.so.6"],
         build_id: Some(&id),
+        debuglink: Some(("libtrunc.so.1.debug", 0x1234_5678)),
         ..Fixture::default()
     });
     for len in 0..bytes.len() {
         let prefix = &bytes[..len];
         let _ = dynamic_deps(prefix);
         let _ = build_id(prefix);
+        let _ = gnu_debuglink(prefix);
         let _ = class(prefix);
     }
 }
@@ -409,4 +411,25 @@ fn gnu_debuglink_unknown_class_is_malformed() {
         gnu_debuglink(b"\x7fELF\x09junkjunkjunk"),
         Err(Error::Malformed(_))
     ));
+}
+
+#[test]
+fn gnu_debuglink_malformed_sections_are_errors() {
+    for (raw, want) in [
+        (&b"foo.debug"[..], "not NUL-terminated"),
+        (&b"\xff\xfe.debug\0\x01\x02\x03\x04"[..], "not utf-8"),
+        (&b"foo\0"[..], "truncated before its CRC"),
+        (&b"foo.debug\0\0\0\x01\x02"[..], "truncated before its CRC"),
+    ] {
+        for elf64 in [true, false] {
+            let bytes = build(&Fixture {
+                elf64,
+                debuglink_raw: Some(raw),
+                ..Fixture::default()
+            });
+            let err = gnu_debuglink(&bytes).unwrap_err();
+            assert!(matches!(err, Error::Malformed(_)), "{raw:?}: {err}");
+            assert!(format!("{err}").contains(want), "{raw:?}: {err}");
+        }
+    }
 }
