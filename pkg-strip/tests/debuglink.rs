@@ -8,20 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pkg_strip::{
-    crc32, generate_debugsrc, read_build_id, scan, strip_entries, verify_debug_links,
-    DebugeditEditor, DebugsrcConfig, EuStripSeparator, StripConfig, StrippedBinary,
+    generate_debugsrc, read_build_id, scan, strip_entries, verify_debug_links, DebugsrcConfig,
+    StripConfig, StrippedBinary,
 };
 
-#[test]
-fn crc32_matches_known_vectors() {
-    // The check-string vector every CRC-32/ISO-HDLC implementation agrees on,
-    // plus the empty input and a byte range that exercises every table slot.
-    assert_eq!(crc32(b""), 0x0000_0000);
-    assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
-    assert_eq!(crc32(b"debug"), 0x6ca5_47a7);
-    let all: Vec<u8> = (0..=255u8).collect();
-    assert_eq!(crc32(&all), 0x2905_8c73);
-}
+mod common;
+use common::{DebugeditEditor, EuStripSeparator};
 
 #[test]
 fn verify_reports_an_elf_with_no_debuglink() {

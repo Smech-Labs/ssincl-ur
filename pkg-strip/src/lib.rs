@@ -10,8 +10,8 @@
 //!
 //! Authoritative spec: `docs/design/debuginfo.md`.
 //!
-//! The debug-tree orchestration ([`scan`], [`strip_entries`],
-//! [`strip_tree`]) and pure helpers are implemented; the actual
+//! The debug-tree orchestration ([`scan`], [`strip_entries`]) and pure
+//! helpers are implemented; the actual
 //! debug-section split is delegated to a [`Separator`]. The `debugsrc`
 //! subpackage ([`generate_debugsrc`]) mirrors that shape: it copies the
 //! DWARF-referenced sources into `/usr/src/debug/<name>-<version>/` and
@@ -40,8 +40,7 @@ mod debuglink;
 mod error;
 mod layout;
 
-pub use debuglink::{crc32, verify_debug_links};
-pub use elf_read::is_elf;
+pub use debuglink::verify_debug_links;
 pub use error::Error;
 pub use layout::{
     build_id_link_path, build_id_link_target, debug_file_path, debugedit_argv, debugsrc_dest_path,
@@ -221,17 +220,6 @@ fn install_path_of(root: &Path, path: &Path) -> Result<String, Error> {
     Ok(format!("/{rel}"))
 }
 
-/// Strip every ELF in `staging`, writing debug data into `/usr/lib/debug`.
-/// Convenience wrapper: scans the tree, then strips what it found.
-pub fn strip_tree(
-    staging: &Path,
-    separator: &dyn Separator,
-    config: &StripConfig,
-) -> Result<StripOutcome, Error> {
-    let entries = scan(staging)?;
-    strip_entries(staging, &entries, separator, config)
-}
-
 /// Map each install path that is a second name for an inode already listed
 /// to the first name that reached it. A path absent from the map is one to
 /// strip; a path present in it must be left alone.
@@ -370,33 +358,6 @@ fn symlink_file(target: &str, link: &Path) -> Result<(), Error> {
         path: link.to_path_buf(),
         source,
     })
-}
-
-/// Default [`Separator`] that shells out to `eu-strip`. pkg-build supplies its
-/// own sandboxed implementation; this one is for use outside the sandbox.
-pub struct EuStripSeparator;
-
-impl Separator for EuStripSeparator {
-    fn separate(&self, input: &Path, debug_out: &Path) -> Result<(), Error> {
-        let (Some(input_s), Some(debug_s)) = (input.to_str(), debug_out.to_str()) else {
-            return Err(Error::NonUtf8Path(input.to_path_buf()));
-        };
-        let argv = eu_strip_argv(input_s, debug_s);
-        let status = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .status()
-            .map_err(|source| Error::Separator {
-                input: input.to_path_buf(),
-                message: format!("spawning eu-strip: {source}"),
-            })?;
-        if !status.success() {
-            return Err(Error::Separator {
-                input: input.to_path_buf(),
-                message: format!("eu-strip exited with {status}"),
-            });
-        }
-        Ok(())
-    }
 }
 
 /// Identity and locations needed to generate the `debugsrc` subpackage.
@@ -571,37 +532,4 @@ fn copy_source(src: &Path, dest: &Path) -> Result<bool, Error> {
         source,
     })?;
     Ok(true)
-}
-
-/// Default [`DebugEditor`] that shells out to `debugedit`. pkg-build supplies
-/// its own sandboxed implementation; this one is for use outside the sandbox.
-pub struct DebugeditEditor;
-
-impl DebugEditor for DebugeditEditor {
-    fn rewrite_and_list(
-        &self,
-        debug_file: &Path,
-        base_dir: &str,
-        dest_dir: &str,
-        list_out: &Path,
-    ) -> Result<(), Error> {
-        let (Some(debug_s), Some(list_s)) = (debug_file.to_str(), list_out.to_str()) else {
-            return Err(Error::NonUtf8Path(debug_file.to_path_buf()));
-        };
-        let argv = debugedit_argv(debug_s, base_dir, dest_dir, list_s);
-        let status = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .status()
-            .map_err(|source| Error::DebugEdit {
-                input: debug_file.to_path_buf(),
-                message: format!("spawning debugedit: {source}"),
-            })?;
-        if !status.success() {
-            return Err(Error::DebugEdit {
-                input: debug_file.to_path_buf(),
-                message: format!("debugedit exited with {status}"),
-            });
-        }
-        Ok(())
-    }
 }

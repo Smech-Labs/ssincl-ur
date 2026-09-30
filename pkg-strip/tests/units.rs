@@ -3,9 +3,8 @@ use std::path::Path;
 
 use pkg_strip::{
     build_id_link_path, build_id_link_target, debug_file_path, debugedit_argv, debugsrc_dest_path,
-    debugsrc_dir, eu_strip_argv, generate_debugsrc, is_elf, is_strip_exempt, read_build_id, scan,
-    strip_entries, strip_tree, DebugEditor, DebugeditEditor, DebugsrcConfig, ElfScan,
-    EuStripSeparator, Separator, StripConfig,
+    debugsrc_dir, eu_strip_argv, generate_debugsrc, is_strip_exempt, read_build_id, scan,
+    strip_entries, DebugEditor, DebugsrcConfig, ElfScan, Separator, StripConfig,
 };
 
 /// Records the inputs it was handed and writes a placeholder debug file,
@@ -28,13 +27,6 @@ impl Separator for MockSeparator {
         fs::write(debug_out, b"debug").unwrap();
         Ok(())
     }
-}
-
-#[test]
-fn is_elf_detects_magic() {
-    assert!(is_elf(b"\x7fELF\x02\x01\x01\x00"));
-    assert!(!is_elf(b"#!/bin/sh\n"));
-    assert!(!is_elf(b"\x7fEL"));
 }
 
 #[test]
@@ -191,20 +183,6 @@ fn scan_reads_e_type_big_endian() {
 }
 
 #[test]
-fn strip_tree_scans_then_strips() {
-    // strip_tree is scan + strip_entries; a tree with one ELF must produce a
-    // non-empty outcome (a stub that returns Default would report nothing).
-    let root = tempfile::tempdir().unwrap();
-    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
-    fs::write(root.path().join("usr/bin/foo"), b"\x7fELF\x02binary").unwrap();
-
-    let outcome = strip_tree(root.path(), &MockSeparator::new(), &StripConfig::default()).unwrap();
-    assert_eq!(outcome.stripped.len(), 1);
-    assert_eq!(outcome.stripped[0].install_path, "/usr/bin/foo");
-    assert!(root.path().join("usr/lib/debug/usr/bin/foo.debug").is_file());
-}
-
-#[test]
 fn build_id_link_path_accepts_minimum_length_three() {
     // The guard is `len < 3`: exactly three hex chars must pass, splitting
     // into a two-char prefix and a one-char rest. `< -> <=` would reject it.
@@ -212,18 +190,6 @@ fn build_id_link_path_accepts_minimum_length_three() {
         build_id_link_path("abc").as_deref(),
         Some("/usr/lib/debug/.build-id/ab/c.debug")
     );
-}
-
-#[test]
-fn eu_strip_separator_errors_on_unstrippable_input() {
-    // EuStripSeparator shells out to eu-strip. A missing input makes the real
-    // tool exit non-zero (or fail to spawn when absent); either way separate
-    // must surface an Err -- not the Ok(()) of a stubbed body, and not the
-    // fall-through of a dropped `!` on the success check.
-    let dir = tempfile::tempdir().unwrap();
-    let debug_out = dir.path().join("out.debug");
-    let missing = dir.path().join("does-not-exist.elf");
-    assert!(EuStripSeparator.separate(&missing, &debug_out).is_err());
 }
 
 #[test]
@@ -743,17 +709,4 @@ fn generate_debugsrc_skips_a_binary_that_is_not_there() {
     assert!(out.sources.is_empty());
     assert!(out.warnings.is_empty());
     assert!(editor.calls.borrow().is_empty(), "editor not invoked without a binary");
-}
-
-#[test]
-fn debugedit_editor_errors_on_failure() {
-    // DebugeditEditor shells out to debugedit. A missing/garbage .debug makes
-    // the real tool exit non-zero (or fail to spawn when absent); either way
-    // rewrite_and_list must surface an Err, not the Ok(()) of a stub.
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("nope.debug");
-    let list_out = dir.path().join("out.srclist");
-    assert!(DebugeditEditor
-        .rewrite_and_list(&missing, "/build", "/usr/src/debug/x-1", &list_out)
-        .is_err());
 }

@@ -35,13 +35,6 @@ const fn crc_table() -> [u32; 256] {
     table
 }
 
-/// CRC-32/ISO-HDLC -- the reflected, `0xedb88320`-polynomial CRC that
-/// `.gnu_debuglink` records and gdb recomputes. Same function as zlib's
-/// `crc32`.
-pub fn crc32(data: &[u8]) -> u32 {
-    finish(update(0xffff_ffff, data))
-}
-
 fn update(mut c: u32, data: &[u8]) -> u32 {
     for b in data {
         c = CRC_TABLE[((c ^ u32::from(*b)) & 0xff) as usize] ^ (c >> 8);
@@ -53,7 +46,8 @@ fn finish(c: u32) -> u32 {
     c ^ 0xffff_ffff
 }
 
-/// [`crc32`] over a file's bytes, read in chunks -- a `.debug` file routinely
+/// CRC-32/ISO-HDLC (zlib's `crc32`, the one `.gnu_debuglink` records) over a
+/// file's bytes, read in chunks -- a `.debug` file routinely
 /// runs to hundreds of megabytes, so it is never slurped whole.
 fn crc32_file(path: &Path) -> Result<u32, Error> {
     let io = |source| Error::Io {
@@ -145,4 +139,31 @@ pub fn verify_debug_links(
         }
     }
     Ok(problems)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crc32(data: &[u8]) -> u32 {
+        finish(update(0xffff_ffff, data))
+    }
+
+    #[test]
+    fn crc32_matches_known_vectors() {
+        assert_eq!(crc32(b""), 0x0000_0000);
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        assert_eq!(crc32(b"debug"), 0x6ca5_47a7);
+        let all: Vec<u8> = (0..=255u8).collect();
+        assert_eq!(crc32(&all), 0x2905_8c73);
+    }
+
+    #[test]
+    fn crc32_file_matches_in_memory_crc() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("f");
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&p, &data).unwrap();
+        assert_eq!(crc32_file(&p).unwrap(), crc32(&data));
+    }
 }

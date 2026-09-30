@@ -17,7 +17,4 @@ pub enum Error {
 
     #[error("debugedit failed for {input:?}: {message}")]
     DebugEdit { input: PathBuf, message: String },
-
-    #[error("not yet implemented: {0}")]
-    NotImplemented(&'static str),
 }
