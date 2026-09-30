@@ -26,6 +26,8 @@
 //! normalization), [`Repo::verify_tree`] reads the committed blobs back
 //! out and compares them to the bytes on disk.
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 
 mod message;
