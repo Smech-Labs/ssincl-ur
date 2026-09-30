@@ -61,17 +61,20 @@ pub fn current_user_to_root() -> Result<UidMap, Error> {
 }
 
 /// Read `/etc/subuid` or `/etc/subgid` and return `(start, count)`
-/// for the calling user's first entry. Multiple entries per user
-/// are allowed by shadow-utils but we use only the first; recipes
-/// don't currently need more than 65 536 contiguous ids.
+/// for the calling user's first entry, keyed by name or numeric uid.
 fn read_subid_for_self(path: &str) -> Result<(u32, u32), String> {
-    let user = current_user_name().ok_or_else(|| "could not resolve user name".to_string())?;
+    let uid = unsafe { libc::getuid() };
+    read_subid(path, current_user_name().as_deref(), uid)
+}
+
+fn read_subid(path: &str, user: Option<&str>, uid: u32) -> Result<(u32, u32), String> {
+    let uid_key = uid.to_string();
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("read {path}: {e}"))?;
     for line in text.lines() {
         let mut parts = line.splitn(3, ':');
         let Some(name) = parts.next() else { continue };
-        if name != user {
+        if name != uid_key && Some(name) != user {
             continue;
         }
         let Some(start_s) = parts.next() else { continue };
@@ -82,26 +85,35 @@ fn read_subid_for_self(path: &str) -> Result<(u32, u32), String> {
         let count: u32 = count_s
             .parse()
             .map_err(|e| format!("parse count in {path}: {e}"))?;
+        if count == 0 {
+            return Err(format!("zero-length range for {name:?} in {path}"));
+        }
         return Ok((start, count));
     }
-    Err(format!("no entry for {user:?} in {path}"))
+    let who = user.map_or_else(|| format!("uid {uid}"), |u| format!("{u:?} (uid {uid})"));
+    Err(format!("no entry for {who} in {path}"))
 }
 
 fn current_user_name() -> Option<String> {
     let uid = unsafe { libc::getuid() };
-    unsafe {
-        let pw = libc::getpwuid(uid);
-        if pw.is_null() {
+    let mut buf = vec![0u8; 4096];
+    loop {
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr().cast(), buf.len(), &mut result)
+        };
+        if rc == libc::ERANGE && buf.len() < 1 << 20 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 || result.is_null() || pwd.pw_name.is_null() {
             return None;
         }
-        let name = (*pw).pw_name;
-        if name.is_null() {
-            return None;
-        }
-        std::ffi::CStr::from_ptr(name)
+        return unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) }
             .to_str()
             .ok()
-            .map(|s| s.to_string())
+            .map(|s| s.to_string());
     }
 }
 
@@ -138,6 +150,14 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    fn subid_file(body: &str) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("subid");
+        std::fs::write(&path, body).unwrap();
+        let path = path.to_str().unwrap().to_string();
+        (dir, path)
+    }
+
     #[test]
     fn read_subid_for_self_parses_first_matching_entry() {
         let Some(user) = current_user_name() else {
@@ -155,6 +175,54 @@ mod tests {
             read_subid_for_self(path.to_str().unwrap()).unwrap(),
             (100000, 65536)
         );
+    }
+
+    #[test]
+    fn read_subid_matches_numeric_uid_key() {
+        let (_d, path) = subid_file("other:1:2\n1000:200000:65536\n");
+        assert_eq!(read_subid(&path, Some("alice"), 1000).unwrap(), (200000, 65536));
+        assert_eq!(read_subid(&path, None, 1000).unwrap(), (200000, 65536));
+    }
+
+    #[test]
+    fn read_subid_matches_name_key() {
+        let (_d, path) = subid_file("bob:1:2\nalice:300000:10\n");
+        assert_eq!(read_subid(&path, Some("alice"), 1000).unwrap(), (300000, 10));
+    }
+
+    #[test]
+    fn read_subid_rejects_zero_count() {
+        let (_d, path) = subid_file("alice:100000:0\n");
+        let err = read_subid(&path, Some("alice"), 1000).unwrap_err();
+        assert!(err.contains("zero-length"), "got {err}");
+    }
+
+    #[test]
+    fn read_subid_errors_on_unparseable_start() {
+        let (_d, path) = subid_file("alice:x:65536\n");
+        let err = read_subid(&path, Some("alice"), 1000).unwrap_err();
+        assert!(err.contains("parse start"), "got {err}");
+    }
+
+    #[test]
+    fn read_subid_skips_truncated_lines() {
+        let (_d, path) = subid_file("alice\nalice:5\nalice:7:8\n");
+        assert_eq!(read_subid(&path, Some("alice"), 1000).unwrap(), (7, 8));
+    }
+
+    #[test]
+    fn read_subid_errors_on_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent");
+        let err = read_subid(path.to_str().unwrap(), Some("alice"), 1000).unwrap_err();
+        assert!(err.starts_with("read "), "got {err}");
+    }
+
+    #[test]
+    fn read_subid_error_names_uid_without_user() {
+        let (_d, path) = subid_file("bob:1:2\n");
+        let err = read_subid(&path, None, 4242).unwrap_err();
+        assert!(err.contains("uid 4242"), "got {err}");
     }
 
     #[test]
@@ -176,5 +244,15 @@ mod tests {
         std::fs::write(&path, format!("{user}:100000:notanum\n")).unwrap();
         let err = read_subid_for_self(path.to_str().unwrap()).unwrap_err();
         assert!(err.contains("parse count"), "got {err}");
+    }
+
+    #[test]
+    fn current_user_identity_maps_self_to_self() {
+        let m = current_user_identity();
+        let uid = unsafe { libc::getuid() };
+        assert_eq!(m.uid_ranges.len(), 1);
+        assert_eq!(m.uid_ranges[0].inside, uid);
+        assert_eq!(m.uid_ranges[0].outside, uid);
+        assert_eq!(m.uid_ranges[0].count, 1);
     }
 }
