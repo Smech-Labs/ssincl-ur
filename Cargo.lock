@@ -1128,7 +1128,6 @@ version = "0.0.0"
 dependencies = [
  "autobuilder-api",
  "autobuilder-cve",
- "deploy-env",
  "dispatch-token",
  "ed25519-dalek",
  "hex",
