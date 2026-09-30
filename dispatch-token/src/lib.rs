@@ -97,10 +97,7 @@ pub fn mint_token(
     sub: &str,
     exp_secs: i64,
 ) -> Result<String, Error> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_secs() as i64;
-    mint_with_claims(seed_hex, &default_claims(role, sub, exp_secs, now))
+    mint_identified(seed_hex, role, sub, None, None, exp_secs)
 }
 
 /// As [`mint_token`], with the human behind the subject.
