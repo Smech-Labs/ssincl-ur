@@ -123,7 +123,8 @@ impl Layout {
     }
 
     /// The base system's trust anchor for `repo`, by the `pkg` client's
-    /// lowercased naming (`Base` -> `/etc/pkg/base.root.json`).
+    /// lowercased naming (`Base` -> `/etc/pkg/base.root.json`). `repo` must be
+    /// a bare name: it is not validated, so a `/` or `..` escapes `/etc/pkg`.
     pub fn pkg_trust_root(&self, repo: &str) -> PathBuf {
         self.at(PKG_TRUSTDIR)
             .join(format!("{}.root.json", repo.to_lowercase()))
