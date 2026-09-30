@@ -110,11 +110,11 @@ pub fn serve<R: BufRead, W: Write>(
         };
         let resp = match parsed {
             Ok(v) if !v.is_object() => Some(error_response(None, INVALID_REQUEST, "invalid request")),
-            Ok(v) => match v.get("method").and_then(Value::as_str) {
+            Ok(mut v) => match v.get("method").and_then(Value::as_str).map(str::to_string) {
                 Some(method) => handle(Request {
-                    method: method.to_string(),
-                    params: v.get("params").cloned().unwrap_or(Value::Null),
-                    id: v.get("id").cloned(),
+                    method,
+                    params: v.get_mut("params").map(Value::take).unwrap_or(Value::Null),
+                    id: v.get_mut("id").map(Value::take),
                 }),
                 None => Some(error_response(v.get("id"), INVALID_REQUEST, "missing method")),
             },

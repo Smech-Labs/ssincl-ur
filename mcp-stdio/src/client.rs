@@ -111,7 +111,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
                 }
                 crate::Line::Data => {}
             }
-            let v: Value = serde_json::from_slice(&line).map_err(|source| ClientError::Parse {
+            let mut v: Value = serde_json::from_slice(&line).map_err(|source| ClientError::Parse {
                 line: String::from_utf8_lossy(&line).into_owned(),
                 source,
             })?;
@@ -119,7 +119,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
                 continue;
             }
             let null_id_error = v.get("id") == Some(&Value::Null) && v.get("error").is_some();
-            if !null_id_error && v.get("id") != Some(&json!(id)) {
+            if !null_id_error && v.get("id").and_then(Value::as_u64) != Some(id) {
                 return Err(ClientError::Protocol {
                     message: format!(
                         "response id {:?} does not match request id {id}",
@@ -137,7 +137,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
                         .to_string(),
                 });
             }
-            return v.get("result").cloned().ok_or(ClientError::Protocol {
+            return v.get_mut("result").map(Value::take).ok_or(ClientError::Protocol {
                 message: "response carries neither result nor error".to_string(),
             });
         }
