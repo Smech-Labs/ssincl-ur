@@ -185,9 +185,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Serialized: both cases set the process-wide XDG_CONFIG_HOME.
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_repeated_flag_takes_the_last_value_and_a_flag_like_value_is_a_value() {
+        let f = parse_flags(argv(&["--socket", "/a", "--socket", "/b"]), "/d").unwrap();
+        assert_eq!(f.socket, PathBuf::from("/b"));
+        let f = parse_flags(argv(&["--token-file", "--socket"]), "/d").unwrap();
+        assert_eq!(f.token_file, Some(PathBuf::from("--socket")));
+        assert_eq!(f.socket, PathBuf::from("/d"));
+    }
+
+    fn surface() -> Surface {
+        fn tools() -> serde_json::Value {
+            serde_json::json!({ "tools": [] })
+        }
+        fn route(_: &str, _: &serde_json::Value) -> Result<crate::Call, crate::RouteError> {
+            Err(crate::RouteError::Unknown)
+        }
+        Surface {
+            server_name: "t",
+            server_version: "0",
+            protocol_version: "2025-03-26",
+            tools_list: tools,
+            unroutable: &[],
+            route,
+            custom: None,
+            probe: "/v1/probe",
+        }
+    }
+
+    fn run(args: &[&str], socket: &str) -> ExitCode {
+        serve(argv(args), &surface(), socket, "t-token", "usage: t serve")
+    }
+
+    #[test]
+    fn serve_fails_before_serving_on_bad_flags_token_or_probe() {
+        assert_eq!(run(&["--bogus"], "/d"), ExitCode::from(2));
+        let dir = crate::client_tests::temp_dir("serve");
+        let missing = dir.join("nope");
+        assert_eq!(run(&["--token-file", missing.to_str().unwrap()], "/d"), ExitCode::FAILURE);
+
+        let tok = dir.join("tok");
+        std::fs::write(&tok, "v4.public.abc\n").unwrap();
+        let s = crate::client_tests::stub(vec![(401, "{}")]);
+        let code = run(&["--token-file", tok.to_str().unwrap()], s.socket.to_str().unwrap());
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(s.seen.lock().unwrap().len(), 1, "the probe must be sent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn serve_without_a_token_file_or_any_config_home_fails() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::var_os("HOME");
+        let xdg = std::env::var_os("XDG_CONFIG_HOME");
+        unsafe {
+            std::env::remove_var("HOME");
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        assert_eq!(default_token_file("t-token"), None);
+        let code = run(&[], "/d");
+        unsafe {
+            if let Some(h) = home {
+                std::env::set_var("HOME", h);
+            }
+            if let Some(x) = xdg {
+                std::env::set_var("XDG_CONFIG_HOME", x);
+            }
+        }
+        assert_eq!(code, ExitCode::FAILURE);
+    }
+
     #[test]
     fn token_path_prefers_ur_and_falls_back_to_the_pre_rename_dir() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("mcp-cfg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("urlinux")).unwrap();
