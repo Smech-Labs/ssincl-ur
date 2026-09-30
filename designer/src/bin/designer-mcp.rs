@@ -60,17 +60,16 @@ server rejects is fatal at startup.
 
 Roles (see docs/design/rbac.md):
     viewer     the *_list / *_inspect / journal_query reads, recipe_lint
-    submitter  viewer + closure_create / rust_plan / rule_propose, and
+    submitter  viewer + closure_create / rust_plan, and
                inside closures its sub created: candidate_submit / redo /
                closure_pause / closure_resume / closure_reap /
                closure_abandon (not force) / target_retry /
                seed_attach_upstream / block_resolve (not abandon) /
                proposal_decide withdraw
     curator    submitter in any closure + proposal_decide /
-               suggestion_accept / suggestion_reject / curation_rule_* /
                closure flush and stage mode / target_abandon /
                target_revert_accept
-    admin      curator + rule_promote / rule_graduate / rule_retire
+    admin      curator
 
 Not available over designer-api: attempt_replay (needs a dispatcher
 handle designer-api does not hold). Absent from tools/list.

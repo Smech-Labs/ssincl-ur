@@ -1776,7 +1776,6 @@ fn with_canonical_deps(
 pub fn submit_plan(
     dirs: &DataDirs,
     journal: &Journal,
-    stack: &crate::decision::RegistryStack<'_>,
     plan: &RustLockPlan,
     names: &CrateNames,
     closure_name: &str,
@@ -1835,7 +1834,6 @@ pub fn submit_plan(
             &c.dir,
             upstream,
             if c.is_bin { attribution } else { &dep_attribution },
-            Some(stack),
         )?;
         journal.set_target_plan_id(&outcome.target_id, &plan_id)?;
         if outcome.deduped {

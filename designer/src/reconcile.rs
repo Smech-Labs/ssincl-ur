@@ -533,7 +533,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: "cand".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -984,7 +983,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: "cand".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();

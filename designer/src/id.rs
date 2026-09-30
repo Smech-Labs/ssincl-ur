@@ -104,22 +104,6 @@ id_type!(
     BlockId
 );
 id_type!(
-    /// `knowledge_rules.id`
-    RuleId
-);
-id_type!(
-    /// `rule_applications.id`
-    RuleApplicationId
-);
-id_type!(
-    /// `seed_suggestions.id`
-    SuggestionId
-);
-id_type!(
-    /// `curation_rules.id`
-    CurationRuleId
-);
-id_type!(
     /// `license_scans.id`
     LicenseScanId
 );

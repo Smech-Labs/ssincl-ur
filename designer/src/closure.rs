@@ -16,13 +16,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::decision::RegistryStack;
 use crate::error::Error;
 use crate::id::{ClosureId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
-use crate::model::{BlockKind, ClosureState, SuggestionConfidence, SuggestionSource, TargetState};
-use crate::rows::{NewBlock, NewClosure, NewSeedSuggestion, NewTarget, Target};
+use crate::model::{BlockKind, ClosureState, TargetState};
+use crate::rows::{NewBlock, NewClosure, NewTarget, Target};
 
 /// The on-disk TOML shape. Free-form `description` and `base_stage`
 /// are advisory metadata for the operator + future planner; designer
@@ -223,7 +222,6 @@ pub fn load_to_journal(
     spec: &ClosureSpec,
     spec_path: &Path,
     data_root: &Path,
-    stack: Option<&RegistryStack<'_>>,
 ) -> Result<ClosureId, Error> {
     spec.validate()?;
     for seed in &spec.seeds {
@@ -252,21 +250,6 @@ pub fn load_to_journal(
             topo_rank: 0,
             recipe_path: seed.recipe_path.clone(),
         })?;
-        // Auto-seed every recipe build_dep as a ClosureExpand
-        // suggestion. The operator decides via designer-mcp's
-        // suggestion_accept which of those names actually belong
-        // in this closure (vs already covered by stage0 etc).
-        // Best-effort: a missing or malformed recipe.toml skips
-        // the scan without unwinding the load.
-        if let Some(recipe_dir) = seed.recipe_path.as_deref() {
-            let _ = seed_build_deps_from_recipe(
-                journal,
-                &closure_id,
-                Path::new(recipe_dir),
-                &seed.name,
-                stack,
-            );
-        }
     }
     let _ = replan_closure_ranks(journal, &closure_id);
     Ok(closure_id)
@@ -483,121 +466,6 @@ pub fn replan_closure_ranks(
     Ok(plan.cycles)
 }
 
-/// Read `recipe_dir/recipe.toml`, parse its `[build_deps].needed`,
-/// and emit a `ClosureExpand` suggestion for each dep that isn't
-/// already a target in this closure and isn't already a pending
-/// suggestion. Returns the number of new suggestions emitted.
-///
-/// Used by `load_to_journal` and the operator-facing `add-seed`
-/// path so an operator can see the full transitive surface a
-/// recipe wants without having to read recipe.toml by hand.
-///
-/// When `stack` is `Some`, a dep already published across the registry
-/// stack the closure resolves to -- its target registry plus the floor
-/// chain the dispatcher topology reports -- is skipped: it is already
-/// built and available, so seeding it would be noise. `None` disables
-/// the registry filter (the within-closure dedup still applies) -- the
-/// shape tests and any caller without resolved config use.
-pub fn seed_build_deps_from_recipe(
-    journal: &Journal,
-    closure_id: &ClosureId,
-    recipe_dir: &Path,
-    parent_target_name: &str,
-    stack: Option<&RegistryStack<'_>>,
-) -> Result<u32, Error> {
-    let provided = match stack {
-        Some(stack) => registry_provided_names(journal, closure_id, stack),
-        None => HashSet::new(),
-    };
-    let recipe_path = recipe_dir.join("recipe.toml");
-    let bytes = match std::fs::read(&recipe_path) {
-        Ok(b) => b,
-        Err(_) => return Ok(0),
-    };
-    let text = match std::str::from_utf8(&bytes) {
-        Ok(s) => s,
-        Err(_) => return Ok(0),
-    };
-    let doc: toml::Value = match toml::from_str(text) {
-        Ok(v) => v,
-        Err(_) => return Ok(0),
-    };
-    let Some(needed) = doc
-        .get("build_deps")
-        .and_then(|bd| bd.get("needed"))
-        .and_then(|n| n.as_array())
-    else {
-        return Ok(0);
-    };
-    let mut emitted: u32 = 0;
-    for entry in needed {
-        let Some(dep) = entry.as_str() else { continue };
-        if dep.is_empty() {
-            continue;
-        }
-        if provided.contains(dep) {
-            continue;
-        }
-        if journal.target_name_exists_in_closure(closure_id, dep)? {
-            continue;
-        }
-        if journal.pending_suggestion_exists_in_closure(closure_id, dep)? {
-            continue;
-        }
-        journal.insert_suggestion(&NewSeedSuggestion {
-            name: dep.to_string(),
-            detail: format!(
-                "auto-seeded from {parent_target_name}'s recipe build_deps.needed"
-            ),
-            source_kind: SuggestionSource::ClosureExpand,
-            source_attempt_id: None,
-            confidence: SuggestionConfidence::High,
-            version: None,
-            closure_id: Some(closure_id.clone()),
-            derived_from_rule_id: None,
-        })?;
-        emitted += 1;
-    }
-    Ok(emitted)
-}
-
-/// Names already published across the registry stack the closure
-/// resolves to. A build_dep in this set is already built and
-/// registered, so emitting a `ClosureExpand` suggestion for it is
-/// noise.
-///
-/// The stack is the closure's own target registry plus its transitive
-/// floor chain, read from the dispatcher topology -- the same substrate
-/// the build resolves against. A `common` closure floors on Base, so a
-/// base-registered dep (pcre2, zlib, expat) is filtered rather than
-/// re-suggested to the operator once per closure. Presence is a union,
-/// so floor precedence/shadowing does not affect this filter.
-///
-/// Best-effort: an unresolvable closure, a missing default, an
-/// unreachable dispatcher, or an unreadable `registry.toml` yields less
-/// filtering rather than suppressing every suggestion. Without a
-/// topology the stack degrades to the target registry alone.
-fn registry_provided_names(
-    journal: &Journal,
-    closure_id: &ClosureId,
-    stack: &RegistryStack<'_>,
-) -> HashSet<String> {
-    let registry = journal
-        .get_closure(closure_id)
-        .ok()
-        .flatten()
-        .and_then(|c| c.registry);
-    let mut names = HashSet::new();
-    for root in stack.recipe_roots(registry.as_deref()) {
-        if let Ok(Some(found)) =
-            crate::reconcile::read_registered_recipe_names(&root.join("registry.toml"))
-        {
-            names.extend(found);
-        }
-    }
-    names
-}
-
 /// What [`import_registry_tree`] did.
 #[derive(Debug)]
 pub struct ImportOutcome {
@@ -607,9 +475,6 @@ pub struct ImportOutcome {
     pub spec_path: PathBuf,
     /// Recipes filed as `Pending` targets.
     pub recipes: usize,
-    /// `ClosureExpand` suggestions emitted for build_deps not already
-    /// in the imported set.
-    pub suggestions: u32,
     /// Recipes whose release was bumped past a canonical-registry entry
     /// (the rest got release 1 as new packages).
     pub release_bumped: usize,
@@ -633,10 +498,8 @@ pub struct ImportOutcome {
 /// becomes a `Pending` target pointing at its candidate. Filing while
 /// paused keeps the runner from claiming a half-loaded closure
 /// (`pick_next_target` only sees `Active` closures). Once every target
-/// exists, build_deps are scanned -- in a second pass, so a dep
-/// already present in the import doesn't surface as a spurious
-/// suggestion -- and, when `activate`, the closure flips to `Active`
-/// so a resident designer picks it up.
+/// exists and when `activate`, the closure flips to `Active` so a
+/// resident designer picks it up.
 ///
 /// Validation is front-loaded: a missing `registry.toml`, an empty
 /// listing, a duplicate or traversing recipe path, any registered path
@@ -650,7 +513,6 @@ pub fn import_registry_tree(
     closure_name: &str,
     note: Option<&str>,
     activate: bool,
-    stack: Option<&RegistryStack<'_>>,
 ) -> Result<ImportOutcome, Error> {
     if !is_valid_name(closure_name) {
         return Err(Error::ConfigInvalid {
@@ -791,11 +653,6 @@ pub fn import_registry_tree(
             recipe_path: Some(candidate.display().to_string()),
         })?;
     }
-    let mut suggestions = 0u32;
-    for (name, candidate, _release) in &prepared {
-        suggestions +=
-            seed_build_deps_from_recipe(journal, &closure_id, candidate, name, stack)?;
-    }
     if activate {
         journal.set_closure_state(
             closure_name,
@@ -812,7 +669,6 @@ pub fn import_registry_tree(
         closure_name: closure_name.to_string(),
         spec_path,
         recipes: prepared.len(),
-        suggestions,
         release_bumped,
         activated: activate,
     })
@@ -899,7 +755,7 @@ fn write_spec_file(path: &Path, spec: &ClosureSpec) -> Result<(), Error> {
 
 /// Read a recipe's `[build_deps].needed` names. Best-effort: a missing
 /// or unparseable recipe yields an empty list (the same lenient stance
-/// [`seed_build_deps_from_recipe`] takes).
+/// the closure planner takes).
 pub(crate) fn read_build_deps_needed(recipe_dir: &Path) -> Vec<String> {
     let recipe_path = recipe_dir.join("recipe.toml");
     let Ok(bytes) = std::fs::read(&recipe_path) else {
@@ -1106,7 +962,6 @@ pub struct RedoOutcome {
     pub reopened: bool,
     /// The reopened target's state before reopening (`None` on insert).
     pub prior_state: Option<String>,
-    pub build_deps_seeded: u32,
 }
 
 /// Operator-supplied human-facing metadata applied to the cloned
@@ -1144,7 +999,6 @@ pub fn redo_into_closure(
     bump_release: bool,
     meta: &RedoMeta,
     attribution: &crate::model::Attribution,
-    stack: Option<&RegistryStack<'_>>,
 ) -> Result<RedoOutcome, Error> {
     let (candidate_dir, bumped) =
         crate::recipe_gen::redo_from_recipe(dirs, name, src_recipe_dir, bump_release)?;
@@ -1196,15 +1050,6 @@ pub fn redo_into_closure(
     // default, so a redundant set is cheap.
     journal.set_target_attribution(&target_id, attribution)?;
 
-    let build_deps_seeded = seed_build_deps_from_recipe(
-        journal,
-        &closure_id,
-        Path::new(&recipe_path_str),
-        name,
-        stack,
-    )
-    .unwrap_or(0);
-
     let _ = replan_closure_ranks(journal, &closure_id);
 
     Ok(RedoOutcome {
@@ -1214,7 +1059,6 @@ pub fn redo_into_closure(
         bumped,
         reopened,
         prior_state,
-        build_deps_seeded,
     })
 }
 
@@ -1232,7 +1076,6 @@ pub struct SubmitOutcome {
     pub deduped: bool,
     pub reopened: bool,
     pub prior_state: Option<String>,
-    pub build_deps_seeded: u32,
 }
 
 /// `[recipe]` name/version/release of the recipe.toml in `dir`.
@@ -1296,7 +1139,6 @@ pub fn submit_candidate_into_closure(
     src_recipe_dir: &Path,
     upstream: &str,
     attribution: &crate::model::Attribution,
-    stack: Option<&RegistryStack<'_>>,
 ) -> Result<SubmitOutcome, Error> {
     // A submitted candidate is externally produced -- it must live outside
     // the data root, never inside the canonical tree. (redo, which clones a
@@ -1333,7 +1175,6 @@ pub fn submit_candidate_into_closure(
                             deduped: true,
                             reopened: false,
                             prior_state: Some(target.state.as_str().to_string()),
-                            build_deps_seeded: 0,
                         });
                     }
                 }
@@ -1351,7 +1192,6 @@ pub fn submit_candidate_into_closure(
         false,
         &RedoMeta::default(),
         attribution,
-        stack,
     )?;
     Ok(SubmitOutcome {
         closure_id: outcome.closure_id,
@@ -1360,7 +1200,6 @@ pub fn submit_candidate_into_closure(
         deduped: false,
         reopened: outcome.reopened,
         prior_state: outcome.prior_state,
-        build_deps_seeded: outcome.build_deps_seeded,
     })
 }
 
@@ -1490,7 +1329,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
         let out =
-            import_registry_tree(&j, &dirs, &tree, None, "imp", None, true, None).unwrap();
+            import_registry_tree(&j, &dirs, &tree, None, "imp", None, true).unwrap();
 
         let targets = j.all_targets_in_closure(&out.closure_id).unwrap();
         let t = |n: &str| targets.iter().find(|t| t.name == n).unwrap();
@@ -1511,7 +1350,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
         let out =
-            import_registry_tree(&j, &dirs, &tree, None, "imp", None, true, None).unwrap();
+            import_registry_tree(&j, &dirs, &tree, None, "imp", None, true).unwrap();
         // Import already replanned once; a second explicit pass must not
         // open a duplicate DepCycle block.
         replan_closure_ranks(&j, &out.closure_id).unwrap();
@@ -1534,7 +1373,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
 
-        let out = import_registry_tree(&j, &dirs, &tree, None, "import-x", Some("an import"), true, None)
+        let out = import_registry_tree(&j, &dirs, &tree, None, "import-x", Some("an import"), true)
             .unwrap();
         assert_eq!(out.recipes, 2);
         assert_eq!(out.release_bumped, 0);
@@ -1573,7 +1412,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let j = Journal::open_in_memory().unwrap();
 
         let out =
-            import_registry_tree(&j, &dirs, &tree, Some(&canon), "rel-x", None, true, None).unwrap();
+            import_registry_tree(&j, &dirs, &tree, Some(&canon), "rel-x", None, true).unwrap();
         assert_eq!(out.release_bumped, 1);
 
         let by_name = |n: &str| {
@@ -1595,32 +1434,10 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let tree = make_registry_tree(tmp.path(), &[("acl", &[])], &[]);
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        let out = import_registry_tree(&j, &dirs, &tree, None, "paused-x", None, false, None).unwrap();
+        let out = import_registry_tree(&j, &dirs, &tree, None, "paused-x", None, false).unwrap();
         assert!(!out.activated);
         let closure = j.get_closure(&out.closure_id).unwrap().unwrap();
         assert_eq!(closure.state, ClosureState::Paused);
-    }
-
-    #[test]
-    fn import_registry_tree_seeds_only_absent_build_deps() {
-        let tmp = tempdir().unwrap();
-        // acl needs attr (in the set) and libfoo (absent). Only libfoo
-        // should surface as a suggestion.
-        let tree = make_registry_tree(
-            tmp.path(),
-            &[("acl", &["attr", "libfoo"]), ("attr", &[])],
-            &[],
-        );
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        let j = Journal::open_in_memory().unwrap();
-        let out = import_registry_tree(&j, &dirs, &tree, None, "deps-x", None, true, None).unwrap();
-        assert_eq!(out.suggestions, 1);
-        assert!(j
-            .pending_suggestion_exists_in_closure(&out.closure_id, "libfoo")
-            .unwrap());
-        assert!(!j
-            .pending_suggestion_exists_in_closure(&out.closure_id, "attr")
-            .unwrap());
     }
 
     #[test]
@@ -1629,7 +1446,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let tree = make_registry_tree(tmp.path(), &[("acl", &[])], &["ghost"]);
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        let err = import_registry_tree(&j, &dirs, &tree, None, "x", None, true, None).unwrap_err();
+        let err = import_registry_tree(&j, &dirs, &tree, None, "x", None, true).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("ghost") && msg.contains("recipe.toml"), "{msg}");
         // Nothing was filed.
@@ -1642,9 +1459,9 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let tree = make_registry_tree(tmp.path(), &[("acl", &[])], &[]);
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        import_registry_tree(&j, &dirs, &tree, None, "dup", None, false, None).unwrap();
+        import_registry_tree(&j, &dirs, &tree, None, "dup", None, false).unwrap();
         let err =
-            import_registry_tree(&j, &dirs, &tree, None, "dup", None, false, None).unwrap_err();
+            import_registry_tree(&j, &dirs, &tree, None, "dup", None, false).unwrap_err();
         assert!(format!("{err}").contains("already exists"));
     }
 
@@ -1654,7 +1471,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         std::fs::create_dir_all(tmp.path().join("empty")).unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        let err = import_registry_tree(&j, &dirs, &tmp.path().join("empty"), None, "x", None, true, None)
+        let err = import_registry_tree(&j, &dirs, &tmp.path().join("empty"), None, "x", None, true)
             .unwrap_err();
         assert!(format!("{err}").contains("registry.toml"));
     }
@@ -1671,7 +1488,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         .unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        let err = import_registry_tree(&j, &dirs, &tree, None, "x", None, true, None).unwrap_err();
+        let err = import_registry_tree(&j, &dirs, &tree, None, "x", None, true).unwrap_err();
         assert!(format!("{err}").contains("escapes"));
     }
 
@@ -1828,7 +1645,6 @@ upstream = "u2"
             &staged,
             "https://example.invalid/cb-0.27.0.tar.gz",
             &crate::model::Attribution::operator(),
-            None,
         )
         .unwrap();
         assert!(!out.deduped);
@@ -1860,7 +1676,6 @@ upstream = "u2"
             &inside,
             "https://example.invalid/cb-0.27.0.tar.gz",
             &crate::model::Attribution::operator(),
-            None,
         );
         match res {
             Err(e) => assert!(format!("{e}").contains("inside the data root"), "{e}"),
@@ -1890,7 +1705,7 @@ upstream = "u2"
                 recipe_path: Some(inside.to_str().unwrap().to_string()),
             }],
         };
-        let err = load_to_journal(&j, &spec, Path::new("p"), &data_root, None).unwrap_err();
+        let err = load_to_journal(&j, &spec, Path::new("p"), &data_root).unwrap_err();
         assert!(format!("{err}").contains("inside the data root"), "{err}");
         assert!(
             j.closure_by_name("verify-common-clang").unwrap().is_none(),
@@ -1903,7 +1718,7 @@ upstream = "u2"
         let j = Journal::open_in_memory().unwrap();
         let spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
         let cid =
-            load_to_journal(&j, &spec, Path::new("data/designer/closures/gnome/closure.toml"), Path::new("/nonexistent-data-root"), None)
+            load_to_journal(&j, &spec, Path::new("data/designer/closures/gnome/closure.toml"), Path::new("/nonexistent-data-root"))
                 .unwrap();
 
         let closure = j.get_closure(&cid).unwrap().unwrap();
@@ -1926,8 +1741,8 @@ upstream = "u2"
         let j = Journal::open_in_memory().unwrap();
         let spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
         let path = Path::new("p");
-        load_to_journal(&j, &spec, path, Path::new("/nonexistent-data-root"), None).unwrap();
-        let err = load_to_journal(&j, &spec, path, Path::new("/nonexistent-data-root"), None).unwrap_err();
+        load_to_journal(&j, &spec, path, Path::new("/nonexistent-data-root")).unwrap();
+        let err = load_to_journal(&j, &spec, path, Path::new("/nonexistent-data-root")).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("already exists"), "{msg}");
     }
@@ -1936,292 +1751,10 @@ upstream = "u2"
     fn next_pending_target_works_against_loaded_closure() {
         let j = Journal::open_in_memory().unwrap();
         let spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
-        let cid = load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), None).unwrap();
+        let cid = load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root")).unwrap();
         let next = j.next_pending_target(&cid).unwrap().unwrap();
         // Order is topo_rank ASC, name ASC -- "gnome-shell" < "mutter"
         assert_eq!(next.name, "gnome-shell");
-    }
-
-    #[test]
-    fn load_to_journal_auto_seeds_build_deps_as_suggestions() {
-        let tmp = tempdir().unwrap();
-        let recipe_dir = tmp.path().join("m4-recipe");
-        std::fs::create_dir_all(recipe_dir.join("patches")).unwrap();
-        std::fs::write(
-            recipe_dir.join("recipe.toml"),
-            r#"[recipe]
-name = "m4"
-version = "1.4.19"
-release = 1
-description = "GNU m4"
-
-[build_deps]
-needed = ["gcc", "binutils", "glibc-devel", "make"]
-host_only = []
-"#,
-        ).unwrap();
-
-        let toml = format!(
-            r#"
-[closure]
-name = "stage1"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec = ClosureSpec::parse_str(&toml).unwrap();
-        let j = Journal::open_in_memory().unwrap();
-        let cid = load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), None).unwrap();
-
-        let pending = j
-            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
-            .unwrap();
-        let names: std::collections::HashSet<&str> =
-            pending.iter().map(|s| s.name.as_str()).collect();
-        // All four build_deps should be suggested.
-        for dep in &["gcc", "binutils", "glibc-devel", "make"] {
-            assert!(names.contains(dep), "missing {dep}; got {names:?}");
-        }
-        // Each suggestion carries the closure id.
-        for s in &pending {
-            assert_eq!(s.closure_id.as_ref(), Some(&cid));
-            assert_eq!(s.source_kind, crate::model::SuggestionSource::ClosureExpand);
-            assert!(s.detail.contains("m4"));
-        }
-    }
-
-    #[test]
-    fn load_to_journal_dedups_build_deps_against_existing_targets() {
-        let tmp = tempdir().unwrap();
-        let recipe_dir = tmp.path().join("m4-recipe");
-        std::fs::create_dir_all(recipe_dir.join("patches")).unwrap();
-        std::fs::write(
-            recipe_dir.join("recipe.toml"),
-            r#"[recipe]
-name = "m4"
-version = "1.4.19"
-release = 1
-description = ""
-
-[build_deps]
-needed = ["gcc", "m4"]
-"#,
-        ).unwrap();
-        let toml = format!(
-            r#"
-[closure]
-name = "stage1"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec = ClosureSpec::parse_str(&toml).unwrap();
-        let j = Journal::open_in_memory().unwrap();
-        let _cid = load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), None).unwrap();
-        let pending = j
-            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
-            .unwrap();
-        let names: std::collections::HashSet<&str> =
-            pending.iter().map(|s| s.name.as_str()).collect();
-        // gcc -> suggested. m4 -> already a target, skipped.
-        assert!(names.contains("gcc"));
-        assert!(!names.contains("m4"));
-    }
-
-    #[test]
-    fn seed_build_deps_skips_deps_already_published_in_the_registry() {
-        let tmp = tempdir().unwrap();
-        // The closure resolves to registry "dev", which already
-        // publishes gcc + make. binutils + glibc-devel are not in it.
-        let registry_root =
-            make_registry_tree(tmp.path(), &[("gcc", &[]), ("make", &[])], &[]);
-        let registry_set = crate::config::RegistrySet::single("dev", registry_root);
-
-        let recipe_dir = tmp.path().join("m4-recipe");
-        std::fs::create_dir_all(&recipe_dir).unwrap();
-        std::fs::write(
-            recipe_dir.join("recipe.toml"),
-            r#"[recipe]
-name = "m4"
-version = "1.4.19"
-release = 1
-description = "GNU m4"
-
-[build_deps]
-needed = ["gcc", "binutils", "glibc-devel", "make"]
-"#,
-        )
-        .unwrap();
-        let toml = format!(
-            r#"
-[closure]
-name = "stage1"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec = ClosureSpec::parse_str(&toml).unwrap();
-        let j = Journal::open_in_memory().unwrap();
-        // Closure registry is unset -> resolves to the single set's default.
-        let stack = RegistryStack::new(&registry_set);
-        load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), Some(&stack)).unwrap();
-
-        let pending = j
-            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
-            .unwrap();
-        let names: std::collections::HashSet<&str> =
-            pending.iter().map(|s| s.name.as_str()).collect();
-        // Published in the registry -> filtered out.
-        assert!(!names.contains("gcc"), "gcc is in the registry; got {names:?}");
-        assert!(!names.contains("make"), "make is in the registry; got {names:?}");
-        // Not published -> still surfaced.
-        assert!(names.contains("binutils"), "missing binutils; got {names:?}");
-        assert!(names.contains("glibc-devel"), "missing glibc-devel; got {names:?}");
-    }
-
-    /// base publishes filesystem+llvm and realizes stage repo Base; common
-    /// publishes make, realizes Common, and floors on Base. A `clang` recipe in
-    /// a common closure needs all three plus `cmake` (registered nowhere).
-    fn floor_chain_fixture() -> (
-        tempfile::TempDir,
-        tempfile::TempDir,
-        crate::config::RegistrySet,
-        ClosureSpec,
-    ) {
-        let base_tmp = tempdir().unwrap();
-        let base_root = make_registry_tree(base_tmp.path(), &[("filesystem", &[]), ("llvm", &[])], &[]);
-        let common_tmp = tempdir().unwrap();
-        let common_root = make_registry_tree(common_tmp.path(), &[("make", &[])], &[]);
-
-        let mut cfg = crate::config::Config::default_for_init();
-        cfg.canonical_recipes_root = None;
-        cfg.canonical_registry_name = None;
-        cfg.registries = vec![
-            crate::config::RegistryRoot {
-                name: "common".into(),
-                root: common_root.to_str().unwrap().into(),
-                stage_repo: Some("Common".into()),
-                git: None,
-                ..Default::default()
-            },
-            crate::config::RegistryRoot {
-                name: "base".into(),
-                root: base_root.to_str().unwrap().into(),
-                stage_repo: Some("Base".into()),
-                git: None,
-                ..Default::default()
-            },
-        ];
-        let registry_set = cfg.registry_set();
-
-        let recipe_dir = common_tmp.path().join("clang-recipe");
-        std::fs::create_dir_all(&recipe_dir).unwrap();
-        std::fs::write(
-            recipe_dir.join("recipe.toml"),
-            r#"[recipe]
-name = "clang"
-version = "21"
-release = 1
-description = "clang"
-
-[build_deps]
-needed = ["filesystem", "llvm", "make", "cmake"]
-"#,
-        )
-        .unwrap();
-        let toml = format!(
-            r#"
-[closure]
-name = "stage1"
-[[seeds]]
-name = "clang"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec = ClosureSpec::parse_str(&toml).unwrap();
-        (base_tmp, common_tmp, registry_set, spec)
-    }
-
-    fn pending_suggestion_names(j: &Journal) -> std::collections::HashSet<String> {
-        j.list_suggestions_by_state(crate::model::SuggestionState::Pending)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.name)
-            .collect()
-    }
-
-    fn seeded_names(stack: &RegistryStack<'_>, spec: &ClosureSpec) -> std::collections::HashSet<String> {
-        let j = Journal::open_in_memory().unwrap();
-        // Closure registry unset -> resolves to the default ("common").
-        load_to_journal(&j, spec, Path::new("p"), Path::new("/nonexistent-data-root"), Some(stack))
-            .unwrap();
-        pending_suggestion_names(&j)
-    }
-
-    #[test]
-    fn seed_build_deps_skips_names_the_floor_chain_already_publishes() {
-        // The bug this fixes: a common closure re-suggested every base-provided
-        // build_dep (pcre2, zlib, expat in production) because the filter read
-        // only its own target registry. With the dispatcher topology in hand it
-        // reads the floor chain too -- Common floors on Base -- so a
-        // base-registered dep is filtered exactly like a common-registered one.
-        let (_base_tmp, _common_tmp, registry_set, spec) = floor_chain_fixture();
-        let topology = crate::decision::TopologyView {
-            repos: vec![
-                crate::decision::TopologyRepo {
-                    name: "Common".into(),
-                    root: "/repo/Common".into(),
-                    buildroot_repo: Some("Base".into()),
-                    realizes: Some("common".into()),
-                    primary: true,
-                    watch: Default::default(),
-                },
-                crate::decision::TopologyRepo {
-                    name: "Base".into(),
-                    root: "/repo/Base".into(),
-                    buildroot_repo: None,
-                    realizes: Some("base".into()),
-                    primary: true,
-                    watch: Default::default(),
-                },
-            ],
-            registries: Vec::new(),
-        };
-        let stack = RegistryStack::with_topology(&registry_set, Some(&topology));
-        let names = seeded_names(&stack, &spec);
-
-        // Provided by the target `common` registry itself -> filtered out.
-        assert!(!names.contains("make"), "make is in common (the target); got {names:?}");
-        // Provided by the `base` floor -> filtered out. This is the fix.
-        assert!(!names.contains("filesystem"), "filesystem is in the base floor; got {names:?}");
-        assert!(!names.contains("llvm"), "llvm is in the base floor; got {names:?}");
-        // Registered nowhere in the stack -> still surfaced.
-        assert!(names.contains("cmake"), "missing cmake; got {names:?}");
-    }
-
-    #[test]
-    fn seed_build_deps_without_a_topology_skips_only_the_targets_own_names() {
-        // No dispatcher answer -> no floor chain to fold, so the stack degrades
-        // to the target registry alone. Less filtering (a redundant, human-
-        // reviewed suggestion), never a wrong seed.
-        let (_base_tmp, _common_tmp, registry_set, spec) = floor_chain_fixture();
-        let names = seeded_names(&RegistryStack::new(&registry_set), &spec);
-
-        assert!(!names.contains("make"), "make is in common (the target); got {names:?}");
-        assert!(names.contains("filesystem"), "filesystem should surface; got {names:?}");
-        assert!(names.contains("llvm"), "llvm should surface; got {names:?}");
-        assert!(names.contains("cmake"), "missing cmake; got {names:?}");
     }
 
     #[test]
@@ -2241,14 +1774,8 @@ recipe_path = "{}"
         );
         let spec = ClosureSpec::parse_str(&toml).unwrap();
         let j = Journal::open_in_memory().unwrap();
-        let cid = load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), None).unwrap();
-        // Closure + target inserted; suggestions empty.
+        let cid = load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root")).unwrap();
         assert!(j.get_closure(&cid).unwrap().is_some());
-        assert!(
-            j.list_suggestions_by_state(crate::model::SuggestionState::Pending)
-                .unwrap()
-                .is_empty()
-        );
     }
 
     #[test]
@@ -2342,7 +1869,6 @@ recipe_path = "{}"
                 parent_id: None,
                 recipe_path: "p".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -2511,7 +2037,6 @@ recipe_path = "{}"
             true,
             &RedoMeta::default(),
             &crate::model::Attribution::operator(),
-            None,
         )
         .unwrap();
 

@@ -1,9 +1,9 @@
 //! Export of designer license-scan verdicts as a portable TOML
 //! bundle.
 //!
-//! Unlike rule bundles, scan rows travel WITH their provenance: a
-//! verdict is a fact about a specific source sha-set (who scanned
-//! it, who resolved it, when), not local history to be re-earned.
+//! Scan rows travel WITH their provenance: a verdict is a fact about
+//! a specific source sha-set (who scanned it, who resolved it, when),
+//! not local history to be re-earned.
 //! The (recipe_name, source_sha256s) key is portable across nodes
 //! by construction -- the same sha-set means the same bytes were
 //! scanned -- and goes stale exactly when the sources change.
@@ -28,7 +28,6 @@ use crate::error::Error;
 use crate::journal::{Journal, now_rfc3339_public};
 use crate::model::LicenseScanStatus;
 use crate::rows::{ImportLicenseScan, LicenseImportApplied};
-use crate::rule_bundle::BundleMeta;
 
 /// `[meta].format` tag every bundle carries. Distinct from the
 /// rule-bundle tag so each importer recognizes its own files in
@@ -38,8 +37,28 @@ pub const FORMAT_TAG: &str = "designer-license-scan-bundle";
 pub const FORMAT_VERSION: u32 = 1;
 
 /// Filename for a full-journal export snapshot inside the bundle
-/// dir (data/knowledge/, next to rules.toml).
+/// dir (data/knowledge/).
 pub const SNAPSHOT_FILE: &str = "license-scans.toml";
+
+/// The exchange folder: a sibling `knowledge/` directory next to the
+/// designer data dir (so `data/designer` yields `data/knowledge`). Kept
+/// outside the per-machine data dir on purpose -- bundles there are
+/// meant to travel between hosts. Falls back to a bare `knowledge/`
+/// when the data dir has no parent component.
+pub fn default_bundle_dir(data_dir: &Path) -> PathBuf {
+    match data_dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join("knowledge"),
+        _ => PathBuf::from("knowledge"),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleMeta {
+    pub format: String,
+    pub version: u32,
+    #[serde(default)]
+    pub exported_at: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LicenseScanBundle {
@@ -285,6 +304,20 @@ pub fn import_license_dir(
 mod tests {
     use super::*;
     use crate::rows::NewLicenseScan;
+
+    #[test]
+    fn default_bundle_dir_is_sibling_of_data_dir() {
+        assert_eq!(
+            default_bundle_dir(Path::new("data/designer")),
+            Path::new("data/knowledge")
+        );
+        assert_eq!(
+            default_bundle_dir(Path::new("/srv/ur/data/designer")),
+            Path::new("/srv/ur/data/knowledge")
+        );
+        // No parent component -> bare knowledge/.
+        assert_eq!(default_bundle_dir(Path::new("designer")), Path::new("knowledge"));
+    }
 
     fn scan_row(name: &str, shas: &str, status: LicenseScanStatus) -> NewLicenseScan {
         NewLicenseScan {

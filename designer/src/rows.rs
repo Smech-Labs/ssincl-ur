@@ -102,7 +102,6 @@ pub struct Attempt {
     pub parent_id: Option<AttemptId>,
     pub recipe_path: String,
     pub mutation: String,
-    pub rule_id: Option<RuleId>,
     pub run_id: Option<String>,
     /// Dispatcher worker job id of the single scratch job this attempt
     /// spawned. Recorded at finalize time so downstream readers can
@@ -134,7 +133,6 @@ pub struct NewAttempt {
     pub parent_id: Option<AttemptId>,
     pub recipe_path: String,
     pub mutation: String,
-    pub rule_id: Option<RuleId>,
     pub budget_class: Option<String>,
 }
 
@@ -192,153 +190,6 @@ pub struct NewBlock {
     pub detail: String,
     pub attempts_ladder: String,
     pub waiting_for_target_id: Option<TargetId>,
-}
-
-/// `knowledge_rules` row -- a pattern designer (or the operator)
-/// believes generalizes across recipes. The `kind` discriminates
-/// what happens on match: `mutation` rewrites the recipe and
-/// fires a fresh attempt autonomously; `classification` emits a
-/// `seed_suggestion` for operator review.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KnowledgeRule {
-    pub id: RuleId,
-    /// Short slug, unique. Conventionally kebab-case
-    /// (e.g. "add-readline-to-build-deps").
-    pub slug: String,
-    pub state: RuleState,
-    pub kind: RuleKind,
-    pub description: String,
-    /// JSON / TOML body describing when the rule applies. Parsed
-    /// downstream; the journal treats it as opaque text.
-    pub condition: String,
-    /// JSON / TOML body describing the side effect on match.
-    /// Shape depends on `kind`: mutation rules carry
-    /// `{add_build_deps: [...]}` or similar; classification rules
-    /// carry an `emit_suggestion` body. Parsed downstream; the
-    /// journal treats it as opaque text.
-    pub mutation: String,
-    /// One of "default", "known_pattern", "known_pattern_2x",
-    /// "expensive_build". The runner derives the next attempt's
-    /// budget from this string when the rule fires. Only
-    /// meaningful for mutation-kind rules; classification rules
-    /// carry it for graduation back-compat but don't consult it.
-    pub budget_class: String,
-    pub successes: i64,
-    pub failures: i64,
-    pub derived_from_block_id: Option<BlockId>,
-    pub created_at: String,
-    pub promoted_at: Option<String>,
-    pub promoted_by: Option<String>,
-    pub retired_at: Option<String>,
-    pub retired_by: Option<String>,
-    pub retire_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewKnowledgeRule {
-    pub slug: String,
-    pub description: String,
-    pub condition: String,
-    pub mutation: String,
-    /// Optional budget class. `None` falls back to "default".
-    pub budget_class: Option<String>,
-    /// Optional rule kind. `None` falls back to `Mutation` to
-    /// match the legacy implicit behaviour of every existing
-    /// rule-authoring path.
-    pub kind: Option<RuleKind>,
-    /// Set when the rule was proposed from a specific block's
-    /// resolution (the typical path via `block_resolve(propose_rule)`).
-    /// `None` when the operator authors a rule directly.
-    pub derived_from_block_id: Option<BlockId>,
-}
-
-/// `seed_suggestions` row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeedSuggestion {
-    pub id: SuggestionId,
-    pub name: String,
-    pub detail: String,
-    pub source_kind: SuggestionSource,
-    pub source_attempt_id: Option<AttemptId>,
-    pub confidence: SuggestionConfidence,
-    pub state: SuggestionState,
-    /// New release version proposed by an `UpstreamBump` suggestion.
-    /// `None` for sources that don't carry one (operator, name-only
-    /// closure expansion, etc.).
-    pub version: Option<String>,
-    /// Explicit closure binding (independent of source_attempt_id).
-    /// Populated for load-time build_dep emissions; lets the
-    /// suggestion_accept auto-seed step locate the closure even
-    /// when no attempt has run yet.
-    pub closure_id: Option<ClosureId>,
-    /// Set when this suggestion was emitted by a classification
-    /// rule firing against a failed attempt's log. Accept/reject
-    /// of the suggestion bumps the rule's successes/failures
-    /// counters. `None` for suggestions emitted by any other
-    /// path (manifest scan, closure expand, operator).
-    pub derived_from_rule_id: Option<RuleId>,
-    pub created_at: String,
-    pub decided_at: Option<String>,
-    pub decided_by: Option<String>,
-    pub decision_note: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewSeedSuggestion {
-    pub name: String,
-    pub detail: String,
-    pub source_kind: SuggestionSource,
-    pub source_attempt_id: Option<AttemptId>,
-    pub confidence: SuggestionConfidence,
-    pub version: Option<String>,
-    pub closure_id: Option<ClosureId>,
-    pub derived_from_rule_id: Option<RuleId>,
-}
-
-/// `curation_rules` row -- a durable operator-authored policy
-/// that auto-rejects matching seed suggestions at insert time
-/// (and retroactively when the rule is first added). See
-/// `docs/components/designer.md` "Curation rules".
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CurationRule {
-    pub id: CurationRuleId,
-    /// Short slug, unique across the rule table. Used as the
-    /// stable identifier in audit fields
-    /// (`auto-curation:<slug>`).
-    pub slug: String,
-    pub kind: CurationRuleKind,
-    pub match_type: CurationMatchType,
-    pub pattern: String,
-    pub reason: String,
-    pub state: CurationRuleState,
-    pub created_at: String,
-    pub created_by: String,
-    pub retired_at: Option<String>,
-    pub retired_by: Option<String>,
-    pub retired_note: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewCurationRule {
-    pub slug: String,
-    pub kind: CurationRuleKind,
-    pub match_type: CurationMatchType,
-    pub pattern: String,
-    pub reason: String,
-    pub created_by: String,
-}
-
-impl CurationRule {
-    /// True when this rule's pattern matches `name` under its
-    /// `match_type`. `state` is **not** consulted here; callers
-    /// filter for `state = Active` before invoking.
-    pub fn matches(&self, name: &str) -> bool {
-        match self.match_type {
-            CurationMatchType::Exact => self.pattern == name,
-            CurationMatchType::Prefix => name.starts_with(&self.pattern),
-            CurationMatchType::Substring => name.contains(&self.pattern),
-        }
-    }
 }
 
 /// `license_scans` row: a completed license-mcp scan recorded
@@ -445,21 +296,6 @@ pub enum LicenseImportApplied {
     /// A local row already held a settled verdict, or the carried-in
     /// row was itself `needs_review`; the local row was left as-is.
     Skipped,
-}
-
-/// Projection emitted by `Journal::list_blocked_targets_with_dep_hints`:
-/// one row per blocked target, with the aggregated list of seed
-/// names hinted by its prior failed attempts' classification-rule
-/// suggestions. Drives the stale-block sweep (a blocked target
-/// whose hinted dep is now built in the stage registry gets
-/// auto-retried with that dep added).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockedTargetDepHints {
-    pub target_id: TargetId,
-    pub block_id: BlockId,
-    pub recipe_path: String,
-    /// Distinct, alphabetically sorted.
-    pub hinted_dep_names: Vec<String>,
 }
 
 /// `build_metrics` insert variant. The journal mints the id +

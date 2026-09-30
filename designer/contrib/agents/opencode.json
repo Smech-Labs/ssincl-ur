@@ -19,11 +19,8 @@
     "designer_block_list": false,
     "designer_closure_list": false,
     "designer_closure_test_diff": false,
-    "designer_curation_rule_*": false,
-    "designer_rule_*": false,
     "designer_rust_plan": false,
     "designer_seed_attach_upstream": false,
-    "designer_suggestion_*": false,
     "designer_target_abandon": false,
     "designer_target_revert_accept": false
   },

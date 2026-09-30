@@ -1,6 +1,6 @@
 //! `data/designer/` directory layout.
 //!
-//! Tracked subtrees are intent (closures, proposals, curated rules);
+//! Tracked subtrees are intent (closures, proposals);
 //! untracked subtrees are iteration (candidates, journal, logs).
 //! See `docs/components/designer.md` for the full table.
 

@@ -11,8 +11,8 @@ use std::process::ExitCode;
 use std::path::{Path, PathBuf};
 
 use designer::{
-    ClosureState, Config, DataDirs, DispatcherClient, Journal, NewSeedSuggestion, RegistrySet,
-    Runner, SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure,
+    ClosureState, Config, DataDirs, DispatcherClient, Journal, RegistrySet, Runner,
+    SCHEMA_VERSION, Step, closure,
     format_recipe,
     init_data_dir, lint_recipe, lint_recipe_dir, parse_name_version_from_url,
 };
@@ -53,12 +53,6 @@ fn main() -> ExitCode {
         Some("abandon") => abandon(args),
         Some("redo") => redo(args),
         Some("reap") => reap(args),
-        Some("suggest") => suggest(args),
-        Some("notify-version") => notify_version(args),
-        Some("retire-rules") => retire_rules(args),
-        Some("seed-classification-corpus") => seed_classification_corpus(args),
-        Some("rule-export") => rule_export(args),
-        Some("rule-import") => rule_import(args),
         Some("license-export") => license_export(args),
         Some("license-import") => license_import(args),
         Some("license-gaps") => license_gaps(args),
@@ -135,9 +129,8 @@ usage:
     designer abandon <closure> --reason TEXT [--force]
                                                       drive a closure terminal (Active|Paused ->
                                                       Abandoned) so its on-disk artifacts become
-                                                      reapable. --reason is recorded on the row;
-                                                      stranded pending seed suggestions are
-                                                      rejected. Follow with `designer reap`.
+                                                      reapable. --reason is recorded on the row.
+                                                      Follow with `designer reap`.
                                                       REFUSES while the closure holds staged
                                                       (accepted, unflushed) members -- flush them
                                                       or withdraw them first; --force discards.
@@ -193,45 +186,6 @@ usage:
                                                       closures and ones with a building target.
                                                       Idempotent. --dry-run reports the
                                                       reclaimable byte total without deleting.
-    designer suggest <name> --closure <closure> [--detail TEXT] [--source operator|...]
-                                                      record a seed suggestion for review;
-                                                      --closure binds it to an existing
-                                                      closure so `designer-mcp
-                                                      suggestion_accept` can seed it as a
-                                                      target there (without it the accept
-                                                      has nowhere to land)
-    designer notify-version <name> <version> [--detail TEXT]
-                                                      record an UpstreamBump seed suggestion
-                                                      (upstream-watcher's contribution channel)
-    designer retire-rules                             run the auto-retire policy once;
-                                                      retire curated rules whose failure
-                                                      counter has outpaced their success
-                                                      counter beyond the configured ratio
-    designer seed-classification-corpus [<corpus.toml>]
-                                                      load the bundled (or alternative)
-                                                      classification-rule corpus into the
-                                                      journal as candidate rules.
-                                                      Idempotent over rule slug.
-    designer rule-export [--out PATH]
-                          [--knowledge-only | --curation-only] [--include-retired]
-                                                      write a portable TOML rule bundle. Default
-                                                      destination is the shared exchange folder
-                                                      data/knowledge/rules.toml (sibling of the
-                                                      data dir); --out overrides (use
-                                                      /dev/stdout to pipe). Carries knowledge +
-                                                      curation rules; drops ids, scores,
-                                                      lifecycle state, timestamps. Deterministic
-                                                      (sorted by slug) modulo the meta timestamp.
-    designer rule-import [bundle.toml | dir]
-                          [--knowledge-only | --curation-only]
-                                                      load rule bundle(s) into the journal. With
-                                                      no path, ingests every *.toml in the shared
-                                                      exchange folder data/knowledge/; a path may
-                                                      be a single bundle file or a directory of
-                                                      them. Knowledge rules land as fresh
-                                                      candidates with zeroed scores (trust is
-                                                      re-earned locally); curation rules land
-                                                      active. Idempotent over slug.
     designer license-export [--out PATH] [--include-needs-review]
                                                       write the journal's license-scan verdicts
                                                       as a portable TOML bundle. Default
@@ -333,8 +287,7 @@ usage:
                                                       docs/design/upstream-signature-attestation.md.
     designer dashboard                                print a one-screen progress snapshot
                                                       (per-closure target counts, pending
-                                                      proposals, open blocks, pending
-                                                      suggestions). journal-only, no
+                                                      proposals, open blocks). journal-only, no
                                                       dispatcher token needed. Compose with
                                                       `watch -n 5 designer dashboard`.
     designer fmt <path>... [--check]
@@ -389,24 +342,6 @@ fn resolve_data_dir(ctx: &str) -> String {
     let dir = designer::cli::data_dir(layout()).display().to_string();
     eprintln!("designer {ctx}: data dir {dir}");
     dir
-}
-
-type StackParts = (Option<RegistrySet>, Option<designer::decision::TopologyView>);
-
-/// The two halves a [`designer::decision::RegistryStack`] is built from: the
-/// configured registry set, plus a best-effort dispatcher topology snapshot.
-/// The topology supplies the closure's floor chain, so a build_dep already
-/// registered in a floor registry (base, under a common closure) is filtered
-/// out of the auto-seeded `ClosureExpand` suggestions instead of being
-/// re-offered to the operator once per closure. Both halves are optional:
-/// unreadable config or an unreachable dispatcher means less filtering, never
-/// a wrong seed.
-fn registry_stack_parts(config_path: &Path) -> StackParts {
-    let Ok(cfg) = Config::read(config_path) else {
-        return (None, None);
-    };
-    let topology = fetch_topology(&cfg);
-    (Some(cfg.registry_set_with(topology.as_ref())), topology)
 }
 
 fn fetch_topology(cfg: &Config) -> Option<designer::decision::TopologyView> {
@@ -507,9 +442,6 @@ fn status<I: Iterator<Item = String>>(args: I) -> ExitCode {
         "attempts",
         "proposals",
         "blocks",
-        "knowledge_rules",
-        "rule_applications",
-        "seed_suggestions",
     ] {
         match j.count(t) {
             Ok(n) => println!("  {t:<20} = {n}"),
@@ -788,7 +720,7 @@ fn set_state<I: Iterator<Item = String>>(
 /// Drive a closure terminal (from Active or Paused) so its disk
 /// artifacts become reapable via `designer reap`. CLI twin of the
 /// `closure_abandon` MCP tool. `--reason` is required and recorded on
-/// the row; stranded pending seed suggestions are reaped to `rejected`.
+/// the row.
 /// Refuses while the closure holds staged members unless `--force`.
 fn abandon<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let args: Vec<String> = args.collect();
@@ -1032,11 +964,7 @@ fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (registry_set, topology) = registry_stack_parts(&dirs.config_path);
-    let stack = registry_set
-        .as_ref()
-        .map(|s| designer::decision::RegistryStack::with_topology(s, topology.as_ref()));
-    match closure::load_to_journal(&j, &spec, spec_path, &dirs.root, stack.as_ref()) {
+    match closure::load_to_journal(&j, &spec, spec_path, &dirs.root) {
         Ok(id) => {
             println!(
                 "designer load-closure: ok\n  closure:      {} (id {id})\n  seeds:        {}\n  data dir:     {}",
@@ -1124,10 +1052,6 @@ fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
             dirs.config_path.display()
         );
     }
-    let (registry_set, topology) = registry_stack_parts(&dirs.config_path);
-    let stack = registry_set
-        .as_ref()
-        .map(|s| designer::decision::RegistryStack::with_topology(s, topology.as_ref()));
     match closure::import_registry_tree(
         &j,
         &dirs,
@@ -1136,18 +1060,16 @@ fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
         &closure_name,
         note.as_deref(),
         activate,
-        stack.as_ref(),
     ) {
         Ok(o) => {
             println!(
-                "designer import-registry: ok\n  closure:      {} (id {})\n  state:        {}\n  recipes:      {} ({} release-bumped past canonical, {} new at release 1)\n  build_deps:   {} suggestion(s)\n  spec:         {}\n  data dir:     {}",
+                "designer import-registry: ok\n  closure:      {} (id {})\n  state:        {}\n  recipes:      {} ({} release-bumped past canonical, {} new at release 1)\n  spec:         {}\n  data dir:     {}",
                 o.closure_name,
                 o.closure_id,
                 if o.activated { "active (building)" } else { "paused" },
                 o.recipes,
                 o.release_bumped,
                 o.recipes - o.release_bumped,
-                o.suggestions,
                 o.spec_path.display(),
                 dirs.root.display(),
             );
@@ -1323,29 +1245,8 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
     };
     match journal.insert_target(&new_target) {
         Ok(id) => {
-            // Best-effort: scan the recipe's build_deps and emit
-            // ClosureExpand suggestions so the operator sees the
-            // full transitive surface in one pass instead of having
-            // to read recipe.toml by hand.
-            let auto_seeded = recipe_path
-                .as_deref()
-                .map(|p| {
-                    let (registry_set, topology) = registry_stack_parts(&dirs.config_path);
-                    let stack = registry_set.as_ref().map(|s| {
-                        designer::decision::RegistryStack::with_topology(s, topology.as_ref())
-                    });
-                    closure::seed_build_deps_from_recipe(
-                        &journal,
-                        &closure_id,
-                        Path::new(p),
-                        seed_name,
-                        stack.as_ref(),
-                    )
-                    .unwrap_or(0)
-                })
-                .unwrap_or(0);
             println!(
-                "designer add-seed: ok\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})\n  build_deps:   {auto_seeded} suggestion(s)"
+                "designer add-seed: ok\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})"
             );
             ExitCode::SUCCESS
         }
@@ -1464,10 +1365,6 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
-    let (registry_set, topology) = registry_stack_parts(&dirs.config_path);
-    let stack = registry_set
-        .as_ref()
-        .map(|s| designer::decision::RegistryStack::with_topology(s, topology.as_ref()));
     let outcome = match closure::redo_into_closure(
         &dirs,
         &journal,
@@ -1478,7 +1375,6 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         bump_release,
         &meta,
         &designer::model::Attribution::operator(),
-        stack.as_ref(),
     ) {
         Ok(o) => o,
         Err(e) => {
@@ -1497,9 +1393,8 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         None => "ok".to_string(),
     };
     let id = outcome.target_id;
-    let auto_seeded = outcome.build_deps_seeded;
     println!(
-        "designer redo: {how}\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})\n  candidate:    {recipe_path_str}\n  {release_line}\n  build_deps:   {auto_seeded} suggestion(s)"
+        "designer redo: {how}\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})\n  candidate:    {recipe_path_str}\n  {release_line}"
     );
     ExitCode::SUCCESS
 }
@@ -1567,382 +1462,6 @@ fn fetch_and_write_stub(
     // outcome.attestation is not persisted here. The MCP/web seed paths
     // record it. See docs/design/upstream-signature-attestation.md.
     Ok((outcome.candidate_dir, outcome.sha256, outcome.size))
-}
-
-fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let mut args: Vec<String> = args.collect();
-    args.insert(0, resolve_data_dir("suggest"));
-    if args.len() < 2 {
-        eprintln!("designer suggest: needs <name>");
-        return ExitCode::from(2);
-    }
-    let data_dir = &args[0];
-    let name = &args[1];
-    let mut detail: Option<String> = None;
-    let mut source_str: Option<String> = None;
-    let mut closure_name: Option<String> = None;
-    let mut i = 2;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--detail" => {
-                i += 1;
-                detail = args.get(i).cloned();
-            }
-            "--source" => {
-                i += 1;
-                source_str = args.get(i).cloned();
-            }
-            "--closure" => {
-                i += 1;
-                closure_name = args.get(i).cloned();
-            }
-            other => {
-                eprintln!("designer suggest: unknown flag {other:?}");
-                return ExitCode::from(2);
-            }
-        }
-        i += 1;
-    }
-    let Some(closure_name) = closure_name.filter(|c| !c.trim().is_empty()) else {
-        eprintln!(
-            "designer suggest: --closure <closure> is required; a suggestion with no closure \
-             cannot be seeded as a target on accept (it would land nowhere). \
-             Create the closure first with `designer add-seed`."
-        );
-        return ExitCode::from(2);
-    };
-    let source_kind = match source_str.as_deref().unwrap_or("operator").parse::<SuggestionSource>() {
-        Ok(s) => s,
-        Err(msg) => {
-            eprintln!("designer suggest: --source: {msg}");
-            return ExitCode::from(2);
-        }
-    };
-    let confidence = match source_kind {
-        SuggestionSource::Operator
-        | SuggestionSource::AttemptDep
-        | SuggestionSource::ClosureExpand
-        | SuggestionSource::InterceptPkgconfig
-        | SuggestionSource::UpstreamBump => SuggestionConfidence::High,
-        SuggestionSource::AttemptOptional | SuggestionSource::UpstreamLink => {
-            SuggestionConfidence::Low
-        }
-    };
-    let dirs = DataDirs::at(data_dir);
-    if let Err(e) = init_data_dir(&dirs) {
-        eprintln!("designer suggest: layout: {e}");
-        return ExitCode::FAILURE;
-    }
-    let journal = match Journal::open_or_init(&dirs.journal_path) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("designer suggest: open journal: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let closure_id = match journal.closure_by_name(&closure_name) {
-        Ok(Some(c)) => c.id,
-        Ok(None) => {
-            eprintln!(
-                "designer suggest: closure {closure_name:?} does not exist; \
-                 create it first with `designer add-seed <data-root> {closure_name} <seed>`"
-            );
-            return ExitCode::from(2);
-        }
-        Err(e) => {
-            eprintln!("designer suggest: lookup closure: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let new = NewSeedSuggestion {
-        name: name.clone(),
-        detail: detail.unwrap_or_else(|| "(no detail)".into()),
-        source_kind,
-        source_attempt_id: None,
-        confidence,
-        version: None,
-        closure_id: Some(closure_id),
-        derived_from_rule_id: None,
-    };
-    match journal.insert_suggestion(&new) {
-        Ok(id) => {
-            println!(
-                "designer suggest: ok\n  suggestion:   {name} (id {id})\n  closure:      {closure_name}\n  source:       {}\n  confidence:   {}",
-                source_kind.as_str(),
-                confidence.as_str(),
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("designer suggest: insert: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn notify_version<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let mut args: Vec<String> = args.collect();
-    args.insert(0, resolve_data_dir("notify-version"));
-    if args.len() < 3 {
-        eprintln!("designer notify-version: needs <name> <version>");
-        return ExitCode::from(2);
-    }
-    let data_dir = &args[0];
-    let name = &args[1];
-    let version = &args[2];
-    let mut detail: Option<String> = None;
-    let mut i = 3;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--detail" => {
-                i += 1;
-                detail = args.get(i).cloned();
-            }
-            other => {
-                eprintln!("designer notify-version: unknown flag {other:?}");
-                return ExitCode::from(2);
-            }
-        }
-        i += 1;
-    }
-    let dirs = DataDirs::at(data_dir);
-    if let Err(e) = init_data_dir(&dirs) {
-        eprintln!("designer notify-version: layout: {e}");
-        return ExitCode::FAILURE;
-    }
-    let journal = match Journal::open_or_init(&dirs.journal_path) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("designer notify-version: open journal: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let new = NewSeedSuggestion {
-        name: name.clone(),
-        detail: detail.unwrap_or_else(|| format!("upstream-watcher noticed {name} {version}")),
-        source_kind: SuggestionSource::UpstreamBump,
-        source_attempt_id: None,
-        confidence: SuggestionConfidence::High,
-        version: Some(version.clone()),
-        closure_id: None,
-        derived_from_rule_id: None,
-    };
-    match journal.insert_suggestion(&new) {
-        Ok(id) => {
-            println!(
-                "designer notify-version: ok\n  suggestion:   {name} {version} (id {id})\n  source:       upstream_bump\n  confidence:   high"
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("designer notify-version: insert: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn retire_rules<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    if let Err(code) = no_args("retire-rules", args) {
-        return code;
-    }
-    let data_dir = resolve_data_dir("retire-rules");
-    // Journal-only: bypass Runner::open so an operator can run
-    // retire-rules against an idle data dir without a live
-    // dispatcher token (the full Runner needs one).
-    let dirs = DataDirs::at(&data_dir);
-    let config = match Config::read(&dirs.config_path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("designer retire-rules: read config: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let journal = match Journal::open_or_init(&dirs.journal_path) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("designer retire-rules: open journal: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match designer::runner::retire_underperforming_rules_against(
-        &journal,
-        &config.rule_retirement,
-    ) {
-        Ok(records) => {
-            for r in &records {
-                println!("retired: {r}");
-            }
-            println!("designer retire-rules: retired {} rule(s)", records.len());
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("designer retire-rules: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn seed_classification_corpus<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let args: Vec<String> = args.collect();
-    // Optional single positional: an alternative corpus TOML path (the
-    // bundled corpus is used without it).
-    let alt_path = match args.len() {
-        0 => None,
-        1 => Some(args[0].clone()),
-        _ => {
-            eprintln!(
-                "designer seed-classification-corpus: too many arguments \
-                 (takes [<corpus.toml>])"
-            );
-            return ExitCode::from(2);
-        }
-    };
-    let data_dir = resolve_data_dir("seed-classification-corpus");
-    let dirs = DataDirs::at(&data_dir);
-    let journal = match Journal::open_or_init(&dirs.journal_path) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("designer seed-classification-corpus: open journal: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let text = match alt_path.as_deref() {
-        Some(p) => match std::fs::read_to_string(p) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("designer seed-classification-corpus: read {p}: {e}");
-                return ExitCode::FAILURE;
-            }
-        },
-        None => designer::BUNDLED_CORPUS.to_string(),
-    };
-    match designer::seed_classification_corpus(&journal, &text) {
-        Ok(outcome) => {
-            for (slug, id) in &outcome.inserted {
-                println!("inserted: {slug} -> {}", id.as_str());
-            }
-            for slug in &outcome.skipped {
-                println!("skipped (already present): {slug}");
-            }
-            println!(
-                "designer seed-classification-corpus: {} inserted, {} skipped",
-                outcome.inserted.len(),
-                outcome.skipped.len(),
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("designer seed-classification-corpus: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let mut args: Vec<String> = args.collect();
-    args.insert(0, resolve_data_dir("rule-export"));
-    let data_dir = &args[0];
-    let mut out_path: Option<String> = None;
-    let mut knowledge = true;
-    let mut curation = true;
-    let mut include_retired = false;
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--out" => {
-                i += 1;
-                match args.get(i) {
-                    Some(p) => out_path = Some(p.clone()),
-                    None => {
-                        eprintln!("designer rule-export: --out needs a value");
-                        return ExitCode::from(2);
-                    }
-                }
-            }
-            "--knowledge-only" => curation = false,
-            "--curation-only" => knowledge = false,
-            "--include-retired" => include_retired = true,
-            other => {
-                eprintln!("designer rule-export: unknown flag {other:?}");
-                return ExitCode::from(2);
-            }
-        }
-        i += 1;
-    }
-    if !knowledge && !curation {
-        eprintln!("designer rule-export: --knowledge-only and --curation-only are mutually exclusive");
-        return ExitCode::from(2);
-    }
-    let dirs = DataDirs::at(data_dir);
-    // Refuse to conjure an empty journal: a missing one almost always
-    // means the wrong data dir was given, and open_or_init would
-    // silently create it and export nothing.
-    if !dirs.journal_path.exists() {
-        eprintln!(
-            "designer rule-export: no journal at {} -- wrong data dir? \
-             designer's journal usually lives at data/designer (you gave {:?}).",
-            dirs.journal_path.display(),
-            data_dir
-        );
-        return ExitCode::from(1);
-    }
-    let journal = match Journal::open_or_init(&dirs.journal_path) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("designer rule-export: open journal: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let bundle = match designer::build_bundle(
-        &journal,
-        designer::ExportOptions { knowledge, curation, include_retired },
-    ) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("designer rule-export: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let (nk, nc) = (bundle.knowledge_rules.len(), bundle.curation_rules.len());
-    if bundle.rule_count() == 0 {
-        eprintln!(
-            "designer rule-export: 0 rules in the journal at {} -- nothing to export.\n  \
-             Wrong data dir? designer's journal usually lives at data/designer.\n  \
-             (If a family was excluded by --knowledge-only / --curation-only, the other \
-             family may still have rules.)",
-            dirs.journal_path.display()
-        );
-        return ExitCode::from(1);
-    }
-    let text = match bundle.to_toml() {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("designer rule-export: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    // Default destination is the shared exchange folder's snapshot
-    // file (data/knowledge/rules.toml). --out overrides with an
-    // explicit path; use `--out /dev/stdout` to pipe.
-    let out_file = match out_path {
-        Some(p) => PathBuf::from(p),
-        None => designer::default_bundle_dir(&dirs.root).join(designer::SNAPSHOT_FILE),
-    };
-    if let Some(parent) = out_file.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            eprintln!("designer rule-export: create {}: {e}", parent.display());
-            return ExitCode::FAILURE;
-        }
-    }
-    if let Err(e) = std::fs::write(&out_file, &text) {
-        eprintln!("designer rule-export: write {}: {e}", out_file.display());
-        return ExitCode::FAILURE;
-    }
-    eprintln!(
-        "designer rule-export: wrote {} ({nk} knowledge, {nc} curation)",
-        out_file.display()
-    );
-    ExitCode::SUCCESS
 }
 
 fn license_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
@@ -2050,109 +1569,8 @@ fn license_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn rule_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let args: Vec<String> = args.collect();
-    // Every positional is a bundle path: the data dir is fixed by the
-    // deployment layout, so there is nothing left to disambiguate.
-    let rest = args.clone();
-    let data_dir = resolve_data_dir("rule-import");
-    let args = rest;
-    let data_dir = &data_dir;
-    let mut explicit: Option<String> = None;
-    let mut knowledge = true;
-    let mut curation = true;
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        match a {
-            "--knowledge-only" => curation = false,
-            "--curation-only" => knowledge = false,
-            flag if flag.starts_with("--") => {
-                eprintln!("designer rule-import: unknown flag {flag:?}");
-                return ExitCode::from(2);
-            }
-            positional => {
-                if explicit.is_some() {
-                    eprintln!("designer rule-import: unexpected extra argument {positional:?}");
-                    return ExitCode::from(2);
-                }
-                explicit = Some(positional.to_string());
-            }
-        }
-        i += 1;
-    }
-    if !knowledge && !curation {
-        eprintln!("designer rule-import: --knowledge-only and --curation-only are mutually exclusive");
-        return ExitCode::from(2);
-    }
-    let dirs = DataDirs::at(data_dir);
-    let journal = match Journal::open_or_init(&dirs.journal_path) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("designer rule-import: open journal: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let opts = designer::ImportOptions { knowledge, curation };
-    // No path -> ingest every *.toml in the shared exchange folder
-    // (data/knowledge). An explicit path may be a single bundle file
-    // or a directory of them.
-    let result = match explicit {
-        None => designer::import_dir(&journal, &designer::default_bundle_dir(&dirs.root), opts),
-        Some(p) => {
-            let path = PathBuf::from(&p);
-            if path.is_dir() {
-                designer::import_dir(&journal, &path, opts)
-            } else {
-                match std::fs::read_to_string(&path) {
-                    Ok(text) => designer::import_rules(&journal, &text, opts),
-                    Err(e) => {
-                        eprintln!("designer rule-import: read {p}: {e}");
-                        return ExitCode::FAILURE;
-                    }
-                }
-            }
-        }
-    };
-    match result {
-        Ok(out) => {
-            for (slug, id) in &out.knowledge_inserted {
-                println!("knowledge inserted: {slug} -> {}", id.as_str());
-            }
-            for slug in &out.knowledge_skipped {
-                println!("knowledge skipped (already present): {slug}");
-            }
-            for (slug, id) in &out.curation_inserted {
-                println!("curation inserted: {slug} -> {}", id.as_str());
-            }
-            for slug in &out.curation_skipped {
-                println!("curation skipped (already present): {slug}");
-            }
-            println!(
-                "designer rule-import: knowledge {}+{}, curation {}+{} (inserted+skipped)",
-                out.knowledge_inserted.len(),
-                out.knowledge_skipped.len(),
-                out.curation_inserted.len(),
-                out.curation_skipped.len(),
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("designer rule-import: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
 fn license_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let args: Vec<String> = args.collect();
-    // Same leading-positional tiebreak as rule-import: a .toml /
-    // existing file is a bundle; a dir holding journal.sqlite is the
-    // data dir; beyond that a resolvable data root makes it a bundle
-    // path, no root makes it the data dir.
-    // Same leading-positional tiebreak as rule-import, against the
-    // arg-is-the-root convention: `<root>/designer/journal.sqlite`
-    // marks a data root; otherwise the leading arg is a bundle path.
     // Every positional is a bundle path: the data dir is fixed by the
     // deployment layout, so there is nothing left to disambiguate.
     let rest = args.clone();
@@ -3180,25 +2598,9 @@ fn dashboard<I: Iterator<Item = String>>(args: I) -> ExitCode {
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .and_then(|i| i.collect())
         .unwrap_or_default();
-    let pending_suggestions: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM seed_suggestions WHERE state = 'pending'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
-    let curated_rules: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM knowledge_rules WHERE state = 'curated'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
 
     println!();
     println!("  pending proposals  : {pending_proposals}");
-    println!("  pending suggestions: {pending_suggestions}");
-    println!("  curated rules      : {curated_rules}");
     if block_rows.is_empty() {
         println!("  open blocks        : 0");
     } else {
@@ -3208,7 +2610,7 @@ fn dashboard<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     }
     println!();
-    println!("  decide via: designer-mcp serve <data-root> (then proposal_decide / block_resolve / suggestion_accept)");
+    println!("  decide via: designer-mcp serve <data-root> (then proposal_decide / block_resolve)");
     println!("  or query : designer status <data-root>");
     ExitCode::SUCCESS
 }
@@ -3399,10 +2801,6 @@ fn describe_step(step: &Step) -> String {
         ),
         Step::HeldOnPeer { target_id, block_id } => format!(
             "designer run: held-on-peer (target {target_id} -> block {block_id})"
-        ),
-        Step::RuleApplied { target_id, rule_id, new_recipe_path, .. } => format!(
-            "designer run: rule-applied (target {target_id} <- rule {rule_id}; new recipe {})",
-            new_recipe_path.display(),
         ),
     }
 }

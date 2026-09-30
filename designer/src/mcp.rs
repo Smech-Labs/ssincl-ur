@@ -23,9 +23,7 @@ use serde_json::{Value, json};
 use crate::error::Error;
 use crate::id::{AttemptId, BlockId, ClosureId, ProposalId, TargetId};
 use crate::journal::Journal;
-use crate::model::{
-    BlockState, ClosureState, ProposalState, RuleState, SuggestionState, TargetState,
-};
+use crate::model::{BlockState, ClosureState, ProposalState, TargetState};
 use crate::wake;
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
@@ -58,7 +56,7 @@ pub struct DispatcherCtx {
 /// optional designer pidfile (decide-class tools signal it on
 /// successful writes), an optional [`crate::layout::DataDirs`]
 /// for tools that need to write under `data/designer/` (e.g.
-/// `suggestion_accept`), and an optional dispatcher client for
+/// `redo`), and an optional dispatcher client for
 /// re-dispatch-class tools (`attempt_replay`).
 pub struct Context<'a> {
     pub journal: &'a Journal,
@@ -201,10 +199,9 @@ impl<'a> Context<'a> {
         self
     }
 
-    /// Best-effort dispatcher topology for the registry-stack resolvers (the
-    /// build_dep suggestion filter behind `redo` / `candidate_submit` /
-    /// `rust_plan`). No dispatcher configured, or an unreachable one, yields
-    /// `None` and the stack degrades to the target registry alone.
+    /// Best-effort dispatcher topology. No dispatcher configured, or an
+    /// unreachable one, yields `None` and a registry stack degrades to the
+    /// target registry alone.
     pub fn topology(&self) -> Option<crate::decision::TopologyView> {
         match &self.dispatcher {
             Some(d) => d.client.layout().ok(),
@@ -402,16 +399,6 @@ pub(crate) fn tools_list_result() -> Value {
                 }
             },
             {
-                "name": "suggestion_list",
-                "description":
-                    "List seed suggestions filtered by state ('pending', 'accepted', 'rejected', 'snoozed', or 'all'). Defaults to 'pending'.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "state": { "type": "string" } },
-                    "additionalProperties": false
-                }
-            },
-            {
                 "name": "proposal_decide",
                 "description":
                     "Decide a pending proposal. Over MCP, `decision` is one of 'reject' or 'withdraw' only. `reject` returns the parent target to building so designer's loop tries another mutation; `withdraw` retires the proposal without rebuilding. `approve` (promotion: canonical-tree copy + registry append + target advance to promoted) is a HUMAN-ONLY action and is NOT callable over MCP -- it lives solely on the RBAC-gated dispatch-web approval surface (Role::Curator), so no agent can land a recipe in the canonical tree. After writing the decision, designer is best-effort woken via SIGUSR1.",
@@ -430,20 +417,15 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "block_resolve",
                 "description":
-                    "Resolve an open block. `instruction` is one of 'retry' (operator edited code, just retry), 'try_mutation' (apply the JSON/TOML in `mutation`, then retry), 'abandon' (mark target abandoned with `reason`), 'propose_rule' (record a fresh candidate knowledge rule AND apply its mutation to this target -- requires rule_slug, rule_description, rule_condition, rule_mutation). retry / try_mutation / propose_rule return the target to building; abandon moves it to abandoned. After writing the resolution, designer is best-effort woken via SIGUSR1.",
+                    "Resolve an open block. `instruction` is one of 'retry' (operator edited code, just retry), 'try_mutation' (record the JSON/TOML in `mutation`, then retry), 'abandon' (mark target abandoned with `reason`). retry / try_mutation return the target to building; abandon moves it to abandoned. After writing the resolution, designer is best-effort woken via SIGUSR1.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "id":                 { "type": "string" },
-                        "instruction":        { "type": "string", "enum": ["retry", "try_mutation", "abandon", "propose_rule"] },
+                        "instruction":        { "type": "string", "enum": ["retry", "try_mutation", "abandon"] },
                         "resolved_by":        { "type": "string" },
                         "mutation":           { "type": "string" },
-                        "reason":             { "type": "string" },
-                        "rule_slug":          { "type": "string" },
-                        "rule_description":   { "type": "string" },
-                        "rule_condition":     { "type": "string" },
-                        "rule_mutation":      { "type": "string" },
-                        "rule_budget_class":  { "type": "string", "enum": ["default", "known_pattern", "known_pattern_2x", "expensive_build"] }
+                        "reason":             { "type": "string" }
                     },
                     "required": ["id", "instruction", "resolved_by"],
                     "additionalProperties": false
@@ -493,7 +475,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "closure_abandon",
                 "description":
-                    "Mark a closure abandoned. The `reason` is recorded on the closure row. REFUSES while the closure still holds staged (`accepted`) members: those are reviewed and built but not yet written to canonical, and abandoning would discard them silently. Flush the closure to land them, or withdraw them with `target_abandon` first; `force: true` discards them deliberately. Targets in any other state are not touched. Still-pending seed suggestions for the closure are auto-rejected (decided_by 'system:closure-terminal') so they stop blocking re-emission of the same dep name in a future closure.",
+                    "Mark a closure abandoned. The `reason` is recorded on the closure row. REFUSES while the closure still holds staged (`accepted`) members: those are reviewed and built but not yet written to canonical, and abandoning would discard them silently. Flush the closure to land them, or withdraw them with `target_abandon` first; `force: true` discards them deliberately. Targets in any other state are not touched.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -563,7 +545,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "redo",
                 "description":
-                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure, which must already exist -- create it first with closure_create (paused by default); redo no longer auto-creates a missing closure and will error if you skip that step. If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
+                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure, which must already exist -- create it first with closure_create (paused by default); redo no longer auto-creates a missing closure and will error if you skip that step. If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). Designer is best-effort woken via SIGUSR1. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -584,7 +566,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "candidate_submit",
                 "description":
-                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). Give the recipe as EITHER `files` (recommended, and what designer-mcp sends) -- the recipe dir's contents as [{name, text}] or [{name, b64}] for non-UTF-8, relative names like \"patches/0001-x.patch\", and recipe.toml is required -- OR `recipe_path`, an absolute dir on THE SERVER'S filesystem. Exactly one. Prefer `files`: designer-api runs with ProtectHome/PrivateTmp/ProtectSystem=strict, so a `recipe_path` under /home or /tmp is invisible to it and fails as \"recipe.toml not found\" no matter how readable it is to you; only a producer running as the dispatch user can use it. designer-mcp reads `recipe_path` on the CALLER's side and converts it to `files` automatically, so callers keep passing `recipe_path`. Either way the recipe is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. The [recipe].name must match `name`. Files the clone into the named closure, which must already exist -- create it first with closure_create (paused by default); candidate_submit no longer auto-creates a missing closure and will error if you skip that step. A same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. `upstream` (optional) records free-text provenance on the target row. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
+                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). Give the recipe as EITHER `files` (recommended, and what designer-mcp sends) -- the recipe dir's contents as [{name, text}] or [{name, b64}] for non-UTF-8, relative names like \"patches/0001-x.patch\", and recipe.toml is required -- OR `recipe_path`, an absolute dir on THE SERVER'S filesystem. Exactly one. Prefer `files`: designer-api runs with ProtectHome/PrivateTmp/ProtectSystem=strict, so a `recipe_path` under /home or /tmp is invisible to it and fails as \"recipe.toml not found\" no matter how readable it is to you; only a producer running as the dispatch user can use it. designer-mcp reads `recipe_path` on the CALLER's side and converts it to `files` automatically, so callers keep passing `recipe_path`. Either way the recipe is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. The [recipe].name must match `name`. Files the clone into the named closure, which must already exist -- create it first with closure_create (paused by default); candidate_submit no longer auto-creates a missing closure and will error if you skip that step. A same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. `upstream` (optional) records free-text provenance on the target row. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -625,174 +607,6 @@ pub(crate) fn tools_list_result() -> Value {
                         "show_unchanged": { "type": "boolean" }
                     },
                     "required": ["app_dir", "closure", "registry"],
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "suggestion_accept",
-                "description":
-                    "Accept a pending seed suggestion. If the suggestion's source_attempt_id points at an attempt whose target has a recipe_path, designer clones that recipe into a fresh candidate dir with the suggestion's name appended to [build_deps].needed, updates the target's recipe_path, and (if the target is non-terminal) transitions it back to building so the next iteration picks up the mutated recipe. Wakes designer. Set force=true to override an auto-curation rejection (state=rejected, decided_by='auto-curation:<rule>'); the rule itself stays active.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "id":         { "type": "string" },
-                        "decided_by": { "type": "string" },
-                        "note":       { "type": "string" },
-                        "force":      { "type": "boolean" }
-                    },
-                    "required": ["id", "decided_by"],
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "suggestion_reject",
-                "description":
-                    "Reject a pending seed suggestion. No recipe mutation. Records the decision and decided_by; designer keeps iterating without this seed.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "id":         { "type": "string" },
-                        "decided_by": { "type": "string" },
-                        "note":       { "type": "string" }
-                    },
-                    "required": ["id", "decided_by"],
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "rule_list",
-                "description":
-                    "List knowledge rules filtered by state ('candidate', 'curated', 'retired', or 'all'). Defaults to 'candidate'.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "state": { "type": "string" } },
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "rule_inspect",
-                "description":
-                    "Inspect a knowledge rule by ULID; returns the row plus its success / failure counters and audit fields.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "id": { "type": "string" } },
-                    "required": ["id"],
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "rule_propose",
-                "description":
-                    "Author a new candidate knowledge rule directly (no block context required). The `kind` argument selects 'mutation' (autonomous recipe rewrite) or 'classification' (surfaces a finding for review). Body shape:\n - mutation, one of:\n   - `{\"add_build_deps\": [\"name\"]}` adds build deps.\n   - `{\"set_overrides_build_serial\": true}` stamps `[build] serial` (repro-retry).\n   - `{\"set_overrides_build_hardening\": false}` stamps `[build] hardening` (toolchain-core FORTIFY/CET opt-out; keeps the ISA/opt baseline).\n   - `{\"add_probe_args\": {\"cmake\": [\"-DBUILD_SHARED_LIBS=ON\"]}}` appends probe args (configure / cmake / meson flags); `set_probe_args` replaces instead. Probe key matches the probe name (autotools / cmake / meson / ...).\n - classification, two forms:\n   - `{\"emit_suggestion\": {\"name_template\": \"...\", ...}}` proposes a dependency for review.\n   - `{\"emit_patch_hint\": {\"summary\": \"...\", \"detail\": \"...\"}}` opens a PatchHint block pointing the session at a source-level fix (e.g. a Makefile patch). `summary`/`detail` are `${capN}`/`${name}` templated against the condition's match captures. Use when the failure has a known, actionable source/Makefile remedy.\nReturns the inserted rule row (state=candidate). Promote via rule_promote when ready for the runner to fire it.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "slug":         { "type": "string" },
-                        "description":  { "type": "string" },
-                        "kind":         { "type": "string", "enum": ["mutation", "classification"] },
-                        "condition":    { "type": "string" },
-                        "mutation":     { "type": "string" },
-                        "budget_class": { "type": "string", "enum": ["default", "known_pattern", "known_pattern_2x", "expensive_build"] }
-                    },
-                    "required": ["slug", "description", "kind", "condition", "mutation"],
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "rule_promote",
-                "description":
-                    "Promote a candidate rule to curated. Records promoted_by + promoted_at. Refuses any other origin state so re-promotion is a clean error.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "id":           { "type": "string" },
-                        "promoted_by":  { "type": "string" }
-                    },
-                    "required": ["id", "promoted_by"],
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "rule_graduate",
-                "description":
-                    "Promote a curated classification rule to a mutation rule. Required `new_mutation` is the replacement mutation body in the mutation-rule shape (typically `{\"add_build_deps\": [\"name\"]}`); the existing classification `emit_suggestion` body is replaced. The rule must currently be kind=classification and state=curated -- candidate or retired rules are refused. The condition is preserved unchanged. Once graduated, the runner stops emitting suggestions for this rule and begins mutating recipes directly when the condition matches.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "id":            { "type": "string" },
-                        "graduated_by":  { "type": "string" },
-                        "new_mutation":  { "type": "string" }
-                    },
-                    "required": ["id", "graduated_by", "new_mutation"],
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "rule_retire",
-                "description":
-                    "Retire a candidate or curated rule. Records retired_by, retired_at, retire_reason for audit. Idempotent-as-error: re-retiring a retired rule is a tool error.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "id":          { "type": "string" },
-                        "retired_by":  { "type": "string" },
-                        "reason":      { "type": "string" }
-                    },
-                    "required": ["id", "retired_by", "reason"],
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "curation_rule_add",
-                "description":
-                    "Insert an active deny-rule that auto-rejects matching seed suggestions at insert time, and apply it retroactively to all currently-pending suggestions in the same transaction. Returns the new rule plus retroactive_rejected_count. match_type is 'exact', 'prefix', or 'substring'; pattern is a literal string (no regex). kind defaults to 'deny' (only kind in v0).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "slug":       { "type": "string" },
-                        "match_type": { "type": "string" },
-                        "pattern":    { "type": "string" },
-                        "reason":     { "type": "string" },
-                        "created_by": { "type": "string" },
-                        "kind":       { "type": "string" }
-                    },
-                    "required": ["slug", "match_type", "pattern", "reason", "created_by"],
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "curation_rule_list",
-                "description":
-                    "List curation rules filtered by state ('active', 'retired', or 'all'). Defaults to 'active'.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "state": { "type": "string" } },
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "curation_rule_inspect",
-                "description":
-                    "Inspect a curation rule by ULID; returns the full row including audit fields.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "id": { "type": "string" } },
-                    "required": ["id"],
-                    "additionalProperties": false
-                }
-            },
-            {
-                "name": "curation_rule_retire",
-                "description":
-                    "Retire an active curation rule. Records retired_by, retired_at, retired_note. Does NOT un-reject prior matches -- use suggestion_accept(force=true) on individual rows if needed.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "id":         { "type": "string" },
-                        "retired_by": { "type": "string" },
-                        "note":       { "type": "string" }
-                    },
-                    "required": ["id", "retired_by", "note"],
                     "additionalProperties": false
                 }
             },
@@ -891,7 +705,6 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "source_diff" => tool_source_diff(ctx, &args),
         "closure_test_diff" => tool_closure_test_diff(journal, &args),
         "block_list" => tool_block_list(journal, &args),
-        "suggestion_list" => tool_suggestion_list(journal, &args),
         "proposal_decide" => tool_proposal_decide(ctx, &args),
         "block_resolve" => tool_block_resolve(ctx, &args),
         "closure_create" => tool_closure_create(ctx, &args),
@@ -905,18 +718,6 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "redo" => tool_redo(ctx, &args),
         "candidate_submit" => tool_candidate_submit(ctx, &args),
         "rust_plan" => tool_rust_plan(ctx, &args),
-        "suggestion_accept" => tool_suggestion_accept(ctx, &args),
-        "suggestion_reject" => tool_suggestion_reject(ctx, &args),
-        "rule_list" => tool_rule_list(journal, &args),
-        "rule_inspect" => tool_rule_inspect(journal, &args),
-        "rule_promote" => tool_rule_promote(ctx, &args),
-        "rule_propose" => tool_rule_propose(ctx, &args),
-        "rule_graduate" => tool_rule_graduate(ctx, &args),
-        "rule_retire" => tool_rule_retire(ctx, &args),
-        "curation_rule_add" => tool_curation_rule_add(ctx, &args),
-        "curation_rule_list" => tool_curation_rule_list(journal, &args),
-        "curation_rule_inspect" => tool_curation_rule_inspect(journal, &args),
-        "curation_rule_retire" => tool_curation_rule_retire(ctx, &args),
         "seed_attach_upstream" => tool_seed_attach_upstream(ctx, &args),
         "attempt_replay" => tool_attempt_replay(ctx, &args),
         "journal_query" => tool_journal_query(journal, &args),
@@ -1479,7 +1280,6 @@ pub(crate) fn tool_attempt_inspect(ctx: &Context<'_>, args: &Value) -> Result<Va
         "parent_id": a.parent_id,
         "recipe_path": a.recipe_path,
         "mutation": a.mutation,
-        "rule_id": a.rule_id,
         "run_id": a.run_id,
         "started_at": a.started_at,
         "finished_at": a.finished_at,
@@ -1837,52 +1637,6 @@ pub(crate) fn tool_block_list(journal: &Journal, args: &Value) -> Result<Value, 
     Ok(json!({ "blocks": blocks }))
 }
 
-pub(crate) fn tool_suggestion_list(journal: &Journal, args: &Value) -> Result<Value, String> {
-    let filter = resolve_state_filter::<SuggestionState>(args, SuggestionState::Pending)?;
-    let rows = match filter {
-        Some(s) => journal
-            .list_suggestions_by_state(s)
-            .map_err(|e| format!("sqlite: {e}"))?,
-        None => {
-            let mut all = Vec::new();
-            for s in [
-                SuggestionState::Pending,
-                SuggestionState::Accepted,
-                SuggestionState::Rejected,
-                SuggestionState::Snoozed,
-            ] {
-                all.extend(
-                    journal
-                        .list_suggestions_by_state(s)
-                        .map_err(|e| format!("sqlite: {e}"))?,
-                );
-            }
-            all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-            all
-        }
-    };
-    let suggestions: Vec<Value> = rows
-        .into_iter()
-        .map(|s| {
-            json!({
-                "id": s.id,
-                "name": s.name,
-                "version": s.version,
-                "detail": s.detail,
-                "source_kind": s.source_kind.as_str(),
-                "source_attempt_id": s.source_attempt_id,
-                "confidence": s.confidence.as_str(),
-                "state": s.state.as_str(),
-                "created_at": s.created_at,
-                "decided_at": s.decided_at,
-                "decided_by": s.decided_by,
-                "decision_note": s.decision_note,
-            })
-        })
-        .collect();
-    Ok(json!({ "suggestions": suggestions }))
-}
-
 fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let id_str = arg_string(args, "id")?;
     let decision = arg_string(args, "decision")?;
@@ -1960,20 +1714,9 @@ fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> 
                 .ok_or_else(|| "instruction 'abandon' requires a `reason` arg".to_string())?;
             crate::decision::BlockInstruction::Abandon { reason }
         }
-        "propose_rule" => crate::decision::BlockInstruction::ProposeRule {
-            slug: arg_string(args, "rule_slug")
-                .map_err(|_| "instruction 'propose_rule' requires `rule_slug`".to_string())?,
-            description: arg_string(args, "rule_description")
-                .map_err(|_| "instruction 'propose_rule' requires `rule_description`".to_string())?,
-            condition: arg_string(args, "rule_condition")
-                .map_err(|_| "instruction 'propose_rule' requires `rule_condition`".to_string())?,
-            mutation: arg_string(args, "rule_mutation")
-                .map_err(|_| "instruction 'propose_rule' requires `rule_mutation`".to_string())?,
-            budget_class: opt_arg_string(args, "rule_budget_class"),
-        },
         other => {
             return Err(format!(
-                "instruction must be one of 'retry' / 'try_mutation' / 'abandon' / 'propose_rule'; got {other:?}"
+                "instruction must be one of 'retry' / 'try_mutation' / 'abandon'; got {other:?}"
             ));
         }
     };
@@ -1995,7 +1738,6 @@ fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> 
         "resolved_by": after.resolved_by,
         "resolution": after.resolution,
         "target_snapshot": target_after,
-        "proposed_rule_id": out.proposed_rule_id,
         "designer_woken": out.designer_woken,
     }))
 }
@@ -2290,9 +2032,6 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         ));
     }
 
-    let topology = ctx.topology();
-    let stack =
-        crate::decision::RegistryStack::with_topology(&ctx.registry_set, topology.as_ref());
     let outcome =
         crate::closure::redo_into_closure(
             dirs,
@@ -2304,7 +2043,6 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             bump_release,
             &meta,
             &attribution,
-            Some(&stack),
         )
             .map_err(|e| e.to_string())?;
     let woken = wake_designer_if_configured(ctx);
@@ -2319,7 +2057,6 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         "release_bumped_to": outcome.bumped,
         "reopened": outcome.reopened,
         "prior_state": outcome.prior_state,
-        "build_deps_seeded": outcome.build_deps_seeded,
         "designer_woken": woken,
     }))
 }
@@ -2468,9 +2205,6 @@ pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<V
         .map(str::to_string)
         .unwrap_or(default_upstream);
 
-    let topology = ctx.topology();
-    let stack =
-        crate::decision::RegistryStack::with_topology(&ctx.registry_set, topology.as_ref());
     let outcome = crate::closure::submit_candidate_into_closure(
         dirs,
         ctx.journal,
@@ -2479,7 +2213,6 @@ pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<V
         src,
         &upstream,
         &attribution,
-        Some(&stack),
     )
     .map_err(|e| e.to_string())?;
     let woken = if outcome.deduped {
@@ -2497,7 +2230,6 @@ pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<V
         "deduped": outcome.deduped,
         "reopened": outcome.reopened,
         "prior_state": outcome.prior_state,
-        "build_deps_seeded": outcome.build_deps_seeded,
         "designer_woken": woken,
     }))
 }
@@ -2599,13 +2331,9 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
-    let topology = ctx.topology();
-    let stack =
-        crate::decision::RegistryStack::with_topology(&ctx.registry_set, topology.as_ref());
     let (outcomes, applied, carried) = crate::rust_lock::submit_plan(
         dirs,
         ctx.journal,
-        &stack,
         &plan,
         &names,
         &closure,
@@ -2679,301 +2407,6 @@ fn plan_changes_json(diff: &crate::rust_lock::PlanDiff, show_unchanged: bool) ->
             o
         })
         .collect()
-}
-
-fn rule_json(r: &crate::rows::KnowledgeRule) -> Value {
-    json!({
-        "id": r.id,
-        "slug": r.slug,
-        "state": r.state.as_str(),
-        "kind": r.kind.as_str(),
-        "description": r.description,
-        "condition": r.condition,
-        "mutation": r.mutation,
-        "budget_class": r.budget_class,
-        "successes": r.successes,
-        "failures": r.failures,
-        "derived_from_block_id": r.derived_from_block_id,
-        "created_at": r.created_at,
-        "promoted_at": r.promoted_at,
-        "promoted_by": r.promoted_by,
-        "retired_at": r.retired_at,
-        "retired_by": r.retired_by,
-        "retire_reason": r.retire_reason,
-    })
-}
-
-pub(crate) fn tool_rule_list(journal: &Journal, args: &Value) -> Result<Value, String> {
-    let filter = resolve_state_filter::<RuleState>(args, RuleState::Candidate)?;
-    let rows = match filter {
-        Some(s) => journal
-            .list_rules_by_state(s)
-            .map_err(|e| format!("sqlite: {e}"))?,
-        None => {
-            let mut all = Vec::new();
-            for s in [RuleState::Candidate, RuleState::Curated, RuleState::Retired] {
-                all.extend(
-                    journal
-                        .list_rules_by_state(s)
-                        .map_err(|e| format!("sqlite: {e}"))?,
-                );
-            }
-            all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-            all
-        }
-    };
-    let rules: Vec<Value> = rows.iter().map(rule_json).collect();
-    Ok(json!({ "rules": rules }))
-}
-
-pub(crate) fn tool_rule_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
-    let id_str = arg_string(args, "id")?;
-    let id = crate::id::RuleId::from(id_str.as_str());
-    let rule = journal
-        .get_rule(&id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| format!("rule {id_str:?} not found"))?;
-    Ok(rule_json(&rule))
-}
-
-fn tool_rule_propose(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
-    let slug = arg_string(args, "slug")?;
-    let description = arg_string(args, "description")?;
-    let kind_str = arg_string(args, "kind")?;
-    let kind = kind_str
-        .parse::<crate::model::RuleKind>()
-        .map_err(|msg| format!("kind: {msg}"))?;
-    let condition = arg_string(args, "condition")?;
-    let mutation = arg_string(args, "mutation")?;
-    let budget_class = opt_arg_string(args, "budget_class");
-    // Validate the condition / mutation body shape matches the
-    // declared kind so a typo lands as a tool error instead of a
-    // candidate rule that never fires.
-    serde_json::from_str::<Value>(&condition).map_err(|e| format!("condition: parse: {e}"))?;
-    match kind {
-        crate::model::RuleKind::Classification => {
-            // Two recognized classification body shapes:
-            //   {emit_suggestion: {...}}  -> proposes a dependency
-            //   {emit_patch_hint: {...}}  -> opens a PatchHint block
-            let suggestion_ok = crate::runner::parse_emit_suggestion(&mutation).is_ok();
-            let patch_hint_ok = crate::runner::parse_emit_patch_hint(&mutation).is_ok();
-            if !suggestion_ok && !patch_hint_ok {
-                return Err(
-                    "classification mutation body: unrecognized shape; expected \
-                     {emit_suggestion: {name_template: ...}} or \
-                     {emit_patch_hint: {summary: ...}}"
-                        .to_string(),
-                );
-            }
-        }
-        crate::model::RuleKind::Mutation => {
-            // Accept any recognized mutation body shape:
-            //   {add_build_deps: [...]} / {set: {build_deps: [...]}}
-            //   {set_overrides_build_serial: bool}
-            //   {set_overrides_build_hardening: bool}
-            //   {add_probe_args: {<probe>: [...]}} / {set_probe_args: ...}
-            let deps_ok = crate::runner::parse_rule_mutation_build_deps(&mutation).is_ok();
-            let serial_ok = crate::runner::parse_rule_mutation_set_serial(&mutation).is_ok();
-            let hardening_ok = crate::runner::parse_rule_mutation_set_hardening(&mutation).is_ok();
-            let probe_args_ok = crate::runner::parse_rule_mutation_probe_args(&mutation).is_ok();
-            if !deps_ok && !serial_ok && !hardening_ok && !probe_args_ok {
-                return Err(
-                    "mutation body: unrecognized shape; expected \
-                     {add_build_deps: [...]}, {set_overrides_build_serial: bool}, \
-                     {set_overrides_build_hardening: bool}, \
-                     or {add_probe_args: {<probe>: [...]}}"
-                        .to_string(),
-                );
-            }
-        }
-    }
-    let id = ctx
-        .journal
-        .insert_rule(&crate::rows::NewKnowledgeRule {
-            slug,
-            description,
-            condition,
-            mutation,
-            budget_class,
-            kind: Some(kind),
-            derived_from_block_id: None,
-        })
-        .map_err(|e| format!("insert: {e}"))?;
-    let row = ctx
-        .journal
-        .get_rule(&id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| "rule disappeared between insert and read".to_string())?;
-    Ok(json!({
-        "rule": rule_json(&row),
-    }))
-}
-
-fn tool_rule_graduate(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
-    let id_str = arg_string(args, "id")?;
-    let graduated_by = arg_string(args, "graduated_by")?;
-    let new_mutation = arg_string(args, "new_mutation")?;
-    let id = crate::id::RuleId::from(id_str.as_str());
-    let row = ctx
-        .journal
-        .get_rule(&id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| format!("rule {id_str} not found"))?;
-    if row.kind != crate::model::RuleKind::Classification {
-        return Err(format!(
-            "rule_graduate refuses non-classification rule {} (kind={})",
-            id_str,
-            row.kind.as_str()
-        ));
-    }
-    if row.state != crate::model::RuleState::Curated {
-        return Err(format!(
-            "rule_graduate refuses rule {} in state {} (only curated rules graduate)",
-            id_str,
-            row.state.as_str()
-        ));
-    }
-    // Validate the new mutation body parses as a mutation-shape
-    // before the journal write. A typo here would leave a kind=mutation
-    // rule whose body the runner can't parse -- it would be retired by
-    // the next failures-outpace-successes pass, but the operator
-    // wouldn't see why.
-    crate::runner::parse_rule_mutation_build_deps(&new_mutation)
-        .map_err(|e| format!("new_mutation body: {e}"))?;
-    ctx.journal
-        .graduate_classification_rule(&id, &new_mutation, &graduated_by)
-        .map_err(|e| format!("graduate: {e}"))?;
-    let after = ctx
-        .journal
-        .get_rule(&id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| "rule disappeared between update and read".to_string())?;
-    Ok(json!({
-        "rule": rule_json(&after),
-    }))
-}
-
-fn tool_rule_promote(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
-    let id_str = arg_string(args, "id")?;
-    let promoted_by = arg_string(args, "promoted_by")?;
-    let id = crate::id::RuleId::from(id_str.as_str());
-    let after = ctx
-        .journal
-        .promote_rule(&id, &promoted_by)
-        .map_err(|e| format!("{e}"))?;
-    let woken = wake_designer_if_configured(ctx);
-    Ok(json!({
-        "rule": rule_json(&after),
-        "designer_woken": woken,
-    }))
-}
-
-fn tool_rule_retire(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
-    let id_str = arg_string(args, "id")?;
-    let retired_by = arg_string(args, "retired_by")?;
-    let reason = arg_string(args, "reason")?;
-    let id = crate::id::RuleId::from(id_str.as_str());
-    let after = ctx
-        .journal
-        .retire_rule(&id, &retired_by, &reason)
-        .map_err(|e| format!("{e}"))?;
-    let woken = wake_designer_if_configured(ctx);
-    Ok(json!({
-        "rule": rule_json(&after),
-        "designer_woken": woken,
-    }))
-}
-
-fn curation_rule_json(r: &crate::rows::CurationRule) -> Value {
-    json!({
-        "id": r.id,
-        "slug": r.slug,
-        "kind": r.kind.as_str(),
-        "match_type": r.match_type.as_str(),
-        "pattern": r.pattern,
-        "reason": r.reason,
-        "state": r.state.as_str(),
-        "created_at": r.created_at,
-        "created_by": r.created_by,
-        "retired_at": r.retired_at,
-        "retired_by": r.retired_by,
-        "retired_note": r.retired_note,
-    })
-}
-
-fn tool_curation_rule_add(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
-    let slug = arg_string(args, "slug")?;
-    let match_type_str = arg_string(args, "match_type")?;
-    let pattern = arg_string(args, "pattern")?;
-    let reason = arg_string(args, "reason")?;
-    let created_by = arg_string(args, "created_by")?;
-    let kind_str = opt_arg_string(args, "kind").unwrap_or_else(|| "deny".into());
-    let match_type = match_type_str
-        .parse::<crate::model::CurationMatchType>()
-        .map_err(|msg| format!("match_type: {msg}"))?;
-    let kind = kind_str
-        .parse::<crate::model::CurationRuleKind>()
-        .map_err(|msg| format!("kind: {msg}"))?;
-    let (id, retroactive) = ctx
-        .journal
-        .insert_curation_rule(&crate::rows::NewCurationRule {
-            slug,
-            kind,
-            match_type,
-            pattern,
-            reason,
-            created_by,
-        })
-        .map_err(|e| format!("{e}"))?;
-    let rule = ctx
-        .journal
-        .get_curation_rule(&id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| "rule disappeared between insert and read".to_string())?;
-    let woken = wake_designer_if_configured(ctx);
-    Ok(json!({
-        "rule": curation_rule_json(&rule),
-        "retroactive_rejected_count": retroactive,
-        "designer_woken": woken,
-    }))
-}
-
-pub(crate) fn tool_curation_rule_list(journal: &Journal, args: &Value) -> Result<Value, String> {
-    let filter = resolve_state_filter::<crate::model::CurationRuleState>(
-        args,
-        crate::model::CurationRuleState::Active,
-    )?;
-    let rows = journal
-        .list_curation_rules(filter)
-        .map_err(|e| format!("sqlite: {e}"))?;
-    let rules: Vec<Value> = rows.iter().map(curation_rule_json).collect();
-    Ok(json!({ "rules": rules }))
-}
-
-pub(crate) fn tool_curation_rule_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
-    let id_str = arg_string(args, "id")?;
-    let id = crate::id::CurationRuleId::from(id_str.as_str());
-    let rule = journal
-        .get_curation_rule(&id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| format!("curation_rule {id_str:?} not found"))?;
-    Ok(curation_rule_json(&rule))
-}
-
-fn tool_curation_rule_retire(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
-    let id_str = arg_string(args, "id")?;
-    let retired_by = arg_string(args, "retired_by")?;
-    let note = arg_string(args, "note")?;
-    let id = crate::id::CurationRuleId::from(id_str.as_str());
-    let after = ctx
-        .journal
-        .retire_curation_rule(&id, &retired_by, &note)
-        .map_err(|e| format!("{e}"))?;
-    let woken = wake_designer_if_configured(ctx);
-    Ok(json!({
-        "rule": curation_rule_json(&after),
-        "designer_woken": woken,
-    }))
 }
 
 /// Resolve an UpstreamUrlMissing block by attaching a recipe to
@@ -3161,7 +2594,6 @@ fn tool_attempt_replay(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
                 "of": id.as_str(),
             })
             .to_string(),
-            rule_id: original.rule_id.clone(),
             budget_class: original.budget_class.clone(),
         })
         .map_err(|e| format!("insert child attempt: {e}"))?;
@@ -3216,83 +2648,6 @@ fn tool_attempt_replay(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
         "original_attempt_id": id,
         "replay_attempt_id": replay_id,
         "run_id": run.id.as_str(),
-        "designer_woken": woken,
-    }))
-}
-
-fn tool_suggestion_reject(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
-    let id_str = arg_string(args, "id")?;
-    let decided_by = arg_string(args, "decided_by")?;
-    let note = opt_arg_string(args, "note");
-    let id = crate::id::SuggestionId::from(id_str.as_str());
-    let after = ctx
-        .journal
-        .reject_suggestion(&id, &decided_by, note.as_deref())
-        .map_err(|e| format!("{e}"))?;
-    let woken = wake_designer_if_configured(ctx);
-    Ok(json!({
-        "id": after.id,
-        "state": after.state.as_str(),
-        "name": after.name,
-        "decided_at": after.decided_at,
-        "decided_by": after.decided_by,
-        "decision_note": after.decision_note,
-        "designer_woken": woken,
-    }))
-}
-
-/// Accept a pending seed suggestion. If the suggestion's
-/// source_attempt_id resolves to a target with a recipe_path,
-/// clone that recipe into a fresh candidate dir with the
-/// suggestion's name appended to [build_deps].needed; point the
-/// target at the new dir; transition non-terminal targets back to
-/// `building` so the next iteration tries again with the mutated
-/// recipe.
-///
-/// Skips the recipe-mutation step (cleanly, with a note) when:
-/// - the suggestion has no source_attempt_id (it came in via
-///   `add-seed` / `notify-version` / operator typing),
-/// - the source attempt's target has no recipe_path yet, or
-/// - the context wasn't built with a DataDirs handle (which is
-///   the production path; in-process tests opt in explicitly).
-fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
-    let id_str = arg_string(args, "id")?;
-    let decided_by = arg_string(args, "decided_by")?;
-    let note = opt_arg_string(args, "note");
-    let force = args
-        .get("force")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let id = crate::id::SuggestionId::from(id_str.as_str());
-    let outcome = crate::flow::apply_accept(
-        ctx.journal,
-        ctx.data_dirs.as_ref(),
-        &id,
-        &decided_by,
-        note.as_deref(),
-        force,
-    )
-    .map_err(|e| format!("{e}"))?;
-    let woken = wake_designer_if_configured(ctx);
-    let after = &outcome.suggestion;
-    Ok(json!({
-        "id": after.id,
-        "state": after.state.as_str(),
-        "name": after.name,
-        "decided_at": after.decided_at,
-        "decided_by": after.decided_by,
-        "decision_note": after.decision_note,
-        "target_mutated_id": outcome.target_mutated_id,
-        "new_recipe_path": outcome.new_recipe_path,
-        "new_target_state": outcome.new_target_state.map(|s| s.as_str()),
-        "mutation_skipped_reason": outcome.mutation_skipped_reason,
-        "seeded_target_id": outcome.seeded_target_id,
-        "seed_skipped_reason": outcome.seed_skipped_reason,
-        "waiting_block_id": outcome.waiting_block_id,
-        "wait_skipped_reason": outcome.wait_skipped_reason,
-        // Back-compat alias: prior to the auto-seed slice, the
-        // only skip reason was the mutation one.
-        "skipped_reason": outcome.mutation_skipped_reason,
         "designer_woken": woken,
     }))
 }
@@ -3578,7 +2933,6 @@ mod tests {
             parent_id: None,
             recipe_path: "/abs/m4".into(),
             mutation: r#"{"k":"v"}"#.into(),
-            rule_id: None,
             budget_class: Some("default".into()),
         }).unwrap();
         j.attempt_finish(&a1, crate::model::AttemptVerdict::Pass, Some("ok"), None).unwrap();
@@ -3715,7 +3069,6 @@ mod tests {
                 "source_diff",
                 "closure_test_diff",
                 "block_list",
-                "suggestion_list",
                 "proposal_decide",
                 "block_resolve",
                 "closure_create",
@@ -3729,18 +3082,6 @@ mod tests {
                 "redo",
                 "candidate_submit",
                 "rust_plan",
-                "suggestion_accept",
-                "suggestion_reject",
-                "rule_list",
-                "rule_inspect",
-                "rule_propose",
-                "rule_promote",
-                "rule_graduate",
-                "rule_retire",
-                "curation_rule_add",
-                "curation_rule_list",
-                "curation_rule_inspect",
-                "curation_rule_retire",
                 "seed_attach_upstream",
                 "attempt_replay",
                 "journal_query",
@@ -3886,7 +3227,6 @@ mod tests {
             parent_id: None,
             recipe_path: "/abs".into(),
             mutation: r#"{"k":"v"}"#.into(),
-            rule_id: None,
             budget_class: Some("default".into()),
         }).unwrap();
         j.attempt_set_dispatch(&a, "01KAB000000000000000000000", None).unwrap();
@@ -3919,7 +3259,6 @@ mod tests {
             parent_id: None,
             recipe_path: "/abs".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let v = call(&j, "attempt_log_tail", json!({ "id": a.as_str() }));
@@ -3949,7 +3288,6 @@ mod tests {
             parent_id: None,
             recipe_path: "/abs".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         j.attempt_finish(
@@ -3979,7 +3317,6 @@ mod tests {
             parent_id: None,
             recipe_path: "/abs".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p = j.propose_promotion(&crate::rows::NewProposal {
@@ -4021,7 +3358,6 @@ mod tests {
             parent_id: None,
             recipe_path: "/abs".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None).unwrap();
@@ -4135,7 +3471,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: cand.to_str().unwrap().into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -4163,7 +3498,6 @@ mod tests {
             parent_id: None,
             recipe_path: "/abs/m4".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None).unwrap();
@@ -4398,51 +3732,6 @@ mod tests {
         }));
         assert_eq!(v["result"]["isError"], true);
         assert!(tool_text(&v).contains("reason"));
-    }
-
-    #[test]
-    fn block_resolve_propose_rule_creates_candidate_and_resolves() {
-        let j = fresh();
-        let (b, t) = seed_open_block(&j);
-        let v = call(&j, "block_resolve", json!({
-            "id": b.as_str(),
-            "instruction": "propose_rule",
-            "resolved_by": "auke",
-            "rule_slug": "add-readline-to-build-deps",
-            "rule_description": "autotools libreadline detection requires the header",
-            "rule_condition": r#"{"verdict":"fail_compile","log_match":"readline/readline.h"}"#,
-            "rule_mutation": r#"{"set":{"build_deps":["readline"]}}"#,
-        }));
-        let body = payload(&v);
-        assert_eq!(body["state"], "resolved");
-        let rule_id_str = body["proposed_rule_id"].as_str().expect("rule id");
-        assert!(body["resolution"].as_str().unwrap().contains("propose_rule"));
-        assert!(body["resolution"].as_str().unwrap().contains(rule_id_str));
-        // Target back to Pending; runner picks it up next iteration.
-        let target = j.get_target(&t).unwrap().unwrap();
-        assert_eq!(target.state, TargetState::Pending);
-        // Rule was inserted as a candidate, linked to the block.
-        let rule = j.get_rule(&crate::id::RuleId::from(rule_id_str)).unwrap().unwrap();
-        assert_eq!(rule.slug, "add-readline-to-build-deps");
-        assert_eq!(rule.state, crate::model::RuleState::Candidate);
-        assert_eq!(rule.derived_from_block_id.as_ref(), Some(&b));
-    }
-
-    #[test]
-    fn block_resolve_propose_rule_requires_all_rule_fields() {
-        let j = fresh();
-        let (b, _) = seed_open_block(&j);
-        // Missing rule_mutation.
-        let v = call(&j, "block_resolve", json!({
-            "id": b.as_str(),
-            "instruction": "propose_rule",
-            "resolved_by": "auke",
-            "rule_slug": "x",
-            "rule_description": "y",
-            "rule_condition": "z",
-        }));
-        assert_eq!(v["result"]["isError"], true);
-        assert!(tool_text(&v).contains("rule_mutation"));
     }
 
     #[test]
@@ -4857,7 +4146,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p = j.propose_promotion(&crate::NewProposal {
@@ -4932,85 +4220,7 @@ mod tests {
         assert_eq!(payload(&v)["target"]["state"], "pending");
     }
 
-    // ---- suggestion_accept / suggestion_reject ----
-
-    fn seed_suggestion_with_attempt(
-        j: &Journal,
-        target_recipe_path: Option<String>,
-        suggestion_name: &str,
-    ) -> (crate::id::SuggestionId, crate::id::TargetId, crate::id::AttemptId) {
-        let c = seed_closure(j, "stage1");
-        let t = j.insert_target(&NewTarget {
-            closure_id: c,
-            name: "m4".into(),
-            upstream: "u".into(),
-            topo_rank: 0,
-            recipe_path: target_recipe_path,
-        }).unwrap();
-        // Target into Blocked so we can verify the accept transitions
-        // it to Building.
-        let _b = j.open_block(&NewBlock {
-            target_id: Some(t.clone()),
-            closure_id: None,
-            kind: BlockKind::DepInferenceUncertain,
-            summary: "needs a dep".into(),
-            detail: "...".into(),
-            attempts_ladder: "[]".into(),
-            waiting_for_target_id: None,
-        }).unwrap();
-        let a = j.insert_attempt(&NewAttempt {
-            target_id: t.clone(),
-            parent_id: None,
-            recipe_path: "/abs".into(),
-            mutation: "{}".into(),
-            rule_id: None,
-            budget_class: None,
-        }).unwrap();
-        let sid = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
-            name: suggestion_name.into(),
-            detail: "manifest-driven".into(),
-            source_kind: crate::model::SuggestionSource::ClosureExpand,
-            source_attempt_id: Some(a.clone()),
-            confidence: crate::model::SuggestionConfidence::High,
-            closure_id: None,
-            derived_from_rule_id: None,
-            version: None,
-        }).unwrap();
-        (sid, t, a)
-    }
-
-    fn make_test_recipe_on_disk(dir: &std::path::Path) {
-        std::fs::create_dir_all(dir.join("patches")).unwrap();
-        std::fs::write(
-            dir.join("recipe.toml"),
-            &format!(
-                r#"[recipe]
-name = "m4"
-version = "1.4.19"
-release = 1
-description = "GNU m4"
-license_hint = "GPL-3.0-or-later"
-
-[[source]]
-name = "main"
-url = "https://example.invalid/m4.tar.gz"
-sha256 = "{}"
-
-[build_deps]
-needed = ["zlib"]
-host_only = []
-"#,
-                "a".repeat(64),
-            ),
-        ).unwrap();
-    }
-
-    fn ctx_with_dirs<'a>(j: &'a Journal, tmp: &tempfile::TempDir) -> (Context<'a>, crate::layout::DataDirs) {
-        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer-data"));
-        crate::init_data_dir(&dirs).unwrap();
-        let ctx = Context::read_only(j).with_data_dirs_inline(dirs.clone());
-        (ctx, dirs)
-    }
+    // ---- data-dir fixtures ----
 
     // Local helper since Context::with_data_dirs takes self by value
     // but read_only doesn't chain easily across call_with_ctx; this
@@ -5020,522 +4230,6 @@ host_only = []
             self.data_dirs = Some(dirs);
             self
         }
-    }
-
-    #[test]
-    fn suggestion_accept_mutates_recipe_then_blocks_on_seeded_y() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src_recipe = tmp.path().join("m4-recipe");
-        make_test_recipe_on_disk(&src_recipe);
-        let j = fresh();
-        let (sid, t, _a) = seed_suggestion_with_attempt(
-            &j,
-            Some(src_recipe.display().to_string()),
-            "readline",
-        );
-        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
-        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-            "note": "looks right",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["state"], "accepted");
-        assert_eq!(body["target_mutated_id"], serde_json::to_value(&t).unwrap());
-        // Mutation puts X in Building, then the wait-block step
-        // re-blocks it on Y.
-        assert_eq!(body["new_target_state"], "blocked");
-        assert!(body["waiting_block_id"].as_str().is_some(),
-            "expected a wait block, got {body:?}");
-        let new_path = body["new_recipe_path"].as_str().unwrap();
-        let body_str = std::fs::read_to_string(
-            std::path::Path::new(new_path).join("recipe.toml"),
-        ).unwrap();
-        assert!(body_str.contains("readline"));
-        assert!(body_str.contains("zlib"));
-        let target_after = j.get_target(&t).unwrap().unwrap();
-        assert_eq!(target_after.recipe_path.as_deref(), Some(new_path));
-        assert_eq!(target_after.state, TargetState::Blocked);
-        // Resolving Y to Proposed should auto-resume X.
-        let seeded_id = crate::id::TargetId::from(
-            body["seeded_target_id"].as_str().unwrap(),
-        );
-        j.advance_target_state(&seeded_id, TargetState::Proposed).unwrap();
-        let target_after_y_proposed = j.get_target(&t).unwrap().unwrap();
-        // WaitingOnTarget auto-resolve drops the parent to
-        // Pending so the runner re-picks it up.
-        assert_eq!(target_after_y_proposed.state, TargetState::Pending);
-    }
-
-    #[test]
-    fn suggestion_accept_without_source_attempt_skips_mutation() {
-        let j = fresh();
-        let sid = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
-            name: "operator-typed".into(),
-            detail: "".into(),
-            source_kind: crate::model::SuggestionSource::Operator,
-            source_attempt_id: None,
-            confidence: crate::model::SuggestionConfidence::High,
-            closure_id: None,
-            derived_from_rule_id: None,
-            version: None,
-        }).unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
-        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["state"], "accepted");
-        assert!(body["target_mutated_id"].is_null());
-        assert_eq!(
-            body["skipped_reason"],
-            "suggestion has no resolvable source target; nothing to mutate"
-        );
-        assert_eq!(
-            body["seed_skipped_reason"],
-            "no parent target or closure_id; cannot infer closure for auto-seed"
-        );
-    }
-
-    #[test]
-    fn suggestion_accept_target_without_recipe_path_skips_mutation() {
-        let j = fresh();
-        // Target with no recipe_path -> mutation skipped.
-        let (sid, _t, _a) = seed_suggestion_with_attempt(&j, None, "readline");
-        let tmp = tempfile::tempdir().unwrap();
-        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
-        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["state"], "accepted");
-        assert_eq!(body["skipped_reason"], "target has no recipe_path; cannot mutate");
-    }
-
-    #[test]
-    fn suggestion_accept_without_data_dirs_skips_mutation() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src_recipe = tmp.path().join("m4-recipe");
-        make_test_recipe_on_disk(&src_recipe);
-        let j = fresh();
-        let (sid, _t, _a) = seed_suggestion_with_attempt(
-            &j,
-            Some(src_recipe.display().to_string()),
-            "readline",
-        );
-        // Context without data_dirs.
-        let v = call(&j, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["state"], "accepted");
-        assert_eq!(body["skipped_reason"], "caller did not supply a data dir; cannot mutate");
-    }
-
-    #[test]
-    fn suggestion_accept_re_accept_is_tool_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src_recipe = tmp.path().join("m4-recipe");
-        make_test_recipe_on_disk(&src_recipe);
-        let j = fresh();
-        let (sid, _t, _a) = seed_suggestion_with_attempt(
-            &j,
-            Some(src_recipe.display().to_string()),
-            "readline",
-        );
-        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
-        let _ = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn suggestion_accept_auto_seeds_y_in_x_closure() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src_recipe = tmp.path().join("m4-recipe");
-        make_test_recipe_on_disk(&src_recipe);
-        let j = fresh();
-        let (sid, x, _a) = seed_suggestion_with_attempt(
-            &j,
-            Some(src_recipe.display().to_string()),
-            "readline",
-        );
-        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
-        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        let body = payload(&v);
-        // Recipe mutation happened, AND a fresh target for
-        // readline was seeded in the same closure.
-        let seeded_id_str = body["seeded_target_id"].as_str().expect("seeded");
-        assert!(body["seed_skipped_reason"].is_null(), "got {:?}", body["seed_skipped_reason"]);
-        let seeded_id = crate::id::TargetId::from(seeded_id_str);
-        let seeded = j.get_target(&seeded_id).unwrap().unwrap();
-        assert_eq!(seeded.name, "readline");
-        let x_target = j.get_target(&x).unwrap().unwrap();
-        assert_eq!(seeded.closure_id, x_target.closure_id);
-        assert_eq!(seeded.state, TargetState::Pending);
-        assert!(seeded.recipe_path.is_none(),
-            "seeded target has no recipe yet; operator runs add-seed --from-url later");
-    }
-
-    #[test]
-    fn suggestion_accept_skips_seed_when_name_already_target() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src_recipe = tmp.path().join("m4-recipe");
-        make_test_recipe_on_disk(&src_recipe);
-        let j = fresh();
-        let (sid, x, _a) = seed_suggestion_with_attempt(
-            &j,
-            Some(src_recipe.display().to_string()),
-            "readline",
-        );
-        // Pre-existing target by the same name in X's closure.
-        let x_row = j.get_target(&x).unwrap().unwrap();
-        let _ = j.insert_target(&crate::rows::NewTarget {
-            closure_id: x_row.closure_id.clone(),
-            name: "readline".into(),
-            upstream: "operator-added".into(),
-            topo_rank: 0,
-            recipe_path: Some("/already/exists".into()),
-        }).unwrap();
-
-        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
-        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        let body = payload(&v);
-        assert!(body["seeded_target_id"].is_null());
-        assert_eq!(
-            body["seed_skipped_reason"],
-            "target by this name already exists in the closure"
-        );
-    }
-
-    #[test]
-    fn suggestion_accept_skips_seed_for_terminal_closure() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src_recipe = tmp.path().join("m4-recipe");
-        make_test_recipe_on_disk(&src_recipe);
-        let j = fresh();
-        let (sid, x, _a) = seed_suggestion_with_attempt(
-            &j,
-            Some(src_recipe.display().to_string()),
-            "readline",
-        );
-        let x_row = j.get_target(&x).unwrap().unwrap();
-        j.set_closure_state(
-            "stage1",
-            ClosureState::Abandoned,
-            &[ClosureState::Active, ClosureState::Paused],
-            Some("done"),
-        ).unwrap();
-        let _ = x_row;
-
-        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
-        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        let body = payload(&v);
-        assert!(body["seeded_target_id"].is_null());
-        assert_eq!(
-            body["seed_skipped_reason"],
-            "parent closure is in terminal state; refusing to auto-seed"
-        );
-    }
-
-    #[test]
-    fn suggestion_accept_seeds_even_without_recipe_path() {
-        // Mutation skipped (no recipe_path), but auto-seed still
-        // happens because we have a parent target -> closure.
-        let j = fresh();
-        let (sid, _x, _a) = seed_suggestion_with_attempt(&j, None, "readline");
-        let tmp = tempfile::tempdir().unwrap();
-        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
-        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        let body = payload(&v);
-        assert_eq!(
-            body["mutation_skipped_reason"],
-            "target has no recipe_path; cannot mutate"
-        );
-        assert!(body["seeded_target_id"].as_str().is_some(),
-            "expected an auto-seeded target even without recipe mutation");
-    }
-
-    #[test]
-    fn suggestion_accept_skips_wait_block_when_seed_skipped() {
-        // No source_attempt -> no auto-seed -> no wait block.
-        let j = fresh();
-        let sid = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
-            name: "operator-typed".into(),
-            detail: "".into(),
-            source_kind: crate::model::SuggestionSource::Operator,
-            source_attempt_id: None,
-            confidence: crate::model::SuggestionConfidence::High,
-            closure_id: None,
-            derived_from_rule_id: None,
-            version: None,
-        }).unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
-        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        let body = payload(&v);
-        assert!(body["waiting_block_id"].is_null());
-        assert_eq!(
-            body["wait_skipped_reason"],
-            "no auto-seeded target; nothing to wait on"
-        );
-    }
-
-    #[test]
-    fn suggestion_accept_skips_wait_block_when_y_already_proposed() {
-        // Pre-existing "readline" target already in Proposed -- the
-        // dedup short-circuits the seed; the wait block also skips
-        // because there's nothing to wait on. (seeded_target_id is
-        // None because we didn't insert a fresh Y; the wait block
-        // step sees no seeded_target_id and reports that reason.)
-        let tmp = tempfile::tempdir().unwrap();
-        let src_recipe = tmp.path().join("m4-recipe");
-        make_test_recipe_on_disk(&src_recipe);
-        let j = fresh();
-        let (sid, x, _a) = seed_suggestion_with_attempt(
-            &j,
-            Some(src_recipe.display().to_string()),
-            "readline",
-        );
-        let x_row = j.get_target(&x).unwrap().unwrap();
-        let pre = j.insert_target(&crate::rows::NewTarget {
-            closure_id: x_row.closure_id.clone(),
-            name: "readline".into(),
-            upstream: "u".into(),
-            topo_rank: 0,
-            recipe_path: Some("/abs/readline".into()),
-        }).unwrap();
-        j.advance_target_state(&pre, TargetState::Proposed).unwrap();
-
-        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
-        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        let body = payload(&v);
-        // seed itself was skipped (name collision) -> wait block
-        // sees no seeded_target_id and reports the corresponding
-        // skip reason.
-        assert!(body["seeded_target_id"].is_null());
-        assert!(body["waiting_block_id"].is_null());
-        assert_eq!(
-            body["wait_skipped_reason"],
-            "no auto-seeded target; nothing to wait on"
-        );
-    }
-
-    #[test]
-    fn suggestion_reject_records_decision_only() {
-        let j = fresh();
-        let (sid, t, _a) = seed_suggestion_with_attempt(&j, Some("/abs/m4".into()), "readline");
-        let v = call(&j, "suggestion_reject", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-            "note": "optional only",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["state"], "rejected");
-        assert_eq!(body["decision_note"], "optional only");
-        // Target untouched -- still blocked from the seed setup.
-        let target = j.get_target(&t).unwrap().unwrap();
-        assert_eq!(target.state, TargetState::Blocked);
-    }
-
-    // ---- curation_rules ----
-
-    #[test]
-    fn curation_rule_add_inserts_active_rule() {
-        let j = fresh();
-        let v = call(&j, "curation_rule_add", json!({
-            "slug": "deny-qt",
-            "match_type": "prefix",
-            "pattern": "qt",
-            "reason": "no qt-rooted stack for now",
-            "created_by": "auke",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["rule"]["slug"], "deny-qt");
-        assert_eq!(body["rule"]["state"], "active");
-        assert_eq!(body["rule"]["match_type"], "prefix");
-        assert_eq!(body["retroactive_rejected_count"], 0);
-    }
-
-    #[test]
-    fn curation_rule_add_retroactively_rejects_existing_pending() {
-        let j = fresh();
-        // Insert two pending suggestions first.
-        let qt = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
-            name: "qtbase".into(),
-            detail: "from m4".into(),
-            source_kind: crate::model::SuggestionSource::ClosureExpand,
-            source_attempt_id: None,
-            confidence: crate::model::SuggestionConfidence::High,
-            version: None,
-            closure_id: None,
-            derived_from_rule_id: None,
-        }).unwrap();
-        let _rl = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
-            name: "readline".into(),
-            detail: "from m4".into(),
-            source_kind: crate::model::SuggestionSource::ClosureExpand,
-            source_attempt_id: None,
-            confidence: crate::model::SuggestionConfidence::High,
-            version: None,
-            closure_id: None,
-            derived_from_rule_id: None,
-        }).unwrap();
-        let v = call(&j, "curation_rule_add", json!({
-            "slug": "deny-qt",
-            "match_type": "prefix",
-            "pattern": "qt",
-            "reason": "no qt",
-            "created_by": "auke",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["retroactive_rejected_count"], 1);
-        let got_qt = j.get_suggestion(&qt).unwrap().unwrap();
-        assert_eq!(got_qt.state, SuggestionState::Rejected);
-        assert_eq!(got_qt.decided_by.as_deref(), Some("auto-curation:deny-qt"));
-    }
-
-    #[test]
-    fn curation_rule_add_rejects_unknown_match_type() {
-        let j = fresh();
-        let v = call(&j, "curation_rule_add", json!({
-            "slug": "x",
-            "match_type": "regex",
-            "pattern": "qt.*",
-            "reason": "nope",
-            "created_by": "auke",
-        }));
-        assert_eq!(v["result"]["isError"], true);
-        assert!(tool_text(&v).contains("match_type"));
-    }
-
-    #[test]
-    fn curation_rule_list_defaults_to_active() {
-        let j = fresh();
-        // active
-        let _ = call(&j, "curation_rule_add", json!({
-            "slug": "a", "match_type": "exact", "pattern": "a",
-            "reason": "x", "created_by": "auke",
-        }));
-        // active then retired
-        let _ = call(&j, "curation_rule_add", json!({
-            "slug": "b", "match_type": "exact", "pattern": "b",
-            "reason": "x", "created_by": "auke",
-        }));
-        let b_id = j
-            .list_curation_rules(None).unwrap()
-            .into_iter().find(|r| r.slug == "b").unwrap().id;
-        j.retire_curation_rule(&b_id, "auke", "later").unwrap();
-
-        let v = call(&j, "curation_rule_list", json!({}));
-        let body = payload(&v);
-        let slugs: Vec<&str> = body["rules"].as_array().unwrap()
-            .iter().map(|r| r["slug"].as_str().unwrap()).collect();
-        assert_eq!(slugs, vec!["a"]);
-
-        let v_all = call(&j, "curation_rule_list", json!({ "state": "all" }));
-        let body_all = payload(&v_all);
-        let slugs_all: Vec<&str> = body_all["rules"].as_array().unwrap()
-            .iter().map(|r| r["slug"].as_str().unwrap()).collect();
-        assert_eq!(slugs_all, vec!["a", "b"]);
-    }
-
-    #[test]
-    fn curation_rule_inspect_returns_full_row() {
-        let j = fresh();
-        let _ = call(&j, "curation_rule_add", json!({
-            "slug": "deny-qt", "match_type": "prefix", "pattern": "qt",
-            "reason": "no qt", "created_by": "auke",
-        }));
-        let rules = j.list_curation_rules(None).unwrap();
-        let id = &rules[0].id;
-        let v = call(&j, "curation_rule_inspect", json!({ "id": id.as_str() }));
-        let body = payload(&v);
-        assert_eq!(body["slug"], "deny-qt");
-        assert_eq!(body["pattern"], "qt");
-    }
-
-    #[test]
-    fn curation_rule_retire_via_mcp_sets_retired_state() {
-        let j = fresh();
-        let _ = call(&j, "curation_rule_add", json!({
-            "slug": "x", "match_type": "exact", "pattern": "x",
-            "reason": "x", "created_by": "auke",
-        }));
-        let id = j.list_curation_rules(None).unwrap().into_iter().next().unwrap().id;
-        let v = call(&j, "curation_rule_retire", json!({
-            "id": id.as_str(),
-            "retired_by": "auke",
-            "note": "reconsidered",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["rule"]["state"], "retired");
-        assert_eq!(body["rule"]["retired_note"], "reconsidered");
-    }
-
-    #[test]
-    fn suggestion_accept_force_overrides_auto_rejection_via_mcp() {
-        let j = fresh();
-        // Active rule that will auto-reject "qtbase".
-        let _ = call(&j, "curation_rule_add", json!({
-            "slug": "deny-qt", "match_type": "prefix", "pattern": "qt",
-            "reason": "no qt", "created_by": "auke",
-        }));
-        // Inserting a suggestion now lands as rejected.
-        let sid = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
-            name: "qtbase".into(),
-            detail: "from m4".into(),
-            source_kind: crate::model::SuggestionSource::ClosureExpand,
-            source_attempt_id: None,
-            confidence: crate::model::SuggestionConfidence::High,
-            version: None,
-            closure_id: None,
-            derived_from_rule_id: None,
-        }).unwrap();
-        // Strict accept refuses.
-        let v_strict = call(&j, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-        }));
-        assert_eq!(v_strict["result"]["isError"], true);
-        // force=true flips it.
-        let v_force = call(&j, "suggestion_accept", json!({
-            "id": sid.as_str(),
-            "decided_by": "auke",
-            "force": true,
-            "note": "exception",
-        }));
-        let body = payload(&v_force);
-        assert_eq!(body["state"], "accepted");
-        assert_eq!(body["decision_note"], "exception");
     }
 
     // ---- redo ----
@@ -6137,8 +4831,8 @@ host_only = []
 
     fn ctx_with_data_dirs<'a>(j: &'a Journal, dirs: crate::layout::DataDirs) -> Context<'a> {
         // Test-only helper: thread DataDirs into a read-only ctx.
-        // `with_data_dirs_inline` is defined in the same test
-        // module's suggestion_accept fixtures; we reuse it here.
+        // `with_data_dirs_inline` is defined with the data-dir
+        // fixtures above; we reuse it here.
         Context::read_only(j).with_data_dirs_inline(dirs)
     }
 
@@ -6487,321 +5181,6 @@ host_only = []
         assert_eq!(block.state, crate::model::BlockState::Resolved);
     }
 
-    // ---- knowledge_rules ----
-
-    fn seed_candidate_rule(j: &Journal, slug: &str) -> crate::id::RuleId {
-        j.insert_rule(&crate::rows::NewKnowledgeRule {
-            slug: slug.into(),
-            description: format!("{slug} description"),
-            condition: r#"{"verdict":"fail_compile"}"#.into(),
-            mutation: r#"{"set":{"build_deps":["readline"]}}"#.into(),
-            budget_class: None,            kind: None,
-
-            derived_from_block_id: None,
-        }).unwrap()
-    }
-
-    #[test]
-    fn rule_list_defaults_to_candidate_and_supports_all() {
-        let j = fresh();
-        let a = seed_candidate_rule(&j, "rule-a");
-        let _b = seed_candidate_rule(&j, "rule-b");
-        // Promote one to curated.
-        let _ = j.promote_rule(&a, "auke").unwrap();
-
-        let v = call(&j, "rule_list", json!({}));
-        let body = payload(&v);
-        let states: Vec<&str> = body["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r["state"].as_str().unwrap())
-            .collect();
-        assert_eq!(states, vec!["candidate"]);
-
-        let v = call(&j, "rule_list", json!({"state":"curated"}));
-        let body = payload(&v);
-        assert_eq!(body["rules"].as_array().unwrap().len(), 1);
-
-        let v = call(&j, "rule_list", json!({"state":"all"}));
-        let body = payload(&v);
-        assert_eq!(body["rules"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn rule_list_invalid_state_is_tool_error() {
-        let j = fresh();
-        let v = call(&j, "rule_list", json!({"state":"draft"}));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn rule_inspect_returns_full_row() {
-        let j = fresh();
-        let id = seed_candidate_rule(&j, "rule-a");
-        let v = call(&j, "rule_inspect", json!({"id": id.as_str()}));
-        let body = payload(&v);
-        assert_eq!(body["slug"], "rule-a");
-        assert_eq!(body["state"], "candidate");
-        assert_eq!(body["successes"], 0);
-        assert_eq!(body["failures"], 0);
-    }
-
-    #[test]
-    fn rule_inspect_unknown_is_tool_error() {
-        let j = fresh();
-        let v = call(&j, "rule_inspect", json!({"id": "01ZZ000000000000000000000Z"}));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn rule_promote_candidate_to_curated() {
-        let j = fresh();
-        let id = seed_candidate_rule(&j, "rule-a");
-        let v = call(&j, "rule_promote", json!({
-            "id": id.as_str(),
-            "promoted_by": "auke",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["rule"]["state"], "curated");
-        assert_eq!(body["rule"]["promoted_by"], "auke");
-    }
-
-    #[test]
-    fn rule_promote_already_curated_is_tool_error() {
-        let j = fresh();
-        let id = seed_candidate_rule(&j, "rule-a");
-        let _ = call(&j, "rule_promote", json!({
-            "id": id.as_str(), "promoted_by": "auke",
-        }));
-        let v = call(&j, "rule_promote", json!({
-            "id": id.as_str(), "promoted_by": "auke",
-        }));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn rule_retire_records_audit() {
-        let j = fresh();
-        let id = seed_candidate_rule(&j, "rule-a");
-        let v = call(&j, "rule_retire", json!({
-            "id": id.as_str(),
-            "retired_by": "auke",
-            "reason": "overlaps with rule-b",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["rule"]["state"], "retired");
-        assert_eq!(body["rule"]["retired_by"], "auke");
-        assert_eq!(body["rule"]["retire_reason"], "overlaps with rule-b");
-    }
-
-    #[test]
-    fn rule_retire_already_retired_is_tool_error() {
-        let j = fresh();
-        let id = seed_candidate_rule(&j, "rule-a");
-        let _ = call(&j, "rule_retire", json!({
-            "id": id.as_str(), "retired_by": "auke", "reason": "first",
-        }));
-        let v = call(&j, "rule_retire", json!({
-            "id": id.as_str(), "retired_by": "auke", "reason": "second",
-        }));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn rule_propose_creates_classification_candidate() {
-        let j = fresh();
-        let v = call(&j, "rule_propose", json!({
-            "slug": "link-error-readline",
-            "description": "linker can't find -lreadline",
-            "kind": "classification",
-            "condition": r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
-            "mutation": r#"{"emit_suggestion":{"name_template":"readline","confidence":"high"}}"#,
-        }));
-        let body = payload(&v);
-        assert_eq!(body["rule"]["state"], "candidate");
-        assert_eq!(body["rule"]["kind"], "classification");
-        assert_eq!(body["rule"]["slug"], "link-error-readline");
-    }
-
-    #[test]
-    fn rule_propose_accepts_emit_patch_hint_body() {
-        let j = fresh();
-        let v = call(&j, "rule_propose", json!({
-            "slug": "repro-ar",
-            "description": "non-deterministic ar archive",
-            "kind": "classification",
-            "condition": r#"{"verdict":"fail_repro","log_scope":"build","match_kind":"regex","pattern":"(?P<ar>ar) (?P<flags>cru) "}"#,
-            "mutation": r#"{"emit_patch_hint":{"summary":"'${ar}' uses '${flags}' without D","detail":"patch the Makefile"}}"#,
-        }));
-        let body = payload(&v);
-        assert_eq!(body["rule"]["state"], "candidate");
-        assert_eq!(body["rule"]["kind"], "classification");
-    }
-
-    #[test]
-    fn rule_propose_rejects_classification_with_neither_body() {
-        let j = fresh();
-        let v = call(&j, "rule_propose", json!({
-            "slug": "no-body",
-            "description": "neither emit shape",
-            "kind": "classification",
-            "condition": r#"{"verdict":"fail_repro"}"#,
-            "mutation": r#"{"add_build_deps":["readline"]}"#,
-        }));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn rule_propose_creates_mutation_candidate() {
-        let j = fresh();
-        let v = call(&j, "rule_propose", json!({
-            "slug": "add-readline",
-            "description": "add readline as a build dep",
-            "kind": "mutation",
-            "condition": r#"{"verdict":"fail_compile","log_match":"readline/readline.h"}"#,
-            "mutation": r#"{"add_build_deps":["readline"]}"#,
-        }));
-        let body = payload(&v);
-        assert_eq!(body["rule"]["kind"], "mutation");
-    }
-
-    #[test]
-    fn rule_propose_accepts_probe_args_body_under_mutation_kind() {
-        let j = fresh();
-        let v = call(&j, "rule_propose", json!({
-            "slug": "cmake-shared",
-            "description": "build cmake projects as shared libs",
-            "kind": "mutation",
-            "condition": r#"{"verdict":"fail_link"}"#,
-            "mutation": r#"{"add_probe_args":{"cmake":["-DBUILD_SHARED_LIBS=ON"]}}"#,
-        }));
-        let body = payload(&v);
-        assert_eq!(body["rule"]["kind"], "mutation");
-    }
-
-    #[test]
-    fn rule_propose_rejects_classification_body_under_mutation_kind() {
-        let j = fresh();
-        let v = call(&j, "rule_propose", json!({
-            "slug": "mismatched",
-            "description": "kind / body mismatch",
-            "kind": "mutation",
-            "condition": r#"{"verdict":"fail_link"}"#,
-            "mutation": r#"{"emit_suggestion":{"name_template":"x"}}"#,
-        }));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn rule_propose_rejects_unknown_kind() {
-        let j = fresh();
-        let v = call(&j, "rule_propose", json!({
-            "slug": "x",
-            "description": "x",
-            "kind": "speculative",
-            "condition": r#"{"verdict":"fail_link"}"#,
-            "mutation": r#"{"emit_suggestion":{"name_template":"x"}}"#,
-        }));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn rule_graduate_converts_curated_classification_to_mutation() {
-        let j = fresh();
-        // Author + promote a classification rule.
-        let propose = call(&j, "rule_propose", json!({
-            "slug": "link-readline",
-            "description": "missing -lreadline",
-            "kind": "classification",
-            "condition": r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
-            "mutation": r#"{"emit_suggestion":{"name_template":"readline"}}"#,
-        }));
-        let id = payload(&propose)["rule"]["id"].as_str().unwrap().to_string();
-        let _ = call(&j, "rule_promote", json!({"id": id, "promoted_by": "auke"}));
-        // Graduate to a mutation rule.
-        let v = call(&j, "rule_graduate", json!({
-            "id": id,
-            "graduated_by": "auke",
-            "new_mutation": r#"{"add_build_deps":["readline"]}"#,
-        }));
-        let body = payload(&v);
-        assert_eq!(body["rule"]["kind"], "mutation");
-        assert_eq!(body["rule"]["state"], "curated");
-        assert!(body["rule"]["mutation"].as_str().unwrap().contains("add_build_deps"));
-    }
-
-    #[test]
-    fn rule_graduate_refuses_candidate_rule() {
-        let j = fresh();
-        let propose = call(&j, "rule_propose", json!({
-            "slug": "still-candidate",
-            "description": "x",
-            "kind": "classification",
-            "condition": r#"{"verdict":"fail_link"}"#,
-            "mutation": r#"{"emit_suggestion":{"name_template":"x"}}"#,
-        }));
-        let id = payload(&propose)["rule"]["id"].as_str().unwrap().to_string();
-        let v = call(&j, "rule_graduate", json!({
-            "id": id, "graduated_by": "auke",
-            "new_mutation": r#"{"add_build_deps":["x"]}"#,
-        }));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn rule_graduate_refuses_mutation_rule() {
-        let j = fresh();
-        let propose = call(&j, "rule_propose", json!({
-            "slug": "already-mut",
-            "description": "x",
-            "kind": "mutation",
-            "condition": r#"{"verdict":"fail_link"}"#,
-            "mutation": r#"{"add_build_deps":["x"]}"#,
-        }));
-        let id = payload(&propose)["rule"]["id"].as_str().unwrap().to_string();
-        let _ = call(&j, "rule_promote", json!({"id": id, "promoted_by": "auke"}));
-        let v = call(&j, "rule_graduate", json!({
-            "id": id, "graduated_by": "auke",
-            "new_mutation": r#"{"add_build_deps":["y"]}"#,
-        }));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn rule_graduate_rejects_bad_new_mutation_body() {
-        let j = fresh();
-        let propose = call(&j, "rule_propose", json!({
-            "slug": "to-graduate",
-            "description": "x",
-            "kind": "classification",
-            "condition": r#"{"verdict":"fail_link"}"#,
-            "mutation": r#"{"emit_suggestion":{"name_template":"x"}}"#,
-        }));
-        let id = payload(&propose)["rule"]["id"].as_str().unwrap().to_string();
-        let _ = call(&j, "rule_promote", json!({"id": id, "promoted_by": "auke"}));
-        let v = call(&j, "rule_graduate", json!({
-            "id": id, "graduated_by": "auke",
-            "new_mutation": "this is not json",
-        }));
-        assert_eq!(v["result"]["isError"], true);
-    }
-
-    #[test]
-    fn rule_promote_then_retire_carries_audit() {
-        let j = fresh();
-        let id = seed_candidate_rule(&j, "rule-a");
-        let _ = call(&j, "rule_promote", json!({"id": id.as_str(), "promoted_by": "auke"}));
-        let v = call(&j, "rule_retire", json!({
-            "id": id.as_str(), "retired_by": "auke", "reason": "regression",
-        }));
-        let body = payload(&v);
-        assert_eq!(body["rule"]["state"], "retired");
-        // Both promoted_at AND retired_at populated.
-        assert!(body["rule"]["promoted_at"].as_str().is_some());
-        assert!(body["rule"]["retired_at"].as_str().is_some());
-    }
-
     // ---- journal_query ----
 
     #[test]
@@ -6924,7 +5303,6 @@ host_only = []
             parent_id: None,
             recipe_path: "/abs".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let v = call(&j, "attempt_replay", json!({ "id": a.as_str() }));
@@ -6994,7 +5372,6 @@ host_only = []
             parent_id: None,
             recipe_path: "/abs/m4".into(),
             mutation: r#"{"k":"v"}"#.into(),
-            rule_id: None,
             budget_class: Some("default".into()),
         }).unwrap();
         j.attempt_finish(&original, crate::model::AttemptVerdict::FailCompile, None, None)
@@ -7018,8 +5395,7 @@ host_only = []
         assert_eq!(child.run_id.as_deref(), Some("01KAB000000000000000000000"));
     }
 
-    // Inline helper -- mirror of suggestion_accept's
-    // with_data_dirs_inline. Allows tests to set the dispatcher
+    // Inline helper -- mirror of with_data_dirs_inline. Allows tests to set the dispatcher
     // without reaching through with_dispatcher's by-value chain.
     impl<'a> Context<'a> {
         fn with_dispatcher_inline(mut self, d: DispatcherCtx) -> Self {
@@ -7106,7 +5482,6 @@ host_only = []
                 parent_id: None,
                 recipe_path: cand.to_str().unwrap().into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -7233,29 +5608,6 @@ host_only = []
         let v = call_with_ctx(&ctx, "source_diff", json!({}));
         assert_eq!(v["result"]["isError"], true);
         assert!(tool_text(&v).contains("exactly one"), "{}", tool_text(&v));
-    }
-
-    #[test]
-    fn suggestion_list_carries_version_and_source() {
-        let j = fresh();
-        let _id = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
-            name: "m4".into(),
-            detail: "watcher".into(),
-            source_kind: crate::model::SuggestionSource::UpstreamBump,
-            source_attempt_id: None,
-            confidence: crate::model::SuggestionConfidence::High,
-            closure_id: None,
-            derived_from_rule_id: None,
-            version: Some("1.4.20".into()),
-        }).unwrap();
-        let v = call(&j, "suggestion_list", json!({}));
-        let body = payload(&v);
-        let s = &body["suggestions"][0];
-        assert_eq!(s["name"], "m4");
-        assert_eq!(s["version"], "1.4.20");
-        assert_eq!(s["source_kind"], "upstream_bump");
-        assert_eq!(s["confidence"], "high");
-        assert_eq!(s["state"], "pending");
     }
 
     fn diff_fixture() -> crate::rust_lock::PlanDiff {

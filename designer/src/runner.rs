@@ -17,27 +17,21 @@
 //! 8. On success: create a promotion proposal; transition target to
 //!    `proposed`. On failure: open a `novel_failure` block.
 //!
-//! No knowledge rules, no mutations, no exploration budget yet --
-//! the first cut is one attempt per target. Budgeted retry +
-//! mutation lands on top of this shape, not by replacing it.
+//! Designer never rewrites a failing recipe itself: a failure opens a
+//! block, and the fix arrives as a resubmitted candidate.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use autobuilder_api::{ArtifactRef, BuildMode, CheckCounts, Job, JobId, JobState};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::config::Config;
 use crate::dispatcher::{DispatcherClient, is_terminal};
 use crate::error::Error;
-use crate::id::{AttemptId, BlockId, ClosureId, ProposalId, RuleId, SuggestionId, TargetId};
+use crate::id::{AttemptId, BlockId, ClosureId, ProposalId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
-
-/// (rule slug, target name) pairs a patch-hint rule never fires on.
-/// filesystem ships the usrmerge compat symlinks (/bin -> usr/bin, ...)
-/// that non-usr-merge-install-path exists to catch everywhere else.
-const PATCH_HINT_EXEMPTIONS: &[(&str, &str)] = &[("non-usr-merge-install-path", "filesystem")];
 
 /// Result of a single scratch dispatch. Carries everything the
 /// runner needs to write the attempt's terminal state into the
@@ -157,14 +151,8 @@ impl Reconciled {
     }
 }
 use crate::manifest_scan;
-use crate::model::{
-    AttemptVerdict, BlockKind, RuleApplicationOutcome, RuleKind, RuleState,
-    SuggestionConfidence, SuggestionSource, TargetState,
-};
-use crate::rows::{
-    BlockedTargetDepHints, Closure, KnowledgeRule, NewAttempt, NewBlock, NewBuildMetric,
-    NewProposal, NewSeedSuggestion, Target,
-};
+use crate::model::{AttemptVerdict, BlockKind, TargetState};
+use crate::rows::{Closure, NewAttempt, NewBlock, NewBuildMetric, NewProposal, Target};
 
 /// Outcome of one iteration of the loop.
 #[derive(Debug, PartialEq, Eq)]
@@ -185,84 +173,6 @@ pub enum Step {
     /// a build whose sysroot would silently drop that dep, a
     /// `WaitingOnTarget` block holds this target until the peer passes.
     HeldOnPeer { target_id: TargetId, block_id: BlockId },
-    /// A curated rule matched this attempt's failure and was
-    /// applied automatically: the recipe was mutated, the target
-    /// is back in `Pending` for the next iteration, and a
-    /// rule_application row records the firing.
-    RuleApplied {
-        target_id: TargetId,
-        attempt_id: crate::id::AttemptId,
-        rule_id: RuleId,
-        new_recipe_path: std::path::PathBuf,
-    },
-}
-
-/// One row recorded per auto-retirement firing -- enough to log
-/// the event without re-querying the journal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RetirementRecord {
-    pub rule_id: RuleId,
-    pub slug: String,
-    pub successes: i64,
-    pub failures: i64,
-}
-
-impl std::fmt::Display for RetirementRecord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "rule {} ({:?}) -- {}F / {}S",
-            self.rule_id, self.slug, self.failures, self.successes,
-        )
-    }
-}
-
-/// One row recorded per auto-maturity firing -- a probationary
-/// rule whose score crossed `maturity_score` and was promoted to
-/// curated.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MaturityRecord {
-    pub rule_id: RuleId,
-    pub slug: String,
-    pub score: f64,
-}
-
-impl std::fmt::Display for MaturityRecord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "rule {} ({:?}) matured at score {:.2}",
-            self.rule_id, self.slug, self.score,
-        )
-    }
-}
-
-/// One row recorded per stale-block auto-retry: a blocked target
-/// whose past failure named a dep that is now built in stage-dev,
-/// auto-rewired with that dep and returned to pending.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SweepRecord {
-    pub target_id: TargetId,
-    pub target_name: String,
-    pub block_id: BlockId,
-    /// Names that resolved against the stage registry and were
-    /// added to this target's build_deps.
-    pub applied_dep_names: Vec<String>,
-    /// New candidate recipe directory after the deps were wired in.
-    pub new_recipe_path: String,
-}
-
-impl std::fmt::Display for SweepRecord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "target {} ({:?}) auto-retried with deps [{}] (block {} resolved)",
-            self.target_id,
-            self.target_name,
-            self.applied_dep_names.join(", "),
-            self.block_id,
-        )
-    }
 }
 
 /// Counters across a multi-step `run_until_idle`.
@@ -272,7 +182,6 @@ pub struct RunSummary {
     pub proposed: u32,
     pub failed: u32,
     pub need_recipe_path: u32,
-    pub rules_applied: u32,
     pub held_on_peer: u32,
 }
 
@@ -363,38 +272,6 @@ impl Runner {
     /// swallowed -- they don't block the main loop.
     pub fn run_once(&self) -> Result<Step, Error> {
         let _ = self.poll_replay_verdicts();
-        // Auto-retire underperforming curated rules before
-        // picking the next target so the next attempt's
-        // derive_next_budget_class doesn't inherit a rule that
-        // designer is about to give up on. Failures here are
-        // swallowed (logged-as-zero) and never block the loop.
-        // Each retirement emits one stderr line so operators
-        // watching the log see the rule lifecycle without
-        // having to query the journal.
-        if let Ok(records) = self.retire_underperforming_rules() {
-            for r in &records {
-                eprintln!("designer auto-retire: {r}");
-            }
-        }
-        // Auto-mature probationary rules whose score has crossed the
-        // threshold, after retirement so a rule that trips both is
-        // retired (not matured). One stderr line per maturation,
-        // mirroring the retire pass.
-        if let Ok(records) = self.mature_probationary_rules() {
-            for r in &records {
-                eprintln!("designer auto-mature: {r}");
-            }
-        }
-        // Stale-block sweep: a blocked target whose past failure
-        // suggested a dep that has since landed in stage-dev gets
-        // auto-retried with that dep wired in. Cheap when there's
-        // nothing to do; failures swallowed for the same reason as
-        // the retire/mature passes above.
-        if let Ok(records) = self.sweep_stale_blocks_for_satisfied_deps() {
-            for r in &records {
-                eprintln!("designer stale-block sweep: {r}");
-            }
-        }
         // Heal WaitingOnTarget holds whose awaited peer already reached Proposed
         // (the resolve event fired before the hold was opened); cheap no-op when
         // clear. See Journal::resolve_satisfied_peer_holds.
@@ -675,7 +552,6 @@ impl Runner {
             Step::Proposed { .. } => summary.proposed += 1,
             Step::Failed { .. } => summary.failed += 1,
             Step::NeedRecipePath { .. } => summary.need_recipe_path += 1,
-            Step::RuleApplied { .. } => summary.rules_applied += 1,
             Step::HeldOnPeer { .. } => summary.held_on_peer += 1,
         }
         summary.iterations += 1;
@@ -765,23 +641,8 @@ impl Runner {
                 Ok((row.get::<_, ClosureId>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        // Probation fan-out cap: while `probation_max_inflight`
-        // probationary builds are already in flight, skip picking
-        // probationary-retry targets so proven work keeps flowing.
-        // Skipped retries stay `pending` and are picked on a later
-        // tick once a probationary slot frees -- never stranded. The
-        // floor is 1: a probationary firing always earns at least one
-        // build slot eventually (a cap of 0 would strand it pending).
-        let probation_cap = self.config.rule_lifecycle.probation_max_inflight.max(1) as i64;
-        let throttle_probationary =
-            self.journal.count_inflight_probationary_firings()? >= probation_cap;
         for (cid, _name) in closures {
-            let picked = if throttle_probationary {
-                self.journal.next_pending_target_excluding_probationary(&cid)?
-            } else {
-                self.journal.next_pending_target(&cid)?
-            };
-            if let Some(t) = picked {
+            if let Some(t) = self.journal.next_pending_target(&cid)? {
                 return Ok(Some((cid, t)));
             }
         }
@@ -876,11 +737,7 @@ impl Runner {
         self.journal
             .advance_target_state(&target.id, TargetState::Building)?;
         self.journal.bump_attempts_used(&target.id)?;
-        // Inherit budget_class from the most-recent neutral
-        // rule_application on this target -- if a rule fired
-        // last time, the next attempt sits in that rule's class.
-        // No rule application -> "default".
-        let (budget_class, rule_id_for_attempt) = self.derive_next_budget_class(&target.id)?;
+        let budget_class = "default".to_string();
         let attempt_id = self.journal.insert_attempt(&NewAttempt {
             target_id: target.id.clone(),
             parent_id: None,
@@ -890,7 +747,6 @@ impl Runner {
                 "recipe_path": recipe_path.to_string_lossy(),
             })
             .to_string(),
-            rule_id: rule_id_for_attempt,
             budget_class: Some(budget_class.clone()),
         })?;
 
@@ -967,8 +823,7 @@ impl Runner {
     }
 
     /// Best-effort dispatcher topology, for every registry-stack resolver
-    /// (closure pins, the peer-hold gate, the store reconcile, the build_dep
-    /// suggestion filter).
+    /// (closure pins, the peer-hold gate, the store reconcile).
     ///
     /// Deliberately ungated. This used to bail unless designer's own config
     /// declared a `stage_repo` for the registry, which inverted the authority:
@@ -1392,7 +1247,7 @@ impl Runner {
     /// load-bearing data leads):
     ///
     /// ```text
-    /// Origin: <ORIGIN>[ <cause>]; <name> <from> -> <to>; <closure>[; rules: <slugs>]
+    /// Origin: <ORIGIN>[ <cause>]; <name> <from> -> <to>; <closure>
     ///
     /// Origin: CVE CVE-2026-0001,CVE-2026-0134 [KEV]; openssl 3.5.6-1 -> 3.5.7-1; common-bumps
     /// Origin: Upstream; nettle 3.9.1-2 -> 3.10.2-1; common-bumps
@@ -1412,7 +1267,6 @@ impl Runner {
     fn proposal_rationale(
         &self,
         target: &Target,
-        winning: &AttemptId,
         built: &BuiltNvr,
     ) -> Result<String, Error> {
         let closure = self.journal.get_closure(&target.closure_id)?;
@@ -1421,25 +1275,6 @@ impl Runner {
             .map(|c| c.name.clone())
             .unwrap_or_else(|| "(unknown closure)".to_string());
         let from = self.canonical_nvr(target, closure.as_ref());
-        // Walk the winning attempt's lineage back through parent_id and
-        // collect the slugs of any knowledge rules that fired. Absent on
-        // a first-attempt pass, which is why they print only when set.
-        let mut slugs: Vec<String> = Vec::new();
-        let mut cursor = Some(winning.clone());
-        while let Some(id) = cursor {
-            let Some(attempt) = self.journal.get_attempt(&id)? else {
-                break;
-            };
-            if let Some(rule_id) = &attempt.rule_id {
-                if let Some(rule) = self.journal.get_rule(rule_id)? {
-                    if !slugs.contains(&rule.slug) {
-                        slugs.push(rule.slug);
-                    }
-                }
-            }
-            cursor = attempt.parent_id;
-        }
-        slugs.reverse();
 
         let mut out = format!("Origin: {}", target.origin.label());
         if let Some(cause) = target.cause.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
@@ -1454,9 +1289,6 @@ impl Runner {
             target.name,
             built.nvr()
         ));
-        if !slugs.is_empty() {
-            out.push_str(&format!("; rules: {}", slugs.join(",")));
-        }
         Ok(out)
     }
 
@@ -1534,46 +1366,7 @@ impl Runner {
                 eprintln!("designer: failed to record build_metric for {}: {e}", target.name);
             }
         }
-        // If a curated rule fired on the previous attempt
-        // for this target, refine its outcome now that we
-        // have the next-attempt verdict.
-        self.refine_pending_rule_application(&target.id, verdict, log_path.as_deref())?;
         if verdict == AttemptVerdict::Pass {
-            // PASS-path patch-hint check: a build can pass the
-            // dispatcher's gates (compile, repro) and still ship
-            // wrong output -- e.g. an FHS UsrMerge violation where
-            // libs land at /lib64 instead of /usr/lib64. A
-            // classification rule with verdict=pass and an
-            // emit_patch_hint body matches such builds and blocks
-            // them; the proposal is NOT filed because the build
-            // result isn't ship-able. Pre-empts proposal-filing the
-            // same way the FAIL-path patch_hint pre-empts the
-            // generic NovelFailure block.
-            if let Some(block_id) = self.try_emit_patch_hint(
-                &target,
-                &attempt_id,
-                verdict,
-                error_excerpt.as_deref(),
-                log_path.as_deref(),
-            )? {
-                return Ok(Step::Failed {
-                    target_id: target.id.clone(),
-                    block_id,
-                });
-            }
-            // Classification-suggestion rules also get to fire on
-            // PASS so a curated `verdict=pass` pattern can file a
-            // seed suggestion against successful manifests (rare
-            // today, but the symmetry with the FAIL path keeps the
-            // rule-author's mental model simple). Failures here
-            // don't unwind the Pass.
-            let _ = self.try_emit_classification_suggestions(
-                &target,
-                &attempt_id,
-                verdict,
-                error_excerpt.as_deref(),
-                log_path.as_deref(),
-            );
             // A decision may have landed on this target while the build
             // was in flight: an approve promotes it (promote.rs), an
             // abandon kills it. Re-read state before filing -- a build
@@ -1633,7 +1426,6 @@ impl Runner {
             }
             let rationale = self.proposal_rationale(
                 &target,
-                &attempt_id,
                 &BuiltNvr {
                     version: version.as_str(),
                     release,
@@ -1654,13 +1446,6 @@ impl Runner {
             }
             self.journal
                 .advance_target_state(&target.id, TargetState::Proposed)?;
-            // Best-effort manifest scan: each Pass artifact's
-            // [deps.requires] becomes a ClosureExpand seed
-            // suggestion (dedup'd against existing targets +
-            // pending suggestions). Failures here don't
-            // unwind the Pass; they're logged via the
-            // returned Vec<Error> being ignored.
-            let _ = self.scan_artifacts_for_deps(&target, &attempt_id, &artifacts);
             // This member just published a new N-V-R into the closure
             // store; reconcile drops the prior release it superseded
             // and evicts any sibling now accepted into the canonical
@@ -1687,36 +1472,14 @@ impl Runner {
                     target.name
                 );
             }
-            // ---- knowledge-rule application ----
-            // Before escalating to a NovelFailure block,
-            // look for a curated rule whose condition
-            // matches this attempt's (verdict, log
-            // excerpt). On match we clone the recipe with
-            // the rule's mutation applied, set the target
-            // back to Pending so the loop tries again,
-            // and record a rule_application row.
-            //
-            // Budget guard: if the target already burned
-            // through explore_budget.default attempts, we
-            // skip rule application and surface a
-            // BudgetExhausted block so the operator
-            // sees the dead-end.
-            let fresh_target = self
-                .journal
-                .get_target(&target.id)?
-                .unwrap_or_else(|| target.clone());
-            // Read the just-finished attempt's class back
-            // from the journal -- that's what derive_next
-            // wrote -- and count attempts on this target
-            // in that class. >= cap means the class is
-            // exhausted: opening a BudgetExhausted block
-            // is the only way for the operator to see the
-            // class-specific dead-end.
+            // Budget guard: once the target has burned
+            // explore_budget.default attempts, surface a
+            // BudgetExhausted block so the operator sees the dead-end.
             let class_count = self
                 .journal
                 .count_attempts_for_target_in_class(&target.id, &budget_class)?
                 as u32;
-            let class_cap = self.config.explore_budget.cap_for(&budget_class);
+            let class_cap = self.config.explore_budget.default;
             if class_count >= class_cap {
                 let block_id = self.journal.open_block(&NewBlock {
                     target_id: Some(target.id.clone()),
@@ -1734,47 +1497,6 @@ impl Runner {
                     target_id: target.id.clone(),
                     block_id,
                 });
-            }
-            let _ = fresh_target;
-            // Classification rules fire first: emit any
-            // suggestions named by curated patterns. They
-            // accumulate for review and don't pre-empt
-            // mutation rules from also acting on the same
-            // attempt -- a graduated rule will become a
-            // mutation rule, at which point this fan-out
-            // stops naturally.
-            let _ = self.try_emit_classification_suggestions(
-                &fresh_target,
-                &attempt_id,
-                verdict,
-                error_excerpt.as_deref(),
-                log_path.as_deref(),
-            )?;
-            // A pattern-matched patch hint is the most specific
-            // response available: it names the source-level fix and
-            // blocks for human review, pre-empting the catch-all
-            // autonomous mutation rules below and the generic
-            // NovelFailure fallback.
-            if let Some(block_id) = self.try_emit_patch_hint(
-                &fresh_target,
-                &attempt_id,
-                verdict,
-                error_excerpt.as_deref(),
-                log_path.as_deref(),
-            )? {
-                return Ok(Step::Failed {
-                    target_id: target.id.clone(),
-                    block_id,
-                });
-            }
-            if let Some(applied) = self.try_apply_curated_rule(
-                &fresh_target,
-                &attempt_id,
-                verdict,
-                error_excerpt.as_deref(),
-                log_path.as_deref(),
-            )? {
-                return Ok(applied);
             }
             let block_id = self.journal.open_block(&NewBlock {
                 target_id: Some(target.id.clone()),
@@ -1960,7 +1682,6 @@ impl Runner {
         }
         let mut seeded = 0usize;
         let mut elsewhere: Vec<&str> = Vec::new();
-        let stack = crate::decision::RegistryStack::with_topology(&registry_set, topology.as_ref());
         for job in &jobs {
             let consumer = job.recipe.as_str();
             // Never cascade onto the soname-bumper itself.
@@ -2004,7 +1725,6 @@ impl Runner {
                     crate::model::Origin::Abi,
                     abi_cause(&diff, &target.name),
                 ),
-                Some(&stack),
             )?;
             seeded += 1;
         }
@@ -2033,523 +1753,6 @@ impl Runner {
         Ok(())
     }
 
-    /// Scan each artifact's published `pkg-meta` for `[deps.requires]`
-    /// entries and insert a `ClosureExpand`-source seed suggestion
-    /// per unique name. Reads from the closure store, where the
-    /// member's build published by N-V-R. No-op when the closure is
-    /// gone or a manifest is missing on disk (best-effort). Dedups
-    /// against existing targets in the same closure, any pending
-    /// suggestion for the same name, any dep that's a member of the
-    /// canonical "dev" registry the closure builds against, and any
-    /// dep already built in stage-dev (the closure links all of those
-    /// automatically, so suggesting them is noise -- only novel/missing
-    /// names survive).
-    fn scan_artifacts_for_deps(
-        &self,
-        target: &Target,
-        attempt_id: &crate::id::AttemptId,
-        artifacts: &[ArtifactRef],
-    ) -> Result<u32, Error> {
-        let Some(root) = self.closure_store_for(target)? else {
-            return Ok(0);
-        };
-        let mut inserted: u32 = 0;
-        let mut seen_in_this_run: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        // A dep already built in stage-dev is one the closure links
-        // automatically; suggesting it is noise. Filter those out,
-        // leaving only novel/missing names.
-        let stage_pkgs_dir = self
-            .config
-            .scratch_stage_repo_root
-            .as_deref()
-            .map(|r| Path::new(r).join("pkgs"));
-        // Likewise a dep that's a member of the canonical "dev"
-        // registry the closure builds against is auto-linked, so
-        // suggesting it is noise. Read the registry listing once.
-        let canonical_members: std::collections::HashSet<String> = self
-            .legacy_canonical_root()
-            .map(|root| root.join("registry.toml"))
-            .and_then(|reg| crate::reconcile::read_registered_recipe_names(&reg).ok().flatten())
-            .map(|names| names.into_iter().collect())
-            .unwrap_or_default();
-        for artifact in artifacts {
-            let meta_path = manifest_scan::pkg_meta_path(&root, artifact);
-            let bytes = match std::fs::read(&meta_path) {
-                Ok(b) => b,
-                Err(_) => continue, // missing manifest is best-effort skip
-            };
-            let names = match manifest_scan::parse_requires_names(&bytes) {
-                Ok(n) => n,
-                Err(_) => continue,
-            };
-            for name in names {
-                if name == target.name {
-                    continue; // self-dep, ignore
-                }
-                if !seen_in_this_run.insert(name.clone()) {
-                    continue; // already proposed this iteration
-                }
-                if self
-                    .journal
-                    .target_name_exists_in_closure(&target.closure_id, &name)?
-                {
-                    continue;
-                }
-                if self
-                    .journal
-                    .active_suggestion_exists_in_closure(&target.closure_id, &name)?
-                {
-                    continue;
-                }
-                if canonical_members.contains(&name) {
-                    continue; // already in the dev registry; closure links it automatically
-                }
-                if let Some(pkgs) = &stage_pkgs_dir {
-                    if pkgs.join(&name).is_dir() {
-                        continue; // already in stage-dev; closure links it automatically
-                    }
-                }
-                self.journal.insert_suggestion(&NewSeedSuggestion {
-                    name: name.clone(),
-                    detail: format!(
-                        "manifest scan: pkg-meta of {}/{} {} requires {name}",
-                        artifact.name, artifact.subpkg, artifact.version,
-                    ),
-                    source_kind: SuggestionSource::ClosureExpand,
-                    source_attempt_id: Some(attempt_id.clone()),
-                    confidence: SuggestionConfidence::High,
-                    version: None,
-                    closure_id: Some(target.closure_id.clone()),
-                    derived_from_rule_id: None,
-                })?;
-                inserted += 1;
-            }
-        }
-        Ok(inserted)
-    }
-
-    /// Iterate curated mutation rules in journal order; return
-    /// the first whose `condition` JSON matches this attempt.
-    /// Classification-kind rules are skipped here -- they fire
-    /// via a separate path that emits suggestions instead of
-    /// acting on the recipe. Returns `None` when no rule matches
-    /// or the rule body is malformed (malformed rules log nothing
-    /// and stay candidates for the operator to fix; the attempt
-    /// falls through to NovelFailure).
-    ///
-    /// Pattern matching reads the full build log via `log_path`
-    /// (sliced by the rule's `log_scope`, defaulting to the whole
-    /// log) -- the build-content patterns that mutation rules
-    /// like `needs-attr-on-missing-error-context-h` actually
-    /// target only appear there. When no log file is recorded,
-    /// fall back to `error_excerpt` for rules that didn't ask for
-    /// a specific phase (mirrors `try_emit_classification_*` and
-    /// `try_emit_patch_hint`); rules naming a phase need the log
-    /// and are skipped in the fallback.
-    fn select_matching_rule(
-        &self,
-        verdict: AttemptVerdict,
-        error_excerpt: Option<&str>,
-        log_path: Option<&str>,
-    ) -> Result<Option<KnowledgeRule>, Error> {
-        let firing = self.journal.list_firing_rules()?;
-        let log_full: Option<String> = log_path.and_then(|p| std::fs::read_to_string(p).ok());
-        for rule in firing {
-            if rule.kind != RuleKind::Mutation {
-                continue;
-            }
-            let Ok(cond) = serde_json::from_str::<Value>(&rule.condition) else {
-                continue;
-            };
-            let scope = cond.get("log_scope").and_then(|v| v.as_str());
-            let slice: Option<&str> = match log_full.as_deref() {
-                Some(full) => phase_slice(full, scope),
-                None => match scope.unwrap_or("any") {
-                    "any" => error_excerpt,
-                    _ => None,
-                },
-            };
-            if rule_condition_matches(&cond, verdict, slice).is_some() {
-                return Ok(Some(rule));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Walk every curated `classification` rule and emit a
-    /// `seed_suggestion` for each one that matches the just-
-    /// failed attempt's verdict + log slice. Returns the ids of
-    /// every suggestion inserted (typically zero or one, but
-    /// nothing prevents multiple rules from matching the same
-    /// log).
-    ///
-    /// Robustness contract: any single malformed rule (bad
-    /// condition JSON, unparseable emit body, missing capture in
-    /// template, empty name after expansion) is silently skipped
-    /// so a bad rule never breaks the runner loop. The operator
-    /// retires bad rules via the existing `rule_retire` flow.
-    ///
-    /// Dedupe: a pending suggestion with the same `name` already
-    /// in flight *in this closure* blocks a duplicate emission --
-    /// `active_suggestion_exists_in_closure` is the dedupe gate.
-    fn try_emit_classification_suggestions(
-        &self,
-        target: &Target,
-        attempt_id: &AttemptId,
-        verdict: AttemptVerdict,
-        error_excerpt: Option<&str>,
-        log_path: Option<&str>,
-    ) -> Result<Vec<SuggestionId>, Error> {
-        let firing = self.journal.list_firing_rules()?;
-        let log_full: Option<String> = log_path
-            .and_then(|p| std::fs::read_to_string(p).ok());
-        let mut emitted = Vec::new();
-        for rule in firing {
-            if rule.kind != RuleKind::Classification {
-                continue;
-            }
-            let Ok(cond) = serde_json::from_str::<Value>(&rule.condition) else {
-                continue;
-            };
-            let scope = cond.get("log_scope").and_then(|v| v.as_str());
-            let slice: Option<&str> = match log_full.as_deref() {
-                Some(full) => phase_slice(full, scope),
-                None => {
-                    // No full log; fall back to the error excerpt
-                    // only when the rule didn't ask for a specific
-                    // phase (or asked for "any").
-                    match scope.unwrap_or("any") {
-                        "any" => error_excerpt,
-                        _ => None,
-                    }
-                }
-            };
-            let Some(m) = rule_condition_matches(&cond, verdict, slice) else {
-                continue;
-            };
-            let Ok(emit) = parse_emit_suggestion(&rule.mutation) else {
-                continue;
-            };
-            let name = expand_template(&emit.name_template, &m);
-            if name.is_empty() {
-                continue;
-            }
-            // Don't file a seed suggestion for something the closure
-            // already knows about: an existing target (built, in
-            // flight, or even just queued) means the consumer just
-            // needs the build_dep wired through the rule-driven
-            // add_build_deps path -- a new seed would be redundant
-            // operator noise.
-            if self
-                .journal
-                .target_name_exists_in_closure(&target.closure_id, &name)?
-            {
-                continue;
-            }
-            // Skip if any non-rejected suggestion for this name
-            // already exists -- two rules firing in the same loop
-            // tick, a stale match from a prior attempt, or an
-            // accepted suggestion whose target row hasn't been
-            // materialised yet.
-            if self
-                .journal
-                .active_suggestion_exists_in_closure(&target.closure_id, &name)?
-            {
-                continue;
-            }
-            let detail = if emit.detail.is_empty() {
-                format!(
-                    "classification rule {:?} matched on {} (attempt {})",
-                    rule.slug,
-                    verdict.as_str(),
-                    attempt_id.as_str(),
-                )
-            } else {
-                expand_template(&emit.detail, &m)
-            };
-            let sid = self.journal.insert_suggestion(&NewSeedSuggestion {
-                name,
-                detail,
-                source_kind: emit.source_kind,
-                source_attempt_id: Some(attempt_id.clone()),
-                confidence: emit.confidence,
-                version: None,
-                closure_id: Some(target.closure_id.clone()),
-                derived_from_rule_id: Some(rule.id.clone()),
-            })?;
-            emitted.push(sid);
-        }
-        Ok(emitted)
-    }
-
-    /// Walk curated `classification` rules and, for the first whose
-    /// `emit_patch_hint` body and `condition` both match this just-
-    /// failed attempt, open a `PatchHint` block pointing the Claude
-    /// session straight at the source-level fix. Returns the opened
-    /// block's id, or `None` when no patch-hint rule matches.
-    ///
-    /// First match wins: a patch hint is a terminal escalation (the
-    /// target blocks for human review), so unlike suggestion fan-out
-    /// there's no value in opening several at once.
-    ///
-    /// Called ahead of `try_apply_curated_rule` in the failure path:
-    /// a specific, pattern-matched hint pre-empts both the catch-all
-    /// autonomous mutation rules (e.g. `repro-retry-serial`) and the
-    /// generic NovelFailure block. Robustness mirrors the suggestion
-    /// path: a malformed rule (bad condition JSON, non-patch-hint
-    /// body, empty summary after templating) is silently skipped.
-    fn try_emit_patch_hint(
-        &self,
-        target: &Target,
-        attempt_id: &AttemptId,
-        verdict: AttemptVerdict,
-        error_excerpt: Option<&str>,
-        log_path: Option<&str>,
-    ) -> Result<Option<BlockId>, Error> {
-        let firing = self.journal.list_firing_rules()?;
-        let log_full: Option<String> = log_path.and_then(|p| std::fs::read_to_string(p).ok());
-        for rule in firing {
-            if rule.kind != RuleKind::Classification {
-                continue;
-            }
-            if PATCH_HINT_EXEMPTIONS.contains(&(rule.slug.as_str(), target.name.as_str())) {
-                continue;
-            }
-            let Ok(emit) = parse_emit_patch_hint(&rule.mutation) else {
-                continue;
-            };
-            let Ok(cond) = serde_json::from_str::<Value>(&rule.condition) else {
-                continue;
-            };
-            let scope = cond.get("log_scope").and_then(|v| v.as_str());
-            let slice: Option<&str> = match log_full.as_deref() {
-                Some(full) => phase_slice(full, scope),
-                None => match scope.unwrap_or("any") {
-                    "any" => error_excerpt,
-                    _ => None,
-                },
-            };
-            let Some(m) = rule_condition_matches(&cond, verdict, slice) else {
-                continue;
-            };
-            let summary = expand_template(&emit.summary_template, &m);
-            if summary.is_empty() {
-                continue;
-            }
-            let detail = if emit.detail_template.is_empty() {
-                format!(
-                    "patch-hint rule {:?} matched on {} (attempt {}); no detail authored",
-                    rule.slug,
-                    verdict.as_str(),
-                    attempt_id.as_str(),
-                )
-            } else {
-                expand_template(&emit.detail_template, &m)
-            };
-            let block_id = self.journal.open_block(&NewBlock {
-                target_id: Some(target.id.clone()),
-                closure_id: None,
-                kind: BlockKind::PatchHint,
-                summary,
-                detail,
-                attempts_ladder: json!([attempt_id.as_str()]).to_string(),
-                waiting_for_target_id: None,
-            })?;
-            // Record the firing as a neutral rule_application so the
-            // patch hint is scored like any other rule. The block
-            // parks the target, so no attempt runs until a human
-            // resolves it:
-            //   - resolve with Retry -> the next attempt's verdict
-            //     refines this row (pass -> helped, fail -> harmful)
-            //     via the normal refine_pending_rule_application path;
-            //   - resolve with Abandon -> decision::resolve_block
-            //     settles this row to harmful directly.
-            // Until then it sits neutral (a mild -0.25), matching the
-            // emit_suggestion scoring loop.
-            let _ = self.journal.insert_rule_application(
-                &rule.id,
-                attempt_id,
-                RuleApplicationOutcome::Neutral,
-            )?;
-            return Ok(Some(block_id));
-        }
-        Ok(None)
-    }
-
-    /// On a matching curated rule, clone the recipe with the
-    /// rule's mutation applied, point the target at the new
-    /// candidate dir, set state back to Pending, and record a
-    /// rule_application row. Returns `None` (so the caller falls
-    /// through to NovelFailure) when:
-    /// - no rule matches,
-    /// - the matched rule's mutation can't be parsed into a
-    ///   shape the runner understands (today: build_deps adds),
-    /// - target has no recipe_path to clone from.
-    fn try_apply_curated_rule(
-        &self,
-        target: &Target,
-        attempt_id: &crate::id::AttemptId,
-        verdict: AttemptVerdict,
-        error_excerpt: Option<&str>,
-        log_path: Option<&str>,
-    ) -> Result<Option<Step>, Error> {
-        let Some(rule) = self.select_matching_rule(verdict, error_excerpt, log_path)? else {
-            return Ok(None);
-        };
-        let Some(src_recipe_path) = target.recipe_path.as_deref() else {
-            return Ok(None);
-        };
-        // Dispatch on the recognized mutation body shape. Today:
-        //   - {add_build_deps: [...]} -> add_build_dep loop
-        //   - {set: {build_deps: [...]}} -> same (legacy shape)
-        //   - {set_overrides_build_serial: true|false}
-        //       -> set_overrides_build_serial (the repro-retry
-        //          path)
-        //   - {set_overrides_build_hardening: true|false}
-        //       -> set_overrides_build_hardening (the toolchain-core
-        //          FORTIFY/CET opt-out)
-        //   - {add_probe_args: {<probe>: [...]}} / {set_probe_args: ...}
-        //       -> stamp_probe_args (configure / cmake / meson flags)
-        // Unknown shapes return Ok(None) so the next attempt
-        // surfaces as a novel_failure rather than a silent miss.
-        let mut current = std::path::PathBuf::from(src_recipe_path);
-        if let Ok(deps) = parse_rule_mutation_build_deps(&rule.mutation) {
-            if deps.is_empty() {
-                return Ok(None);
-            }
-            for dep in &deps {
-                current = crate::recipe_gen::add_build_dep(
-                    &self.dirs, &current, &target.name, dep,
-                )?;
-            }
-        } else if let Ok(serial) = parse_rule_mutation_set_serial(&rule.mutation) {
-            current = crate::recipe_gen::set_overrides_build_serial(
-                &self.dirs,
-                &current,
-                &target.name,
-                serial,
-            )?;
-        } else if let Ok(hardening) = parse_rule_mutation_set_hardening(&rule.mutation) {
-            current = crate::recipe_gen::set_overrides_build_hardening(
-                &self.dirs,
-                &current,
-                &target.name,
-                hardening,
-            )?;
-        } else if let Ok((replace, probe_args)) = parse_rule_mutation_probe_args(&rule.mutation) {
-            if probe_args.is_empty() {
-                return Ok(None);
-            }
-            current = crate::recipe_gen::stamp_probe_args(
-                &self.dirs,
-                &current,
-                &target.name,
-                &probe_args,
-                replace,
-            )?;
-        } else {
-            return Ok(None);
-        }
-        // No-progress guard: a mutation that produced a recipe
-        // byte-identical to the one that just failed (e.g.
-        // set_overrides_build_serial=true on a recipe already
-        // serial, or an add_build_dep whose dep was present) would
-        // re-dispatch the same inputs and fail the same way, looping
-        // until the budget cap. Detect it, drop the orphan candidate,
-        // and surface a MutationNoProgress block instead.
-        if crate::recipe_gen::recipe_contents_equal(
-            std::path::Path::new(src_recipe_path),
-            &current,
-        )? {
-            let _ = std::fs::remove_dir_all(&current);
-            let block_id = self.journal.open_block(&NewBlock {
-                target_id: Some(target.id.clone()),
-                closure_id: None,
-                kind: BlockKind::MutationNoProgress,
-                summary: format!(
-                    "rule {} fired on {verdict:?} but produced no recipe change for {}",
-                    rule.id.as_str(),
-                    target.name
-                ),
-                detail: format!(
-                    "the rule's mutation is a no-op for this recipe; retrying would loop. \
-                     source recipe: {src_recipe_path}\n{}",
-                    error_excerpt.unwrap_or_default()
-                ),
-                attempts_ladder: json!([attempt_id.as_str()]).to_string(),
-                waiting_for_target_id: None,
-            })?;
-            return Ok(Some(Step::Failed {
-                target_id: target.id.clone(),
-                block_id,
-            }));
-        }
-        let new_path_str = current.display().to_string();
-        let now = crate::journal::now_rfc3339_public();
-        self.journal.conn().execute(
-            "UPDATE targets SET recipe_path = ?1, state = 'pending', \
-                                 blocked_on = NULL, updated_at = ?2 \
-             WHERE id = ?3",
-            rusqlite::params![&new_path_str, &now, &target.id],
-        )?;
-        // Record the firing. Outcome stays Neutral at application
-        // time; refining to Helped / Harmful based on the next
-        // attempt's verdict is a future slice.
-        let _app_id = self
-            .journal
-            .insert_rule_application(&rule.id, attempt_id, RuleApplicationOutcome::Neutral)?;
-        Ok(Some(Step::RuleApplied {
-            target_id: target.id.clone(),
-            attempt_id: attempt_id.clone(),
-            rule_id: rule.id,
-            new_recipe_path: current,
-        }))
-    }
-
-    /// Walk every curated rule and retire any that match the
-    /// `rule_retirement` policy. Returns a record per retirement
-    /// so callers can log / surface them; an empty Vec is a clean
-    /// no-op pass. The `retired_by` audit field is set to
-    /// `"auto-retire"` so journal queries can distinguish operator
-    /// decisions from automation. Per-rule retire failures are
-    /// silently swallowed -- this pass should never block the
-    /// main loop.
-    pub fn retire_underperforming_rules(&self) -> Result<Vec<RetirementRecord>, Error> {
-        retire_underperforming_rules_against(&self.journal, &self.config.rule_retirement)
-    }
-
-    pub fn mature_probationary_rules(&self) -> Result<Vec<MaturityRecord>, Error> {
-        mature_probationary_rules_against(&self.journal, &self.config.rule_lifecycle)
-    }
-
-    /// Look for blocked targets whose past failures emitted a
-    /// classification-rule seed_suggestion naming a dep that is
-    /// *now* built in the stage registry, and auto-retry them with
-    /// those deps wired into the recipe. Closes the rinse/repeat
-    /// loop: foo / bar / baz all hit "foo.h missing" -> classifier
-    /// files `foo` suggestion against each -> operator builds foo
-    /// (any path) -> this sweep finds bar + baz, adds `foo` to
-    /// their build_deps, returns them to `pending`. No operator
-    /// intervention needed once foo lands.
-    ///
-    /// Returns the ids of the targets it unblocked, for the loop's
-    /// stderr trace. Cheap when there's nothing to sweep:
-    /// list_blocked_targets_with_dep_hints emits zero rows when no
-    /// blocked target has any linked suggestion.
-    ///
-    /// Skipped entirely when `config.scratch_stage_repo_root` is
-    /// unset -- the sweep can't probe the registry without it. The
-    /// dispatcher's manifest-driven suggestion path skips on the
-    /// same condition, so this is consistent.
-    pub fn sweep_stale_blocks_for_satisfied_deps(&self) -> Result<Vec<SweepRecord>, Error> {
-        sweep_stale_blocks_against(
-            &self.journal,
-            &self.dirs,
-            self.config.scratch_stage_repo_root.as_deref(),
-        )
-    }
-
     /// Poll the dispatcher for any attempts whose `run_id` is
     /// set but `finished_at` is null -- typically replay attempts
     /// injected by designer-mcp's `attempt_replay` tool (fire-and-
@@ -2563,22 +1766,21 @@ impl Runner {
     /// row doesn't poison the entire poll. Returns the number of
     /// attempts finalized this pass.
     pub fn poll_replay_verdicts(&self) -> Result<u32, Error> {
-        let pending: Vec<(crate::id::AttemptId, String, crate::id::TargetId)> = {
+        let pending: Vec<(crate::id::AttemptId, String)> = {
             let mut stmt = self.journal.conn().prepare(
-                "SELECT id, run_id, target_id FROM attempts \
+                "SELECT id, run_id FROM attempts \
                  WHERE run_id IS NOT NULL AND finished_at IS NULL",
             )?;
             stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, crate::id::AttemptId>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, crate::id::TargetId>(2)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?
         };
         let mut finalized: u32 = 0;
-        for (attempt_id, run_id_str, target_id) in pending {
+        for (attempt_id, run_id_str) in pending {
             let run_id = autobuilder_api::RunId::from(run_id_str.as_str());
             let Ok(jobs) = self.dispatcher.list_jobs_for_run(&run_id) else {
                 continue;
@@ -2601,101 +1803,9 @@ impl Runner {
             };
             self.journal
                 .attempt_finish(&attempt_id, verdict, excerpt.as_deref(), None)?;
-            // Same refinement hook the synchronous dispatch path
-            // uses -- replay verdicts feed rule counters too. Replay
-            // has no log file to compare against, so Pass is the only
-            // signal that lifts a mutation to Helped here; everything
-            // else stays Neutral.
-            self.refine_pending_rule_application(&target_id, verdict, None)?;
             finalized += 1;
         }
         Ok(finalized)
-    }
-
-    /// Derive the budget_class string + the rule_id (if any) for
-    /// a freshly-inserted attempt on `target_id`. If the most-
-    /// recent rule_application on this target is still neutral
-    /// (i.e. the next attempt is testing that rule's mutation),
-    /// inherit the rule's `budget_class` and record the rule on
-    /// the attempt. Otherwise default to "default" + no rule.
-    fn derive_next_budget_class(
-        &self,
-        target_id: &TargetId,
-    ) -> Result<(String, Option<RuleId>), Error> {
-        let Some((_app_id, rule_id, _parent_log_path)) = self
-            .journal
-            .find_unsettled_rule_application_for_target(target_id)?
-        else {
-            return Ok(("default".to_string(), None));
-        };
-        let rule = self
-            .journal
-            .get_rule(&rule_id)?
-            .ok_or_else(|| Error::NotImplemented("rule disappeared between lookup and read"))?;
-        let class = if crate::config::is_known_budget_class(&rule.budget_class) {
-            rule.budget_class.clone()
-        } else {
-            // Unknown class -- corrupt journal; fall through to
-            // default rather than panic.
-            "default".to_string()
-        };
-        // Probation budget guardrail: while a rule is still a
-        // candidate, clamp its effective budget down to the
-        // costliest allowed probation class so an unproven rule
-        // never drives an expensive_build / default retry. A mature
-        // (curated) rule spends its declared class unchanged.
-        let class = if rule.state == RuleState::Candidate {
-            self.config.rule_lifecycle.clamp_budget_class(&class)
-        } else {
-            class
-        };
-        Ok((class, Some(rule_id)))
-    }
-
-    /// If the previous attempt on `target_id` triggered a rule
-    /// (a neutral rule_application row exists), refine that row
-    /// based on this attempt's outcome compared to the parent:
-    /// - Pass -> Helped (terminal success).
-    /// - Fail but the new attempt's build log proceeded materially
-    ///   beyond where the parent stopped -> Helped (the mutation
-    ///   moved the build past its previous blocker, even if a new
-    ///   downstream blocker surfaced).
-    /// - Otherwise -> leave Neutral (no refine call, no counter
-    ///   bump). The journal refuses Neutral as a refinement value
-    ///   by design: Neutral *is* the unsettled state.
-    ///
-    /// Deliberately never classifies Harmful here. Harmful is
-    /// reserved for cases where a mutation actively introduced a
-    /// breakage (the patch-hint-abandon path in `decision::resolve_block`
-    /// is currently the only such producer). Mutations that simply
-    /// "didn't help" -- the build still fails, possibly at a new
-    /// downstream point that isn't the mutation's fault -- score
-    /// neutral; harmful would over-penalise valid rules whose
-    /// targets hit unrelated downstream bugs (sysroot-assembly
-    /// failure, header-layout mismatch, ...).
-    fn refine_pending_rule_application(
-        &self,
-        target_id: &TargetId,
-        new_verdict: AttemptVerdict,
-        new_log_path: Option<&str>,
-    ) -> Result<(), Error> {
-        let Some((app_id, rule_id, parent_log_path)) = self
-            .journal
-            .find_unsettled_rule_application_for_target(target_id)?
-        else {
-            return Ok(());
-        };
-        let helped = match new_verdict {
-            AttemptVerdict::Pass => true,
-            _ => attempt_progressed_past(parent_log_path.as_deref(), new_log_path),
-        };
-        if helped {
-            self.journal
-                .refine_rule_application(&app_id, &rule_id, RuleApplicationOutcome::Helped)?;
-        }
-        // No-op when not Helped: leave the row Neutral. refine_rule_application
-        // explicitly rejects Neutral as a refinement value.
-        Ok(())
     }
 
     /// Probe the canonical recipe registry for a recipe named
@@ -2928,694 +2038,6 @@ impl Runner {
     }
 }
 
-/// Outcome of a rule condition match. Carries any capture groups
-/// pulled from a regex pattern so the caller can expand emission
-/// templates (e.g. `${cap1}` -> "readline"). For literal-match
-/// rules and bare verdict-only rules the captures collections are
-/// empty -- only the presence of `Some(MatchResult)` is meaningful.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct MatchResult {
-    /// Positional captures from a regex match. `captures[0]` is
-    /// the whole match (when present); higher indices are
-    /// `\1`, `\2`, ... in pattern order.
-    pub captures: Vec<String>,
-    /// Named captures from a regex match -- maps `(?P<name>...)`
-    /// to its captured slice.
-    pub named: std::collections::HashMap<String, String>,
-}
-
-/// Returns `Some(MatchResult)` iff a rule's parsed condition JSON
-/// matches this attempt's (verdict, log slice). Condition shape:
-///
-/// ```json
-/// {
-///   "verdict":    "fail_compile",       // optional; AttemptVerdict
-///   "log_scope":  "configure",          // optional; "configure"|"build"|"link"|"any"
-///                                       // (the caller is responsible for slicing the
-///                                       // log to match; this matcher does not slice)
-///   "match_kind": "regex",              // optional; "literal" (default) or "regex"
-///   "pattern":    "cannot find -l(\\S+)" // optional; preferred over legacy "log_match"
-///   "log_match":  "readline/readline.h"  // legacy; treated as literal `pattern`
-/// }
-/// ```
-///
-/// At least one of {verdict, pattern/log_match} must be set --
-/// otherwise the rule would match every failure, which is almost
-/// certainly a recipe bug, and the caller treats `None` as
-/// "no match".
-///
-/// `log_slice` is the substring of the build log the caller has
-/// already extracted per the condition's `log_scope`. Passing
-/// `None` is "log not available"; if the condition demands a
-/// pattern match the result is `None`.
-pub(crate) fn rule_condition_matches(
-    cond: &Value,
-    verdict: AttemptVerdict,
-    log_slice: Option<&str>,
-) -> Option<MatchResult> {
-    let needed_verdict = cond.get("verdict").and_then(|v| v.as_str());
-    if let Some(v) = needed_verdict {
-        if v != verdict.as_str() {
-            return None;
-        }
-    }
-    let pattern = cond
-        .get("pattern")
-        .and_then(|v| v.as_str())
-        .or_else(|| cond.get("log_match").and_then(|v| v.as_str()));
-    let match_kind = cond
-        .get("match_kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("literal");
-    let mut result = MatchResult::default();
-    if let Some(needle) = pattern {
-        let Some(text) = log_slice else { return None };
-        match match_kind {
-            "regex" => {
-                let re = match regex::Regex::new(needle) {
-                    Ok(re) => re,
-                    Err(_) => return None,
-                };
-                let caps = re.captures(text)?;
-                for c in caps.iter() {
-                    result.captures.push(c.map(|m| m.as_str().to_string()).unwrap_or_default());
-                }
-                for name in re.capture_names().flatten() {
-                    if let Some(m) = caps.name(name) {
-                        result.named.insert(name.to_string(), m.as_str().to_string());
-                    }
-                }
-            }
-            _ => {
-                if !text.contains(needle) {
-                    return None;
-                }
-                result.captures.push(needle.to_string());
-            }
-        }
-    }
-    // Refuse a totally-empty condition.
-    if needed_verdict.is_none() && pattern.is_none() {
-        return None;
-    }
-    Some(result)
-}
-
-/// Extract the slice of `log` that pkg-build emitted for one
-/// build phase. The recognized scope names are:
-///
-/// - `"configure"`, `"build"`, `"install"`, `"check"` -- match
-///   pkg-build's `=== phase: <name> ===` banners.
-/// - `"link"` -- aliased to the `build` phase for now; linker
-///   errors appear inside the build phase's stderr. The
-///   classifier rule's pattern is responsible for picking out
-///   ld-specific lines.
-/// - `"any"` -- the whole log; `None` is also treated as `any`.
-///
-/// Returns `None` when the named phase has no banner in `log`,
-/// so a rule scoped to a phase that never ran simply fails to
-/// match (rather than firing against unrelated text).
-/// Decide whether the new attempt's build log made material progress
-/// beyond where the parent attempt's log stopped. Used by
-/// `refine_pending_rule_application` to score a mutation Helped when
-/// the build moved past its previous failure point even if a new
-/// downstream blocker surfaced. Compares log file sizes as a robust
-/// monotone proxy (build output before the failure line is the bulk
-/// of the log; a longer log means the build got further). The
-/// threshold suppresses sub-line jitter (timestamps, stray bytes).
-///
-/// Returns false (no progress) when either log file is missing or
-/// unreadable: in the absence of evidence, do not claim progress.
-pub(crate) fn attempt_progressed_past(
-    parent_log_path: Option<&str>,
-    new_log_path: Option<&str>,
-) -> bool {
-    // A material gap big enough to skip past pre-failure noise. One
-    // configure "checking for X... no" line is ~40-80 bytes; this is
-    // generous enough to require real progress, not a stray byte.
-    const PROGRESS_THRESHOLD: u64 = 256;
-    let Some(p) = parent_log_path else { return false };
-    let Some(n) = new_log_path else { return false };
-    let parent_len = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    let new_len = std::fs::metadata(n).map(|m| m.len()).unwrap_or(0);
-    new_len > parent_len.saturating_add(PROGRESS_THRESHOLD)
-}
-
-pub(crate) fn phase_slice<'a>(log: &'a str, scope: Option<&str>) -> Option<&'a str> {
-    let scope = scope.unwrap_or("any");
-    if scope == "any" {
-        return Some(log);
-    }
-    let resolved = if scope == "link" { "build" } else { scope };
-    // Find the banner. pkg-build emits two shapes:
-    //   "=== phase: configure ==="
-    //   "=== phase: lua (script) ==="
-    // For named phases we match the first form exactly; lua
-    // scripts are out of scope for this slicer.
-    let needle = format!("=== phase: {resolved} ===");
-    let start = log.find(&needle)?;
-    let after_banner = start + needle.len();
-    // The phase ends at the next banner (any phase) or EOF.
-    let rest = &log[after_banner..];
-    let end_rel = rest.find("=== phase: ").unwrap_or(rest.len());
-    Some(&log[after_banner..after_banner + end_rel])
-}
-
-/// Parsed shape of a classification rule's `mutation` body.
-/// Today's classification rules emit a single suggestion per
-/// match; future multi-emit shapes can extend this struct.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EmitSuggestion {
-    pub name_template: String,
-    /// May be empty; the caller substitutes a synthesized line
-    /// citing the rule slug + verdict.
-    pub detail: String,
-    pub confidence: SuggestionConfidence,
-    pub source_kind: SuggestionSource,
-}
-
-/// Parse a classification rule's mutation JSON. Shape:
-///
-/// ```json
-/// {
-///   "emit_suggestion": {
-///     "name_template": "${cap1}",
-///     "detail":        "linker can't resolve -l${cap1}",
-///     "confidence":    "medium",
-///     "source_kind":   "attempt_dep"
-///   }
-/// }
-/// ```
-///
-/// `name_template` is required. `detail`, `confidence`, and
-/// `source_kind` are optional with safe defaults
-/// (`""`, `High`, `AttemptDep`). Unrecognised confidence /
-/// source values are errors -- the rule cannot fire until the
-/// operator fixes the body.
-pub(crate) fn parse_emit_suggestion(mutation_json: &str) -> Result<EmitSuggestion, Error> {
-    use std::str::FromStr;
-    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
-        field: "rule.mutation",
-        reason: format!("parse: {e}"),
-    })?;
-    let body = v.get("emit_suggestion").ok_or_else(|| Error::ConfigInvalid {
-        field: "rule.mutation",
-        reason: "classification rule mutation missing 'emit_suggestion'".into(),
-    })?;
-    let name_template = body
-        .get("name_template")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::ConfigInvalid {
-            field: "rule.mutation.emit_suggestion.name_template",
-            reason: "missing or not a string".into(),
-        })?
-        .to_string();
-    let detail = body.get("detail").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let confidence = match body.get("confidence").and_then(|v| v.as_str()) {
-        Some(s) => SuggestionConfidence::from_str(s).map_err(|e| Error::ConfigInvalid {
-            field: "rule.mutation.emit_suggestion.confidence",
-            reason: e,
-        })?,
-        None => SuggestionConfidence::High,
-    };
-    let source_kind = match body.get("source_kind").and_then(|v| v.as_str()) {
-        Some(s) => SuggestionSource::from_str(s).map_err(|e| Error::ConfigInvalid {
-            field: "rule.mutation.emit_suggestion.source_kind",
-            reason: e,
-        })?,
-        None => SuggestionSource::AttemptDep,
-    };
-    Ok(EmitSuggestion {
-        name_template,
-        detail,
-        confidence,
-        source_kind,
-    })
-}
-
-/// Parsed shape of a classification rule's `emit_patch_hint`
-/// mutation body. Unlike `emit_suggestion` (which proposes a
-/// dependency to add), a patch hint opens a `PatchHint` block:
-/// the rule has recognized a failure with a known source-level
-/// remedy (e.g. a Makefile that calls `ar` without the
-/// deterministic modifier) and points the Claude session straight
-/// at the fix. Both fields are `${capN}` / `${name}` templated
-/// against the condition's match captures.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EmitPatchHint {
-    /// One-liner for the block's `summary`. Required.
-    pub summary_template: String,
-    /// Full diagnosis + remedy for the block's `detail`. Optional;
-    /// the caller synthesizes a line citing the rule + verdict when
-    /// empty.
-    pub detail_template: String,
-}
-
-/// Parse a classification rule's `emit_patch_hint` mutation JSON.
-/// Shape:
-///
-/// ```json
-/// {
-///   "emit_patch_hint": {
-///     "summary": "'${ar}' called with '${flags}' (no 'D' modifier)",
-///     "detail":  "non-reproducible archive; patch the Makefile ..."
-///   }
-/// }
-/// ```
-///
-/// `summary` is required; `detail` defaults to empty. A body
-/// missing the `emit_patch_hint` key is an error -- the caller
-/// uses that to distinguish `emit_suggestion` bodies from
-/// `emit_patch_hint` bodies.
-pub(crate) fn parse_emit_patch_hint(mutation_json: &str) -> Result<EmitPatchHint, Error> {
-    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
-        field: "rule.mutation",
-        reason: format!("parse: {e}"),
-    })?;
-    let body = v.get("emit_patch_hint").ok_or_else(|| Error::ConfigInvalid {
-        field: "rule.mutation",
-        reason: "classification rule mutation missing 'emit_patch_hint'".into(),
-    })?;
-    let summary_template = body
-        .get("summary")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::ConfigInvalid {
-            field: "rule.mutation.emit_patch_hint.summary",
-            reason: "missing or not a string".into(),
-        })?
-        .to_string();
-    let detail_template = body
-        .get("detail")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    Ok(EmitPatchHint {
-        summary_template,
-        detail_template,
-    })
-}
-
-/// Expand `${cap0}`, `${capN}`, and `${name}` against captures
-/// from a `MatchResult`. Unknown references expand to the empty
-/// string, mirroring most shell-style template tools. Used by
-/// classification rules to template the emitted suggestion's
-/// `name` and `detail` fields against a regex's captures.
-pub(crate) fn expand_template(template: &str, m: &MatchResult) -> String {
-    let mut out = String::with_capacity(template.len());
-    let bytes = template.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-            if let Some(end) = template[i + 2..].find('}') {
-                let key = &template[i + 2..i + 2 + end];
-                if let Some(rest) = key.strip_prefix("cap") {
-                    if let Ok(n) = rest.parse::<usize>() {
-                        if let Some(v) = m.captures.get(n) {
-                            out.push_str(v);
-                        }
-                    }
-                } else if let Some(v) = m.named.get(key) {
-                    out.push_str(v);
-                }
-                i += 2 + end + 1;
-                continue;
-            }
-        }
-        out.push(bytes[i] as char);
-        i += 1;
-    }
-    out
-}
-
-/// Parse a rule's `mutation` JSON into a list of build_deps names
-/// to add. V1 accepts two shapes:
-///
-/// - `{"add_build_deps": ["readline","ncurses"]}`
-/// - `{"set": {"build_deps": ["readline"]}}`  (matches the shape
-///   the propose_rule MCP path emits)
-///
-/// Other shapes are rejected so a malformed rule falls through to
-/// NovelFailure rather than a silent no-op. Returns an empty Vec
-/// only when the recognized array is itself empty (also a no-op).
-pub(crate) fn parse_rule_mutation_build_deps(
-    mutation_json: &str,
-) -> Result<Vec<String>, Error> {
-    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
-        field: "rule.mutation",
-        reason: format!("parse: {e}"),
-    })?;
-    let arr = if let Some(arr) = v.get("add_build_deps").and_then(|x| x.as_array()) {
-        arr.clone()
-    } else if let Some(arr) = v.pointer("/set/build_deps").and_then(|x| x.as_array()) {
-        arr.clone()
-    } else {
-        return Err(Error::ConfigInvalid {
-            field: "rule.mutation",
-            reason: "no recognized shape; expected {add_build_deps: [...]} or {set: {build_deps: [...]}}".into(),
-        });
-    };
-    let mut out = Vec::with_capacity(arr.len());
-    for v in arr {
-        match v.as_str() {
-            Some(s) => out.push(s.to_string()),
-            None => {
-                return Err(Error::ConfigInvalid {
-                    field: "rule.mutation.build_deps",
-                    reason: "every entry must be a string".into(),
-                });
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Parse a `set_overrides_build_serial` mutation body. Accepts
-/// `{"set_overrides_build_serial": true|false}` and returns the
-/// bool. Used by the `repro-retry-serial` curated mutation rule
-/// so the apply path can stamp `[build] serial = <bool>` into a
-/// fresh candidate's overrides.toml.
-pub(crate) fn parse_rule_mutation_set_serial(
-    mutation_json: &str,
-) -> Result<bool, Error> {
-    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
-        field: "rule.mutation",
-        reason: format!("parse: {e}"),
-    })?;
-    v.get("set_overrides_build_serial")
-        .and_then(|x| x.as_bool())
-        .ok_or_else(|| Error::ConfigInvalid {
-            field: "rule.mutation",
-            reason: "expected {set_overrides_build_serial: true|false}".into(),
-        })
-}
-
-/// Parse a `set_overrides_build_hardening` mutation body. Accepts
-/// `{"set_overrides_build_hardening": true|false}` and returns the
-/// bool. Operator-authored: stamps `[build] hardening = <bool>` into a
-/// fresh candidate so the bootstrap toolchain core (glibc/gcc/binutils,
-/// which cannot FORTIFY/CET themselves) opts out of the security floor
-/// while keeping the ISA/opt baseline.
-pub(crate) fn parse_rule_mutation_set_hardening(
-    mutation_json: &str,
-) -> Result<bool, Error> {
-    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
-        field: "rule.mutation",
-        reason: format!("parse: {e}"),
-    })?;
-    v.get("set_overrides_build_hardening")
-        .and_then(|x| x.as_bool())
-        .ok_or_else(|| Error::ConfigInvalid {
-            field: "rule.mutation",
-            reason: "expected {set_overrides_build_hardening: true|false}".into(),
-        })
-}
-
-/// Parse a rule's `mutation` JSON into a per-probe args map plus a
-/// `replace` flag. Two shapes, distinguished only by merge
-/// semantics on the apply side:
-///
-/// - `{"add_probe_args": {"cmake": ["-DBUILD_SHARED_LIBS=ON"]}}`
-///   -> `(false, {cmake: [...]})`, args appended to the probe's
-///   existing list.
-/// - `{"set_probe_args": {"autotools": ["--disable-static"]}}`
-///   -> `(true, {autotools: [...]})`, the probe's list replaced.
-///
-/// The probe key matches `Probe::name()` ("autotools", "cmake",
-/// "meson", ...) and maps 1:1 onto the `[probe_args]` table the
-/// autobuilder already consumes. Each value must be an array of
-/// non-empty strings; an empty probe name or an empty arg string is
-/// rejected so a typo lands as an error rather than a rule that
-/// stamps garbage. An empty map parses (it is a no-op the apply
-/// path drops, mirroring `add_build_deps: []`).
-pub(crate) fn parse_rule_mutation_probe_args(
-    mutation_json: &str,
-) -> Result<(bool, std::collections::BTreeMap<String, Vec<String>>), Error> {
-    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
-        field: "rule.mutation",
-        reason: format!("parse: {e}"),
-    })?;
-    let (replace, table) = if let Some(t) = v.get("add_probe_args").and_then(|x| x.as_object()) {
-        (false, t)
-    } else if let Some(t) = v.get("set_probe_args").and_then(|x| x.as_object()) {
-        (true, t)
-    } else {
-        return Err(Error::ConfigInvalid {
-            field: "rule.mutation",
-            reason: "no recognized shape; expected {add_probe_args: {<probe>: [...]}} \
-                     or {set_probe_args: {<probe>: [...]}}"
-                .into(),
-        });
-    };
-    let mut out = std::collections::BTreeMap::new();
-    for (probe, val) in table {
-        if probe.is_empty() {
-            return Err(Error::ConfigInvalid {
-                field: "rule.mutation.probe_args",
-                reason: "probe name (key) must be non-empty".into(),
-            });
-        }
-        let arr = val.as_array().ok_or(Error::ConfigInvalid {
-            field: "rule.mutation.probe_args",
-            reason: "each probe's value must be an array of strings".into(),
-        })?;
-        let mut args = Vec::with_capacity(arr.len());
-        for a in arr {
-            let s = a.as_str().ok_or(Error::ConfigInvalid {
-                field: "rule.mutation.probe_args",
-                reason: "every arg must be a string".into(),
-            })?;
-            if s.is_empty() {
-                return Err(Error::ConfigInvalid {
-                    field: "rule.mutation.probe_args",
-                    reason: "arg strings must be non-empty".into(),
-                });
-            }
-            args.push(s.to_string());
-        }
-        out.insert(probe.clone(), args);
-    }
-    Ok((replace, out))
-}
-
-/// Freestanding auto-retire: callable with just a journal +
-/// policy, so operator-driven entrypoints (the `designer
-/// retire-rules` CLI) can run the pass without standing up a
-/// full dispatcher-aware Runner.
-pub fn retire_underperforming_rules_against(
-    journal: &Journal,
-    policy: &crate::config::RuleRetirement,
-) -> Result<Vec<RetirementRecord>, Error> {
-    // Both mature (curated) and probationary (candidate) rules are
-    // subject to retirement -- a bad probationary rule must be
-    // cullable before it ever matures.
-    let rules = journal.list_firing_rules()?;
-    let mut records = Vec::new();
-    for rule in rules {
-        if !policy.should_retire(rule.successes, rule.failures) {
-            continue;
-        }
-        let reason = format!(
-            "auto-retired: {} failures vs {} successes (>{:.1}x ratio after {} firings)",
-            rule.failures,
-            rule.successes,
-            policy.failure_ratio,
-            rule.successes + rule.failures,
-        );
-        if journal
-            .retire_rule(&rule.id, "auto-retire", &reason)
-            .is_ok()
-        {
-            records.push(RetirementRecord {
-                rule_id: rule.id.clone(),
-                slug: rule.slug.clone(),
-                successes: rule.successes,
-                failures: rule.failures,
-            });
-        }
-    }
-    Ok(records)
-}
-
-/// Freestanding auto-maturity: promote every probationary
-/// (`candidate`-state) rule whose weighted lifecycle score has
-/// reached `lifecycle.maturity_score`. The score combines the
-/// rule's `successes` (helped) and `failures` (harmful) columns
-/// with its count of still-`neutral` rule_applications. Runs
-/// alongside the auto-retire pass each loop iteration; a rule that
-/// trips both (rare) is retired by the earlier pass and simply
-/// isn't found here.
-pub fn mature_probationary_rules_against(
-    journal: &Journal,
-    lifecycle: &crate::config::RuleLifecycle,
-) -> Result<Vec<MaturityRecord>, Error> {
-    let mut records = Vec::new();
-    for rule in journal.list_rules_by_state(RuleState::Candidate)? {
-        let neutral = journal.count_neutral_applications(&rule.id)?;
-        if !lifecycle.is_mature(rule.successes, neutral, rule.failures) {
-            continue;
-        }
-        if journal.mature_rule(&rule.id).is_ok() {
-            records.push(MaturityRecord {
-                rule_id: rule.id.clone(),
-                slug: rule.slug.clone(),
-                score: lifecycle.score(rule.successes, neutral, rule.failures),
-            });
-        }
-    }
-    Ok(records)
-}
-
-/// Freestanding stale-block sweep: for each blocked target whose
-/// past failed attempts had classification rules emit seed
-/// suggestions, check whether any of those suggested dep names is
-/// now built in the stage registry on disk. For each that is, add
-/// it to the target's recipe build_deps via `recipe_gen::add_build_dep`,
-/// update the target row to point at the new candidate dir, return
-/// it to `pending`, and resolve the open block.
-///
-/// `stage_repo_root` is the on-disk path of the stage registry
-/// (e.g. `data/repo/stage-dev`). Package existence check is a
-/// single directory stat per hinted name: `<stage_repo_root>/pkgs/<name>`.
-/// When the root is `None`, the sweep is a no-op (returns an empty
-/// vec) -- matches the manifest-driven suggestion path which is
-/// likewise skipped under the same condition.
-///
-/// Anti-loop guard: each hinted name is dropped if it's already
-/// in the recipe's build_deps. If the filtered list is empty, the
-/// target is left blocked (no signal that adding anything would
-/// help). If the filtered list is non-empty but the resulting
-/// recipe is byte-identical to the source (defensive -- should be
-/// rare given the per-dep filter), the new candidate dir is
-/// removed and the target is also left blocked.
-///
-/// Errors on any one target are swallowed and logged-as-skipped
-/// rather than aborting the sweep; the caller treats this as a
-/// best-effort pass.
-pub fn sweep_stale_blocks_against(
-    journal: &Journal,
-    dirs: &DataDirs,
-    stage_repo_root: Option<&str>,
-) -> Result<Vec<SweepRecord>, Error> {
-    let Some(root) = stage_repo_root else {
-        return Ok(Vec::new());
-    };
-    let pkgs_dir = Path::new(root).join("pkgs");
-    let mut records = Vec::new();
-    for candidate in journal.list_blocked_targets_with_dep_hints()? {
-        match try_sweep_one(journal, dirs, &pkgs_dir, &candidate) {
-            Ok(Some(rec)) => records.push(rec),
-            Ok(None) => {} // skipped (no satisfiable hint)
-            Err(e) => {
-                eprintln!(
-                    "designer stale-block sweep: skipping target {} ({:?}): {e}",
-                    candidate.target_id, candidate.recipe_path,
-                );
-            }
-        }
-    }
-    Ok(records)
-}
-
-fn try_sweep_one(
-    journal: &Journal,
-    dirs: &DataDirs,
-    pkgs_dir: &Path,
-    candidate: &BlockedTargetDepHints,
-) -> Result<Option<SweepRecord>, Error> {
-    let src_recipe = Path::new(&candidate.recipe_path);
-    // Read the target's name + current build_deps from the recipe
-    // on disk -- the journal carries the recipe path but not the
-    // recipe contents.
-    let recipe_toml_path = src_recipe.join("recipe.toml");
-    let bytes = std::fs::read(&recipe_toml_path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("{} is not UTF-8", recipe_toml_path.display()),
-    })?;
-    let doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("parse {}: {e}", recipe_toml_path.display()),
-    })?;
-    let target_name = doc
-        .get("recipe")
-        .and_then(|v| v.get("name"))
-        .and_then(|v| v.as_str())
-        .ok_or(Error::ConfigInvalid {
-            field: "recipe.toml.recipe.name",
-            reason: "missing or non-string".into(),
-        })?
-        .to_string();
-    let current_build_deps = recipe_build_deps_set(&doc);
-    // Filter to deps that (a) exist in the stage registry, and
-    // (b) aren't already in this recipe's build_deps. The second
-    // check skips the no-op case before we even copy the directory.
-    let mut applied: Vec<String> = Vec::new();
-    for name in &candidate.hinted_dep_names {
-        if current_build_deps.contains(name) {
-            continue;
-        }
-        if !pkgs_dir.join(name).is_dir() {
-            continue;
-        }
-        applied.push(name.clone());
-    }
-    if applied.is_empty() {
-        return Ok(None);
-    }
-    // Chain add_build_dep across all applied deps. Each call
-    // produces a fresh candidate dir; we use the previous output
-    // as the next input so the final dir carries every dep.
-    let mut current = src_recipe.to_path_buf();
-    for dep in &applied {
-        current = crate::recipe_gen::add_build_dep(dirs, &current, &target_name, dep)?;
-    }
-    // Defensive no-op check: should never trip given the per-dep
-    // filter, but if it does (e.g. a quirky TOML serialiser), drop
-    // the orphan dir and leave the target blocked.
-    if crate::recipe_gen::recipe_contents_equal(src_recipe, &current)? {
-        let _ = std::fs::remove_dir_all(&current);
-        return Ok(None);
-    }
-    let new_path_str = current.display().to_string();
-    let now = crate::journal::now_rfc3339_public();
-    journal.conn().execute(
-        "UPDATE targets SET recipe_path = ?1, state = 'pending', \
-                             blocked_on = NULL, updated_at = ?2 \
-         WHERE id = ?3",
-        rusqlite::params![&new_path_str, &now, &candidate.target_id],
-    )?;
-    let resolution = format!(
-        "stale-block sweep: deps [{}] now in stage registry; recipe rewired and target returned to pending",
-        applied.join(", "),
-    );
-    journal.resolve_block(&candidate.block_id, "sweep", &resolution)?;
-    Ok(Some(SweepRecord {
-        target_id: candidate.target_id.clone(),
-        target_name,
-        block_id: candidate.block_id.clone(),
-        applied_dep_names: applied,
-        new_recipe_path: new_path_str,
-    }))
-}
-
-fn recipe_build_deps_set(doc: &toml::Value) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new();
-    let Some(bd) = doc.get("build_deps").and_then(|v| v.as_table()) else {
-        return out;
-    };
-    for key in ["needed", "host_only"] {
-        let Some(arr) = bd.get(key).and_then(|v| v.as_array()) else {
-            continue;
-        };
-        for entry in arr {
-            if let Some(s) = entry.as_str() {
-                out.insert(s.to_string());
-            }
-        }
-    }
-    out
-}
-
 /// Map dispatcher's [`JobState`] terminal values to attempt verdicts.
 /// Map a finished `Job` into the designer's `AttemptVerdict`,
 /// consulting `failure_kind` so `JobState::Failed` resolves to
@@ -3721,34 +2143,6 @@ mod tests {
         )
     }
 
-    fn sample_job_single_with_artifact(
-        state: &str,
-        name: &str,
-        subpkg: &str,
-        version: &str,
-        release: u64,
-        arch: &str,
-    ) -> String {
-        format!(
-            r#"{{
-                "id": "01KJB000000000000000000000",
-                "run_id": "01KAB000000000000000000000",
-                "recipe": "m4",
-                "state": "{state}",
-                "artifacts": [
-                    {{
-                        "name": "{name}",
-                        "subpkg": "{subpkg}",
-                        "version": "{version}",
-                        "release": {release},
-                        "arch": "{arch}",
-                        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-                    }}
-                ]
-            }}"#
-        )
-    }
-
     fn read_request(conn: &mut impl std::io::Read) -> Vec<u8> {
         let mut buf = vec![0u8; 65536];
         let mut read = 0;
@@ -3832,7 +2226,7 @@ mod tests {
         let dirs = DataDirs::at(tmp_root.join("designer"));
         crate::init_data_dir(&dirs).unwrap();
         let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
-        let _cid = crate::closure::load_to_journal(&journal, spec, &spec_path, Path::new("/nonexistent-data-root"), None).unwrap();
+        let _cid = crate::closure::load_to_journal(&journal, spec, &spec_path, Path::new("/nonexistent-data-root")).unwrap();
         Runner {
             journal,
             dispatcher: DispatcherClient::new(socket, "tok"),
@@ -3848,8 +2242,6 @@ mod tests {
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                rule_retirement: crate::config::RuleRetirement::default(),
-                rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
@@ -3879,26 +2271,14 @@ name     = "m4"
 upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
 "#;
 
-    fn m4_target_and_attempt(runner: &Runner) -> (Target, AttemptId) {
+    fn m4_target(runner: &Runner) -> Target {
         let cid = runner
             .journal
             .closure_by_name("stage1-core")
             .unwrap()
             .unwrap()
             .id;
-        let target = runner.journal.next_pending_target(&cid).unwrap().unwrap();
-        let attempt_id = runner
-            .journal
-            .insert_attempt(&NewAttempt {
-                target_id: target.id.clone(),
-                parent_id: None,
-                recipe_path: "/abs/path/to/m4-recipe".into(),
-                mutation: "{}".into(),
-                rule_id: None,
-                budget_class: Some("default".into()),
-            })
-            .unwrap();
-        (target, attempt_id)
+        runner.journal.next_pending_target(&cid).unwrap().unwrap()
     }
 
     const LIBXCRYPT_SPEC: &str = r#"
@@ -4503,7 +2883,6 @@ recipe_path = "/abs/rust-serde"
                 parent_id: None,
                 recipe_path: cand_gcr.to_string_lossy().into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -4742,7 +3121,6 @@ recipe_path = "/abs/rust-serde"
                 parent_id: None,
                 recipe_path: "p".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -4985,7 +3363,6 @@ recipe_path = "/abs/rust-serde"
                 parent_id: None,
                 recipe_path: "/cand/openssl".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: Some("default".into()),
             })
             .unwrap();
@@ -5032,7 +3409,6 @@ recipe_path = "/abs/rust-serde"
                 parent_id: None,
                 recipe_path: "/cand/openssl".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: Some("default".into()),
             })
             .unwrap();
@@ -5049,7 +3425,6 @@ recipe_path = "/abs/rust-serde"
                 parent_id: None,
                 recipe_path: "/cand/python".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: Some("default".into()),
             })
             .unwrap();
@@ -5124,7 +3499,6 @@ recipe_path = "/abs/rust-serde"
                 parent_id: None,
                 recipe_path: "/cand/openssl".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: Some("default".into()),
             })
             .unwrap();
@@ -5236,9 +3610,9 @@ recipe_path = "/abs/rust-serde"
         let spec = ClosureSpec::parse_str(SPEC_WITH_PATH).unwrap();
         let spec_path = write_spec(tmp.path(), "s", SPEC_WITH_PATH);
         let runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
-        let (target, attempt_id) = m4_target_and_attempt(&runner);
+        let target = m4_target(&runner);
         let r = runner
-            .proposal_rationale(&target, &attempt_id, &BUILT_1_4_20)
+            .proposal_rationale(&target, &BUILT_1_4_20)
             .unwrap();
         assert_eq!(r, "Origin: Operator; m4 (new) -> 1.4.20-1; stage1-core");
     }
@@ -5254,7 +3628,7 @@ recipe_path = "/abs/rust-serde"
         let canon = tmp.path().join("canon");
         write_canon_recipe(&canon, "m4");
         runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
-        let (mut target, attempt_id) = m4_target_and_attempt(&runner);
+        let mut target = m4_target(&runner);
         let attribution = crate::model::Attribution::of(crate::model::Origin::UpstreamWatcher);
         runner
             .journal
@@ -5262,7 +3636,7 @@ recipe_path = "/abs/rust-serde"
             .unwrap();
         target.origin = attribution.origin;
         let r = runner
-            .proposal_rationale(&target, &attempt_id, &BUILT_1_4_20)
+            .proposal_rationale(&target, &BUILT_1_4_20)
             .unwrap();
         assert_eq!(r, "Origin: Upstream; m4 1.0-1 -> 1.4.20-1; stage1-core");
     }
@@ -5275,7 +3649,7 @@ recipe_path = "/abs/rust-serde"
         let spec = ClosureSpec::parse_str(SPEC_WITH_PATH).unwrap();
         let spec_path = write_spec(tmp.path(), "s", SPEC_WITH_PATH);
         let runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
-        let (mut target, attempt_id) = m4_target_and_attempt(&runner);
+        let mut target = m4_target(&runner);
         let attribution = crate::model::Attribution::new(
             crate::model::Origin::CveWatcher,
             "CVE-2026-0001,CVE-2026-0134 [KEV]",
@@ -5288,64 +3662,12 @@ recipe_path = "/abs/rust-serde"
         target.origin = stored.origin;
         target.cause = stored.cause;
         let r = runner
-            .proposal_rationale(&target, &attempt_id, &BUILT_1_4_20)
+            .proposal_rationale(&target, &BUILT_1_4_20)
             .unwrap();
         assert_eq!(
             r,
             "Origin: CVE CVE-2026-0001,CVE-2026-0134 [KEV]; \
              m4 (new) -> 1.4.20-1; stage1-core"
-        );
-    }
-
-    /// Rules that fired are the one part of the old tail worth keeping,
-    /// and they print only when a rule actually fired.
-    #[test]
-    fn proposal_rationale_appends_applied_rule_slugs() {
-        let tmp = tempdir().unwrap();
-        let spec = ClosureSpec::parse_str(SPEC_WITH_PATH).unwrap();
-        let spec_path = write_spec(tmp.path(), "s", SPEC_WITH_PATH);
-        let runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
-        let (mut target, first) = m4_target_and_attempt(&runner);
-        let rule = runner
-            .journal
-            .insert_rule(&crate::rows::NewKnowledgeRule {
-                slug: "fix-libdir".into(),
-                description: "fix-libdir test rule".into(),
-                condition: "{}".into(),
-                mutation: "{}".into(),
-                budget_class: None,
-                kind: None,
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        let second = runner
-            .journal
-            .insert_attempt(&NewAttempt {
-                target_id: target.id.clone(),
-                parent_id: Some(first),
-                recipe_path: "/abs/path/to/m4-recipe".into(),
-                mutation: "{}".into(),
-                rule_id: Some(rule),
-                budget_class: Some("default".into()),
-            })
-            .unwrap();
-        let attribution = crate::model::Attribution::new(
-            crate::model::Origin::Abi,
-            "libcrypt.so.1 -> libcrypt.so.2 from libxcrypt",
-        );
-        runner
-            .journal
-            .set_target_attribution(&target.id, &attribution)
-            .unwrap();
-        target.origin = attribution.origin;
-        target.cause = attribution.cause;
-        let r = runner
-            .proposal_rationale(&target, &second, &BUILT_1_4_20)
-            .unwrap();
-        assert_eq!(
-            r,
-            "Origin: ABI libcrypt.so.1 -> libcrypt.so.2 from libxcrypt; \
-             m4 (new) -> 1.4.20-1; stage1-core; rules: fix-libdir"
         );
     }
 
@@ -5451,8 +3773,6 @@ recipe_path = "/abs/rust-serde"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                rule_retirement: crate::config::RuleRetirement::default(),
-                rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
@@ -5486,7 +3806,6 @@ recipe_path = "/abs/rust-serde"
                 parent_id: None,
                 recipe_path: "/abs/path/to/m4-recipe".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: Some("default".into()),
             })
             .unwrap();
@@ -5526,7 +3845,6 @@ recipe_path = "/abs/rust-serde"
                 parent_id: None,
                 recipe_path: "/abs/path/to/m4-recipe".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: Some("default".into()),
             })
             .unwrap();
@@ -5577,7 +3895,6 @@ recipe_path = "/abs/rust-serde"
                 parent_id: None,
                 recipe_path: "/abs/path/to/m4-recipe".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: Some("default".into()),
             })
             .unwrap();
@@ -5648,7 +3965,6 @@ recipe_path = "/abs/rust-serde"
                 parent_id: None,
                 recipe_path: recipe_path.to_string(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: Some("default".into()),
             })
             .unwrap();
@@ -6187,7 +4503,7 @@ recipe_path = "/abs/b"
 "#;
         let spec_path = write_spec(tmp.path(), "stage1-core", spec_body);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let _cid = crate::closure::load_to_journal(&journal, &spec, &spec_path, Path::new("/nonexistent-data-root"), None).unwrap();
+        let _cid = crate::closure::load_to_journal(&journal, &spec, &spec_path, Path::new("/nonexistent-data-root")).unwrap();
 
         let socket = tmp.path().join("d.sock");
         // Two targets x (POST + list-jobs + get-job)
@@ -6217,8 +4533,6 @@ recipe_path = "/abs/b"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                rule_retirement: crate::config::RuleRetirement::default(),
-                rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
@@ -6244,7 +4558,7 @@ recipe_path = "/abs/b"
         let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
         let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let cid = crate::closure::load_to_journal(&journal, &spec, &spec_path, Path::new("/nonexistent-data-root"), None).unwrap();
+        let cid = crate::closure::load_to_journal(&journal, &spec, &spec_path, Path::new("/nonexistent-data-root")).unwrap();
         journal
             .conn()
             .execute(
@@ -6268,8 +4582,6 @@ recipe_path = "/abs/b"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                rule_retirement: crate::config::RuleRetirement::default(),
-                rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
@@ -6279,432 +4591,7 @@ recipe_path = "/abs/b"
         assert_eq!(runner.run_once().unwrap(), Step::Idle);
     }
 
-    // ---- rule condition matching ----
-
-    #[test]
-    fn rule_condition_matches_verdict_only() {
-        let cond = json!({ "verdict": "fail_compile" });
-        assert!(rule_condition_matches(&cond, AttemptVerdict::FailCompile, None).is_some());
-        assert!(rule_condition_matches(&cond, AttemptVerdict::FailLink, None).is_none());
-    }
-
-    #[test]
-    fn rule_condition_matches_log_substring() {
-        let cond = json!({ "log_match": "readline/readline.h" });
-        assert!(
-            rule_condition_matches(
-                &cond,
-                AttemptVerdict::FailCompile,
-                Some("fatal error: readline/readline.h: No such file"),
-            )
-            .is_some()
-        );
-        assert!(
-            rule_condition_matches(
-                &cond,
-                AttemptVerdict::FailCompile,
-                Some("some other failure"),
-            )
-            .is_none()
-        );
-        assert!(rule_condition_matches(&cond, AttemptVerdict::FailCompile, None).is_none());
-    }
-
-    #[test]
-    fn rule_condition_matches_combined() {
-        let cond = json!({ "verdict": "fail_compile", "log_match": "readline" });
-        assert!(
-            rule_condition_matches(
-                &cond,
-                AttemptVerdict::FailCompile,
-                Some("missing readline header"),
-            )
-            .is_some()
-        );
-        // Verdict mismatch -> no match even with log match.
-        assert!(
-            rule_condition_matches(
-                &cond,
-                AttemptVerdict::FailLink,
-                Some("missing readline header"),
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn rule_condition_empty_is_no_match() {
-        let cond = json!({});
-        assert!(
-            rule_condition_matches(&cond, AttemptVerdict::FailCompile, Some("anything")).is_none()
-        );
-    }
-
-    #[test]
-    fn rule_condition_matches_explicit_pattern_field() {
-        // The new 'pattern' field takes precedence over legacy
-        // 'log_match'. Same literal semantics by default.
-        let cond = json!({ "pattern": "GNU M4 1.4.6", "match_kind": "literal" });
-        assert!(
-            rule_condition_matches(
-                &cond,
-                AttemptVerdict::FailConfigure,
-                Some("configure: error: GNU M4 1.4.6 or later"),
-            )
-            .is_some()
-        );
-    }
-
-    #[test]
-    fn rule_condition_regex_captures_positional() {
-        let cond = json!({
-            "match_kind": "regex",
-            "pattern": r"cannot find -l(\S+)",
-        });
-        let m = rule_condition_matches(
-            &cond,
-            AttemptVerdict::FailLink,
-            Some("ld: error: cannot find -lreadline"),
-        )
-        .expect("should match");
-        // captures[0] = whole match, captures[1] = first group.
-        assert_eq!(m.captures.first().map(String::as_str), Some("cannot find -lreadline"));
-        assert_eq!(m.captures.get(1).map(String::as_str), Some("readline"));
-    }
-
-    #[test]
-    fn rule_condition_regex_named_captures() {
-        let cond = json!({
-            "match_kind": "regex",
-            "pattern": r"No package '(?P<mod>[^']+)' found",
-        });
-        let m = rule_condition_matches(
-            &cond,
-            AttemptVerdict::FailConfigure,
-            Some("configure: No package 'libxml-2.0' found"),
-        )
-        .expect("should match");
-        assert_eq!(m.named.get("mod").map(String::as_str), Some("libxml-2.0"));
-    }
-
-    #[test]
-    fn rule_condition_regex_invalid_pattern_returns_none() {
-        // Malformed regex is treated as no-match rather than
-        // panicking; a corrupt rule must not nuke the runner.
-        let cond = json!({ "match_kind": "regex", "pattern": "(unclosed" });
-        assert!(
-            rule_condition_matches(&cond, AttemptVerdict::FailCompile, Some("anything")).is_none()
-        );
-    }
-
-    // ---- phase_slice ----
-
-    const SAMPLE_LOG: &str = "\
-=== phase: configure ===
-+ LANG=C.UTF-8
-+ /abs/configure --prefix=/usr
-checking for readline... no
-=== phase: build ===
-+ /usr/bin/make
-gcc: error: cannot find -lreadline
-=== phase: install ===
-+ /usr/bin/make install
-done.
-";
-
-    #[test]
-    fn phase_slice_isolates_configure() {
-        let s = phase_slice(SAMPLE_LOG, Some("configure")).unwrap();
-        assert!(s.contains("checking for readline... no"));
-        assert!(!s.contains("cannot find -lreadline"));
-        assert!(!s.contains("make install"));
-    }
-
-    #[test]
-    fn phase_slice_isolates_build() {
-        let s = phase_slice(SAMPLE_LOG, Some("build")).unwrap();
-        assert!(s.contains("cannot find -lreadline"));
-        assert!(!s.contains("checking for readline"));
-        assert!(!s.contains("make install"));
-    }
-
-    #[test]
-    fn phase_slice_link_aliases_to_build() {
-        let s_build = phase_slice(SAMPLE_LOG, Some("build")).unwrap();
-        let s_link = phase_slice(SAMPLE_LOG, Some("link")).unwrap();
-        assert_eq!(s_build, s_link);
-    }
-
-    #[test]
-    fn phase_slice_any_returns_whole_log() {
-        assert_eq!(phase_slice(SAMPLE_LOG, Some("any")).unwrap(), SAMPLE_LOG);
-        assert_eq!(phase_slice(SAMPLE_LOG, None).unwrap(), SAMPLE_LOG);
-    }
-
-    #[test]
-    fn phase_slice_missing_phase_returns_none() {
-        // No 'check' banner in SAMPLE_LOG.
-        assert!(phase_slice(SAMPLE_LOG, Some("check")).is_none());
-    }
-
-    #[test]
-    fn phase_slice_last_phase_runs_to_eof() {
-        let s = phase_slice(SAMPLE_LOG, Some("install")).unwrap();
-        assert!(s.contains("make install"));
-        assert!(s.contains("done."));
-    }
-
-    // ---- emit_suggestion parser ----
-
-    #[test]
-    fn parse_emit_suggestion_minimal_uses_defaults() {
-        let body = r#"{"emit_suggestion": {"name_template": "readline"}}"#;
-        let e = parse_emit_suggestion(body).unwrap();
-        assert_eq!(e.name_template, "readline");
-        assert_eq!(e.detail, "");
-        assert_eq!(e.confidence, SuggestionConfidence::High);
-        assert_eq!(e.source_kind, SuggestionSource::AttemptDep);
-    }
-
-    #[test]
-    fn parse_emit_suggestion_full_shape() {
-        let body = r#"{"emit_suggestion": {
-            "name_template": "${cap1}",
-            "detail": "missing -l${cap1}",
-            "confidence": "low",
-            "source_kind": "attempt_optional"
-        }}"#;
-        let e = parse_emit_suggestion(body).unwrap();
-        assert_eq!(e.name_template, "${cap1}");
-        assert_eq!(e.detail, "missing -l${cap1}");
-        assert_eq!(e.confidence, SuggestionConfidence::Low);
-        assert_eq!(e.source_kind, SuggestionSource::AttemptOptional);
-    }
-
-    #[test]
-    fn parse_emit_suggestion_rejects_missing_name_template() {
-        let body = r#"{"emit_suggestion": {"detail": "no name"}}"#;
-        assert!(parse_emit_suggestion(body).is_err());
-    }
-
-    #[test]
-    fn parse_emit_suggestion_rejects_unknown_confidence() {
-        let body =
-            r#"{"emit_suggestion": {"name_template": "x", "confidence": "stratospheric"}}"#;
-        assert!(parse_emit_suggestion(body).is_err());
-    }
-
-    #[test]
-    fn parse_emit_suggestion_rejects_non_classification_body() {
-        // A mutation-rule body shape -- no emit_suggestion key.
-        let body = r#"{"add_build_deps": ["readline"]}"#;
-        assert!(parse_emit_suggestion(body).is_err());
-    }
-
-    #[test]
-    fn parse_emit_patch_hint_minimal_defaults_detail_empty() {
-        let body = r#"{"emit_patch_hint": {"summary": "fix the Makefile"}}"#;
-        let e = parse_emit_patch_hint(body).unwrap();
-        assert_eq!(e.summary_template, "fix the Makefile");
-        assert_eq!(e.detail_template, "");
-    }
-
-    #[test]
-    fn parse_emit_patch_hint_full_shape() {
-        let body = r#"{"emit_patch_hint": {"summary": "${ar} flags ${flags}", "detail": "patch it"}}"#;
-        let e = parse_emit_patch_hint(body).unwrap();
-        assert_eq!(e.summary_template, "${ar} flags ${flags}");
-        assert_eq!(e.detail_template, "patch it");
-    }
-
-    #[test]
-    fn parse_emit_patch_hint_rejects_missing_summary() {
-        let body = r#"{"emit_patch_hint": {"detail": "no summary here"}}"#;
-        assert!(parse_emit_patch_hint(body).is_err());
-    }
-
-    #[test]
-    fn parse_emit_patch_hint_rejects_suggestion_body() {
-        // An emit_suggestion body has no emit_patch_hint key; the two
-        // parsers are mutually exclusive, which is how the propose /
-        // seed paths tell the shapes apart.
-        let body = r#"{"emit_suggestion": {"name_template": "x"}}"#;
-        assert!(parse_emit_patch_hint(body).is_err());
-        let body = r#"{"emit_patch_hint": {"summary": "y"}}"#;
-        assert!(parse_emit_suggestion(body).is_err());
-    }
-
-    #[test]
-    fn ar_pattern_matches_nondeterministic_but_skips_deterministic() {
-        // The fixture regex captures an ar archive-creation flag
-        // cluster only when it lacks an uppercase 'D'. This is the
-        // load-bearing discrimination -- without it the hint would
-        // misfire on builds that already pass 'D'.
-        let cond = json!({
-            "match_kind": "regex",
-            "pattern": r"(?P<ar>\b[\w-]*ar) (?P<flags>[a-zA-CE-Z]*c[a-zA-CE-Z]*) ",
-        });
-        let m = rule_condition_matches(
-            &cond,
-            AttemptVerdict::FailRepro,
-            Some("ar cru libbz2.a blocksort.o "),
-        )
-        .expect("non-deterministic ar should match");
-        assert_eq!(m.named.get("ar").map(String::as_str), Some("ar"));
-        assert_eq!(m.named.get("flags").map(String::as_str), Some("cru"));
-        // gcc-ar prefix still matches the program-name capture.
-        assert!(rule_condition_matches(
-            &cond,
-            AttemptVerdict::FailRepro,
-            Some("x86_64-pc-linux-gnu-ar crs libfoo.a a.o "),
-        )
-        .is_some());
-        // Deterministic 'Dcr' must NOT match.
-        assert!(rule_condition_matches(
-            &cond,
-            AttemptVerdict::FailRepro,
-            Some("ar Dcru libbz2.a blocksort.o "),
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn expand_template_handles_positional_named_and_missing() {
-        let mut m = MatchResult::default();
-        m.captures.push("FULL".into());
-        m.captures.push("first".into());
-        m.named.insert("lib".into(), "readline".into());
-        assert_eq!(expand_template("${cap0}", &m), "FULL");
-        assert_eq!(expand_template("${cap1}", &m), "first");
-        assert_eq!(expand_template("${lib}", &m), "readline");
-        assert_eq!(expand_template("${unknown}", &m), "");
-        assert_eq!(expand_template("plain text", &m), "plain text");
-        assert_eq!(
-            expand_template("missing ${lib} for ${cap1}", &m),
-            "missing readline for first"
-        );
-    }
-
-    // ---- mutation parser ----
-
-    #[test]
-    fn parse_mutation_recognizes_add_build_deps_shape() {
-        let m = r#"{"add_build_deps": ["readline", "ncurses"]}"#;
-        assert_eq!(
-            parse_rule_mutation_build_deps(m).unwrap(),
-            vec!["readline".to_string(), "ncurses".into()]
-        );
-    }
-
-    #[test]
-    fn parse_mutation_recognizes_set_build_deps_shape() {
-        let m = r#"{"set": {"build_deps": ["readline"]}}"#;
-        assert_eq!(
-            parse_rule_mutation_build_deps(m).unwrap(),
-            vec!["readline".to_string()]
-        );
-    }
-
-    #[test]
-    fn parse_mutation_rejects_unrecognized_shape() {
-        let m = r#"{"weird": 1}"#;
-        let err = parse_rule_mutation_build_deps(m).unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("no recognized shape"));
-    }
-
-    #[test]
-    fn parse_mutation_recognizes_set_overrides_build_hardening_shape() {
-        assert!(!parse_rule_mutation_set_hardening(r#"{"set_overrides_build_hardening": false}"#).unwrap());
-        assert!(parse_rule_mutation_set_hardening(r#"{"set_overrides_build_hardening": true}"#).unwrap());
-        // A serial body is not a hardening body (distinct keys), so the
-        // dispatch chain falls through cleanly.
-        let err =
-            parse_rule_mutation_set_hardening(r#"{"set_overrides_build_serial": false}"#).unwrap_err();
-        assert!(format!("{err}").contains("set_overrides_build_hardening"));
-    }
-
-    #[test]
-    fn parse_mutation_rejects_non_string_entries() {
-        let m = r#"{"add_build_deps": [1, 2]}"#;
-        let err = parse_rule_mutation_build_deps(m).unwrap_err();
-        assert!(format!("{err}").contains("must be a string"));
-    }
-
-    #[test]
-    fn parse_probe_args_add_shape_is_append_mode() {
-        let m = r#"{"add_probe_args": {"cmake": ["-DBUILD_SHARED_LIBS=ON"], "autotools": ["--disable-static"]}}"#;
-        let (replace, map) = parse_rule_mutation_probe_args(m).unwrap();
-        assert!(!replace);
-        assert_eq!(map.get("cmake").unwrap(), &["-DBUILD_SHARED_LIBS=ON"]);
-        assert_eq!(map.get("autotools").unwrap(), &["--disable-static"]);
-    }
-
-    #[test]
-    fn parse_probe_args_set_shape_is_replace_mode() {
-        let m = r#"{"set_probe_args": {"meson": ["-Dfoo=enabled"]}}"#;
-        let (replace, map) = parse_rule_mutation_probe_args(m).unwrap();
-        assert!(replace);
-        assert_eq!(map.get("meson").unwrap(), &["-Dfoo=enabled"]);
-    }
-
-    #[test]
-    fn parse_probe_args_empty_map_parses_as_noop() {
-        let (replace, map) = parse_rule_mutation_probe_args(r#"{"add_probe_args": {}}"#).unwrap();
-        assert!(!replace);
-        assert!(map.is_empty());
-    }
-
-    #[test]
-    fn parse_probe_args_rejects_unrecognized_shape() {
-        let err = parse_rule_mutation_probe_args(r#"{"add_build_deps": ["x"]}"#).unwrap_err();
-        assert!(format!("{err}").contains("no recognized shape"));
-    }
-
-    #[test]
-    fn parse_probe_args_rejects_non_array_value() {
-        let err = parse_rule_mutation_probe_args(r#"{"add_probe_args": {"cmake": "x"}}"#).unwrap_err();
-        assert!(format!("{err}").contains("array of strings"));
-    }
-
-    #[test]
-    fn parse_probe_args_rejects_non_string_arg() {
-        let err = parse_rule_mutation_probe_args(r#"{"add_probe_args": {"cmake": [1]}}"#).unwrap_err();
-        assert!(format!("{err}").contains("must be a string"));
-    }
-
-    #[test]
-    fn parse_probe_args_rejects_empty_arg_string() {
-        let err = parse_rule_mutation_probe_args(r#"{"add_probe_args": {"cmake": [""]}}"#).unwrap_err();
-        assert!(format!("{err}").contains("non-empty"));
-    }
-
-    #[test]
-    fn parse_probe_args_rejects_empty_probe_name() {
-        let err = parse_rule_mutation_probe_args(r#"{"add_probe_args": {"": ["-Dx"]}}"#).unwrap_err();
-        assert!(format!("{err}").contains("non-empty"));
-    }
-
     // ---- end-to-end runner integration ----
-
-    fn seed_curated_rule(
-        j: &Journal,
-        slug: &str,
-        condition: &str,
-        mutation: &str,
-    ) -> crate::id::RuleId {
-        let id = j.insert_rule(&crate::rows::NewKnowledgeRule {
-            slug: slug.into(),
-            description: format!("{slug} test rule"),
-            condition: condition.into(),
-            mutation: mutation.into(),
-            budget_class: None,            kind: None,
-
-            derived_from_block_id: None,
-        }).unwrap();
-        let _ = j.promote_rule(&id, "test").unwrap();
-        id
-    }
 
     fn write_test_recipe_dir(root: &Path, name: &str) -> PathBuf {
         let dir = root.join(name);
@@ -6735,7 +4622,7 @@ host_only = []
     }
 
     #[test]
-    fn fail_with_matching_curated_rule_applies_mutation_and_resets_to_pending() {
+    fn failed_build_opens_a_novel_failure_block() {
         let tmp = tempdir().unwrap();
         let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
         let spec_body = format!(
@@ -6761,159 +4648,18 @@ recipe_path = "{}"
             ],
         );
         let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        // Seed a curated rule that matches FailCompile and adds
-        // readline.
-        let rule_id = seed_curated_rule(
-            &runner.journal,
-            "add-readline",
-            r#"{"verdict":"fail_compile"}"#,
-            r#"{"add_build_deps":["readline"]}"#,
-        );
-        let step = runner.run_once().unwrap();
-        let (returned_target, returned_rule, new_path) = match step {
-            Step::RuleApplied { target_id, rule_id: r, new_recipe_path, .. } =>
-                (target_id, r, new_recipe_path),
-            other => panic!("expected RuleApplied, got {other:?}"),
-        };
-        assert_eq!(returned_rule, rule_id);
-        // Target back to pending; recipe_path points at the new
-        // candidate dir.
-        let target_after = runner.journal.get_target(&returned_target).unwrap().unwrap();
-        assert_eq!(target_after.state, TargetState::Pending);
-        assert_eq!(target_after.recipe_path.as_deref(), Some(new_path.to_str().unwrap()));
-        // The new recipe contains readline AND zlib.
-        let body = std::fs::read_to_string(new_path.join("recipe.toml")).unwrap();
-        assert!(body.contains("readline"));
-        assert!(body.contains("zlib"));
-        // rule_applications row recorded.
-        let count: i64 = runner.journal.conn().query_row(
-            "SELECT COUNT(*) FROM rule_applications WHERE rule_id = ?1",
-            rusqlite::params![&rule_id],
-            |row| row.get(0),
-        ).unwrap();
-        assert_eq!(count, 1);
-    }
-
-    #[test]
-    fn fail_with_noop_mutation_opens_mutation_no_progress_block() {
-        let tmp = tempdir().unwrap();
-        let base_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
-        let spec_body = format!(
-            r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            base_dir.display(),
-        );
-        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("failed")),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        // Pre-generate the recipe's canonical form (zlib already in
-        // [build_deps].needed). A second add_build_dep("zlib") then
-        // reserializes to byte-identical bytes -- a true no-op.
-        let canonical =
-            crate::recipe_gen::add_build_dep(&runner.dirs, &base_dir, "m4", "zlib").unwrap();
-        runner
-            .journal
-            .conn()
-            .execute(
-                "UPDATE targets SET recipe_path = ?1",
-                rusqlite::params![canonical.to_str().unwrap()],
-            )
-            .unwrap();
-        // Rule re-adds a dep that is already present -> no-op mutation.
-        let rule_id = seed_curated_rule(
-            &runner.journal,
-            "readd-zlib",
-            r#"{"verdict":"fail_compile"}"#,
-            r#"{"add_build_deps":["zlib"]}"#,
-        );
-        let step = runner.run_once().unwrap();
-        let (target_id, block_id) = match step {
-            Step::Failed { target_id, block_id } => (target_id, block_id),
-            other => panic!("expected Failed, got {other:?}"),
-        };
-        // The block names the no-op, and the target is parked, not
-        // re-queued for another identical attempt.
-        let block = runner.journal.get_block(&block_id).unwrap().unwrap();
-        assert_eq!(block.kind, BlockKind::MutationNoProgress);
-        let target_after = runner.journal.get_target(&target_id).unwrap().unwrap();
-        assert_eq!(target_after.state, TargetState::Blocked);
-        // A no-op mutation is not recorded as a rule application.
-        let count: i64 = runner
-            .journal
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM rule_applications WHERE rule_id = ?1",
-                rusqlite::params![&rule_id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 0);
-        // The orphan candidate the guard generated was removed: only
-        // the pre-seeded canonical dir remains under candidates/m4.
-        let n = std::fs::read_dir(runner.dirs.candidates.join("m4"))
-            .unwrap()
-            .count();
-        assert_eq!(n, 1);
-    }
-
-    #[test]
-    fn fail_without_matching_rule_falls_through_to_novel_failure() {
-        let tmp = tempdir().unwrap();
-        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
-        let spec_body = format!(
-            r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("failed")),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        // Curated rule that matches a different verdict.
-        let _ = seed_curated_rule(
-            &runner.journal,
-            "wrong-verdict",
-            r#"{"verdict":"fail_link"}"#,
-            r#"{"add_build_deps":["readline"]}"#,
-        );
         let step = runner.run_once().unwrap();
         match step {
-            Step::Failed { .. } => {}
-            other => panic!("expected Failed, got {other:?}"),
+            Step::Failed { block_id, .. } => {
+                let b = runner.journal.get_block(&block_id).unwrap().unwrap();
+                assert_eq!(b.kind, BlockKind::NovelFailure);
+            }
+            other => panic!("expected Failed(NovelFailure), got {other:?}"),
         }
     }
 
     #[test]
-    fn budget_exhausted_skips_rule_application() {
+    fn exhausted_budget_opens_a_budget_exhausted_block() {
         let tmp = tempdir().unwrap();
         let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
         let spec_body = format!(
@@ -6941,13 +4687,6 @@ recipe_path = "{}"
         let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
         // Force tiny budget so the very first bump exceeds it.
         runner.config.explore_budget.default = 1;
-        // Curated rule that WOULD match.
-        let _ = seed_curated_rule(
-            &runner.journal,
-            "add-readline",
-            r#"{"verdict":"fail_compile"}"#,
-            r#"{"add_build_deps":["readline"]}"#,
-        );
         let step = runner.run_once().unwrap();
         match step {
             Step::Failed { block_id, .. } => {
@@ -6956,815 +4695,6 @@ recipe_path = "{}"
             }
             other => panic!("expected Failed(BudgetExhausted), got {other:?}"),
         }
-    }
-
-    // ---- per-rule budget classes ----
-
-    #[test]
-    fn budget_class_cap_for_maps_known_classes() {
-        let b = ExploreBudget::default();
-        assert_eq!(b.cap_for("default"), 20);
-        assert_eq!(b.cap_for("known_pattern"), 3);
-        assert_eq!(b.cap_for("known_pattern_2x"), 6);
-        assert_eq!(b.cap_for("expensive_build"), 10);
-        // Unknown -> default fallback.
-        assert_eq!(b.cap_for("typo"), 20);
-    }
-
-    #[test]
-    fn insert_rule_rejects_unknown_budget_class() {
-        let j = Journal::open_in_memory().unwrap();
-        let err = j.insert_rule(&crate::rows::NewKnowledgeRule {
-            slug: "x".into(),
-            description: "x".into(),
-            condition: "{}".into(),
-            mutation: "{}".into(),
-            budget_class: Some("not_a_class".into()),            kind: None,
-
-            derived_from_block_id: None,
-        }).unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("budget_class"), "{msg}");
-    }
-
-    /// Seed a curated rule with an explicit budget_class.
-    fn seed_curated_rule_with_class(
-        j: &Journal,
-        slug: &str,
-        condition: &str,
-        mutation: &str,
-        budget_class: &str,
-    ) -> crate::id::RuleId {
-        let id = j.insert_rule(&crate::rows::NewKnowledgeRule {
-            slug: slug.into(),
-            description: format!("{slug} test rule"),
-            condition: condition.into(),
-            mutation: mutation.into(),
-            budget_class: Some(budget_class.into()),            kind: None,
-
-            derived_from_block_id: None,
-        }).unwrap();
-        let _ = j.promote_rule(&id, "test").unwrap();
-        id
-    }
-
-    #[test]
-    fn known_pattern_class_budget_cap_is_honored() {
-        let tmp = tempdir().unwrap();
-        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
-        let spec_body = format!(
-            r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        // Two failing iterations: the first is "default" (cap=20,
-        // far from limit) and the rule fires, genuinely adding a
-        // dep -- so the next attempt inherits "known_pattern". With
-        // that class capped at 1, the second attempt's fail trips
-        // the per-class budget. The budget check precedes the
-        // no-progress guard, so this exercises the class cap on a
-        // genuinely-mutated recipe rather than the idempotent loop
-        // (which the no-progress guard now stops at iteration 2).
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("failed")),
-                accepted_with(&sample_run("01KAB000000000000000000001")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("failed")),
-            ],
-        );
-        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        runner.config.explore_budget.known_pattern = 1;
-        let _ = seed_curated_rule_with_class(
-            &runner.journal,
-            "add-readline",
-            r#"{"verdict":"fail_compile"}"#,
-            r#"{"add_build_deps":["readline"]}"#,
-            "known_pattern",
-        );
-        // Iteration 1 -- attempt class "default"; cap=20; the rule
-        // adds readline (genuine change) and re-queues.
-        match runner.run_once().unwrap() {
-            Step::RuleApplied { .. } => {}
-            other => panic!("expected RuleApplied, got {other:?}"),
-        }
-        // Iteration 2 -- attempt class "known_pattern"; on fail
-        // count=1 == cap=1; BudgetExhausted before any mutation.
-        match runner.run_once().unwrap() {
-            Step::Failed { block_id, .. } => {
-                let b = runner.journal.get_block(&block_id).unwrap().unwrap();
-                assert_eq!(b.kind, BlockKind::BudgetExhausted);
-                assert!(b.summary.contains("known_pattern"), "{}", b.summary);
-            }
-            other => panic!("expected Failed(BudgetExhausted), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn attempt_inherits_rule_id_and_budget_class_from_prior_rule_app() {
-        let tmp = tempdir().unwrap();
-        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
-        let spec_body = format!(
-            r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("failed")),
-                accepted_with(&sample_run("01KAB000000000000000000001")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("succeeded")),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        let rule_id = seed_curated_rule_with_class(
-            &runner.journal,
-            "add-readline",
-            r#"{"verdict":"fail_compile"}"#,
-            r#"{"add_build_deps":["readline"]}"#,
-            "known_pattern",
-        );
-        // Iteration 1: rule applies.
-        let _ = runner.run_once().unwrap();
-        // Iteration 2: attempt inherits rule's budget_class +
-        // rule_id from the prior neutral rule_application.
-        let _ = runner.run_once().unwrap();
-        // Find the second attempt (chronologically later); the
-        // target's attempt list is chronological.
-        // pick_next_target picked the only one; just find target.
-        let stage1 = runner.journal.list_targets_by_state(
-            &runner.journal.closure_by_name("stage1-core").unwrap().unwrap().id,
-            TargetState::Proposed,
-        ).unwrap();
-        let t = &stage1[0];
-        let attempts = runner.journal.list_attempts_for_target(&t.id).unwrap();
-        assert_eq!(attempts.len(), 2);
-        // First attempt: default class, no rule_id.
-        assert_eq!(attempts[0].budget_class.as_deref(), Some("default"));
-        assert!(attempts[0].rule_id.is_none());
-        // Second attempt (post-rule-fire): inherits.
-        assert_eq!(attempts[1].budget_class.as_deref(), Some("known_pattern"));
-        assert_eq!(attempts[1].rule_id.as_ref(), Some(&rule_id));
-    }
-
-    // ---- auto-retire ----
-
-    fn make_runner_with_retirement_policy(
-        tmp_root: &Path,
-        spec: &ClosureSpec,
-        spec_path: PathBuf,
-        socket: &Path,
-        policy: crate::config::RuleRetirement,
-    ) -> Runner {
-        let mut r = make_runner(tmp_root, spec, spec_path, socket);
-        r.config.rule_retirement = policy;
-        r
-    }
-
-    fn seed_rule_with_counters(
-        j: &Journal,
-        slug: &str,
-        successes: i64,
-        failures: i64,
-    ) -> crate::id::RuleId {
-        let id = seed_curated_rule(
-            j,
-            slug,
-            r#"{"verdict":"fail_compile"}"#,
-            r#"{"add_build_deps":["x"]}"#,
-        );
-        // Bump counters via raw SQL to avoid having to drive the
-        // full attempt+refinement loop for what's a setup detail.
-        j.conn().execute(
-            "UPDATE knowledge_rules SET successes = ?1, failures = ?2 WHERE id = ?3",
-            rusqlite::params![successes, failures, &id],
-        ).unwrap();
-        id
-    }
-
-    /// Insert a probationary (candidate, un-promoted) mutation rule
-    /// with an optional explicit budget_class and starting counters.
-    fn seed_candidate_rule_with(
-        j: &Journal,
-        slug: &str,
-        budget_class: Option<&str>,
-        successes: i64,
-        failures: i64,
-    ) -> crate::id::RuleId {
-        let id = j
-            .insert_rule(&crate::rows::NewKnowledgeRule {
-                slug: slug.into(),
-                description: format!("{slug} candidate"),
-                condition: r#"{"verdict":"fail_compile"}"#.into(),
-                mutation: r#"{"add_build_deps":["x"]}"#.into(),
-                budget_class: budget_class.map(|s| s.to_string()),
-                kind: Some(RuleKind::Mutation),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        if successes != 0 || failures != 0 {
-            j.conn()
-                .execute(
-                    "UPDATE knowledge_rules SET successes = ?1, failures = ?2 WHERE id = ?3",
-                    rusqlite::params![successes, failures, &id],
-                )
-                .unwrap();
-        }
-        id
-    }
-
-    // ---- probation / maturity lifecycle ----
-
-    #[test]
-    fn candidate_mutation_rule_is_eligible_to_fire() {
-        // The core lifecycle change: select_matching_rule now returns
-        // probationary (candidate) rules, not just curated ones.
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, _t, _a) = classification_fixture(&tmp, LINK_FAILURE_LOG);
-        let _ = runner
-            .journal
-            .insert_rule(&crate::rows::NewKnowledgeRule {
-                slug: "cand-mut".into(),
-                description: "".into(),
-                condition: r#"{"verdict":"fail_compile","log_match":"cannot find"}"#.into(),
-                mutation: r#"{"add_build_deps":["readline"]}"#.into(),
-                budget_class: None,
-                kind: Some(RuleKind::Mutation),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        // Never promoted -- still candidate.
-        let got = runner
-            .select_matching_rule(AttemptVerdict::FailCompile, Some("cannot find -lreadline"), None)
-            .unwrap()
-            .expect("candidate mutation rule should be eligible");
-        assert_eq!(got.state, crate::model::RuleState::Candidate);
-    }
-
-    #[test]
-    fn select_matching_rule_matches_build_log_not_just_error_excerpt() {
-        // Regression: previously select_matching_rule matched the rule's
-        // pattern only against error_excerpt (the dispatcher's generic
-        // "job X ended in state Failed"), so add_build_deps rules whose
-        // pattern names build-log content (e.g. "attr/error_context.h")
-        // never fired -- the rule engine had applied zero add_build_deps
-        // mutations in production. The fix reads the full build log via
-        // log_path (sliced by log_scope), mirroring the classification /
-        // patch-hint paths. Pins both branches: log-content matches with
-        // log_path, and the no-log fallback still respects error_excerpt.
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, _t, _a) = classification_fixture(
-            &tmp,
-            "=== phase: configure ===\n\
-             checking for attr/error_context.h... no\n\
-             FATAL ERROR: attr/error_context.h does not exist.\n",
-        );
-        let _ = runner
-            .journal
-            .insert_rule(&crate::rows::NewKnowledgeRule {
-                slug: "needs-attr-test".into(),
-                description: "".into(),
-                condition: r#"{"verdict":"fail_compile","pattern":"attr/error_context.h"}"#.into(),
-                mutation: r#"{"add_build_deps":["attr"]}"#.into(),
-                budget_class: None,
-                kind: Some(RuleKind::Mutation),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        let log_path = tmp.path().join("attempt.log");
-        // With log_path: rule's pattern matches the build log -> selected.
-        let got = runner
-            .select_matching_rule(
-                AttemptVerdict::FailCompile,
-                Some("job 01K... ended in state Failed"),
-                Some(log_path.to_str().unwrap()),
-            )
-            .unwrap();
-        assert!(
-            got.is_some(),
-            "mutation rule should match against the build log content"
-        );
-        // Without log_path and an excerpt that lacks the pattern: no match
-        // (mirrors the realistic production excerpt format).
-        let got = runner
-            .select_matching_rule(
-                AttemptVerdict::FailCompile,
-                Some("job 01K... ended in state Failed"),
-                None,
-            )
-            .unwrap();
-        assert!(
-            got.is_none(),
-            "no match expected when log is absent and excerpt lacks the pattern"
-        );
-    }
-
-    #[test]
-    fn probation_clamps_candidate_budget_but_not_mature() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) = classification_fixture(&tmp, LINK_FAILURE_LOG);
-        let id = seed_candidate_rule_with(&runner.journal, "exp", Some("expensive_build"), 0, 0);
-        // An unsettled neutral application is what derive_next reads.
-        runner
-            .journal
-            .insert_rule_application(&id, &attempt_id, RuleApplicationOutcome::Neutral)
-            .unwrap();
-        // Candidate: expensive_build clamps down to the ceiling.
-        let (class, rule_id) = runner.derive_next_budget_class(&target.id).unwrap();
-        assert_eq!(rule_id.as_ref(), Some(&id));
-        assert_eq!(class, "known_pattern_2x");
-        // Promote to mature: now the declared class is honored.
-        runner.journal.promote_rule(&id, "test").unwrap();
-        let (class, _) = runner.derive_next_budget_class(&target.id).unwrap();
-        assert_eq!(class, "expensive_build");
-    }
-
-    #[test]
-    fn mature_pass_promotes_candidate_at_threshold() {
-        let j = Journal::open_in_memory().unwrap();
-        let id = seed_candidate_rule_with(&j, "ripe", None, 3, 0); // score 3.0 >= 3.0
-        let recs = mature_probationary_rules_against(&j, &crate::config::RuleLifecycle::default())
-            .unwrap();
-        assert_eq!(recs.len(), 1);
-        assert_eq!(recs[0].rule_id, id);
-        assert_eq!(
-            j.get_rule(&id).unwrap().unwrap().state,
-            crate::model::RuleState::Curated
-        );
-        assert_eq!(j.get_rule(&id).unwrap().unwrap().promoted_by.as_deref(), Some("auto-mature"));
-    }
-
-    #[test]
-    fn mature_pass_leaves_subthreshold_candidate() {
-        let j = Journal::open_in_memory().unwrap();
-        let id = seed_candidate_rule_with(&j, "green", None, 2, 0); // 2.0 < 3.0
-        let recs = mature_probationary_rules_against(&j, &crate::config::RuleLifecycle::default())
-            .unwrap();
-        assert!(recs.is_empty());
-        assert_eq!(
-            j.get_rule(&id).unwrap().unwrap().state,
-            crate::model::RuleState::Candidate
-        );
-    }
-
-    #[test]
-    fn neutral_applications_depress_maturity_score() {
-        let j = Journal::open_in_memory().unwrap();
-        let id = seed_candidate_rule_with(&j, "neut", None, 3, 0); // helped=3
-        // Insert a permanent-neutral application + an attempt to hang
-        // it on, so the score is 3 - 0.25 = 2.75 < 3.0.
-        let cid = j
-            .insert_closure(&crate::rows::NewClosure {
-                name: "c".into(),
-                spec_path: "".into(),
-            })
-            .unwrap();
-        let target = j
-            .insert_target(&crate::rows::NewTarget {
-                closure_id: cid,
-                name: "p".into(),
-                upstream: "u".into(),
-                topo_rank: 0,
-                recipe_path: Some("/abs".into()),
-            })
-            .unwrap();
-        let att = j
-            .insert_attempt(&NewAttempt {
-                target_id: target,
-                parent_id: None,
-                recipe_path: "/abs".into(),
-                mutation: "{}".into(),
-                rule_id: None,
-                budget_class: None,
-            })
-            .unwrap();
-        j.insert_rule_application(&id, &att, RuleApplicationOutcome::Neutral)
-            .unwrap();
-        assert_eq!(j.count_neutral_applications(&id).unwrap(), 1);
-        let recs = mature_probationary_rules_against(&j, &crate::config::RuleLifecycle::default())
-            .unwrap();
-        assert!(recs.is_empty(), "2.75 < 3.0 should not mature");
-    }
-
-    #[test]
-    fn auto_retire_now_culls_candidate_rules() {
-        let j = Journal::open_in_memory().unwrap();
-        // failures 4 > 2 * successes 1, total 5 >= min_evaluations 5.
-        let id = seed_candidate_rule_with(&j, "bad-cand", None, 1, 4);
-        let recs = retire_underperforming_rules_against(&j, &crate::config::RuleRetirement::default())
-            .unwrap();
-        assert_eq!(recs.len(), 1);
-        assert_eq!(
-            j.get_rule(&id).unwrap().unwrap().state,
-            crate::model::RuleState::Retired
-        );
-    }
-
-    #[test]
-    fn count_inflight_probationary_counts_only_building_candidate_driven() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, t, attempt_id) = classification_fixture(&tmp, LINK_FAILURE_LOG);
-        let j = &runner.journal;
-        assert_eq!(j.count_inflight_probationary_firings().unwrap(), 0);
-        // Candidate rule + unsettled neutral application on the target.
-        let cand = seed_candidate_rule_with(j, "cand", None, 0, 0);
-        let app = j
-            .insert_rule_application(&cand, &attempt_id, RuleApplicationOutcome::Neutral)
-            .unwrap();
-        // Still 0 while the target is pending -- only building counts.
-        assert_eq!(j.count_inflight_probationary_firings().unwrap(), 0);
-        j.advance_target_state(&t.id, TargetState::Building).unwrap();
-        assert_eq!(j.count_inflight_probationary_firings().unwrap(), 1);
-        // A curated rule's neutral application does NOT count.
-        let cur = seed_curated_rule(
-            j,
-            "cur",
-            r#"{"verdict":"fail_compile"}"#,
-            r#"{"add_build_deps":["x"]}"#,
-        );
-        j.insert_rule_application(&cur, &attempt_id, RuleApplicationOutcome::Neutral)
-            .unwrap();
-        assert_eq!(j.count_inflight_probationary_firings().unwrap(), 1);
-        // Settling the candidate's application drops the count to 0.
-        j.refine_rule_application(&app, &cand, RuleApplicationOutcome::Helped)
-            .unwrap();
-        assert_eq!(j.count_inflight_probationary_firings().unwrap(), 0);
-    }
-
-    #[test]
-    fn pick_next_target_throttles_probationary_at_cap() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (mut runner, t, attempt_id) = classification_fixture(&tmp, LINK_FAILURE_LOG);
-        runner.config.rule_lifecycle.probation_max_inflight = 1;
-        let cid = t.closure_id.clone();
-        let cand = seed_candidate_rule_with(&runner.journal, "cand", None, 0, 0);
-        // Fixture target becomes a building probationary firing -- fills
-        // the single probation slot.
-        runner
-            .journal
-            .insert_rule_application(&cand, &attempt_id, RuleApplicationOutcome::Neutral)
-            .unwrap();
-        runner
-            .journal
-            .advance_target_state(&t.id, TargetState::Building)
-            .unwrap();
-        // A plain pending target (high rank) and a probationary pending
-        // retry (low rank -- normally picked first).
-        let plain = runner
-            .journal
-            .insert_target(&crate::rows::NewTarget {
-                closure_id: cid.clone(),
-                name: "plain".into(),
-                upstream: "u".into(),
-                topo_rank: 5,
-                recipe_path: Some("/abs".into()),
-            })
-            .unwrap();
-        let prob = runner
-            .journal
-            .insert_target(&crate::rows::NewTarget {
-                closure_id: cid.clone(),
-                name: "prob".into(),
-                upstream: "u".into(),
-                topo_rank: 0,
-                recipe_path: Some("/abs".into()),
-            })
-            .unwrap();
-        let prob_attempt = runner
-            .journal
-            .insert_attempt(&NewAttempt {
-                target_id: prob.clone(),
-                parent_id: None,
-                recipe_path: "/abs".into(),
-                mutation: "{}".into(),
-                rule_id: None,
-                budget_class: None,
-            })
-            .unwrap();
-        runner
-            .journal
-            .insert_rule_application(&cand, &prob_attempt, RuleApplicationOutcome::Neutral)
-            .unwrap();
-        // Cap reached -> the probationary retry is skipped; proven work
-        // (the plain target) is picked instead.
-        let (_c, picked) = runner.pick_next_target().unwrap().expect("a pickable target");
-        assert_eq!(picked.id, plain);
-        // Free the slot: the building firing leaves `building`.
-        runner
-            .journal
-            .advance_target_state(&t.id, TargetState::Proposed)
-            .unwrap();
-        // Slot open -> the probationary retry (lower rank) is now picked.
-        let (_c, picked2) = runner.pick_next_target().unwrap().expect("a target");
-        assert_eq!(picked2.id, prob, "probationary retry picked once a slot frees");
-    }
-
-    #[test]
-    fn retire_underperforming_rules_retires_clear_losers() {
-        let tmp = tempdir().unwrap();
-        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
-        let spec_body = format!(
-            r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let _ = stub(socket.clone(), vec![]);
-        let runner = make_runner_with_retirement_policy(
-            tmp.path(),
-            &spec,
-            spec_path,
-            &socket,
-            crate::config::RuleRetirement { min_evaluations: 5, failure_ratio: 2.0 },
-        );
-        // Loser: 1 success, 4 failures. 5 total, 4 > 2 * 1 -> retire.
-        let loser = seed_rule_with_counters(&runner.journal, "loser", 1, 4);
-        // Winner: 4 successes, 1 failure. 5 total, 1 not > 2 * 4 -> keep.
-        let winner = seed_rule_with_counters(&runner.journal, "winner", 4, 1);
-        // Too-fresh: 1 failure, no successes. 1 < 5 -> keep.
-        let fresh = seed_rule_with_counters(&runner.journal, "fresh", 0, 1);
-
-        let records = runner.retire_underperforming_rules().unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].slug, "loser");
-        assert_eq!(records[0].successes, 1);
-        assert_eq!(records[0].failures, 4);
-        let loser_after = runner.journal.get_rule(&loser).unwrap().unwrap();
-        assert_eq!(loser_after.state, crate::model::RuleState::Retired);
-        assert_eq!(loser_after.retired_by.as_deref(), Some("auto-retire"));
-        assert!(loser_after.retire_reason.as_deref().unwrap_or("").contains("failures"));
-        assert_eq!(
-            runner.journal.get_rule(&winner).unwrap().unwrap().state,
-            crate::model::RuleState::Curated
-        );
-        assert_eq!(
-            runner.journal.get_rule(&fresh).unwrap().unwrap().state,
-            crate::model::RuleState::Curated
-        );
-    }
-
-    #[test]
-    fn retire_underperforming_rules_is_idempotent() {
-        let tmp = tempdir().unwrap();
-        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
-        let spec_body = format!(
-            r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let _ = stub(socket.clone(), vec![]);
-        let runner = make_runner_with_retirement_policy(
-            tmp.path(),
-            &spec,
-            spec_path,
-            &socket,
-            crate::config::RuleRetirement { min_evaluations: 5, failure_ratio: 2.0 },
-        );
-        let _loser = seed_rule_with_counters(&runner.journal, "loser", 1, 4);
-        assert_eq!(runner.retire_underperforming_rules().unwrap().len(), 1);
-        // Second pass finds nothing to retire.
-        assert!(runner.retire_underperforming_rules().unwrap().is_empty());
-    }
-
-    #[test]
-    fn retirement_record_display_includes_slug_and_counters() {
-        let r = RetirementRecord {
-            rule_id: crate::id::RuleId::from("01ZZ000000000000000000000Z"),
-            slug: "add-readline".into(),
-            successes: 1,
-            failures: 4,
-        };
-        let s = format!("{r}");
-        assert!(s.contains("add-readline"), "{s}");
-        assert!(s.contains("4F"), "{s}");
-        assert!(s.contains("1S"), "{s}");
-    }
-
-    // ---- outcome refinement ----
-
-    #[test]
-    fn fail_with_matching_rule_then_pass_marks_rule_helped() {
-        let tmp = tempdir().unwrap();
-        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
-        let spec_body = format!(
-            r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        // First iteration fails (rule applies); second succeeds.
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("failed")),
-                accepted_with(&sample_run("01KAB000000000000000000001")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("succeeded")),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        let rule_id = seed_curated_rule(
-            &runner.journal,
-            "add-readline",
-            r#"{"verdict":"fail_compile"}"#,
-            r#"{"add_build_deps":["readline"]}"#,
-        );
-        // Iteration 1: fail -> rule applies.
-        match runner.run_once().unwrap() {
-            Step::RuleApplied { .. } => {}
-            other => panic!("expected RuleApplied, got {other:?}"),
-        }
-        // Iteration 2: pass -> rule_application refined to helped.
-        match runner.run_once().unwrap() {
-            Step::Proposed { .. } => {}
-            other => panic!("expected Proposed, got {other:?}"),
-        }
-        let rule = runner.journal.get_rule(&rule_id).unwrap().unwrap();
-        assert_eq!(rule.successes, 1, "rule should have one success");
-        assert_eq!(rule.failures, 0);
-        // The rule_application row was also refined.
-        let app_outcome: String = runner.journal.conn().query_row(
-            "SELECT outcome FROM rule_applications WHERE rule_id = ?1",
-            rusqlite::params![&rule_id],
-            |row| row.get(0),
-        ).unwrap();
-        assert_eq!(app_outcome, "helped");
-    }
-
-    #[test]
-    fn fail_then_fail_again_leaves_rule_neutral_not_harmful() {
-        // Corrected semantics: a mutation that didn't make the build
-        // pass is at worst Neutral, not Harmful. Harmful is reserved
-        // for cases where the mutation actively introduced a break
-        // (the patch-hint-abandon path in decision::resolve_block).
-        // A fail-then-fail run with no log evidence of progress past
-        // the parent's failure point leaves the rule_application as
-        // Neutral, bumping neither counter -- previously the runner
-        // mis-scored this Harmful and over-penalised valid rules
-        // whose targets hit unrelated downstream issues.
-        let tmp = tempdir().unwrap();
-        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
-        let spec_body = format!(
-            r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("failed")),
-                accepted_with(&sample_run("01KAB000000000000000000001")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("failed")),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        let rule_id = seed_curated_rule(
-            &runner.journal,
-            "add-readline",
-            r#"{"verdict":"fail_compile"}"#,
-            r#"{"add_build_deps":["readline"]}"#,
-        );
-        let _ = runner.run_once().unwrap(); // applies the rule
-        let _ = runner.run_once().unwrap(); // attempt N+1 fails too
-        let rule = runner.journal.get_rule(&rule_id).unwrap().unwrap();
-        assert_eq!(rule.successes, 0, "still no pass");
-        assert_eq!(
-            rule.failures, 0,
-            "fail-then-fail must not score Harmful: at worst Neutral"
-        );
-    }
-
-    #[test]
-    fn attempt_progressed_past_compares_log_sizes_with_threshold() {
-        let tmp = tempdir().unwrap();
-        let parent = tmp.path().join("parent.log");
-        let new = tmp.path().join("new.log");
-        // No paths -> never claims progress.
-        assert!(!attempt_progressed_past(None, None));
-        assert!(!attempt_progressed_past(Some(parent.to_str().unwrap()), None));
-        // Equal length: no progress.
-        std::fs::write(&parent, vec![b'x'; 1024]).unwrap();
-        std::fs::write(&new, vec![b'x'; 1024]).unwrap();
-        assert!(!attempt_progressed_past(
-            Some(parent.to_str().unwrap()),
-            Some(new.to_str().unwrap()),
-        ));
-        // Sub-threshold growth: still no progress (jitter / one extra line).
-        std::fs::write(&new, vec![b'x'; 1024 + 100]).unwrap();
-        assert!(!attempt_progressed_past(
-            Some(parent.to_str().unwrap()),
-            Some(new.to_str().unwrap()),
-        ));
-        // Material growth (> 256 byte threshold): build proceeded past
-        // the parent's failure point -> helped.
-        std::fs::write(&new, vec![b'x'; 1024 + 512]).unwrap();
-        assert!(attempt_progressed_past(
-            Some(parent.to_str().unwrap()),
-            Some(new.to_str().unwrap()),
-        ));
-    }
-
-    #[test]
-    fn pass_with_no_rule_application_does_not_touch_counters() {
-        let tmp = tempdir().unwrap();
-        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
-        let spec_body = format!(
-            r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "{}"
-"#,
-            recipe_dir.display(),
-        );
-        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("succeeded")),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        let rule_id = seed_curated_rule(
-            &runner.journal,
-            "irrelevant",
-            r#"{"verdict":"fail_compile"}"#,
-            r#"{"add_build_deps":["readline"]}"#,
-        );
-        let _ = runner.run_once().unwrap();
-        let rule = runner.journal.get_rule(&rule_id).unwrap().unwrap();
-        assert_eq!(rule.successes, 0);
-        assert_eq!(rule.failures, 0);
     }
 
     // ---- replay verdict polling ----
@@ -7800,7 +4730,6 @@ recipe_path = "{}"
             parent_id: None,
             recipe_path: "/abs".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         journal.attempt_set_dispatch(&a, "01KAB000000000000000000000", None).unwrap();
@@ -7820,8 +4749,6 @@ recipe_path = "{}"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                rule_retirement: crate::config::RuleRetirement::default(),
-                rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
@@ -7863,7 +4790,6 @@ recipe_path = "{}"
             parent_id: None,
             recipe_path: "/abs".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         journal.attempt_set_dispatch(&a, "01KAB000000000000000000000", None).unwrap();
@@ -7883,8 +4809,6 @@ recipe_path = "{}"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                rule_retirement: crate::config::RuleRetirement::default(),
-                rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
@@ -7921,8 +4845,6 @@ recipe_path = "{}"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                rule_retirement: crate::config::RuleRetirement::default(),
-                rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
@@ -8019,8 +4941,6 @@ recipe_path = "{}"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                rule_retirement: crate::config::RuleRetirement::default(),
-                rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
@@ -8063,8 +4983,6 @@ recipe_path = "{}"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                rule_retirement: crate::config::RuleRetirement::default(),
-                rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
@@ -8121,795 +5039,6 @@ recipe_path = "{}"
         assert_eq!(summary, RunSummary::default());
         let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
         assert_eq!(target.state, TargetState::Pending);
-    }
-
-    /// Write a minimal pkg-meta TOML with one require: `<dep>/main`,
-    /// using the same shape as test-corpus/manifests/happy/01-minimal.
-    fn write_pkg_meta_with_one_dep(path: &Path, dep_name: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let body = format!(
-            r#"[package]
-name    = "m4"
-subpkg  = "bin"
-version = "1.4.19"
-release = 1
-arch    = "x86_64"
-
-[payload]
-sha256    = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-size      = 0
-algorithm = "tar.zst"
-
-[deps.requires.package]
-"{dep_name}/bin" = "*"
-
-[deps.provides]
-
-[deps.conflicts]
-
-[multi-installable]
-enabled = false
-
-[drops.sysusers]
-
-[drops.tmpfiles]
-
-[drops.preset]
-
-[license]
-spdx  = "MIT"
-files = []
-
-[signature]
-algorithm  = "ed25519"
-public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
-value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
-"#,
-        );
-        std::fs::write(path, body).unwrap();
-    }
-
-    #[test]
-    fn pass_with_stage_root_emits_closure_expand_suggestion() {
-        let tmp = tempdir().unwrap();
-        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single_with_artifact(
-                    "succeeded", "m4", "bin", "1.4.19", 1, "x86_64",
-                )),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        // Pre-stage a pkg-meta in the closure store, where the runner
-        // now scans a finished member's published output by N-V-R.
-        let meta_path = runner
-            .dirs
-            .closure_store("stage1-core")
-            .join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta");
-        write_pkg_meta_with_one_dep(&meta_path, "readline");
-        let _ = runner.run_once().unwrap();
-        let pending = runner
-            .journal
-            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
-            .unwrap();
-        assert_eq!(pending.len(), 1, "exactly one suggestion expected");
-        assert_eq!(pending[0].name, "readline");
-        assert_eq!(pending[0].source_kind, SuggestionSource::ClosureExpand);
-    }
-
-    #[test]
-    fn closure_expand_skips_deps_already_in_dev_registry() {
-        let tmp = tempdir().unwrap();
-        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single_with_artifact(
-                    "succeeded", "m4", "bin", "1.4.19", 1, "x86_64",
-                )),
-            ],
-        );
-        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        let meta_path = runner
-            .dirs
-            .closure_store("stage1-core")
-            .join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta");
-        write_pkg_meta_with_one_dep(&meta_path, "readline");
-        // readline is a member of the canonical "dev" registry the
-        // closure builds against, so the closure links it automatically
-        // and the expander must not suggest re-adding it.
-        let canon = tmp.path().join("canon");
-        std::fs::create_dir_all(&canon).unwrap();
-        std::fs::write(
-            canon.join("registry.toml"),
-            "[registry]\nname = \"dev\"\n\n[[recipe]]\npath = \"recipes/readline\"\n",
-        )
-        .unwrap();
-        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
-        let _ = runner.run_once().unwrap();
-        let pending = runner
-            .journal
-            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
-            .unwrap();
-        assert!(
-            pending.is_empty(),
-            "dep already in the dev registry must not be suggested, got {pending:?}"
-        );
-    }
-
-    #[test]
-    fn pass_without_published_metas_emits_no_suggestion() {
-        let tmp = tempdir().unwrap();
-        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single_with_artifact(
-                    "succeeded", "m4", "bin", "1.4.19", 1, "x86_64",
-                )),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        // Nothing staged in the closure store -> nothing to scan.
-        let _ = runner.run_once().unwrap();
-        let pending = runner
-            .journal
-            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
-            .unwrap();
-        assert!(pending.is_empty());
-    }
-
-    #[test]
-    fn pass_filters_dep_already_built_in_stage_dev() {
-        let tmp = tempdir().unwrap();
-        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let stage_root = tmp.path().join("stage");
-        // readline is already built in stage-dev -> the closure links it
-        // automatically, so the manifest scan must not suggest it.
-        std::fs::create_dir_all(stage_root.join("pkgs/readline")).unwrap();
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single_with_artifact(
-                    "succeeded", "m4", "bin", "1.4.19", 1, "x86_64",
-                )),
-            ],
-        );
-        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        runner.config.scratch_stage_repo_root = Some(stage_root.display().to_string());
-        let meta_path = runner
-            .dirs
-            .closure_store("stage1-core")
-            .join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta");
-        write_pkg_meta_with_one_dep(&meta_path, "readline");
-        let _ = runner.run_once().unwrap();
-        let pending = runner
-            .journal
-            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
-            .unwrap();
-        assert!(
-            pending.is_empty(),
-            "readline is already in stage-dev -> no suggestion"
-        );
-    }
-
-    #[test]
-    fn pass_dedups_against_existing_target_in_same_closure() {
-        let tmp = tempdir().unwrap();
-        let spec_body = r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name = "m4"
-upstream = "u"
-recipe_path = "/abs/m4"
-[[seeds]]
-name = "readline"
-upstream = "u"
-recipe_path = "/abs/readline"
-"#;
-        let spec_path = write_spec(tmp.path(), "stage1-core", spec_body);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let stage_root = tmp.path().join("stage");
-        write_pkg_meta_with_one_dep(
-            &stage_root.join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta"),
-            "readline", // already a target in this closure -> skipped
-        );
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single_with_artifact(
-                    "succeeded", "m4", "bin", "1.4.19", 1, "x86_64",
-                )),
-            ],
-        );
-        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        runner.config.scratch_stage_repo_root = Some(stage_root.display().to_string());
-        let _ = runner.run_once().unwrap();
-        let pending = runner
-            .journal
-            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
-            .unwrap();
-        assert!(pending.is_empty(), "readline is already a target -> no suggestion");
-    }
-
-    // ---- classification rule firing ----
-
-    /// Seed a journal with a closure, target, and failed attempt
-    /// and return their ids plus the Runner. The attempt carries
-    /// an on-disk log file with one phase-scoped marker so we can
-    /// drive `phase_slice`-based classification rules through the
-    /// firing path end-to-end.
-    fn classification_fixture(
-        tmp: &tempfile::TempDir,
-        log_body: &str,
-    ) -> (Runner, Target, AttemptId) {
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
-        let cid = journal
-            .insert_closure(&crate::rows::NewClosure {
-                name: "stage1".into(),
-                spec_path: "".into(),
-            })
-            .unwrap();
-        let t = journal
-            .insert_target(&crate::rows::NewTarget {
-                closure_id: cid,
-                name: "bash".into(),
-                upstream: "u".into(),
-                topo_rank: 0,
-                recipe_path: Some("/abs".into()),
-            })
-            .unwrap();
-        let a = journal
-            .insert_attempt(&NewAttempt {
-                target_id: t.clone(),
-                parent_id: None,
-                recipe_path: "/abs".into(),
-                mutation: "{}".into(),
-                rule_id: None,
-                budget_class: None,
-            })
-            .unwrap();
-        let log_path = tmp.path().join("attempt.log");
-        std::fs::write(&log_path, log_body).unwrap();
-        journal
-            .attempt_finish(
-                &a,
-                AttemptVerdict::FailLink,
-                Some("see log"),
-                Some(log_path.to_str().unwrap()),
-            )
-            .unwrap();
-        let socket = tmp.path().join("d.sock");
-        let target = journal.get_target(&t).unwrap().unwrap();
-        let runner = Runner {
-            journal,
-            dispatcher: DispatcherClient::new(&socket, "tok"),
-            dirs,
-            config: Config {
-                dispatcher_socket: socket.to_string_lossy().into(),
-                scratch_stage_repo: "stage-dev".into(),
-                canonical_recipes_root: None,
-                canonical_registry_name: None,
-                license_api_socket: None,
-                malware_journal_dir: None,
-                scratch_stage_repo_root: None,
-                dispatcher_token: TokenSource::Inline { token: "tok".into() },
-                max_parallel_targets: 1,
-                explore_budget: ExploreBudget::default(),
-                rule_retirement: crate::config::RuleRetirement::default(),
-                rule_lifecycle: crate::config::RuleLifecycle::default(),
-                registries: Vec::new(),
-                default_registry: None,
-                git: crate::config::GitConfig::default(),
-            },
-            params: LoopParams::default(),
-        };
-        (runner, target, a)
-    }
-
-    fn seed_curated_classification_rule(
-        j: &Journal,
-        slug: &str,
-        condition_json: &str,
-        emit_json: &str,
-    ) -> RuleId {
-        let id = j
-            .insert_rule(&crate::rows::NewKnowledgeRule {
-                slug: slug.into(),
-                description: format!("test rule {slug}"),
-                condition: condition_json.into(),
-                mutation: emit_json.into(),
-                budget_class: None,
-                kind: Some(RuleKind::Classification),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        j.promote_rule(&id, "tui").unwrap();
-        id
-    }
-
-    const LINK_FAILURE_LOG: &str = "\
-=== phase: configure ===
-+ /abs/configure --prefix=/usr
-checking for sh... yes
-=== phase: build ===
-+ /usr/bin/make
-ld: error: cannot find -lreadline
-";
-
-    #[test]
-    fn classification_firing_emits_suggestion_with_regex_capture() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) =
-            classification_fixture(&tmp, LINK_FAILURE_LOG);
-        let _rid = seed_curated_classification_rule(
-            &runner.journal,
-            "link-error-generic-l",
-            r#"{"verdict":"fail_link","log_scope":"build","match_kind":"regex","pattern":"cannot find -l(?P<lib>\\S+)"}"#,
-            r#"{"emit_suggestion":{"name_template":"${lib}","detail":"linker missing -l${lib}","confidence":"medium"}}"#,
-        );
-
-        let sugs = runner
-            .try_emit_classification_suggestions(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailLink,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap();
-        assert_eq!(sugs.len(), 1);
-        let s = runner.journal.get_suggestion(&sugs[0]).unwrap().unwrap();
-        assert_eq!(s.name, "readline");
-        assert_eq!(s.detail, "linker missing -lreadline");
-        assert_eq!(s.confidence, SuggestionConfidence::Medium);
-        assert_eq!(s.source_attempt_id.as_ref(), Some(&attempt_id));
-        assert!(s.derived_from_rule_id.is_some());
-    }
-
-    #[test]
-    fn classification_firing_skips_mutation_rules() {
-        // A curated MUTATION rule with a matching condition must
-        // not fire as a classification (no suggestion emitted).
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) =
-            classification_fixture(&tmp, LINK_FAILURE_LOG);
-        let id = runner
-            .journal
-            .insert_rule(&crate::rows::NewKnowledgeRule {
-                slug: "mut-rule".into(),
-                description: "".into(),
-                condition: r#"{"verdict":"fail_link","log_match":"cannot find"}"#.into(),
-                mutation: r#"{"add_build_deps":["readline"]}"#.into(),
-                budget_class: None,
-                kind: Some(RuleKind::Mutation),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        runner.journal.promote_rule(&id, "tui").unwrap();
-        let sugs = runner
-            .try_emit_classification_suggestions(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailLink,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap();
-        assert!(sugs.is_empty());
-    }
-
-    #[test]
-    fn classification_firing_respects_log_scope() {
-        // The rule scopes to "configure" but the failure text
-        // appears in "build". No match.
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) =
-            classification_fixture(&tmp, LINK_FAILURE_LOG);
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "wrong-scope",
-            r#"{"verdict":"fail_link","log_scope":"configure","pattern":"cannot find -lreadline"}"#,
-            r#"{"emit_suggestion":{"name_template":"readline"}}"#,
-        );
-        let sugs = runner
-            .try_emit_classification_suggestions(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailLink,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap();
-        assert!(sugs.is_empty());
-    }
-
-    #[test]
-    fn classification_firing_dedupes_already_pending_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) =
-            classification_fixture(&tmp, LINK_FAILURE_LOG);
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "link-readline",
-            r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
-            r#"{"emit_suggestion":{"name_template":"readline"}}"#,
-        );
-        // Pre-emit a pending suggestion for "readline".
-        runner
-            .journal
-            .insert_suggestion(&NewSeedSuggestion {
-                name: "readline".into(),
-                detail: "manually filed".into(),
-                source_kind: SuggestionSource::Operator,
-                source_attempt_id: None,
-                confidence: SuggestionConfidence::High,
-                version: None,
-                closure_id: Some(target.closure_id.clone()),
-                derived_from_rule_id: None,
-            })
-            .unwrap();
-        let sugs = runner
-            .try_emit_classification_suggestions(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailLink,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap();
-        assert!(sugs.is_empty(), "dedupe should block; got {sugs:?}");
-    }
-
-    #[test]
-    fn classification_firing_dedupes_against_existing_target_in_closure() {
-        // The autobuilder's classifier hint is a build_dep request,
-        // not a request for a new seed: if `name` is already a
-        // target in this closure (the registry knows about it), the
-        // rule-driven add_build_deps path is the right place to fix
-        // the consumer recipe -- emitting a seed suggestion would
-        // just clutter the operator's review queue. Real-world
-        // example: a procps-ng attempt scraping "ncurses support
-        // missing" while ncurses is already a built seed in
-        // stage-dev (caught via the suggestion `ncurses` filed
-        // 2026-05-28 in the dev registry).
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) =
-            classification_fixture(&tmp, LINK_FAILURE_LOG);
-        // The classifier wants to suggest "readline"; pretend
-        // readline is already a target in the same closure.
-        runner
-            .journal
-            .insert_target(&crate::rows::NewTarget {
-                closure_id: target.closure_id.clone(),
-                name: "readline".into(),
-                upstream: "u".into(),
-                topo_rank: 0,
-                recipe_path: Some("/abs".into()),
-            })
-            .unwrap();
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "link-readline",
-            r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
-            r#"{"emit_suggestion":{"name_template":"readline"}}"#,
-        );
-        let sugs = runner
-            .try_emit_classification_suggestions(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailLink,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap();
-        assert!(
-            sugs.is_empty(),
-            "existing target in closure should block suggestion; got {sugs:?}",
-        );
-    }
-
-    #[test]
-    fn classification_firing_dedupes_against_accepted_suggestion() {
-        // Accepted-but-target-not-yet-materialised window: the
-        // operator approved a seed but the closure expander hasn't
-        // inserted the target row yet. The classifier must not
-        // re-emit the same name.
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) =
-            classification_fixture(&tmp, LINK_FAILURE_LOG);
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "link-readline-2",
-            r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
-            r#"{"emit_suggestion":{"name_template":"readline"}}"#,
-        );
-        let sid = runner
-            .journal
-            .insert_suggestion(&NewSeedSuggestion {
-                name: "readline".into(),
-                detail: "earlier emission".into(),
-                source_kind: SuggestionSource::AttemptDep,
-                source_attempt_id: None,
-                confidence: SuggestionConfidence::High,
-                version: None,
-                closure_id: Some(target.closure_id.clone()),
-                derived_from_rule_id: None,
-            })
-            .unwrap();
-        runner.journal.accept_suggestion(&sid, "auke", None).unwrap();
-        let sugs = runner
-            .try_emit_classification_suggestions(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailLink,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap();
-        assert!(
-            sugs.is_empty(),
-            "accepted suggestion should still dedupe; got {sugs:?}",
-        );
-    }
-
-    #[test]
-    fn classification_firing_reemits_when_pending_name_is_in_another_closure() {
-        // The dedupe gate is per-closure: a pending "readline" in some
-        // *other* closure must not suppress emitting "readline" for the
-        // closure this attempt belongs to. Each closure expands its own
-        // deps independently.
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) =
-            classification_fixture(&tmp, LINK_FAILURE_LOG);
-        let other = runner
-            .journal
-            .insert_closure(&crate::rows::NewClosure {
-                name: "other".into(),
-                spec_path: "".into(),
-            })
-            .unwrap();
-        runner
-            .journal
-            .insert_suggestion(&NewSeedSuggestion {
-                name: "readline".into(),
-                detail: "pending in a different closure".into(),
-                source_kind: SuggestionSource::Operator,
-                source_attempt_id: None,
-                confidence: SuggestionConfidence::High,
-                version: None,
-                closure_id: Some(other),
-                derived_from_rule_id: None,
-            })
-            .unwrap();
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "link-readline-x",
-            r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
-            r#"{"emit_suggestion":{"name_template":"readline"}}"#,
-        );
-        let sugs = runner
-            .try_emit_classification_suggestions(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailLink,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap();
-        assert_eq!(sugs.len(), 1, "should emit despite other-closure pending");
-    }
-
-    #[test]
-    fn classification_firing_ignores_malformed_rule() {
-        // Bad condition JSON + bad emit JSON: the runner must
-        // soldier on, not panic, not error.
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) =
-            classification_fixture(&tmp, LINK_FAILURE_LOG);
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "bad-cond",
-            "this is not json",
-            r#"{"emit_suggestion":{"name_template":"x"}}"#,
-        );
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "bad-emit",
-            r#"{"verdict":"fail_link","pattern":"cannot find"}"#,
-            "also not json",
-        );
-        let sugs = runner
-            .try_emit_classification_suggestions(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailLink,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap();
-        assert!(sugs.is_empty());
-    }
-
-    // ---- patch-hint firing ----
-
-    const REPRO_AR_LOG: &str = "\
-=== phase: configure ===
-+ /abs/configure --prefix=/usr
-=== phase: build ===
-+ /usr/bin/make
-ar cru libbz2.a blocksort.o huffman.o
-";
-
-    #[test]
-    fn patch_hint_firing_opens_block_with_templated_summary() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) = classification_fixture(&tmp, REPRO_AR_LOG);
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "repro-ar",
-            r#"{"verdict":"fail_repro","log_scope":"build","match_kind":"regex","pattern":"(?P<ar>\\b[\\w-]*ar) (?P<flags>[a-zA-CE-Z]*c[a-zA-CE-Z]*) "}"#,
-            r#"{"emit_patch_hint":{"summary":"'${ar}' uses '${flags}' without D","detail":"patch the Makefile; flags ${flags} -> D${flags}"}}"#,
-        );
-        let block_id = runner
-            .try_emit_patch_hint(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailRepro,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap()
-            .expect("patch-hint rule should fire");
-        let b = runner.journal.get_block(&block_id).unwrap().unwrap();
-        assert_eq!(b.kind, BlockKind::PatchHint);
-        assert_eq!(b.summary, "'ar' uses 'cru' without D");
-        assert_eq!(b.detail, "patch the Makefile; flags cru -> Dcru");
-        assert_eq!(b.target_id.as_ref(), Some(&target.id));
-    }
-
-    #[test]
-    fn patch_hint_firing_skips_emit_suggestion_rules() {
-        // A classification rule with an emit_suggestion body must not
-        // open a patch-hint block.
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) = classification_fixture(&tmp, REPRO_AR_LOG);
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "sugg-only",
-            r#"{"verdict":"fail_repro","log_scope":"build","pattern":"ar cru"}"#,
-            r#"{"emit_suggestion":{"name_template":"x"}}"#,
-        );
-        let got = runner
-            .try_emit_patch_hint(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailRepro,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap();
-        assert!(got.is_none());
-    }
-
-    const REPRO_AR_PATTERN: &str = r#"{"verdict":"fail_repro","log_scope":"build","match_kind":"regex","pattern":"(?P<ar>\\b[\\w-]*ar) (?P<flags>[a-zA-CE-Z]*c[a-zA-CE-Z]*) "}"#;
-
-    #[test]
-    fn patch_hint_firing_records_neutral_application() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) = classification_fixture(&tmp, REPRO_AR_LOG);
-        let rid = seed_curated_classification_rule(
-            &runner.journal,
-            "repro-ar",
-            REPRO_AR_PATTERN,
-            r#"{"emit_patch_hint":{"summary":"ar ${flags}"}}"#,
-        );
-        let _ = runner
-            .try_emit_patch_hint(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailRepro,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap()
-            .expect("patch-hint rule should fire");
-        // The firing is recorded as a neutral application so the rule
-        // is scored like any other -- a mild -0.25 until resolved.
-        assert_eq!(runner.journal.count_neutral_applications(&rid).unwrap(), 1);
-    }
-
-    #[test]
-    fn abandon_patch_hint_block_scores_rule_harmful() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) = classification_fixture(&tmp, REPRO_AR_LOG);
-        let rid = seed_curated_classification_rule(
-            &runner.journal,
-            "repro-ar",
-            REPRO_AR_PATTERN,
-            r#"{"emit_patch_hint":{"summary":"ar ${flags}"}}"#,
-        );
-        let block_id = runner
-            .try_emit_patch_hint(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailRepro,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap()
-            .unwrap();
-        let _ = &target; // target now blocked on the patch-hint
-        let ctx = crate::decision::DecisionCtx {
-            journal: &runner.journal,
-            pid_path: None,
-            data_dirs: None,
-            registry_set: crate::config::RegistrySet::default(),
-            scratch_stage_repo_root: None,
-            topology: None,
-            malware_journal_dir: None,
-            commit_as: None,
-        };
-        crate::decision::resolve_block(
-            &ctx,
-            &block_id,
-            crate::decision::BlockInstruction::Abandon {
-                reason: "flags already include D; non-determinism is elsewhere".into(),
-            },
-            "test",
-        )
-        .unwrap();
-        let r = runner.journal.get_rule(&rid).unwrap().unwrap();
-        assert_eq!(r.failures, 1, "abandon should score the patch-hint rule harmful");
-        assert_eq!(r.successes, 0);
-        // The neutral application is settled, not dangling.
-        assert_eq!(runner.journal.count_neutral_applications(&rid).unwrap(), 0);
-    }
-
-    #[test]
-    fn patch_hint_firing_ignores_malformed_rule() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (runner, target, attempt_id) = classification_fixture(&tmp, REPRO_AR_LOG);
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "bad-hint-cond",
-            "not json",
-            r#"{"emit_patch_hint":{"summary":"x"}}"#,
-        );
-        let got = runner
-            .try_emit_patch_hint(
-                &target,
-                &attempt_id,
-                AttemptVerdict::FailRepro,
-                Some("see log"),
-                Some(tmp.path().join("attempt.log").to_str().unwrap()),
-            )
-            .unwrap();
-        assert!(got.is_none());
     }
 
     // ---- concurrency harness ----
@@ -9190,411 +5319,5 @@ ar cru libbz2.a blocksort.o huffman.o
 
         EXIT.store(true, Ordering::SeqCst);
         handle.join().unwrap();
-    }
-
-    // ---- stale-block sweep for satisfied deps ----
-    //
-    // Drive `sweep_stale_blocks_against` directly so the tests
-    // don't have to spin up a full Runner + dispatcher stub. The
-    // sweep takes the journal, the DataDirs (for candidate-dir
-    // writes), and the on-disk stage_repo_root.
-
-    fn stale_block_fixture(
-        tmp: &tempfile::TempDir,
-    ) -> (Journal, DataDirs, ClosureId, PathBuf, PathBuf) {
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
-        let closure_id = journal
-            .insert_closure(&crate::rows::NewClosure {
-                name: "stage1".into(),
-                spec_path: "".into(),
-            })
-            .unwrap();
-        // Pre-create a stage-repo with empty pkgs/ -- tests sprout
-        // packages by mkdir-ing under pkgs/<name>/.
-        let stage_root = tmp.path().join("stage-dev");
-        std::fs::create_dir_all(stage_root.join("pkgs")).unwrap();
-        // The candidate recipe lives under the designer data dir's
-        // own recipe area so candidate-cloning has somewhere to land.
-        let recipe_dir = tmp.path().join("recipes").join("bar");
-        std::fs::create_dir_all(recipe_dir.join("patches")).unwrap();
-        std::fs::write(
-            recipe_dir.join("recipe.toml"),
-            &format!(
-                r#"[recipe]
-name = "bar"
-version = "1.0"
-release = 1
-description = "bar"
-license_hint = "MIT"
-
-[[source]]
-name = "main"
-url = "https://example.invalid/bar.tar.gz"
-sha256 = "{}"
-
-[build_deps]
-needed = []
-host_only = []
-"#,
-                "a".repeat(64),
-            ),
-        )
-        .unwrap();
-        (journal, dirs, closure_id, recipe_dir, stage_root)
-    }
-
-    fn seed_blocked_with_hint_at_recipe(
-        j: &Journal,
-        c: &ClosureId,
-        recipe_path: &Path,
-        hint_name: &str,
-    ) -> (TargetId, BlockId) {
-        let t = j
-            .insert_target(&crate::rows::NewTarget {
-                closure_id: c.clone(),
-                name: "bar".into(),
-                upstream: "u".into(),
-                topo_rank: 0,
-                recipe_path: Some(recipe_path.display().to_string()),
-            })
-            .unwrap();
-        let a = j
-            .insert_attempt(&NewAttempt {
-                target_id: t.clone(),
-                parent_id: None,
-                recipe_path: recipe_path.display().to_string(),
-                mutation: "{}".into(),
-                rule_id: None,
-                budget_class: None,
-            })
-            .unwrap();
-        j.attempt_finish(
-            &a,
-            AttemptVerdict::FailCompile,
-            Some("see log"),
-            Some("/tmp/x.log"),
-        )
-        .unwrap();
-        j.insert_suggestion(&NewSeedSuggestion {
-            name: hint_name.into(),
-            detail: format!("missing {hint_name}"),
-            source_kind: crate::model::SuggestionSource::AttemptDep,
-            source_attempt_id: Some(a.clone()),
-            confidence: SuggestionConfidence::High,
-            version: None,
-            closure_id: None,
-            derived_from_rule_id: None,
-        })
-        .unwrap();
-        let b = j
-            .open_block(&NewBlock {
-                target_id: Some(t.clone()),
-                closure_id: None,
-                kind: BlockKind::NovelFailure,
-                summary: "scratch build of bar failed".into(),
-                detail: "...".into(),
-                attempts_ladder: format!("[\"{}\"]", a.as_str()),
-                waiting_for_target_id: None,
-            })
-            .unwrap();
-        (t, b)
-    }
-
-    #[test]
-    fn sweep_no_stage_repo_root_returns_empty() {
-        // Manifest-driven suggestions skip on the same condition;
-        // the sweep must match for consistency.
-        let tmp = tempdir().unwrap();
-        let (journal, dirs, c, recipe, _stage_root) = stale_block_fixture(&tmp);
-        let _ = seed_blocked_with_hint_at_recipe(&journal, &c, &recipe, "foo");
-        let records = sweep_stale_blocks_against(&journal, &dirs, None).unwrap();
-        assert!(records.is_empty());
-    }
-
-    #[test]
-    fn sweep_hint_not_in_registry_skips_target() {
-        let tmp = tempdir().unwrap();
-        let (journal, dirs, c, recipe, stage_root) = stale_block_fixture(&tmp);
-        let _ = seed_blocked_with_hint_at_recipe(&journal, &c, &recipe, "foo");
-        // foo is NOT in stage-dev/pkgs/.
-        let records =
-            sweep_stale_blocks_against(&journal, &dirs, Some(stage_root.to_str().unwrap()))
-                .unwrap();
-        assert!(records.is_empty());
-    }
-
-    #[test]
-    fn sweep_hint_in_registry_unblocks_target_and_adds_dep() {
-        // The rinse/repeat win: bar fails because foo.h is missing,
-        // foo lands in stage-dev, sweep notices, adds foo to bar's
-        // build_deps, returns bar to pending, resolves the block.
-        let tmp = tempdir().unwrap();
-        let (journal, dirs, c, recipe, stage_root) = stale_block_fixture(&tmp);
-        let (tid, bid) = seed_blocked_with_hint_at_recipe(&journal, &c, &recipe, "foo");
-        std::fs::create_dir_all(stage_root.join("pkgs").join("foo")).unwrap();
-
-        let records =
-            sweep_stale_blocks_against(&journal, &dirs, Some(stage_root.to_str().unwrap()))
-                .unwrap();
-        assert_eq!(records.len(), 1);
-        let rec = &records[0];
-        assert_eq!(rec.target_id, tid);
-        assert_eq!(rec.block_id, bid);
-        assert_eq!(rec.applied_dep_names, vec!["foo".to_string()]);
-
-        let target_after = journal.get_target(&tid).unwrap().unwrap();
-        assert_eq!(target_after.state, TargetState::Pending);
-        assert!(target_after.blocked_on.is_none());
-        assert_eq!(
-            target_after.recipe_path.as_deref(),
-            Some(rec.new_recipe_path.as_str())
-        );
-
-        let block_after = journal.get_block(&bid).unwrap().unwrap();
-        assert_eq!(block_after.state, crate::model::BlockState::Resolved);
-        assert_eq!(block_after.resolved_by.as_deref(), Some("sweep"));
-        assert!(
-            block_after
-                .resolution
-                .as_deref()
-                .unwrap()
-                .contains("stale-block sweep"),
-        );
-
-        let new_recipe = std::fs::read_to_string(
-            std::path::Path::new(&rec.new_recipe_path).join("recipe.toml"),
-        )
-        .unwrap();
-        assert!(new_recipe.contains("\"foo\""), "got: {new_recipe}");
-    }
-
-    #[test]
-    fn sweep_skips_dep_already_in_recipe_build_deps() {
-        // Anti-loop guard: if foo was added in some earlier pass
-        // (operator, prior sweep, rule mutation) and the build
-        // still failed, the sweep must NOT redundantly retry --
-        // the dep is wired but the failure has a different cause.
-        let tmp = tempdir().unwrap();
-        let (journal, dirs, c, recipe, stage_root) = stale_block_fixture(&tmp);
-        // Pre-load the recipe's build_deps with foo so the sweep
-        // sees the dep is already present.
-        std::fs::write(
-            recipe.join("recipe.toml"),
-            r#"[recipe]
-name = "bar"
-version = "1.0"
-release = 1
-description = "bar"
-
-[build_deps]
-needed = ["foo"]
-host_only = []
-"#,
-        )
-        .unwrap();
-        let _ = seed_blocked_with_hint_at_recipe(&journal, &c, &recipe, "foo");
-        std::fs::create_dir_all(stage_root.join("pkgs").join("foo")).unwrap();
-        let records =
-            sweep_stale_blocks_against(&journal, &dirs, Some(stage_root.to_str().unwrap()))
-                .unwrap();
-        assert!(records.is_empty(), "got {records:?}");
-    }
-
-    #[test]
-    fn sweep_applies_only_satisfied_subset_of_multi_hint_target() {
-        // bar's failure named foo + qux; only foo lands in
-        // stage-dev. Sweep adds foo, leaves qux for a later pass.
-        let tmp = tempdir().unwrap();
-        let (journal, dirs, c, recipe, stage_root) = stale_block_fixture(&tmp);
-        let (tid, _bid) = seed_blocked_with_hint_at_recipe(&journal, &c, &recipe, "foo");
-        // Attach a second pending hint (qux) to the same attempt.
-        let last_attempt: AttemptId = journal
-            .conn()
-            .query_row(
-                "SELECT id FROM attempts WHERE target_id = ?1 ORDER BY created_at DESC LIMIT 1",
-                rusqlite::params![&tid],
-                |row| row.get(0),
-            )
-            .unwrap();
-        journal
-            .insert_suggestion(&NewSeedSuggestion {
-                name: "qux".into(),
-                detail: "missing qux".into(),
-                source_kind: crate::model::SuggestionSource::AttemptDep,
-                source_attempt_id: Some(last_attempt),
-                confidence: SuggestionConfidence::High,
-                version: None,
-                closure_id: None,
-                derived_from_rule_id: None,
-            })
-            .unwrap();
-        std::fs::create_dir_all(stage_root.join("pkgs").join("foo")).unwrap();
-        let records =
-            sweep_stale_blocks_against(&journal, &dirs, Some(stage_root.to_str().unwrap()))
-                .unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].applied_dep_names, vec!["foo".to_string()]);
-    }
-
-    // ---- PASS-path patch-hint ----
-    //
-    // A curated classification rule with verdict=pass and an
-    // emit_patch_hint body must block a build that passed the
-    // dispatcher's compile + repro gates but produced
-    // semantically-wrong output (e.g. an FHS UsrMerge violation
-    // where libs land at /lib64 instead of /usr/lib64). The
-    // proposal must NOT be filed: the build result isn't ship-able
-    // even though no individual phase failed.
-
-    #[test]
-    fn pass_path_patch_hint_blocks_proposal_when_rule_matches() {
-        let tmp = tempdir().unwrap();
-        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        // Real log file the rule's regex can read.
-        let log_path = tmp.path().join("attempt.log");
-        std::fs::write(
-            &log_path,
-            "=== phase: install ===\nmkdir -p -m 0755 /build/staging/make/lib64\n",
-        )
-        .unwrap();
-        let job_with_log = format!(
-            r#"{{"id":"01KJB000000000000000000000","run_id":"01KAB000000000000000000000",
-                  "recipe":"m4","state":"succeeded","artifacts":[],
-                  "log_path":"{}"}}"#,
-            log_path.display(),
-        );
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&job_with_log),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "non-usr-merge-install-path",
-            r#"{"verdict":"pass","log_scope":"install","match_kind":"regex","pattern":"staging/[a-z]+/(?:lib(?:32|64|exec)?|s?bin)\\b"}"#,
-            r#"{"emit_patch_hint":{"summary":"non-/usr install","detail":"recipe needs FHS fix"}}"#,
-        );
-        let step = runner.run_once().unwrap();
-        let (target_id, block_id) = match step {
-            Step::Failed { target_id, block_id } => (target_id, block_id),
-            other => panic!("expected Failed (patch_hint), got {other:?}"),
-        };
-        // Target should NOT be Proposed -- the patch_hint pre-empts.
-        let target = runner.journal.get_target(&target_id).unwrap().unwrap();
-        assert_eq!(target.state, crate::model::TargetState::Blocked);
-        let block = runner.journal.get_block(&block_id).unwrap().unwrap();
-        assert_eq!(block.kind, BlockKind::PatchHint);
-        assert_eq!(block.summary, "non-/usr install");
-        // No proposal row should exist for this target.
-        let n: i64 = runner
-            .journal
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM proposals WHERE target_id = ?1",
-                rusqlite::params![&target_id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(n, 0, "no proposal should be filed when patch_hint fires on pass");
-    }
-
-    #[test]
-    fn pass_path_with_non_matching_classification_rule_still_proposes() {
-        // Sanity check: a verdict=pass classification rule whose
-        // pattern doesn't match this attempt must not interfere
-        // with proposal-filing.
-        let tmp = tempdir().unwrap();
-        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let log_path = tmp.path().join("attempt.log");
-        std::fs::write(
-            &log_path,
-            "=== phase: install ===\ninstall -m 0644 foo /build/staging/make/usr/lib64/foo\n",
-        )
-        .unwrap();
-        let job_with_log = format!(
-            r#"{{"id":"01KJB000000000000000000000","run_id":"01KAB000000000000000000000",
-                  "recipe":"m4","state":"succeeded","artifacts":[],
-                  "log_path":"{}"}}"#,
-            log_path.display(),
-        );
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&job_with_log),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "non-usr-merge-install-path",
-            r#"{"verdict":"pass","log_scope":"install","match_kind":"regex","pattern":"staging/[a-z]+/(?:lib(?:32|64|exec)?|s?bin)\\b"}"#,
-            r#"{"emit_patch_hint":{"summary":"x","detail":"y"}}"#,
-        );
-        match runner.run_once().unwrap() {
-            Step::Proposed { .. } => {}
-            other => panic!("expected Proposed (rule shouldn't match /usr/lib64), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn pass_path_usrmerge_hint_exempts_filesystem() {
-        let tmp = tempdir().unwrap();
-        let spec_path = write_spec(
-            tmp.path(),
-            "stage1-core",
-            r#"
-[closure]
-name = "stage1-core"
-[[seeds]]
-name         = "filesystem"
-upstream     = "https://example.invalid/filesystem.tar.xz"
-recipe_path  = "/abs/path/to/filesystem-recipe"
-"#,
-        );
-        let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let socket = tmp.path().join("d.sock");
-        let log_path = tmp.path().join("attempt.log");
-        std::fs::write(
-            &log_path,
-            "=== phase: install ===\nln -s usr/bin    /build/staging/make/bin\nln -s usr/lib    /build/staging/make/lib64\n",
-        )
-        .unwrap();
-        let job_with_log = format!(
-            r#"{{"id":"01KJB000000000000000000000","run_id":"01KAB000000000000000000000",
-                  "recipe":"filesystem","state":"succeeded","artifacts":[],
-                  "log_path":"{}"}}"#,
-            log_path.display(),
-        );
-        let _ = stub(
-            socket.clone(),
-            vec![
-                accepted_with(&sample_run("01KAB000000000000000000000")),
-                ok_with(&sample_job("running")),
-                ok_with(&job_with_log),
-            ],
-        );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        let _ = seed_curated_classification_rule(
-            &runner.journal,
-            "non-usr-merge-install-path",
-            r#"{"verdict":"pass","log_scope":"install","match_kind":"regex","pattern":"staging/[a-z]+/(?:lib(?:32|64|exec)?|s?bin)\\b"}"#,
-            r#"{"emit_patch_hint":{"summary":"non-/usr install","detail":"recipe needs FHS fix"}}"#,
-        );
-        match runner.run_once().unwrap() {
-            Step::Proposed { .. } => {}
-            other => panic!("expected Proposed (filesystem is exempt), got {other:?}"),
-        }
     }
 }

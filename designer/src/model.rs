@@ -74,8 +74,8 @@ string_enum!(
         Operator       = "operator",
         /// An upstream-watcher routine version-bump candidate.
         UpstreamWatcher = "upstream-watcher",
-        /// Designer's own autonomous dep-expansion (an accepted seed
-        /// suggestion or closure-expand).
+        /// Designer's own autonomous dep-expansion. Kept for historical
+        /// rows written by the retired seed-suggestion accept path.
         Converger      = "converger",
         /// A cve-watcher-driven bump: this recipe is exposed to a
         /// published vulnerability with a known upstream fix. The
@@ -232,141 +232,12 @@ string_enum!(
         /// fetches + verifies + writes a stub recipe and points the
         /// target at it.
         UpstreamUrlMissing   = "upstream_url_missing",
-        /// A curated mutation rule fired but produced a recipe
-        /// byte-identical to the one that just failed -- the
-        /// mutation is a no-op for this recipe, so retrying it
-        /// would loop forever. The fix is not expressible as the
-        /// rule's mutation; an operator must author it.
+        /// Retired with the knowledge rules (migration 0027); no
+        /// producer remains. Kept so historical rows still parse.
         MutationNoProgress   = "mutation_no_progress",
-        /// A curated classification rule with an `emit_patch_hint`
-        /// body matched the failed attempt. The block's `summary`
-        /// and `detail` carry the diagnosis + remedy templated from
-        /// the rule's match captures, pointing the Claude session
-        /// straight at the source/Makefile fix (typically a patch
-        /// under `patches/`) and bypassing the usual troubleshooting.
-        /// Resolved with `Retry` once the patch is in place.
+        /// Retired with the knowledge rules (migration 0027); no
+        /// producer remains. Kept so historical rows still parse.
         PatchHint            = "patch_hint",
-    }
-);
-
-string_enum!(
-    /// `knowledge_rules.state` -- rule promotion lifecycle.
-    RuleState {
-        Candidate = "candidate",
-        Curated   = "curated",
-        Retired   = "retired",
-    }
-);
-
-string_enum!(
-    /// `knowledge_rules.kind` -- what the rule does on a match.
-    ///
-    /// - `Mutation` (default for back-compat): the runner applies
-    ///   the rule's mutation body to the recipe and dispatches a
-    ///   fresh attempt autonomously.
-    /// - `Classification`: the rule's emission body produces one
-    ///   `seed_suggestion` row linked back to the firing rule.
-    ///   The suggestion then flows through the existing
-    ///   review/promote loop. Used for novel patterns where the
-    ///   operator wants explicit confirmation before the rule
-    ///   acts on the recipe.
-    ///
-    /// Promotion to autonomous firing happens when an operator
-    /// graduates a curated classification rule to `Mutation` via
-    /// the `rule_graduate` MCP tool.
-    RuleKind {
-        Mutation       = "mutation",
-        Classification = "classification",
-    }
-);
-
-string_enum!(
-    /// `rule_applications.outcome` -- whether the rule helped.
-    RuleApplicationOutcome {
-        Helped  = "helped",
-        Neutral = "neutral",
-        Harmful = "harmful",
-    }
-);
-
-string_enum!(
-    /// `seed_suggestions.state` -- review lifecycle.
-    SuggestionState {
-        Pending   = "pending",
-        Accepted  = "accepted",
-        Rejected  = "rejected",
-        Snoozed   = "snoozed",
-    }
-);
-
-string_enum!(
-    /// `seed_suggestions.source_kind` -- how designer (or the
-    /// operator) discovered this suggestion. See
-    /// `docs/components/designer.md` "Seed suggestions" for the
-    /// confidence semantics of each source.
-    SuggestionSource {
-        /// Operator typed `designer add-seed`. HIGH by definition.
-        Operator             = "operator",
-        /// Parsed from a successful build's manifest [deps.requires]
-        /// or .pc Requires:. HIGH.
-        AttemptDep           = "attempt_dep",
-        /// AC_CHECK_LIB / find_package(... OPTIONAL) / --with-X
-        /// surfaced in the build log. LOW.
-        AttemptOptional      = "attempt_optional",
-        /// build_deps declared in an accepted recipe.toml that
-        /// aren't yet seeded. HIGH.
-        ClosureExpand        = "closure_expand",
-        /// pkg-config or other mocked build-tool intercept caught
-        /// the build asking for it. HIGH (when intercepts land).
-        InterceptPkgconfig   = "intercept_pkgconfig",
-        /// HREFs/links chased from upstream metadata. LOW.
-        UpstreamLink         = "upstream_link",
-        /// upstream-watcher noticed a new release of an already-known
-        /// package; the suggestion's `version` column carries the new
-        /// version string. HIGH.
-        UpstreamBump         = "upstream_bump",
-    }
-);
-
-string_enum!(
-    /// Confidence band attached to a suggestion. Drives the
-    /// auto-accept policy: HIGH may auto-accept into the scratchpad
-    /// closure, LOW waits for operator review.
-    SuggestionConfidence {
-        High   = "high",
-        Medium = "medium",
-        Low    = "low",
-    }
-);
-
-string_enum!(
-    /// `curation_rules.kind` -- which side of the curation gate a
-    /// rule sits on. Only `Deny` is accepted in v0; the column
-    /// exists for future extensibility (e.g. operator-curated
-    /// allow-lists).
-    CurationRuleKind {
-        Deny = "deny",
-    }
-);
-
-string_enum!(
-    /// `curation_rules.match_type` -- how the literal `pattern`
-    /// column matches a candidate suggestion name. No regex by
-    /// design (see docs/components/designer.md "Curation rules").
-    CurationMatchType {
-        Exact     = "exact",
-        Prefix    = "prefix",
-        Substring = "substring",
-    }
-);
-
-string_enum!(
-    /// `curation_rules.state` -- whether a rule is in force.
-    /// Retirement stops future applications but does not
-    /// un-reject prior matches.
-    CurationRuleState {
-        Active  = "active",
-        Retired = "retired",
     }
 );
 
@@ -418,11 +289,8 @@ mod tests {
             ("resolved", |s| BlockState::from_str(s).is_ok()),
             ("novel_failure", |s| BlockKind::from_str(s).is_ok()),
             ("budget_exhausted", |s| BlockKind::from_str(s).is_ok()),
-            ("candidate", |s| RuleState::from_str(s).is_ok()),
-            ("curated", |s| RuleState::from_str(s).is_ok()),
-            ("mutation", |s| RuleKind::from_str(s).is_ok()),
-            ("classification", |s| RuleKind::from_str(s).is_ok()),
-            ("helped", |s| RuleApplicationOutcome::from_str(s).is_ok()),
+            ("patch_hint", |s| BlockKind::from_str(s).is_ok()),
+            ("mutation_no_progress", |s| BlockKind::from_str(s).is_ok()),
             ("attached", |s| LicenseScanStatus::from_str(s).is_ok()),
             ("auto", |s| LicenseScanStatus::from_str(s).is_ok()),
             ("needs_review", |s| LicenseScanStatus::from_str(s).is_ok()),
@@ -439,8 +307,6 @@ mod tests {
         assert!(TargetState::from_str("done").is_err());
         assert!(AttemptVerdict::from_str("ok").is_err());
         assert!(BlockState::from_str("closed").is_err());
-        assert!(RuleState::from_str("draft").is_err());
-        assert!(RuleKind::from_str("unknown").is_err());
     }
 
     #[test]

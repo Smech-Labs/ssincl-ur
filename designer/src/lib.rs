@@ -28,7 +28,6 @@ pub mod config;
 pub mod decision;
 pub mod dispatcher;
 pub mod error;
-pub mod flow;
 pub mod http;
 pub mod id;
 pub mod journal;
@@ -49,18 +48,14 @@ pub mod recipe_lint;
 pub mod reconcile;
 pub mod rust_lock;
 pub mod rows;
-pub mod rule_bundle;
 pub mod runner;
-pub mod seed_corpus;
 pub mod source_scan;
 pub mod wake;
 
 pub use closure::{ClosureHeader, ClosureSeed, ClosureSpec, load_to_journal};
 pub use config::{Config, ExploreBudget, RegistryRoot, RegistrySet, TokenSource};
-pub use rows::{NewSeedSuggestion, SeedSuggestion};
 pub use dispatcher::{DispatcherClient, is_terminal};
-pub use flow::{AcceptOutcome, apply_accept};
-pub use promote::{PromoteOutcome, RebuildRequest, promote_proposal, resolve_registry_for_proposal};
+pub use promote::{PromoteOutcome, promote_proposal, resolve_registry_for_proposal};
 pub use proposal_diff::{AttemptDiff, DiffRoots, build_attempt_diff, build_proposal_diff};
 pub use reconcile::{
     ReconcileOutcome, reconcile_and_log, reconcile_registry_set, reconcile_registry_with_targets,
@@ -71,29 +66,20 @@ pub use recipe_gen::{
     FetchAndWriteOutcome, FetchSpec, StubRecipe, VerifyMode, fetch_and_write_stub,
     parse_name_version_from_url, redo_from_recipe, write_stub,
 };
-pub use rule_bundle::{
-    ExportOptions, ImportOptions, ImportOutcome, RuleBundle, SNAPSHOT_FILE, build_bundle,
-    default_bundle_dir, export_rules, import_dir, import_rules,
-};
 pub use license_bundle::{
-    LicenseExportOptions, LicenseImportOutcome, LicenseScanBundle, LicenseScanEntry,
-    build_license_bundle, export_license_scans, import_license_dir, import_license_scans,
+    BundleMeta, LicenseExportOptions, LicenseImportOutcome, LicenseScanBundle, LicenseScanEntry,
+    build_license_bundle, default_bundle_dir, export_license_scans, import_license_dir,
+    import_license_scans,
 };
-pub use seed_corpus::{BUNDLED_CORPUS, SeedOutcome, seed_classification_corpus};
 pub use runner::{LoopParams, RunSummary, Runner, Step};
 pub use error::Error;
-pub use id::{
-    AttemptId, BlockId, ClosureId, CurationRuleId, ProposalId, RuleApplicationId, RuleId,
-    SuggestionId, TargetId,
-};
+pub use id::{AttemptId, BlockId, ClosureId, ProposalId, TargetId};
 pub use journal::{Journal, SCHEMA_SQL, SCHEMA_VERSION};
 pub use layout::{DataDirs, init_data_dir};
 pub use model::{
-    AttemptVerdict, BlockKind, BlockState, ClosureState, CurationMatchType, CurationRuleKind,
-    CurationRuleState, ProposalState, RuleApplicationOutcome, RuleKind, RuleState,
-    SuggestionConfidence, SuggestionSource, SuggestionState, TargetState,
+    AttemptVerdict, BlockKind, BlockState, ClosureState, ProposalState, TargetState,
 };
 pub use rows::{
-    Attempt, Block, Closure, CurationRule, KnowledgeRule, NewAttempt, NewBlock, NewClosure,
-    NewCurationRule, NewKnowledgeRule, NewProposal, NewTarget, Proposal, Target,
+    Attempt, Block, Closure, NewAttempt, NewBlock, NewClosure, NewProposal, NewTarget, Proposal,
+    Target,
 };

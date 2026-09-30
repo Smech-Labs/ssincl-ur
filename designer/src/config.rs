@@ -21,11 +21,8 @@ pub struct Config {
     /// configures.
     pub scratch_stage_repo: String,
 
-    /// On-disk root of `scratch_stage_repo`. When set, the runner
-    /// scans each successful build's published `pkg-meta` files for
-    /// `[deps.requires]` entries and seeds a ClosureExpand suggestion
-    /// per unique transitive-dep name. Absent means the manifest-
-    /// driven suggestion path is disabled (build still proceeds).
+    /// On-disk root of `scratch_stage_repo`. designer-api reads
+    /// scratch-published `pkg-meta` from it for proposal diffs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scratch_stage_repo_root: Option<String>,
 
@@ -43,21 +40,6 @@ pub struct Config {
     /// Per-attempt budget knobs by failure class. See
     /// `docs/components/designer.md` for the meaning of each.
     pub explore_budget: ExploreBudget,
-
-    /// When the runner auto-retires curated rules whose failure
-    /// counter has outpaced their success counter. Defaults are
-    /// deliberately conservative so a rule needs both *some*
-    /// firings AND a clear-loss ratio before designer pulls the
-    /// trigger.
-    #[serde(default)]
-    pub rule_retirement: RuleRetirement,
-
-    /// Probation / maturity policy: how a freshly-authored rule
-    /// fires on probation and matures by score, plus the budget
-    /// guardrail that bounds an unproven rule's compute. See
-    /// [`RuleLifecycle`].
-    #[serde(default)]
-    pub rule_lifecycle: RuleLifecycle,
 
     /// Root of the canonical recipe registry the TUI / MCP
     /// approve flow promotes winning candidates into. Must contain
@@ -373,12 +355,9 @@ impl RegistrySet {
     }
 
     /// The canonical recipe root of the closure's own target registry (the
-    /// default when `None`). The suggestion-noise filter and the closure-pin
-    /// resolver use this as the target-registry root; floor layers are folded in
-    /// separately from the dispatcher topology, not from a designer-local
-    /// consume graph. A dep provided only by a floor layer is available on disk
-    /// but not registered here, which at worst emits a redundant, human-reviewed
-    /// suggestion.
+    /// default when `None`). The closure-pin resolver uses this as the
+    /// target-registry root; floor layers are folded in separately from the
+    /// dispatcher topology, not from a designer-local consume graph.
     pub fn recipe_root_for(&self, closure_registry: Option<&str>) -> Option<&Path> {
         self.name_for(closure_registry).and_then(|n| self.root_by_name(n))
     }
@@ -394,180 +373,11 @@ pub enum TokenSource {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExploreBudget {
     pub default: u32,
-    pub known_pattern: u32,
-    pub known_pattern_2x: u32,
-    pub expensive_build: u32,
 }
 
 impl Default for ExploreBudget {
     fn default() -> Self {
-        Self {
-            default: 20,
-            known_pattern: 3,
-            known_pattern_2x: 6,
-            expensive_build: 10,
-        }
-    }
-}
-
-/// All budget class strings recognized by [`ExploreBudget::cap_for`].
-/// The journal stores knowledge_rules.budget_class as TEXT; this
-/// allowlist gates inserts so we can't accumulate typos that would
-/// silently fall back to `default`.
-pub const BUDGET_CLASSES: &[&str] =
-    &["default", "known_pattern", "known_pattern_2x", "expensive_build"];
-
-impl ExploreBudget {
-    /// Look up the per-class cap by string name. Unknown classes
-    /// fall back to `default` -- this is a safety net for journals
-    /// that survived a schema-rule-validation regression, not the
-    /// happy path; callers should validate at write time via
-    /// [`is_known_budget_class`].
-    pub fn cap_for(&self, class: &str) -> u32 {
-        match class {
-            "known_pattern" => self.known_pattern,
-            "known_pattern_2x" => self.known_pattern_2x,
-            "expensive_build" => self.expensive_build,
-            _ => self.default,
-        }
-    }
-}
-
-/// True if `class` is one of the four recognized budget classes.
-pub fn is_known_budget_class(class: &str) -> bool {
-    BUDGET_CLASSES.contains(&class)
-}
-
-/// Auto-retirement policy for curated knowledge rules.
-///
-/// A curated rule is considered "underperforming" and retired
-/// when BOTH:
-/// - it has fired at least `min_evaluations` times (i.e.
-///   `successes + failures >= min_evaluations`), AND
-/// - `failures > failure_ratio * successes`.
-///
-/// The minimum-evaluations gate keeps single-sample noise from
-/// retiring a fresh rule; the ratio gate makes the policy
-/// scale-invariant (10F/2S behaves the same as 100F/20S).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct RuleRetirement {
-    pub min_evaluations: u32,
-    pub failure_ratio: f64,
-}
-
-impl Default for RuleRetirement {
-    fn default() -> Self {
-        Self {
-            min_evaluations: 5,
-            failure_ratio: 2.0,
-        }
-    }
-}
-
-impl Eq for RuleRetirement {}
-
-impl RuleRetirement {
-    /// True if a rule with these counters should be auto-retired
-    /// per this policy.
-    pub fn should_retire(&self, successes: i64, failures: i64) -> bool {
-        if successes < 0 || failures < 0 {
-            return false; // defensive; counters are NOT NULL i64
-        }
-        let total = (successes as i128) + (failures as i128);
-        if total < self.min_evaluations as i128 {
-            return false;
-        }
-        (failures as f64) > self.failure_ratio * (successes as f64)
-    }
-}
-
-/// Score weights for the three rule-application outcomes. A rule's
-/// lifecycle score is `helped*HELPED + neutral*NEUTRAL +
-/// harmful*HARMFUL`. See docs/design/classification-rules.md
-/// "Scoring".
-pub const SCORE_HELPED: f64 = 1.0;
-pub const SCORE_NEUTRAL: f64 = -0.25;
-pub const SCORE_HARMFUL: f64 = -1.0;
-
-/// Probation / maturity policy for knowledge rules.
-///
-/// Rules fire from birth on probation (`state = candidate`) and
-/// mature (`state = curated`) automatically once their weighted
-/// score reaches `maturity_score`. While probationary, a mutation
-/// rule's effective budget class is clamped so an unproven rule
-/// never drives an `expensive_build` retry, and at most
-/// `probation_max_inflight` targets are driven by probationary
-/// rules at once. Full model: docs/design/classification-rules.md
-/// "Rule lifecycle".
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct RuleLifecycle {
-    pub maturity_score: f64,
-    /// Budget classes a probationary mutation rule may spend. A
-    /// rule declaring a costlier class is clamped down to the
-    /// costliest class in this set (never up).
-    pub probation_budget_classes: Vec<String>,
-    pub probation_max_inflight: u32,
-}
-
-impl Default for RuleLifecycle {
-    fn default() -> Self {
-        Self {
-            maturity_score: 3.0,
-            probation_budget_classes: vec![
-                "known_pattern".to_string(),
-                "known_pattern_2x".to_string(),
-            ],
-            probation_max_inflight: 1,
-        }
-    }
-}
-
-impl Eq for RuleLifecycle {}
-
-/// Cost ordering of the budget classes, cheapest first. Mirrors the
-/// caps in [`ExploreBudget`] (known_pattern 3 < known_pattern_2x 6 <
-/// expensive_build 10 < default 20) without needing the live caps.
-fn budget_class_rank(class: &str) -> u8 {
-    match class {
-        "known_pattern" => 0,
-        "known_pattern_2x" => 1,
-        "expensive_build" => 2,
-        _ => 3, // "default" and any unknown
-    }
-}
-
-impl RuleLifecycle {
-    /// Weighted lifecycle score from the three outcome counts.
-    pub fn score(&self, helped: i64, neutral: i64, harmful: i64) -> f64 {
-        helped as f64 * SCORE_HELPED
-            + neutral as f64 * SCORE_NEUTRAL
-            + harmful as f64 * SCORE_HARMFUL
-    }
-
-    /// True if a probationary rule with these counts has earned
-    /// maturity.
-    pub fn is_mature(&self, helped: i64, neutral: i64, harmful: i64) -> bool {
-        self.score(helped, neutral, harmful) >= self.maturity_score
-    }
-
-    /// Effective budget class for a probationary rule declaring
-    /// `declared`: keep it if it is no costlier than the costliest
-    /// allowed probation class, else clamp down to that ceiling.
-    /// Empty `probation_budget_classes` means no clamp (returns
-    /// `declared` unchanged) -- an explicit operator opt-out.
-    pub fn clamp_budget_class(&self, declared: &str) -> String {
-        let Some(ceiling) = self
-            .probation_budget_classes
-            .iter()
-            .max_by_key(|c| budget_class_rank(c))
-        else {
-            return declared.to_string();
-        };
-        if budget_class_rank(declared) <= budget_class_rank(ceiling) {
-            declared.to_string()
-        } else {
-            ceiling.clone()
-        }
+        Self { default: 20 }
     }
 }
 
@@ -746,8 +556,6 @@ impl Config {
             },
             max_parallel_targets: 4,
             explore_budget: ExploreBudget::default(),
-            rule_retirement: RuleRetirement::default(),
-            rule_lifecycle: RuleLifecycle::default(),
         }
     }
 
@@ -839,12 +647,9 @@ dispatcher_socket = "@API_SOCKET@"
 # from this stage repo into the registry.
 scratch_stage_repo = "Dev"
 
-# Optional on-disk root of `scratch_stage_repo`. When set, the
-# runner scans each successful build's published `pkg-meta`
-# files and seeds ClosureExpand suggestions for the deps it
-# finds. Leave commented out to disable manifest-driven
-# suggestion emission. Typical value: same dispatcher tree,
-# e.g. @REPO_DEV@
+# Optional on-disk root of `scratch_stage_repo`. designer-api
+# reads scratch-published pkg-meta from it for proposal diffs.
+# Typical value: same dispatcher tree, e.g. @REPO_DEV@
 # scratch_stage_repo_root = "@REPO_DEV@"
 
 # Root of the canonical recipe registry the TUI / MCP approve
@@ -917,60 +722,12 @@ max_parallel_targets = 4
 kind = "file"
 path = "@DESIGNER_TOKEN@"
 
-# --- per-class attempt budgets ------------------------------
+# --- attempt budget -----------------------------------------
 #
-# When a curated knowledge rule fires on a failed attempt, the
-# next attempt is tagged with that rule's `budget_class`. Once
-# attempts_in_class >= cap, designer opens a BudgetExhausted
-# block on the target.
-#
-#   default            -- operator-provided recipe, no rule fired
-#   known_pattern      -- rule says "I know this fix"
-#   known_pattern_2x   -- slightly less-known patterns
-#   expensive_build    -- long builds; few tries each
-#
+# Once a target has used `default` attempts, designer opens a
+# BudgetExhausted block on it.
 [explore_budget]
-default          = 20
-known_pattern    = 3
-known_pattern_2x = 6
-expensive_build  = 10
-
-# --- auto-retirement of curated rules -----------------------
-#
-# After each attempt verdict, designer refines the prior
-# rule_application's outcome to `helped` / `harmful` and
-# bumps `knowledge_rules.successes` / `.failures`. The
-# auto-retire pass runs once per `run_once` iteration and
-# retires curated rules that have fired at least
-# `min_evaluations` times AND have `failures > failure_ratio
-# * successes`. The strict-gt is intentional: a borderline
-# rule gets one more firing before being retired.
-[rule_retirement]
-min_evaluations = 5
-failure_ratio   = 2.0
-
-# --- rule probation / maturity ------------------------------
-#
-# A freshly-authored rule fires from birth, on probation
-# (state=candidate), and matures (state=curated) automatically
-# once its weighted score reaches `maturity_score`. Score weights
-# are helped +1.0, neutral/no-op -0.25, harmful -1.0 (so
-# maturity_score = 3.0 is roughly three clean fixes, net). There
-# is no manual approval gate; `rule_promote` survives only as an
-# optional fast-track. Full model: docs/design/classification-rules.md.
-#
-# Guardrail: while probationary, a mutation rule's effective budget
-# class is clamped down to the costliest class listed in
-# `probation_budget_classes` (it never drives an expensive_build /
-# default retry while unproven), and at most
-# `probation_max_inflight` targets are driven by probationary rules
-# at once -- bounding the compute a wrong rule can spend before
-# auto-retirement culls it. An empty `probation_budget_classes`
-# disables the clamp (opt-out).
-[rule_lifecycle]
-maturity_score           = 3.0
-probation_budget_classes = ["known_pattern", "known_pattern_2x"]
-probation_max_inflight   = 1
+default = 20
 
 # --- promotion commits --------------------------------------
 #
@@ -1437,82 +1194,6 @@ mod tests {
         assert!(t.contains("OUTSIDE"), "template lost the external-path warning");
         assert!(t.contains("dispatcher_socket"));
         assert!(t.contains("dispatcher_token"));
-    }
-
-    #[test]
-    fn rule_retirement_policy_respects_min_evaluations() {
-        let p = RuleRetirement {
-            min_evaluations: 5,
-            failure_ratio: 2.0,
-        };
-        // Below the evaluation floor -> keep regardless of ratio.
-        assert!(!p.should_retire(0, 4));
-        assert!(!p.should_retire(1, 3));
-        // At the floor + ratio not breached -> keep.
-        assert!(!p.should_retire(3, 2));   // 2/3 < 2 * 3
-        // At the floor + ratio breached -> retire.
-        assert!(p.should_retire(1, 4));    // 4 > 2 * 1
-        assert!(p.should_retire(0, 5));    // 5 > 2 * 0
-        // Scale invariance.
-        assert!(p.should_retire(10, 25));  // 25 > 2 * 10
-        assert!(!p.should_retire(10, 20)); // 20 = 2 * 10 (strict gt)
-    }
-
-    #[test]
-    fn rule_retirement_round_trips_through_toml() {
-        let cfg = Config::default_for_init();
-        let s = cfg.to_toml();
-        let back: Config = toml::from_str(&s).unwrap();
-        assert_eq!(back.rule_retirement, cfg.rule_retirement);
-    }
-
-    #[test]
-    fn lifecycle_score_uses_the_documented_weights() {
-        let l = RuleLifecycle::default();
-        // helped +1, neutral -0.25, harmful -1.
-        assert_eq!(l.score(3, 0, 0), 3.0);
-        assert_eq!(l.score(0, 4, 0), -1.0);
-        assert_eq!(l.score(0, 0, 2), -2.0);
-        assert_eq!(l.score(4, 2, 1), 4.0 - 0.5 - 1.0);
-    }
-
-    #[test]
-    fn lifecycle_matures_at_threshold() {
-        let l = RuleLifecycle::default(); // maturity_score 3.0
-        assert!(!l.is_mature(2, 0, 0)); // 2.0 < 3.0
-        assert!(l.is_mature(3, 0, 0)); // 3.0 >= 3.0
-        // A neutral firing in the mix pushes maturity out by one.
-        assert!(!l.is_mature(3, 1, 0)); // 2.75 < 3.0
-        assert!(l.is_mature(4, 1, 0)); // 3.75 >= 3.0
-    }
-
-    #[test]
-    fn probation_clamps_costlier_classes_to_the_ceiling() {
-        let l = RuleLifecycle::default(); // [known_pattern, known_pattern_2x]
-        // Within the allowed set -> unchanged.
-        assert_eq!(l.clamp_budget_class("known_pattern"), "known_pattern");
-        assert_eq!(l.clamp_budget_class("known_pattern_2x"), "known_pattern_2x");
-        // Costlier than the ceiling (known_pattern_2x) -> clamped down.
-        assert_eq!(l.clamp_budget_class("expensive_build"), "known_pattern_2x");
-        assert_eq!(l.clamp_budget_class("default"), "known_pattern_2x");
-    }
-
-    #[test]
-    fn empty_probation_classes_disables_the_clamp() {
-        let l = RuleLifecycle {
-            maturity_score: 3.0,
-            probation_budget_classes: vec![],
-            probation_max_inflight: 1,
-        };
-        assert_eq!(l.clamp_budget_class("default"), "default");
-    }
-
-    #[test]
-    fn rule_lifecycle_round_trips_through_toml() {
-        let cfg = Config::default_for_init();
-        let s = cfg.to_toml();
-        let back: Config = toml::from_str(&s).unwrap();
-        assert_eq!(back.rule_lifecycle, cfg.rule_lifecycle);
     }
 
     #[test]

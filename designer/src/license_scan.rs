@@ -949,7 +949,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: candidate_dir.to_string_lossy().into_owned(),
                 mutation: "seed".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();

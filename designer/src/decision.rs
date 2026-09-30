@@ -19,23 +19,18 @@ use std::path::{Path, PathBuf};
 
 use crate::config::RegistrySet;
 use crate::error::Error;
-use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId, TargetId};
+use crate::id::{BlockId, ProposalId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
-use crate::model::{
-    BlockKind, ProposalState, RuleApplicationOutcome, RuleKind, RuleState, TargetState,
-};
-use crate::rows::{
-    Block, CurationRule, KnowledgeRule, NewCurationRule, NewKnowledgeRule, NewTestVerdict, Proposal,
-    SeedSuggestion, Target, TestVerdict,
-};
+use crate::model::{ProposalState, TargetState};
+use crate::rows::{Block, NewTestVerdict, Proposal, Target, TestVerdict};
 use crate::wake;
 
 /// The decision-relevant subset of an adapter context: a journal
 /// handle, the optional designer pidfile to wake on a successful
-/// write, an optional [`DataDirs`] for verbs that materialize files
-/// (suggestion accept), and the canonical recipe root for the
-/// promote-on-approve ceremony.
+/// write, an optional [`DataDirs`] for verbs that touch the closure
+/// store, and the canonical recipe root for the promote-on-approve
+/// ceremony.
 pub struct DecisionCtx<'a> {
     pub journal: &'a Journal,
     pub pid_path: Option<PathBuf>,
@@ -1175,19 +1170,11 @@ pub enum BlockInstruction {
     Abandon {
         reason: String,
     },
-    ProposeRule {
-        slug: String,
-        description: String,
-        condition: String,
-        mutation: String,
-        budget_class: Option<String>,
-    },
 }
 
 pub struct BlockResolveOutcome {
     pub block: Block,
     pub target_snapshot: Option<Target>,
-    pub proposed_rule_id: Option<RuleId>,
     pub designer_woken: bool,
 }
 
@@ -1197,7 +1184,6 @@ pub fn resolve_block(
     instruction: BlockInstruction,
     actor: &str,
 ) -> Result<BlockResolveOutcome, DecisionError> {
-    let mut proposed_rule_id = None;
     let block = match instruction {
         BlockInstruction::Retry => ctx.journal.resolve_block(id, actor, "retry")?,
         BlockInstruction::TryMutation { mutation } => {
@@ -1205,57 +1191,7 @@ pub fn resolve_block(
             ctx.journal.resolve_block(id, actor, &resolution)?
         }
         BlockInstruction::Abandon { reason } => {
-            let block = ctx.journal.abandon_target_for_block(id, actor, &reason)?;
-            // Abandoning a patch_hint block scores its emitting rule
-            // harmful: the diagnosis didn't lead anywhere. (A Retry
-            // instead leaves the neutral rule_application for the
-            // next attempt's verdict to refine -- pass -> helped,
-            // fail -> harmful.) The target is parked while blocked,
-            // so its only unsettled application is the one the hint
-            // recorded when it fired.
-            if block.kind == BlockKind::PatchHint {
-                if let Some(tid) = block.target_id.as_ref() {
-                    if let Some((app_id, rule_id, _parent_log_path)) =
-                        ctx.journal.find_unsettled_rule_application_for_target(tid)?
-                    {
-                        let _ = ctx.journal.refine_rule_application(
-                            &app_id,
-                            &rule_id,
-                            RuleApplicationOutcome::Harmful,
-                        );
-                    }
-                }
-            }
-            block
-        }
-        BlockInstruction::ProposeRule {
-            slug,
-            description,
-            condition,
-            mutation,
-            budget_class,
-        } => {
-            // Record a candidate rule for future review AND apply its
-            // mutation now so the immediate benefit isn't lost. Same
-            // target side effect as try_mutation.
-            let new_rule_id = ctx
-                .journal
-                .insert_rule(&NewKnowledgeRule {
-                    slug: slug.clone(),
-                    description,
-                    condition,
-                    mutation: mutation.clone(),
-                    budget_class,
-                    kind: None,
-                    derived_from_block_id: Some(id.clone()),
-                })
-                .map_err(|e| DecisionError::Internal(format!("insert candidate rule: {e}")))?;
-            proposed_rule_id = Some(new_rule_id.clone());
-            let resolution = format!(
-                "propose_rule: candidate {} ({slug:?}) -- mutation {mutation}",
-                new_rule_id.as_str(),
-            );
-            ctx.journal.resolve_block(id, actor, &resolution)?
+            ctx.journal.abandon_target_for_block(id, actor, &reason)?
         }
     };
     let target_snapshot = match &block.target_id {
@@ -1266,217 +1202,6 @@ pub fn resolve_block(
     Ok(BlockResolveOutcome {
         block,
         target_snapshot,
-        proposed_rule_id,
-        designer_woken,
-    })
-}
-
-pub struct SuggestionAcceptOutcome {
-    pub accept: crate::flow::AcceptOutcome,
-    pub designer_woken: bool,
-}
-
-pub fn accept_suggestion(
-    ctx: &DecisionCtx<'_>,
-    id: &SuggestionId,
-    actor: &str,
-    note: Option<&str>,
-    force: bool,
-) -> Result<SuggestionAcceptOutcome, DecisionError> {
-    let accept = crate::flow::apply_accept(ctx.journal, ctx.data_dirs, id, actor, note, force)?;
-    let designer_woken = ctx.wake();
-    Ok(SuggestionAcceptOutcome {
-        accept,
-        designer_woken,
-    })
-}
-
-pub struct SuggestionRejectOutcome {
-    pub suggestion: SeedSuggestion,
-    pub designer_woken: bool,
-}
-
-pub fn reject_suggestion(
-    ctx: &DecisionCtx<'_>,
-    id: &SuggestionId,
-    actor: &str,
-    note: Option<&str>,
-) -> Result<SuggestionRejectOutcome, DecisionError> {
-    let suggestion = ctx.journal.reject_suggestion(id, actor, note)?;
-    let designer_woken = ctx.wake();
-    Ok(SuggestionRejectOutcome {
-        suggestion,
-        designer_woken,
-    })
-}
-
-pub struct RuleOutcome {
-    pub rule: KnowledgeRule,
-    pub designer_woken: bool,
-}
-
-/// Author a candidate rule directly. Validates that the condition is
-/// JSON and the mutation body matches the declared kind, so a typo
-/// lands as an error instead of a rule that never fires. No wake
-/// (a candidate rule is inert until promoted).
-pub fn propose_rule(
-    ctx: &DecisionCtx<'_>,
-    slug: String,
-    description: String,
-    kind: RuleKind,
-    condition: String,
-    mutation: String,
-    budget_class: Option<String>,
-) -> Result<KnowledgeRule, DecisionError> {
-    serde_json::from_str::<serde_json::Value>(&condition)
-        .map_err(|e| DecisionError::BadRequest(format!("condition: parse: {e}")))?;
-    match kind {
-        RuleKind::Classification => {
-            crate::runner::parse_emit_suggestion(&mutation).map_err(|e| {
-                DecisionError::BadRequest(format!("classification mutation body: {e}"))
-            })?;
-        }
-        RuleKind::Mutation => {
-            let deps_ok = crate::runner::parse_rule_mutation_build_deps(&mutation).is_ok();
-            let serial_ok = crate::runner::parse_rule_mutation_set_serial(&mutation).is_ok();
-            let hardening_ok = crate::runner::parse_rule_mutation_set_hardening(&mutation).is_ok();
-            let probe_args_ok = crate::runner::parse_rule_mutation_probe_args(&mutation).is_ok();
-            if !deps_ok && !serial_ok && !hardening_ok && !probe_args_ok {
-                return Err(DecisionError::BadRequest(
-                    "mutation body: unrecognized shape; expected \
-                     {add_build_deps: [...]}, {set_overrides_build_serial: bool}, \
-                     {set_overrides_build_hardening: bool}, \
-                     or {add_probe_args: {<probe>: [...]}}"
-                        .to_string(),
-                ));
-            }
-        }
-    }
-    let id = ctx
-        .journal
-        .insert_rule(&NewKnowledgeRule {
-            slug,
-            description,
-            condition,
-            mutation,
-            budget_class,
-            kind: Some(kind),
-            derived_from_block_id: None,
-        })
-        .map_err(|e| DecisionError::Internal(format!("insert: {e}")))?;
-    ctx.journal
-        .get_rule(&id)?
-        .ok_or_else(|| DecisionError::Internal("rule disappeared between insert and read".into()))
-}
-
-pub fn promote_rule(
-    ctx: &DecisionCtx<'_>,
-    id: &RuleId,
-    actor: &str,
-) -> Result<RuleOutcome, DecisionError> {
-    let rule = ctx.journal.promote_rule(id, actor)?;
-    let designer_woken = ctx.wake();
-    Ok(RuleOutcome {
-        rule,
-        designer_woken,
-    })
-}
-
-pub fn retire_rule(
-    ctx: &DecisionCtx<'_>,
-    id: &RuleId,
-    actor: &str,
-    reason: &str,
-) -> Result<RuleOutcome, DecisionError> {
-    let rule = ctx.journal.retire_rule(id, actor, reason)?;
-    let designer_woken = ctx.wake();
-    Ok(RuleOutcome {
-        rule,
-        designer_woken,
-    })
-}
-
-/// Graduate a curated classification rule into a mutation rule.
-/// Refuses non-classification or non-curated rules and validates the
-/// new mutation body before the journal write.
-pub fn graduate_rule(
-    ctx: &DecisionCtx<'_>,
-    id: &RuleId,
-    actor: &str,
-    new_mutation: &str,
-) -> Result<RuleOutcome, DecisionError> {
-    let row = ctx
-        .journal
-        .get_rule(id)?
-        .ok_or_else(|| DecisionError::NotFound(format!("rule {} not found", id.as_str())))?;
-    if row.kind != RuleKind::Classification {
-        return Err(DecisionError::BadRequest(format!(
-            "rule_graduate refuses non-classification rule {} (kind={})",
-            id.as_str(),
-            row.kind.as_str()
-        )));
-    }
-    if row.state != RuleState::Curated {
-        return Err(DecisionError::BadRequest(format!(
-            "rule_graduate refuses rule {} in state {} (only curated rules graduate)",
-            id.as_str(),
-            row.state.as_str()
-        )));
-    }
-    crate::runner::parse_rule_mutation_build_deps(new_mutation)
-        .map_err(|e| DecisionError::BadRequest(format!("new_mutation body: {e}")))?;
-    ctx.journal
-        .graduate_classification_rule(id, new_mutation, actor)
-        .map_err(|e| DecisionError::Internal(format!("graduate: {e}")))?;
-    let rule = ctx
-        .journal
-        .get_rule(id)?
-        .ok_or_else(|| DecisionError::Internal("rule disappeared between update and read".into()))?;
-    let designer_woken = ctx.wake();
-    Ok(RuleOutcome {
-        rule,
-        designer_woken,
-    })
-}
-
-pub struct CurationAddOutcome {
-    pub rule: CurationRule,
-    pub retroactive_rejected_count: u64,
-    pub designer_woken: bool,
-}
-
-pub fn add_curation_rule(
-    ctx: &DecisionCtx<'_>,
-    new: NewCurationRule,
-) -> Result<CurationAddOutcome, DecisionError> {
-    let (id, retroactive_rejected_count) = ctx.journal.insert_curation_rule(&new)?;
-    let rule = ctx
-        .journal
-        .get_curation_rule(&id)?
-        .ok_or_else(|| DecisionError::Internal("rule disappeared between insert and read".into()))?;
-    let designer_woken = ctx.wake();
-    Ok(CurationAddOutcome {
-        rule,
-        retroactive_rejected_count,
-        designer_woken,
-    })
-}
-
-pub struct CurationRetireOutcome {
-    pub rule: CurationRule,
-    pub designer_woken: bool,
-}
-
-pub fn retire_curation_rule(
-    ctx: &DecisionCtx<'_>,
-    id: &CurationRuleId,
-    actor: &str,
-    note: &str,
-) -> Result<CurationRetireOutcome, DecisionError> {
-    let rule = ctx.journal.retire_curation_rule(id, actor, note)?;
-    let designer_woken = ctx.wake();
-    Ok(CurationRetireOutcome {
-        rule,
         designer_woken,
     })
 }
@@ -1722,7 +1447,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: "p".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -2275,83 +1999,6 @@ mod tests {
             malware_journal_dir: None,
             commit_as: None,
         }
-    }
-
-    fn propose_mutation(
-        j: &Journal,
-        slug: &str,
-        mutation: &str,
-    ) -> Result<KnowledgeRule, DecisionError> {
-        propose_rule(
-            &ctx(j),
-            slug.to_string(),
-            "desc".to_string(),
-            RuleKind::Mutation,
-            "{}".to_string(),
-            mutation.to_string(),
-            None,
-        )
-    }
-
-    #[test]
-    fn propose_rule_accepts_each_recognized_mutation_shape() {
-        let j = journal();
-        assert!(propose_mutation(&j, "r-deps", r#"{"add_build_deps": ["readline"]}"#).is_ok());
-        assert!(propose_mutation(&j, "r-serial", r#"{"set_overrides_build_serial": true}"#).is_ok());
-        assert!(
-            propose_mutation(&j, "r-hard", r#"{"set_overrides_build_hardening": true}"#).is_ok()
-        );
-        assert!(
-            propose_mutation(&j, "r-probe", r#"{"add_probe_args": {"cmake": ["-DX=ON"]}}"#).is_ok()
-        );
-    }
-
-    #[test]
-    fn propose_rule_rejects_an_unrecognized_mutation_shape() {
-        let j = journal();
-        let err = propose_mutation(&j, "r-bad", r#"{"nonsense": 1}"#).unwrap_err();
-        assert!(matches!(err, DecisionError::BadRequest(_)), "{err:?}");
-    }
-
-    #[test]
-    fn graduate_rule_promotes_a_curated_classification_rule_without_waking() {
-        let j = journal();
-        let id = j
-            .insert_rule(&NewKnowledgeRule {
-                slug: "cls".into(),
-                description: "d".into(),
-                condition: "{}".into(),
-                mutation: r#"{"emit_suggestion": {"name_template": "readline"}}"#.into(),
-                budget_class: None,
-                kind: Some(RuleKind::Classification),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        j.promote_rule(&id, "auke").unwrap();
-
-        let out = graduate_rule(&ctx(&j), &id, "auke", r#"{"add_build_deps": ["readline"]}"#)
-            .expect("a curated classification rule graduates");
-        // pid_path is None, so the wake side effect must report not-woken.
-        assert!(!out.designer_woken);
-    }
-
-    #[test]
-    fn graduate_rule_refuses_a_non_curated_rule() {
-        let j = journal();
-        // Inserted rules start as candidates, not curated.
-        let id = j
-            .insert_rule(&NewKnowledgeRule {
-                slug: "cand".into(),
-                description: "d".into(),
-                condition: "{}".into(),
-                mutation: r#"{"emit_suggestion": {"name_template": "x"}}"#.into(),
-                budget_class: None,
-                kind: Some(RuleKind::Classification),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        let res = graduate_rule(&ctx(&j), &id, "auke", r#"{"add_build_deps": ["x"]}"#);
-        assert!(matches!(res, Err(DecisionError::BadRequest(_))));
     }
 
     // ---- test verdicts ----

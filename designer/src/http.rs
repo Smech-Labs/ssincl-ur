@@ -29,11 +29,10 @@ use dispatch_token::verify::{AuthorizationDecision, PasetoVerifier};
 use serde_json::{Value, json};
 
 use crate::decision::{self, DecisionCtx, DecisionError};
-use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId, TargetId};
+use crate::id::{BlockId, ProposalId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 use crate::model::ClosureState;
-use crate::rows::{CurationRule, KnowledgeRule, NewCurationRule};
 
 /// Server state shared across worker threads.
 pub struct ApiState {
@@ -173,21 +172,12 @@ impl ApiState {
         self.journal.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Best-effort dispatcher topology for the registry-stack resolvers (the
-    /// build_dep suggestion filter). `None` -- unconfigured fetcher or an
-    /// unreachable dispatcher -- degrades the stack to the target registry
-    /// alone, which is what these paths did before the floor chain was folded
-    /// back in.
     /// The shared gate-preview cache, recovering from a poisoned lock on the
     /// same terms as [`Self::journal`]. Always taken *after* the journal --
     /// `proposal_gates` and `proposal_decide` are the only holders of both,
     /// and both take them in that order.
     fn gate_cache(&self) -> std::sync::MutexGuard<'_, crate::decision::GatePreviewCache> {
         self.gate_cache.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn topology(&self) -> Option<crate::decision::TopologyView> {
-        self.topology_fetch.as_ref().and_then(|f| f())
     }
 
     fn registries(&self) -> Arc<RegistryView> {
@@ -453,31 +443,6 @@ pub fn handle_request(
                     crate::mcp::tool_attempt_log_tail(ctx.journal, a)
                 });
             }
-            ["designer", "v1", "suggestions"] => {
-                return viewer(json!({ "state": q("state") }), |ctx, a| {
-                    crate::mcp::tool_suggestion_list(ctx.journal, a)
-                });
-            }
-            ["designer", "v1", "rules"] => {
-                return viewer(json!({ "state": q("state") }), |ctx, a| {
-                    crate::mcp::tool_rule_list(ctx.journal, a)
-                });
-            }
-            ["designer", "v1", "rules", id] => {
-                return viewer(json!({ "id": id }), |ctx, a| {
-                    crate::mcp::tool_rule_inspect(ctx.journal, a)
-                });
-            }
-            ["designer", "v1", "curation-rules"] => {
-                return viewer(json!({ "state": q("state") }), |ctx, a| {
-                    crate::mcp::tool_curation_rule_list(ctx.journal, a)
-                });
-            }
-            ["designer", "v1", "curation-rules", id] => {
-                return viewer(json!({ "id": id }), |ctx, a| {
-                    crate::mcp::tool_curation_rule_inspect(ctx.journal, a)
-                });
-            }
             ["designer", "v1", "closure-test-diff"] => {
                 return viewer(
                     json!({ "baseline": q("baseline"), "current": q("current") }),
@@ -596,42 +561,6 @@ pub fn handle_request(
         ("POST", ["targets", id, "revert-accept"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 target_revert_accept(st, claims, id)
-            })
-        }
-        ("POST", ["suggestions", id, "accept"]) => {
-            guarded(state, auth_header, Role::Curator, |claims, st| {
-                suggestion_accept(st, claims, id, &body_json)
-            })
-        }
-        ("POST", ["suggestions", id, "reject"]) => {
-            guarded(state, auth_header, Role::Curator, |claims, st| {
-                suggestion_reject(st, claims, id, &body_json)
-            })
-        }
-        ("POST", ["rules"]) => guarded(state, auth_header, Role::Submitter, |claims, st| {
-            rule_propose(st, claims, &body_json)
-        }),
-        ("POST", ["rules", id, "promote"]) => {
-            guarded(state, auth_header, Role::Admin, |claims, st| {
-                rule_promote(st, claims, id)
-            })
-        }
-        ("POST", ["rules", id, "graduate"]) => {
-            guarded(state, auth_header, Role::Admin, |claims, st| {
-                rule_graduate(st, claims, id, &body_json)
-            })
-        }
-        ("POST", ["rules", id, "retire"]) => {
-            guarded(state, auth_header, Role::Admin, |claims, st| {
-                rule_retire(st, claims, id, &body_json)
-            })
-        }
-        ("POST", ["curation-rules"]) => guarded(state, auth_header, Role::Curator, |claims, st| {
-            curation_rule_add(st, claims, &body_json)
-        }),
-        ("POST", ["curation-rules", id, "retire"]) => {
-            guarded(state, auth_header, Role::Curator, |claims, st| {
-                curation_rule_retire(st, claims, id, &body_json)
             })
         }
         ("POST", ["license-scans", id, "resolve"]) => {
@@ -1071,10 +1000,6 @@ fn closure_flush(state: &ApiState, claims: &TokenClaims, name: &str) -> HttpResp
                 "files_copied": o.files_copied,
                 "registry_updated": o.registry_updated,
                 "commit": o.commit.as_ref().map(|c| c.to_string()),
-                "rebuild_requests": o.rebuild_requests.iter().map(|r| json!({
-                    "suggester_name": r.suggester_name,
-                    "reason": r.reason,
-                })).collect::<Vec<_>>(),
                 "designer_woken": woken,
             }))
         }
@@ -1561,7 +1486,6 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
             "files_copied": pr.files_copied,
             "registry_updated": pr.registry_updated,
             "target_promoted": pr.target_promoted,
-            "rebuild_requests": pr.rebuild_requests.len(),
         });
     }
     HttpResponse::ok(resp)
@@ -1630,36 +1554,11 @@ fn block_resolve(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value)
             Ok(reason) => decision::BlockInstruction::Abandon { reason },
             Err(_) => return HttpResponse::err(400, "instruction 'abandon' requires a `reason` field"),
         },
-        "propose_rule" => {
-            let slug = match req_str(body, "rule_slug") {
-                Ok(s) => s,
-                Err(r) => return r,
-            };
-            let description = match req_str(body, "rule_description") {
-                Ok(s) => s,
-                Err(r) => return r,
-            };
-            let condition = match req_str(body, "rule_condition") {
-                Ok(s) => s,
-                Err(r) => return r,
-            };
-            let mutation = match req_str(body, "rule_mutation") {
-                Ok(s) => s,
-                Err(r) => return r,
-            };
-            decision::BlockInstruction::ProposeRule {
-                slug,
-                description,
-                condition,
-                mutation,
-                budget_class: opt_str(body, "rule_budget_class"),
-            }
-        }
         other => {
             return HttpResponse::err(
                 400,
                 format!(
-                    "instruction must be one of 'retry' / 'try_mutation' / 'abandon' / 'propose_rule'; got {other:?}"
+                    "instruction must be one of 'retry' / 'try_mutation' / 'abandon'; got {other:?}"
                 ),
             );
         }
@@ -1682,218 +1581,8 @@ fn block_resolve(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value)
         "resolved_by": b.resolved_by,
         "resolution": b.resolution,
         "target_snapshot": target_after,
-        "proposed_rule_id": out.proposed_rule_id,
         "designer_woken": out.designer_woken,
     }))
-}
-
-fn suggestion_accept(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
-    let note = opt_str(body, "note");
-    let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
-    let id = SuggestionId::from(id);
-    let journal = state.journal();
-    let out = match decision::accept_suggestion(
-        &state.decision_ctx(&journal),
-        &id,
-        &claims.sub,
-        note.as_deref(),
-        force,
-    ) {
-        Ok(o) => o,
-        Err(e) => return e.into(),
-    };
-    let s = &out.accept.suggestion;
-    let a = &out.accept;
-    HttpResponse::ok(json!({
-        "id": s.id,
-        "state": s.state.as_str(),
-        "name": s.name,
-        "decided_at": s.decided_at,
-        "decided_by": s.decided_by,
-        "decision_note": s.decision_note,
-        "target_mutated_id": a.target_mutated_id,
-        "new_recipe_path": a.new_recipe_path,
-        "new_target_state": a.new_target_state.map(|s| s.as_str()),
-        "mutation_skipped_reason": a.mutation_skipped_reason,
-        "seeded_target_id": a.seeded_target_id,
-        "seed_skipped_reason": a.seed_skipped_reason,
-        "waiting_block_id": a.waiting_block_id,
-        "wait_skipped_reason": a.wait_skipped_reason,
-        "designer_woken": out.designer_woken,
-    }))
-}
-
-fn suggestion_reject(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
-    let note = opt_str(body, "note");
-    let id = SuggestionId::from(id);
-    let journal = state.journal();
-    let out = match decision::reject_suggestion(
-        &state.decision_ctx(&journal),
-        &id,
-        &claims.sub,
-        note.as_deref(),
-    ) {
-        Ok(o) => o,
-        Err(e) => return e.into(),
-    };
-    let s = &out.suggestion;
-    HttpResponse::ok(json!({
-        "id": s.id,
-        "state": s.state.as_str(),
-        "name": s.name,
-        "decided_at": s.decided_at,
-        "decided_by": s.decided_by,
-        "decision_note": s.decision_note,
-        "designer_woken": out.designer_woken,
-    }))
-}
-
-fn rule_propose(state: &ApiState, _claims: &TokenClaims, body: &Value) -> HttpResponse {
-    let slug = match req_str(body, "slug") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let description = match req_str(body, "description") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let kind_str = match req_str(body, "kind") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let kind = match kind_str.parse::<crate::model::RuleKind>() {
-        Ok(k) => k,
-        Err(msg) => return HttpResponse::err(400, format!("kind: {msg}")),
-    };
-    let condition = match req_str(body, "condition") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let mutation = match req_str(body, "mutation") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let budget_class = opt_str(body, "budget_class");
-    let journal = state.journal();
-    match decision::propose_rule(
-        &state.decision_ctx(&journal),
-        slug,
-        description,
-        kind,
-        condition,
-        mutation,
-        budget_class,
-    ) {
-        Ok(rule) => HttpResponse::ok(json!({ "rule": rule_json(&rule) })),
-        Err(e) => e.into(),
-    }
-}
-
-fn rule_promote(state: &ApiState, claims: &TokenClaims, id: &str) -> HttpResponse {
-    let id = RuleId::from(id);
-    let journal = state.journal();
-    match decision::promote_rule(&state.decision_ctx(&journal), &id, &claims.sub) {
-        Ok(out) => HttpResponse::ok(json!({
-            "rule": rule_json(&out.rule),
-            "designer_woken": out.designer_woken,
-        })),
-        Err(e) => e.into(),
-    }
-}
-
-fn rule_graduate(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
-    let new_mutation = match req_str(body, "new_mutation") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let id = RuleId::from(id);
-    let journal = state.journal();
-    match decision::graduate_rule(&state.decision_ctx(&journal), &id, &claims.sub, &new_mutation) {
-        Ok(out) => HttpResponse::ok(json!({
-            "rule": rule_json(&out.rule),
-            "designer_woken": out.designer_woken,
-        })),
-        Err(e) => e.into(),
-    }
-}
-
-fn rule_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
-    let reason = match req_str(body, "reason") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let id = RuleId::from(id);
-    let journal = state.journal();
-    match decision::retire_rule(&state.decision_ctx(&journal), &id, &claims.sub, &reason) {
-        Ok(out) => HttpResponse::ok(json!({
-            "rule": rule_json(&out.rule),
-            "designer_woken": out.designer_woken,
-        })),
-        Err(e) => e.into(),
-    }
-}
-
-fn curation_rule_add(state: &ApiState, claims: &TokenClaims, body: &Value) -> HttpResponse {
-    let slug = match req_str(body, "slug") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let match_type_str = match req_str(body, "match_type") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let pattern = match req_str(body, "pattern") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let reason = match req_str(body, "reason") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let kind_str = opt_str(body, "kind").unwrap_or_else(|| "deny".into());
-    let match_type = match match_type_str.parse::<crate::model::CurationMatchType>() {
-        Ok(m) => m,
-        Err(msg) => return HttpResponse::err(400, format!("match_type: {msg}")),
-    };
-    let kind = match kind_str.parse::<crate::model::CurationRuleKind>() {
-        Ok(k) => k,
-        Err(msg) => return HttpResponse::err(400, format!("kind: {msg}")),
-    };
-    let journal = state.journal();
-    match decision::add_curation_rule(
-        &state.decision_ctx(&journal),
-        NewCurationRule {
-            slug,
-            kind,
-            match_type,
-            pattern,
-            reason,
-            created_by: claims.sub.clone(),
-        },
-    ) {
-        Ok(out) => HttpResponse::ok(json!({
-            "rule": curation_rule_json(&out.rule),
-            "retroactive_rejected_count": out.retroactive_rejected_count,
-            "designer_woken": out.designer_woken,
-        })),
-        Err(e) => e.into(),
-    }
-}
-
-fn curation_rule_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
-    let note = match req_str(body, "note") {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let id = CurationRuleId::from(id);
-    let journal = state.journal();
-    match decision::retire_curation_rule(&state.decision_ctx(&journal), &id, &claims.sub, &note) {
-        Ok(out) => HttpResponse::ok(json!({
-            "rule": curation_rule_json(&out.rule),
-            "designer_woken": out.designer_woken,
-        })),
-        Err(e) => e.into(),
-    }
 }
 
 /// Every license-scan record, optionally `?status=` filtered.
@@ -1968,45 +1657,6 @@ fn license_scan_json(s: &crate::rows::LicenseScan) -> Value {
         "resolved_by": s.resolved_by,
         "resolved_at": s.resolved_at,
         "license_hint": s.license_hint,
-    })
-}
-
-fn rule_json(r: &KnowledgeRule) -> Value {
-    json!({
-        "id": r.id,
-        "slug": r.slug,
-        "state": r.state.as_str(),
-        "kind": r.kind.as_str(),
-        "description": r.description,
-        "condition": r.condition,
-        "mutation": r.mutation,
-        "budget_class": r.budget_class,
-        "successes": r.successes,
-        "failures": r.failures,
-        "derived_from_block_id": r.derived_from_block_id,
-        "created_at": r.created_at,
-        "promoted_at": r.promoted_at,
-        "promoted_by": r.promoted_by,
-        "retired_at": r.retired_at,
-        "retired_by": r.retired_by,
-        "retire_reason": r.retire_reason,
-    })
-}
-
-fn curation_rule_json(r: &CurationRule) -> Value {
-    json!({
-        "id": r.id,
-        "slug": r.slug,
-        "kind": r.kind.as_str(),
-        "match_type": r.match_type.as_str(),
-        "pattern": r.pattern,
-        "reason": r.reason,
-        "state": r.state.as_str(),
-        "created_at": r.created_at,
-        "created_by": r.created_by,
-        "retired_at": r.retired_at,
-        "retired_by": r.retired_by,
-        "retired_note": r.retired_note,
     })
 }
 
@@ -2426,12 +2076,6 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         }
     }
 
-    let topology = state.topology();
-    let regs = state.registries();
-    let stack = crate::decision::RegistryStack::with_topology(
-        &regs.registry_set,
-        topology.as_ref(),
-    );
     let outcome = match crate::closure::redo_into_closure(
         dirs,
         &journal,
@@ -2442,7 +2086,6 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         true,
         &crate::closure::RedoMeta::default(),
         &crate::model::Attribution::operator(),
-        Some(&stack),
     ) {
         Ok(o) => o,
         Err(crate::error::Error::ConfigInvalid { field, reason }) => {
@@ -2685,12 +2328,6 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
             return HttpResponse::err(500, e.to_string());
         }
     }
-    let topology = state.topology();
-    let regs = state.registries();
-    let stack = crate::decision::RegistryStack::with_topology(
-        &regs.registry_set,
-        topology.as_ref(),
-    );
     let submit = match crate::closure::submit_candidate_into_closure(
         dirs,
         &journal,
@@ -2699,7 +2336,6 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
         &fetched.candidate_dir,
         &url,
         &crate::model::Attribution::operator(),
-        Some(&stack),
     ) {
         Ok(o) => o,
         Err(crate::error::Error::ConfigInvalid { field, reason }) => {
@@ -3044,7 +2680,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: "/no/such/cand".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap()
@@ -3118,20 +2753,6 @@ mod tests {
     }
 
     #[test]
-    fn curator_cannot_promote_rules_only_admin() {
-        let st = state_with(Some("dev"));
-        let tok = token(Role::Curator, "c", Scope::unrestricted());
-        let r = handle_request(
-            &st,
-            "POST",
-            "/designer/v1/rules/RID/promote",
-            Some(&format!("Bearer {tok}")),
-            "",
-        );
-        assert_eq!(r.status, 403);
-    }
-
-    #[test]
     fn out_of_scope_registry_is_403() {
         let st = state_with(Some("release"));
         let tok = token(
@@ -3145,15 +2766,15 @@ mod tests {
         let r = handle_request(
             &st,
             "POST",
-            "/designer/v1/suggestions/SID/reject",
+            "/designer/v1/targets/TID/abandon",
             Some(&format!("Bearer {tok}")),
-            "{}",
+            r#"{"reason":"x"}"#,
         );
         assert_eq!(r.status, 403);
     }
 
     #[test]
-    fn curator_reject_of_missing_suggestion_passes_authz_then_journal_errors() {
+    fn curator_abandon_of_missing_target_passes_authz_then_journal_errors() {
         // Authz must succeed (curator, in scope); the failure comes
         // from the journal not finding the row -- proving the gate
         // let the request through to the decision core.
@@ -3162,9 +2783,9 @@ mod tests {
         let r = handle_request(
             &st,
             "POST",
-            "/designer/v1/suggestions/01JZZZZZZZZZZZZZZZZZZZZZZZ/reject",
+            "/designer/v1/targets/01JZZZZZZZZZZZZZZZZZZZZZZZ/abandon",
             Some(&format!("Bearer {tok}")),
-            "{}",
+            r#"{"reason":"x"}"#,
         );
         assert_ne!(r.status, 401);
         assert_ne!(r.status, 403);
@@ -3351,7 +2972,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: "p".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -3784,7 +3404,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: cand_dir,
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -4440,7 +4059,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: cand_dir,
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -5011,9 +4629,6 @@ mod tests {
         "/designer/v1/closures",
         "/designer/v1/proposals",
         "/designer/v1/blocks",
-        "/designer/v1/suggestions",
-        "/designer/v1/rules",
-        "/designer/v1/curation-rules",
     ];
 
     #[test]
@@ -5044,8 +4659,6 @@ mod tests {
             "/designer/v1/targets/nope",
             "/designer/v1/attempts/nope",
             "/designer/v1/attempts/nope/log",
-            "/designer/v1/rules/nope",
-            "/designer/v1/curation-rules/nope",
         ];
         for path in items {
             assert_eq!(
@@ -5151,7 +4764,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: "p".into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -5587,14 +5199,10 @@ mod tests {
             ("/designer/v1/closures/mine/stage-mode", json!({ "enabled": false })),
             ("/designer/v1/closures/mine/flush", json!({})),
             ("/designer/v1/closures/mine/revert-staged", json!({})),
-            ("/designer/v1/suggestions/s/accept", json!({})),
-            ("/designer/v1/suggestions/s/reject", json!({})),
             ("/designer/v1/targets/t/abandon", json!({ "reason": "x" })),
             ("/designer/v1/targets/t/revert-accept", json!({})),
             ("/designer/v1/test-verdicts/t/decide", json!({})),
-            ("/designer/v1/curation-rules", json!({})),
             ("/designer/v1/license-scans/l/resolve", json!({})),
-            ("/designer/v1/rules/r/promote", json!({})),
         ] {
             assert_eq!(sub_post(&st, path, "agent", body).status, 403, "{path}");
         }
@@ -5627,7 +5235,6 @@ mod tests {
                     parent_id: None,
                     recipe_path: "/abs".into(),
                     mutation: "{}".into(),
-                    rule_id: None,
                     budget_class: None,
                 })
                 .unwrap();

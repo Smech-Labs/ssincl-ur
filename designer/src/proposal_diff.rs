@@ -6,9 +6,8 @@
 //! and reads published `pkg-meta` from the stage repo
 //! (`scratch_stage_repo_root`), so it can answer, for any attempt:
 //!
-//! - **provenance** -- which closure, what authored it (the knowledge
-//!   rule + mutation behind the winning attempt, or `seed` / `manual`),
-//!   the full root-to-leaf mutation chain;
+//! - **provenance** -- which closure, what authored it (`seed` /
+//!   `manual`), the full root-to-leaf mutation chain;
 //! - **destination** -- the registry + stage repo it would land in;
 //! - **classification** -- `new` (no canonical recipe yet) vs `update`;
 //! - **recipe diff** -- per recipe-component file: added / removed /
@@ -99,10 +98,8 @@ pub struct Provenance {
 
 #[derive(Debug, Serialize)]
 pub struct Author {
-    /// `"rule"` | `"seed"` | `"manual"`.
+    /// `"seed"` | `"manual"`.
     pub kind: &'static str,
-    pub rule_id: Option<String>,
-    pub rule_slug: Option<String>,
     /// The winning attempt's full mutation JSON.
     pub mutation: String,
 }
@@ -118,7 +115,6 @@ pub struct Destination {
 pub struct ChainStep {
     pub attempt_id: AttemptId,
     pub parent_id: Option<AttemptId>,
-    pub rule_slug: Option<String>,
     pub verdict: Option<String>,
     pub job_id: Option<String>,
     pub mutation: String,
@@ -276,16 +272,7 @@ pub fn build_attempt_diff(
         .position(|a| a.id == attempt.id)
         .map(|i| i + 1)
         .unwrap_or(0);
-    let rule_slug = match attempt.rule_id.as_ref() {
-        Some(rid) => journal
-            .get_rule(rid)
-            .map_err(|e| format!("sqlite: {e}"))?
-            .map(|r| r.slug),
-        None => None,
-    };
-    let author_kind = if attempt.rule_id.is_some() {
-        "rule"
-    } else if attempt.parent_id.is_none() {
+    let author_kind = if attempt.parent_id.is_none() {
         "seed"
     } else {
         "manual"
@@ -295,8 +282,6 @@ pub fn build_attempt_diff(
         closure_name: closure_name.clone(),
         author: Author {
             kind: author_kind,
-            rule_id: attempt.rule_id.as_ref().map(|r| r.to_string()),
-            rule_slug,
             mutation: attempt.mutation.clone(),
         },
         attempt_ordinal: ordinal,
@@ -398,18 +383,10 @@ fn build_chain(journal: &Journal, attempt: &crate::rows::Attempt) -> Result<Vec<
     let mut cur = Some(attempt.clone());
     let mut guard = 0;
     while let Some(a) = cur {
-        let rule_slug = match a.rule_id.as_ref() {
-            Some(rid) => journal
-                .get_rule(rid)
-                .map_err(|e| format!("sqlite: {e}"))?
-                .map(|r| r.slug),
-            None => None,
-        };
         let parent = a.parent_id.clone();
         steps.push(ChainStep {
             attempt_id: a.id.clone(),
             parent_id: a.parent_id.clone(),
-            rule_slug,
             verdict: a.verdict.map(|v| v.as_str().to_string()),
             job_id: a.job_id.clone(),
             mutation: a.mutation.clone(),
@@ -1091,7 +1068,6 @@ mod tests {
             parent_id: None,
             recipe_path: recipe_path.to_str().unwrap().into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         })
         .unwrap()
@@ -1196,7 +1172,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: cand.to_str().unwrap().into(),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -1206,7 +1181,6 @@ mod tests {
                 parent_id: Some(root.clone()),
                 recipe_path: cand.to_str().unwrap().into(),
                 mutation: "{\"add_build_deps\":[\"gzip\"]}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();

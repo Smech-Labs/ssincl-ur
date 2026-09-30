@@ -13,7 +13,7 @@
 //! Single-statement write methods rely on autocommit mode; compound
 //! writes that touch more than one row (`open_block`, `resolve_block`,
 //! `abandon_target_for_block`, `advance_target_state`,
-//! `decide_proposal`, `decide_suggestion`, `insert_curation_rule`)
+//! `decide_proposal`)
 //! wrap their statements in an explicit `unchecked_transaction` +
 //! `commit` so a crash mid-write cannot leave the journal
 //! half-updated. The connection's WAL configuration makes both
@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -62,6 +62,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (24, include_str!("../migrations/0024_promotion_commits.sql")),
     (25, include_str!("../migrations/0025_license_scan_hint.sql")),
     (26, include_str!("../migrations/0026_closure_created_by.sql")),
+    (27, include_str!("../migrations/0027_drop_rules_and_suggestions.sql")),
 ];
 
 /// Per-connection settings. `0001` carries the same lines for a
@@ -1318,74 +1319,7 @@ impl Journal {
         }
     }
 
-    // ---- seed_suggestions ----
-
-    /// Insert a new seed suggestion, consulting active curation
-    /// rules first. If any active deny-rule matches the candidate
-    /// `name`, the row lands as `state=rejected` with `decided_by`
-    /// encoding the matching rule's slug and `decision_note`
-    /// carrying the rule's reason. Otherwise it lands as
-    /// `state=pending`, the historical behavior.
-    pub fn insert_suggestion(&self, new: &NewSeedSuggestion) -> Result<SuggestionId, Error> {
-        let id = SuggestionId::new();
-        let now = now_rfc3339();
-        let auto_rejection = self.find_first_curation_match(&new.name)?;
-        let (state, decided_by, decision_note) = match auto_rejection.as_ref() {
-            Some(rule) => (
-                SuggestionState::Rejected,
-                Some(format!("auto-curation:{}", rule.slug)),
-                Some(rule.reason.clone()),
-            ),
-            None => (SuggestionState::Pending, None, None),
-        };
-        let decided_at: Option<&str> = if auto_rejection.is_some() {
-            Some(now.as_str())
-        } else {
-            None
-        };
-        self.conn.execute(
-            "INSERT INTO seed_suggestions \
-                (id, name, detail, source_kind, source_attempt_id, \
-                 confidence, state, version, closure_id, derived_from_rule_id, \
-                 created_at, decided_at, decided_by, decision_note) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-            params![
-                &id,
-                &new.name,
-                &new.detail,
-                new.source_kind.as_str(),
-                new.source_attempt_id.as_ref(),
-                new.confidence.as_str(),
-                state.as_str(),
-                new.version.as_deref(),
-                new.closure_id.as_ref(),
-                new.derived_from_rule_id.as_ref(),
-                &now,
-                decided_at,
-                decided_by.as_deref(),
-                decision_note.as_deref(),
-            ],
-        )?;
-        Ok(id)
-    }
-
-    pub fn get_suggestion(&self, id: &SuggestionId) -> Result<Option<SeedSuggestion>, Error> {
-        self.conn
-            .query_row(
-                "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
-                        state, version, closure_id, derived_from_rule_id, created_at, decided_at, \
-                        decided_by, decision_note \
-                 FROM seed_suggestions WHERE id = ?1",
-                params![id],
-                row_to_suggestion,
-            )
-            .optional()
-            .map_err(Into::into)
-    }
-
-    /// True if any target in `closure_id` carries this name. The
-    /// manifest-driven suggestion path uses this to avoid proposing
-    /// a dep that's already a target.
+    /// True if any target in `closure_id` carries this name.
     pub fn target_name_exists_in_closure(
         &self,
         closure_id: &ClosureId,
@@ -1397,162 +1331,6 @@ impl Journal {
             |row| row.get(0),
         )?;
         Ok(n > 0)
-    }
-
-    /// True if a pending `seed_suggestions` row already exists for
-    /// `name` *within `closure_id`*. Used together with
-    /// [`target_name_exists_in_closure`] to dedup the recipe
-    /// build_deps suggestion path. Scoped per closure: the same dep
-    /// name may be pending independently in another closure, and a
-    /// row carrying a different (or NULL) closure_id never matches.
-    pub fn pending_suggestion_exists_in_closure(
-        &self,
-        closure_id: &ClosureId,
-        name: &str,
-    ) -> Result<bool, Error> {
-        let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM seed_suggestions \
-             WHERE state = 'pending' AND closure_id = ?1 AND name = ?2",
-            params![closure_id, name],
-            |row| row.get(0),
-        )?;
-        Ok(n > 0)
-    }
-
-    /// True if a non-rejected `seed_suggestions` row already exists
-    /// for `name` *within `closure_id`* -- pending, accepted, or
-    /// snoozed. Stricter dedupe gate than
-    /// [`pending_suggestion_exists_in_closure`]; covers the
-    /// accepted-but-target-not-yet-created window and any operator
-    /// snooze. Rejected rows are ignored (re-emission after explicit
-    /// rejection requires the operator to clear the row). Scoped per
-    /// closure, same as the pending gate.
-    pub fn active_suggestion_exists_in_closure(
-        &self,
-        closure_id: &ClosureId,
-        name: &str,
-    ) -> Result<bool, Error> {
-        let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM seed_suggestions \
-             WHERE closure_id = ?1 AND name = ?2 \
-               AND state IN ('pending', 'accepted', 'snoozed')",
-            params![closure_id, name],
-            |row| row.get(0),
-        )?;
-        Ok(n > 0)
-    }
-
-    pub fn list_suggestions_by_state(
-        &self,
-        state: SuggestionState,
-    ) -> Result<Vec<SeedSuggestion>, Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
-                    state, version, closure_id, derived_from_rule_id, created_at, decided_at, \
-                    decided_by, decision_note \
-             FROM seed_suggestions WHERE state = ?1 ORDER BY created_at ASC",
-        )?;
-        let rows = stmt
-            .query_map(params![state.as_str()], row_to_suggestion)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    /// All `accepted` suggestions whose suggested package is `name`.
-    /// Used by the post-promotion rebuild hook: when target `name`
-    /// reaches `Promoted`, every recipe that ever asked for `name`
-    /// gets a fresh scratch build against the now-canonical version.
-    /// Suggestions in `pending` or `rejected` state are filtered out
-    /// -- pending ones haven't bound a suggester to the package, and
-    /// rejected ones explicitly opted out.
-    pub fn list_accepted_suggestions_for_name(
-        &self,
-        name: &str,
-    ) -> Result<Vec<SeedSuggestion>, Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
-                    state, version, closure_id, derived_from_rule_id, created_at, decided_at, \
-                    decided_by, decision_note \
-             FROM seed_suggestions WHERE state = 'accepted' AND name = ?1 \
-             ORDER BY created_at ASC",
-        )?;
-        let rows = stmt
-            .query_map(params![name], row_to_suggestion)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    /// Mark a suggestion accepted; record who accepted it.
-    /// Does NOT insert a target row -- that's the caller's job
-    /// (typically `Journal::insert_target` with a closure_id picked
-    /// at accept time).
-    pub fn accept_suggestion(
-        &self,
-        id: &SuggestionId,
-        decided_by: &str,
-        note: Option<&str>,
-    ) -> Result<SeedSuggestion, Error> {
-        self.decide_suggestion(id, SuggestionState::Accepted, decided_by, note)
-    }
-
-    pub fn reject_suggestion(
-        &self,
-        id: &SuggestionId,
-        decided_by: &str,
-        note: Option<&str>,
-    ) -> Result<SeedSuggestion, Error> {
-        self.decide_suggestion(id, SuggestionState::Rejected, decided_by, note)
-    }
-
-    fn decide_suggestion(
-        &self,
-        id: &SuggestionId,
-        state: SuggestionState,
-        decided_by: &str,
-        note: Option<&str>,
-    ) -> Result<SeedSuggestion, Error> {
-        if matches!(state, SuggestionState::Pending) {
-            return Err(Error::ConfigInvalid {
-                field: "suggestion.state",
-                reason: "decide_suggestion cannot set state=pending".into(),
-            });
-        }
-        let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
-        let updated = tx.execute(
-            "UPDATE seed_suggestions \
-             SET state = ?1, decided_at = ?2, decided_by = ?3, decision_note = ?4 \
-             WHERE id = ?5 AND state = 'pending'",
-            params![state.as_str(), &now, decided_by, note, id],
-        )?;
-        if updated == 0 {
-            return Err(Error::ConfigInvalid {
-                field: "suggestion.id",
-                reason: "suggestion not found or already decided".into(),
-            });
-        }
-        let row = self.get_suggestion(id)?.ok_or_else(|| {
-            Error::NotImplemented("suggestion disappeared between update and read")
-        })?;
-        // If this suggestion was emitted by a classification rule,
-        // bump that rule's success / failure counter so dead /
-        // misfiring rules accumulate visible evidence for the
-        // operator's retirement pass.
-        if let Some(rule_id) = row.derived_from_rule_id.as_ref() {
-            let column = match state {
-                SuggestionState::Accepted => Some("successes"),
-                SuggestionState::Rejected => Some("failures"),
-                _ => None,
-            };
-            if let Some(col) = column {
-                tx.execute(
-                    &format!("UPDATE knowledge_rules SET {col} = {col} + 1 WHERE id = ?1"),
-                    params![rule_id],
-                )?;
-            }
-        }
-        tx.commit()?;
-        Ok(row)
     }
 
     /// Increment `attempts_used`. Designer calls this each time it
@@ -1579,16 +1357,15 @@ impl Journal {
         let now = now_rfc3339();
         self.conn.execute(
             "INSERT INTO attempts (id, target_id, parent_id, recipe_path, mutation, \
-                                   rule_id, run_id, started_at, finished_at, verdict, \
+                                   run_id, started_at, finished_at, verdict, \
                                    error_excerpt, log_path, budget_class, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL, NULL, NULL, NULL, ?7, ?8)",
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, NULL, NULL, NULL, ?6, ?7)",
             params![
                 &id,
                 &new.target_id,
                 new.parent_id.as_ref(),
                 &new.recipe_path,
                 &new.mutation,
-                new.rule_id.as_ref(),
                 new.budget_class.as_deref(),
                 &now,
             ],
@@ -1599,7 +1376,7 @@ impl Journal {
     pub fn get_attempt(&self, id: &AttemptId) -> Result<Option<Attempt>, Error> {
         self.conn
             .query_row(
-                "SELECT id, target_id, parent_id, recipe_path, mutation, rule_id, run_id, \
+                "SELECT id, target_id, parent_id, recipe_path, mutation, run_id, \
                         job_id, started_at, finished_at, verdict, error_excerpt, log_path, \
                         budget_class, created_at, recipe_digest \
                  FROM attempts WHERE id = ?1",
@@ -1646,7 +1423,7 @@ impl Journal {
 
     pub fn list_attempts_for_target(&self, target_id: &TargetId) -> Result<Vec<Attempt>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, target_id, parent_id, recipe_path, mutation, rule_id, run_id, \
+            "SELECT id, target_id, parent_id, recipe_path, mutation, run_id, \
                     job_id, started_at, finished_at, verdict, error_excerpt, log_path, \
                     budget_class, created_at, recipe_digest \
              FROM attempts WHERE target_id = ?1 ORDER BY created_at ASC",
@@ -1939,410 +1716,6 @@ impl Journal {
             )
             .optional()
             .map_err(Error::from)
-    }
-
-    // ---- knowledge_rules ----
-
-    pub fn insert_rule(&self, new: &NewKnowledgeRule) -> Result<RuleId, Error> {
-        let budget_class = new.budget_class.as_deref().unwrap_or("default");
-        if !crate::config::is_known_budget_class(budget_class) {
-            return Err(Error::ConfigInvalid {
-                field: "rule.budget_class",
-                reason: format!(
-                    "{budget_class:?} is not one of {:?}",
-                    crate::config::BUDGET_CLASSES
-                ),
-            });
-        }
-        let id = RuleId::new();
-        let now = now_rfc3339();
-        let kind = new.kind.unwrap_or(RuleKind::Mutation);
-        self.conn.execute(
-            "INSERT INTO knowledge_rules \
-                (id, slug, state, kind, description, condition, mutation, budget_class, \
-                 successes, failures, derived_from_block_id, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, ?9, ?10)",
-            params![
-                &id,
-                &new.slug,
-                RuleState::Candidate.as_str(),
-                kind.as_str(),
-                &new.description,
-                &new.condition,
-                &new.mutation,
-                budget_class,
-                new.derived_from_block_id.as_ref(),
-                &now,
-            ],
-        )?;
-        Ok(id)
-    }
-
-    pub fn get_rule(&self, id: &RuleId) -> Result<Option<KnowledgeRule>, Error> {
-        self.conn
-            .query_row(
-                "SELECT id, slug, state, kind, description, condition, mutation, \
-                        budget_class, successes, failures, derived_from_block_id, \
-                        created_at, promoted_at, promoted_by, retired_at, retired_by, \
-                        retire_reason \
-                 FROM knowledge_rules WHERE id = ?1",
-                params![id],
-                row_to_rule,
-            )
-            .optional()
-            .map_err(Into::into)
-    }
-
-    pub fn rule_by_slug(&self, slug: &str) -> Result<Option<KnowledgeRule>, Error> {
-        self.conn
-            .query_row(
-                "SELECT id, slug, state, kind, description, condition, mutation, \
-                        budget_class, successes, failures, derived_from_block_id, \
-                        created_at, promoted_at, promoted_by, retired_at, retired_by, \
-                        retire_reason \
-                 FROM knowledge_rules WHERE slug = ?1",
-                params![slug],
-                row_to_rule,
-            )
-            .optional()
-            .map_err(Into::into)
-    }
-
-    pub fn list_rules_by_state(&self, state: RuleState) -> Result<Vec<KnowledgeRule>, Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, slug, state, kind, description, condition, mutation, \
-                    budget_class, successes, failures, derived_from_block_id, \
-                    created_at, promoted_at, promoted_by, retired_at, retired_by, \
-                    retire_reason \
-             FROM knowledge_rules WHERE state = ?1 ORDER BY created_at ASC",
-        )?;
-        let rows = stmt
-            .query_map(params![state.as_str()], row_to_rule)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    /// Return every curated rule. Used by the auto-retirement
-    /// pass; it'll filter by the in-Rust `RuleRetirement` policy
-    /// rather than the journal so the policy stays editable
-    /// without a schema change.
-    pub fn list_curated_rules(&self) -> Result<Vec<KnowledgeRule>, Error> {
-        self.list_rules_by_state(RuleState::Curated)
-    }
-
-    /// Every rule the runner may fire: mature (`curated`) first,
-    /// then probationary (`candidate`). The ordering encodes
-    /// priority -- a mature rule wins over a probationary one when
-    /// both match the same attempt. Retired rules never fire and
-    /// are excluded.
-    pub fn list_firing_rules(&self) -> Result<Vec<KnowledgeRule>, Error> {
-        let mut rules = self.list_rules_by_state(RuleState::Curated)?;
-        rules.extend(self.list_rules_by_state(RuleState::Candidate)?);
-        Ok(rules)
-    }
-
-    /// Count this rule's `rule_applications` rows still recorded as
-    /// `neutral`. Feeds the three-way lifecycle score: a permanent
-    /// neutral (the idempotent no-op firing) costs the rule a
-    /// fraction of a point, in-flight neutrals resolve to
-    /// helped/harmful on the next verdict.
-    pub fn count_neutral_applications(&self, rule_id: &RuleId) -> Result<i64, Error> {
-        let n = self.conn.query_row(
-            "SELECT COUNT(*) FROM rule_applications \
-             WHERE rule_id = ?1 AND outcome = 'neutral'",
-            params![rule_id],
-            |row| row.get::<_, i64>(0),
-        )?;
-        Ok(n)
-    }
-
-    /// Count distinct `building` targets currently driven by a
-    /// probationary (`candidate`-state) rule -- a target in state
-    /// `building` with an unsettled (`neutral`) rule_application
-    /// whose rule is still a candidate. This is the live count of
-    /// probationary builds consuming a scratch-build slot; the
-    /// scheduler gates new probationary builds against
-    /// `probation_max_inflight` using it. (Pending probationary
-    /// retries waiting to be picked are deliberately excluded --
-    /// they aren't consuming a slot yet.)
-    pub fn count_inflight_probationary_firings(&self) -> Result<i64, Error> {
-        let n = self.conn.query_row(
-            "SELECT COUNT(DISTINCT t.id) \
-             FROM targets t \
-             JOIN attempts a ON a.target_id = t.id \
-             JOIN rule_applications ra ON ra.attempt_id = a.id \
-             JOIN knowledge_rules kr ON kr.id = ra.rule_id \
-             WHERE t.state = 'building' AND ra.outcome = 'neutral' \
-               AND kr.state = 'candidate'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )?;
-        Ok(n)
-    }
-
-    /// Like [`Self::next_pending_target`] but skips targets that are
-    /// probationary retries -- pending targets carrying an unsettled
-    /// (`neutral`) rule_application from a `candidate`-state rule.
-    /// The scheduler uses this when the probationary in-flight cap is
-    /// reached, so proven work still flows while unproven retries
-    /// wait their turn (they stay `pending`, never stranded).
-    pub fn next_pending_target_excluding_probationary(
-        &self,
-        closure_id: &ClosureId,
-    ) -> Result<Option<Target>, Error> {
-        self.conn
-            .query_row(
-                "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, recipe_path, created_at, updated_at, origin, cause, plan_id \
-                 FROM targets t \
-                 WHERE t.closure_id = ?1 AND t.state = 'pending' \
-                   AND NOT EXISTS ( \
-                     SELECT 1 FROM rule_applications ra \
-                     JOIN attempts a ON a.id = ra.attempt_id \
-                     JOIN knowledge_rules kr ON kr.id = ra.rule_id \
-                     WHERE a.target_id = t.id AND ra.outcome = 'neutral' \
-                       AND kr.state = 'candidate' \
-                   ) \
-                 ORDER BY topo_rank ASC, name ASC LIMIT 1",
-                params![closure_id],
-                row_to_target,
-            )
-            .optional()
-            .map_err(Into::into)
-    }
-
-    /// Candidate -> Curated via the automatic maturity pass.
-    /// Stamps `promoted_by = "auto-mature"`. Thin wrapper over
-    /// [`Self::promote_rule`] so the audit trail distinguishes
-    /// auto-maturity from a manual `rule_promote`.
-    pub fn mature_rule(&self, id: &RuleId) -> Result<KnowledgeRule, Error> {
-        self.promote_rule(id, "auto-mature")
-    }
-
-    /// Candidate -> Curated. Records who promoted and when.
-    pub fn promote_rule(
-        &self,
-        id: &RuleId,
-        promoted_by: &str,
-    ) -> Result<KnowledgeRule, Error> {
-        let now = now_rfc3339();
-        let updated = self.conn.execute(
-            "UPDATE knowledge_rules \
-             SET state = ?1, promoted_at = ?2, promoted_by = ?3 \
-             WHERE id = ?4 AND state = 'candidate'",
-            params![RuleState::Curated.as_str(), &now, promoted_by, id],
-        )?;
-        if updated == 0 {
-            return Err(Error::ConfigInvalid {
-                field: "rule.id",
-                reason: "rule not found or not in candidate state".into(),
-            });
-        }
-        self.get_rule(id)?.ok_or_else(|| {
-            Error::NotImplemented("rule disappeared between update and read")
-        })
-    }
-
-    /// Convert a curated classification rule into a mutation rule.
-    /// The condition is preserved; the mutation body is replaced
-    /// with `new_mutation` (caller validates the shape). The
-    /// caller has already verified the rule is currently
-    /// kind=classification AND state=curated; this is the durable
-    /// write step.
-    pub fn graduate_classification_rule(
-        &self,
-        id: &RuleId,
-        new_mutation: &str,
-        _graduated_by: &str,
-    ) -> Result<(), Error> {
-        let updated = self.conn.execute(
-            "UPDATE knowledge_rules SET kind = ?1, mutation = ?2 \
-             WHERE id = ?3 AND kind = 'classification' AND state = 'curated'",
-            params![RuleKind::Mutation.as_str(), new_mutation, id],
-        )?;
-        if updated == 0 {
-            return Err(Error::ConfigInvalid {
-                field: "rule.id",
-                reason: "rule not found, not curated, or not classification kind".into(),
-            });
-        }
-        Ok(())
-    }
-
-    /// Any non-retired state -> Retired. Records audit metadata.
-    pub fn retire_rule(
-        &self,
-        id: &RuleId,
-        retired_by: &str,
-        reason: &str,
-    ) -> Result<KnowledgeRule, Error> {
-        let now = now_rfc3339();
-        let updated = self.conn.execute(
-            "UPDATE knowledge_rules \
-             SET state = ?1, retired_at = ?2, retired_by = ?3, retire_reason = ?4 \
-             WHERE id = ?5 AND state != 'retired'",
-            params![RuleState::Retired.as_str(), &now, retired_by, reason, id],
-        )?;
-        if updated == 0 {
-            return Err(Error::ConfigInvalid {
-                field: "rule.id",
-                reason: "rule not found or already retired".into(),
-            });
-        }
-        self.get_rule(id)?.ok_or_else(|| {
-            Error::NotImplemented("rule disappeared between update and read")
-        })
-    }
-
-    /// Record a single application of a rule against an attempt
-    /// with its provisional outcome. The runner inserts
-    /// `outcome=neutral` at application time; the post-next-
-    /// attempt refinement pass (see [`refine_rule_application`])
-    /// updates the outcome to `helped` / `harmful`.
-    pub fn insert_rule_application(
-        &self,
-        rule_id: &RuleId,
-        attempt_id: &AttemptId,
-        outcome: RuleApplicationOutcome,
-    ) -> Result<RuleApplicationId, Error> {
-        let id = RuleApplicationId::new();
-        let now = now_rfc3339();
-        self.conn.execute(
-            "INSERT INTO rule_applications (id, rule_id, attempt_id, outcome, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![&id, rule_id, attempt_id, outcome.as_str(), &now],
-        )?;
-        Ok(id)
-    }
-
-    /// Rollup of every blocked target paired with the names hinted
-    /// by classification-rule suggestions emitted from its prior
-    /// failed attempts. Drives the stale-block sweep: if any of the
-    /// hinted names is now built in the stage registry, the target
-    /// can be auto-retried with those deps added.
-    ///
-    /// Inclusion rules:
-    /// - target.state = 'blocked' AND target.blocked_on IS NOT NULL
-    ///   AND target.recipe_path IS NOT NULL (need a recipe to mutate).
-    /// - suggestion linked via seed_suggestions.source_attempt_id ->
-    ///   attempts.target_id = target.id (the suggestion was emitted
-    ///   *by* one of this target's failed attempts).
-    /// - suggestion.state IN ('pending', 'accepted', 'snoozed') --
-    ///   rejected suggestions reflect an explicit operator no and
-    ///   are excluded.
-    ///
-    /// Multiple hints per target are aggregated into a single entry
-    /// with a deduped name list, alphabetically ordered.
-    pub fn list_blocked_targets_with_dep_hints(
-        &self,
-    ) -> Result<Vec<BlockedTargetDepHints>, Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT t.id, t.blocked_on, t.recipe_path, s.name \
-             FROM targets t \
-             JOIN attempts a ON a.target_id = t.id \
-             JOIN seed_suggestions s ON s.source_attempt_id = a.id \
-             WHERE t.state = 'blocked' \
-               AND t.blocked_on IS NOT NULL \
-               AND t.recipe_path IS NOT NULL \
-               AND s.state IN ('pending', 'accepted', 'snoozed') \
-             ORDER BY t.id ASC, s.name ASC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, TargetId>(0)?,
-                row.get::<_, BlockId>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?;
-        let mut grouped: Vec<BlockedTargetDepHints> = Vec::new();
-        for r in rows {
-            let (tid, bid, recipe_path, name) = r?;
-            match grouped.last_mut() {
-                Some(last) if last.target_id == tid => {
-                    if !last.hinted_dep_names.contains(&name) {
-                        last.hinted_dep_names.push(name);
-                    }
-                }
-                _ => grouped.push(BlockedTargetDepHints {
-                    target_id: tid,
-                    block_id: bid,
-                    recipe_path,
-                    hinted_dep_names: vec![name],
-                }),
-            }
-        }
-        Ok(grouped)
-    }
-
-    /// Find the most-recent rule_application row with
-    /// `outcome='neutral'` whose underlying attempt was on
-    /// `target_id`. Returns `None` if none exists. Used by the
-    /// runner to decide which application to refine when the
-    /// next attempt's verdict lands.
-    pub fn find_unsettled_rule_application_for_target(
-        &self,
-        target_id: &TargetId,
-    ) -> Result<Option<(RuleApplicationId, RuleId, Option<String>)>, Error> {
-        let row = self
-            .conn
-            .query_row(
-                "SELECT ra.id, ra.rule_id, a.log_path FROM rule_applications ra \
-                 JOIN attempts a ON a.id = ra.attempt_id \
-                 WHERE a.target_id = ?1 AND ra.outcome = 'neutral' \
-                 ORDER BY ra.created_at DESC LIMIT 1",
-                params![target_id],
-                |row| {
-                    Ok((
-                        row.get::<_, RuleApplicationId>(0)?,
-                        row.get::<_, RuleId>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        Ok(row)
-    }
-
-    /// Update a rule_application's outcome from `neutral` to
-    /// `helped` / `harmful` and bump the corresponding counter on
-    /// the linked rule. Refuses to refine an outcome that's
-    /// already non-neutral, so the runner doesn't double-count if
-    /// two callers race on the same row.
-    pub fn refine_rule_application(
-        &self,
-        app_id: &RuleApplicationId,
-        rule_id: &RuleId,
-        outcome: RuleApplicationOutcome,
-    ) -> Result<(), Error> {
-        if matches!(outcome, RuleApplicationOutcome::Neutral) {
-            return Err(Error::ConfigInvalid {
-                field: "rule_application.outcome",
-                reason: "refine_rule_application cannot set outcome=neutral".into(),
-            });
-        }
-        let updated = self.conn.execute(
-            "UPDATE rule_applications SET outcome = ?1 \
-             WHERE id = ?2 AND outcome = 'neutral'",
-            params![outcome.as_str(), app_id],
-        )?;
-        if updated == 0 {
-            // Already refined by an earlier pass; counter was
-            // bumped then too. Treat as idempotent success.
-            return Ok(());
-        }
-        let column = match outcome {
-            RuleApplicationOutcome::Helped => "successes",
-            RuleApplicationOutcome::Harmful => "failures",
-            RuleApplicationOutcome::Neutral => unreachable!(),
-        };
-        self.conn.execute(
-            &format!(
-                "UPDATE knowledge_rules SET {column} = {column} + 1 WHERE id = ?1"
-            ),
-            params![rule_id],
-        )?;
-        Ok(())
     }
 
     // ---- proposals ----
@@ -2906,208 +2279,6 @@ impl Journal {
         Ok(block)
     }
 
-    // ---- suggestion override (auto-curation reversal) ----
-
-    /// Accept a suggestion that may already be in `rejected` state,
-    /// typically because an auto-curation rule rejected it at insert
-    /// time. The override is recorded as a normal accept (the
-    /// supplied `decided_by` takes the audit slot, replacing the
-    /// previous `auto-curation:<slug>` attribution). The matching
-    /// rule itself stays active; callers wanting to disable it
-    /// should also call `retire_curation_rule`.
-    ///
-    /// Strict accept_suggestion remains for the common case so that
-    /// callers can't accidentally bypass curation -- they have to
-    /// opt in to the override explicitly via this method.
-    pub fn accept_suggestion_force(
-        &self,
-        id: &SuggestionId,
-        decided_by: &str,
-        note: Option<&str>,
-    ) -> Result<SeedSuggestion, Error> {
-        let now = now_rfc3339();
-        let updated = self.conn.execute(
-            "UPDATE seed_suggestions \
-             SET state = ?1, decided_at = ?2, decided_by = ?3, decision_note = ?4 \
-             WHERE id = ?5 AND state IN ('pending', 'rejected')",
-            params![
-                SuggestionState::Accepted.as_str(),
-                &now,
-                decided_by,
-                note,
-                id,
-            ],
-        )?;
-        if updated == 0 {
-            return Err(Error::ConfigInvalid {
-                field: "suggestion.id",
-                reason: "suggestion not found or already in a terminal-accepted state".into(),
-            });
-        }
-        self.get_suggestion(id)?.ok_or_else(|| {
-            Error::NotImplemented("suggestion disappeared between update and read")
-        })
-    }
-
-    // ---- curation_rules ----
-
-    /// Insert a new curation rule (always `state=active`) and
-    /// retroactively apply it to all currently-pending suggestions
-    /// in one transaction. Returns `(rule_id, retroactive_reject_count)`.
-    ///
-    /// Slug must be unique; the table's UNIQUE constraint surfaces
-    /// duplicates as a sqlite error.
-    pub fn insert_curation_rule(
-        &self,
-        new: &NewCurationRule,
-    ) -> Result<(CurationRuleId, u64), Error> {
-        let id = CurationRuleId::new();
-        let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO curation_rules \
-                (id, slug, kind, match_type, pattern, reason, state, created_at, created_by) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                &id,
-                &new.slug,
-                new.kind.as_str(),
-                new.match_type.as_str(),
-                &new.pattern,
-                &new.reason,
-                CurationRuleState::Active.as_str(),
-                &now,
-                &new.created_by,
-            ],
-        )?;
-        // Walk every currently-pending suggestion; reject matches.
-        // The match logic is duplicated from `CurationRule::matches`
-        // so we don't need to round-trip back through the rule row.
-        let pending: Vec<(SuggestionId, String)> = {
-            let mut stmt = tx.prepare(
-                "SELECT id, name FROM seed_suggestions WHERE state = 'pending'",
-            )?;
-            stmt.query_map([], |row| Ok((row.get::<_, SuggestionId>(0)?, row.get::<_, String>(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        let decided_by = format!("auto-curation:{}", new.slug);
-        let mut rejected: u64 = 0;
-        for (sid, name) in pending {
-            let does_match = match new.match_type {
-                CurationMatchType::Exact => new.pattern == name,
-                CurationMatchType::Prefix => name.starts_with(&new.pattern),
-                CurationMatchType::Substring => name.contains(&new.pattern),
-            };
-            if !does_match {
-                continue;
-            }
-            tx.execute(
-                "UPDATE seed_suggestions \
-                 SET state = 'rejected', decided_at = ?1, decided_by = ?2, decision_note = ?3 \
-                 WHERE id = ?4 AND state = 'pending'",
-                params![&now, &decided_by, &new.reason, &sid],
-            )?;
-            rejected += 1;
-        }
-        tx.commit()?;
-        Ok((id, rejected))
-    }
-
-    pub fn get_curation_rule(
-        &self,
-        id: &CurationRuleId,
-    ) -> Result<Option<CurationRule>, Error> {
-        self.conn
-            .query_row(
-                "SELECT id, slug, kind, match_type, pattern, reason, state, \
-                        created_at, created_by, retired_at, retired_by, retired_note \
-                 FROM curation_rules WHERE id = ?1",
-                params![id],
-                row_to_curation_rule,
-            )
-            .optional()
-            .map_err(Into::into)
-    }
-
-    /// List curation rules ordered by `created_at ASC` (insertion
-    /// order, ULID-tied). `state=None` returns all rules; otherwise
-    /// the filter applies.
-    pub fn list_curation_rules(
-        &self,
-        state: Option<CurationRuleState>,
-    ) -> Result<Vec<CurationRule>, Error> {
-        let rows = match state {
-            Some(s) => {
-                let mut stmt = self.conn.prepare(
-                    "SELECT id, slug, kind, match_type, pattern, reason, state, \
-                            created_at, created_by, retired_at, retired_by, retired_note \
-                     FROM curation_rules WHERE state = ?1 ORDER BY created_at ASC",
-                )?;
-                stmt.query_map(params![s.as_str()], row_to_curation_rule)?
-                    .collect::<Result<Vec<_>, _>>()?
-            }
-            None => {
-                let mut stmt = self.conn.prepare(
-                    "SELECT id, slug, kind, match_type, pattern, reason, state, \
-                            created_at, created_by, retired_at, retired_by, retired_note \
-                     FROM curation_rules ORDER BY created_at ASC",
-                )?;
-                stmt.query_map([], row_to_curation_rule)?
-                    .collect::<Result<Vec<_>, _>>()?
-            }
-        };
-        Ok(rows)
-    }
-
-    /// Retire an active curation rule. Records retired_at,
-    /// retired_by, retired_note. Does not un-reject prior matches;
-    /// operators wanting to revisit specific rejected suggestions
-    /// should call `accept_suggestion_force` per row.
-    pub fn retire_curation_rule(
-        &self,
-        id: &CurationRuleId,
-        retired_by: &str,
-        note: &str,
-    ) -> Result<CurationRule, Error> {
-        let now = now_rfc3339();
-        let updated = self.conn.execute(
-            "UPDATE curation_rules \
-             SET state = ?1, retired_at = ?2, retired_by = ?3, retired_note = ?4 \
-             WHERE id = ?5 AND state = 'active'",
-            params![
-                CurationRuleState::Retired.as_str(),
-                &now,
-                retired_by,
-                note,
-                id,
-            ],
-        )?;
-        if updated == 0 {
-            return Err(Error::ConfigInvalid {
-                field: "curation_rule.id",
-                reason: "rule not found or already retired".into(),
-            });
-        }
-        self.get_curation_rule(id)?.ok_or_else(|| {
-            Error::NotImplemented("curation_rule disappeared between update and read")
-        })
-    }
-
-    /// Return the first active curation rule (ordered by
-    /// created_at ASC) whose pattern matches `name`, or None. Used
-    /// by `insert_suggestion` at the curation gate.
-    pub fn find_first_curation_match(
-        &self,
-        name: &str,
-    ) -> Result<Option<CurationRule>, Error> {
-        for rule in self.list_curation_rules(Some(CurationRuleState::Active))? {
-            if rule.matches(name) {
-                return Ok(Some(rule));
-            }
-        }
-        Ok(None)
-    }
-
     /// `block_resolve(Abandon, ...)`: mark the block resolved AND
     /// move its target to abandoned (rather than back to building).
     pub fn abandon_target_for_block(
@@ -3490,33 +2661,17 @@ fn transition_closure(
             ),
         });
     }
-    // A closure going terminal (abandoned / completed) leaves its
-    // still-pending seed suggestions stranded: nothing will ever
-    // expand them, yet they keep blocking re-emission of the same
-    // dep name in a future closure via the global-name dedup. Reap
-    // them to `rejected`. Deliberately a bare UPDATE, not
-    // decide_suggestion: closure abandonment is no evidence about a
-    // rule's quality, so rule success/failure counters stay put.
     if matches!(next, ClosureState::Abandoned | ClosureState::Completed) {
-        tx.execute(
-            "UPDATE seed_suggestions \
-             SET state = 'rejected', decided_at = ?1, \
-                 decided_by = 'system:closure-terminal', decision_note = ?2 \
-             WHERE state = 'pending' \
-               AND closure_id = (SELECT id FROM closures WHERE name = ?3)",
-            params![now, format!("parent closure {name} {}", next.as_str()), name],
-        )?;
-        // And its still-pending promotion proposals, for the same reason:
-        // no surface can reach them once the closure is terminal, nothing
-        // will ever decide them, and they are not even promotable -- reaping
-        // the closure's candidate dirs is what the winning attempt's
+        // Its still-pending promotion proposals are stranded: no surface
+        // can reach them once the closure is terminal, nothing will ever
+        // decide them, and they are not even promotable -- reaping the
+        // closure's candidate dirs is what the winning attempt's
         // recipe_path pointed at. Left alone they accumulate without bound;
         // on 2026-08-13 the live journal held 233 of them against 19 live
         // ones, and every one was swept by the proposal-gates preview.
         //
         // Withdrawn, not rejected: nobody judged this candidate, its closure
-        // went away underneath it. Same reason the suggestion reap above is a
-        // bare UPDATE -- closure abandonment is no evidence about the work.
+        // went away underneath it.
         withdraw_pending_proposals(
             tx,
             "closure_id = (SELECT id FROM closures WHERE name = ?4)",
@@ -3625,7 +2780,7 @@ fn row_to_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<Target> {
 }
 
 fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attempt> {
-    let verdict: Option<String> = row.get(10)?;
+    let verdict: Option<String> = row.get(9)?;
     let verdict = match verdict {
         Some(s) => Some(parse_state_column(s, "attempts.verdict")?),
         None => None,
@@ -3636,17 +2791,16 @@ fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attempt> {
         parent_id: row.get(2)?,
         recipe_path: row.get(3)?,
         mutation: row.get(4)?,
-        rule_id: row.get(5)?,
-        run_id: row.get(6)?,
-        job_id: row.get(7)?,
-        started_at: row.get(8)?,
-        finished_at: row.get(9)?,
+        run_id: row.get(5)?,
+        job_id: row.get(6)?,
+        started_at: row.get(7)?,
+        finished_at: row.get(8)?,
         verdict,
-        error_excerpt: row.get(11)?,
-        log_path: row.get(12)?,
-        budget_class: row.get(13)?,
-        created_at: row.get(14)?,
-        recipe_digest: row.get(15)?,
+        error_excerpt: row.get(10)?,
+        log_path: row.get(11)?,
+        budget_class: row.get(12)?,
+        created_at: row.get(13)?,
+        recipe_digest: row.get(14)?,
     })
 }
 
@@ -3661,26 +2815,6 @@ fn row_to_proposal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
         decided_at: row.get(6)?,
         decided_by: row.get(7)?,
         decision_note: row.get(8)?,
-    })
-}
-
-fn row_to_curation_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<CurationRule> {
-    Ok(CurationRule {
-        id: row.get(0)?,
-        slug: row.get(1)?,
-        kind: parse_state_column(row.get::<_, String>(2)?, "curation_rules.kind")?,
-        match_type: parse_state_column(
-            row.get::<_, String>(3)?,
-            "curation_rules.match_type",
-        )?,
-        pattern: row.get(4)?,
-        reason: row.get(5)?,
-        state: parse_state_column(row.get::<_, String>(6)?, "curation_rules.state")?,
-        created_at: row.get(7)?,
-        created_by: row.get(8)?,
-        retired_at: row.get(9)?,
-        retired_by: row.get(10)?,
-        retired_note: row.get(11)?,
     })
 }
 
@@ -3700,53 +2834,6 @@ fn row_to_license_scan(row: &rusqlite::Row<'_>) -> rusqlite::Result<LicenseScan>
         resolved_by: row.get(11)?,
         resolved_at: row.get(12)?,
         license_hint: row.get(13)?,
-    })
-}
-
-fn row_to_suggestion(row: &rusqlite::Row<'_>) -> rusqlite::Result<SeedSuggestion> {
-    Ok(SeedSuggestion {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        detail: row.get(2)?,
-        source_kind: parse_state_column(
-            row.get::<_, String>(3)?,
-            "seed_suggestions.source_kind",
-        )?,
-        source_attempt_id: row.get(4)?,
-        confidence: parse_state_column(
-            row.get::<_, String>(5)?,
-            "seed_suggestions.confidence",
-        )?,
-        state: parse_state_column(row.get::<_, String>(6)?, "seed_suggestions.state")?,
-        version: row.get(7)?,
-        closure_id: row.get(8)?,
-        derived_from_rule_id: row.get(9)?,
-        created_at: row.get(10)?,
-        decided_at: row.get(11)?,
-        decided_by: row.get(12)?,
-        decision_note: row.get(13)?,
-    })
-}
-
-fn row_to_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeRule> {
-    Ok(KnowledgeRule {
-        id: row.get(0)?,
-        slug: row.get(1)?,
-        state: parse_state_column(row.get::<_, String>(2)?, "knowledge_rules.state")?,
-        kind: parse_state_column(row.get::<_, String>(3)?, "knowledge_rules.kind")?,
-        description: row.get(4)?,
-        condition: row.get(5)?,
-        mutation: row.get(6)?,
-        budget_class: row.get(7)?,
-        successes: row.get(8)?,
-        failures: row.get(9)?,
-        derived_from_block_id: row.get(10)?,
-        created_at: row.get(11)?,
-        promoted_at: row.get(12)?,
-        promoted_by: row.get(13)?,
-        retired_at: row.get(14)?,
-        retired_by: row.get(15)?,
-        retire_reason: row.get(16)?,
     })
 }
 
@@ -3800,9 +2887,6 @@ fn validate_table_name(table: &str) -> Result<&'static str, Error> {
         "attempts" => Ok("attempts"),
         "proposals" => Ok("proposals"),
         "blocks" => Ok("blocks"),
-        "knowledge_rules" => Ok("knowledge_rules"),
-        "rule_applications" => Ok("rule_applications"),
-        "seed_suggestions" => Ok("seed_suggestions"),
         "schema_version" => Ok("schema_version"),
         other => Err(Error::ConfigInvalid {
             field: "table_name",
@@ -4127,7 +3211,6 @@ mod tests {
             parent_id: None,
             recipe_path: "data/designer/candidates/attr/OLDULID".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p = j.propose_promotion(&NewProposal {
@@ -4173,7 +3256,6 @@ mod tests {
             parent_id: None,
             recipe_path: "cand".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p = j.propose_promotion(&NewProposal {
@@ -4218,7 +3300,6 @@ mod tests {
             parent_id: None,
             recipe_path: "c1".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p_bad = j.propose_promotion(&NewProposal {
@@ -4234,7 +3315,6 @@ mod tests {
             parent_id: None,
             recipe_path: "c2".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p_ok = j.propose_promotion(&NewProposal {
@@ -4323,7 +3403,6 @@ mod tests {
             parent_id: None,
             recipe_path: "data/designer/candidates/m4/01/".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: Some("default".into()),
         }).unwrap();
         let got = j.get_attempt(&a).unwrap().unwrap();
@@ -4343,7 +3422,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         j.attempt_set_dispatch(&a, "01KAB...", Some("01JOBA...")).unwrap();
@@ -4365,7 +3443,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         j.attempt_set_dispatch(&a, "01KAB...", None).unwrap();
@@ -4383,7 +3460,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         j.attempt_finish(&a, AttemptVerdict::Pass, Some("ok"), Some("/log")).unwrap();
@@ -4403,7 +3479,6 @@ mod tests {
             parent_id: None,
             recipe_path: "1".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let a2 = j.insert_attempt(&NewAttempt {
@@ -4411,7 +3486,6 @@ mod tests {
             parent_id: Some(a1.clone()),
             recipe_path: "2".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let got = j.list_attempts_for_target(&t).unwrap();
@@ -4433,7 +3507,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p = j.propose_promotion(&NewProposal {
@@ -4457,7 +3530,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p = j.propose_promotion(&NewProposal {
@@ -4479,7 +3551,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p = j.propose_promotion(&NewProposal {
@@ -4502,7 +3573,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p = j.propose_promotion(&NewProposal {
@@ -4533,7 +3603,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p = j.propose_promotion(&NewProposal {
@@ -4563,7 +3632,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let p = j.propose_promotion(&NewProposal {
@@ -4741,7 +3809,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         assert!(!j.target_has_live_proposal(&t).unwrap(), "no proposal yet");
@@ -4796,7 +3863,6 @@ mod tests {
             parent_id: None,
             recipe_path: "p2".into(),
             mutation: "{}".into(),
-            rule_id: None,
             budget_class: None,
         }).unwrap();
         let second = j.propose_promotion(&NewProposal {
@@ -5063,70 +4129,7 @@ mod tests {
         assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION));
     }
 
-    // ---- seed_suggestions ----
-
-    fn insert_basic_suggestion(j: &Journal, name: &str) -> SuggestionId {
-        j.insert_suggestion(&NewSeedSuggestion {
-            name: name.into(),
-            detail: "auto-discovered via pkg-meta deps.requires of m4".to_string(),
-            source_kind: SuggestionSource::ClosureExpand,
-            source_attempt_id: None,
-            confidence: SuggestionConfidence::High,
-            closure_id: None,
-            derived_from_rule_id: None,
-            version: None,
-        })
-        .unwrap()
-    }
-
-    #[test]
-    fn suggestion_insert_then_read_round_trips() {
-        let j = open();
-        let id = insert_basic_suggestion(&j, "readline");
-        let got = j.get_suggestion(&id).unwrap().unwrap();
-        assert_eq!(got.name, "readline");
-        assert_eq!(got.state, SuggestionState::Pending);
-        assert_eq!(got.source_kind, SuggestionSource::ClosureExpand);
-        assert_eq!(got.confidence, SuggestionConfidence::High);
-        assert!(got.decided_at.is_none());
-    }
-
-    #[test]
-    fn accept_suggestion_moves_state_to_accepted() {
-        let j = open();
-        let id = insert_basic_suggestion(&j, "readline");
-        let after = j.accept_suggestion(&id, "auke", Some("looks reasonable")).unwrap();
-        assert_eq!(after.state, SuggestionState::Accepted);
-        assert_eq!(after.decided_by.as_deref(), Some("auke"));
-        assert_eq!(after.decision_note.as_deref(), Some("looks reasonable"));
-    }
-
-    #[test]
-    fn reject_suggestion_moves_state_to_rejected() {
-        let j = open();
-        let id = insert_basic_suggestion(&j, "readline");
-        let after = j.reject_suggestion(&id, "auke", Some("optional only")).unwrap();
-        assert_eq!(after.state, SuggestionState::Rejected);
-    }
-
-    fn insert_suggestion_in(
-        j: &Journal,
-        name: &str,
-        closure_id: Option<ClosureId>,
-        derived_from_rule_id: Option<RuleId>,
-    ) -> SuggestionId {
-        j.insert_suggestion(&NewSeedSuggestion {
-            name: name.into(),
-            detail: "".into(),
-            source_kind: SuggestionSource::ClosureExpand,
-            source_attempt_id: None,
-            confidence: SuggestionConfidence::High,
-            version: None,
-            closure_id,
-            derived_from_rule_id,
-        })
-        .unwrap()
-    }
+    // ---- closures going terminal ----
 
     /// Drive `name` to a pending proposal in `c` and hand back both ids.
     fn seed_proposed_target(j: &Journal, c: &ClosureId, name: &str) -> (TargetId, ProposalId) {
@@ -5137,7 +4140,6 @@ mod tests {
                 parent_id: None,
                 recipe_path: format!("data/designer/candidates/{name}/ULID"),
                 mutation: "{}".into(),
-                rule_id: None,
                 budget_class: None,
             })
             .unwrap();
@@ -5184,8 +4186,8 @@ mod tests {
 
     #[test]
     fn completing_a_closure_withdraws_its_pending_proposals_too() {
-        // Completed is as unreachable as abandoned -- the suggestion reap
-        // has always covered both, and the proposal reap rides with it.
+        // Completed is as unreachable as abandoned, so the proposal reap
+        // covers both.
         let j = open();
         let c = seed_closure(&j);
         let (_t, p) = seed_proposed_target(&j, &c, "attr");
@@ -5298,88 +4300,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn closure_going_terminal_reaps_its_pending_suggestions() {
-        let j = open();
-        let gnome = seed_closure(&j); // "gnome", active
-        let other = j
-            .insert_closure(&NewClosure {
-                name: "other".into(),
-                spec_path: "data/designer/closures/other/closure.toml".into(),
-            })
-            .unwrap();
-        // A rule plus a gnome suggestion derived from it: the reap must
-        // not touch the rule's failure counter.
-        let rid = j
-            .insert_rule(&NewKnowledgeRule {
-                slug: "r".into(),
-                description: "".into(),
-                condition: r#"{"verdict":"fail_link","log_match":"x"}"#.into(),
-                mutation: r#"{"emit_suggestion":{"name_template":"x"}}"#.into(),
-                budget_class: None,
-                kind: Some(RuleKind::Classification),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        let in_gnome = insert_suggestion_in(&j, "a", Some(gnome.clone()), None);
-        let derived = insert_suggestion_in(&j, "b", Some(gnome.clone()), Some(rid.clone()));
-        let in_other = insert_suggestion_in(&j, "c", Some(other), None);
-        let no_closure = insert_suggestion_in(&j, "d", None, None);
-
-        j.set_closure_state(
-            "gnome",
-            ClosureState::Abandoned,
-            &[ClosureState::Active],
-            Some("done"),
-        )
-        .unwrap();
-
-        // gnome's pending suggestions are reaped to rejected, stamped
-        // by the system actor with the terminal-closure note.
-        let a = j.get_suggestion(&in_gnome).unwrap().unwrap();
-        assert_eq!(a.state, SuggestionState::Rejected);
-        assert_eq!(a.decided_by.as_deref(), Some("system:closure-terminal"));
-        assert_eq!(
-            a.decision_note.as_deref(),
-            Some("parent closure gnome abandoned")
-        );
-        assert_eq!(
-            j.get_suggestion(&derived).unwrap().unwrap().state,
-            SuggestionState::Rejected
-        );
-        // ...but the derived rule's counters are untouched.
-        let rule = j.get_rule(&rid).unwrap().unwrap();
-        assert_eq!(rule.failures, 0);
-        assert_eq!(rule.successes, 0);
-        // A sibling closure and a NULL-closure suggestion are untouched.
-        assert_eq!(
-            j.get_suggestion(&in_other).unwrap().unwrap().state,
-            SuggestionState::Pending
-        );
-        assert_eq!(
-            j.get_suggestion(&no_closure).unwrap().unwrap().state,
-            SuggestionState::Pending
-        );
-    }
-
-    #[test]
-    fn closure_pause_does_not_reap_suggestions() {
-        let j = open();
-        let gnome = seed_closure(&j);
-        let sid = insert_suggestion_in(&j, "a", Some(gnome), None);
-        j.set_closure_state(
-            "gnome",
-            ClosureState::Paused,
-            &[ClosureState::Active],
-            Some("hold"),
-        )
-        .unwrap();
-        assert_eq!(
-            j.get_suggestion(&sid).unwrap().unwrap().state,
-            SuggestionState::Pending
-        );
-    }
-
     /// The flagger regression: a staged member is reviewed, built work
     /// that is NOT in canonical yet, so abandoning must not silently
     /// drop it. The closure stays exactly where it was.
@@ -5468,17 +4388,6 @@ mod tests {
     }
 
     #[test]
-    fn abandon_closure_reaps_pending_suggestions_like_set_closure_state() {
-        let j = open();
-        let gnome = seed_closure(&j);
-        let sid = insert_suggestion_in(&j, "a", Some(gnome), None);
-        j.abandon_closure("gnome", "done", false).unwrap();
-        let s = j.get_suggestion(&sid).unwrap().unwrap();
-        assert_eq!(s.state, SuggestionState::Rejected);
-        assert_eq!(s.decided_by.as_deref(), Some("system:closure-terminal"));
-    }
-
-    #[test]
     fn abandon_closure_works_from_paused_but_not_from_terminal() {
         let j = open();
         seed_closure(&j);
@@ -5555,300 +4464,6 @@ mod tests {
         let j = open();
         let err = j.revive_closure("ghost").unwrap_err();
         assert!(format!("{err}").contains("not found"));
-    }
-
-    #[test]
-    fn active_suggestion_exists_in_closure_covers_pending_accepted_snoozed() {
-        let j = open();
-        let c = seed_closure(&j);
-        assert!(!j.active_suggestion_exists_in_closure(&c, "readline").unwrap());
-
-        let id = insert_suggestion_in(&j, "readline", Some(c.clone()), None);
-        assert!(j.active_suggestion_exists_in_closure(&c, "readline").unwrap());
-        assert!(j.pending_suggestion_exists_in_closure(&c, "readline").unwrap());
-
-        // Accepted still counts as active -- the dedupe needs to
-        // cover the window where a suggestion is accepted but no
-        // target row exists yet.
-        j.accept_suggestion(&id, "auke", None).unwrap();
-        assert!(j.active_suggestion_exists_in_closure(&c, "readline").unwrap());
-        assert!(!j.pending_suggestion_exists_in_closure(&c, "readline").unwrap());
-    }
-
-    #[test]
-    fn active_suggestion_exists_in_closure_ignores_rejected() {
-        let j = open();
-        let c = seed_closure(&j);
-        let id = insert_suggestion_in(&j, "pcre2", Some(c.clone()), None);
-        j.reject_suggestion(&id, "auke", Some("not now")).unwrap();
-        // A rejected row must NOT block re-emission -- the operator
-        // explicitly said no; designer can ask again later if the
-        // signal recurs.
-        assert!(!j.active_suggestion_exists_in_closure(&c, "pcre2").unwrap());
-        assert!(!j.pending_suggestion_exists_in_closure(&c, "pcre2").unwrap());
-    }
-
-    #[test]
-    fn suggestion_dedup_is_scoped_per_closure() {
-        let j = open();
-        let a = seed_closure(&j); // "gnome"
-        let b = j
-            .insert_closure(&NewClosure {
-                name: "other".into(),
-                spec_path: "data/designer/closures/other/closure.toml".into(),
-            })
-            .unwrap();
-        insert_suggestion_in(&j, "readline", Some(a.clone()), None);
-        // A pending "readline" in closure A must not suppress emission
-        // of "readline" in closure B -- each closure expands its own
-        // deps independently.
-        assert!(j.active_suggestion_exists_in_closure(&a, "readline").unwrap());
-        assert!(!j.active_suggestion_exists_in_closure(&b, "readline").unwrap());
-        assert!(!j.pending_suggestion_exists_in_closure(&b, "readline").unwrap());
-    }
-
-    // ---- list_blocked_targets_with_dep_hints ----
-    //
-    // Helper: seed a blocked target with a recipe_path + one or
-    // more derived suggestions in the given state.
-    fn seed_blocked_target_with_hint(
-        j: &Journal,
-        c: &ClosureId,
-        target_name: &str,
-        hint_name: &str,
-        hint_state: SuggestionState,
-    ) -> (TargetId, BlockId, AttemptId) {
-        let t = j
-            .insert_target(&NewTarget {
-                closure_id: c.clone(),
-                name: target_name.into(),
-                upstream: format!("https://example.com/{target_name}.tar.gz"),
-                topo_rank: 0,
-                recipe_path: Some(format!("/abs/path/{target_name}")),
-            })
-            .unwrap();
-        let a = j
-            .insert_attempt(&NewAttempt {
-                target_id: t.clone(),
-                parent_id: None,
-                recipe_path: format!("/abs/path/{target_name}"),
-                mutation: "{}".into(),
-                rule_id: None,
-                budget_class: None,
-            })
-            .unwrap();
-        j.attempt_finish(
-            &a,
-            AttemptVerdict::FailCompile,
-            Some("see log"),
-            Some("/tmp/x.log"),
-        )
-        .unwrap();
-        let sid = j
-            .insert_suggestion(&NewSeedSuggestion {
-                name: hint_name.into(),
-                detail: format!("missing {hint_name}"),
-                source_kind: SuggestionSource::AttemptDep,
-                source_attempt_id: Some(a.clone()),
-                confidence: SuggestionConfidence::High,
-                version: None,
-                closure_id: Some(c.clone()),
-                derived_from_rule_id: None,
-            })
-            .unwrap();
-        if !matches!(hint_state, SuggestionState::Pending) {
-            // Move to the requested non-pending state via the
-            // appropriate decide path.
-            match hint_state {
-                SuggestionState::Accepted => {
-                    j.accept_suggestion(&sid, "test", None).unwrap();
-                }
-                SuggestionState::Rejected => {
-                    j.reject_suggestion(&sid, "test", None).unwrap();
-                }
-                SuggestionState::Snoozed => {
-                    j.decide_suggestion(&sid, SuggestionState::Snoozed, "test", None)
-                        .unwrap();
-                }
-                SuggestionState::Pending => unreachable!(),
-            }
-        }
-        let bid = j
-            .open_block(&NewBlock {
-                target_id: Some(t.clone()),
-                closure_id: None,
-                kind: BlockKind::NovelFailure,
-                summary: format!("scratch build of {target_name} failed"),
-                detail: "...".into(),
-                attempts_ladder: format!("[\"{}\"]", a.as_str()),
-                waiting_for_target_id: None,
-            })
-            .unwrap();
-        (t, bid, a)
-    }
-
-    #[test]
-    fn list_blocked_targets_with_dep_hints_returns_one_row_per_target() {
-        let j = open();
-        let c = seed_closure(&j);
-        let (tid, bid, _att) =
-            seed_blocked_target_with_hint(&j, &c, "bar", "foo", SuggestionState::Pending);
-        let rows = j.list_blocked_targets_with_dep_hints().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].target_id, tid);
-        assert_eq!(rows[0].block_id, bid);
-        assert_eq!(rows[0].recipe_path, "/abs/path/bar");
-        assert_eq!(rows[0].hinted_dep_names, vec!["foo".to_string()]);
-    }
-
-    #[test]
-    fn list_blocked_targets_with_dep_hints_aggregates_multiple_names_sorted() {
-        let j = open();
-        let c = seed_closure(&j);
-        let (tid, _bid, att) =
-            seed_blocked_target_with_hint(&j, &c, "baz", "foo", SuggestionState::Pending);
-        // Add a second suggestion linked to the same attempt.
-        j.insert_suggestion(&NewSeedSuggestion {
-            name: "bar".into(),
-            detail: "missing bar".into(),
-            source_kind: SuggestionSource::AttemptDep,
-            source_attempt_id: Some(att),
-            confidence: SuggestionConfidence::High,
-            version: None,
-            closure_id: None,
-            derived_from_rule_id: None,
-        })
-        .unwrap();
-        let rows = j.list_blocked_targets_with_dep_hints().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].target_id, tid);
-        // ORDER BY s.name ASC -> alphabetical.
-        assert_eq!(
-            rows[0].hinted_dep_names,
-            vec!["bar".to_string(), "foo".to_string()]
-        );
-    }
-
-    #[test]
-    fn list_blocked_targets_with_dep_hints_excludes_rejected_suggestions() {
-        // Operator's explicit "no" must keep the suggestion out of
-        // the sweep -- the rinse/repeat loop should never override
-        // a human decision.
-        let j = open();
-        let c = seed_closure(&j);
-        let _ =
-            seed_blocked_target_with_hint(&j, &c, "bar", "foo", SuggestionState::Rejected);
-        let rows = j.list_blocked_targets_with_dep_hints().unwrap();
-        assert!(rows.is_empty());
-    }
-
-    #[test]
-    fn list_blocked_targets_with_dep_hints_includes_pending_accepted_snoozed() {
-        let j = open();
-        let c = seed_closure(&j);
-        let _ =
-            seed_blocked_target_with_hint(&j, &c, "bar", "foo", SuggestionState::Pending);
-        let _ =
-            seed_blocked_target_with_hint(&j, &c, "baz", "qux", SuggestionState::Accepted);
-        let _ =
-            seed_blocked_target_with_hint(&j, &c, "quux", "wibble", SuggestionState::Snoozed);
-        let rows = j.list_blocked_targets_with_dep_hints().unwrap();
-        assert_eq!(rows.len(), 3, "got {rows:?}");
-    }
-
-    #[test]
-    fn list_blocked_targets_with_dep_hints_excludes_non_blocked_targets() {
-        // A pending or building target shouldn't appear -- only the
-        // blocked rinse/repeat targets are sweep candidates.
-        let j = open();
-        let c = seed_closure(&j);
-        let t = j
-            .insert_target(&NewTarget {
-                closure_id: c.clone(),
-                name: "active".into(),
-                upstream: "u".into(),
-                topo_rank: 0,
-                recipe_path: Some("/abs/active".into()),
-            })
-            .unwrap();
-        let a = j
-            .insert_attempt(&NewAttempt {
-                target_id: t.clone(),
-                parent_id: None,
-                recipe_path: "/abs/active".into(),
-                mutation: "{}".into(),
-                rule_id: None,
-                budget_class: None,
-            })
-            .unwrap();
-        j.attempt_finish(
-            &a,
-            AttemptVerdict::FailCompile,
-            Some("x"),
-            Some("/tmp/x.log"),
-        )
-        .unwrap();
-        j.insert_suggestion(&NewSeedSuggestion {
-            name: "needle".into(),
-            detail: "x".into(),
-            source_kind: SuggestionSource::AttemptDep,
-            source_attempt_id: Some(a),
-            confidence: SuggestionConfidence::High,
-            version: None,
-            closure_id: None,
-            derived_from_rule_id: None,
-        })
-        .unwrap();
-        // Target stays in default state (Pending) -- no open_block.
-        let rows = j.list_blocked_targets_with_dep_hints().unwrap();
-        assert!(rows.is_empty());
-    }
-
-    #[test]
-    fn decide_suggestion_refuses_pending() {
-        let j = open();
-        let id = insert_basic_suggestion(&j, "readline");
-        let err = j.decide_suggestion(&id, SuggestionState::Pending, "auke", None).unwrap_err();
-        assert!(matches!(err, Error::ConfigInvalid { .. }));
-    }
-
-    #[test]
-    fn decide_suggestion_refuses_re_decide() {
-        let j = open();
-        let id = insert_basic_suggestion(&j, "readline");
-        j.accept_suggestion(&id, "auke", None).unwrap();
-        let err = j.reject_suggestion(&id, "auke", None).unwrap_err();
-        assert!(matches!(err, Error::ConfigInvalid { .. }));
-    }
-
-    #[test]
-    fn suggestion_version_round_trips() {
-        let j = open();
-        let id = j.insert_suggestion(&NewSeedSuggestion {
-            name: "m4".into(),
-            detail: "upstream-watcher noticed m4 1.4.20".into(),
-            source_kind: SuggestionSource::UpstreamBump,
-            source_attempt_id: None,
-            confidence: SuggestionConfidence::High,
-            closure_id: None,
-            derived_from_rule_id: None,
-            version: Some("1.4.20".into()),
-        }).unwrap();
-        let got = j.get_suggestion(&id).unwrap().unwrap();
-        assert_eq!(got.source_kind, SuggestionSource::UpstreamBump);
-        assert_eq!(got.version.as_deref(), Some("1.4.20"));
-        // Listing surfaces the column too.
-        let pending = j.list_suggestions_by_state(SuggestionState::Pending).unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].version.as_deref(), Some("1.4.20"));
-    }
-
-    #[test]
-    fn suggestion_without_version_is_none() {
-        let j = open();
-        let id = insert_basic_suggestion(&j, "readline");
-        let got = j.get_suggestion(&id).unwrap().unwrap();
-        assert!(got.version.is_none());
     }
 
     #[test]
@@ -5935,36 +4550,67 @@ mod tests {
         );
     }
 
-    #[test]
-    fn reopen_does_not_rerun_the_initial_schema() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("journal.sqlite");
-        Journal::open_or_init(&path)
-            .unwrap()
-            .conn()
-            .execute_batch("DROP TABLE rule_applications")
-            .unwrap();
-        let j = Journal::open_or_init(&path).unwrap();
-        let back: bool = j
-            .conn()
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'rule_applications')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(!back);
-        let fk: i64 = j.conn().query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
-        assert_eq!(fk, 1);
+    fn table_exists(conn: &Connection, name: &str) -> bool {
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            params![name],
+            |row| row.get(0),
+        )
+        .unwrap()
     }
 
     #[test]
-    fn schema_version_is_twenty_six() {
+    fn migration_27_drops_populated_rule_tables_and_reopen_keeps_them_gone() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for (_, sql) in MIGRATIONS.iter().take_while(|(v, _)| *v <= 26) {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO closures (id, name, spec_path, state, created_at, updated_at)
+                     VALUES ('C', 'c', '/x', 'active', 't', 't');
+                 INSERT INTO targets (id, closure_id, name, upstream, topo_rank, state,
+                                      created_at, updated_at)
+                     VALUES ('T', 'C', 'm4', 'u', 0, 'pending', 't', 't');
+                 INSERT INTO knowledge_rules (id, slug, state, description, condition,
+                                              mutation, created_at)
+                     VALUES ('R', 'r', 'candidate', 'd', '{}', '{}', 't');
+                 INSERT INTO attempts (id, target_id, recipe_path, mutation, rule_id, created_at)
+                     VALUES ('A', 'T', '/r', '{}', 'R', 't');
+                 INSERT INTO rule_applications (id, rule_id, attempt_id, outcome, created_at)
+                     VALUES ('RA', 'R', 'A', 'neutral', 't');
+                 INSERT INTO seed_suggestions (id, name, detail, source_kind, source_attempt_id,
+                                               confidence, state, created_at,
+                                               derived_from_rule_id)
+                     VALUES ('S', 'zlib', 'd', 'closure_expand', 'A', 'high', 'pending', 't', 'R');
+                 INSERT INTO curation_rules (id, slug, kind, match_type, pattern, reason,
+                                             state, created_at, created_by)
+                     VALUES ('CR', 'deny-qt', 'deny', 'prefix', 'qt', 'r', 'active', 't', 'x');",
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let j = Journal::open_or_init(&path).unwrap();
+            assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION));
+            for t in ["knowledge_rules", "rule_applications", "seed_suggestions", "curation_rules"] {
+                assert!(!table_exists(j.conn(), t), "{t} survived");
+            }
+            let a = j.get_attempt(&AttemptId::from("A")).unwrap().unwrap();
+            assert_eq!(a.recipe_path, "/r");
+            let fk: i64 = j.conn().query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+            assert_eq!(fk, 1);
+        }
+    }
+
+    #[test]
+    fn schema_version_is_twenty_seven() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(26));
+        assert_eq!(j.schema_version().unwrap(), Some(27));
     }
 
     #[test]
@@ -6026,385 +4672,6 @@ mod tests {
         let got = j.attestation_by_sha256("feedface").unwrap().unwrap();
         assert_eq!(got.key_fpr, "FPR");
         assert_eq!(got.source_name, "gmp");
-    }
-
-    #[test]
-    fn list_suggestions_by_state_filters() {
-        let j = open();
-        let a = insert_basic_suggestion(&j, "a");
-        let _b = insert_basic_suggestion(&j, "b");
-        j.accept_suggestion(&a, "auke", None).unwrap();
-        let pending = j.list_suggestions_by_state(SuggestionState::Pending).unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].name, "b");
-        let accepted = j.list_suggestions_by_state(SuggestionState::Accepted).unwrap();
-        assert_eq!(accepted.len(), 1);
-        assert_eq!(accepted[0].name, "a");
-    }
-
-    #[test]
-    fn accept_derived_suggestion_bumps_rule_successes() {
-        let j = open();
-        // Insert a classification rule.
-        let rid = j
-            .insert_rule(&NewKnowledgeRule {
-                slug: "test-rule".into(),
-                description: "".into(),
-                condition: r#"{"verdict":"fail_link","log_match":"x"}"#.into(),
-                mutation: r#"{"emit_suggestion":{"name_template":"x"}}"#.into(),
-                budget_class: None,
-                kind: Some(RuleKind::Classification),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        // Emit a suggestion linked to the rule.
-        let sid = j
-            .insert_suggestion(&NewSeedSuggestion {
-                name: "readline".into(),
-                detail: "".into(),
-                source_kind: SuggestionSource::AttemptDep,
-                source_attempt_id: None,
-                confidence: SuggestionConfidence::High,
-                version: None,
-                closure_id: None,
-                derived_from_rule_id: Some(rid.clone()),
-            })
-            .unwrap();
-        // Counters start at zero.
-        let before = j.get_rule(&rid).unwrap().unwrap();
-        assert_eq!(before.successes, 0);
-        assert_eq!(before.failures, 0);
-        // Accept -> successes++.
-        j.accept_suggestion(&sid, "tui", None).unwrap();
-        let after = j.get_rule(&rid).unwrap().unwrap();
-        assert_eq!(after.successes, 1);
-        assert_eq!(after.failures, 0);
-    }
-
-    #[test]
-    fn reject_derived_suggestion_bumps_rule_failures() {
-        let j = open();
-        let rid = j
-            .insert_rule(&NewKnowledgeRule {
-                slug: "test-rule".into(),
-                description: "".into(),
-                condition: r#"{"verdict":"fail_link","log_match":"x"}"#.into(),
-                mutation: r#"{"emit_suggestion":{"name_template":"x"}}"#.into(),
-                budget_class: None,
-                kind: Some(RuleKind::Classification),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        let sid = j
-            .insert_suggestion(&NewSeedSuggestion {
-                name: "readline".into(),
-                detail: "".into(),
-                source_kind: SuggestionSource::AttemptDep,
-                source_attempt_id: None,
-                confidence: SuggestionConfidence::High,
-                version: None,
-                closure_id: None,
-                derived_from_rule_id: Some(rid.clone()),
-            })
-            .unwrap();
-        j.reject_suggestion(&sid, "tui", Some("not actually missing")).unwrap();
-        let after = j.get_rule(&rid).unwrap().unwrap();
-        assert_eq!(after.successes, 0);
-        assert_eq!(after.failures, 1);
-    }
-
-    #[test]
-    fn decide_undirived_suggestion_does_not_touch_any_rule() {
-        // A suggestion without a derived_from_rule_id must not
-        // cause any rule counter to change. (Guard against an
-        // accidental UPDATE-all in decide_suggestion.)
-        let j = open();
-        let rid = j
-            .insert_rule(&NewKnowledgeRule {
-                slug: "untouched".into(),
-                description: "".into(),
-                condition: r#"{"verdict":"fail_link","log_match":"x"}"#.into(),
-                mutation: r#"{"emit_suggestion":{"name_template":"x"}}"#.into(),
-                budget_class: None,
-                kind: Some(RuleKind::Classification),
-                derived_from_block_id: None,
-            })
-            .unwrap();
-        let sid = insert_basic_suggestion(&j, "ncurses");
-        j.accept_suggestion(&sid, "tui", None).unwrap();
-        let r = j.get_rule(&rid).unwrap().unwrap();
-        assert_eq!(r.successes, 0);
-        assert_eq!(r.failures, 0);
-    }
-
-    #[test]
-    fn list_accepted_suggestions_for_name_filters_by_name_and_state() {
-        let j = open();
-        let s1 = insert_basic_suggestion(&j, "readline");
-        let s2 = insert_basic_suggestion(&j, "readline");
-        let s3 = insert_basic_suggestion(&j, "readline");
-        let s_other = insert_basic_suggestion(&j, "ncurses");
-        j.accept_suggestion(&s1, "auke", None).unwrap();
-        j.accept_suggestion(&s2, "auke", None).unwrap();
-        // s3 stays pending; s_other accepted but different name.
-        let _ = s3;
-        j.accept_suggestion(&s_other, "auke", None).unwrap();
-
-        let hits = j.list_accepted_suggestions_for_name("readline").unwrap();
-        assert_eq!(hits.len(), 2, "only accepted readline suggestions");
-        assert!(hits.iter().all(|s| s.name == "readline"));
-        assert!(hits.iter().all(|s| s.state == SuggestionState::Accepted));
-
-        let empty = j.list_accepted_suggestions_for_name("nothing-matches").unwrap();
-        assert!(empty.is_empty());
-    }
-
-    // ---- curation_rules ----
-
-    fn add_deny_rule(
-        j: &Journal,
-        slug: &str,
-        match_type: CurationMatchType,
-        pattern: &str,
-    ) -> (CurationRuleId, u64) {
-        j.insert_curation_rule(&NewCurationRule {
-            slug: slug.into(),
-            kind: CurationRuleKind::Deny,
-            match_type,
-            pattern: pattern.into(),
-            reason: format!("test reason for {slug}"),
-            created_by: "auke".into(),
-        })
-        .unwrap()
-    }
-
-    #[test]
-    fn curation_rule_round_trips() {
-        let j = open();
-        let (id, retro) = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
-        assert_eq!(retro, 0);
-        let got = j.get_curation_rule(&id).unwrap().unwrap();
-        assert_eq!(got.slug, "deny-qt");
-        assert_eq!(got.kind, CurationRuleKind::Deny);
-        assert_eq!(got.match_type, CurationMatchType::Prefix);
-        assert_eq!(got.state, CurationRuleState::Active);
-        assert_eq!(got.created_by, "auke");
-    }
-
-    #[test]
-    fn curation_rule_unique_slug_rejects_duplicate() {
-        let j = open();
-        let _ = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
-        let err = j.insert_curation_rule(&NewCurationRule {
-            slug: "deny-qt".into(),
-            kind: CurationRuleKind::Deny,
-            match_type: CurationMatchType::Prefix,
-            pattern: "qt".into(),
-            reason: "dup".into(),
-            created_by: "auke".into(),
-        }).unwrap_err();
-        // UNIQUE violation surfaces as the rusqlite error variant.
-        assert!(format!("{err:?}").contains("UNIQUE") || format!("{err}").contains("UNIQUE"));
-    }
-
-    #[test]
-    fn list_curation_rules_orders_by_creation() {
-        let j = open();
-        let _ = add_deny_rule(&j, "first",  CurationMatchType::Exact, "a");
-        let _ = add_deny_rule(&j, "second", CurationMatchType::Exact, "b");
-        let all = j.list_curation_rules(None).unwrap();
-        assert_eq!(all.len(), 2);
-        assert_eq!(all[0].slug, "first");
-        assert_eq!(all[1].slug, "second");
-    }
-
-    #[test]
-    fn list_curation_rules_filters_by_state() {
-        let j = open();
-        let (id_a, _) = add_deny_rule(&j, "a", CurationMatchType::Exact, "a");
-        let _        = add_deny_rule(&j, "b", CurationMatchType::Exact, "b");
-        j.retire_curation_rule(&id_a, "auke", "not needed").unwrap();
-        let active  = j.list_curation_rules(Some(CurationRuleState::Active)).unwrap();
-        let retired = j.list_curation_rules(Some(CurationRuleState::Retired)).unwrap();
-        assert_eq!(active.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>(), vec!["b"]);
-        assert_eq!(retired.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>(), vec!["a"]);
-    }
-
-    #[test]
-    fn retire_curation_rule_records_audit() {
-        let j = open();
-        let (id, _) = add_deny_rule(&j, "x", CurationMatchType::Exact, "y");
-        let after = j.retire_curation_rule(&id, "auke", "decided otherwise").unwrap();
-        assert_eq!(after.state, CurationRuleState::Retired);
-        assert_eq!(after.retired_by.as_deref(), Some("auke"));
-        assert_eq!(after.retired_note.as_deref(), Some("decided otherwise"));
-        assert!(after.retired_at.is_some());
-    }
-
-    #[test]
-    fn retire_curation_rule_refuses_re_retire() {
-        let j = open();
-        let (id, _) = add_deny_rule(&j, "x", CurationMatchType::Exact, "y");
-        j.retire_curation_rule(&id, "auke", "once").unwrap();
-        let err = j.retire_curation_rule(&id, "auke", "twice").unwrap_err();
-        assert!(matches!(err, Error::ConfigInvalid { .. }));
-    }
-
-    #[test]
-    fn curation_rule_matches_for_each_match_type() {
-        let exact = CurationRule {
-            id: "x".into(),
-            slug: "s".into(),
-            kind: CurationRuleKind::Deny,
-            match_type: CurationMatchType::Exact,
-            pattern: "qtbase".into(),
-            reason: String::new(),
-            state: CurationRuleState::Active,
-            created_at: String::new(),
-            created_by: String::new(),
-            retired_at: None,
-            retired_by: None,
-            retired_note: None,
-        };
-        assert!( exact.matches("qtbase"));
-        assert!(!exact.matches("qtbase-dev"));
-        assert!(!exact.matches("libqtbase"));
-
-        let prefix = CurationRule { match_type: CurationMatchType::Prefix, pattern: "qt".into(), ..exact.clone() };
-        assert!( prefix.matches("qtbase"));
-        assert!( prefix.matches("qt6"));
-        assert!(!prefix.matches("libqt"));
-
-        let sub = CurationRule { match_type: CurationMatchType::Substring, pattern: "-systemd".into(), ..exact };
-        assert!( sub.matches("foo-systemd-shim"));
-        assert!( sub.matches("-systemd"));
-        assert!(!sub.matches("systemd"));      // missing dash, no match
-        assert!(!sub.matches("foosystemd"));
-    }
-
-    // ---- curation auto-rejection at insert ----
-
-    #[test]
-    fn insert_suggestion_auto_rejects_on_deny_match() {
-        let j = open();
-        let _ = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
-        let id = insert_basic_suggestion(&j, "qtbase");
-        let got = j.get_suggestion(&id).unwrap().unwrap();
-        assert_eq!(got.state, SuggestionState::Rejected);
-        assert_eq!(got.decided_by.as_deref(), Some("auto-curation:deny-qt"));
-        assert_eq!(got.decision_note.as_deref(), Some("test reason for deny-qt"));
-        assert!(got.decided_at.is_some());
-    }
-
-    #[test]
-    fn insert_suggestion_no_rule_keeps_pending() {
-        let j = open();
-        let _ = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
-        let id = insert_basic_suggestion(&j, "readline");
-        let got = j.get_suggestion(&id).unwrap().unwrap();
-        assert_eq!(got.state, SuggestionState::Pending);
-        assert!(got.decided_at.is_none());
-        assert!(got.decided_by.is_none());
-    }
-
-    #[test]
-    fn insert_suggestion_retired_rule_does_not_match() {
-        let j = open();
-        let (id, _) = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
-        j.retire_curation_rule(&id, "auke", "reconsidered").unwrap();
-        let sid = insert_basic_suggestion(&j, "qtbase");
-        let got = j.get_suggestion(&sid).unwrap().unwrap();
-        assert_eq!(got.state, SuggestionState::Pending,
-            "retired rule should not gate insert");
-    }
-
-    #[test]
-    fn insert_suggestion_first_match_wins() {
-        let j = open();
-        let _ = add_deny_rule(&j, "first",  CurationMatchType::Substring, "qt");
-        let _ = add_deny_rule(&j, "second", CurationMatchType::Prefix,    "qtbase");
-        let id = insert_basic_suggestion(&j, "qtbase");
-        let got = j.get_suggestion(&id).unwrap().unwrap();
-        // "first" was created earlier so it wins -- ordering by
-        // created_at ASC is the rule of record.
-        assert_eq!(got.decided_by.as_deref(), Some("auto-curation:first"));
-    }
-
-    // ---- retroactive application ----
-
-    #[test]
-    fn new_rule_retroactively_rejects_existing_pending() {
-        let j = open();
-        let qtbase = insert_basic_suggestion(&j, "qtbase");
-        let readline = insert_basic_suggestion(&j, "readline");
-        let qt6 = insert_basic_suggestion(&j, "qt6");
-        let (_, retro) = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
-        assert_eq!(retro, 2, "should have rejected qtbase and qt6");
-        assert_eq!(j.get_suggestion(&qtbase).unwrap().unwrap().state,   SuggestionState::Rejected);
-        assert_eq!(j.get_suggestion(&qt6).unwrap().unwrap().state,      SuggestionState::Rejected);
-        assert_eq!(j.get_suggestion(&readline).unwrap().unwrap().state, SuggestionState::Pending);
-    }
-
-    #[test]
-    fn retroactive_skips_already_decided_rows() {
-        let j = open();
-        let s = insert_basic_suggestion(&j, "qtbase");
-        j.accept_suggestion(&s, "auke", Some("explicit accept")).unwrap();
-        let (_, retro) = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
-        assert_eq!(retro, 0);
-        let got = j.get_suggestion(&s).unwrap().unwrap();
-        assert_eq!(got.state, SuggestionState::Accepted,
-            "explicit accept must not be reverted by retroactive curation");
-    }
-
-    // ---- force-accept (override of auto-rejection) ----
-
-    #[test]
-    fn accept_suggestion_force_overrides_auto_rejection() {
-        let j = open();
-        let _ = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
-        let id = insert_basic_suggestion(&j, "qtbase");
-        // Insert lands as rejected; force flips it to accepted.
-        let after = j.accept_suggestion_force(&id, "auke", Some("one-off exception")).unwrap();
-        assert_eq!(after.state, SuggestionState::Accepted);
-        assert_eq!(after.decided_by.as_deref(), Some("auke"),
-            "operator attribution replaces auto-curation:<slug>");
-        assert_eq!(after.decision_note.as_deref(), Some("one-off exception"));
-    }
-
-    #[test]
-    fn accept_suggestion_force_also_works_on_pending() {
-        let j = open();
-        let id = insert_basic_suggestion(&j, "readline");
-        let after = j.accept_suggestion_force(&id, "auke", None).unwrap();
-        assert_eq!(after.state, SuggestionState::Accepted);
-    }
-
-    #[test]
-    fn accept_suggestion_force_refuses_already_accepted() {
-        let j = open();
-        let id = insert_basic_suggestion(&j, "readline");
-        j.accept_suggestion(&id, "auke", None).unwrap();
-        let err = j.accept_suggestion_force(&id, "auke", None).unwrap_err();
-        assert!(matches!(err, Error::ConfigInvalid { .. }));
-    }
-
-    #[test]
-    fn accept_suggestion_strict_refuses_auto_rejected_row() {
-        // The non-force accept_suggestion must NOT silently override
-        // an auto-curation rejection -- that's the whole point of
-        // requiring callers to opt into force.
-        let j = open();
-        let _ = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
-        let id = insert_basic_suggestion(&j, "qtbase");
-        let err = j.accept_suggestion(&id, "auke", None).unwrap_err();
-        assert!(matches!(err, Error::ConfigInvalid { .. }));
-    }
-
-    #[test]
-    fn find_first_curation_match_no_rules_returns_none() {
-        let j = open();
-        assert!(j.find_first_curation_match("qtbase").unwrap().is_none());
     }
 
     // ---- wait-graph ----

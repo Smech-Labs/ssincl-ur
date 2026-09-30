@@ -278,8 +278,7 @@ usage:
 Endpoints (RBAC-gated; actor = token sub):
     viewer   GET closures, closures/{name}, proposals, proposals/{id},
              blocks, blocks/{id}, targets/{id}, attempts/{id},
-             attempts/{id}/log, suggestions, rules, rules/{id},
-             curation-rules, curation-rules/{id}, source-diff,
+             attempts/{id}/log, source-diff,
              closure-test-diff, proposal-gates, license-scans,
              attempts/{id}/diff, proposals/{id}/diff,
              closures/{name}/reclaimable,
@@ -288,17 +287,12 @@ Endpoints (RBAC-gated; actor = token sub):
              recipes/format, recipes/complete
     curator  POST proposals/{id}/decide, blocks/{id}/resolve,
              test-verdicts/{id}/decide,
-             suggestions/{id}/accept, suggestions/{id}/reject,
              closures/{name}/{create,pause,resume,abandon,reap,
              stage-mode,flush,revert-staged},
              targets/{id}/{retry,revert-accept,abandon,attach-upstream},
              candidates/{closure}/{name}/save, candidates/submit,
              recipes/redo, rust-plan,
-             recipes/seed-from-url, license-scans/{id}/resolve,
-             rules (propose), curation-rules (add),
-             curation-rules/{id}/retire
-    admin    POST rules/{id}/promote, rules/{id}/graduate,
-             rules/{id}/retire
+             recipes/seed-from-url, license-scans/{id}/resolve
     public   GET healthz
 
 See docs/design/rbac.md for the role/scope model.

@@ -26,12 +26,9 @@
 //! (R1 section order, N-V-R / source / patch key order, single-space
 //! `=`, one-per-line `[*_deps]`) on every stub and mutation, identical
 //! to what `designer lint` enforces. Recipe mutation helpers
-//! (`add_build_dep`, `stamp_probe_args`, `set_overrides_build_serial`)
-//! need not preserve order themselves -- the canonicalizer re-derives
-//! it.
+//! (`set_recipe_release`, `set_candidate_meta`) need not preserve order
+//! themselves -- the canonicalizer re-derives it.
 
-use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item, Table};
@@ -414,142 +411,6 @@ fn strip_archive_ext(filename: &str) -> Option<&str> {
     None
 }
 
-/// Clone an existing recipe directory into a fresh candidate dir
-/// with a single-file mutation applied to `recipe.toml`.
-pub fn set_overrides_build_serial(
-    dirs: &DataDirs,
-    src_recipe_dir: &Path,
-    name: &str,
-    serial: bool,
-) -> Result<PathBuf, Error> {
-    let (candidate_dir, mut doc) = clone_and_load_recipe(dirs, src_recipe_dir, name)?;
-    let root = recipe_root_table(&mut doc, &candidate_dir)?;
-    let build = root.entry("build").or_insert_with(toml_edit::table);
-    let build_tbl = build.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
-        field: "recipe.toml [build]",
-        reason: format!(
-            "[build] in {} is not a table",
-            candidate_dir.join("recipe.toml").display()
-        ),
-    })?;
-    set_value_keeping_decor(build_tbl.entry("serial").or_insert(Item::None), serial);
-    write_recipe_doc(&candidate_dir, &doc)?;
-    Ok(candidate_dir)
-}
-
-/// Clone an existing recipe directory into a fresh candidate dir with
-/// `[build] hardening = <hardening>` stamped into `recipe.toml`. The
-/// bootstrap toolchain escape hatch (glibc/gcc/binutils cannot
-/// FORTIFY/CET themselves): `hardening = false` drops the security
-/// floor for that recipe while keeping the ISA/opt baseline. See
-/// docs/design/toolchain-flags.md and docs/design/probe-config.md.
-pub fn set_overrides_build_hardening(
-    dirs: &DataDirs,
-    src_recipe_dir: &Path,
-    name: &str,
-    hardening: bool,
-) -> Result<PathBuf, Error> {
-    let (candidate_dir, mut doc) = clone_and_load_recipe(dirs, src_recipe_dir, name)?;
-    let root = recipe_root_table(&mut doc, &candidate_dir)?;
-    let build = root.entry("build").or_insert_with(toml_edit::table);
-    let build_tbl = build.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
-        field: "recipe.toml [build]",
-        reason: format!(
-            "[build] in {} is not a table",
-            candidate_dir.join("recipe.toml").display()
-        ),
-    })?;
-    set_value_keeping_decor(build_tbl.entry("hardening").or_insert(Item::None), hardening);
-    write_recipe_doc(&candidate_dir, &doc)?;
-    Ok(candidate_dir)
-}
-
-pub fn stamp_probe_args(
-    dirs: &DataDirs,
-    src_recipe_dir: &Path,
-    name: &str,
-    probe_args: &BTreeMap<String, Vec<String>>,
-    replace: bool,
-) -> Result<PathBuf, Error> {
-    let (candidate_dir, mut doc) = clone_and_load_recipe(dirs, src_recipe_dir, name)?;
-    let root = recipe_root_table(&mut doc, &candidate_dir)?;
-    let pa = root.entry("probe_args").or_insert_with(toml_edit::table);
-    let pa_tbl = pa.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
-        field: "recipe.toml [probe_args]",
-        reason: format!(
-            "[probe_args] in {} is not a table",
-            candidate_dir.join("recipe.toml").display()
-        ),
-    })?;
-    for (probe, args) in probe_args {
-        let mut merged: Vec<String> = if replace {
-            Vec::new()
-        } else {
-            match pa_tbl.get(probe).map(|i| i.as_array()) {
-                Some(Some(existing)) => existing
-                    .iter()
-                    .map(|v| {
-                        v.as_str().map(str::to_string).ok_or(Error::ConfigInvalid {
-                            field: "recipe.toml [probe_args]",
-                            reason: "every existing entry must be a string".into(),
-                        })
-                    })
-                    .collect::<Result<_, _>>()?,
-                Some(None) => {
-                    return Err(Error::ConfigInvalid {
-                        field: "recipe.toml [probe_args]",
-                        reason: format!("[probe_args].{probe} is not an array of strings"),
-                    });
-                }
-                None => Vec::new(),
-            }
-        };
-        for a in args {
-            if !merged.iter().any(|e| e == a) {
-                merged.push(a.clone());
-            }
-        }
-        let arr: toml_edit::Array = merged.into_iter().collect();
-        set_value_keeping_decor(pa_tbl.entry(probe).or_insert(Item::None), arr);
-    }
-    write_recipe_doc(&candidate_dir, &doc)?;
-    Ok(candidate_dir)
-}
-
-/// Clone `src_recipe_dir` into a fresh candidate dir, ensure
-/// `patches/` exists, then read and parse the candidate's
-/// `recipe.toml`. Shared by every per-recipe mutation helper.
-fn clone_and_load_recipe(
-    dirs: &DataDirs,
-    src_recipe_dir: &Path,
-    name: &str,
-) -> Result<(PathBuf, DocumentMut), Error> {
-    if !src_recipe_dir.join("recipe.toml").is_file() {
-        return Err(Error::ConfigInvalid {
-            field: "recipe.toml",
-            reason: format!(
-                "{} has no recipe.toml; refusing to mutate",
-                src_recipe_dir.display()
-            ),
-        });
-    }
-    let candidate_dir = make_candidate_dir(dirs, name)?;
-    clone_dir_contents(src_recipe_dir, &candidate_dir)?;
-    std::fs::create_dir_all(candidate_dir.join("patches"))?;
-
-    let recipe_path = candidate_dir.join("recipe.toml");
-    let bytes = std::fs::read(&recipe_path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("{} is not UTF-8", recipe_path.display()),
-    })?;
-    let doc: DocumentMut = text.parse().map_err(|e| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("parse {}: {e}", recipe_path.display()),
-    })?;
-    Ok((candidate_dir, doc))
-}
-
 fn recipe_root_table<'a>(
     doc: &'a mut DocumentMut,
     _candidate_dir: &Path,
@@ -602,31 +463,6 @@ fn render_recipe_doc(doc: &toml::Value) -> Result<String, Error> {
         reason: format!("serialize: {e}"),
     })?;
     crate::recipe_fmt::format_recipe(&serialized)
-}
-
-pub fn add_build_dep(
-    dirs: &DataDirs,
-    src_recipe_dir: &Path,
-    name: &str,
-    dep: &str,
-) -> Result<PathBuf, Error> {
-    let src_recipe_path = src_recipe_dir.join("recipe.toml");
-    let bytes = std::fs::read(&src_recipe_path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("{} is not UTF-8", src_recipe_path.display()),
-    })?;
-    let mut doc: DocumentMut = text.parse().map_err(|e| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("parse {}: {e}", src_recipe_path.display()),
-    })?;
-    mutate_build_deps(&mut doc, dep)?;
-
-    let candidate_dir = make_candidate_dir(dirs, name)?;
-    clone_dir_contents(src_recipe_dir, &candidate_dir)?;
-    std::fs::create_dir_all(candidate_dir.join("patches"))?;
-    write_recipe_doc(&candidate_dir, &doc)?;
-    Ok(candidate_dir)
 }
 
 /// Clone an existing recipe directory into a fresh candidate dir.
@@ -808,68 +644,6 @@ pub(crate) fn clone_dir_contents(src: &Path, dst: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn recipe_contents_equal(a: &Path, b: &Path) -> Result<bool, Error> {
-    let mut ma = BTreeMap::new();
-    let mut mb = BTreeMap::new();
-    collect_recipe_files(a, PathBuf::new(), &mut ma)?;
-    collect_recipe_files(b, PathBuf::new(), &mut mb)?;
-    Ok(ma == mb)
-}
-
-fn collect_recipe_files(
-    dir: &Path,
-    rel: PathBuf,
-    out: &mut BTreeMap<PathBuf, (bool, Vec<u8>)>,
-) -> Result<(), Error> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let from = entry.path();
-        let rel_child = rel.join(entry.file_name());
-        if kind.is_dir() {
-            collect_recipe_files(&from, rel_child, out)?;
-        } else if kind.is_file() {
-            // Track the exec bit alongside content: a mutation that
-            // only flips +x (or a clone that drops it) is a real
-            // change, since autobuilder-core's source digest keys on
-            // it. Compares by the same X/F unit the digest uses.
-            let exec = entry.metadata()?.permissions().mode() & 0o111 != 0;
-            out.insert(rel_child, (exec, std::fs::read(&from)?));
-        }
-    }
-    Ok(())
-}
-
-fn mutate_build_deps(doc: &mut DocumentMut, dep: &str) -> Result<(), Error> {
-    let root = doc.as_table_mut();
-    let bd = root.entry("build_deps").or_insert_with(toml_edit::table);
-    let bd_table = bd.as_table_mut().ok_or(Error::ConfigInvalid {
-        field: "recipe.toml[build_deps]",
-        reason: "must be a table".into(),
-    })?;
-    let needed = bd_table
-        .entry("needed")
-        .or_insert_with(|| Item::Value(toml_edit::Array::new().into()));
-    let existing = needed.as_array().ok_or(Error::ConfigInvalid {
-        field: "recipe.toml[build_deps].needed",
-        reason: "must be an array of strings".into(),
-    })?;
-    let mut names: Vec<String> = Vec::with_capacity(existing.len() + 1);
-    for v in existing.iter() {
-        let s = v.as_str().ok_or(Error::ConfigInvalid {
-            field: "recipe.toml[build_deps].needed",
-            reason: "every entry must be a string".into(),
-        })?;
-        names.push(s.to_string());
-    }
-    names.push(dep.to_string());
-    names.sort();
-    names.dedup();
-    let arr: toml_edit::Array = names.into_iter().collect();
-    set_value_keeping_decor(needed, arr);
-    Ok(())
-}
-
 fn make_candidate_dir(dirs: &DataDirs, name: &str) -> Result<PathBuf, Error> {
     let candidate_dir = dirs.candidates.join(name).join(Ulid::new().to_string());
     Ok(std::path::absolute(&candidate_dir)?)
@@ -963,33 +737,6 @@ mod tests {
         );
         autobuilder_core::UpstreamTree::load(&dir)
             .expect("toml-escaped description must round-trip through the loader");
-    }
-
-    #[test]
-    fn set_overrides_build_hardening_stamps_the_flag_and_loads() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let recipe = StubRecipe {
-            name: "glibc",
-            version: "2.42",
-            release: 1,
-            url: "https://ftp.gnu.org/gnu/glibc/glibc-2.42.tar.xz",
-            sha256: SHA,
-            size: 1,
-            description: "GNU C Library",
-            license_hint: "LGPL-2.1-or-later",
-        };
-        let src = write_stub(&dirs, &recipe).unwrap();
-        let out = set_overrides_build_hardening(&dirs, &src, "glibc", false).unwrap();
-        assert_ne!(out, src);
-        let body = std::fs::read_to_string(out.join("recipe.toml")).unwrap();
-        let parsed: toml::Value = toml::from_str(&body).unwrap();
-        assert_eq!(parsed["build"]["hardening"].as_bool(), Some(false));
-        // The autobuilder loader must accept the [build] hardening
-        // override -- the cross-crate contract for the new field.
-        autobuilder_core::UpstreamTree::load(&out)
-            .expect("autobuilder-core must accept [build] hardening = false");
     }
 
     #[test]
@@ -1195,237 +942,6 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
 needed = ["zlib"]
 host_only = []
 "#;
-
-    #[test]
-    fn add_build_dep_appends_and_dedups() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let src = make_recipe_dir(&tmp, BASE_RECIPE);
-
-        let out = add_build_dep(&dirs, &src, "m4", "readline").unwrap();
-        let body = read(&out.join("recipe.toml"));
-        assert!(
-            body.contains("needed = [\"readline\", \"zlib\"]")
-                || body.contains("needed = [\n    \"readline\",\n    \"zlib\",\n]"),
-            "expected sorted needed, got:\n{body}"
-        );
-        // Loader still accepts the mutated recipe.
-        autobuilder_core::UpstreamTree::load(&out)
-            .expect("mutated recipe must round-trip through the loader");
-    }
-
-    fn probe_args_map(pairs: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
-        pairs
-            .iter()
-            .map(|(p, args)| (p.to_string(), args.iter().map(|a| a.to_string()).collect()))
-            .collect()
-    }
-
-    fn recipe_doc(out: &Path) -> toml::Value {
-        toml::from_str(&read(&out.join("recipe.toml"))).unwrap()
-    }
-
-    fn probe_arg_list(doc: &toml::Value, probe: &str) -> Vec<String> {
-        doc["probe_args"][probe]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap().to_string())
-            .collect()
-    }
-
-    #[test]
-    fn stamp_probe_args_creates_section_when_absent() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let src = make_recipe_dir(&tmp, BASE_RECIPE);
-
-        let out = stamp_probe_args(
-            &dirs,
-            &src,
-            "m4",
-            &probe_args_map(&[("cmake", &["-DBUILD_SHARED_LIBS=ON"])]),
-            false,
-        )
-        .unwrap();
-        let doc = recipe_doc(&out);
-        assert_eq!(probe_arg_list(&doc, "cmake"), &["-DBUILD_SHARED_LIBS=ON"]);
-    }
-
-    #[test]
-    fn stamp_probe_args_append_merges_and_dedups_preserving_order() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let with_pa = format!(
-            "{BASE_RECIPE}\n[probe_args]\nautotools = [\"--with-foo\"]\n"
-        );
-        let src = make_recipe_dir(&tmp, &with_pa);
-
-        let out = stamp_probe_args(
-            &dirs,
-            &src,
-            "m4",
-            &probe_args_map(&[("autotools", &["--with-foo", "--disable-static"])]),
-            false,
-        )
-        .unwrap();
-        let doc = recipe_doc(&out);
-        assert_eq!(
-            probe_arg_list(&doc, "autotools"),
-            &["--with-foo", "--disable-static"]
-        );
-    }
-
-    #[test]
-    fn stamp_probe_args_replace_overwrites_existing_list() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let with_pa = format!(
-            "{BASE_RECIPE}\n[probe_args]\nmeson = [\"-Dold=true\"]\n"
-        );
-        let src = make_recipe_dir(&tmp, &with_pa);
-
-        let out = stamp_probe_args(
-            &dirs,
-            &src,
-            "m4",
-            &probe_args_map(&[("meson", &["-Dnew=false"])]),
-            true,
-        )
-        .unwrap();
-        let doc = recipe_doc(&out);
-        assert_eq!(probe_arg_list(&doc, "meson"), &["-Dnew=false"]);
-    }
-
-    #[test]
-    fn stamp_probe_args_idempotent_when_args_already_present() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let src = make_recipe_dir(&tmp, BASE_RECIPE);
-        let map = probe_args_map(&[("cmake", &["-DX=1"])]);
-
-        let first = stamp_probe_args(&dirs, &src, "m4", &map, false).unwrap();
-        let second = stamp_probe_args(&dirs, &first, "m4", &map, false).unwrap();
-        assert!(recipe_contents_equal(&first, &second).unwrap());
-    }
-
-    #[test]
-    fn stamp_probe_args_rejects_missing_recipe_toml() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let empty = tmp.path().join("empty");
-        std::fs::create_dir_all(&empty).unwrap();
-
-        let err = stamp_probe_args(
-            &dirs,
-            &empty,
-            "m4",
-            &probe_args_map(&[("cmake", &["-DX=1"])]),
-            false,
-        )
-        .unwrap_err();
-        assert!(format!("{err}").contains("no recipe.toml"));
-    }
-
-    #[test]
-    fn add_build_dep_is_idempotent_on_same_dep() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let src = make_recipe_dir(&tmp, BASE_RECIPE);
-        let out = add_build_dep(&dirs, &src, "m4", "zlib").unwrap();
-        let body = read(&out.join("recipe.toml"));
-        let count = body.matches("zlib").count();
-        assert_eq!(count, 1, "expected zlib exactly once, body:\n{body}");
-    }
-
-    #[test]
-    fn add_build_dep_creates_missing_build_deps_section() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let bare = r#"[recipe]
-name = "m4"
-version = "1.0"
-release = 1
-description = ""
-license_hint = "MIT"
-
-[[source]]
-name = "main"
-url = "https://example.invalid/m4.tar.gz"
-sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
-"#;
-        let src = make_recipe_dir(&tmp, bare);
-        let out = add_build_dep(&dirs, &src, "m4", "readline").unwrap();
-        let body = read(&out.join("recipe.toml"));
-        assert!(body.contains("[build_deps]"), "missing section, got:\n{body}");
-        assert!(body.contains("readline"), "missing dep, got:\n{body}");
-    }
-
-    #[test]
-    fn add_build_dep_rejects_non_array_needed() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let broken = r#"[recipe]
-name = "m4"
-version = "1.0"
-release = 1
-license_hint = "MIT"
-
-[[source]]
-name = "main"
-url = "https://example.invalid/m4.tar.gz"
-sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
-
-[build_deps]
-needed = "not an array"
-"#;
-        let src = make_recipe_dir(&tmp, broken);
-        let err = add_build_dep(&dirs, &src, "m4", "readline").unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("must be an array"), "got: {msg}");
-    }
-
-    #[test]
-    fn add_build_dep_clones_unknown_recipe_artifacts() {
-        // Real recipes can ship extra sidecars (upstream-key.asc,
-        // per-arch shards, ...). The mutated candidate must carry
-        // them through.
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let src = make_recipe_dir(&tmp, BASE_RECIPE);
-        std::fs::write(src.join("upstream-key.asc"), b"-----BEGIN PGP-----\n").unwrap();
-        std::fs::create_dir_all(src.join("arch/x86_64")).unwrap();
-        std::fs::write(src.join("arch/x86_64/extra.toml"), b"shard = 1\n").unwrap();
-
-        let out = add_build_dep(&dirs, &src, "m4", "readline").unwrap();
-        assert!(read(&out.join("recipe.toml")).contains("readline"));
-        assert_eq!(
-            read(&out.join("upstream-key.asc")),
-            "-----BEGIN PGP-----\n"
-        );
-        assert_eq!(read(&out.join("arch/x86_64/extra.toml")), "shard = 1\n");
-    }
-
-    #[test]
-    fn add_build_dep_produces_fresh_candidate_dir_per_call() {
-        let tmp = tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("designer"));
-        crate::init_data_dir(&dirs).unwrap();
-        let src = make_recipe_dir(&tmp, BASE_RECIPE);
-        let a = add_build_dep(&dirs, &src, "m4", "readline").unwrap();
-        let b = add_build_dep(&dirs, &src, "m4", "ncurses").unwrap();
-        assert_ne!(a, b);
-    }
 
     #[test]
     fn set_candidate_meta_writes_canonical_keys_into_clone() {
@@ -1954,47 +1470,6 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
         assert!(msg.contains("disagrees"), "expected cross-check error, got: {msg}");
     }
 
-    #[test]
-    fn recipe_contents_equal_detects_identical_and_divergent_trees() {
-        let tmp = tempdir().unwrap();
-        let a = tmp.path().join("a");
-        let b = tmp.path().join("b");
-        std::fs::create_dir_all(a.join("patches")).unwrap();
-        std::fs::create_dir_all(b.join("patches")).unwrap();
-        std::fs::write(a.join("recipe.toml"), b"name = \"m4\"\n").unwrap();
-        std::fs::write(b.join("recipe.toml"), b"name = \"m4\"\n").unwrap();
-        assert!(recipe_contents_equal(&a, &b).unwrap());
-
-        std::fs::write(b.join("recipe.toml"), b"name = \"m5\"\n").unwrap();
-        assert!(!recipe_contents_equal(&a, &b).unwrap());
-
-        std::fs::write(b.join("recipe.toml"), b"name = \"m4\"\n").unwrap();
-        std::fs::write(b.join("upstream-key.asc"), b"key\n").unwrap();
-        assert!(!recipe_contents_equal(&a, &b).unwrap());
-    }
-
-    #[test]
-    fn recipe_contents_equal_detects_exec_bit_difference() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempdir().unwrap();
-        let a = tmp.path().join("a");
-        let b = tmp.path().join("b");
-        std::fs::create_dir_all(&a).unwrap();
-        std::fs::create_dir_all(&b).unwrap();
-        std::fs::write(a.join("configure"), b"#!/bin/sh\n").unwrap();
-        std::fs::write(b.join("configure"), b"#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(a.join("configure"), std::fs::Permissions::from_mode(0o644))
-            .unwrap();
-        std::fs::set_permissions(b.join("configure"), std::fs::Permissions::from_mode(0o644))
-            .unwrap();
-        assert!(recipe_contents_equal(&a, &b).unwrap(), "same bytes + mode");
-
-        // Identical bytes, only the exec bit flips -> a real change.
-        std::fs::set_permissions(b.join("configure"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        assert!(!recipe_contents_equal(&a, &b).unwrap(), "exec-bit-only diff");
-    }
-
     /// F6 says comments are preserved, and recipe_fmt honours that. The
     /// mutation path does not reach it with comments intact: it parses
     /// into `toml::Value`, a pure data model that drops every comment at
@@ -2073,20 +1548,6 @@ needed = ["gcc"]
         crate::init_data_dir(&dirs).unwrap();
         let src = make_recipe_dir(&tmp, COMMENTED_RECIPE);
 
-        let out = set_overrides_build_serial(&dirs, &src, "m4", true).unwrap();
-        assert_comments_survived(&out, "set_overrides_build_serial");
-
-        let out = set_overrides_build_hardening(&dirs, &src, "m4", false).unwrap();
-        assert_comments_survived(&out, "set_overrides_build_hardening");
-
-        let mut probes = BTreeMap::new();
-        probes.insert("configure".to_string(), vec!["--disable-nls".to_string()]);
-        let out = stamp_probe_args(&dirs, &src, "m4", &probes, false).unwrap();
-        assert_comments_survived(&out, "stamp_probe_args");
-
-        let out = add_build_dep(&dirs, &src, "m4", "make").unwrap();
-        assert_comments_survived(&out, "add_build_dep");
-
         let out = clone_recipe_with_release(&dirs, "m4", &src, 7).unwrap();
         assert_comments_survived(&out, "clone_recipe_with_release");
 
@@ -2103,22 +1564,6 @@ needed = ["gcc"]
         crate::init_data_dir(&dirs).unwrap();
         let src = make_recipe_dir(&tmp, COMMENTED_RECIPE);
         let read = |d: &Path| std::fs::read_to_string(d.join("recipe.toml")).unwrap();
-
-        let out = set_overrides_build_serial(&dirs, &src, "m4", true).unwrap();
-        assert!(read(&out).contains("serial = true"), "{}", read(&out));
-
-        let out = set_overrides_build_hardening(&dirs, &src, "m4", false).unwrap();
-        assert!(read(&out).contains("hardening = false"), "{}", read(&out));
-
-        let mut probes = BTreeMap::new();
-        probes.insert("configure".to_string(), vec!["--disable-nls".to_string()]);
-        let out = stamp_probe_args(&dirs, &src, "m4", &probes, false).unwrap();
-        assert!(read(&out).contains("--disable-nls"), "{}", read(&out));
-
-        let out = add_build_dep(&dirs, &src, "m4", "make").unwrap();
-        let got = read(&out);
-        assert!(got.contains("\"gcc\""), "{got}");
-        assert!(got.contains("\"make\""), "{got}");
 
         // An absolute stamp, and an increment off the source's own value.
         let out = clone_recipe_with_release(&dirs, "m4", &src, 7).unwrap();

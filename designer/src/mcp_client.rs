@@ -219,13 +219,6 @@ pub(crate) fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
             enc(&req(a, "id")?),
             query(a, &["bytes"])
         )),
-        "suggestion_list" => get(format!("{V1}/suggestions{}", query(a, &["state"]))),
-        "rule_list" => get(format!("{V1}/rules{}", query(a, &["state"]))),
-        "rule_inspect" => get(format!("{V1}/rules/{}", enc(&req(a, "id")?))),
-        "curation_rule_list" => get(format!("{V1}/curation-rules{}", query(a, &["state"]))),
-        "curation_rule_inspect" => {
-            get(format!("{V1}/curation-rules/{}", enc(&req(a, "id")?)))
-        }
         "closure_test_diff" => get(format!(
             "{V1}/closure-test-diff{}",
             query(a, &["baseline", "current"])
@@ -240,20 +233,6 @@ pub(crate) fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
         // -- decisions --------------------------------------------
         "proposal_decide" => post(format!("{V1}/proposals/{}/decide", enc(&req(a, "id")?)), a),
         "block_resolve" => post(format!("{V1}/blocks/{}/resolve", enc(&req(a, "id")?)), a),
-        "suggestion_accept" => {
-            post(format!("{V1}/suggestions/{}/accept", enc(&req(a, "id")?)), a)
-        }
-        "suggestion_reject" => {
-            post(format!("{V1}/suggestions/{}/reject", enc(&req(a, "id")?)), a)
-        }
-        "curation_rule_add" => post(format!("{V1}/curation-rules"), a),
-        "curation_rule_retire" => {
-            post(format!("{V1}/curation-rules/{}/retire", enc(&req(a, "id")?)), a)
-        }
-        "rule_propose" => post(format!("{V1}/rules"), a),
-        "rule_promote" => post(format!("{V1}/rules/{}/promote", enc(&req(a, "id")?)), a),
-        "rule_graduate" => post(format!("{V1}/rules/{}/graduate", enc(&req(a, "id")?)), a),
-        "rule_retire" => post(format!("{V1}/rules/{}/retire", enc(&req(a, "id")?)), a),
 
         // -- closure and target control ---------------------------
         "closure_create" => post(format!("{V1}/closures/{}/create", enc(&req(a, "name")?)), a),
@@ -512,7 +491,7 @@ mod tests {
 
     #[test]
     fn reads_are_gets_with_no_body() {
-        for name in ["closure_list", "block_list", "rule_list", "suggestion_list"] {
+        for name in ["closure_list", "block_list", "proposal_list"] {
             let c = route(name, &json!({})).unwrap();
             assert_eq!(c.method, "GET", "{name}");
             assert!(c.body.is_none(), "{name}");
