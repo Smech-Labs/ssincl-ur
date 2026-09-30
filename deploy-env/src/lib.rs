@@ -122,7 +122,6 @@ impl Layout {
         self.sysconf().join(file)
     }
 
-    /// The factory copy of a config file, which tmpfiles seeds `/etc` from.
     /// The base system's trust anchor for `repo`, by the `pkg` client's
     /// lowercased naming (`Base` -> `/etc/pkg/base.root.json`).
     pub fn pkg_trust_root(&self, repo: &str) -> PathBuf {
@@ -130,6 +129,7 @@ impl Layout {
             .join(format!("{}.root.json", repo.to_lowercase()))
     }
 
+    /// The factory copy of a config file, which tmpfiles seeds `/etc` from.
     pub fn factory_file(&self, file: &str) -> PathBuf {
         self.at(FACTORYDIR).join(file)
     }
