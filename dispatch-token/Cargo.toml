@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Mint PASETO v4 public tokens carrying autobuilder-api TokenClaims. Shared by dispatcher (token-mint subcommand) and dispatch-web (in-process Viewer token for the trivial-startup data-dir mode)."
+description = "PASETO v4 public token mint, verify and role/scope authorization for the autobuilder auth model, plus keys-dir seed/verify-key resolvers."
 
 [lib]
 
