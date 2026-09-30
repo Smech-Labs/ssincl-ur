@@ -97,7 +97,9 @@ pub fn compare(a: &str, b: &str) -> Ordering {
 ///
 /// `introduced` of `None` or `"0"` means "from the beginning"; `fixed` of
 /// `None` means an open range (still vulnerable). The range is half-open:
-/// `introduced <= version < fixed`.
+/// `introduced <= version < fixed`. A text tail always ranks as a
+/// pre-release, so a post-release `10.3p1` or `1.0.2a` sorts below its base
+/// and falls outside a range introduced at that base; callers compensate.
 pub fn in_range(version: &str, introduced: Option<&str>, fixed: Option<&str>) -> bool {
     let after_intro = match introduced {
         None => true,
@@ -152,6 +154,14 @@ mod tests {
         assert_eq!(compare("8.21.0", "8.21.0-rc2"), Greater);
         assert!(!in_range("8.21.0", Some("8.11.1"), Some("8.21.0")));
         assert!(in_range("8.20.0", Some("8.11.1"), Some("8.21.0")));
+    }
+
+    #[test]
+    fn post_release_suffix_ranks_below_its_base() {
+        assert_eq!(compare("10.3p1", "10.3"), Less);
+        assert_eq!(compare("1.0.2a", "1.0.2"), Less);
+        assert!(!in_range("10.3p1", Some("10.3"), Some("10.4")));
+        assert!(!in_range("1.0.2a", Some("1.0.2"), Some("1.0.3")));
     }
 
     #[test]
