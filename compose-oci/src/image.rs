@@ -1,21 +1,5 @@
-//! The OCI image layout: the four documents and the blob store that turn
-//! one layer tarball into something a runtime can pull.
-//!
-//! Output is an image-layout *directory* (image-spec's `image-layout`),
-//! not a registry push:
-//!
-//! ```text
-//! <output>/
-//! +-- oci-layout                 {"imageLayoutVersion":"1.0.0"}
-//! +-- index.json                 -> manifest descriptor
-//! +-- blobs/sha256/<hex>         manifest, config, layer
-//! ```
-//!
-//! Determinism: JSON is emitted compact from structs, so field order is
-//! declaration order rather than a map's iteration order, and the optional
-//! `created` timestamp is deliberately omitted. A composition run twice
-//! over the same closure produces the same digests -- which is the whole
-//! point, since the digest is the image's name.
+//! The OCI image-layout directory: `oci-layout`, `index.json` and
+//! `blobs/sha256/`, JSON emitted compact from structs and without `created`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,28 +9,22 @@ use serde::Serialize;
 use crate::Error;
 use crate::layer::Blob;
 
-pub const MEDIA_LAYER_TAR: &str = "application/vnd.oci.image.layer.v1.tar";
-pub const MEDIA_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
-pub const MEDIA_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
-pub const MEDIA_INDEX: &str = "application/vnd.oci.image.index.v1+json";
-pub const LAYOUT_VERSION: &str = "1.0.0";
+pub(crate) const MEDIA_LAYER_TAR: &str = "application/vnd.oci.image.layer.v1.tar";
+pub(crate) const MEDIA_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
+pub(crate) const MEDIA_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+pub(crate) const MEDIA_INDEX: &str = "application/vnd.oci.image.index.v1+json";
+pub(crate) const LAYOUT_VERSION: &str = "1.0.0";
 
-/// The per-image knobs that are not derivable from the closure.
-///
-/// Everything here is a statement about how the image is *run*, which no
-/// package can know: the closure decides what is in the image, this
-/// decides what happens when someone starts it.
+/// How the image is run: the per-image knobs no closure can supply.
 #[derive(Debug, Clone)]
 pub struct ImageSpec {
-    /// OCI's architecture vocabulary (`amd64`), not uname's (`x86_64`).
-    /// Use [`oci_arch`] to convert.
+    /// OCI's vocabulary (`amd64`), not uname's; see [`oci_arch`].
     pub architecture: String,
     pub os: String,
     pub env: Vec<String>,
     pub cmd: Vec<String>,
     pub labels: BTreeMap<String, String>,
-    /// Value of the `org.opencontainers.image.ref.name` annotation on the
-    /// index entry -- the tag a runtime shows for this image.
+    /// The `org.opencontainers.image.ref.name` annotation: the image's tag.
     pub ref_name: String,
 }
 
@@ -64,11 +42,6 @@ impl Default for ImageSpec {
 }
 
 /// Map a uname machine name onto OCI's `architecture` vocabulary.
-///
-/// The two disagree on exactly the arch this project builds for, and an
-/// image labelled `x86_64` is one a runtime refuses to run with a
-/// platform-mismatch error rather than a parse error, so the mapping is
-/// worth stating rather than inlining.
 pub fn oci_arch(machine: &str) -> &str {
     match machine {
         "x86_64" | "amd64" => "amd64",
@@ -155,16 +128,12 @@ struct RuntimeConfig {
 struct RootFs {
     #[serde(rename = "type")]
     kind: String,
-    /// Uncompressed layer digests. Equal to the layer descriptor digests
-    /// here, because the layer is uncompressed.
+    /// Equal to the layer descriptor digests, the layer being uncompressed.
     diff_ids: Vec<String>,
 }
 
-/// Write the image-layout directory at `root` around an already-written
-/// layer blob, and return the manifest's digest.
-///
-/// `layer_tmp` is the path `write_layer` produced; it is moved into the
-/// blob store under its own digest, so the caller never has to name it.
+/// Write the image layout at `root`, moving `layer_tmp` into the blob
+/// store, and return the manifest's digest.
 pub fn write_layout(
     root: &Path,
     layer_tmp: &Path,
@@ -262,7 +231,7 @@ fn hex_of(digest: &str) -> Result<&str, Error> {
 }
 
 /// Where the blob for `digest` lives under an image-layout `root`.
-pub fn blob_path(root: &Path, digest: &str) -> Result<PathBuf, Error> {
+pub(crate) fn blob_path(root: &Path, digest: &str) -> Result<PathBuf, Error> {
     Ok(root.join("blobs").join("sha256").join(hex_of(digest)?))
 }
 
@@ -315,10 +284,6 @@ mod tests {
 }
 
 /// Read the single layer digest back out of a written image layout.
-///
-/// The consumer's path, not the producer's: index.json names a manifest,
-/// the manifest names its layers. Feeds [`crate::bundle::unpack`], and
-/// lets tests check the layout is internally consistent, not merely present.
 pub fn read_layer_digest(root: &Path) -> Result<String, Error> {
     let index: IndexDoc = read_json(&root.join("index.json"), "image index")?;
     let manifest_desc = index

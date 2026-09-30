@@ -1,48 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! OCI image composition backend for the Ur Project.
-//!
-//! Produces an OCI-spec-compliant container image from a package closure.
-//! `Merged` mode collapses the closure into a single layer; `PerSlice`
-//! (one OCI layer per slice, layer hashes matching slice hashes) needs a
-//! stack of built slices as its input and is not implemented yet.
-//!
-//! Spec: [`docs/components/compose-oci.md`](../../docs/components/compose-oci.md).
-//! This crate implements [`compose_core::Composer`]; the shared pipeline
-//! (signature verify -> write_files -> apply_drops -> run_triggers ->
-//! finalize) lives in `compose-core`.
-//!
-//! ## Output shape
-//!
-//! `finalize` writes an OCI **image-layout directory** -- `oci-layout`,
-//! `index.json`, and a `blobs/sha256/` store holding the layer, the image
-//! config and the manifest. That is the shape a registry client pushes
-//! from and the shape [`bundle::unpack`] reads to produce something a
-//! runtime can execute. [`write_image`] tars the directory up for
-//! transport.
-//!
-//! With [`OciArtifact::RootfsTarGz`], `finalize` instead writes the layer
-//! tar gzip-compressed as a single file: the shape WSL imports as a
-//! distribution. Same staged tree, same prebake, same package database --
-//! only the container differs.
-//!
-//! ## Trigger model
-//!
-//! OCI is an offline backend: the caller passes
-//! [`compose_core::TriggerMode::Prebake`]. Triggers run during
-//! composition against the staged tree, so the caches they generate
-//! (ldconfig, sysusers, tmpfiles, ...) are inside the layer and hashed
-//! into its digest. The container never runs them.
-//!
-//! ## Spec divergences
-//!
-//! - The spec's `open(layout)` cannot extract payload bytes: a closure
-//!   carries manifest references, not content. [`open_at`] threads the
-//!   `repo` + [`PayloadStore`] seam that compose-slice and compose-fhs
-//!   already established.
-//! - The spec lists `compose-slice` as a dependency, for slice -> layer
-//!   conversion. `Merged` needs nothing from it, so it is not a
-//!   dependency yet; `PerSlice` will reintroduce it.
+//! OCI image composition backend: a closure as an OCI image layout or a
+//! WSL rootfs tarball. Spec: `docs/components/compose-oci.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -57,8 +16,6 @@ pub use error::Error;
 pub use image::{ImageSpec, oci_arch, read_layer_digest};
 pub use layer::Blob;
 
-// The seam callers need in order to construct a composer, re-exported the
-// way compose-slice and compose-fhs re-export theirs.
 pub use pkg_install::PayloadStore;
 pub use pkg_resolve::RepoIndex;
 
@@ -77,22 +34,18 @@ pub enum OciArtifact {
     /// An OCI image-layout directory.
     #[default]
     ImageLayout,
-    /// The merged layer as one gzip-compressed tar file: a WSL
-    /// distribution. `spec` is unread, since WSL starts the tree itself.
+    /// The merged layer as one gzip tar: a WSL distribution; `spec` is unread.
     RootfsTarGz,
 }
 
-/// A reference to a target registry. Scaffold-level: a single string;
-/// will grow into a structured (host, repo, tag, auth) value as
-/// `push` is wired up.
+/// A target registry; a placeholder until `push` exists.
 #[derive(Debug, Clone)]
 pub struct RegistryRef(pub String);
 
 /// Handle to a composed OCI image.
 #[derive(Debug)]
 pub struct OciImage {
-    /// The image-layout directory holding `oci-layout`, `index.json` and
-    /// `blobs/sha256/`.
+    /// The image-layout directory.
     pub path: PathBuf,
 }
 
@@ -105,8 +58,7 @@ struct Seam<'r, 's> {
 pub struct OciComposer<'r, 's> {
     pub layout: OciLayout,
     pub registry_target: Option<RegistryRef>,
-    /// How the image runs: architecture, entrypoint, environment, labels.
-    /// Not derivable from a closure, so it is the caller's to set.
+    /// How the image runs: architecture, command, environment, labels.
     pub spec: ImageSpec,
     pub artifact: OciArtifact,
     staging_dir: PathBuf,
@@ -114,18 +66,8 @@ pub struct OciComposer<'r, 's> {
     seam: Seam<'r, 's>,
 }
 
-/// Construct an OCI composer.
-///
-/// `staging_dir` is the tree payloads extract into and triggers run
-/// against; `output` is the image-layout directory `finalize` writes.
-/// Both are explicit because they are different kinds of thing -- one is
-/// scratch, one is the artifact -- and deriving the second from the first
-/// forces a caller who names the artifact (every descriptor does) to work
-/// backwards to a staging path.
-///
-/// `output` must not be inside `staging_dir`: the layer tar is a tar of
-/// the staging tree, so a layout nested in it would be an image
-/// containing a partial copy of itself.
+/// Construct an OCI composer that stages into `staging_dir` and writes the
+/// artifact at `output`, which must not lie inside `staging_dir`.
 pub fn open_at<'r, 's>(
     staging_dir: &Path,
     output: &Path,
@@ -153,8 +95,7 @@ pub fn open_at<'r, 's>(
     })
 }
 
-/// `p` with symlinks and `..` resolved, whether or not it exists yet: the
-/// deepest existing ancestor is canonicalized, the rest applied lexically.
+/// `p` with its deepest existing ancestor canonicalized and the rest applied lexically.
 fn resolved(p: &Path) -> PathBuf {
     use std::path::Component;
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
@@ -178,8 +119,7 @@ fn resolved(p: &Path) -> PathBuf {
     abs
 }
 
-/// Manual because the payload store is a trait object, which carries no
-/// `Debug`.
+/// Manual because the payload store is a trait object without `Debug`.
 impl std::fmt::Debug for OciComposer<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OciComposer")
@@ -194,8 +134,7 @@ impl std::fmt::Debug for OciComposer<'_, '_> {
 }
 
 impl OciComposer<'_, '_> {
-    /// The artifact `finalize` will write: an image-layout directory, or a
-    /// rootfs tarball.
+    /// The artifact `finalize` will write.
     pub fn output_path(&self) -> &Path {
         &self.output
     }
@@ -205,27 +144,17 @@ impl Composer for OciComposer<'_, '_> {
     fn write_files(&mut self, closure: &Closure) -> Result<(), compose_core::Error> {
         let seam = &self.seam;
         compose_core::extract_closure(closure, seam.repo, seam.store, &self.staging_dir)?;
-        // Files alone are not packages. Without this the container's own `pkg`
-        // sees an empty system: `list` shows nothing and `upgrade` has no
-        // baseline. Recorded here, before the prebake pass, so the database is
-        // inside the layer tar rather than beside it.
+        // Before prebake, so the package database is inside the layer.
         compose_core::record_installed(&self.staging_dir, closure, seam.repo)
     }
 
     fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {
-        // Drops (sysusers.d, tmpfiles.d, preset, factory) ship as ordinary
-        // files in package payloads and are already staged by write_files.
-        // Realizing them is the prebake trigger phase's job -- the default
-        // ruleset carries systemd-sysusers and systemd-tmpfiles rules that
-        // fire on exactly those paths -- so there is nothing for this step
-        // to do beyond leaving the declarations where the triggers will
-        // find them. Same position compose-slice takes.
+        // Drops are staged payload files; the prebake triggers realize them.
         Ok(())
     }
 
     fn run_triggers(&mut self, mode: TriggerMode) -> Result<TriggerResults, compose_core::Error> {
-        // OCI is offline; the caller passes Prebake. An Online request has
-        // nothing to do against a staged tree.
+        // Offline backend: Online has nothing to do against a staged tree.
         if mode != TriggerMode::Prebake {
             return Ok(TriggerResults::default());
         }
@@ -261,9 +190,7 @@ impl OciComposer<'_, '_> {
             _ => {}
         }
 
-        // Written beside the layout, then renamed into blobs/sha256/ under
-        // its own digest: the layer cannot be named until it is hashed, and
-        // it is hashed by the same pass that writes it.
+        // Renamed into blobs/sha256/ once the writing pass has hashed it.
         let staged_layer = self.output.join(".layer.tar.tmp");
         let blob = layer::write_layer(&self.staging_dir, &staged_layer)?;
         image::write_layout(&self.output, &staged_layer, &blob, &self.spec)?;
@@ -275,8 +202,7 @@ impl OciComposer<'_, '_> {
     }
 }
 
-/// Write a composed [`OciImage`] to `dest` as a deterministic tar of its
-/// image-layout directory -- the `oci-archive` transport.
+/// Write an [`OciImage`] to `dest` as a deterministic tar (`oci-archive`).
 pub fn write_image(image: &OciImage, dest: &Path) -> Result<(), Error> {
     layer::write_layer(&image.path, dest).map(|_| ())
 }

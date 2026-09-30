@@ -1,18 +1,5 @@
-//! The layer tarball: a staged tree turned into one deterministic tar
-//! stream, hashed as it is written.
-//!
-//! Media type is `application/vnd.oci.image.layer.v1.tar` -- uncompressed.
-//! That is spec-valid and every runtime reads it, it costs no new
-//! dependency (`tar` is already a workspace dep and `flate2` is not), and
-//! it makes the layer digest and the config's `diff_id` the same value, so
-//! there is one hash to reason about rather than two. Compression is a
-//! later change to this one function.
-//!
-//! Determinism follows pkg-tar's precedent: fixed mtime, uid/gid 0, empty
-//! owner names, zeroed device numbers, and entries emitted in sorted order.
-//! Permission bits are the only thing carried over from the staged tree,
-//! because they are content -- an executable that loses its `x` bit is a
-//! broken image, not a non-reproducible one.
+//! The layer: a staged tree as one deterministic, uncompressed tar stream,
+//! hashed as it is written. Only permission bits come from the tree.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -31,9 +18,7 @@ pub struct Blob {
     pub size: u64,
 }
 
-/// What a staged path becomes in the tar stream. Directories carry only
-/// their mode; regular files carry mode plus where to read the bytes;
-/// symlinks carry their target.
+/// What a staged path becomes in the tar stream.
 enum Staged {
     Dir { mode: u32 },
     File { mode: u32, src: PathBuf },
@@ -59,12 +44,8 @@ pub(crate) fn digest_of_file(path: &Path) -> Result<Blob, Error> {
     Ok(sink.finish())
 }
 
-/// Write `staging` as the same tar stream [`write_layer`] produces,
-/// gzip-compressed, at `out`: a root filesystem tarball as WSL imports it.
-///
-/// The gzip header is pinned (mtime 0, no file name, OS 255) because its
-/// defaults are the only thing that could make two runs over one tree
-/// differ.
+/// Write the [`write_layer`] stream gzip-compressed at `out`, with the gzip
+/// header pinned (mtime 0, no name, OS 255) for reproducibility.
 pub fn write_rootfs_gz(staging: &Path, out: &Path) -> Result<(), Error> {
     let file = std::fs::File::create(out).map_err(|e| Error::io(out, e))?;
     let mut gz = flate2::GzBuilder::new()
@@ -109,8 +90,7 @@ fn append<W: Write>(
             header.set_entry_type(EntryType::Directory);
             header.set_mode(*mode);
             header.set_size(0);
-            // Trailing slash: tar's own convention for a directory, and
-            // what every extractor keys on.
+            // Trailing slash: what every extractor keys a directory on.
             builder
                 .append_data(&mut header, format!("{name}/"), io::empty())
                 .map_err(|e| Error::io(rel, e))
@@ -136,16 +116,8 @@ fn append<W: Write>(
     }
 }
 
-/// Collect every staged path, keyed by its path relative to `root`.
-///
-/// A `BTreeMap` is the determinism: `read_dir` order is the filesystem's
-/// business, and sorting by relative path also happens to emit every
-/// parent before its children, so no extractor has to create a directory
-/// it has not been told about.
-///
-/// Entries that are neither directory, regular file, nor symlink (device
-/// nodes, fifos, sockets) are skipped: a container runtime supplies
-/// `/dev` itself, and a package payload has no business shipping one.
+/// Every staged path by relative path, sorted so parents precede children;
+/// device nodes, fifos and sockets are skipped.
 fn walk(root: &Path) -> Result<BTreeMap<PathBuf, Staged>, Error> {
     fn rec(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Staged>) -> Result<(), Error> {
         let rd = std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?;
@@ -191,8 +163,7 @@ fn mode_of(meta: &std::fs::Metadata) -> u32 {
     meta.permissions().mode() & 0o7777
 }
 
-/// A `Write` that hashes and counts on the way through, so the layer is
-/// identified in the single pass that writes it.
+/// A `Write` that hashes and counts what passes through.
 struct HashWriter<W> {
     inner: W,
     hasher: Sha256,
@@ -229,14 +200,8 @@ impl<W: Write> Write for HashWriter<W> {
     }
 }
 
-/// The `/`-rooted logical paths of everything staged, for trigger
-/// matching.
-///
-/// Trigger rules match on the installed FHS path (`/usr/lib/libc.so.6`),
-/// not on the staged one, and `triggers-runner` roots execution at the
-/// staging dir in Prebake mode. Same contract compose-slice's prebake
-/// uses.
-pub fn changed_paths(root: &Path) -> Result<Vec<PathBuf>, Error> {
+/// The `/`-rooted installed paths of everything staged, for trigger matching.
+pub(crate) fn changed_paths(root: &Path) -> Result<Vec<PathBuf>, Error> {
     Ok(walk(root)?
         .keys()
         .map(|rel| Path::new("/").join(rel))

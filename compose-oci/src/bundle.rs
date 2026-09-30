@@ -1,17 +1,5 @@
-//! Image layout -> OCI *runtime* bundle, so a composed image can actually
-//! be run here.
-//!
-//! An image layout is what a registry stores; a runtime bundle
-//! (`config.json` + `rootfs/`) is what an OCI runtime executes. Converting
-//! between them is normally podman's or umoci's job -- both are Go, and
-//! this distribution has no Go toolchain, so neither is packageable. crun
-//! is C and is packageable, and crun consumes a bundle. Hence this module:
-//! it is the shortest path from "compose-oci produced an image" to "a
-//! shell ran inside it", and it exercises the same runtime podman drives.
-//!
-//! This is a local validation path, not a registry client. It reads back
-//! exactly the bytes `finalize` wrote, which also makes it the strongest
-//! available check that the layout is well-formed.
+//! Image layout -> OCI runtime bundle (`config.json` + `rootfs/`), so a
+//! composed image can run under crun; a local check, not a registry client.
 
 use std::path::{Path, PathBuf};
 
@@ -27,9 +15,7 @@ pub struct BundleSpec {
     pub cwd: String,
     pub hostname: String,
     pub terminal: bool,
-    /// Add a user namespace mapping the invoking uid/gid to 0, so the
-    /// bundle runs without privilege. Off means the bundle expects to be
-    /// run by root.
+    /// Map the invoking uid/gid to 0 in a user namespace; off expects root.
     pub rootless: bool,
 }
 
@@ -49,10 +35,8 @@ impl Default for BundleSpec {
     }
 }
 
-/// Unpack the image at `image_root` into a runtime bundle at `bundle`.
-///
-/// `layer_digest` names which blob to extract: the caller has it from
-/// `finalize`, or reads it back with [`crate::read_layer_digest`].
+/// Unpack layer `layer_digest` of the image at `image_root` into a runtime
+/// bundle at `bundle`; see [`crate::read_layer_digest`].
 pub fn unpack(
     image_root: &Path,
     layer_digest: &str,
@@ -158,11 +142,7 @@ fn runtime_config(spec: &BundleSpec) -> Result<RuntimeSpec, Error> {
     })
 }
 
-/// The invoking uid/gid, read off `/proc/self` rather than via `getuid`.
-///
-/// `/proc/self` is owned by the process's real uid/gid, so its metadata
-/// answers the question exactly -- and it does so without pulling `libc`
-/// into a crate that otherwise needs no FFI at all.
+/// The invoking uid/gid, from the owner of `/proc/self` rather than via libc.
 fn invoking_ids() -> Result<(u32, u32), Error> {
     use std::os::unix::fs::MetadataExt;
     let p = Path::new("/proc/self");

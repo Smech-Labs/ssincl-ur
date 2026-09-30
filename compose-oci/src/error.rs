@@ -2,22 +2,18 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-/// OCI-composer-local errors. Boxed into `compose_core::Error::Backend`
-/// via [`Error::into_compose_core`] when surfacing through the pipeline.
+/// OCI-composer errors; boxed into `compose_core::Error::Backend` in the pipeline.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Scaffold marker: the method exists in the trait surface but the
-    /// real implementation has not landed yet.
+    /// The operation exists in the surface but is not implemented.
     #[error("compose-oci: {0} not implemented yet (scaffold)")]
     Unimplemented(&'static str),
 
-    /// `PerSlice` needs a stack of already-built slices as its input,
-    /// which the flat-closure pipeline does not carry.
+    /// `PerSlice` needs built slices, which a flat closure does not carry.
     #[error("compose-oci: the {0:?} layout is not implemented; use OciLayout::Merged")]
     UnsupportedLayout(crate::OciLayout),
 
-    /// A filesystem operation on the staged layer tree or the output
-    /// image archive failed.
+    /// A filesystem operation failed.
     #[error("compose-oci: io on {path}: {source}")]
     Io {
         path: PathBuf,
@@ -37,8 +33,7 @@ pub enum Error {
     #[error("compose-oci: output {output} is inside the staging tree {staging}")]
     OutputInsideStaging { output: PathBuf, staging: PathBuf },
 
-    /// A descriptor digest is not `sha256:` and 64 lowercase hex digits,
-    /// so it cannot name a blob file.
+    /// A digest is not `sha256:` and 64 lowercase hex digits.
     #[error("compose-oci: malformed blob digest {digest:?}")]
     BadDigest { digest: String },
 
@@ -50,10 +45,7 @@ pub enum Error {
         actual: String,
     },
 
-    /// A staged path could not be represented as a tar entry name.
-    /// Tar entry names are bytes, but the OCI layer has to round-trip
-    /// through the runtime's own extractor, so a non-UTF-8 name is
-    /// refused here rather than written and hoped for.
+    /// A staged path is not UTF-8, which a runtime's extractor may not round-trip.
     #[error("compose-oci: staged path is not valid UTF-8: {path}")]
     NonUtf8Path { path: PathBuf },
 }
