@@ -171,3 +171,21 @@ fn help_after_a_command_prints_help_and_runs_nothing() {
     assert!(s.contains("submit --recipe-path PATH"), "stdout = {s:?}");
     assert!(out.stderr.is_empty(), "stderr = {:?}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn help_lists_every_layout_repo_flag() {
+    let out = Command::new(cli_bin()).arg("--help").output().expect("run");
+    assert_eq!(out.status.code(), Some(0));
+    let s = String::from_utf8_lossy(&out.stdout);
+    for flag in ["--primary]", "--watch-upstream", "--watch-cve", "--watch-bump"] {
+        assert!(s.contains(flag), "{flag} missing from help: {s}");
+    }
+}
+
+#[test]
+fn set_repo_usage_lists_the_watch_flags() {
+    let out = Command::new(cli_bin()).args(["layout", "set-repo"]).output().expect("run");
+    assert_eq!(out.status.code(), Some(2));
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("--watch-upstream on|off"), "stderr = {s:?}");
+}

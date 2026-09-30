@@ -151,8 +151,10 @@ Inspection:
   version
 
 Layout changes:
-  layout add-repo NAME --root PATH --trust-root PATH [--realizes R] [--floor F] [--kind K] [--url URL]
+  layout add-repo NAME --root PATH --trust-root PATH [--realizes R] [--primary]
+                  [--floor F] [--kind K] [--url URL]
   layout set-repo NAME [--realizes R] [--floor F] [--kind K] [--primary true|false]
+                  [--watch-upstream on|off] [--watch-cve on|off] [--watch-bump on|off]
   layout add-registry NAME --git-url URL --local-path PATH [--consumes REPOS] [--mode M]
   layout set-registry NAME [--consumes REPOS] [--mode M]
   layout set-primary REGISTRY REPO
@@ -779,12 +781,13 @@ fn layout_set_registry(args: &[String]) -> Result<(), Error> {
 }
 
 /// `layout set-repo NAME [--primary BOOL] [--floor REPO] [--realizes REG]
-/// [--kind seed|native]` -- PATCH one stage repo's routing (Admin token).
+/// [--kind seed|native] [--watch-* on|off]` -- PATCH one stage repo's routing (Admin token).
 /// Only the flags given are changed.
 fn layout_set_repo(args: &[String]) -> Result<(), Error> {
     let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
         Error::Usage(
-            "layout set-repo NAME [--primary BOOL] [--floor REPO] [--realizes REG] [--kind seed|native]"
+            "layout set-repo NAME [--primary BOOL] [--floor REPO] [--realizes REG] [--kind seed|native] \
+             [--watch-upstream on|off] [--watch-cve on|off] [--watch-bump on|off]"
                 .into(),
         )
     })?;
