@@ -456,7 +456,6 @@ dependencies = [
  "autobuilder-core",
  "autobuilder-crate",
  "pkg-build",
- "pkg-sandbox",
  "tempfile",
 ]
 

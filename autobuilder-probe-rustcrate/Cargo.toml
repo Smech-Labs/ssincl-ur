@@ -13,7 +13,6 @@ description = "Rust library-crate build-system probe: compiles one crate to .rli
 autobuilder-core = { path = "../autobuilder-core" }
 autobuilder-crate = { path = "../autobuilder-crate" }
 pkg-build = { path = "../pkg-build" }
-pkg-sandbox = { path = "../pkg-sandbox" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
