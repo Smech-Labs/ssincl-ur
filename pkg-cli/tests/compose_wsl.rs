@@ -88,3 +88,25 @@ fn a_wsl_composition_is_byte_reproducible() {
     assert!(compose(tmp.path(), &desc, &key).status.success());
     assert_eq!(first, std::fs::read(tmp.path().join("ur-wsl.wsl")).unwrap());
 }
+
+/// A relative descriptor path used to stage relatively too, and the prebake
+/// sandbox refuses a relative sysroot trigger by trigger -- silently, so the
+/// image shipped without /etc/passwd.
+#[test]
+fn a_relative_descriptor_path_composes_to_an_absolute_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, key) = fixture(tmp.path());
+    let out = Command::new(pkg_bin())
+        .current_dir(tmp.path())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .arg("--config")
+        .arg(support::empty_config())
+        .args(["--repo", "repo", "compose", "--composition=composition.toml"])
+        .args(["--trust-key", &key])
+        .output()
+        .expect("spawn pkg");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let want = format!("composed wsl rootfs: {}", tmp.path().join("ur-wsl.wsl").display());
+    assert!(String::from_utf8_lossy(&out.stdout).contains(&want), "{}", String::from_utf8_lossy(&out.stdout));
+}

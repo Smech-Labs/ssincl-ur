@@ -214,7 +214,8 @@ fn pins(
     Ok(())
 }
 
-pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
+pub fn slice(ctx: &Ctx, mut args: ComposeSliceArgs) -> Result<(), Error> {
+    args.output = absolute(&args.output)?;
     let Some(prep) = prepare(ctx, &args.inputs, &args.output)? else {
         return Ok(());
     };
@@ -268,10 +269,11 @@ pub fn wsl(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
 
 fn oci_shaped(
     ctx: &Ctx,
-    args: ComposeOciArgs,
+    mut args: ComposeOciArgs,
     spec: compose_oci::ImageSpec,
     artifact: compose_oci::OciArtifact,
 ) -> Result<(), Error> {
+    args.output = absolute(&args.output)?;
     let Some(prep) = prepare(ctx, &args.inputs, &args.output)? else {
         return Ok(());
     };
@@ -311,6 +313,13 @@ fn oci_shaped(
     Ok(())
 }
 
+/// The staging tree sits beside the output, and the prebake sandbox refuses a
+/// relative sysroot. It refuses per trigger, not per compose, so a relative
+/// `--output` used to write an image with no /etc/passwd and no ld.so.cache.
+fn absolute(p: &Path) -> Result<std::path::PathBuf, Error> {
+    std::path::absolute(p).map_err(|source| Error::Io { path: p.to_path_buf(), source })
+}
+
 pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
     image_with_format(ctx, args, Default::default(), compose_disk::ImageFormat::Qcow2)
 }
@@ -324,10 +333,11 @@ pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
 /// image being built, and every subcommand path wants qcow2.
 pub fn image_with_format(
     ctx: &Ctx,
-    args: ComposeImageArgs,
+    mut args: ComposeImageArgs,
     mut spec: compose_disk::DiskImageSpec,
     format: compose_disk::ImageFormat,
 ) -> Result<(), Error> {
+    args.output = args.output.as_deref().map(absolute).transpose()?;
     // What the plan says it produces: the device when there is one, since a
     // device target publishes no file at all.
     let named = args
