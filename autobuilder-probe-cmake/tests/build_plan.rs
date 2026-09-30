@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use autobuilder_core::fixtures::build_env as env;
 use autobuilder_core::Probe;
 use autobuilder_probe_cmake::probe;
-use pkg_build::Phase;
-use pkg_sandbox::NetMode;
+use pkg_build::{NetMode, Phase};
 
 #[test]
 fn plan_has_configure_build_install() {
