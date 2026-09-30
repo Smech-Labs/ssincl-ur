@@ -1,24 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! Rust library-crate build-system probe.
-//!
-//! Under the compiled-crate packaging model (docs/design/rust-packaging.md) a
-//! crate package is one crate compiled to `.rlib`/`.rmeta` and *linked* by its
-//! dependents -- not `cargo build`. This probe drives `rustc` directly against
-//! the dependency crates already staged in the build sysroot, using the
-//! `autobuilder-crate` single-crate planner to compute the token, the `rustc`
-//! argv, and the `rustlib:` capabilities.
-//!
-//! Scope: **library** crates (the crate packages). It deliberately does NOT
-//! apply to a tree that produces a binary -- the `cargo` probe owns those, and
-//! the Rust *tool* (bin) case is WS3. A crate with both a lib and a bin is
-//! left to the cargo probe.
-//!
-//! UNVALIDATED against a live build: `applies()` and the emitted plan shape are
-//! unit-tested, but the actual `rustc` invocation (out-dir semantics, the
-//! crate-root path beyond `src/lib.rs`, sysroot rust availability, `build.rs`
-//! and proc-macro edges) needs a real sandbox build to confirm. See the crate
-//! STATUS.
+//! Rust crate build-system probe: drives `rustc` directly to build library
+//! rlibs, bins (Model R, via `preferred = rustcrate` or `[rust] crate_type`)
+//! and cdylibs. See docs/design/rust-packaging.md.
 
 use std::fs;
 use std::path::Path;
