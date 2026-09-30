@@ -333,15 +333,196 @@ mod tests {
         assert!(winning_repo_per_name(&[]).is_empty());
     }
 
-    /// A repo that publishes no pin file cannot diverge from its own pointer,
-    /// so it is not an error.
+    fn manifest(name: &str, version: &str, release: u32) -> pkg_format::Manifest {
+        use pkg_format::*;
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: "bin".into(),
+                version: version.into(),
+                release,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "11".repeat(32),
+                size: 0,
+            },
+            deps: Deps {
+                requires: BTreeMap::new(),
+                provides: BTreeMap::new(),
+                conflicts: BTreeMap::new(),
+            },
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    fn meta_key(name: &str, version: &str, release: u32) -> String {
+        format!("pkgs/{name}/bin/{version}/{release}/x86_64/pkg-meta")
+    }
+
+    fn target_map(keys: &[String]) -> serde_json::Value {
+        keys.iter()
+            .map(|k| (k.clone(), serde_json::json!({"length": 1, "hashes": {"sha256": "aa"}})))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    }
+
+    fn write_json(path: &Path, v: &serde_json::Value) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(v).unwrap()).unwrap();
+    }
+
+    /// A repo whose pointer names every package given, each with a pkg-meta.
+    fn repo(dir: &Path, pkgs: &[(&str, &str, u32)]) {
+        let keys: Vec<String> = pkgs.iter().map(|(n, v, r)| meta_key(n, v, *r)).collect();
+        for ((n, v, r), key) in pkgs.iter().zip(&keys) {
+            let meta = dir.join(key);
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, pkg_format::write(&manifest(n, v, *r))).unwrap();
+        }
+        write_pointer(dir, &keys);
+    }
+
+    fn write_pointer(dir: &Path, keys: &[String]) {
+        let signed = serde_json::json!({
+            "_type": "targets",
+            "spec_version": "1.0.0",
+            "version": 1,
+            "expires": "2099-01-01T00:00:00Z",
+            "targets": target_map(keys),
+        });
+        write_json(&dir.join("metadata/targets.json"), &serde_json::json!({"signed": signed}));
+    }
+
+    fn pins(dir: &Path, file: &str, pins: &[(&str, &str, u32)]) {
+        let map: serde_json::Map<_, _> = pins
+            .iter()
+            .map(|(n, v, r)| (n.to_string(), serde_json::json!({"version": v, "release": r})))
+            .collect();
+        write_json(&dir.join("metadata").join(file), &serde_json::json!({"pins": map}));
+    }
+
+    fn names(idx: &RepoIndex) -> Vec<String> {
+        let mut n: Vec<String> = idx.manifests().map(|m| m.package.name.clone()).collect();
+        n.sort();
+        n
+    }
+
+    #[test]
+    fn the_pointer_is_indexed_and_nothing_else_in_the_tree() {
+        let t = tempfile::tempdir().unwrap();
+        repo(t.path(), &[("bash", "5.3", 1), ("coreutils", "9.11", 6)]);
+        let stale = t.path().join(meta_key("coreutils", "9.7", 5));
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, pkg_format::write(&manifest("old", "9.7", 5))).unwrap();
+        assert_eq!(names(&load_pinned(t.path()).unwrap()), ["bash", "coreutils"]);
+    }
+
+    #[test]
+    fn a_current_json_pointer_is_followed() {
+        let t = tempfile::tempdir().unwrap();
+        repo(t.path(), &[("bash", "5.3", 1)]);
+        write_pointer(t.path(), &[pkg_tuf::CURRENT_TARGET_KEY.to_string()]);
+        write_json(
+            &t.path().join(pkg_tuf::CURRENT_TARGET_KEY),
+            &serde_json::json!({"schema": 1, "targets": target_map(&[meta_key("bash", "5.3", 1)])}),
+        );
+        assert_eq!(names(&load_pinned(t.path()).unwrap()), ["bash"]);
+        std::fs::remove_file(t.path().join(pkg_tuf::CURRENT_TARGET_KEY)).unwrap();
+        let r = load_pinned(t.path());
+        assert!(matches!(r, Err(Error::RepoParse { .. })), "an empty image is not the fallback");
+    }
+
+    #[test]
+    fn a_named_pkg_meta_missing_from_disk_is_an_inconsistency() {
+        let t = tempfile::tempdir().unwrap();
+        repo(t.path(), &[("bash", "5.3", 1)]);
+        std::fs::remove_file(t.path().join(meta_key("bash", "5.3", 1))).unwrap();
+        let r = load_pinned(t.path());
+        assert!(
+            matches!(&r, Err(Error::RepoInconsistent { target, .. }) if target.contains("bash")),
+            "{:?}",
+            r.err()
+        );
+    }
+
+    #[test]
+    fn garbage_pointer_or_pkg_meta_is_a_parse_error_naming_the_file() {
+        let t = tempfile::tempdir().unwrap();
+        repo(t.path(), &[("bash", "5.3", 1)]);
+        std::fs::write(t.path().join(meta_key("bash", "5.3", 1)), b"not a manifest").unwrap();
+        let r = load_pinned(t.path());
+        assert!(matches!(&r, Err(Error::RepoParse { path, .. }) if path.ends_with("pkg-meta")));
+        std::fs::write(t.path().join("metadata/targets.json"), b"{").unwrap();
+        let r = load_pinned(t.path());
+        assert!(matches!(&r, Err(Error::RepoParse { path, .. }) if path.ends_with("targets.json")));
+    }
+
     #[test]
     fn a_repo_with_no_pin_file_agrees_vacuously() {
-        let dir = std::env::temp_dir().join(format!("compose-disk-pins-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("metadata")).expect("mkdir");
-        let r = check_pins_agree(&dir, "Empty", &RepoIndex::new());
-        let _ = std::fs::remove_dir_all(&dir);
+        let t = tempfile::tempdir().unwrap();
+        repo(t.path(), &[("bash", "5.3", 1)]);
+        let idx = load_pinned(t.path()).unwrap();
+        assert_eq!(idx.manifests().count(), 1);
+        let r = check_pins_agree(t.path(), "Base", &idx);
         assert!(r.is_ok(), "{r:?}");
+    }
+
+    #[test]
+    fn a_pin_that_moved_or_is_missing_disagrees_by_name() {
+        let t = tempfile::tempdir().unwrap();
+        repo(t.path(), &[("bash", "5.3", 1), ("zlib", "1.3", 2)]);
+        let idx = load_pinned(t.path()).unwrap();
+        pins(t.path(), "pins.json", &[("bash", "5.3", 1), ("zlib", "1.3", 2)]);
+        assert!(check_pins_agree(t.path(), "Base", &idx).is_ok());
+
+        pins(t.path(), "pins.json", &[("bash", "5.3", 2)]);
+        let r = check_pins_agree(t.path(), "Base", &idx);
+        let Err(Error::PinsDisagree { repo, file, detail }) = r else {
+            panic!("pins should disagree: {r:?}");
+        };
+        assert_eq!((repo.as_str(), file.as_str()), ("Base", "pins.json"));
+        assert!(detail.contains("bash: pointer has 5.3-1, pin file names 5.3-2"), "{detail}");
+        let missing = "zlib: pointer has 1.3-2, pin file names it not at all";
+        assert!(detail.contains(missing), "{detail}");
+    }
+
+    #[test]
+    fn provisional_pins_are_read_when_there_is_no_pins_json() {
+        let t = tempfile::tempdir().unwrap();
+        repo(t.path(), &[("bash", "5.3", 1)]);
+        let idx = load_pinned(t.path()).unwrap();
+        pins(t.path(), "provisional_pins.json", &[("bash", "5.2", 9)]);
+        let r = check_pins_agree(t.path(), "Base", &idx);
+        assert!(
+            matches!(&r, Err(Error::PinsDisagree { file, .. }) if file == "provisional_pins.json"),
+            "{r:?}"
+        );
+        std::fs::write(t.path().join("metadata/pins.json"), b"[").unwrap();
+        assert!(matches!(check_pins_agree(t.path(), "Base", &idx), Err(Error::RepoParse { .. })));
+    }
+
+    #[test]
+    fn a_chain_shadows_a_lower_repo_by_name() {
+        let t = tempfile::tempdir().unwrap();
+        let (base, common) = (t.path().join("Base"), t.path().join("Common"));
+        repo(&base, &[("bash", "5.3", 1), ("expect", "5.45", 1)]);
+        repo(&common, &[("expect", "5.45", 2), ("mesa", "26.1", 1)]);
+        let chain = RepoChain::load(&[base, common]).unwrap();
+        assert_eq!(names(chain.index()), ["bash", "expect", "mesa"]);
+        assert_eq!(chain.shadowed(), 1);
+        let expect = chain.index().manifests().find(|m| m.package.name == "expect").unwrap();
+        assert_eq!(expect.package.release, 2);
     }
 
     #[test]
