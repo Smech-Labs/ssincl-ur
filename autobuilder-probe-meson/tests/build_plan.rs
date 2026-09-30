@@ -95,6 +95,7 @@ fn compile_targets_build_dir() {
         Phase::Build(c) => c,
         _ => unreachable!(),
     };
+    assert_eq!(cmd.program, PathBuf::from("/usr/bin/meson"));
     assert_eq!(cmd.args, vec!["compile".to_string(), "-C".to_string(), "/src/foo/build".to_string()]);
 }
 
@@ -105,15 +106,28 @@ fn install_targets_build_dir_no_rebuild() {
         Phase::Install(c) => c,
         _ => unreachable!(),
     };
-    assert_eq!(cmd.args[0], "install");
-    assert!(cmd.args.iter().any(|a| a == "--no-rebuild"));
+    assert_eq!(cmd.program, PathBuf::from("/usr/bin/meson"));
+    assert_eq!(cmd.args, vec!["install", "-C", "/src/foo/build", "--no-rebuild"]);
 }
 
 #[test]
 fn plan_is_deterministic() {
     let a = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let b = probe().build_plan(&PathBuf::from("/src/foo"), &env());
-    assert_eq!(a.env, b.env);
+    assert_eq!(format!("{a:?}"), format!("{b:?}"));
+}
+
+#[test]
+fn setup_keeps_each_probe_arg_one_argv_element() {
+    let mut e = env();
+    e.probe_args = vec!["-Dname=a b".to_string(), "-Dx=$(y);z".to_string()];
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    assert_eq!(cmd.args.len(), 11);
+    assert_eq!(&cmd.args[9..], &["-Dname=a b".to_string(), "-Dx=$(y);z".to_string()]);
 }
 
 #[test]
