@@ -172,6 +172,20 @@ mod tests {
     }
 
     #[test]
+    fn optional_metadata_appears_only_when_the_recipe_set_it() {
+        let mut c = component("a", "bin");
+        c.description = "a thing".into();
+        c.homepage = "https://example.invalid/".into();
+        let v = parse(&document(vec![c]));
+        assert_eq!(v["components"][0]["description"], "a thing");
+        assert_eq!(v["components"][0]["externalReferences"][0]["type"], "website");
+        assert_eq!(v["components"][0]["externalReferences"][0]["url"], "https://example.invalid/");
+        let bare = parse(&document(vec![component("a", "bin")]));
+        assert!(bare["components"][0].get("description").is_none());
+        assert!(bare["components"][0].get("externalReferences").is_none());
+    }
+
+    #[test]
     fn the_generation_context_rides_in_metadata_properties() {
         let doc = document(vec![component("a", "bin")]);
         let v = parse(&doc);

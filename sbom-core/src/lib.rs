@@ -245,7 +245,11 @@ impl Document {
 
 /// `SOURCE_DATE_EPOCH` as the caller should honour it, if it is set and sane.
 pub fn source_date_epoch() -> Option<i64> {
-    std::env::var("SOURCE_DATE_EPOCH").ok()?.trim().parse::<i64>().ok()
+    parse_epoch(std::env::var("SOURCE_DATE_EPOCH").ok().as_deref())
+}
+
+fn parse_epoch(v: Option<&str>) -> Option<i64> {
+    v?.trim().parse::<i64>().ok()
 }
 
 /// Seconds since the epoch as RFC 3339 UTC, the only date form either format takes.
@@ -444,6 +448,23 @@ mod tests {
         // 2100 is not a leap year, so the day after 2100-02-28 is March.
         assert_eq!(rfc3339(4_107_456_000), "2100-02-28T00:00:00Z");
         assert_eq!(rfc3339(4_107_456_000 + 86_400), "2100-03-01T00:00:00Z");
+    }
+
+    #[test]
+    fn rfc3339_handles_instants_before_the_epoch() {
+        assert_eq!(rfc3339(-1), "1969-12-31T23:59:59Z");
+        assert_eq!(rfc3339(-86_400), "1969-12-31T00:00:00Z");
+        assert_eq!(rfc3339(253_402_300_799), "9999-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn an_epoch_is_honoured_only_when_it_parses() {
+        assert_eq!(parse_epoch(None), None);
+        assert_eq!(parse_epoch(Some("")), None);
+        assert_eq!(parse_epoch(Some("yesterday")), None);
+        assert_eq!(parse_epoch(Some("12x")), None);
+        assert_eq!(parse_epoch(Some(" 1700000000\n")), Some(1_700_000_000));
+        assert_eq!(parse_epoch(Some("-5")), Some(-5));
     }
 
     #[test]
