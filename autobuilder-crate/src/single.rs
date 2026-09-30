@@ -861,6 +861,33 @@ mod tests {
         }
     }
 
+    fn golden_manifest(extra: &str) -> CargoManifest {
+        parse_manifest(&format!(
+            "[package]\nname = \"my-crate\"\nversion = \"1.2.3\"\nedition = \"2021\"\nbuild = \"build.rs\"\n{extra}\n[features]\ndefault = [\"std\"]\nstd = [\"dep:serde\"]\nextra = []\n\n[dependencies]\nserde = {{ version = \"1\", optional = true }}\ncfg-if = \"1\"\n\n[build-dependencies]\nautocfg = \"1\"\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn golden_args_per_crate_type() {
+        let a = avail(&[("serde", "aaaa"), ("cfg_if", "bbbb"), ("autocfg", "cccc"), ("my_crate", "dddd")]);
+        let req = vec!["extra".to_string()];
+        let lib = plan_single_crate(&golden_manifest(""), &a, "1.90.0", Some("ff"), &req, true, &opts()).unwrap();
+        let pm = plan_single_crate(&golden_manifest("\n[lib]\nproc-macro = true\n"), &a, "1.90.0", None, &[], false, &opts()).unwrap();
+        let bin = plan_bin_crate(&golden_manifest(""), &a, &req, true, &opts()).unwrap();
+        assert_eq!(format!("{:?}", lib.args), r#"["--crate-name", "my_crate", "--crate-type", "lib", "-C", "opt-level=2", "--cap-lints", "allow", "--emit", "metadata,link", "--edition", "2021", "-C", "metadata=7d05f42c715c01ba", "-C", "extra-filename=-7d05f42c715c01ba", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--cfg", "feature=\"default\"", "--cfg", "feature=\"extra\"", "--cfg", "feature=\"std\"", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib", "--extern", "serde=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-aaaa.rlib"]"#);
+        assert_eq!(format!("{:?}", lib.test_args), r#"["--test", "--crate-name", "my_crate", "-C", "opt-level=2", "--cap-lints", "allow", "--edition", "2021", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--cfg", "feature=\"default\"", "--cfg", "feature=\"extra\"", "--cfg", "feature=\"std\"", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib", "--extern", "serde=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-aaaa.rlib"]"#);
+        assert_eq!(format!("{:?}", lib.build_script_args), r#"["-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--extern", "autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-cccc.rlib"]"#);
+        assert_eq!(format!("{:?}", lib.requires), r#"[(Capability { namespace: Namespace("rustlib"), name: "cfg_if" }, "bbbb"), (Capability { namespace: Namespace("rustlib"), name: "serde" }, "aaaa")]"#);
+        assert_eq!(format!("{:?}", pm.args), r#"["--crate-name", "my_crate", "--crate-type", "proc-macro", "-C", "opt-level=2", "--cap-lints", "allow", "--emit", "metadata,link", "--edition", "2021", "-C", "metadata=d89ab90755d9fa8f", "-C", "extra-filename=-d89ab90755d9fa8f", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--extern", "proc_macro", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib"]"#);
+        assert_eq!(format!("{:?}", pm.test_args), r#"["--test", "--crate-name", "my_crate", "-C", "opt-level=2", "--cap-lints", "allow", "--edition", "2021", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--extern", "proc_macro", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib"]"#);
+        assert_eq!(format!("{:?}", pm.build_script_args), r#"["-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--extern", "autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-cccc.rlib"]"#);
+        assert_eq!(format!("{:?}", bin.args), r#"["--crate-name", "my_crate", "--crate-type", "bin", "--cap-lints", "allow", "-C", "opt-level=2", "--edition", "2021", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--cfg", "feature=\"default\"", "--cfg", "feature=\"extra\"", "--cfg", "feature=\"std\"", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib", "--extern", "serde=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-aaaa.rlib", "--extern", "my_crate=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libmy_crate-dddd.rlib"]"#);
+        assert_eq!(format!("{:?}", bin.build_script_args), r#"["-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--extern", "autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-cccc.rlib"]"#);
+        assert_eq!(format!("{:?}", bin.requires), r#"[(Capability { namespace: Namespace("rustlib"), name: "cfg_if" }, "bbbb"), (Capability { namespace: Namespace("rustlib"), name: "serde" }, "aaaa"), (Capability { namespace: Namespace("rustlib"), name: "my_crate" }, "dddd")]"#);
+        assert_eq!(format!("{:?}", bin.bins), r#"[PlannedBin { name: "my-crate", path: None }]"#);
+    }
+
     /// Build an availability map of library crates (`.rlib`), keyed by ident.
     fn avail(pairs: &[(&str, &str)]) -> BTreeMap<String, DepArtifact> {
         pairs
