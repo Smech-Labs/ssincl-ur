@@ -1,17 +1,5 @@
-//! The client half of an MCP server that talks to a sibling `*-api`.
-//!
-//! Every `*-mcp` binary in this workspace used to open its component's
-//! sqlite journal directly, which meant the UID running an MCP session
-//! needed read-write access to `/var/lib/dispatcher` -- total authority
-//! over the journal, and a `decided_by` the caller could put anything
-//! in. Pointing them at their `*-api` instead turns that into
-//! `connect(2)` on one socket plus a token whose role the server
-//! enforces.
-//!
-//! The socket, the token, the fail-closed startup and the JSON-RPC
-//! glue are the same for all of them and live here. Each binary
-//! supplies only a [`Surface`]: its tool list and its tool -> endpoint
-//! table.
+//! The client half of an MCP server that talks to a sibling `*-api`, so
+//! the session holds a socket and a role-checked token, never the journal.
 
 pub mod cli;
 #[cfg(test)]
@@ -46,16 +34,12 @@ pub struct Surface {
     pub server_name: &'static str,
     pub server_version: &'static str,
     pub protocol_version: &'static str,
-    /// The component's full tool list. Entries named in `unroutable`
-    /// are filtered out, so a client never advertises a tool it cannot
-    /// reach.
+    /// The full tool list; `unroutable` entries are hidden from clients.
     pub tools_list: fn() -> Value,
     pub unroutable: &'static [&'static str],
     pub route: fn(&str, &Value) -> Result<Call, RouteError>,
-    /// Tools that need more than one request -- a chunked upload, say --
-    /// which a single [`Call`] cannot express. Returns `None` for a tool
-    /// the plain route table handles, so this stays an exception rather
-    /// than a second dispatch path.
+    /// Tools a single [`Call`] cannot express, e.g. a chunked upload;
+    /// `None` falls through to `route`.
     pub custom: Option<Custom>,
     /// An authenticated read used once at startup to prove the token.
     pub probe: &'static str,
@@ -69,11 +53,8 @@ pub struct ApiClient {
 }
 
 impl ApiClient {
-    /// Connect and prove the token before serving anything.
-    ///
-    /// Fails closed on purpose: a session that cannot authenticate has
-    /// nothing to offer, and dying at startup makes a bad token obvious
-    /// instead of surfacing later as every tool call failing.
+    /// Fails closed so a bad token dies at startup instead of failing
+    /// every tool call later.
     pub fn connect(socket: &Path, token: String, probe: &str) -> Result<ApiClient, String> {
         let client = ApiClient {
             http: uds_http::Client::new(socket).timeout(Duration::from_secs(30)),
@@ -241,9 +222,8 @@ pub fn req(args: &Value, key: &str) -> Result<String, RouteError> {
         .ok_or_else(|| RouteError::Arg(format!("missing required argument {key:?}")))
 }
 
-/// Percent-encode one path or query segment. Everything outside the
-/// unreserved set is escaped, so an id carrying a slash cannot invent a
-/// route segment.
+/// Percent-encode one path or query segment, so an id carrying a slash
+/// cannot invent a route segment.
 pub fn enc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -257,10 +237,8 @@ pub fn enc(s: &str) -> String {
     out
 }
 
-/// `?a=1&b=2` from whichever of `keys` the call actually carries.
-///
-/// Strings, bools and numbers all render; a tool argument declared as
-/// an integer or a flag is as much a query parameter as a string one.
+/// `?a=1&b=2` from whichever of `keys` the call carries; bools and
+/// numbers render too.
 pub fn query(args: &Value, keys: &[&str]) -> String {
     let parts: Vec<String> = keys
         .iter()

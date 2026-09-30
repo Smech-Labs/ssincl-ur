@@ -1,10 +1,5 @@
-//! The `serve` front end every `*-mcp` binary shares.
-//!
-//! Two flags, both pointing at things outside the component's state
-//! tree: the socket to talk to and the file holding one token. There is
-//! deliberately no way to name a data root -- a client-mode MCP server
-//! has no business opening a journal, and leaving a path argument in
-//! place would make the boundary advisory rather than structural.
+//! The `serve` front end every `*-mcp` binary shares. There is
+//! deliberately no flag naming a data root: the client never opens a journal.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -45,13 +40,8 @@ fn parse_flags<I: Iterator<Item = String>>(
     Ok(Flags { socket, token_file })
 }
 
-/// `$XDG_CONFIG_HOME/ur/<name>` else `~/.config/ur/<name>`.
-/// An empty variable counts as unset; treating "" as a prefix yields a
-/// relative path and a baffling error.
-///
-/// Falls back to the pre-rename `urlinux/` directory when that one has
-/// the token and the new one does not, so an operator whose tokens were
-/// written before the rename keeps working without moving files.
+/// `$XDG_CONFIG_HOME/ur/<name>` else `~/.config/ur/<name>` (an empty
+/// variable counts as unset), falling back to a pre-rename `urlinux/` token.
 pub fn default_token_file(name: &str) -> Option<PathBuf> {
     let non_empty = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
     let config = non_empty("XDG_CONFIG_HOME")
@@ -80,11 +70,6 @@ pub fn read_token(path: &std::path::Path) -> Result<String, String> {
 }
 
 /// The whole of a `*-mcp serve`: parse, load the token, connect, serve.
-///
-/// Every failure before serving is fatal. A session that cannot
-/// authenticate has nothing to offer, and dying at startup makes a bad
-/// token or a stopped service obvious instead of surfacing later as
-/// every tool call failing.
 pub fn serve<I: Iterator<Item = String>>(
     args: I,
     surface: &Surface,
@@ -163,8 +148,7 @@ mod tests {
 
     #[test]
     fn unknown_flags_and_stray_paths_are_refused() {
-        // A data root used to be positional. Accepting one now would
-        // let a caller point the client back at a journal.
+        // A positional data root would point the client back at a journal.
         let e = parse_flags(argv(&["/var/lib/dispatcher"]), "/d").unwrap_err();
         assert!(e.contains("unexpected argument"), "{e}");
         let e = parse_flags(argv(&["--root", "/x"]), "/d").unwrap_err();
@@ -173,8 +157,7 @@ mod tests {
 
     #[test]
     fn an_empty_or_missing_token_file_is_refused() {
-        let dir = std::env::temp_dir().join("mcp-api-client-test");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::client_tests::temp_dir("tok");
         let empty = dir.join("empty");
         std::fs::write(&empty, "   \n").unwrap();
         assert!(read_token(&empty).unwrap_err().contains("is empty"));
@@ -280,8 +263,7 @@ mod tests {
             Some(root.join("ur/designer-token"))
         );
 
-        // Neither has it: the reported path is the new one, so the
-        // "not found" error names where the operator should write it.
+        // Neither has it: report the new path so the error says where to write it.
         assert_eq!(
             default_token_file("cve-token"),
             Some(root.join("ur/cve-token"))
