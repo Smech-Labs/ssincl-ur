@@ -221,12 +221,7 @@ fn hash_file(path: &Path) -> Result<(String, u64), Error> {
         hasher.update(&buf[..n]);
         size += n as u64;
     }
-    let digest: [u8; 32] = hasher.finalize().into();
-    let mut hex_str = String::with_capacity(64);
-    for byte in digest {
-        hex_str.push_str(&format!("{byte:02x}"));
-    }
-    Ok((hex_str, size))
+    Ok((hex::encode(hasher.finalize()), size))
 }
 
 #[cfg(test)]
