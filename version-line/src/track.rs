@@ -100,5 +100,16 @@ mod tests {
         assert!(t.matches("3.9.9").unwrap());
         assert!(!t.matches("4.0.0").unwrap());
         assert!(Track::pin_major("nodigits").is_none());
+        assert_eq!(Track::pin_major("v3.1").unwrap().as_str(), "return v.major == 3");
+        assert!(Track::pin_major("99999999999999999999.1").is_none());
+    }
+
+    #[test]
+    fn parse_refuses_bad_snippets_and_display_is_the_source() {
+        assert!(Track::parse("return v.major ==").is_err());
+        assert!(Track::parse("  ").is_err());
+        let t = Track::parse(" return v.major == 3 ").unwrap();
+        assert_eq!(t.to_string(), t.as_str());
+        assert_eq!(t.as_str(), "return v.major == 3");
     }
 }

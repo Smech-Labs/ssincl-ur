@@ -262,6 +262,22 @@ mod tests {
     }
 
     #[test]
+    fn line_interior_nil_and_odd_values() {
+        assert_eq!(
+            eval_line("return v.major, nil, v.patch", "1.2.3").unwrap_err(),
+            "line snippet returned a nil between values"
+        );
+        assert_eq!(eval_line("return {}", "1").unwrap_err(), "line snippet returned no value");
+        assert_eq!(eval_line("return 1.5", "1").unwrap(), vec![LineAtom::Text("1.5".into())]);
+    }
+
+    #[test]
+    fn transform_with_no_value_errs_but_an_explicit_nil_is_the_string_nil() {
+        assert_eq!(eval_transform("return", "1").unwrap_err(), "snippet raised an error");
+        assert_eq!(eval_transform("return nil", "1").unwrap(), "nil");
+    }
+
+    #[test]
     fn syntax_error_is_caught_by_validate() {
         assert!(validate("return v.major ==").is_err());
         assert!(validate("").is_err());
