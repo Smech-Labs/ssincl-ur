@@ -614,6 +614,46 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_source_paths_bundle_each_file_once() {
+        let d = tempfile::tempdir().unwrap();
+        sample(d.path());
+        write(
+            d.path(),
+            "recipe.toml",
+            b"[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\n\n[[source]]\npath = \"patches\"\n\n[[source]]\npath = \"source\"\n\n[[source]]\npath = \"./source/sub\"\n",
+        );
+        write(d.path(), "source/top", b"t");
+        write(d.path(), "source/sub/leaf", b"l");
+        let bytes = create(d.path()).unwrap();
+        let mut archive = tar::Archive::new(&bytes[..]);
+        let names: Vec<String> = archive
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "overrides.lua",
+                "patches/0001-fix.patch",
+                "patches/nested/0002.patch",
+                "recipe.toml",
+                "source/sub/leaf",
+                "source/top",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_intree_source_naming_a_file_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        with_intree(d.path(), "all:\n");
+        std::fs::remove_dir_all(d.path().join("source")).unwrap();
+        write(d.path(), "source", b"not a dir");
+        assert_eq!(create(d.path()).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
     fn unparseable_recipe_toml_fails_loudly() {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), "recipe.toml", b"[recipe\nname =\n");
