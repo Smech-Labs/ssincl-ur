@@ -12,7 +12,7 @@
 //! is `(source_name, upstream_version)` -- the same tuple OSV files CVEs
 //! against. No CPE, no OVAL, no distro EVR comparison.
 //!
-//! This crate is the Tier-0 owner of the CVE journal schema; `cve-mcp`
+//! This crate owns the CVE journal schema; `cve-mcp`
 //! (review surface) and `cve-watcher` (index refresh + advisory feed)
 //! depend on it for that schema.
 
