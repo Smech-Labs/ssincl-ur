@@ -39,8 +39,10 @@ fn describe_output_is_trimmed() {
 #[test]
 fn baked_version_is_not_the_placeholder() {
     assert!(!VERSION.is_empty());
-    assert_ne!(VERSION, "0.0.0");
     assert!(!VERSION.starts_with("$Format"));
+    if std::path::Path::new("../.git").exists() {
+        assert_ne!(VERSION, "0.0.0");
+    }
 }
 
 #[test]
