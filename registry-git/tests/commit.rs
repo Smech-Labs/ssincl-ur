@@ -776,3 +776,68 @@ fn a_repository_git_cannot_read_is_an_error_not_no_repository() {
     git(&root, &["config", "core.repositoryformatversion", "99"]);
     assert!(Repo::discover(&root).is_err());
 }
+
+#[test]
+fn preflight_refuses_a_staged_member_change_and_a_staged_rename() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    write(&root, "recipes/zlib/recipe.toml", "staged, not committed\n");
+    git(&root, &["add", "recipes/zlib/recipe.toml"]);
+    let err = repo.preflight(&[Path::new("recipes/zlib")], &[]).unwrap_err();
+    assert!(err.to_string().contains("recipes/zlib/recipe.toml"), "{err}");
+
+    let (_tmp2, root2) = fixture();
+    let repo2 = Repo::discover(&root2).unwrap().unwrap();
+    git(&root2, &["mv", "recipes/zlib/recipe.toml", "recipes/zlib/moved.toml"]);
+    let err = repo2.preflight(&[Path::new("recipes/zlib")], &[]).unwrap_err();
+    assert!(err.to_string().contains("recipes/zlib/moved.toml"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn preflight_sees_a_dirty_path_with_a_space_or_non_utf8_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    write(&root, "recipes/zlib/a b.toml", "spaced\n");
+    let err = repo.preflight(&[Path::new("recipes/zlib")], &[]).unwrap_err();
+    assert!(err.to_string().contains("recipes/zlib/a b.toml"), "{err}");
+
+    let (_tmp2, root2) = fixture();
+    let repo2 = Repo::discover(&root2).unwrap().unwrap();
+    let name = std::ffi::OsStr::from_bytes(b"\xffbad.toml");
+    std::fs::write(root2.join("recipes/zlib").join(name), "x\n").unwrap();
+    let err = repo2.preflight(&[Path::new("recipes/zlib")], &[]).unwrap_err();
+    assert!(matches!(err, registry_git::Error::Dirty { .. }), "{err}");
+}
+
+#[test]
+fn preflight_refuses_every_interrupted_operation() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let sha = git(&root, &["rev-parse", "HEAD"]);
+    for (marker, dir, what) in [
+        ("rebase-merge", true, "rebase"),
+        ("rebase-apply", true, "rebase"),
+        ("CHERRY_PICK_HEAD", false, "cherry-pick"),
+        ("REVERT_HEAD", false, "revert"),
+        ("BISECT_LOG", false, "bisect"),
+    ] {
+        let p = root.join(".git").join(marker);
+        if dir {
+            std::fs::create_dir(&p).unwrap();
+        } else {
+            std::fs::write(&p, format!("{sha}\n")).unwrap();
+        }
+        let err = repo.preflight(&paths, &[]).unwrap_err();
+        assert!(err.to_string().contains(&format!("{what} in progress")), "{marker}: {err}");
+        if dir {
+            std::fs::remove_dir(&p).unwrap();
+        } else {
+            std::fs::remove_file(&p).unwrap();
+        }
+    }
+    repo.preflight(&paths, &[]).unwrap();
+}
