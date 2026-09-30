@@ -13,7 +13,7 @@
 //! empty -- so nothing host- or time-dependent leaks into the bytes. Plain
 //! tar, no gzip: gzip stamps an mtime and OS byte that would break it.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -206,9 +206,13 @@ pub fn unpack(bytes: &[u8], dest: &Path) -> io::Result<()> {
             std::os::unix::fs::symlink(&target, &out)?;
             continue;
         }
-        let mut buf = Vec::new();
-        entry.read_to_end(&mut buf)?;
-        std::fs::File::create_new(&out)?.write_all(&buf)?;
+        if !entry.header().entry_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("bundle entry is neither a file nor a symlink: {}", rel.display()),
+            ));
+        }
+        io::copy(&mut entry, &mut std::fs::File::create_new(&out)?)?;
         // Only the exec bit is carried; create() writes exactly 0644 or
         // 0755, so this cannot widen a mode beyond what it bundled.
         if entry.header().mode()? & 0o111 != 0 {
@@ -555,6 +559,8 @@ mod tests {
     enum E<'a> {
         File(&'a str, &'a [u8]),
         Link(&'a str, &'a str),
+        Dir(&'a str),
+        Hard(&'a str, &'a str),
     }
 
     // Raw header bytes, so no tar-crate path validation stands between a
@@ -566,6 +572,8 @@ mod tests {
             let (name, data, ty, link): (&str, &[u8], _, &str) = match e {
                 E::File(n, d) => (n, d, tar::EntryType::Regular, ""),
                 E::Link(n, t) => (n, b"", tar::EntryType::Symlink, t),
+                E::Dir(n) => (n, b"", tar::EntryType::Directory, ""),
+                E::Hard(n, t) => (n, b"", tar::EntryType::Link, t),
             };
             h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
             h.as_old_mut().linkname[..link.len()].copy_from_slice(link.as_bytes());
@@ -621,6 +629,18 @@ mod tests {
             let (r, stray) = unpack_hostile(entries);
             assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
             assert!(stray.is_empty(), "wrote outside dest: {stray:?}");
+        }
+    }
+
+    #[test]
+    fn unpack_rejects_entry_types_create_never_emits() {
+        for entries in [
+            &[E::Dir("patches")][..],
+            &[E::File("recipe.toml", b"x"), E::Hard("h", "recipe.toml")][..],
+        ] {
+            let (r, stray) = unpack_hostile(entries);
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert!(stray.is_empty());
         }
     }
 
