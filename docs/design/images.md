@@ -61,7 +61,7 @@ composition whose contents call it an image.
 [composition]
 name        = "gnome-desktop"
 description = "GNOME 46 desktop session, base slice"
-type        = "slice"                # slice | disk | oci | pkgtar | fhs | pins
+type        = "slice"                # slice | disk | oci | wsl | pkgtar | fhs | pins
 arch        = "x86_64"
 version     = "2026.05"
 
@@ -228,6 +228,22 @@ BLS entry on each rebuild and breaks the reproducibility contract below.
 slices; that variant is deferred until cross-image slice composition
 lands (see "What's deliberately not here").
 
+#### `wsl`
+
+No backend table and no knobs. A `wsl` composition is the `oci` merged
+layer delivered as WSL takes a distribution: the same staged tree, the
+same prebaked triggers and package database, written as one
+deterministic gzip tar with a `.wsl` extension instead of an image
+layout. `wsl --import` and `wsl --install --from-file` both take it.
+
+There is no kernel, initramfs or bootloader in it: WSL supplies the
+kernel and injects its own `/init`. What makes the tree behave as a WSL
+distribution -- `/etc/wsl.conf`, `/etc/wsl-distribution.conf`, the
+first-run account script, units conditioned off under WSL -- is package
+content (`wsl-setup`), not composer code, so the descriptor names it in
+`[packages].needed` like anything else. `/etc/resolv.conf` must not be
+in the tree; WSL writes it.
+
 #### `[pkgtar]`, `[fhs]`
 
 No knobs. pkgtar wraps the closure with frozen TUF metadata per
@@ -282,7 +298,7 @@ copied into the staged tree before composition's prebake step.
   injection, not the package-level mechanism).
 - `firstboot.d/*` -> `/usr/lib/firstboot.d/` (disk and oci kinds only).
 
-Slice and pkgtar kinds ignore `firstboot.d/`. fhs and pins ignore both. Empty
+Slice, wsl and pkgtar kinds ignore `firstboot.d/`. fhs and pins ignore both. Empty
 or absent directories are fine.
 
 ## Image registry

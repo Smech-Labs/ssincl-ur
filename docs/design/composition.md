@@ -27,6 +27,11 @@ The `Composer` trait in `compose-core` defines this surface. Each backend implem
 | Trigger timing | online, after install | **prebake during compose** | prebake during compose | prebake during compose |
 | Output signing | per-package sigs already verified | Ed25519 over slice manifest | sigstore-compatible | detached signature |
 
+A WSL distribution is not a fifth backend. It is the OCI merged layer
+written as a gzip tar rather than wrapped in an image layout, so it
+shares compose-oci's materializer end to end; see `wsl` in
+[`images.md`](images.md).
+
 Triggers are where mode genuinely matters. For online installs, run on the live system after the transaction. For all three offline modes, run in a sandbox against the staged tree during composition -- generated caches (ldconfig, icon, font, mime, schema, gtk, dconf, ca-trust, ...) bake into the output and get hashed in. The target never runs them.
 
 Side effect: offline composition is deterministic given the same input set, so reproducibility extends past the build layer.
@@ -78,4 +83,5 @@ For each composition target:
 - **FHS install**: install onto a Fedora VM, verify file hashes against manifest entries.
 - **Slice**: compose, mount the erofs file, walk the mounted tree, hash-compare against manifest.
 - **OCI image**: compose, run via podman/runc, verify expected files in the container.
+- **WSL rootfs**: structural checks of the tarball here; `wsl --import` to a shell with a working `pkg` is a manual check on a Windows host, since no host in the fleet runs one.
 - **Disk image**: actually qemu-boot the image to a login prompt. Not just successful compose -- must boot.

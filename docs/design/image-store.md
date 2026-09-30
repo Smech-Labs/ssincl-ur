@@ -77,6 +77,7 @@ Whatever the backend produced, under its own name:
 |---|---|
 | `disk` | `<composition>.qcow2` or `.img` |
 | `oci` | `<composition>/` -- an OCI image-layout directory (`oci-layout`, `index.json`, `blobs/sha256/`) |
+| `wsl` | `<composition>.wsl` -- a gzip tar of the root tree |
 | `slice` | `<composition>.erofs` |
 | `pkgtar` | `<composition>.pkgtar` |
 | `pins` | `<composition>.pins.toml` -- the closure as a pins file, not a system |
