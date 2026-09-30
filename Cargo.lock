@@ -3027,6 +3027,7 @@ dependencies = [
  "pkg-format",
  "pkg-payload",
  "pkg-resolve",
+ "proptest",
  "repo-layout",
  "sha2",
  "tempfile",

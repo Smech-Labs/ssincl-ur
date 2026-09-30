@@ -1387,4 +1387,64 @@ mod tests {
             assert_eq!(worker_count(), 4);
         }
     }
+
+    mod selection_props {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn build() -> impl Strategy<Value = (String, u32, String)> {
+            (
+                "(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){0,2}(~rc[0-9])?",
+                prop_oneof![0u32..30, Just(u32::MAX)],
+                prop_oneof![Just("x86_64".to_string()), Just("aarch64".to_string()), Just("noarch".to_string())],
+            )
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            #[test]
+            fn find_manifest_is_the_cmp_nvr_max_whatever_the_creation_order(
+                builds in proptest::collection::btree_set(build(), 1..12),
+                seed in any::<u64>(),
+            ) {
+                let mut order: Vec<_> = builds.into_iter().collect();
+                let mut x = seed | 1;
+                for i in (1..order.len()).rev() {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    order.swap(i, (x % (i as u64 + 1)) as usize);
+                }
+                let tmp = tempfile::tempdir().unwrap();
+                let pkgs = tmp.path().join("pkgs");
+                for (v, r, a) in &order {
+                    let d = pkgs.join("p/bin").join(v).join(r.to_string()).join(a);
+                    fs::create_dir_all(&d).unwrap();
+                    fs::write(d.join("pkg-meta"), b"x").unwrap();
+                }
+                let want = order
+                    .iter()
+                    .max_by(|x, y| {
+                        pkg_resolve::cmp_nvr(&x.0, u64::from(x.1), &y.0, u64::from(y.1))
+                            .then(x.2.cmp(&y.2))
+                    })
+                    .unwrap();
+                let got = find_manifest(&pkgs, "p", "bin", None).unwrap();
+                let pkg_dir = pkgs.join("p/bin");
+                let (gv, gr, ga) = manifest_fields(&got, &pkg_dir);
+                prop_assert_eq!(
+                    pkg_resolve::cmp_nvr(&gv, gr, &want.0, u64::from(want.1)).then(ga.cmp(&want.2)),
+                    std::cmp::Ordering::Equal
+                );
+                for (v, r, _) in &order {
+                    let pin = (v.clone(), *r);
+                    prop_assert!(repo_carries_name(&pkgs, "p", Some(&pin)));
+                    let pinned = find_manifest(&pkgs, "p", "bin", Some(&pin)).unwrap();
+                    let (pv, pr, _) = manifest_fields(&pinned, &pkg_dir);
+                    prop_assert_eq!((&pv, pr), (v, u64::from(*r)));
+                }
+            }
+        }
+    }
 }
