@@ -8,18 +8,7 @@
 //! the secret via `/proc/<pid>/cmdline`, `ps`, and shell history, and
 //! warns when used.
 //!
-//! v0 subcommands:
-//!
-//! - `submit --registry NAME --recipe NAME [--mode release|bootstrap]`
-//! - `rebuild --registry NAME --recipe NAME [--mode release|bootstrap]`
-//! - `cancel JOB_ID`
-//! - `runs`
-//! - `jobs [--run RUN_ID] [--state STATE]`
-//! - `job ID`
-//! - `log JOB_ID [--follow]`
-//! - `events JOB_ID [--follow] [--after CURSOR] [--limit N]`
-//! - `registries`
-//! - `version`
+//! The verb list and every option live in `help()` (`dispatch-cli --help`).
 //!
 //! `rebuild` is an operator-workflow alias over `submit`: one recipe
 //! through the queue. The wire shape and server handling are identical
@@ -625,11 +614,8 @@ fn registries(_args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-/// `layout show` (default) and `layout export` both print the live
-/// topology snapshot from GET /api/v1/layout. `export` is intended for
-/// redirect to a file (`layout export > topology.json`). The mutating
-/// `layout` verbs arrive with the write path
-/// (docs/design/topology-layout-api.md).
+/// `layout show` (default) and `layout export` print GET /api/v1/layout;
+/// the other verbs read or mutate the topology (docs/design/topology-layout-api.md).
 fn layout(args: &[String]) -> Result<(), Error> {
     let sub = args.get(2).map(String::as_str).unwrap_or("show");
     match sub {
