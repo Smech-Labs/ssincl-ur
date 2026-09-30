@@ -8,9 +8,8 @@ fn parses_loaded_modules() {
     let dir = tempdir().unwrap();
     let proc_dir = dir.path().join("proc");
     write_proc_modules(&proc_dir, &["nvme", "ext4", "xfs"]);
-    let mut loaded = pkg_gc::proc_modules::loaded(&proc_dir).unwrap();
-    loaded.sort();
-    assert_eq!(loaded, vec!["ext4", "nvme", "xfs"]);
+    let loaded = pkg_gc::proc_modules::loaded(&proc_dir).unwrap();
+    assert_eq!(loaded, ["ext4", "nvme", "xfs"].map(String::from).into());
 }
 
 #[test]

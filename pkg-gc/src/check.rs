@@ -201,7 +201,6 @@ impl Scanner {
 
     fn loaded_modules(&self) -> Result<BTreeSet<String>, RemoveBlocker> {
         proc_modules::loaded(&self.proc_dir)
-            .map(BTreeSet::from_iter)
             .map_err(|e| RemoveBlocker::ScanUnavailable {
                 what: format!("reading {}: {e}", self.proc_dir.join("modules").display()),
             })
