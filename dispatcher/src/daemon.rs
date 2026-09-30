@@ -242,6 +242,7 @@ impl Daemon {
             // configured", which reads better than an empty list that
             // cannot say whether it means "none yet" or "wrong host".
             compositions_root: compositions_root.clone(),
+            compose_assessments: Default::default(),
             images_root: compositions_root.as_ref().map(|_| config.images_root()),
             events: bus,
             state_dir: config.state_dir.clone(),
@@ -864,6 +865,11 @@ async fn compose_converge_loop(app: AppState) {
         while rx.try_recv().is_ok() {}
 
         let report = compose_converge_pass(&app).await;
+        app.compose_assessments.record(
+            &report,
+            crate::compose_converge::parse_rfc3339_epoch(&crate::clock::now_rfc3339())
+                .unwrap_or(0),
+        );
 
         // The pass persisted Run and Job rows; nothing has executed them
         // yet. Drive each on a blocking task, the way the build-side

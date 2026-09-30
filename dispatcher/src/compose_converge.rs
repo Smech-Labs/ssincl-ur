@@ -13,8 +13,9 @@
 //!
 //! Spec: docs/components/dispatcher.md, "Data flow (composition side)".
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use autobuilder_api::{BuildMode, RunId, Trigger};
 
@@ -79,7 +80,73 @@ impl Verdict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assessment {
     pub composition: String,
+    /// The descriptor the verdict was reached against; empty for a
+    /// directory that would not parse.
+    pub descriptor_sha256: String,
     pub verdict: Verdict,
+}
+
+/// The sweep's latest verdict per composition, so the listing can show
+/// closure drift and countdowns without a `pkg compose --dry-run` per row.
+#[derive(Debug, Default)]
+pub struct AssessmentCache(Mutex<HashMap<String, CachedAssessment>>);
+
+#[derive(Debug, Clone)]
+struct CachedAssessment {
+    descriptor_sha256: String,
+    verdict: Verdict,
+    assessed_at: i64,
+}
+
+impl AssessmentCache {
+    pub fn record(&self, report: &Report, now_epoch: i64) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for a in &report.assessed {
+            m.insert(
+                a.composition.clone(),
+                CachedAssessment {
+                    descriptor_sha256: a.descriptor_sha256.clone(),
+                    verdict: a.verdict.clone(),
+                    assessed_at: now_epoch,
+                },
+            );
+        }
+    }
+
+    /// The cached verdict as it stands at `now_epoch`, with its countdown
+    /// aged. `None` once the descriptor has moved on from it.
+    pub fn current(
+        &self,
+        composition: &str,
+        descriptor_sha256: &str,
+        last_published_epoch: Option<i64>,
+        now_epoch: i64,
+    ) -> Option<Verdict> {
+        let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let c = m.get(composition)?;
+        if c.descriptor_sha256 != descriptor_sha256 {
+            return None;
+        }
+        // A build that published after the pass resolved the closure itself,
+        // so whatever drift the pass saw is what that build consumed.
+        if last_published_epoch.is_some_and(|p| p >= c.assessed_at) {
+            return Some(Verdict::UpToDate);
+        }
+        let aged = now_epoch.saturating_sub(c.assessed_at).max(0) as u64;
+        Some(match &c.verdict {
+            Verdict::HeldOff { seconds_remaining } => Verdict::HeldOff {
+                seconds_remaining: seconds_remaining.saturating_sub(aged),
+            },
+            Verdict::Backoff {
+                seconds_remaining,
+                failures,
+            } => Verdict::Backoff {
+                seconds_remaining: seconds_remaining.saturating_sub(aged),
+                failures: *failures,
+            },
+            v => v.clone(),
+        })
+    }
 }
 
 /// A compose run this pass queued.
@@ -282,6 +349,7 @@ pub fn converge_once(
     for p in &scan.problems {
         report.assessed.push(Assessment {
             composition: p.dir_name.clone(),
+            descriptor_sha256: String::new(),
             verdict: Verdict::Unresolvable { error: p.error.clone() },
         });
         report.unresolvable += 1;
@@ -326,6 +394,7 @@ pub fn converge_once(
 
         report.assessed.push(Assessment {
             composition: c.dir_name.clone(),
+            descriptor_sha256: c.descriptor_sha256.clone(),
             verdict,
         });
     }
@@ -733,5 +802,59 @@ mod tests {
         for bad in ["", "nonsense", "2026-09-06", "2026/09/06T00:00:00Z", "2026-13-06T00:00:00Z"] {
             assert_eq!(parse_rfc3339_epoch(bad), None, "{bad}");
         }
+    }
+
+    fn cache_with(verdict: Verdict, at: i64) -> AssessmentCache {
+        let cache = AssessmentCache::default();
+        cache.record(
+            &Report {
+                assessed: vec![Assessment {
+                    composition: "img".into(),
+                    descriptor_sha256: "d1".into(),
+                    verdict,
+                }],
+                ..Default::default()
+            },
+            at,
+        );
+        cache
+    }
+
+    #[test]
+    fn a_cached_countdown_ages_with_the_clock() {
+        let cache = cache_with(Verdict::HeldOff { seconds_remaining: 600 }, 1000);
+        assert_eq!(
+            cache.current("img", "d1", Some(500), 1100),
+            Some(Verdict::HeldOff { seconds_remaining: 500 })
+        );
+        assert_eq!(
+            cache.current("img", "d1", Some(500), 5000),
+            Some(Verdict::HeldOff { seconds_remaining: 0 })
+        );
+        let cache = cache_with(Verdict::Backoff { seconds_remaining: 60, failures: 2 }, 1000);
+        assert_eq!(
+            cache.current("img", "d1", None, 1030),
+            Some(Verdict::Backoff { seconds_remaining: 30, failures: 2 })
+        );
+    }
+
+    #[test]
+    fn a_moved_descriptor_voids_the_cached_verdict() {
+        let cache = cache_with(Verdict::UpToDate, 1000);
+        assert_eq!(cache.current("img", "d2", Some(500), 1100), None);
+        assert_eq!(cache.current("other", "d1", Some(500), 1100), None);
+    }
+
+    #[test]
+    fn a_publish_after_the_pass_reads_up_to_date() {
+        let cache = cache_with(
+            Verdict::ClosureChanged { from: "a".into(), to: "b".into() },
+            1000,
+        );
+        assert!(matches!(
+            cache.current("img", "d1", Some(900), 1100),
+            Some(Verdict::ClosureChanged { .. })
+        ));
+        assert_eq!(cache.current("img", "d1", Some(1050), 1100), Some(Verdict::UpToDate));
     }
 }

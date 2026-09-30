@@ -79,6 +79,8 @@ pub struct AppState {
     /// `<state_dir>/../compositions`. `None` on a build-only host, where
     /// the compositions endpoints answer "not configured".
     pub compositions_root: Option<std::path::PathBuf>,
+    /// The drift sweep's latest verdicts, read by the compositions listing.
+    pub compose_assessments: Arc<crate::compose_converge::AssessmentCache>,
     /// `<state_dir>/../images`. `None` for the same reason.
     pub images_root: Option<std::path::PathBuf>,
     pub events: Arc<crate::event_bus::EventBus>,
@@ -2722,33 +2724,44 @@ fn summarize_composition(
         });
 
     // Assessing costs a `pkg compose --dry-run` per composition, so the
-    // list view does the free half only. The drift a listing shows is
-    // therefore "descriptor moved" or "never built"; a closure that moved
-    // shows up on the detail view, which assesses for real.
-    let (drift, hold_off_remaining_secs) = if assess {
-        match crate::compose_converge::assess(
+    // list view reads the sweep's last verdict instead, and falls back to
+    // the free half (descriptor moved, never built) before the first pass.
+    let now = crate::compose_converge::parse_rfc3339_epoch(&crate::clock::now_rfc3339())
+        .unwrap_or(0);
+    let verdict = if assess {
+        crate::compose_converge::assess(
             &app.compose,
             c,
             app.store.as_ref(),
             &crate::compose_converge::PkgResolver,
-            crate::compose_converge::parse_rfc3339_epoch(&crate::clock::now_rfc3339())
-                .unwrap_or(0),
-        ) {
-            Ok(crate::compose_converge::Verdict::HeldOff { seconds_remaining }) => (
-                Some("held-off".to_string()),
-                Some(seconds_remaining),
-            ),
-            Ok(v) => (Some(v.as_str().to_string()), None),
-            Err(_) => (None, None),
-        }
+            now,
+        )
+        .ok()
     } else {
-        match &last {
+        app.compose_assessments.current(
+            &c.dir_name,
+            &c.descriptor_sha256,
+            last.as_ref()
+                .and_then(|b| crate::compose_converge::parse_rfc3339_epoch(&b.published_at)),
+            now,
+        )
+    };
+    use crate::compose_converge::Verdict;
+    let (drift, hold_off_remaining_secs) = match verdict {
+        Some(Verdict::HeldOff { seconds_remaining }) => {
+            (Some("held-off".to_string()), Some(seconds_remaining))
+        }
+        Some(Verdict::Backoff { seconds_remaining, .. }) => {
+            (Some("backoff".to_string()), Some(seconds_remaining))
+        }
+        Some(v) => (Some(v.as_str().to_string()), None),
+        None => match &last {
             None => (Some("never-built".to_string()), None),
             Some(b) if b.composition_sha256 != c.descriptor_sha256 => {
                 (Some("descriptor-changed".to_string()), None)
             }
             Some(_) => (None, None),
-        }
+        },
     };
 
     CompositionSummary {
