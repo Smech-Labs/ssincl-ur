@@ -825,3 +825,15 @@ fn timed_out_child_still_yields_pre_kill_output() {
     assert!(o.status.timed_out, "expected timed_out: {o:?}");
     assert_eq!(o.stdout, b"banner\n");
 }
+
+#[test]
+fn a_command_cwd_and_args_override_the_spec() {
+    skip_unless_userns!();
+    let spec = launchable("/tmp");
+    let cmd = Command::new("/bin/sh")
+        .args(["-c", r#"pwd; echo "$0 $1""#, "a", "b"])
+        .cwd("/usr");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "{o:?}");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "/usr\na b\n");
+}

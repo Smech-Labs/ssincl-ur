@@ -438,3 +438,18 @@ fn an_empty_or_wrapping_id_range_is_rejected() {
         );
     }
 }
+
+#[test]
+fn seccomp_deny_action_round_trips_through_its_name() {
+    for a in [
+        SeccompDenyAction::Fatal,
+        SeccompDenyAction::SoftGap,
+        SeccompDenyAction::Errno,
+    ] {
+        assert_eq!(a.to_string().parse::<SeccompDenyAction>().unwrap(), a);
+    }
+    assert!(matches!(
+        "kill".parse::<SeccompDenyAction>(),
+        Err(Error::InvalidSeccompDenyAction(s)) if s == "kill"
+    ));
+}

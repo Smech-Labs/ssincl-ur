@@ -1972,6 +1972,27 @@ mod helper_tests {
     }
 
     #[test]
+    fn a_pid_pipe_closed_or_holding_garbage_is_refused() {
+        let (rd, wr) = create_pipe().unwrap();
+        drop(wr);
+        assert!(matches!(read_child_pid(rd), Err(HelperFail::NoPid)));
+
+        let (rd, wr) = create_pipe().unwrap();
+        unsafe { write_all_fd(wr.as_raw_fd(), b"12x").unwrap() };
+        drop(wr);
+        assert!(matches!(
+            read_child_pid(rd),
+            Err(HelperFail::Failed(Error::IdmapSyncPipe(_)))
+        ));
+    }
+
+    #[test]
+    fn every_step_has_its_own_name() {
+        let names: std::collections::HashSet<_> = STEPS.iter().map(|s| s.name()).collect();
+        assert_eq!(names.len(), STEPS.len());
+    }
+
+    #[test]
     fn a_refused_helper_outranks_the_eio_it_caused_in_the_child() {
         let e = helper_failure_error(
             HelperFail::Failed(Error::NewuidmapFailed("refused".into())),
