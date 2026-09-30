@@ -61,7 +61,7 @@ pub fn probe_url(f: &dyn Fetcher, url: &str, cfg: &Config) -> Result<ProbeResult
     // 1. `<url>.sha256` -- a per-file checksum sidecar.
     let sha_sidecar = format!("{url}.sha256");
     let filename = split_url_filename(url).map(|(_, name)| name);
-    if let Some(body) = f.get_text(&sha_sidecar, cfg.max_sidecar_bytes)? {
+    if let Some(body) = get_sidecar(f, &sha_sidecar, cfg)? {
         siblings.sha256_url = Some(sha_sidecar);
         sha256 = parse_sidecar_sha256(&body, filename.as_deref());
     }
@@ -70,7 +70,7 @@ pub fn probe_url(f: &dyn Fetcher, url: &str, cfg: &Config) -> Result<ProbeResult
     if let Some((parent, filename)) = split_url_filename(url) {
         for listing in ["SHA256SUMS", "sha256sums"] {
             let sums_url = format!("{parent}/{listing}");
-            if let Some(body) = f.get_text(&sums_url, cfg.max_sidecar_bytes)? {
+            if let Some(body) = get_sidecar(f, &sums_url, cfg)? {
                 siblings.sha256sums_url = Some(sums_url);
                 if sha256.is_none() {
                     sha256 = lookup_in_sha256sums(&body, &filename);
@@ -107,6 +107,15 @@ pub fn probe_url(f: &dyn Fetcher, url: &str, cfg: &Config) -> Result<ProbeResult
         siblings,
         sha256,
     })
+}
+
+/// A sidecar the mirror refuses (403, 500, ...) is reported absent rather
+/// than failing the probe; an oversize sidecar still errors.
+fn get_sidecar(f: &dyn Fetcher, url: &str, cfg: &Config) -> Result<Option<String>, Error> {
+    match f.get_text(url, cfg.max_sidecar_bytes) {
+        Err(Error::Http(_)) => Ok(None),
+        other => other,
+    }
 }
 
 /// kernel.org publishes the detached signature over the DECOMPRESSED
@@ -550,6 +559,47 @@ mod tests {
         assert_eq!(r.status, 200);
         assert_eq!(r.sha256.as_deref(), Some(&"a".repeat(64)[..]));
         assert!(r.siblings.sig_url.is_some());
+    }
+
+    #[test]
+    fn ureq_probe_treats_refused_sidecars_as_absent() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let url = req.url().to_string();
+                let status = if url.ends_with(".sha256") {
+                    403
+                } else if url.ends_with("/SHA256SUMS") {
+                    500
+                } else if url.ends_with("/f.tar.xz") {
+                    200
+                } else {
+                    404
+                };
+                let resp = tiny_http::Response::from_string("x").with_status_code(status);
+                let _ = req.respond(resp);
+            }
+        });
+        let f = UreqFetcher::default();
+        let r = probe_url(&f, &format!("http://127.0.0.1:{port}/f.tar.xz"), &cfg()).unwrap();
+        assert!(r.exists);
+        assert!(r.sha256.is_none());
+        assert!(r.siblings.sha256_url.is_none());
+        assert!(r.siblings.sha256sums_url.is_none());
+    }
+
+    #[test]
+    fn probe_still_fails_on_an_oversize_sidecar() {
+        let f = FakeFetcher::new()
+            .with_text("https://h/f.tar.xz", "x")
+            .with_text("https://h/f.tar.xz.sha256", &"a".repeat(64));
+        let small = Config {
+            max_sidecar_bytes: 8,
+            ..Config::default()
+        };
+        let e = probe_url(&f, "https://h/f.tar.xz", &small).unwrap_err();
+        assert!(matches!(e, Error::Oversize { .. }), "{e:?}");
     }
 
     #[test]

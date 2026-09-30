@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::probe::{Fetcher, Head};
 
 /// In-memory fetcher: a URL present in the map responds 200 with its
-/// bytes, absent URLs respond 404.
+/// bytes (Oversize past the cap), absent URLs respond 404.
 #[derive(Default)]
 pub struct FakeFetcher {
     entries: HashMap<String, Vec<u8>>,
@@ -36,15 +36,20 @@ impl Fetcher for FakeFetcher {
         })
     }
 
-    fn get_text(&self, url: &str, _max_bytes: u64) -> Result<Option<String>, Error> {
+    fn get_text(&self, url: &str, max_bytes: u64) -> Result<Option<String>, Error> {
         Ok(self
-            .entries
-            .get(url)
-            .map(|b| String::from_utf8_lossy(b).into_owned()))
+            .get_bytes(url, max_bytes)?
+            .map(|b| String::from_utf8_lossy(&b).into_owned()))
     }
 
-    fn get_bytes(&self, url: &str, _max_bytes: u64) -> Result<Option<Vec<u8>>, Error> {
-        Ok(self.entries.get(url).cloned())
+    fn get_bytes(&self, url: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, Error> {
+        match self.entries.get(url) {
+            Some(b) if b.len() as u64 > max_bytes => Err(Error::Oversize {
+                url: url.to_string(),
+                limit: max_bytes,
+            }),
+            other => Ok(other.cloned()),
+        }
     }
 }
 
