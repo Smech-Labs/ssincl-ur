@@ -12,6 +12,7 @@ mod common;
 
 use compose_core::Composer;
 use compose_fhs::{FhsComposer, RepoIndex};
+use pkg_format::{FileEntry, Manifest, SymlinkEntry};
 use pkg_resolve::{Closure, Selected};
 use sha2::{Digest, Sha256};
 
@@ -187,6 +188,68 @@ fn path_prefix_invariance_two_buildroots_hash_identically() {
         root_a.path(),
         root_b.path(),
     );
+}
+
+fn mixed_entry_closure() -> (RepoIndex, MapStore, Closure) {
+    let lib_bytes: &[u8] = b"\x7fELF\x02\x01\x01\x00mock-libfoo";
+    let tool_bytes: &[u8] = b"#!/bin/sh\nexit 0\n";
+    let files: &[(&str, &[u8])] = &[
+        ("/usr/lib/libfoo.so.1", lib_bytes),
+        ("/usr/bin/foo-tool", tool_bytes),
+    ];
+    let mut manifest: Manifest = named_manifest("foo", "1.0.0", files);
+    for fe in &mut manifest.files {
+        if let FileEntry::Regular(r) = fe
+            && r.path == "/usr/bin/foo-tool"
+        {
+            r.mode = 0o755;
+        }
+    }
+    manifest.files.push(FileEntry::Symlink(SymlinkEntry {
+        path: "/usr/lib/libfoo.so".into(),
+        target: "libfoo.so.1".into(),
+        uid: 0,
+        gid: 0,
+    }));
+    let (manifest, payload) = build_payload(manifest, files);
+    let store = MapStore::default();
+    store.insert(manifest.payload.sha256.clone(), payload);
+    let closure = Closure {
+        install: vec![Selected::from_manifest(&manifest)],
+        ..Closure::default()
+    };
+    (RepoIndex::from_manifests([manifest]), store, closure)
+}
+
+#[test]
+fn path_prefix_invariance_covers_symlinks_and_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, store, closure) = mixed_entry_closure();
+    let state_a = tempfile::tempdir().unwrap();
+    let state_b = tempfile::tempdir().unwrap();
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+
+    materialize_once(state_a.path(), root_a.path(), &repo, &store, closure.clone());
+    materialize_once(state_b.path(), root_b.path(), &repo, &store, closure);
+
+    let link = root_a.path().join("usr/lib/libfoo.so");
+    assert_eq!(std::fs::read_link(&link).unwrap(), std::path::Path::new("libfoo.so.1"));
+    let tool = std::fs::metadata(root_a.path().join("usr/bin/foo-tool")).unwrap();
+    assert_eq!(tool.permissions().mode() & 0o7777, 0o755);
+    assert_eq!(prefix_normalized_hash(root_a.path()), prefix_normalized_hash(root_b.path()));
+}
+
+#[test]
+fn repeated_finalize_of_the_same_closure_leaves_the_tree_unchanged() {
+    let (repo, store, closure) = mixed_entry_closure();
+    let state_root = tempfile::tempdir().unwrap();
+    let buildroot = tempfile::tempdir().unwrap();
+
+    materialize_once(state_root.path(), buildroot.path(), &repo, &store, closure.clone());
+    let first = prefix_normalized_hash(buildroot.path());
+    materialize_once(state_root.path(), buildroot.path(), &repo, &store, closure);
+    assert_eq!(first, prefix_normalized_hash(buildroot.path()));
 }
 
 #[test]
