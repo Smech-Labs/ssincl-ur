@@ -33,37 +33,49 @@ fn has_lib_target(source_tree: &Path, text: &str) -> bool {
         || text.lines().any(|l| l.trim_start().starts_with("[lib]"))
 }
 
-/// The bin target's crate-root path relative to the crate dir. A package that
-/// ships `src/bin/<name>.rs` names each bin after its file (designer's three
-/// executables, boot-manager's thin CLI over its own `[lib]`); cargo's other
-/// default is `src/main.rs`. The per-name file is checked FIRST: with several
-/// bin targets, short-circuiting on `src/main.rs` would compile the same crate
-/// root under every name. Detected against the host source tree at plan time;
-/// the caller re-joins the returned relative path onto the in-sandbox source
-/// tree for the rustc invocation. Falls back to `src/main.rs` so a missing
-/// target surfaces as a loud rustc "file not found" rather than a silent
-/// mis-plan.
-fn bin_crate_root_rel(host_src: &Path, bin_name: &str) -> String {
-    let named = format!("src/bin/{bin_name}.rs");
-    if host_src.join(&named).is_file() {
-        return named;
+/// The bin target's crate-root path relative to the crate dir, detected on the
+/// host tree. The per-name file wins over `src/main.rs`, or several bin targets
+/// would all compile that one root. The lone-candidate `src/bin` fallback is
+/// only for an implicit (no `[[bin]]`) target; anything else lands on
+/// `src/main.rs` so a missing target fails loudly in rustc.
+fn bin_crate_root_rel(host_src: &Path, bin_name: &str, implicit: bool) -> String {
+    for named in [format!("src/bin/{bin_name}.rs"), format!("src/bin/{bin_name}/main.rs")] {
+        if host_src.join(&named).is_file() {
+            return named;
+        }
     }
     if host_src.join("src/main.rs").is_file() {
         return "src/main.rs".to_string();
     }
-    if let Ok(entries) = fs::read_dir(host_src.join("src/bin")) {
-        let mut rs: Vec<String> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-            .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
-            .collect();
-        rs.sort();
-        if let Some(f) = rs.first() {
-            return format!("src/bin/{f}");
+    if implicit {
+        if let [only] = src_bin_roots(host_src).as_slice() {
+            return only.clone();
         }
     }
     "src/main.rs".to_string()
+}
+
+/// Cargo's auto-discovered bin roots: `src/bin/*.rs` and `src/bin/*/main.rs`.
+fn src_bin_roots(source_tree: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(source_tree.join("src/bin")) else {
+        return Vec::new();
+    };
+    let mut roots: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = e.path();
+            if path.is_file() && path.extension().is_some_and(|x| x == "rs") {
+                Some(format!("src/bin/{name}"))
+            } else if path.join("main.rs").is_file() {
+                Some(format!("src/bin/{name}/main.rs"))
+            } else {
+                None
+            }
+        })
+        .collect();
+    roots.sort();
+    roots
 }
 
 /// Mirrors the cargo probe's binary detection.
@@ -71,10 +83,8 @@ fn produces_binary(source_tree: &Path, text: &str) -> bool {
     if source_tree.join("src/main.rs").is_file() {
         return true;
     }
-    if let Ok(mut entries) = fs::read_dir(source_tree.join("src/bin")) {
-        if entries.any(|e| e.is_ok()) {
-            return true;
-        }
+    if !src_bin_roots(source_tree).is_empty() {
+        return true;
     }
     text.lines().any(|l| l.trim_start().starts_with("[[bin]]"))
 }
@@ -520,6 +530,7 @@ impl RustcrateProbe {
         // explicit `[[bin]].path`, else src/bin/<name>.rs for a lib+bin package
         // (boot-manager, designer), else src/main.rs (cargo's default).
         // Detected on the host tree, baked as the in-sandbox path.
+        let implicit = manifest.bins.is_empty();
         let outs: Vec<(String, String)> = plan
             .bins
             .iter()
@@ -528,7 +539,7 @@ impl RustcrateProbe {
                 let rel = b
                     .path
                     .clone()
-                    .unwrap_or_else(|| bin_crate_root_rel(host_src, &b.name));
+                    .unwrap_or_else(|| bin_crate_root_rel(host_src, &b.name, implicit));
                 (binpath, source_tree.join(&rel).display().to_string())
             })
             .collect();
@@ -1267,7 +1278,7 @@ mod tests {
         // src/bin/<name>.rs with no src/main.rs -> the named file.
         write(&td.path().join("src/bin/boot-tool.rs"), "fn main() {}\n");
         assert_eq!(
-            bin_crate_root_rel(td.path(), "boot-tool"),
+            bin_crate_root_rel(td.path(), "boot-tool", false),
             "src/bin/boot-tool.rs"
         );
         // The named file keeps winning once src/main.rs exists too: with
@@ -1275,11 +1286,44 @@ mod tests {
         // that one crate root under every name.
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
         assert_eq!(
-            bin_crate_root_rel(td.path(), "boot-tool"),
+            bin_crate_root_rel(td.path(), "boot-tool", false),
             "src/bin/boot-tool.rs"
         );
         // A name with no file of its own still falls back to src/main.rs.
-        assert_eq!(bin_crate_root_rel(td.path(), "other-tool"), "src/main.rs");
+        assert_eq!(bin_crate_root_rel(td.path(), "other-tool", false), "src/main.rs");
+    }
+
+    #[test]
+    fn bin_crate_root_finds_src_bin_name_main_rs() {
+        let td = TempDir::new().unwrap();
+        write(&td.path().join("src/bin/foo/main.rs"), "fn main() {}\n");
+        write(&td.path().join("src/bin/bar.rs"), "fn main() {}\n");
+        assert_eq!(bin_crate_root_rel(td.path(), "foo", false), "src/bin/foo/main.rs");
+        assert_eq!(bin_crate_root_rel(td.path(), "foo", true), "src/bin/foo/main.rs");
+    }
+
+    #[test]
+    fn bin_crate_root_never_guesses_another_bins_file() {
+        let td = TempDir::new().unwrap();
+        write(&td.path().join("src/bin/bar.rs"), "fn main() {}\n");
+        // An explicit [[bin]] foo with no file must not compile bar.rs.
+        assert_eq!(bin_crate_root_rel(td.path(), "foo", false), "src/main.rs");
+        // An implicit target takes the lone candidate...
+        assert_eq!(bin_crate_root_rel(td.path(), "foo", true), "src/bin/bar.rs");
+        // ...but not one of several.
+        write(&td.path().join("src/bin/baz/main.rs"), "fn main() {}\n");
+        assert_eq!(bin_crate_root_rel(td.path(), "foo", true), "src/main.rs");
+    }
+
+    #[test]
+    fn src_bin_without_a_bin_root_is_not_a_bin_tree() {
+        let td = lib_crate("");
+        let text = fs::read_to_string(td.path().join("Cargo.toml")).unwrap();
+        write(&td.path().join("src/bin/README"), "notes\n");
+        fs::create_dir_all(td.path().join("src/bin/empty")).unwrap();
+        assert!(!produces_binary(td.path(), &text));
+        write(&td.path().join("src/bin/tool/main.rs"), "fn main() {}\n");
+        assert!(produces_binary(td.path(), &text));
     }
 
     #[test]
