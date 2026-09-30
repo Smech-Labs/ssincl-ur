@@ -852,3 +852,19 @@ fn role_rejects_unknown_and_miscased_labels() {
         assert!(serde_json::from_str::<Role>(s).is_err(), "accepted role {s}");
     }
 }
+
+#[test]
+fn value_payloads_serialize_with_sorted_keys() {
+    let details: serde_json::Value =
+        serde_json::from_str(r#"{"zeta":1,"alpha":{"y":2,"b":3},"mid":[{"k":1,"a":2}]}"#).unwrap();
+    let e = ApiError {
+        status: 400,
+        code: ERR_BAD_REQUEST.into(),
+        message: "m".into(),
+        details: Some(details),
+    };
+    assert_eq!(
+        serde_json::to_string(&e).unwrap(),
+        r#"{"status":400,"code":"bad-request","message":"m","details":{"alpha":{"b":3,"y":2},"mid":[{"a":2,"k":1}],"zeta":1}}"#
+    );
+}
