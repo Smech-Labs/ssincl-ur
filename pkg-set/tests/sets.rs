@@ -56,10 +56,6 @@ fn coordinate_member_narrows_to_one_subpkg() {
     assert_eq!(split_package_member("vim/minimal"), ("vim", Some("minimal")));
     assert_eq!(split_package_member("coreutils/lang/af"), ("coreutils", Some("lang/af")));
     assert_eq!(split_package_member("vim"), ("vim", None));
-    // The package name is what a built-ness check asks for, coordinate or not.
-    assert_eq!(parse_member("vim/minimal", "s").unwrap().package_name(), Some("vim"));
-    assert_eq!(parse_member("vim", "s").unwrap().package_name(), Some("vim"));
-    assert_eq!(parse_member("+rust", "s").unwrap().package_name(), None);
 }
 
 #[test]
@@ -227,24 +223,12 @@ fn expand_multi_hop_cycle() {
 }
 
 #[test]
-fn validate_catches_bad_set_in_map() {
-    let ok = MergedSets::union_chain(&[sets_json(&[("a", None, &["+b"]), ("b", None, &["x"])])]);
-    assert!(ok.validate().is_ok());
-
-    let cyc = MergedSets::union_chain(&[sets_json(&[("a", None, &["+a"])])]);
-    assert!(matches!(cyc.validate(), Err(Error::Cycle(_))));
-
-    let dangling = MergedSets::union_chain(&[sets_json(&[("a", None, &["+ghost"])])]);
-    assert!(matches!(dangling.validate(), Err(Error::UnknownNestedSet { .. })));
-}
-
-#[test]
 fn check_cycles_tolerates_cross_registry_refs() {
     // "+external" is defined in another registry of the chain, absent here.
-    // check_cycles treats it as a leaf (no error), unlike validate/expand.
+    // check_cycles treats it as a leaf (no error), unlike expand.
     let merged = MergedSets::union_chain(&[sets_json(&[("dev", None, &["+external", "gcc"])])]);
     assert!(merged.check_cycles().is_ok());
-    // validate/expand, which demand full resolution, do flag it.
+    // expand, which demands full resolution, does flag it.
     assert!(matches!(
         merged.expand("dev"),
         Err(Error::UnknownNestedSet { .. })
@@ -279,7 +263,7 @@ fn empty_chain_and_missing_set() {
     let merged = MergedSets::union_chain(&[]);
     assert!(!merged.contains("anything"));
     assert!(matches!(merged.expand("anything"), Err(Error::UnknownSet(_))));
-    assert!(merged.validate().is_ok());
+    assert!(merged.check_cycles().is_ok());
 }
 
 #[test]

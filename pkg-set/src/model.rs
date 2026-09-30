@@ -14,17 +14,6 @@ pub enum Member {
     Set(String),
 }
 
-impl Member {
-    /// The package name a member names, ignoring any subpkg narrowing. `None`
-    /// for a nested set reference.
-    pub fn package_name(&self) -> Option<&str> {
-        match self {
-            Member::Package { name, .. } => Some(name),
-            Member::Set(_) => None,
-        }
-    }
-}
-
 /// Split a package member into its package name and optional subpkg
 /// coordinate, without validating either. The split is at the FIRST `/`, so a
 /// subpkg keeps its variant suffix (`coreutils/lang/af` -> `("coreutils",

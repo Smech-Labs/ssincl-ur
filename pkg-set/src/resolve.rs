@@ -120,16 +120,6 @@ impl MergedSets {
         Ok(())
     }
 
-    /// Validate the whole merged view: every set expands without a cycle and
-    /// without a dangling nested reference. Use before publish / on a
-    /// complete chain, where every nested reference must resolve.
-    pub fn validate(&self) -> Result<(), Error> {
-        for name in self.sets.keys() {
-            self.expand(name)?;
-        }
-        Ok(())
-    }
-
     /// Cycle-only validation, tolerant of nested references that resolve in
     /// another repo of the chain (cross-registry sets). Use at registry load,
     /// where only one registry's sets are visible: an unknown nested reference
