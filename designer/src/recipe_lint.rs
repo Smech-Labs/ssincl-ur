@@ -427,13 +427,6 @@ pub fn check_floor(toml_text: &str, floor: &crate::dispatcher::BuildFloor) -> Ve
         return out;
     };
     let own = doc.get("recipe").and_then(|r| str_field(r, "name"));
-    let mut staged: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
-    for e in &floor.base {
-        staged
-            .entry(e.package.as_str())
-            .or_default()
-            .extend(e.subpkgs.iter().map(String::as_str));
-    }
     for field in ["needed", "host_only"] {
         let Some(arr) = deps.get(field).and_then(|v| v.as_array()) else {
             continue;
@@ -446,21 +439,16 @@ pub fn check_floor(toml_text: &str, floor: &crate::dispatcher::BuildFloor) -> Ve
             if Some(name) == own {
                 continue;
             }
-            let Some(have) = staged.get(name) else { continue };
             let redundant = match sub {
-                Some(sub) => have.contains(&sub),
-                None => floor
-                    .chain_subpkgs
-                    .get(name)
-                    .is_some_and(|ships| ships.iter().all(|s| have.contains(&s.as_str()))),
+                Some(sub) => floor.stages(name, sub),
+                None => floor.restating_adds(name).is_some_and(|adds| adds.is_empty()),
             };
             if redundant {
                 out.push(Diagnostic::warn(
                     "deps-restates-floor",
                     format!(
-                        "[build_deps].{field} `{tok}` is already in the build floor, which \
-                         stages {name}/{{{}}} into every build; drop it",
-                        have.join(",")
+                        "[build_deps].{field} `{tok}` adds nothing: the build floor already \
+                         stages everything it would; drop it"
                     ),
                 ));
             }

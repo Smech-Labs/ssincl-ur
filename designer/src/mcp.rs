@@ -660,7 +660,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "build_floor",
                 "description":
-                    "What every build already stages before its own [build_deps]: the dispatcher's curated [floor].base and the tools each winning probe adds ([probe_tools]). Check a dep here before adding it. A bare floor or probe-tool entry stages only its host subpackages (bin/data/lib), never dev or staticdev. So a tool the build only runs (autoconf, bison, perl, cmake, meson...) is already present and never goes in [build_deps] for that; but a floor package is still named when the build uses what it keeps in dev/staticdev: headers (zlib, openssl), static libs (bison liby.a, flex libfl.a), or aclocal macros an autoreconf'd tree calls (pkgconf pkg.m4, libtool ltdl.m4, gettext nls.m4, bison bison-i18n.m4). A dep adds nothing only when `chain_subpkgs` lists no subpackage the floor does not already stage; recipe_lint warns deps-restates-floor exactly then. Returns { buildroot_repo, wholesale, base: [{entry, package, subpkgs}], chain_subpkgs: {package: [subpkg]}, probe_tools: {probe: [package]}, host_subpkgs }. 'repo' is the stage repo a build publishes to (a non-default registry's closure); omitted means designer's scratch stage repo.",
+                    "What every build already stages before its own [build_deps]: the dispatcher's curated [floor].base and the tools each winning probe adds ([probe_tools]). Check a dep here before adding it. A bare floor or probe-tool entry stages only its host subpackages (bin/data/lib), never dev or staticdev. So a tool the build only runs (autoconf, bison, perl, cmake, meson...) is already present and never goes in [build_deps] for that; but a floor package is still named when the build uses what it keeps in dev/staticdev: headers (zlib, openssl), static libs (bison liby.a, flex libfl.a), or aclocal macros an autoreconf'd tree calls (pkgconf pkg.m4, libtool ltdl.m4, gettext nls.m4, bison bison-i18n.m4). A dep adds nothing only when its `restating_adds` is empty; recipe_lint warns deps-restates-floor exactly then. Returns { buildroot_repo, wholesale, bare_entry_stages, coordinates (floor entries naming one subpackage), restating_adds: {package: subpackages naming it would add beyond the floor, an empty string = adds nothing, drop it}, probe_tools: {probe: packages}, not_in_chain (floor packages the chain lacks, if any) }; lists are space-separated. 'repo' is the stage repo a build publishes to (a non-default registry's closure); omitted means designer's scratch stage repo.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1464,7 +1464,7 @@ pub(crate) fn tool_build_floor(ctx: &Context<'_>, args: &Value) -> Result<Value,
             return Err("no dispatcher configured; the build floor is unavailable".to_string());
         }
     };
-    serde_json::to_value(floor).map_err(|e| e.to_string())
+    Ok(floor.compact())
 }
 
 pub(crate) fn tool_source_diff(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {

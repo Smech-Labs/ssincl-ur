@@ -72,10 +72,11 @@ build_floor                    the floor your scratch builds see
 build_floor repo=<stage repo>  the floor of a closure in another registry
 ```
 
-`base` lists each floor entry and the subpackages it stages,
-`chain_subpkgs` what the floor chain actually ships for that package,
-and `probe_tools` what each winning probe adds. A name whose
-`chain_subpkgs` are all already staged adds nothing as a build dep.
+`restating_adds` maps each floor package to what naming it in
+`[build_deps]` would add beyond the floor: `""` means nothing, so
+never list it; `"dev staticdev"` means list it only if the build uses
+those. `coordinates` are floor entries that stage one subpackage
+(`glibc/dev`), and `probe_tools` what each winning probe adds.
 `/usr/share/factory/etc/dispatcher/buildroot.toml` is only the shipped
 default; the live floor can differ, so ask the tool.
 

@@ -4936,7 +4936,7 @@ mod tests {
         let r = get(&st, "/designer/v1/build-floor?repo=Common-dev", Role::Viewer);
         assert_eq!(r.status, 200, "{:?}", r.body);
         assert_eq!(r.body["buildroot_repo"], "Common-dev");
-        assert_eq!(r.body["base"][0]["package"], "bison");
+        assert_eq!(r.body["restating_adds"]["bison"], "");
         let r = get(&state_with(Some("dev")), "/designer/v1/build-floor", Role::Viewer);
         assert_ne!(r.status, 200, "no fetcher means no floor: {:?}", r.body);
     }

@@ -40,6 +40,74 @@ pub struct BuildFloor {
     pub host_subpkgs: Vec<String>,
 }
 
+impl BuildFloor {
+    fn staged(&self) -> std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> {
+        let mut out: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> =
+            Default::default();
+        for e in &self.base {
+            out.entry(e.package.as_str())
+                .or_default()
+                .extend(e.subpkgs.iter().map(String::as_str));
+        }
+        out
+    }
+
+    /// Whether the floor stages `package/subpkg` into every build.
+    pub fn stages(&self, package: &str, subpkg: &str) -> bool {
+        self.base.iter().any(|e| e.package == package && e.subpkgs.iter().any(|s| s == subpkg))
+    }
+
+    /// What naming `package` bare in `[build_deps]` adds beyond the floor:
+    /// the chain's build-relevant subpackages no floor entry stages. `None`
+    /// when the package is not in the floor or the chain does not carry it.
+    pub fn restating_adds(&self, package: &str) -> Option<Vec<&str>> {
+        let staged = self.staged();
+        let have = staged.get(package)?;
+        let ships = self.chain_subpkgs.get(package)?;
+        Some(ships.iter().map(String::as_str).filter(|s| !have.contains(s)).collect())
+    }
+
+    /// The agent-facing view: one line per package, lists as space-joined
+    /// strings. `main` is dropped from the bare-entry subpackages -- only a
+    /// seed buildroot ships it, and a seed floor is wholesale.
+    pub fn compact(&self) -> serde_json::Value {
+        let join = |v: Vec<&str>| v.join(" ");
+        let staged = self.staged();
+        let mut adds = serde_json::Map::new();
+        let mut not_in_chain = Vec::new();
+        for package in staged.keys() {
+            match self.restating_adds(package) {
+                Some(a) => {
+                    adds.insert(package.to_string(), join(a).into());
+                }
+                None => not_in_chain.push(*package),
+            }
+        }
+        let coordinates: Vec<&str> =
+            self.base.iter().filter(|e| e.entry.contains('/')).map(|e| e.entry.as_str()).collect();
+        let probe_tools: serde_json::Map<String, serde_json::Value> = self
+            .probe_tools
+            .iter()
+            .filter(|(_, tools)| !tools.is_empty())
+            .map(|(p, tools)| (p.clone(), join(tools.iter().map(String::as_str).collect()).into()))
+            .collect();
+        let mut out = serde_json::json!({
+            "buildroot_repo": self.buildroot_repo,
+            "wholesale": self.wholesale,
+            "bare_entry_stages": join(
+                self.host_subpkgs.iter().map(String::as_str).filter(|s| *s != "main").collect()
+            ),
+            "coordinates": join(coordinates),
+            "restating_adds": adds,
+            "probe_tools": probe_tools,
+        });
+        if !not_in_chain.is_empty() {
+            out["not_in_chain"] = join(not_in_chain).into();
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct FloorEntry {
     pub entry: String,
@@ -692,6 +760,50 @@ mod tests {
         let req = rx.recv().unwrap();
         let s = std::str::from_utf8(&req).unwrap();
         assert!(s.starts_with("GET /api/v1/buildroot/floor?repo=stage-dev HTTP/1.1\r\n"), "{s}");
+    }
+
+    #[test]
+    fn compact_floor_says_what_restating_each_package_adds() {
+        let host = || ["bin", "data", "lib", "main"].map(String::from).to_vec();
+        let entry = |e: &str, p: &str, subpkgs: Vec<String>| FloorEntry {
+            entry: e.into(),
+            package: p.into(),
+            subpkgs,
+        };
+        let floor = BuildFloor {
+            buildroot_repo: Some("Buildroot-6.4".into()),
+            wholesale: false,
+            base: vec![
+                entry("autoconf", "autoconf", host()),
+                entry("bison", "bison", host()),
+                entry("glibc/dev", "glibc", vec!["dev".into()]),
+                entry("ghost", "ghost", host()),
+            ],
+            chain_subpkgs: [
+                ("autoconf", vec!["bin", "data"]),
+                ("bison", vec!["bin", "dev", "staticdev"]),
+                ("glibc", vec!["dev", "lib"]),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.into_iter().map(String::from).collect()))
+            .collect(),
+            probe_tools: [("make".to_string(), vec![]), ("meson".to_string(), vec!["meson".into(), "ninja".into()])]
+                .into_iter()
+                .collect(),
+            host_subpkgs: host(),
+        };
+        assert_eq!(
+            floor.compact(),
+            serde_json::json!({
+                "buildroot_repo": "Buildroot-6.4",
+                "wholesale": false,
+                "bare_entry_stages": "bin data lib",
+                "coordinates": "glibc/dev",
+                "restating_adds": { "autoconf": "", "bison": "dev staticdev", "glibc": "lib" },
+                "probe_tools": { "meson": "meson ninja" },
+                "not_in_chain": "ghost",
+            })
+        );
     }
 
     #[test]
