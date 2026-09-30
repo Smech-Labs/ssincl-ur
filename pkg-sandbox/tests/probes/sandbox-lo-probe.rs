@@ -3,8 +3,8 @@
 // caller-supplied token back over the connection. The escape tests run this
 // under NetMode::Loopback and assert the token survives the round trip, and
 // run two instances concurrently on the same port to assert each sandbox has
-// its own private lo. Built into target/<profile>/sandbox-lo-probe by Cargo's
-// automatic src/bin/ discovery; tests find it via
+// its own private lo. Built into target/<profile>/sandbox-lo-probe from the
+// [[bin]] entry in Cargo.toml; tests find it via
 // env!("CARGO_BIN_EXE_sandbox-lo-probe").
 //
 // Deliberately single-threaded: connect(2) to a listening loopback socket

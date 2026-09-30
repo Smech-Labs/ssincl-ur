@@ -9,6 +9,18 @@ description = "Hermetic sandbox for the Ur Project: userns + landlock + seccomp 
 
 [lib]
 
+# Test fixtures exec'd inside the sandbox by tests/escape.rs; under tests/
+# so the coverage report leaves them out with the rest of the test code.
+[[bin]]
+name = "sandbox-syscall-probe"
+path = "tests/probes/sandbox-syscall-probe.rs"
+test = false
+
+[[bin]]
+name = "sandbox-lo-probe"
+path = "tests/probes/sandbox-lo-probe.rs"
+test = false
+
 [features]
 # Opt-in serde derives on the plain-data spec enums (SeccompDenyAction).
 # Off by default so the sandbox core stays serde-free; pkg-build turns it
