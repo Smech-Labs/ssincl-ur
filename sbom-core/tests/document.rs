@@ -256,3 +256,25 @@ fn spdx_ids_stay_unique_and_edges_resolve_when_names_sanitize_alike() {
     assert_eq!(dep["spdxElementId"], id_of("a_b/bin").as_str());
     assert_eq!(dep["relatedSpdxElement"], id_of("a-b/bin").as_str());
 }
+
+#[test]
+fn rendered_bytes_match_the_checked_in_goldens() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    for (format, file) in [(Format::Spdx, "doc.spdx.json"), (Format::CycloneDx, "doc.cdx.json")] {
+        let got = format.render(&five_canonical());
+        let path = dir.join(file);
+        if std::env::var_os("SBOM_BLESS").is_some() {
+            std::fs::write(&path, &got).unwrap();
+        }
+        let want = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(got, want, "{file} drifted; rerun with SBOM_BLESS=1 if deliberate");
+    }
+}
+
+fn five_canonical() -> Document {
+    let mut d = five();
+    d.components[1].description = "time zone data".into();
+    d.components[1].homepage = "https://example.invalid/tz".into();
+    d.canonicalize();
+    d
+}

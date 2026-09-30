@@ -1,0 +1,225 @@
+{
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "creationInfo": {
+    "comment": "generation context: projected from the signed pkg-meta manifests of exactly this set; no component was inferred by scanning the produced artifact",
+    "created": "2023-11-14T22:13:20Z",
+    "creators": [
+      "Tool: pkg-0.0.38",
+      "Organization: Ur Project"
+    ]
+  },
+  "dataLicense": "CC0-1.0",
+  "documentNamespace": "https://ur.foo-projects.org/spdx/slice/a795b6fc9b2578abc424f46a7eaf712670a5043337dde8b4f41a27b7a21efe2c",
+  "hasExtractedLicensingInfos": [
+    {
+      "comment": "declared by the recipe as a custom licence; the build matched no licence file, so no text is available to extract",
+      "extractedText": "NOASSERTION",
+      "licenseId": "LicenseRef-public-domain"
+    }
+  ],
+  "name": "test-image",
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-Subject",
+      "comment": "the slice this document describes; its licence is the union of its components', which are enumerated rather than reduced to one expression",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "name": "test-image",
+      "supplier": "Organization: Ur Project",
+      "versionInfo": "NOASSERTION"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-acl-lib-3.5.7-4-x86-64-4550280a6684",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+      ],
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:rpm/ur/acl@3.5.7-4?arch=x86_64&subpkg=lib",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "LGPL-2.1-or-later",
+      "name": "acl/lib",
+      "originator": "NOASSERTION",
+      "supplier": "Organization: Ur Project",
+      "versionInfo": "3.5.7-4"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-openssl-bin-3.5.7-4-x86-64-4ee90ed185d6",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+      ],
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:rpm/ur/openssl@3.5.7-4?arch=x86_64&subpkg=bin",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "Apache-2.0",
+      "name": "openssl/bin",
+      "originator": "NOASSERTION",
+      "supplier": "Organization: Ur Project",
+      "versionInfo": "3.5.7-4"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-tzdata-data-3.5.7-4-x86-64-516f36d67dd4",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+      ],
+      "copyrightText": "NOASSERTION",
+      "description": "time zone data",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:rpm/ur/tzdata@3.5.7-4?arch=x86_64&subpkg=data",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "homepage": "https://example.invalid/tz",
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "LicenseRef-public-domain",
+      "name": "tzdata/data",
+      "originator": "NOASSERTION",
+      "supplier": "Organization: Ur Project",
+      "versionInfo": "3.5.7-4"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-zlib-lib-3.5.7-4-x86-64-f3ba7c8f6219",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+      ],
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "Zlib",
+      "name": "zlib/lib",
+      "originator": "NOASSERTION",
+      "supplier": "Organization: Ur Project",
+      "versionInfo": "3.5.7-4"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-zstd-bin-3.5.7-4-x86-64-13ebba37d0f9",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+      ],
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:rpm/ur/zstd@3.5.7-4?arch=x86_64&subpkg=bin",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "BSD-3-Clause",
+      "name": "zstd/bin",
+      "originator": "NOASSERTION",
+      "supplier": "Organization: Ur Project",
+      "versionInfo": "3.5.7-4"
+    }
+  ],
+  "relationships": [
+    {
+      "relatedSpdxElement": "SPDXRef-Subject",
+      "relationshipType": "DESCRIBES",
+      "spdxElementId": "SPDXRef-DOCUMENT"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-acl-lib-3.5.7-4-x86-64-4550280a6684",
+      "relationshipType": "CONTAINS",
+      "spdxElementId": "SPDXRef-Subject"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-zlib-lib-3.5.7-4-x86-64-f3ba7c8f6219",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-acl-lib-3.5.7-4-x86-64-4550280a6684"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-openssl-bin-3.5.7-4-x86-64-4ee90ed185d6",
+      "relationshipType": "CONTAINS",
+      "spdxElementId": "SPDXRef-Subject"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-acl-lib-3.5.7-4-x86-64-4550280a6684",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-openssl-bin-3.5.7-4-x86-64-4ee90ed185d6"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-zlib-lib-3.5.7-4-x86-64-f3ba7c8f6219",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-openssl-bin-3.5.7-4-x86-64-4ee90ed185d6"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tzdata-data-3.5.7-4-x86-64-516f36d67dd4",
+      "relationshipType": "CONTAINS",
+      "spdxElementId": "SPDXRef-Subject"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-zlib-lib-3.5.7-4-x86-64-f3ba7c8f6219",
+      "relationshipType": "CONTAINS",
+      "spdxElementId": "SPDXRef-Subject"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-zstd-bin-3.5.7-4-x86-64-13ebba37d0f9",
+      "relationshipType": "CONTAINS",
+      "spdxElementId": "SPDXRef-Subject"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-acl-lib-3.5.7-4-x86-64-4550280a6684",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-zstd-bin-3.5.7-4-x86-64-13ebba37d0f9"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-openssl-bin-3.5.7-4-x86-64-4ee90ed185d6",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-zstd-bin-3.5.7-4-x86-64-13ebba37d0f9"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-zlib-lib-3.5.7-4-x86-64-f3ba7c8f6219",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-zstd-bin-3.5.7-4-x86-64-13ebba37d0f9"
+    }
+  ],
+  "spdxVersion": "SPDX-2.3"
+}

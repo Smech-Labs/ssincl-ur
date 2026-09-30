@@ -1,0 +1,255 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "pkg:rpm/ur/acl@3.5.7-4?arch=x86_64&subpkg=lib",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "LGPL-2.1-or-later"
+        }
+      ],
+      "name": "acl/lib",
+      "properties": [
+        {
+          "name": "ur:subpkg",
+          "value": "lib"
+        },
+        {
+          "name": "ur:arch",
+          "value": "x86_64"
+        },
+        {
+          "name": "ur:payload-size",
+          "value": "4096"
+        }
+      ],
+      "publisher": "Ur Project",
+      "purl": "pkg:rpm/ur/acl@3.5.7-4?arch=x86_64&subpkg=lib",
+      "type": "library",
+      "version": "3.5.7-4"
+    },
+    {
+      "bom-ref": "pkg:rpm/ur/openssl@3.5.7-4?arch=x86_64&subpkg=bin",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0"
+        }
+      ],
+      "name": "openssl/bin",
+      "properties": [
+        {
+          "name": "ur:subpkg",
+          "value": "bin"
+        },
+        {
+          "name": "ur:arch",
+          "value": "x86_64"
+        },
+        {
+          "name": "ur:payload-size",
+          "value": "4096"
+        }
+      ],
+      "publisher": "Ur Project",
+      "purl": "pkg:rpm/ur/openssl@3.5.7-4?arch=x86_64&subpkg=bin",
+      "type": "library",
+      "version": "3.5.7-4"
+    },
+    {
+      "bom-ref": "pkg:rpm/ur/tzdata@3.5.7-4?arch=x86_64&subpkg=data",
+      "description": "time zone data",
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://example.invalid/tz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "LicenseRef-public-domain"
+        }
+      ],
+      "name": "tzdata/data",
+      "properties": [
+        {
+          "name": "ur:subpkg",
+          "value": "data"
+        },
+        {
+          "name": "ur:arch",
+          "value": "x86_64"
+        },
+        {
+          "name": "ur:payload-size",
+          "value": "4096"
+        }
+      ],
+      "publisher": "Ur Project",
+      "purl": "pkg:rpm/ur/tzdata@3.5.7-4?arch=x86_64&subpkg=data",
+      "type": "library",
+      "version": "3.5.7-4"
+    },
+    {
+      "bom-ref": "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Zlib"
+        }
+      ],
+      "name": "zlib/lib",
+      "properties": [
+        {
+          "name": "ur:subpkg",
+          "value": "lib"
+        },
+        {
+          "name": "ur:arch",
+          "value": "x86_64"
+        },
+        {
+          "name": "ur:payload-size",
+          "value": "4096"
+        }
+      ],
+      "publisher": "Ur Project",
+      "purl": "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib",
+      "type": "library",
+      "version": "3.5.7-4"
+    },
+    {
+      "bom-ref": "pkg:rpm/ur/zstd@3.5.7-4?arch=x86_64&subpkg=bin",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ],
+      "name": "zstd/bin",
+      "properties": [
+        {
+          "name": "ur:subpkg",
+          "value": "bin"
+        },
+        {
+          "name": "ur:arch",
+          "value": "x86_64"
+        },
+        {
+          "name": "ur:payload-size",
+          "value": "4096"
+        }
+      ],
+      "publisher": "Ur Project",
+      "purl": "pkg:rpm/ur/zstd@3.5.7-4?arch=x86_64&subpkg=bin",
+      "type": "library",
+      "version": "3.5.7-4"
+    }
+  ],
+  "dependencies": [
+    {
+      "dependsOn": [
+        "pkg:rpm/ur/acl@3.5.7-4?arch=x86_64&subpkg=lib",
+        "pkg:rpm/ur/openssl@3.5.7-4?arch=x86_64&subpkg=bin",
+        "pkg:rpm/ur/tzdata@3.5.7-4?arch=x86_64&subpkg=data",
+        "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib",
+        "pkg:rpm/ur/zstd@3.5.7-4?arch=x86_64&subpkg=bin"
+      ],
+      "ref": "ur:subject"
+    },
+    {
+      "dependsOn": [
+        "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib"
+      ],
+      "ref": "pkg:rpm/ur/acl@3.5.7-4?arch=x86_64&subpkg=lib"
+    },
+    {
+      "dependsOn": [
+        "pkg:rpm/ur/acl@3.5.7-4?arch=x86_64&subpkg=lib",
+        "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib"
+      ],
+      "ref": "pkg:rpm/ur/openssl@3.5.7-4?arch=x86_64&subpkg=bin"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:rpm/ur/tzdata@3.5.7-4?arch=x86_64&subpkg=data"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib"
+    },
+    {
+      "dependsOn": [
+        "pkg:rpm/ur/acl@3.5.7-4?arch=x86_64&subpkg=lib",
+        "pkg:rpm/ur/openssl@3.5.7-4?arch=x86_64&subpkg=bin",
+        "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib"
+      ],
+      "ref": "pkg:rpm/ur/zstd@3.5.7-4?arch=x86_64&subpkg=bin"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "ur:subject",
+      "name": "test-image",
+      "type": "operating-system"
+    },
+    "properties": [
+      {
+        "name": "ur:generation",
+        "value": "projected from the signed pkg-meta manifests of exactly this set; no component was inferred by scanning the produced artifact"
+      },
+      {
+        "name": "ur:subject",
+        "value": "slice"
+      },
+      {
+        "name": "ur:content-hash",
+        "value": "a795b6fc9b2578abc424f46a7eaf712670a5043337dde8b4f41a27b7a21efe2c"
+      }
+    ],
+    "supplier": {
+      "name": "Ur Project"
+    },
+    "timestamp": "2023-11-14T22:13:20Z",
+    "tools": {
+      "components": [
+        {
+          "name": "pkg",
+          "type": "application",
+          "version": "0.0.38"
+        }
+      ]
+    }
+  },
+  "serialNumber": "urn:uuid:a795b6fc-9b25-88ab-8424-f46a7eaf7126",
+  "specVersion": "1.6",
+  "version": 1
+}
