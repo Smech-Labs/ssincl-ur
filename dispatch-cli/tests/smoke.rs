@@ -189,3 +189,16 @@ fn set_repo_usage_lists_the_watch_flags() {
     let s = String::from_utf8_lossy(&out.stderr);
     assert!(s.contains("--watch-upstream on|off"), "stderr = {s:?}");
 }
+
+#[test]
+fn a_recipe_named_help_is_submitted_not_treated_as_help() {
+    let out = Command::new(cli_bin())
+        .env("DISPATCH_TOKEN", "t")
+        .args(["submit", "--registry", "r", "--recipe", "help", "--socket", "/nonexistent/dispatch.sock"])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty(), "stdout = {:?}", String::from_utf8_lossy(&out.stdout));
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("connect"), "stderr = {s:?}");
+}

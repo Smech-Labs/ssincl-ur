@@ -106,10 +106,12 @@ fn usage(exe: &str) -> String {
     )
 }
 
+/// `help` only as the command; `-h`/`--help` anywhere except as a flag's value.
 fn wants_help(args: &[String]) -> bool {
-    args.iter()
-        .skip(1)
-        .any(|a| matches!(a.as_str(), "help" | "--help" | "-h"))
+    matches!(args.get(1).map(String::as_str), Some("help" | "--help" | "-h"))
+        || walk(args).iter().any(|a| {
+            matches!(a, Arg::Flag { name: "--help", .. } | Arg::Positional("-h"))
+        })
 }
 
 fn help(exe: &str) -> String {
@@ -175,10 +177,10 @@ fn print_version() -> Result<(), Error> {
 }
 
 fn submit(args: &[String]) -> Result<(), Error> {
-    let registry = parse_flag(args, "--registry");
-    let recipe = parse_flag(args, "--recipe");
-    let recipe_path = parse_flag(args, "--recipe-path");
-    let stage_repo = parse_flag(args, "--stage-repo");
+    let registry = parse_flag(args, "--registry")?;
+    let recipe = parse_flag(args, "--recipe")?;
+    let recipe_path = parse_flag(args, "--recipe-path")?;
+    let stage_repo = parse_flag(args, "--stage-repo")?;
     let mode = parse_mode(args)?;
 
     // Two valid shapes; the server enforces both, but a CLI-side
@@ -254,9 +256,9 @@ fn submit(args: &[String]) -> Result<(), Error> {
 /// `LocalScheduler::dispatch_single_recipe` and mints a single-job
 /// run; reverse-dep cascades are autobuilder-rebuild's job.
 fn rebuild(args: &[String]) -> Result<(), Error> {
-    let registry = parse_flag(args, "--registry")
+    let registry = parse_flag(args, "--registry")?
         .ok_or_else(|| Error::Usage("rebuild requires --registry NAME".into()))?;
-    let recipe = parse_flag(args, "--recipe")
+    let recipe = parse_flag(args, "--recipe")?
         .ok_or_else(|| Error::Usage("rebuild requires --recipe NAME".into()))?;
     let mode = parse_mode(args)?;
     let req = JobSubmitRequest {
@@ -278,7 +280,7 @@ fn rebuild(args: &[String]) -> Result<(), Error> {
 /// registry. Prints a one-line summary plus the full JSON report
 /// (dispatched runs + built/buildable/blocked counts).
 fn converge(args: &[String]) -> Result<(), Error> {
-    let registry = parse_flag(args, "--registry");
+    let registry = parse_flag(args, "--registry")?;
     let body = serde_json::to_vec(&serde_json::json!({ "registry": registry }))?;
     let (status, resp) =
         call_timeout("POST", "/api/v1/converge", Some(&body), true, HEAVY_CALL_TIMEOUT)?;
@@ -308,9 +310,9 @@ fn converge(args: &[String]) -> Result<(), Error> {
 /// poll. `--registry`, `--stage1`, `--stage2` default to the canonical
 /// bootstrap names. Prints a one-line summary plus the full JSON.
 fn round(args: &[String]) -> Result<(), Error> {
-    let registry = parse_flag(args, "--registry").unwrap_or_else(|| "bootstrap".into());
-    let stage1 = parse_flag(args, "--stage1").unwrap_or_else(|| "bootstrap-stage1".into());
-    let stage2 = parse_flag(args, "--stage2").unwrap_or_else(|| "bootstrap-stage2".into());
+    let registry = parse_flag(args, "--registry")?.unwrap_or_else(|| "bootstrap".into());
+    let stage1 = parse_flag(args, "--stage1")?.unwrap_or_else(|| "bootstrap-stage1".into());
+    let stage2 = parse_flag(args, "--stage2")?.unwrap_or_else(|| "bootstrap-stage2".into());
     let body = serde_json::to_vec(&serde_json::json!({
         "registry": registry,
         "stage1": stage1,
@@ -332,10 +334,10 @@ fn round(args: &[String]) -> Result<(), Error> {
 /// registry's `default_stage_repo`. Prints a one-line verdict plus the
 /// full JSON (the escape list when not closed).
 fn closed_check(args: &[String]) -> Result<(), Error> {
-    let registry = parse_flag(args, "--registry")
+    let registry = parse_flag(args, "--registry")?
         .ok_or_else(|| Error::Usage("closed-check requires --registry <name>".into()))?;
     let mut path = format!("/api/v1/closed-check?registry={registry}");
-    if let Some(repo) = parse_flag(args, "--repo") {
+    if let Some(repo) = parse_flag(args, "--repo")? {
         path.push_str(&format!("&repo={repo}"));
     }
     let (status, resp) =
@@ -377,7 +379,7 @@ fn round_summary(v: &serde_json::Value) -> String {
 }
 
 fn parse_mode(args: &[String]) -> Result<BuildMode, Error> {
-    let mode_str = parse_flag(args, "--mode").unwrap_or_else(|| "release".into());
+    let mode_str = parse_flag(args, "--mode")?.unwrap_or_else(|| "release".into());
     match mode_str.as_str() {
         "release" => Ok(BuildMode::Release),
         "bootstrap" => Ok(BuildMode::Bootstrap),
@@ -438,12 +440,12 @@ fn runs(_args: &[String]) -> Result<(), Error> {
 
 fn jobs(args: &[String]) -> Result<(), Error> {
     let mut query = Vec::new();
-    if let Some(run) = parse_flag(args, "--run") {
+    if let Some(run) = parse_flag(args, "--run")? {
         // The daemon's JobFilter exposes this field as `run_id`;
         // we keep the user-facing flag as the shorter `--run`.
         query.push(format!("run_id={run}"));
     }
-    if let Some(state) = parse_flag(args, "--state") {
+    if let Some(state) = parse_flag(args, "--state")? {
         query.push(format!("state={state}"));
     }
     let mut path = String::from("/api/v1/jobs");
@@ -509,8 +511,8 @@ fn log(args: &[String]) -> Result<(), Error> {
 fn events(args: &[String]) -> Result<(), Error> {
     let id = first_positional(args).ok_or_else(|| Error::Usage("events requires JOB_ID".into()))?;
     let follow = has_flag(args, "--follow");
-    let after = parse_flag(args, "--after");
-    let limit = parse_flag(args, "--limit");
+    let after = parse_flag(args, "--after")?;
+    let limit = parse_flag(args, "--limit")?;
 
     let mut query = Vec::new();
     if let Some(c) = after {
@@ -596,8 +598,8 @@ fn registries(_args: &[String]) -> Result<(), Error> {
 /// `layout show` (default) and `layout export` print GET /api/v1/layout;
 /// the other verbs read or mutate the topology (docs/design/topology-layout-api.md).
 fn layout(args: &[String]) -> Result<(), Error> {
-    let sub = args.get(2).map(String::as_str).unwrap_or("show");
-    match sub {
+    let sub = positional(args, 0).unwrap_or_else(|| "show".into());
+    match sub.as_str() {
         "show" | "export" => {
             let (status, resp) = call("GET", "/api/v1/layout", None, true)?;
             check_status(status, &resp)?;
@@ -629,7 +631,7 @@ fn layout(args: &[String]) -> Result<(), Error> {
 /// `layout rm-repo NAME` / `layout rm-registry NAME` -- DELETE a node
 /// (Admin). Refused by the server while the node is still referenced.
 fn layout_delete(args: &[String], kind: &str) -> Result<(), Error> {
-    let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
+    let name = positional(args, 1).ok_or_else(|| {
         Error::Usage(format!("layout rm-{} NAME", if kind == "repos" { "repo" } else { "registry" }))
     })?;
     let (status, resp) = call("DELETE", &format!("/api/v1/layout/{kind}/{name}"), None, true)?;
@@ -644,34 +646,34 @@ fn layout_delete(args: &[String], kind: &str) -> Result<(), Error> {
 /// draft stage repo (Admin). No signing key: it cannot publish until one is
 /// added via the config file + a reload.
 fn layout_add_repo(args: &[String]) -> Result<(), Error> {
-    let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
+    let name = positional(args, 1).ok_or_else(|| {
         Error::Usage(
             "layout add-repo NAME --root PATH --trust-root PATH [--realizes REG] [--primary] \
              [--floor REPO] [--kind seed|native] [--url URL]"
                 .into(),
         )
     })?;
-    let root = parse_flag(args, "--root")
+    let root = parse_flag(args, "--root")?
         .ok_or_else(|| Error::Usage("layout add-repo requires --root PATH".into()))?;
-    let trust = parse_flag(args, "--trust-root")
+    let trust = parse_flag(args, "--trust-root")?
         .ok_or_else(|| Error::Usage("layout add-repo requires --trust-root PATH".into()))?;
     let mut body = serde_json::Map::new();
     body.insert("name".into(), name.clone().into());
     body.insert("root".into(), root.into());
     body.insert("trust_root_path".into(), trust.into());
-    if let Some(v) = parse_flag(args, "--realizes") {
+    if let Some(v) = parse_flag(args, "--realizes")? {
         body.insert("realizes".into(), v.into());
     }
-    if let Some(v) = parse_flag(args, "--floor") {
+    if let Some(v) = parse_flag(args, "--floor")? {
         body.insert("buildroot_repo".into(), v.into());
     }
-    if let Some(v) = parse_flag(args, "--kind") {
+    if let Some(v) = parse_flag(args, "--kind")? {
         body.insert("kind".into(), v.into());
     }
-    if let Some(v) = parse_flag(args, "--url") {
+    if let Some(v) = parse_flag(args, "--url")? {
         body.insert("url".into(), v.into());
     }
-    if args.iter().any(|a| a == "--primary") {
+    if has_flag(args, "--primary") {
         body.insert("primary".into(), true.into());
     }
     let payload = serde_json::to_vec(&serde_json::Value::Object(body))?;
@@ -687,22 +689,22 @@ fn layout_add_repo(args: &[String]) -> Result<(), Error> {
 /// fine: it is a draft until a repo realizes it. A registry has no floor --
 /// the floor lives on the realizing repo.
 fn layout_add_registry(args: &[String]) -> Result<(), Error> {
-    let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
+    let name = positional(args, 1).ok_or_else(|| {
         Error::Usage(
             "layout add-registry NAME --git-url URL --local-path PATH [--consumes a,b] \
              [--mode release|bootstrap]"
                 .into(),
         )
     })?;
-    let git_url = parse_flag(args, "--git-url")
+    let git_url = parse_flag(args, "--git-url")?
         .ok_or_else(|| Error::Usage("layout add-registry requires --git-url URL".into()))?;
-    let local_path = parse_flag(args, "--local-path")
+    let local_path = parse_flag(args, "--local-path")?
         .ok_or_else(|| Error::Usage("layout add-registry requires --local-path PATH".into()))?;
     let mut body = serde_json::Map::new();
     body.insert("name".into(), name.clone().into());
     body.insert("git_url".into(), git_url.into());
     body.insert("local_path".into(), local_path.into());
-    if let Some(v) = parse_flag(args, "--consumes") {
+    if let Some(v) = parse_flag(args, "--consumes")? {
         let list: Vec<serde_json::Value> = if v.is_empty() {
             Vec::new()
         } else {
@@ -710,7 +712,7 @@ fn layout_add_registry(args: &[String]) -> Result<(), Error> {
         };
         body.insert("consumes".into(), serde_json::Value::Array(list));
     }
-    if let Some(v) = parse_flag(args, "--mode") {
+    if let Some(v) = parse_flag(args, "--mode")? {
         body.insert("default_mode".into(), v.into());
     }
     let payload = serde_json::to_vec(&serde_json::Value::Object(body))?;
@@ -724,8 +726,8 @@ fn layout_add_registry(args: &[String]) -> Result<(), Error> {
 /// `layout set-primary REGISTRY REPO` -- atomically make REPO the sole
 /// primary realizer of REGISTRY (the wave "promote" op; Admin).
 fn layout_set_primary(args: &[String]) -> Result<(), Error> {
-    let registry = args.get(3).filter(|n| !n.starts_with("--"));
-    let repo = args.get(4).filter(|n| !n.starts_with("--"));
+    let registry = positional(args, 1);
+    let repo = positional(args, 2);
     let (registry, repo) = match (registry, repo) {
         (Some(r), Some(p)) => (r, p),
         _ => return Err(Error::Usage("layout set-primary REGISTRY REPO".into())),
@@ -749,14 +751,14 @@ fn layout_set_primary(args: &[String]) -> Result<(), Error> {
 /// replaces the whole list; pass "" to clear. A registry has no floor; set it
 /// on the realizing repo with `layout set-repo --floor`.
 fn layout_set_registry(args: &[String]) -> Result<(), Error> {
-    let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
+    let name = positional(args, 1).ok_or_else(|| {
         Error::Usage(
             "layout set-registry NAME [--consumes a,b] [--mode release|bootstrap]"
                 .into(),
         )
     })?;
     let mut patch = serde_json::Map::new();
-    if let Some(v) = parse_flag(args, "--consumes") {
+    if let Some(v) = parse_flag(args, "--consumes")? {
         let list: Vec<serde_json::Value> = if v.is_empty() {
             Vec::new()
         } else {
@@ -764,7 +766,7 @@ fn layout_set_registry(args: &[String]) -> Result<(), Error> {
         };
         patch.insert("consumes".into(), serde_json::Value::Array(list));
     }
-    if let Some(v) = parse_flag(args, "--mode") {
+    if let Some(v) = parse_flag(args, "--mode")? {
         patch.insert("default_mode".into(), v.into());
     }
     if patch.is_empty() {
@@ -784,7 +786,7 @@ fn layout_set_registry(args: &[String]) -> Result<(), Error> {
 /// [--kind seed|native] [--watch-* on|off]` -- PATCH one stage repo's routing (Admin token).
 /// Only the flags given are changed.
 fn layout_set_repo(args: &[String]) -> Result<(), Error> {
-    let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
+    let name = positional(args, 1).ok_or_else(|| {
         Error::Usage(
             "layout set-repo NAME [--primary BOOL] [--floor REPO] [--realizes REG] [--kind seed|native] \
              [--watch-upstream on|off] [--watch-cve on|off] [--watch-bump on|off]"
@@ -792,16 +794,16 @@ fn layout_set_repo(args: &[String]) -> Result<(), Error> {
         )
     })?;
     let mut patch = serde_json::Map::new();
-    if let Some(v) = parse_flag(args, "--realizes") {
+    if let Some(v) = parse_flag(args, "--realizes")? {
         patch.insert("realizes".into(), v.into());
     }
-    if let Some(v) = parse_flag(args, "--floor") {
+    if let Some(v) = parse_flag(args, "--floor")? {
         patch.insert("buildroot_repo".into(), v.into());
     }
-    if let Some(v) = parse_flag(args, "--kind") {
+    if let Some(v) = parse_flag(args, "--kind")? {
         patch.insert("kind".into(), v.into());
     }
-    if let Some(v) = parse_flag(args, "--primary") {
+    if let Some(v) = parse_flag(args, "--primary")? {
         let b: bool = v
             .parse()
             .map_err(|_| Error::Usage("--primary must be true or false".into()))?;
@@ -812,7 +814,7 @@ fn layout_set_repo(args: &[String]) -> Result<(), Error> {
         ("--watch-cve", "watch_cve"),
         ("--watch-bump", "watch_bump"),
     ] {
-        if let Some(v) = parse_flag(args, flag) {
+        if let Some(v) = parse_flag(args, flag)? {
             let b = match v.as_str() {
                 "on" | "true" | "yes" => true,
                 "off" | "false" | "no" => false,
@@ -899,7 +901,7 @@ fn call_timeout(
 
 fn resolve_socket() -> Result<PathBuf, Error> {
     let args: Vec<String> = std::env::args().collect();
-    if let Some(s) = parse_flag(&args, "--socket") {
+    if let Some(s) = parse_flag(&args, "--socket")? {
         return Ok(PathBuf::from(s));
     }
     if let Ok(s) = std::env::var("DISPATCH_SOCKET") {
@@ -927,12 +929,12 @@ fn default_socket(exists: impl Fn(&std::path::Path) -> bool) -> PathBuf {
 
 fn resolve_token() -> Result<String, Error> {
     let args: Vec<String> = std::env::args().collect();
-    if let Some(p) = parse_flag(&args, "--token-file") {
+    if let Some(p) = parse_flag(&args, "--token-file")? {
         let raw = std::fs::read_to_string(&p)
             .map_err(|source| Error::TokenFile { path: PathBuf::from(&p), source })?;
         return Ok(raw.trim().to_string());
     }
-    if let Some(t) = parse_flag(&args, "--token") {
+    if let Some(t) = parse_flag(&args, "--token")? {
         eprintln!(
             "dispatch-cli: warning: --token exposes the bearer token via /proc/<pid>/cmdline, `ps`, and shell history; prefer --token-file PATH or $DISPATCH_TOKEN"
         );
@@ -946,49 +948,67 @@ fn resolve_token() -> Result<String, Error> {
     Err(Error::NoToken)
 }
 
-/// Pull a `--flag VALUE` or `--flag=VALUE` argument out of argv,
-/// skipping the program name and subcommand. Returns None if absent.
-fn parse_flag(args: &[String], flag: &str) -> Option<String> {
-    let mut it = args.iter().skip(2);
-    while let Some(a) = it.next() {
-        if a == flag {
-            return it.next().cloned();
-        }
-        if let Some(rest) = a.strip_prefix(&format!("{flag}=")) {
-            return Some(rest.to_string());
-        }
-    }
-    None
+const BOOLEAN_FLAGS: &[&str] = &["--follow", "--help"];
+
+#[derive(Debug, PartialEq)]
+enum Arg<'a> {
+    Flag { name: &'a str, value: Option<&'a str> },
+    Positional(&'a str),
 }
 
-/// True iff `flag` appears as a bare argument anywhere after the
-/// subcommand. Used for boolean switches like `--follow`.
+/// Classify argv after the subcommand. A `--flag` takes the next token as
+/// its value unless it is boolean or the next token is itself a `--flag`.
+fn walk(args: &[String]) -> Vec<Arg<'_>> {
+    let mut out = Vec::new();
+    let mut it = args.iter().skip(2).map(String::as_str).peekable();
+    while let Some(a) = it.next() {
+        if !a.starts_with("--") {
+            out.push(Arg::Positional(a));
+        } else if let Some((name, value)) = a.split_once('=') {
+            out.push(Arg::Flag { name, value: Some(value) });
+        } else if BOOLEAN_FLAGS.contains(&a) {
+            out.push(Arg::Flag { name: a, value: None });
+        } else {
+            let value = it.next_if(|n| !n.starts_with("--"));
+            out.push(Arg::Flag { name: a, value });
+        }
+    }
+    out
+}
+
+/// The value of `--flag VALUE` or `--flag=VALUE`; a flag with no value is a usage error.
+fn parse_flag(args: &[String], flag: &str) -> Result<Option<String>, Error> {
+    for a in walk(args) {
+        if let Arg::Flag { name, value } = a {
+            if name == flag {
+                return value
+                    .map(|v| Some(v.to_string()))
+                    .ok_or_else(|| Error::Usage(format!("{flag} requires a value")));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn has_flag(args: &[String], flag: &str) -> bool {
-    args.iter().skip(2).any(|a| a == flag)
+    walk(args)
+        .iter()
+        .any(|a| matches!(a, Arg::Flag { name, .. } if *name == flag))
 }
 
-/// Find the first non-flag positional argument after the subcommand.
-///
-/// Skips bare flags (`--follow`), `--flag=value` forms, and the
-/// `--flag VALUE` pair (consuming the value too). Returns the first
-/// argv entry that's neither a flag nor a flag's value.
+/// The `n`th argument after the subcommand that is neither a flag nor a flag's value.
+fn positional(args: &[String], n: usize) -> Option<String> {
+    walk(args)
+        .into_iter()
+        .filter_map(|a| match a {
+            Arg::Positional(p) => Some(p.to_string()),
+            Arg::Flag { .. } => None,
+        })
+        .nth(n)
+}
+
 fn first_positional(args: &[String]) -> Option<String> {
-    let mut it = args.iter().skip(2);
-    while let Some(a) = it.next() {
-        if let Some(rest) = a.strip_prefix("--") {
-            if rest.contains('=') {
-                continue;
-            }
-            const BOOLEAN_FLAGS: &[&str] = &["follow"];
-            if BOOLEAN_FLAGS.contains(&rest) {
-                continue;
-            }
-            let _ = it.next();
-            continue;
-        }
-        return Some(a.clone());
-    }
-    None
+    positional(args, 0)
 }
 
 /// Turn a non-2xx response into a typed Error by parsing the
@@ -1040,19 +1060,19 @@ mod tests {
     #[test]
     fn parse_flag_finds_space_form() {
         let a = argv(&["--registry", "dev"]);
-        assert_eq!(parse_flag(&a, "--registry").as_deref(), Some("dev"));
+        assert_eq!(parse_flag(&a, "--registry").unwrap().as_deref(), Some("dev"));
     }
 
     #[test]
     fn parse_flag_finds_equals_form() {
         let a = argv(&["--registry=dev"]);
-        assert_eq!(parse_flag(&a, "--registry").as_deref(), Some("dev"));
+        assert_eq!(parse_flag(&a, "--registry").unwrap().as_deref(), Some("dev"));
     }
 
     #[test]
     fn parse_flag_returns_none_when_absent() {
         let a = argv(&["--mode", "release"]);
-        assert!(parse_flag(&a, "--registry").is_none());
+        assert!(parse_flag(&a, "--registry").unwrap().is_none());
     }
 
     #[test]
@@ -1060,7 +1080,7 @@ mod tests {
         let mut a = vec!["dispatch-cli".to_string(), "--registry".to_string()];
         a.push("oops".to_string());
         // --registry here is the *subcommand*, not a flag we should pick up.
-        assert!(parse_flag(&a, "--registry").is_none());
+        assert!(parse_flag(&a, "--registry").unwrap().is_none());
     }
 
     fn argv_log(rest: &[&str]) -> Vec<String> {
@@ -1673,6 +1693,50 @@ mod tests {
         assert!(wants_help(&a(&["dispatch-cli", "cancel", "-h"])));
         assert!(wants_help(&a(&["dispatch-cli", "help"])));
         assert!(!wants_help(&a(&["dispatch-cli", "jobs"])));
+    }
+
+    #[test]
+    fn help_is_not_taken_from_a_flag_value() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!wants_help(&a(&["dispatch-cli", "submit", "--registry", "r", "--recipe", "help"])));
+        assert!(!wants_help(&a(&["dispatch-cli", "submit", "--token-file", "-h"])));
+        assert!(!wants_help(&a(&["dispatch-cli", "cancel", "help"])));
+        assert!(wants_help(&a(&["dispatch-cli", "submit", "--recipe", "--help"])));
+        assert!(wants_help(&a(&["dispatch-cli", "log", "--follow", "--help"])));
+    }
+
+    #[test]
+    fn parse_flag_refuses_a_following_flag_as_its_value() {
+        let err = submit(&argv(&["--registry", "--recipe", "foo"])).unwrap_err();
+        assert!(matches!(err, Error::Usage(ref m) if m.contains("--registry requires a value")), "{err:?}");
+    }
+
+    #[test]
+    fn parse_flag_refuses_a_trailing_flag_with_no_value() {
+        let err = layout(&argv(&["set-repo", "X", "--floor"])).unwrap_err();
+        assert!(matches!(err, Error::Usage(ref m) if m.contains("--floor requires a value")), "{err:?}");
+        let err = layout(&argv(&["set-repo", "X", "--primary", "--floor", "F"])).unwrap_err();
+        assert!(matches!(err, Error::Usage(ref m) if m.contains("--primary requires a value")), "{err:?}");
+    }
+
+    #[test]
+    fn parse_flag_keeps_an_empty_value() {
+        assert_eq!(parse_flag(&argv(&["--consumes", ""]), "--consumes").unwrap().as_deref(), Some(""));
+        assert_eq!(parse_flag(&argv(&["--consumes="]), "--consumes").unwrap().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn primary_is_only_a_flag_in_flag_position() {
+        assert!(has_flag(&argv(&["X", "--root", "R", "--primary"]), "--primary"));
+        assert!(!has_flag(&argv(&["X", "--url=--primary"]), "--primary"));
+    }
+
+    #[test]
+    fn layout_subcommand_and_name_skip_leading_flags() {
+        let a = argv(&["--socket", "/s", "set-repo", "--token-file", "/t", "Base"]);
+        assert_eq!(positional(&a, 0).as_deref(), Some("set-repo"));
+        assert_eq!(positional(&a, 1).as_deref(), Some("Base"));
+        assert_eq!(positional(&argv(&["--socket", "/s"]), 0), None);
     }
 
     #[test]
