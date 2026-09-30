@@ -441,3 +441,27 @@ fn symlinked_file_in_tree_is_not_followed() {
     );
     assert_eq!(fs::read_to_string(&outside).unwrap(), "x\n");
 }
+
+#[test]
+fn cumulative_patches_roll_back_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("f.txt"), "v0\n").unwrap();
+    for (n, from, to) in [(1, "v0", "v1"), (2, "v1", "v2"), (3, "v2", "v3")] {
+        write(
+            dir.path().join(format!("000{n}.patch")),
+            &format!("--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-{from}\n+{to}\n"),
+        );
+    }
+    write(
+        dir.path().join("0004.patch"),
+        "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-nomatch\n+v4\n",
+    );
+    let series = write_series(
+        dir.path(),
+        "[[patch]]\nfile = \"0001.patch\"\n\n[[patch]]\nfile = \"0002.patch\"\n\n\
+         [[patch]]\nfile = \"0003.patch\"\n\n[[patch]]\nfile = \"0004.patch\"\n",
+    );
+    assert_failed_and_pristine(&source, &series, &[("f.txt", "v0\n")]);
+}
