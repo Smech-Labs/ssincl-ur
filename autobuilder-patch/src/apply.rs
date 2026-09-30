@@ -45,12 +45,16 @@ fn run_patch(
     reverse: bool,
     dry_run: bool,
 ) -> Result<(), Error> {
+    let input = std::path::absolute(&entry.file).map_err(|source| Error::Read {
+        path: entry.file.clone(),
+        source,
+    })?;
     let mut cmd = Command::new("patch");
     cmd.arg(format!("-p{}", entry.strip))
         .arg("--directory")
         .arg(source_tree)
         .arg("--input")
-        .arg(&entry.file)
+        .arg(&input)
         .arg("--batch")
         .arg("--no-backup-if-mismatch")
         .arg("--reject-file=-");

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use autobuilder_patch::{Error, PatchStage, apply_stage, parse_series};
+use autobuilder_patch::{Error, PatchEntry, PatchSeries, PatchStage, apply_stage, parse_series};
 
 fn write_series(dir: &Path, body: &str) -> PathBuf {
     let p = dir.join("series.toml");
@@ -328,4 +328,46 @@ fn failure_after_applied_patch_restores_both() {
         &series,
         &[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")],
     );
+}
+
+#[test]
+fn relative_patch_path_resolves_against_cwd_not_source_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("hello.txt"), "Hello\n").unwrap();
+    let abs = write(
+        dir.path().join("0001.patch"),
+        "--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-Hello\n+World\n",
+    );
+    let cwd = std::env::current_dir().unwrap();
+    let mut rel = PathBuf::new();
+    for _ in cwd.components().skip(1) {
+        rel.push("..");
+    }
+    rel.push(abs.strip_prefix("/").unwrap());
+    assert!(rel.is_relative());
+    let series = PatchSeries {
+        patches: vec![PatchEntry {
+            file: rel,
+            stage: PatchStage::Build,
+            strip: 1,
+        }],
+    };
+    apply_stage(&series, PatchStage::Build, &source).unwrap();
+    assert_eq!(fs::read_to_string(source.join("hello.txt")).unwrap(), "World\n");
+}
+
+#[test]
+fn empty_patch_path_is_read_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let series = PatchSeries {
+        patches: vec![PatchEntry {
+            file: PathBuf::new(),
+            stage: PatchStage::Build,
+            strip: 1,
+        }],
+    };
+    let err = apply_stage(&series, PatchStage::Build, dir.path()).unwrap_err();
+    assert!(matches!(err, Error::Read { .. }), "got {err:?}");
 }
