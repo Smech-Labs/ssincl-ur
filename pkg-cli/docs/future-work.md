@@ -90,3 +90,21 @@ Almost nothing here is new machinery:
   needs its `1.root.json` per repo carried out of band. Tiers 2 and 3 carry
   signed manifests and do not have this gap for metadata (only for fetching
   missing payloads).
+
+## Update notification surface
+
+`pkg check-update` reports, but nothing yet turns that into a signal a desktop
+or a monitoring check notices without running the command. The intended shape
+is a systemd timer (`Persistent=true`, so a machine that was asleep still
+checks; `RandomizedDelaySec`, so a fleet does not stampede one repo server)
+running the query and writing `/run/pkg/update-available.json`, which a motd
+drop-in, an applet or a Nagios check reads as a plain file. Not a daemon and
+not a D-Bus service: nothing needs a resident process, and the repo stays a
+static tree with no push. The units are packaging, not pkg-cli code.
+
+## Accepting a license at install time
+
+`[license]` in pkg.toml is a report-time and install-time policy with no
+interaction. Prompting before accepting a license, and the acceptance record
+that remembers the answer, need a terminal and a decision record; they land
+with the install-time gate rather than with `pkg license`.
