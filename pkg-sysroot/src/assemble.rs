@@ -31,9 +31,8 @@ pub struct AssembleRequest<'a> {
     pub stage_repos: &'a [&'a Path],
     /// Packages to install. Each entry is `"name"` (which picks the
     /// `main` subpackage) or `"name/subpkg"` for an explicit
-    /// subpackage. Version selection is "the one and only matching
-    /// manifest in the chosen stage repo"; multi-version stage repos
-    /// will surface as `MultipleVersions` when that grows.
+    /// subpackage. Version selection is the pin when given, else the
+    /// highest N-V-R in the owning repo.
     pub install: &'a [String],
     /// Named-pointer version pins, keyed by package name (a pin binds
     /// every subpackage of that name to one `(version, release)`). A

@@ -18,9 +18,9 @@
 //!   stage0 has empty Requires by design -- the closure was pre-
 //!   resolved by dnf in `bootstrap-assets/scripts/regen-closure.sh`).
 //! - Constraint-driven version selection. A caller-supplied pin binds
-//!   a name to one N-V-R (named-pointer selection); absent a pin, a
-//!   repo holding several `<version>/<release>` directories for a
-//!   package takes the first by lexicographic sort. Resolving
+//!   a name to one N-V-R (named-pointer selection); absent a pin, the
+//!   highest N-V-R per `pkg_resolve::cmp_nvr` (then arch) in the
+//!   owning repo is taken. Resolving
 //!   constraints rather than being handed the answer is still
 //!   pkg-resolve's job.
 //! - Conflict detection between packages. Extraction assumes packages
