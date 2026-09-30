@@ -14,6 +14,8 @@
 //! table.
 
 pub mod cli;
+#[cfg(test)]
+mod client_tests;
 
 use std::path::Path;
 use std::time::Duration;
@@ -120,12 +122,11 @@ impl ApiClient {
         let resp = self
             .send(c.method, &c.path, c.body.as_ref())
             .map_err(|e| format!("api: {e}"))?;
-        let parsed: Value = serde_json::from_slice(&resp.body)
-            .unwrap_or_else(|_| json!({ "error": String::from_utf8_lossy(&resp.body) }));
         if (200..300).contains(&resp.status) {
-            Ok(parsed)
+            serde_json::from_slice(&resp.body)
+                .map_err(|_| format!("api {}: response is not JSON", resp.status))
         } else {
-            Err(format!("api {}: {}", resp.status, error_text_v(&parsed)))
+            Err(format!("api {}: {}", resp.status, error_text(&resp.body)))
         }
     }
 }
