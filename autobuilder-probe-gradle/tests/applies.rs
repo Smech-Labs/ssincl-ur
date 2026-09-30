@@ -144,6 +144,45 @@ fn declines_when_only_buildsrc_applies_the_plugin() {
 }
 
 #[test]
+fn declines_when_only_a_dotdir_or_the_gradle_dir_applies_the_plugin() {
+    for dir in [".git", "gradle"] {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "settings.gradle", &format!("include '{dir}'\n"));
+        fs::create_dir(t.path().join(dir)).unwrap();
+        write(&t.path().join(dir), "build.gradle", GROOVY_APP);
+        assert!(!probe().applies(t.path()), "{dir}");
+    }
+}
+
+#[test]
+fn applies_when_a_kts_only_subproject_is_the_application() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "settings.gradle.kts", "include(\"app\")\n");
+    fs::create_dir(t.path().join("app")).unwrap();
+    write(&t.path().join("app"), "build.gradle.kts", KTS_APP);
+    assert!(probe().applies(t.path()));
+}
+
+// Documented false negative: the subproject scan is one level deep.
+#[test]
+fn declines_an_application_two_levels_down() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "settings.gradle", "include ':tools:cli'\n");
+    fs::create_dir_all(t.path().join("tools/cli")).unwrap();
+    write(&t.path().join("tools/cli"), "build.gradle", GROOVY_APP);
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn declines_a_non_utf8_build_script() {
+    let t = tempfile::tempdir().unwrap();
+    let mut body = GROOVY_APP.as_bytes().to_vec();
+    body.extend_from_slice(b"\xff\xfe\n");
+    fs::write(t.path().join("build.gradle"), body).unwrap();
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
 fn declines_when_every_subproject_is_a_library() {
     let t = tempfile::tempdir().unwrap();
     touch(t.path(), "settings.gradle");
