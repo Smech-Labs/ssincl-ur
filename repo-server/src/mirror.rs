@@ -70,6 +70,9 @@ pub const DEFAULT_STREAMS: usize = 4;
 /// dispatcher. With `-a` this also corrects files already there.
 const CHMOD: &str = "--chmod=D0755,F0644";
 
+/// Where the metadata step's delta bases live on the destination.
+const SEED_DIR: &str = "metadata/.seed";
+
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> MirrorError + '_ {
     move |source| MirrorError::Io {
         path: path.to_path_buf(),
@@ -538,9 +541,20 @@ impl Mirror {
             self.send_content(chain, &src, &dst, &missing, total, began)?
         };
         let at = Instant::now();
+        // A hash name has no same-name delta basis: seed the bytes under the
+        // legacy names, where -yy finds them by size and mtime.
+        self.rsync(
+            "metadata (seed)",
+            &[n, &["-a", "--mkpath", "--copy-dest=..", CHMOD, "--exclude=/timestamp.json"]].concat(),
+            &[&staged(&chain.staging, "flip"), &self.dst_dir(SEED_DIR)],
+        )?;
         let meta = self.rsync(
             "metadata",
-            &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD]].concat(),
+            &[
+                n,
+                &["-a", "--checksum", "--mkpath", "--itemize-changes", "-yy", "--copy-dest=.seed", PARTIAL_DIR, CHMOD],
+            ]
+            .concat(),
             &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
         )?;
         let meta = file_lines(&meta).len();
@@ -728,6 +742,7 @@ impl Mirror {
             "--itemize-changes",
             "--exclude=/metadata/timestamp.json",
             "--exclude=/.repo.lock",
+            "--exclude=/metadata/.seed/",
         ]
         .iter()
         .map(|s| s.to_string())

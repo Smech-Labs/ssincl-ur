@@ -353,6 +353,25 @@ fn a_quiet_repo_still_gets_its_due_deletions() {
 // An interrupted push leaves rsync's partial-dir behind. The source never has
 // one, so the ledger reaps it once the window passes; a clean push leaves none.
 #[test]
+fn the_metadata_seed_holds_the_newest_bytes_and_outlives_the_window() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    flipped(f.mirror.run(false).unwrap());
+    publish(&f.repo, &f.signer, "zlib", "1.3.1");
+    let (chain, _) = flipped(f.mirror.run(false).unwrap());
+
+    let seed = f.dst.join("metadata/.seed");
+    assert_eq!(read(&seed.join("targets.json")), read(&f.dst.join("metadata/targets.json")));
+    assert!(!seed.join("timestamp.json").exists());
+
+    let later = SystemTime::now() + RETENTION + Duration::from_secs(1);
+    let report = f.mirror.delete(&chain, later, false).unwrap();
+    assert!(!report.deleted.iter().any(|p| p.contains(".seed")), "{report:?}");
+    assert!(seed.join("targets.json").exists());
+    f.dst_serves_its_chain();
+}
+
+#[test]
 fn a_stale_partial_dir_on_the_destination_is_reaped() {
     let f = fixture();
     publish(&f.repo, &f.signer, "zlib", "1.3");
