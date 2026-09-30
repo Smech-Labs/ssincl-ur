@@ -193,3 +193,36 @@ fn an_out_of_range_or_self_edge_is_dropped_not_a_panic() {
     let row = &cdx["dependencies"][1];
     assert_eq!(row["dependsOn"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn spdx_ids_stay_unique_and_edges_resolve_when_names_sanitize_alike() {
+    let mut a = component("a_b", "bin", "MIT");
+    a.depends_on = vec![1];
+    let mut d = Document {
+        components: vec![
+            a,
+            component("a-b", "bin", "MIT"),
+            component("foo-lib", "data", "MIT"),
+            component("foo", "lib-data", "MIT"),
+        ],
+        ..doc()
+    };
+    d.canonicalize();
+    let v: serde_json::Value = serde_json::from_str(&Format::Spdx.render(&d)).unwrap();
+    let pkgs = v["packages"].as_array().unwrap();
+    let mut ids: Vec<&str> = pkgs.iter().map(|p| p["SPDXID"].as_str().unwrap()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), pkgs.len());
+    let id_of = |name: &str| {
+        pkgs.iter().find(|p| p["name"] == name).unwrap()["SPDXID"].as_str().unwrap().to_string()
+    };
+    let dep = v["relationships"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["relationshipType"] == "DEPENDS_ON")
+        .unwrap();
+    assert_eq!(dep["spdxElementId"], id_of("a_b/bin").as_str());
+    assert_eq!(dep["relatedSpdxElement"], id_of("a-b/bin").as_str());
+}

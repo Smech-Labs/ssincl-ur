@@ -188,7 +188,7 @@ impl Component {
         )
     }
 
-    /// A stable, unique element id. SPDX allows letters, digits, `.` and `-`.
+    /// SPDX allows letters, digits, `.` and `-`; the sanitizer is lossy, so a purl digest keeps ids unique.
     fn element_id(&self) -> String {
         let raw = format!(
             "{}-{}-{}-{}-{}",
@@ -198,7 +198,8 @@ impl Component {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '-' })
             .collect();
-        format!("SPDXRef-Package-{sanitized}")
+        let digest = hex::encode(Sha256::digest(self.purl().as_bytes()));
+        format!("SPDXRef-Package-{sanitized}-{}", &digest[..12])
     }
 
     fn sort_key(&self) -> (&str, &str, &str, u32, &str) {
@@ -419,11 +420,32 @@ mod tests {
         let c = component("lang", "lang/zh_CN");
         // SPDX element ids allow letters, digits, `.` and `-` and nothing
         // else, so the underscore in the arch goes too.
-        assert_eq!(c.element_id(), "SPDXRef-Package-lang-lang-zh-CN-1.0-2-x86-64");
+        assert!(
+            c.element_id().starts_with("SPDXRef-Package-lang-lang-zh-CN-1.0-2-x86-64-"),
+            "{}",
+            c.element_id()
+        );
         assert!(c
             .element_id()
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-'));
+    }
+
+    #[test]
+    fn element_ids_do_not_collide_when_sanitizing_would_merge_them() {
+        let pairs = [
+            ("a_b", "bin"),
+            ("a-b", "bin"),
+            ("x+", "bin"),
+            ("x-", "bin"),
+            ("foo-lib", "data"),
+            ("foo", "lib-data"),
+            ("lang", "lang/zh_CN"),
+            ("lang", "lang-zh-CN"),
+        ];
+        let ids: BTreeSet<String> =
+            pairs.iter().map(|(n, s)| component(n, s).element_id()).collect();
+        assert_eq!(ids.len(), pairs.len());
     }
 
     #[test]

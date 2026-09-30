@@ -183,8 +183,9 @@ mod tests {
             .filter(|r| r["relationshipType"] == "DEPENDS_ON")
             .collect();
         assert_eq!(dep.len(), 1);
-        assert_eq!(dep[0]["spdxElementId"], "SPDXRef-Package-a-bin-1.0-2-x86-64");
-        assert_eq!(dep[0]["relatedSpdxElement"], "SPDXRef-Package-b-lib-1.0-2-x86-64");
+        assert_eq!(dep[0]["spdxElementId"], doc.components[0].element_id());
+        assert_eq!(dep[0]["relatedSpdxElement"], doc.components[1].element_id());
+        assert!(doc.components[1].element_id().starts_with("SPDXRef-Package-b-lib-1.0-2-x86-64-"));
     }
 
     #[test]
