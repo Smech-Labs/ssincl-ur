@@ -608,6 +608,23 @@ mod tests {
     }
 
     #[test]
+    fn unpack_rejects_hostile_entries() {
+        let hostile: [&[E<'_>]; 6] = [
+            &[E::File("../x", b"x")],
+            &[E::File("a/../../x", b"x")],
+            &[E::File("/etc/x", b"x")],
+            &[E::Link("l", "/etc")],
+            &[E::Link("l", "../..")],
+            &[E::Link("l", "")],
+        ];
+        for entries in hostile {
+            let (r, stray) = unpack_hostile(entries);
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert!(stray.is_empty(), "wrote outside dest: {stray:?}");
+        }
+    }
+
+    #[test]
     fn an_entry_under_an_earlier_symlink_is_refused() {
         let (r, stray) = unpack_hostile(&[E::Link("s", "."), E::File("s/x", b"x")]);
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
