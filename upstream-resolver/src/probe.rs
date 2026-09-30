@@ -144,14 +144,12 @@ fn parse_first_sha256(body: &str) -> Option<String> {
 
 /// Parse a coreutils-style `SHA256SUMS` listing; return the hash for
 /// `filename`. Line shape: `<64-hex>  <filename>` (second separator may
-/// be `*` for binary mode). `#` and blank lines are skipped.
+/// be `*` for binary mode). Lines of any other shape are skipped.
 fn lookup_in_sha256sums(body: &str, filename: &str) -> Option<String> {
     for line in body.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        let Some((hex, rest)) = line.trim().split_once(char::is_whitespace) else {
             continue;
-        }
-        let (hex, rest) = line.split_once(char::is_whitespace)?;
+        };
         let name = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '*');
         if name == filename && hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
             return Some(hex.to_ascii_lowercase());
@@ -297,12 +295,26 @@ mod tests {
     #[test]
     fn lookup_in_sha256sums_matches_filename_and_skips_comments() {
         let h = "b".repeat(64);
-        // A blank line precedes the entry: the `is_empty || starts_with('#')`
-        // skip must short-circuit it. `|| -> &&` stops skipping blanks, so
-        // the empty line's `split_once(ws)?` early-returns None.
         let body = format!("# header\n\n{h}  f.tar.xz\n{}  other.tar\n", "c".repeat(64));
         assert_eq!(lookup_in_sha256sums(&body, "f.tar.xz"), Some(h));
         assert_eq!(lookup_in_sha256sums(&body, "missing.tar"), None);
+    }
+
+    #[test]
+    fn lookup_in_sha256sums_survives_odd_lines_and_matches_exactly() {
+        let h = "b".repeat(64);
+        let body = format!("garbage\r\n{h}  f.tar.xz\r\n");
+        assert_eq!(lookup_in_sha256sums(&body, "f.tar.xz"), Some(h.clone()));
+        let body = format!("-----BEGIN PGP SIGNED MESSAGE-----\n{h} *f.tar.xz\n");
+        assert_eq!(lookup_in_sha256sums(&body, "f.tar.xz"), Some(h.clone()));
+        let up = "ABCDEF".repeat(10) + "ABCD";
+        let body = format!("{up}  f.tar.xz\n");
+        assert_eq!(lookup_in_sha256sums(&body, "f.tar.xz"), Some(up.to_ascii_lowercase()));
+        for bad in ["b".repeat(63), "b".repeat(65)] {
+            assert_eq!(lookup_in_sha256sums(&format!("{bad}  f.tar.xz\n"), "f.tar.xz"), None);
+        }
+        let body = format!("{h}  bar-f.tar.xz\n{h}  dir/f.tar.xz\n");
+        assert_eq!(lookup_in_sha256sums(&body, "f.tar.xz"), None);
     }
 
     #[test]
