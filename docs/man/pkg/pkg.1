@@ -471,6 +471,22 @@ request per repository instead of a full refresh, and lets
 answer at all when a repository is unreachable. Honours
 .BR $XDG_CACHE_HOME .
 .TP
+.I ~/.cache/pkg/targets/
+Fetched pkg-meta files, addressed by the sha256 the verified
+.I targets
+metadata names for them. A published pkg-meta never changes, so a cached copy
+is reused across snapshot rolls; it is re-hashed against the freshly verified
+metadata before it is parsed. Honours
+.BR $XDG_CACHE_HOME .
+.TP
+.I ~/.cache/pkg/index/
+The parsed index of each repository, so the next command does not parse the
+same manifests again. One entry per repository, overwritten when the
+repository rolls. A local repository without
+.I targets.json
+is never cached. Honours
+.BR $XDG_CACHE_HOME .
+.TP
 .I /usr/share/bash-completion/completions/pkg
 Where a generated bash completion script belongs.
 .SH ENVIRONMENT

@@ -236,6 +236,15 @@ A `.pkgtar` arrives as a file and installs onto *this system*, recorded in pkg-s
 - **The apply path is shared with `install` and `upgrade`** -- same plan, same confirmation gate, same transaction, same triggers, same staged-blob reclaim -- so a bundle install cannot drift into answering those questions differently.
 - **A bundle is not a repository.** If a persistent one is wanted, the bundle's internal layout *is* the repository layout ([`docs/design/format.md`](../design/format.md)), so unpacking the tar into a directory yields one; the client does not write repositories.
 
+## Client caches
+
+Both caches save round trips and parsing, never verification.
+
+- **Manifests** (`targets/`) are keyed by the sha256 the verified targets metadata names. A pkg-meta is immutable once published, so the same address holds across every snapshot roll, and cached bytes are re-hashed against the fresh view before parsing. Cache or network, a manifest reaches the index only by matching a hash out of signed metadata.
+- **The parsed index** (`index/`) has two keys. The *lineage* key names the slot, one per repo per facet, so a rolled repo overwrites its entry instead of leaving an orphan behind every publish. The *exact* key, stored in the entry, says what it was built from and must change whenever any byte of any input manifest would: for a remote repo it is the signed `targets.json`/`current.json` entries, for a local published repo its pointer file plus `targets.json`. A local tree with no `targets.json` is re-walked every time rather than keyed on something weaker. When the exact key moves, per-manifest reuse tokens keep what did not change, so one publish into a 19,000-manifest repo costs one parse. The entry's body digest is unkeyed, which is why root never takes its cache directory from the environment.
+
+Artifact builds (`compose`, `bundle create`) read the repo's current set through the pin tiers and never walk `pkgs/`: the walk indexes everything ever published, and once put `coreutils/lib 9.7` beside `coreutils/bin 9.11` in an image, which then fought its own first update. A pointerless repo holding one name at several N-V-Rs is refused by name, not resolved by picking a maximum.
+
 ## Key invariants
 
 - The CLI is thin. Significant logic lives in libraries; the CLI orchestrates and presents.
