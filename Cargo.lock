@@ -3579,6 +3579,7 @@ name = "sbom-core"
 version = "0.0.0"
 dependencies = [
  "hex",
+ "proptest",
  "serde_json",
  "sha2",
  "tempfile",
