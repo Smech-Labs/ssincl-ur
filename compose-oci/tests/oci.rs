@@ -848,3 +848,41 @@ fn a_sibling_output_whose_name_extends_the_staging_name_is_accepted() {
     open_at(&staging, &tmp.path().join("stage/../out.oci"), OciLayout::Merged, &repo, &store)
         .unwrap();
 }
+
+#[test]
+fn online_triggers_are_a_no_op_for_an_offline_backend() {
+    use compose_core::Composer;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = MapStore::default();
+    let repo = RepoIndex::from_manifests([]);
+    let staging = tmp.path().join("stage");
+    std::fs::create_dir_all(staging.join("usr/lib")).unwrap();
+    std::fs::write(staging.join("usr/lib/libfoo.so.1"), b"x").unwrap();
+    let mut c = open_at(&staging, &tmp.path().join("o.oci"), OciLayout::Merged, &repo, &store).unwrap();
+    let r = c.run_triggers(TriggerMode::Online).unwrap();
+    assert!(r.results.is_empty());
+}
+
+#[test]
+fn the_composer_debug_shows_its_paths_and_knobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = MapStore::default();
+    let repo = RepoIndex::from_manifests([]);
+    let out = tmp.path().join("o.oci");
+    let c = open_at(&tmp.path().join("stage"), &out, OciLayout::Merged, &repo, &store).unwrap();
+    assert_eq!(c.output_path(), out);
+    let dbg = format!("{c:?}");
+    for needle in ["OciComposer", "Merged", "ImageLayout", "stage", "o.oci", "latest"] {
+        assert!(dbg.contains(needle), "{dbg} lacks {needle}");
+    }
+}
+
+#[test]
+fn push_is_not_implemented() {
+    let err = compose_oci::push(
+        &OciImage { path: "/x".into() },
+        &compose_oci::RegistryRef("example.org/x".into()),
+    )
+    .unwrap_err();
+    assert!(matches!(err, compose_oci::Error::Unimplemented("push")), "got {err}");
+}

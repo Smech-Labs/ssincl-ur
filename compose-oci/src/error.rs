@@ -74,3 +74,48 @@ impl Error {
         compose_core::Error::Backend(Box::new(self))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_variant_names_what_failed() {
+        let json = serde_json::from_slice::<u8>(b"x").unwrap_err();
+        let cases = [
+            (Error::Unimplemented("push"), "push"),
+            (Error::UnsupportedLayout(crate::OciLayout::PerSlice), "PerSlice"),
+            (Error::io("/stage/x", std::io::Error::other("boom")), "/stage/x: boom"),
+            (Error::json("image index", json), "encoding image index"),
+            (
+                Error::OutputInsideStaging {
+                    output: "/s/o".into(),
+                    staging: "/s".into(),
+                },
+                "output /s/o is inside the staging tree /s",
+            ),
+            (Error::BadDigest { digest: "sha256:..".into() }, "\"sha256:..\""),
+            (
+                Error::DigestMismatch {
+                    path: "/b".into(),
+                    expected: "sha256:e".into(),
+                    actual: "sha256:a".into(),
+                },
+                "/b hashes to sha256:a, expected sha256:e",
+            ),
+            (Error::NonUtf8Path { path: "/p".into() }, "not valid UTF-8: /p"),
+        ];
+        for (err, needle) in cases {
+            let msg = err.to_string();
+            assert!(msg.starts_with("compose-oci: "), "{msg}");
+            assert!(msg.contains(needle), "{msg:?} lacks {needle:?}");
+        }
+    }
+
+    #[test]
+    fn into_compose_core_boxes_the_error_as_a_backend_error() {
+        let err = Error::NonUtf8Path { path: "/p".into() }.into_compose_core();
+        assert!(matches!(err, compose_core::Error::Backend(_)));
+        assert!(err.to_string().contains("not valid UTF-8: /p"), "{err}");
+    }
+}
