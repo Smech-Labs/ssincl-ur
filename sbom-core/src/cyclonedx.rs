@@ -1,14 +1,4 @@
-//! CycloneDX 1.6, JSON serialization.
-//!
-//! Emitted beside SPDX rather than instead of it: SPDX is the procurement and
-//! regulatory ask, CycloneDX is what the vulnerability tooling speaks, and it
-//! is the format that will carry VEX statements when the CVE pipeline has
-//! verdicts to publish. Both render from one model, so they cannot disagree
-//! about what is installed.
-//!
-//! The `bom-ref` of every component is its PURL, which is unique here by
-//! construction (the `subpkg` qualifier), so the dependency graph references
-//! resolve without a second identifier scheme.
+//! CycloneDX 1.6 JSON. Every bom-ref is the component's purl, unique by its subpkg qualifier.
 
 use serde_json::{json, Value};
 
@@ -51,11 +41,7 @@ pub fn render(doc: &Document) -> String {
         })
         .collect();
 
-    // The subject depends on everything it contains; each component depends
-    // on what it requires. A `dependencies` entry with an empty `dependsOn`
-    // is the explicit statement that a component has no dependencies, which
-    // is a different claim from saying nothing -- so every component gets a
-    // row.
+    // An empty dependsOn is a claim of no dependencies, so every component gets a row.
     let mut dependencies: Vec<Value> = vec![json!({
         "ref": subject_ref,
         "dependsOn": doc.components.iter().map(|c| c.purl()).collect::<Vec<_>>(),

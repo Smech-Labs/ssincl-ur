@@ -1,5 +1,4 @@
-//! What a rendered document has to hold, and that it holds it identically
-//! every time.
+//! What a rendered document holds, and that it holds it identically every time.
 
 use sbom_core::{Component, Document, Format, Generation, Subject, Tool};
 
@@ -38,8 +37,7 @@ fn doc() -> Document {
     d
 }
 
-/// The point of the content-derived identifier and the caller-supplied clock:
-/// recomposing the same closure produces the same document, byte for byte.
+/// Recomposing the same closure renders the same bytes.
 #[test]
 fn a_document_renders_identically_every_time() {
     for format in [Format::Spdx, Format::CycloneDx] {
@@ -86,8 +84,7 @@ fn spdx_carries_the_minimum_elements() {
         .iter()
         .any(|c| c.as_str().unwrap().starts_with("Tool: pkg-")));
     assert_eq!(v["creationInfo"]["created"], "2023-11-14T22:13:20Z");
-    // Supplier, name, version, unique identifier, hash + algorithm, licence:
-    // the per-component six.
+    // The per-component six: supplier, name, version, id, hash, licence.
     let pkgs = v["packages"].as_array().unwrap();
     let p = pkgs.iter().find(|p| p["name"] == "zlib/lib").expect("zlib present");
     assert_eq!(p["supplier"], "Organization: Ur Project");
@@ -125,8 +122,7 @@ fn cyclonedx_carries_the_same_facts() {
     assert_eq!(c["purl"], "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib");
 }
 
-/// Both formats describe the same set; a component in one and not the other
-/// would mean the shared model was not actually shared.
+/// A component in one format and not the other would mean the model was not shared.
 #[test]
 fn the_two_formats_agree_on_the_component_set() {
     let d = doc();
@@ -151,8 +147,7 @@ fn the_two_formats_agree_on_the_component_set() {
     assert_eq!(from_cdx.len(), 3);
 }
 
-/// An unidentifiable licence must reach the document as a declared ref rather
-/// than vanishing from it -- the one thing sbom.md is explicit about.
+/// An unidentifiable licence reaches both documents as a declared ref.
 #[test]
 fn an_unidentified_licence_survives_into_both_documents() {
     let d = doc();

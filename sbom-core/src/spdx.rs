@@ -1,15 +1,4 @@
-//! SPDX 2.3, JSON serialization.
-//!
-//! 2.3 rather than 3.0 because it is what procurement asks for and what every
-//! scanner in the field reads today.
-//!
-//! Two rules run through this file. Unresolved information is emitted as an
-//! explicit `NOASSERTION`, never omitted and never guessed -- the CISA 2026
-//! elements replaced "known unknowns" with *explicitly identifying* unknown
-//! information, and an absent field says nothing at all. And every
-//! `LicenseRef-` a component names is declared in
-//! `hasExtractedLicensingInfos`, because a document that references one it
-//! never defines is not valid SPDX.
+//! SPDX 2.3 JSON: unknowns are explicit NOASSERTION, and every LicenseRef- named is declared.
 
 use serde_json::{json, Value};
 
@@ -49,22 +38,15 @@ pub fn render(doc: &Document) -> String {
             "SPDXID": id,
             "name": c.token(),
             "versionInfo": c.vr(),
-            // The payload is content-addressed in a repo whose base URL is
-            // not a property of the package, so the honest answer is the
-            // digest below plus NOASSERTION here.
+            // The repo base URL is not a property of the package; the checksum is the anchor.
             "downloadLocation": "NOASSERTION",
-            // No file list: a composed system holds six figures of files, and
-            // the manifest that has them is one fetch away from anyone
-            // holding this document. Omitting the claim is why there is no
-            // packageVerificationCode.
+            // No file list, which is what makes the absent packageVerificationCode legal.
             "filesAnalyzed": false,
             "supplier": "Organization: Ur Project",
-            // The Ur Project distributes it; who wrote it upstream is not a
-            // field any manifest carries today.
+            // No manifest carries the upstream author today.
             "originator": "NOASSERTION",
             "licenseDeclared": if c.license.trim().is_empty() { "NOASSERTION" } else { &c.license },
-            // Declared is the recipe's statement. Concluding is an act of
-            // review this tool has not performed and must not claim.
+            // Concluding is a review this tool has not performed.
             "licenseConcluded": "NOASSERTION",
             "copyrightText": "NOASSERTION",
             "checksums": [{ "algorithm": "SHA256", "checksumValue": c.payload_sha256 }],
@@ -97,9 +79,7 @@ pub fn render(doc: &Document) -> String {
         }
     }
 
-    // Every LicenseRef- named above, defined here. The text is genuinely not
-    // available -- an unmatched license is exactly why the id is a ref in the
-    // first place -- so the extracted text says so rather than inventing one.
+    // An unmatched license is why the id is a ref, so there is no text to extract.
     let extracted: Vec<Value> = doc
         .license_refs()
         .into_iter()
@@ -196,8 +176,7 @@ mod tests {
         let p = &v["packages"][1];
         assert_eq!(p["downloadLocation"], "NOASSERTION");
         assert_eq!(p["originator"], "NOASSERTION");
-        // Declared is the recipe's claim; concluded would be this tool's, and
-        // it has not reviewed anything.
+        // Concluded would be this tool's claim, and it has reviewed nothing.
         assert_eq!(p["licenseDeclared"], "MIT");
         assert_eq!(p["licenseConcluded"], "NOASSERTION");
         assert_eq!(p["copyrightText"], "NOASSERTION");

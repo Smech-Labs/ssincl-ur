@@ -1,35 +1,5 @@
-//! One model, two serializers: the facts an Ur Project package already
-//! carries, projected into the SBOM formats an auditor's tooling ingests.
-//!
-//! See [`docs/design/sbom.md`](../../docs/design/sbom.md). The short version:
-//! the Ur Project holds provenance at a deeper fidelity than any standard SBOM
-//! can express -- a signed, content-addressed attestation DAG -- and emitting
-//! SPDX or CycloneDX is a lossy *down-projection* of data that already exists.
-//! Nothing here scans, infers, or reconstructs; every field traces to a
-//! manifest.
-//!
-//! ## Why the serializers share a model
-//!
-//! Because the alternative is two projections that are almost the same, which
-//! is the workspace anti-pattern the composition layer exists to avoid.
-//! Backend differences live in the serializer, never in what gets collected.
-//!
-//! ## Determinism
-//!
-//! A signature over a document that does not reproduce proves who emitted it,
-//! not what it says. So: components sort canonically, the document identifier
-//! derives from a content hash rather than a random UUID, and `created` comes
-//! from the caller rather than the clock. `serde_json` orders object keys, so
-//! the rendered bytes are stable for a stable model.
-//!
-//! ## What is deliberately not here
-//!
-//! The escalation pointer from each component to its attestation blob under
-//! `provenance/` -- the thing that turns a signed list into a reproducible
-//! graph. It needs the per-package `provenance.toml` stub, which lives in the
-//! repo rather than in the manifest, so it is a repo read per component and
-//! not a projection. The payload digest below is the content-addressed anchor
-//! it would be reached through.
+//! One model, two serializers: package facts projected into SPDX and CycloneDX.
+//! docs/design/sbom.md specifies determinism and the deliberate gaps.
 
 use std::collections::BTreeSet;
 
@@ -46,8 +16,7 @@ pub enum Format {
 }
 
 impl Format {
-    /// The extension a sidecar beside an artifact takes, so a consumer can
-    /// tell the two documents apart without opening them.
+    /// The sidecar extension, so a consumer tells the two documents apart unopened.
     pub fn extension(self) -> &'static str {
         match self {
             Format::Spdx => "spdx.json",
@@ -71,18 +40,10 @@ impl Format {
     }
 }
 
-/// How this document came to exist.
-///
-/// The CISA 2026 minimum elements ask for it because an SBOM authored by the
-/// build that produced the artifact and one reconstructed by scanning a
-/// finished binary are not the same claim. The Ur Project is the strong case
-/// and should say so unambiguously -- but only as far as it is true today.
+/// How the document came to exist; a CISA 2026 minimum element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Generation {
-    /// Projected from the manifests the build emitted and the repo signed.
-    /// Every component field traces to a `pkg-meta` -- nothing is inferred
-    /// from a scan of the composed tree -- but the document is assembled by
-    /// the tool named in `tool`, not by the build.
+    /// Projected from the signed manifests by `tool`, not authored by the build.
     FromManifests,
 }
 
@@ -127,8 +88,7 @@ impl Subject {
     }
 }
 
-/// The tool that wrote the document -- a required element, and a different
-/// answer from the tool that built any component.
+/// The tool that wrote the document, not the one that built any component.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tool {
     pub name: String,
@@ -143,8 +103,7 @@ pub struct Component {
     pub version: String,
     pub release: u32,
     pub arch: String,
-    /// The payload blob's SHA-256: the artifact hash, and the anchor
-    /// everything content-addressed about this package hangs from.
+    /// The payload blob's SHA-256, the content-addressed anchor.
     pub payload_sha256: String,
     pub payload_size: u64,
     /// `[license] spdx` verbatim -- the recipe's declared expression.
@@ -153,13 +112,12 @@ pub struct Component {
     pub description: String,
     /// `[meta] homepage`, empty when the recipe set none.
     pub homepage: String,
-    /// Indices into [`Document::components`]; out-of-range and self edges are dropped.
+    /// Indices into [`Document::components`]; out-of-range and self edges drop.
     pub depends_on: Vec<usize>,
 }
 
 impl Component {
-    /// `name/subpkg` -- the identity every other `pkg` surface prints, and
-    /// what a human recognizes in a component list.
+    /// `name/subpkg`, the identity every other `pkg` surface prints.
     pub(crate) fn token(&self) -> String {
         format!("{}/{}", self.name, self.subpkg)
     }
@@ -168,13 +126,7 @@ impl Component {
         format!("{}-{}", self.version, self.release)
     }
 
-    /// `pkg:rpm/ur/<name>@<version>-<release>?arch=<arch>&subpkg=<subpkg>`.
-    ///
-    /// The namespace is the one the CVE pipeline already emits, so a scanner
-    /// matching `name@version` matches this without knowing anything about
-    /// subpackages. The `subpkg` qualifier is what makes it *unique*: six
-    /// subpackages of one build share an N-V-R and are six distinct
-    /// artifacts with six distinct payload digests.
+    /// The CVE pipeline's namespace; the subpkg qualifier keeps sibling subpackages unique.
     pub(crate) fn purl(&self) -> String {
         format!(
             "pkg:rpm/ur/{}@{}?arch={}&subpkg={}",
@@ -185,7 +137,7 @@ impl Component {
         )
     }
 
-    /// SPDX allows letters, digits, `.` and `-`; the sanitizer is lossy, so a purl digest keeps ids unique.
+    /// The sanitizer is lossy, so a purl digest keeps the id unique.
     fn element_id(&self) -> String {
         let raw = format!(
             "{}-{}-{}-{}-{}",
@@ -224,8 +176,7 @@ pub struct Document {
     pub subject: Subject,
     /// What the subject is called: a root path, an image file name, a host.
     pub name: String,
-    /// Seconds since the epoch. The caller's, never the clock's: a document
-    /// that must reproduce alongside an artifact cannot carry a wall clock.
+    /// Seconds since the epoch, from the caller: never a wall clock.
     pub created: i64,
     pub tool: Tool,
     pub generation: Generation,
@@ -233,11 +184,7 @@ pub struct Document {
 }
 
 impl Document {
-    /// Put the components in canonical order, remapping the dependency
-    /// indices that pointed at them.
-    ///
-    /// Callers collect in whatever order their source iterates, and two runs
-    /// over the same set must still render the same bytes.
+    /// Canonical order with edges remapped, so collection order never reaches the bytes.
     pub fn canonicalize(&mut self) {
         let mut order: Vec<usize> = (0..self.components.len()).collect();
         order.sort_by(|&a, &b| {
@@ -262,12 +209,7 @@ impl Document {
         self.components = sorted;
     }
 
-    /// The content hash the document identifier derives from.
-    ///
-    /// Over the component set alone, not the timestamp or the tool: two
-    /// composes of the same closure describe the same thing and should say so
-    /// with the same identifier. A random UUID here -- which both formats
-    /// invite -- would make every run a different document.
+    /// Over subject and component set, not clock or tool: recomposing a closure keeps its id.
     pub(crate) fn content_hash(&self) -> String {
         let mut h = Sha256::new();
         h.update(self.subject.kind().as_bytes());
@@ -283,18 +225,13 @@ impl Document {
         hex::encode(h.finalize())
     }
 
-    /// Every `LicenseRef-` id the component licenses name.
-    ///
-    /// SPDX requires each one to be declared in the document, so this is not
-    /// cosmetic: a document naming a `LicenseRef-` it never defines does not
-    /// validate.
+    /// Every `LicenseRef-` named; SPDX requires each to be declared.
     pub(crate) fn license_refs(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         for c in &self.components {
             for tok in c.license.split(|ch: char| ch.is_ascii_whitespace() || ch == '(' || ch == ')')
             {
-                // The cross-document form names a ref in another document,
-                // which this one neither defines nor can.
+                // A DocumentRef- form names another document's ref, which this one cannot define.
                 if tok.starts_with("LicenseRef-") {
                     out.insert(tok.trim_end_matches('+').to_string());
                 }
@@ -309,11 +246,7 @@ pub fn source_date_epoch() -> Option<i64> {
     std::env::var("SOURCE_DATE_EPOCH").ok()?.trim().parse::<i64>().ok()
 }
 
-/// Seconds since the epoch as `YYYY-MM-DDTHH:MM:SSZ`.
-///
-/// Both formats want RFC 3339 UTC and nothing else about a date, so this is
-/// the whole calendar dependency: the civil-from-days algorithm, which is
-/// exact for every value either format will ever carry.
+/// Seconds since the epoch as RFC 3339 UTC, the only date form either format takes.
 pub fn rfc3339(epoch_secs: i64) -> String {
     let days = epoch_secs.div_euclid(86_400);
     let secs = epoch_secs.rem_euclid(86_400);
@@ -326,9 +259,7 @@ pub fn rfc3339(epoch_secs: i64) -> String {
     )
 }
 
-/// Days since 1970-01-01 to a civil date. Howard Hinnant's algorithm, which
-/// shifts the era to start in March so the leap day lands at the end of a
-/// year and the month-length pattern becomes arithmetic.
+/// Days since 1970-01-01 to a civil date (Howard Hinnant's civil_from_days).
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -342,16 +273,14 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// A deterministic RFC 4122 UUID from a content hash, for the formats that
-/// demand a UUID where a content address belongs.
+/// A deterministic UUID from a content hash, for formats that demand a UUID.
 fn uuid_from_hash(hex_hash: &str) -> String {
     let b = hex::decode(hex_hash).unwrap_or_default();
     let mut u = [0u8; 16];
     for (i, slot) in u.iter_mut().enumerate() {
         *slot = b.get(i).copied().unwrap_or(0);
     }
-    // Version 8 (custom) and the RFC 4122 variant: the bytes are a digest,
-    // not a random draw, and the UUID should not claim otherwise.
+    // Version 8 and the RFC 4122 variant: a digest, not a random draw.
     u[6] = (u[6] & 0x0f) | 0x80;
     u[8] = (u[8] & 0x3f) | 0x80;
     let h = hex::encode(u);
@@ -393,8 +322,7 @@ mod tests {
     fn a_purl_names_the_source_and_qualifies_the_subpackage() {
         let c = component("openssl", "lib");
         assert_eq!(c.purl(), "pkg:rpm/ur/openssl@1.0-2?arch=x86_64&subpkg=lib");
-        // The subpkg qualifier is what keeps six subpackages of one build
-        // from collapsing into one component.
+        // The subpkg qualifier keeps subpackages of one build distinct.
         assert_ne!(component("openssl", "bin").purl(), c.purl());
     }
 
@@ -411,8 +339,7 @@ mod tests {
     #[test]
     fn an_element_id_is_unique_and_spdx_safe() {
         let c = component("lang", "lang/zh_CN");
-        // SPDX element ids allow letters, digits, `.` and `-` and nothing
-        // else, so the underscore in the arch goes too.
+        // SPDX ids allow only letters, digits, `.` and `-`.
         assert!(
             c.element_id().starts_with("SPDXRef-Package-lang-lang-zh-CN-1.0-2-x86-64-"),
             "{}",
