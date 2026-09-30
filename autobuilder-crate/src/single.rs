@@ -20,7 +20,7 @@ use std::path::Path;
 use pkg_format::{Capability, ProvideAttrs};
 use serde::Deserialize;
 
-use crate::features::resolve_features;
+use crate::features::{ResolvedFeatures, resolve_features};
 
 use crate::error::Error;
 use crate::plan::{CrateType, PlanOptions};
@@ -260,6 +260,54 @@ fn link_deps(
     Ok(linked)
 }
 
+// Old-style bare-token feature edges resolve an optional dep by key from
+// either table (libsqlite3-sys's optional `pkg-config` build-dep).
+fn manifest_features(manifest: &CargoManifest, requested: &[String], default_features: bool) -> ResolvedFeatures {
+    let optional_deps: BTreeSet<String> = manifest
+        .deps
+        .iter()
+        .chain(manifest.build_deps.iter())
+        .filter(|d| d.optional)
+        .map(|d| d.key.clone())
+        .collect();
+    resolve_features(&manifest.features, &optional_deps, requested, default_features)
+}
+
+fn push_features_and_externs(args: &mut Vec<String>, features: &[String], linked: &[LinkedDep], lib_dir: &str) {
+    let mut feats = features.to_vec();
+    feats.sort();
+    for f in &feats {
+        args.push("--cfg".into());
+        args.push(format!("feature=\"{f}\""));
+    }
+    for d in linked {
+        args.push("--extern".into());
+        args.push(dep_extern(d, lib_dir));
+    }
+}
+
+/// Dep-linkage for compiling `build.rs`; the probe adds the rest. Empty
+/// without build-deps.
+fn build_script_args(build_linked: &[LinkedDep], lib_dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if !build_linked.is_empty() {
+        out.push("-L".into());
+        out.push(format!("dependency={lib_dir}"));
+        for d in build_linked {
+            out.push("--extern".into());
+            out.push(dep_extern(d, lib_dir));
+        }
+    }
+    out
+}
+
+fn rustlib_requires(linked: &[LinkedDep]) -> Vec<(Capability, String)> {
+    linked
+        .iter()
+        .map(|d| (Capability::rustlib(&d.artifact.ident), d.artifact.token.clone()))
+        .collect()
+}
+
 /// Plan a single crate package build.
 ///
 /// `available` is every dependency crate staged in the sysroot (keyed by crate
@@ -309,21 +357,7 @@ pub fn plan_single_crate_with_externs(
 ) -> Result<SingleCratePlan, Error> {
     // Expand the feature selection to its closure: the `--cfg feature="X"` set
     // and which optional deps that turns on.
-    // Old-style bare-token feature edges (`buildtime_bindgen = ["pkg-config"]`,
-    // no `dep:` prefix) resolve an optional dep by KEY membership in this set
-    // -- and cargo does not care which table (`[dependencies]` or
-    // `[build-dependencies]`) the optional dep lives in, so neither can we
-    // (libsqlite3-sys's `pkg-config`/`vcpkg` are build-deps referenced this
-    // old-style way; excluding build_deps here silently downgraded them to a
-    // bare cfg with no linkage).
-    let optional_deps: BTreeSet<String> = manifest
-        .deps
-        .iter()
-        .chain(manifest.build_deps.iter())
-        .filter(|d| d.optional)
-        .map(|d| d.key.clone())
-        .collect();
-    let resolved = resolve_features(&manifest.features, &optional_deps, requested, default_features);
+    let resolved = manifest_features(manifest, requested, default_features);
     let features = &resolved.features;
 
     // Resolve the crate's dependencies and (separately) the build script's
@@ -331,11 +365,7 @@ pub fn plan_single_crate_with_externs(
     // optional deps link, in both tables (see below).
     let linked =
         link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps, extern_names)?;
-    // Build-deps are gated by the SAME [features] table as regular deps (a
-    // `dep:name` edge doesn't care which table `name` lives in), so an
-    // optional build-dependency (e.g. libsqlite3-sys's `pkg-config`/`vcpkg`,
-    // each behind a same-named feature) must resolve against the same
-    // enabled-deps set, not an always-empty one.
+    // Optional build-deps are gated by the same [features] table as regular deps.
     let build_linked = link_deps(
         &manifest.name,
         &manifest.build_deps,
@@ -404,16 +434,7 @@ pub fn plan_single_crate_with_externs(
         args.push("--extern".into());
         args.push("proc_macro".into());
     }
-    let mut feats = features.to_vec();
-    feats.sort();
-    for f in &feats {
-        args.push("--cfg".into());
-        args.push(format!("feature=\"{f}\""));
-    }
-    for d in &linked {
-        args.push("--extern".into());
-        args.push(dep_extern(d, &opts.lib_dir));
-    }
+    push_features_and_externs(&mut args, features, &linked, &opts.lib_dir);
 
     let self_ident = crate_ident(&manifest.name);
     let lib_stem = format!("lib{self_ident}-{token}");
@@ -421,10 +442,7 @@ pub fn plan_single_crate_with_externs(
         Capability::rustlib(&self_ident),
         ProvideAttrs { abi: Some(token.clone()) },
     );
-    let requires: Vec<(Capability, String)> = linked
-        .iter()
-        .map(|d| (Capability::rustlib(&d.artifact.ident), d.artifact.token.clone()))
-        .collect();
+    let requires = rustlib_requires(&linked);
 
     // Args to compile the crate's own test harness (`rustc --test`), used by
     // the check phase. `--test` produces a runnable test executable, so it
@@ -448,30 +466,9 @@ pub fn plan_single_crate_with_externs(
         test_args.push("--extern".into());
         test_args.push("proc_macro".into());
     }
-    for f in &feats {
-        test_args.push("--cfg".into());
-        test_args.push(format!("feature=\"{f}\""));
-    }
-    for d in &linked {
-        test_args.push("--extern".into());
-        test_args.push(dep_extern(d, &opts.lib_dir));
-    }
+    push_features_and_externs(&mut test_args, features, &linked, &opts.lib_dir);
 
-    // Args to compile the crate's `build.rs` (when it has one). A build script
-    // is a plain host binary; it links its own `[build-dependencies]` via
-    // --extern (e.g. num-traits' build.rs links autocfg). It carries NO
-    // -C metadata / --emit / --crate-type beyond the probe's `--crate-name
-    // build_script_build`; the probe adds those. This is only the dep-linkage
-    // (-L + --extern per build-dep), empty when the script has no build-deps.
-    let mut build_script_args: Vec<String> = Vec::new();
-    if !build_linked.is_empty() {
-        build_script_args.push("-L".into());
-        build_script_args.push(format!("dependency={}", opts.lib_dir));
-        for d in &build_linked {
-            build_script_args.push("--extern".into());
-            build_script_args.push(dep_extern(d, &opts.lib_dir));
-        }
-    }
+    let build_script_args = build_script_args(&build_linked, &opts.lib_dir);
 
     Ok(SingleCratePlan {
         crate_name: manifest.name.clone(),
@@ -542,21 +539,7 @@ pub fn plan_bin_crate_with_externs(
     opts: &PlanOptions,
     extern_names: &BTreeMap<String, String>,
 ) -> Result<BinCratePlan, Error> {
-    // Old-style bare-token feature edges (`buildtime_bindgen = ["pkg-config"]`,
-    // no `dep:` prefix) resolve an optional dep by KEY membership in this set
-    // -- and cargo does not care which table (`[dependencies]` or
-    // `[build-dependencies]`) the optional dep lives in, so neither can we
-    // (libsqlite3-sys's `pkg-config`/`vcpkg` are build-deps referenced this
-    // old-style way; excluding build_deps here silently downgraded them to a
-    // bare cfg with no linkage).
-    let optional_deps: BTreeSet<String> = manifest
-        .deps
-        .iter()
-        .chain(manifest.build_deps.iter())
-        .filter(|d| d.optional)
-        .map(|d| d.key.clone())
-        .collect();
-    let resolved = resolve_features(&manifest.features, &optional_deps, requested, default_features);
+    let resolved = manifest_features(manifest, requested, default_features);
     let mut linked =
         link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps, extern_names)?;
     // A package whose Cargo.toml declares BOTH a `[lib]` and a `[[bin]]`
@@ -574,11 +557,7 @@ pub fn plan_bin_crate_with_externs(
             linked.push(LinkedDep { local_ident: self_ident, artifact: art.clone() });
         }
     }
-    // Build-deps are gated by the SAME [features] table as regular deps (a
-    // `dep:name` edge doesn't care which table `name` lives in), so an
-    // optional build-dependency (e.g. libsqlite3-sys's `pkg-config`/`vcpkg`,
-    // each behind a same-named feature) must resolve against the same
-    // enabled-deps set, not an always-empty one.
+    // Optional build-deps are gated by the same [features] table as regular deps.
     let build_linked = link_deps(
         &manifest.name,
         &manifest.build_deps,
@@ -604,31 +583,11 @@ pub fn plan_bin_crate_with_externs(
     args.push(opts.remap_prefix.clone());
     args.push("-L".into());
     args.push(format!("dependency={}", opts.lib_dir));
-    let mut feats = resolved.features.clone();
-    feats.sort();
-    for f in &feats {
-        args.push("--cfg".into());
-        args.push(format!("feature=\"{f}\""));
-    }
-    for d in &linked {
-        args.push("--extern".into());
-        args.push(dep_extern(d, &opts.lib_dir));
-    }
+    push_features_and_externs(&mut args, &resolved.features, &linked, &opts.lib_dir);
 
-    let mut build_script_args: Vec<String> = Vec::new();
-    if !build_linked.is_empty() {
-        build_script_args.push("-L".into());
-        build_script_args.push(format!("dependency={}", opts.lib_dir));
-        for d in &build_linked {
-            build_script_args.push("--extern".into());
-            build_script_args.push(dep_extern(d, &opts.lib_dir));
-        }
-    }
+    let build_script_args = build_script_args(&build_linked, &opts.lib_dir);
 
-    let requires: Vec<(Capability, String)> = linked
-        .iter()
-        .map(|d| (Capability::rustlib(&d.artifact.ident), d.artifact.token.clone()))
-        .collect();
+    let requires = rustlib_requires(&linked);
 
     let bins = manifest
         .bin_targets()
