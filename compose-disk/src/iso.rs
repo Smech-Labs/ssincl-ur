@@ -230,8 +230,39 @@ fn tree_bytes(dir: &Path) -> Result<u64, Error> {
     Ok(total)
 }
 
-/// The entry isolinux boots: the last BLS entry by name, which for
-/// boot-manager's `<token>-<kver>` naming is the newest kernel.
+/// Runs of digits compare as numbers, so 7.10 sorts after 7.9.
+fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    fn chunks(s: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let (mut start, mut prev) = (0, None);
+        for (i, c) in s.char_indices() {
+            let digit = c.is_ascii_digit();
+            if prev.is_some_and(|p| p != digit) {
+                out.push(&s[start..i]);
+                start = i;
+            }
+            prev = Some(digit);
+        }
+        out.push(&s[start..]);
+        out
+    }
+    let number = |c: &str| c.bytes().all(|b| b.is_ascii_digit()) && !c.is_empty();
+    for (x, y) in chunks(a).into_iter().zip(chunks(b)) {
+        let o = if number(x) && number(y) {
+            let (x, y) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
+            x.len().cmp(&y.len()).then_with(|| x.cmp(y))
+        } else {
+            x.cmp(y)
+        };
+        if o.is_ne() {
+            return o;
+        }
+    }
+    chunks(a).len().cmp(&chunks(b).len()).then_with(|| a.cmp(b))
+}
+
+/// The entry isolinux boots: the last BLS entry by version-aware name, which
+/// for boot-manager's `<token>-<kver>` naming is the newest kernel.
 pub(crate) fn boot_entry(boot: &Path) -> Result<BootEntry, Error> {
     let dir = boot.join("loader/entries");
     let mut confs: Vec<PathBuf> = match std::fs::read_dir(&dir) {
@@ -241,7 +272,8 @@ pub(crate) fn boot_entry(boot: &Path) -> Result<BootEntry, Error> {
             .collect(),
         Err(_) => Vec::new(),
     };
-    confs.sort();
+    let stem = |p: &PathBuf| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    confs.sort_by(|a, b| version_cmp(&stem(a), &stem(b)));
     let Some(conf) = confs.pop() else {
         return Err(Error::Layout(
             "a BIOS boot on an ISO takes its kernel from the seeded BLS entries, and there are \
@@ -449,6 +481,18 @@ mod tests {
         assert_eq!(e.initrd, Some(boot.join("tok/7.2.6/initrd")));
         assert_eq!(e.options, "root=live:LABEL=X ro");
         let _ = std::fs::remove_dir_all(&boot);
+    }
+
+    #[test]
+    fn the_newest_entry_is_chosen_by_version_not_by_string() {
+        for (older, newer) in [("7.9.0", "7.10.0"), ("7.10", "7.10.1"), ("6.19.9", "7.0.0")] {
+            let boot = scratch("vercmp");
+            write_entry(&boot, &format!("tok-{newer}.conf"), &format!("linux /tok/{newer}/linux\n"));
+            write_entry(&boot, &format!("tok-{older}.conf"), &format!("linux /tok/{older}/linux\n"));
+            let e = boot_entry(&boot).expect("entry");
+            assert_eq!(e.linux, boot.join(format!("tok/{newer}/linux")), "{older} vs {newer}");
+            let _ = std::fs::remove_dir_all(&boot);
+        }
     }
 
     #[test]
