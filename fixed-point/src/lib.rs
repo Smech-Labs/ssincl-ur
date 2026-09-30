@@ -578,6 +578,39 @@ mod tests {
     }
 
     #[test]
+    fn per_target_cap_boundaries() {
+        let changed = |n: usize| {
+            let a = manifest("foo", "p", (0..n).map(|i| regular(&format!("/f{i:03}"), "a")).collect());
+            let b = manifest("foo", "p", (0..n).map(|i| regular(&format!("/f{i:03}"), "b")).collect());
+            delta(&a, &b)
+        };
+        let at = changed(MAX_TARGET_LINES);
+        assert_eq!(at.len(), MAX_TARGET_LINES);
+        assert!(at.iter().all(|l| l.starts_with("changed: ")), "{at:?}");
+        let over = changed(MAX_TARGET_LINES + 1);
+        assert_eq!(over.len(), MAX_TARGET_LINES + 1);
+        assert_eq!(over.last().unwrap(), "... 1 more file change(s) elided");
+        let many = changed(200);
+        assert_eq!(many.len(), MAX_TARGET_LINES + 1);
+        assert_eq!(many.last().unwrap(), "... 150 more file change(s) elided");
+    }
+
+    #[test]
+    fn report_target_cap_boundaries() {
+        let report = |n: usize| {
+            let s1: Vec<Manifest> = (0..n).map(|i| manifest(&format!("p{i:04}"), "a", vec![])).collect();
+            let s2: Vec<Manifest> = (0..n).map(|i| manifest(&format!("p{i:04}"), "b", vec![])).collect();
+            compare(&s1, &s2).report()
+        };
+        let at = report(MAX_REPORT_TARGETS);
+        assert_eq!(at.matches("content diverged:").count(), MAX_REPORT_TARGETS);
+        assert!(!at.contains("elided"), "{at}");
+        let over = report(MAX_REPORT_TARGETS + 1);
+        assert_eq!(over.matches("content diverged:").count(), MAX_REPORT_TARGETS);
+        assert_eq!(over.lines().last().unwrap(), "  ... 1 more target(s) elided");
+    }
+
+    #[test]
     fn whole_report_elides_its_tail() {
         let s1: Vec<Manifest> = (0..MAX_REPORT_TARGETS + 5)
             .map(|i| manifest(&format!("p{i:04}"), "a", vec![]))
