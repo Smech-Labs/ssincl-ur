@@ -101,7 +101,7 @@ pub fn applicability(
     // fall in" -- always live, never line-suppressed.
     let matched_open = ranges.iter().any(|(intro, fixed)| {
         range_matches(version, intro.as_deref(), fixed.as_deref())
-            && fixed.as_deref().map_or(true, str::is_empty)
+            && fixed.as_deref().is_none_or(str::is_empty)
     });
     if matched_open {
         return (Applicability::Applicable, None);
