@@ -410,6 +410,7 @@ pub fn watch(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::collections::BTreeSet;
 
     struct StubSeeder {
         redos: RefCell<Vec<String>>,
@@ -417,6 +418,8 @@ mod tests {
         closures: RefCell<Vec<String>>,
         states: RefCell<BTreeMap<String, String>>,
         inspected: RefCell<Vec<String>>,
+        fail_redo: RefCell<BTreeSet<String>>,
+        fail_closure: std::cell::Cell<bool>,
     }
     impl StubSeeder {
         fn new() -> Self {
@@ -426,12 +429,17 @@ mod tests {
                 closures: RefCell::new(Vec::new()),
                 states: RefCell::new(BTreeMap::new()),
                 inspected: RefCell::new(Vec::new()),
+                fail_redo: RefCell::new(BTreeSet::new()),
+                fail_closure: std::cell::Cell::new(false),
             }
         }
     }
     impl Seeder for StubSeeder {
         fn ensure_closure(&self, closure: &str, _r: Option<&str>, _n: &str) -> Result<(), String> {
             self.closures.borrow_mut().push(closure.to_string());
+            if self.fail_closure.get() {
+                return Err("closure_create: journal locked".into());
+            }
             Ok(())
         }
         fn redo(
@@ -443,6 +451,9 @@ mod tests {
         ) -> Result<RedoReceipt, String> {
             self.redos.borrow_mut().push(recipe.to_string());
             self.causes.borrow_mut().push(cause.to_string());
+            if self.fail_redo.borrow().contains(recipe) {
+                return Err("redo: designer unreachable".into());
+            }
             Ok(RedoReceipt {
                 target_id: format!("T-{recipe}"),
                 release_bumped_to: Some(99),
@@ -940,6 +951,38 @@ mod tests {
         assert_eq!(s2.seeded, 0);
         assert_eq!(s2.skipped, 1);
         assert_eq!(seeder.redos.borrow().len(), 1, "gnutls must not be re-seeded");
+    }
+
+    #[test]
+    fn a_failed_redo_is_noted_not_recorded_and_retried_next_pass() {
+        let (_reg, _repo, recon) = fixture();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        seeder.fail_redo.borrow_mut().insert("gnutls".into());
+
+        let s = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!((s.seeded, s.skipped), (0, 0));
+        assert!(s.notes.iter().any(|n| n.starts_with("seed gnutls failed:")), "{:?}", s.notes);
+        assert!(!db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds").unwrap());
+
+        seeder.fail_redo.borrow_mut().clear();
+        let s = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!(s.seeded, 1, "the failed seed is retried");
+        assert!(db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds").unwrap());
+        assert_eq!(*seeder.redos.borrow(), vec!["gnutls", "gnutls"]);
+    }
+
+    #[test]
+    fn an_ensure_closure_error_aborts_the_pass_with_nothing_recorded() {
+        let (_reg, _repo, recon) = fixture();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        seeder.fail_closure.set(true);
+
+        let e = recon.reconcile_once(&seeder, &db, false).unwrap_err();
+        assert!(e.contains("journal locked"), "{e}");
+        assert!(seeder.redos.borrow().is_empty());
+        assert!(!db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds").unwrap());
     }
 
     #[test]
