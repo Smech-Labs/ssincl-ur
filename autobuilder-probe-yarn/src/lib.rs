@@ -2,8 +2,7 @@
 
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
-// Install via npm, not yarn: yarn's global-install story is unstable across yarn 1 / berry;
-// npm understands yarn-installed node_modules.
+// npm installs the yarn-produced node_modules; yarn global install differs between yarn 1 and berry.
 
 use std::path::Path;
 
