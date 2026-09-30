@@ -101,40 +101,46 @@ impl<R: BufRead, W: Write> Client<R, W> {
             "params": params,
         }))?;
         let mut line = Vec::new();
-        match crate::read_json_line(&mut self.reader, &mut line)? {
-            crate::Line::Eof => return Err(ClientError::Eof),
-            crate::Line::TooLong => {
+        loop {
+            match crate::read_json_line(&mut self.reader, &mut line)? {
+                crate::Line::Eof => return Err(ClientError::Eof),
+                crate::Line::TooLong => {
+                    return Err(ClientError::Protocol {
+                        message: format!("response line exceeds {} bytes", crate::MAX_LINE),
+                    });
+                }
+                crate::Line::Data => {}
+            }
+            let v: Value = serde_json::from_slice(&line).map_err(|source| ClientError::Parse {
+                line: String::from_utf8_lossy(&line).into_owned(),
+                source,
+            })?;
+            if v.get("id").is_none() && v.get("method").is_some() {
+                continue;
+            }
+            let null_id_error = v.get("id") == Some(&Value::Null) && v.get("error").is_some();
+            if !null_id_error && v.get("id") != Some(&json!(id)) {
                 return Err(ClientError::Protocol {
-                    message: format!("response line exceeds {} bytes", crate::MAX_LINE),
+                    message: format!(
+                        "response id {:?} does not match request id {id}",
+                        v.get("id")
+                    ),
                 });
             }
-            crate::Line::Data => {}
-        }
-        let v: Value = serde_json::from_slice(&line).map_err(|source| ClientError::Parse {
-            line: String::from_utf8_lossy(&line).into_owned(),
-            source,
-        })?;
-        if v.get("id") != Some(&json!(id)) {
-            return Err(ClientError::Protocol {
-                message: format!(
-                    "response id {:?} does not match request id {id}",
-                    v.get("id")
-                ),
+            if let Some(err) = v.get("error") {
+                return Err(ClientError::Rpc {
+                    code: err.get("code").and_then(Value::as_i64).unwrap_or(0),
+                    message: err
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+            return v.get("result").cloned().ok_or(ClientError::Protocol {
+                message: "response carries neither result nor error".to_string(),
             });
         }
-        if let Some(err) = v.get("error") {
-            return Err(ClientError::Rpc {
-                code: err.get("code").and_then(Value::as_i64).unwrap_or(0),
-                message: err
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            });
-        }
-        v.get("result").cloned().ok_or(ClientError::Protocol {
-            message: "response carries neither result nor error".to_string(),
-        })
     }
 
     /// Perform the MCP initialize handshake: an `initialize` request
@@ -318,6 +324,40 @@ mod tests {
             ClientError::Protocol { message } => assert!(message.contains("999"), "{message}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn notification_before_response_is_skipped() {
+        let mut c = paired(|req| {
+            let id = req.id?;
+            let note = json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": {} });
+            Some(format!("{note}\n{}", success_response(&id, json!({ "ok": 1 }))))
+        });
+        assert_eq!(c.request("ping", json!({})).unwrap()["ok"], 1);
+    }
+
+    #[test]
+    fn null_id_error_reply_surfaces_as_rpc_error() {
+        let mut c = paired(|req| {
+            req.id?;
+            Some(error_response(None, crate::PARSE_ERROR, "parse error: x"))
+        });
+        match c.request("ping", json!({})).unwrap_err() {
+            ClientError::Rpc { code, message } => {
+                assert_eq!(code, crate::PARSE_ERROR);
+                assert_eq!(message, "parse error: x");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn null_id_without_error_is_a_protocol_error() {
+        let mut c = paired(|req| {
+            req.id?;
+            Some(success_response(&Value::Null, json!({})))
+        });
+        assert!(matches!(c.request("ping", json!({})), Err(ClientError::Protocol { .. })));
     }
 
     #[test]
