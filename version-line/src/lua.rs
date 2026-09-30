@@ -298,6 +298,26 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_caps_and_sealed_stdlib_surface_as_errors() {
+        assert_eq!(
+            eval_predicate("while true do end", "1.2.3").unwrap_err(),
+            "snippet exceeded the instruction cap"
+        );
+        assert_eq!(
+            eval_transform("return string.rep('x', 1 << 30)", "1").unwrap_err(),
+            "snippet exceeded the memory cap"
+        );
+        for src in [
+            "return os.execute('true')",
+            "return io.open('/etc/passwd')",
+            "return load('return 1')()",
+            "return require('os')",
+        ] {
+            assert_eq!(eval_predicate(src, "1").unwrap_err(), "snippet raised an error", "{src}");
+        }
+    }
+
+    #[test]
     fn runtime_error_surfaces_not_silent() {
         assert!(eval_predicate("return v.nope.deeper", "1.2.3").is_err());
     }
