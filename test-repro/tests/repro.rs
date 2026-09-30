@@ -2,7 +2,7 @@
 //! Each test drives `pkg_build::run` through pkg-sandbox three times
 //! and exercises `verify_repro` end-to-end. Tests skip cleanly when
 //! unprivileged userns is not available on the host, matching the
-//! pkg-sandbox / pkg-build test conventions.
+//! pkg-sandbox / pkg-build test conventions, unless CI_REQUIRE_USERNS is set.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -25,6 +25,10 @@ fn userns_available() -> bool {
 macro_rules! skip_unless_userns {
     () => {
         if !userns_available() {
+            assert!(
+                std::env::var_os("CI_REQUIRE_USERNS").is_none(),
+                "CI_REQUIRE_USERNS is set but unprivileged userns is not available"
+            );
             eprintln!("skipping: unprivileged userns not available on this host");
             return;
         }
