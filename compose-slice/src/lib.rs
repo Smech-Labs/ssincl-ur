@@ -66,8 +66,8 @@ pub enum SliceMode {
     /// A self-contained base slice.
     Base,
     /// An additive slice layered over `base`. Every file/symlink path
-    /// this slice owns must be absent from `base` (checked at
-    /// `finalize`, before the erofs is built).
+    /// this slice owns must be absent from `base`, as a file, symlink
+    /// or directory (checked at `finalize`, before the erofs is built).
     Additive { base: SliceRef },
 }
 
@@ -188,8 +188,8 @@ impl<'r, 's> Composer for SliceComposer<'r, 's> {
     fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {
         if let SliceMode::Additive { base } = &self.mode {
             let paths = walk_paths(&self.staging_dir).map_err(Error::into_compose_core)?;
-            if let Some(p) = paths.iter().find(|p| base.owned.contains(*p)) {
-                return Err(Error::AdditiveConflict(p.clone()).into_compose_core());
+            if let Some(p) = additive_conflict(&paths, &base.owned) {
+                return Err(Error::AdditiveConflict(p).into_compose_core());
             }
         }
 
@@ -213,6 +213,18 @@ impl<'r, 's> SliceComposer<'r, 's> {
             .collect();
         Ok(compose_core::run_prebake_triggers(&self.staging_dir, &changed))
     }
+}
+
+/// A path owned by both slices, or an owned path of one slice that is
+/// a directory prefix of the other's (a file there would shadow the
+/// whole subtree once the slices are stacked).
+fn additive_conflict(add: &BTreeSet<PathBuf>, base: &BTreeSet<PathBuf>) -> Option<PathBuf> {
+    let hit = |p: &Path, other: &BTreeSet<PathBuf>| {
+        p.ancestors().find(|a| !a.as_os_str().is_empty() && other.contains(*a)).map(Path::to_path_buf)
+    };
+    add.iter()
+        .find_map(|p| hit(p, base))
+        .or_else(|| base.iter().find_map(|p| hit(p, add)))
 }
 
 fn walk(
@@ -402,6 +414,66 @@ mod tests {
         let keys: BTreeSet<PathBuf> = walk_entries(t.path()).unwrap().into_keys().collect();
         assert_eq!(walk_paths(t.path()).unwrap(), keys);
         assert_eq!(keys.len(), 2);
+    }
+
+    #[test]
+    fn additive_conflict_covers_equal_and_prefix_paths() {
+        let set = |v: &[&str]| v.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
+        let base = set(&["usr/bin/a", "lib"]);
+        assert_eq!(additive_conflict(&set(&["usr/share/x"]), &base), None);
+        assert_eq!(additive_conflict(&set(&["usr/bin/b"]), &base), None);
+        assert_eq!(additive_conflict(&set(&["usr/bin/a"]), &base), Some("usr/bin/a".into()));
+        assert_eq!(additive_conflict(&set(&["usr/bin"]), &base), Some("usr/bin".into()));
+        assert_eq!(additive_conflict(&set(&["lib/fw/x"]), &base), Some("lib".into()));
+        assert_eq!(additive_conflict(&set(&["usr/bin/a/x"]), &base), Some("usr/bin/a".into()));
+        assert_eq!(additive_conflict(&set(&["usr/bin/ab"]), &base), None);
+    }
+
+    #[test]
+    fn a_symlink_to_a_directory_is_owned_and_not_descended() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("usr/lib")).unwrap();
+        std::fs::write(t.path().join("usr/lib/x"), b"x").unwrap();
+        std::os::unix::fs::symlink("usr/lib", t.path().join("lib")).unwrap();
+        let m = walk_entries(t.path()).unwrap();
+        assert_eq!(m[Path::new("lib")], "symlink:usr/lib");
+        assert!(!m.contains_key(Path::new("lib/x")));
+        assert_eq!(m.len(), 2);
+    }
+
+    #[test]
+    fn an_empty_staging_dir_owns_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(walk_entries(t.path()).unwrap().is_empty());
+        assert!(walk_paths(t.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn non_utf8_file_names_keep_their_bytes() {
+        use std::ffi::OsStr;
+        let t = tempfile::tempdir().unwrap();
+        let name = OsStr::from_bytes(b"f\xff");
+        std::fs::write(t.path().join(name), b"z").unwrap();
+        let m = walk_entries(t.path()).unwrap();
+        assert!(m.contains_key(Path::new(name)));
+    }
+
+    #[test]
+    fn an_unreadable_file_names_its_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("secret");
+        std::fs::write(&f, b"s").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&f).is_ok() {
+            eprintln!("skip: running with CAP_DAC_OVERRIDE");
+            return;
+        }
+        match walk_entries(t.path()) {
+            Err(Error::Io { path, .. }) => assert_eq!(path, f),
+            other => panic!("expected Io on {f:?}, got {other:?}"),
+        }
+        assert!(walk_paths(t.path()).unwrap().contains(Path::new("secret")));
     }
 
     #[test]

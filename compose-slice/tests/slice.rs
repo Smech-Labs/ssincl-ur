@@ -471,3 +471,60 @@ fn build_erofs_pins_real_sha256_of_image_bytes() {
         "ownership-map entry hash must be the real sha256 of file bytes"
     );
 }
+
+fn base_owning(paths: &[&str]) -> SliceManifest {
+    SliceManifest {
+        entries: paths
+            .iter()
+            .map(|p| (p.into(), "sha256:00".to_string()))
+            .collect(),
+        erofs_sha256: String::new(),
+        erofs_size: 0,
+    }
+}
+
+fn additive_finalize_err(stage: &Path, base: &SliceManifest) -> String {
+    let repo = RepoIndex::new();
+    let store = MapStore::default();
+    let c = open(
+        stage,
+        SliceMode::Additive {
+            base: SliceRef::from_manifest(base),
+        },
+        &repo,
+        &store,
+    )
+    .unwrap();
+    c.finalize().expect_err("conflict must be rejected").to_string()
+}
+
+#[test]
+fn additive_symlink_over_a_base_file_is_a_conflict() {
+    let t = tempfile::tempdir().unwrap();
+    let stage = t.path().join("add");
+    std::fs::create_dir_all(stage.join("usr/bin")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", stage.join("usr/bin/a")).unwrap();
+    let msg = additive_finalize_err(&stage, &base_owning(&["usr/bin/a"]));
+    assert!(msg.contains("conflicts with base on usr/bin/a"), "got: {msg}");
+    assert!(!t.path().join("add.erofs").exists());
+}
+
+#[test]
+fn additive_file_over_a_base_directory_is_a_conflict() {
+    let t = tempfile::tempdir().unwrap();
+    let stage = t.path().join("add");
+    std::fs::create_dir_all(stage.join("usr")).unwrap();
+    std::fs::write(stage.join("usr/bin"), b"shadow").unwrap();
+    let msg = additive_finalize_err(&stage, &base_owning(&["usr/bin/a"]));
+    assert!(msg.contains("conflicts with base on usr/bin"), "got: {msg}");
+}
+
+#[test]
+fn additive_directory_over_a_base_symlink_is_a_conflict() {
+    let t = tempfile::tempdir().unwrap();
+    let stage = t.path().join("add");
+    std::fs::create_dir_all(stage.join("lib/firmware")).unwrap();
+    std::fs::write(stage.join("lib/firmware/x.bin"), b"fw").unwrap();
+    let msg = additive_finalize_err(&stage, &base_owning(&["lib"]));
+    assert!(msg.contains("conflicts with base on lib"), "got: {msg}");
+}
