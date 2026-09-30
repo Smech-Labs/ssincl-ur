@@ -84,14 +84,6 @@ impl Applicability {
         }
     }
 
-    pub fn parse(s: &str) -> Self {
-        match s {
-            "AlreadyFixedOnBranch" => Applicability::AlreadyFixedOnBranch,
-            "HigherBranchOnly" => Applicability::HigherBranchOnly,
-            _ => Applicability::Applicable,
-        }
-    }
-
     /// Whether this tier counts toward a group's "needs a human" total.
     /// `AlreadyFixedOnBranch` does not; the other two do.
     pub fn is_live(self) -> bool {
@@ -259,16 +251,10 @@ mod tests {
     }
 
     #[test]
-    fn applicability_str_roundtrip_and_liveness() {
-        for a in [
-            Applicability::AlreadyFixedOnBranch,
-            Applicability::Applicable,
-            Applicability::HigherBranchOnly,
-        ] {
-            assert_eq!(Applicability::parse(a.as_str()), a);
-        }
-        // Unknown input is the safe default: treat as Applicable, not suppressed.
-        assert_eq!(Applicability::parse("bogus"), Applicability::Applicable);
+    fn applicability_str_and_liveness() {
+        assert_eq!(Applicability::AlreadyFixedOnBranch.as_str(), "AlreadyFixedOnBranch");
+        assert_eq!(Applicability::Applicable.as_str(), "Applicable");
+        assert_eq!(Applicability::HigherBranchOnly.as_str(), "HigherBranchOnly");
         assert!(!Applicability::AlreadyFixedOnBranch.is_live());
         assert!(Applicability::Applicable.is_live());
         assert!(Applicability::HigherBranchOnly.is_live());
