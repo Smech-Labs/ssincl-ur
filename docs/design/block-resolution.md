@@ -257,6 +257,16 @@ independently useful:
 Manual parity for a kind lands before or with its agent path, never
 after. The human must be able to do the work by hand first.
 
+Until stages 2 and 5 exist, the agent path for `novel_failure` and
+`budget_exhausted` is operator-driven: the `designer-failure-triage`
+skill in the designer agent kit. A Claude session (by hand, or under
+`/loop`) lists the live blocks, sorts them by cause, and hands each
+fixable one to a subagent that files the fix into a closure of its own
+through the ordinary candidate path. It files and builds but never
+approves, and it leaves watcher tracks, closures it does not own and
+promotion to the maintainer. It uses no mechanism the supervisor would
+not; the supervisor replaces the session, not the work.
+
 ## Open questions
 
 - Picking-order policy. Round-robin plus human pinning is the interim;
