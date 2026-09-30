@@ -9,6 +9,7 @@ use crate::proc_maps;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NeedsRestart {
     pub pid: i32,
+    /// Control characters are escaped, so it is safe to print.
     pub command: String,
     pub stale_mappings: Vec<PathBuf>,
 }

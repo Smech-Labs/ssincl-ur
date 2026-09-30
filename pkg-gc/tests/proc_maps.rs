@@ -157,3 +157,30 @@ fn whitespace_in_paths_round_trips_exactly() {
     want.push(PathBuf::from("/opt/d  d.so"));
     assert_eq!(entries[0].mapped_paths, want);
 }
+
+#[test]
+fn control_characters_in_comm_are_escaped() {
+    let dir = tempdir().unwrap();
+    let proc_dir = dir.path().join("proc");
+    write_proc_pid(&proc_dir, 3, "a\x1b[2K\x07\x7fb", &["/usr/lib/libx.so"]);
+
+    let entries = pkg_gc::proc_maps::scan(&proc_dir).unwrap();
+    let cmd = &entries[0].command;
+    assert!(cmd.chars().all(|c| !c.is_control()), "{cmd:?}");
+    assert_eq!(cmd, "a\\u{1b}[2K\\u{7}\\u{7f}b");
+}
+
+#[test]
+fn control_characters_in_cmdline_fallback_are_escaped() {
+    let dir = tempdir().unwrap();
+    let proc_dir = dir.path().join("proc");
+    let pid_dir = proc_dir.join("4");
+    std::fs::create_dir_all(&pid_dir).unwrap();
+    std::fs::write(pid_dir.join("maps"), "").unwrap();
+    std::fs::write(pid_dir.join("cmdline"), b"x\x1b]0;t\x07\0arg").unwrap();
+
+    let entries = pkg_gc::proc_maps::scan(&proc_dir).unwrap();
+    let cmd = &entries[0].command;
+    assert!(cmd.chars().all(|c| !c.is_control()), "{cmd:?}");
+    assert_eq!(cmd, "x\\u{1b}]0;t\\u{7}");
+}

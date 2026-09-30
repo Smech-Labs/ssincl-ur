@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcEntry {
     pub pid: i32,
+    /// Control characters are escaped, so it is safe to print.
     pub command: String,
     pub mapped_paths: Vec<PathBuf>,
 }
@@ -43,14 +44,27 @@ fn read_one(pid_dir: &Path, pid: i32) -> Option<ProcEntry> {
 }
 
 fn read_command(pid_dir: &Path) -> String {
-    if let Ok(s) = fs::read_to_string(pid_dir.join("comm")) {
-        return s.trim_end_matches('\n').to_string();
+    let raw = if let Ok(b) = fs::read(pid_dir.join("comm")) {
+        String::from_utf8_lossy(b.strip_suffix(b"\n").unwrap_or(&b)).into_owned()
+    } else if let Ok(b) = fs::read(pid_dir.join("cmdline")) {
+        let stop = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+        String::from_utf8_lossy(&b[..stop]).into_owned()
+    } else {
+        return String::new();
+    };
+    display_safe(&raw)
+}
+
+fn display_safe(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
     }
-    if let Ok(bytes) = fs::read(pid_dir.join("cmdline")) {
-        let stop = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-        return String::from_utf8_lossy(&bytes[..stop]).into_owned();
-    }
-    String::new()
+    out
 }
 
 fn parse_maps(text: &[u8]) -> Vec<PathBuf> {
