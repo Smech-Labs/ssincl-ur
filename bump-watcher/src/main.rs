@@ -55,13 +55,18 @@ fn cmd_scan(mut args: impl Iterator<Item = String>) -> ExitCode {
     let mut json = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--repo" => {
-                if let Some(p) = args.next() {
-                    chain.push(PathBuf::from(p));
+            "--repo" | "--pins" | "--floor" => {
+                let Some(value) = args.next() else {
+                    eprintln!("bump-watcher scan: {arg} needs a value\n{SCAN_USAGE}");
+                    return ExitCode::from(2);
+                };
+                let value = PathBuf::from(value);
+                match arg.as_str() {
+                    "--repo" => chain.push(value),
+                    "--pins" => pins_path = Some(value),
+                    _ => floor = Some(value),
                 }
             }
-            "--pins" => pins_path = args.next().map(PathBuf::from),
-            "--floor" => floor = args.next().map(PathBuf::from),
             "--json" => json = true,
             other => {
                 eprintln!("bump-watcher: unknown argument '{other}'\n{SCAN_USAGE}");
@@ -81,7 +86,18 @@ fn cmd_scan(mut args: impl Iterator<Item = String>) -> ExitCode {
         eprintln!("bump-watcher scan: cannot read pins file {}", pins_path.display());
         return ExitCode::from(2);
     };
-    let pins = parse_pins(&pins_text);
+    let pins = match parse_pins(&pins_text) {
+        Ok((pins, dropped)) => {
+            for name in dropped {
+                eprintln!("bump-watcher scan: malformed pin {name:?} in {} -- ignored", pins_path.display());
+            }
+            pins
+        }
+        Err(e) => {
+            eprintln!("bump-watcher scan: parse {}: {e}", pins_path.display());
+            return ExitCode::from(2);
+        }
+    };
     if pins.is_empty() {
         eprintln!("bump-watcher scan: no [pins] entries in {}", pins_path.display());
         return ExitCode::from(2);
@@ -131,7 +147,13 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             // Hidden test-harness escape hatch; see deploy-env's `Layout`.
-            "--root" => root = args.next().map(PathBuf::from),
+            "--root" => match args.next() {
+                Some(r) => root = Some(PathBuf::from(r)),
+                None => {
+                    eprintln!("bump-watcher watch: --root needs a value\n{WATCH_USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             "--once" => once = true,
             "--dry-run" => dry_run = true,
             other => {

@@ -214,10 +214,30 @@ fn chain_priority_first_repo_wins() {
 #[test]
 fn parse_pins_reads_designer_pins_toml() {
     let text = "[pins]\nnettle = \"4.0-2\"\nopenssl = \"3.5.6-14\"\nbad = \"nodash\"\n";
-    let p = parse_pins(text);
+    let (p, dropped) = parse_pins(text).unwrap();
     assert_eq!(p["nettle"], ("4.0".to_string(), 2));
     assert_eq!(p["openssl"], ("3.5.6".to_string(), 14));
     assert!(!p.contains_key("bad"));
+    assert_eq!(dropped, vec!["bad"]);
+}
+
+#[test]
+fn parse_pins_reports_a_toml_error_instead_of_an_empty_map() {
+    assert!(parse_pins("[pins\nnettle = \"4.0-2\"\n").is_err());
+    let e = parse_pins("[pins]\nnettle = 4\nopenssl = \"3.5.6-14\"\n").unwrap_err();
+    assert!(e.contains("nettle") || e.contains("string"), "{e}");
+    assert_eq!(parse_pins("").unwrap(), (Pins::new(), Vec::new()));
+}
+
+#[test]
+fn parse_pins_drops_every_malformed_release_shape() {
+    let text = "[pins]\nnodash = \"1.0\"\nword = \"1.0-rc\"\n\
+                over = \"1.0-4294967296\"\nmax = \"1.0-4294967295\"\n";
+    let (p, mut dropped) = parse_pins(text).unwrap();
+    dropped.sort();
+    assert_eq!(dropped, vec!["nodash", "over", "word"]);
+    assert_eq!(p["max"], ("1.0".to_string(), u32::MAX));
+    assert_eq!(p.len(), 1);
 }
 
 #[test]

@@ -62,25 +62,25 @@ pub type Pins = BTreeMap<String, (String, u32)>;
 /// Parse a `pins.toml` (`[pins]` table of `name = "version-release"`, as
 /// written by designer and read by the dispatcher). An Ur Project version
 /// carries no dash, so the last `-` splits version from release. Malformed
-/// entries are dropped.
-pub fn parse_pins(text: &str) -> Pins {
+/// entries are dropped and their names returned beside the pins.
+pub fn parse_pins(text: &str) -> Result<(Pins, Vec<String>), String> {
     #[derive(serde::Deserialize)]
     struct PinsFile {
         #[serde(default)]
         pins: BTreeMap<String, String>,
     }
-    let Ok(parsed) = toml::from_str::<PinsFile>(text) else {
-        return Pins::new();
-    };
-    parsed
-        .pins
-        .into_iter()
-        .filter_map(|(name, nvr)| {
-            let (v, r) = nvr.rsplit_once('-')?;
-            let rel = r.parse::<u32>().ok()?;
-            Some((name, (v.to_string(), rel)))
-        })
-        .collect()
+    let parsed = toml::from_str::<PinsFile>(text).map_err(|e| e.to_string())?;
+    let mut pins = Pins::new();
+    let mut dropped = Vec::new();
+    for (name, nvr) in parsed.pins {
+        match nvr.rsplit_once('-').and_then(|(v, r)| Some((v, r.parse::<u32>().ok()?))) {
+            Some((v, rel)) => {
+                pins.insert(name, (v.to_string(), rel));
+            }
+            None => dropped.push(name),
+        }
+    }
+    Ok((pins, dropped))
 }
 
 /// Base registry pointers: one current N-V-R per registered recipe, read
