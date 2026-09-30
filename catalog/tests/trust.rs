@@ -49,6 +49,26 @@ fn unreadable_trust_root_surfaces_as_io_not_missing() {
 }
 
 #[test]
+fn trust_dir_as_regular_file_surfaces_as_io() {
+    let fx = Fixture::build();
+    let trust = fx.root().join("trust");
+    std::fs::remove_dir_all(&trust).unwrap();
+    std::fs::write(&trust, b"not a dir").unwrap();
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("ENOTDIR");
+    assert!(matches!(err, Error::Io(_)), "{err:?}");
+}
+
+#[test]
+fn self_referential_trust_root_symlink_surfaces_as_io() {
+    let fx = Fixture::build();
+    let link = fx.root().join(common::STAGE_TRUST_PATH);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&link, &link).unwrap();
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("ELOOP");
+    assert!(matches!(err, Error::Io(_)), "{err:?}");
+}
+
+#[test]
 fn trust_root_path_with_parent_component_rejected() {
     // `trust/../sneaky.root.json` resolves inside `root` but escapes the
     // documented `trust/` confinement via a `..` component. Plant the

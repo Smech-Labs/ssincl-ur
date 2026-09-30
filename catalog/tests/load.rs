@@ -172,6 +172,17 @@ fn dangling_consumes_when_at_missing() {
 }
 
 #[test]
+fn dangling_consumes_when_repo_name_empty() {
+    let mut fx = Fixture::build();
+    let bad = fx
+        .catalog_toml
+        .replace("consumes = \"release@2026-05-15\"", "consumes = \"@2026-05-15\"");
+    fx.replace_catalog(bad);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("bare @ in consumes");
+    assert!(matches!(err, Error::DanglingConsumes { .. }), "{err:?}");
+}
+
+#[test]
 fn invalid_consumes_snapshot_empty_id() {
     let mut fx = Fixture::build();
     let bad = fx
