@@ -302,10 +302,6 @@ impl Document {
         }
         out
     }
-
-    fn subject_element_id(&self) -> &'static str {
-        "SPDXRef-Subject"
-    }
 }
 
 /// `SOURCE_DATE_EPOCH` as the caller should honour it, if it is set and sane.

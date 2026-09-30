@@ -15,13 +15,14 @@ use serde_json::{json, Value};
 
 use crate::{Document, Generation};
 
+const SUBJECT_ID: &str = "SPDXRef-Subject";
+
 pub fn render(doc: &Document) -> String {
-    let subject_id = doc.subject_element_id();
     let mut packages: Vec<Value> = Vec::with_capacity(doc.components.len() + 1);
     let mut relationships: Vec<Value> = Vec::new();
 
     packages.push(json!({
-        "SPDXID": subject_id,
+        "SPDXID": SUBJECT_ID,
         "name": doc.name,
         "versionInfo": "NOASSERTION",
         "downloadLocation": "NOASSERTION",
@@ -39,7 +40,7 @@ pub fn render(doc: &Document) -> String {
     relationships.push(json!({
         "spdxElementId": "SPDXRef-DOCUMENT",
         "relationshipType": "DESCRIBES",
-        "relatedSpdxElement": subject_id,
+        "relatedSpdxElement": SUBJECT_ID,
     }));
 
     for c in &doc.components {
@@ -83,7 +84,7 @@ pub fn render(doc: &Document) -> String {
         packages.push(pkg);
 
         relationships.push(json!({
-            "spdxElementId": subject_id,
+            "spdxElementId": SUBJECT_ID,
             "relationshipType": "CONTAINS",
             "relatedSpdxElement": id,
         }));
