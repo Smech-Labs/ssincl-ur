@@ -395,6 +395,43 @@ mod tests {
     }
 
     #[test]
+    fn an_output_path_that_is_a_directory_fails_removal_with_its_path() {
+        let t = tempfile::tempdir().unwrap();
+        let out = t.path().join("out.erofs");
+        std::fs::create_dir(&out).unwrap();
+        match run_mkfs_with(Path::new("/nonexistent/mkfs.erofs"), t.path(), &out) {
+            Err(Error::Io { path, .. }) => assert_eq!(path, out),
+            other => panic!("expected Io on {out:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unlistable_directory_names_its_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("locked");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&d).is_ok() {
+            eprintln!("skip: running with CAP_DAC_OVERRIDE");
+            return;
+        }
+        let r = walk_paths(t.path());
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        match r {
+            Err(Error::Io { path, .. }) => assert_eq!(path, d),
+            other => panic!("expected Io on {d:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_missing_file_fails_the_streaming_hash_with_its_path() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("gone");
+        assert!(matches!(sha256_file(&p), Err(Error::Io { path, .. }) if path == p));
+    }
+
+    #[test]
     fn streaming_hash_of_a_large_file_matches_its_bytes() {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("big");
