@@ -8,7 +8,7 @@
 //! filesystem act under whatever review the deployment imposes, never an
 //! argument on a command line.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Seed filenames tried inside the keys dir, in order. `auth.seed` is what
 /// `dispatch init` writes; `auth-dev.seed.hex` is the older `make init`
@@ -21,26 +21,7 @@ const SEED_CANDIDATES: [&str; 2] = ["auth.seed", "auth-dev.seed.hex"];
 /// the secret. It exists so minting never needs the seed on a command
 /// line, where it would land in shell history and in `ps`.
 pub fn resolve_signing_seed(keys_dir: &Path) -> Result<String, String> {
-    let mut denied = false;
-    for name in SEED_CANDIDATES {
-        match std::fs::read_to_string(keys_dir.join(name)) {
-            Ok(s) => {
-                let t = s.trim().to_string();
-                if !t.is_empty() {
-                    return Ok(t);
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied = true,
-            Err(_) => {}
-        }
-    }
-    Err(if denied {
-        format!(
-            "cannot read the auth seed in {} -- it is owner-only by design; \
-             run this as the service account: sudo -u dispatch <cmd>",
-            keys_dir.display()
-        )
-    } else {
+    first_existing(keys_dir, &SEED_CANDIDATES)?.ok_or_else(|| {
         format!(
             "no auth seed at {}/auth.seed -- run `dispatch init`",
             keys_dir.display()
@@ -57,17 +38,38 @@ const CANDIDATES: [&str; 3] = ["auth.pub.hex", "auth-dev.pub.hex", "auth-verify.
 /// an operator-facing message naming where it looked; callers prefix it
 /// with their binary name.
 pub fn resolve_verify_key(keys_dir: &Path) -> Result<String, String> {
-    CANDIDATES
-        .iter()
-        .map(|n| keys_dir.join(n))
-        .find_map(|p: PathBuf| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            format!(
-                "no verification key at {}/auth.pub.hex -- run `dispatch init`",
-                keys_dir.display()
-            )
-        })
+    first_existing(keys_dir, &CANDIDATES)?.ok_or_else(|| {
+        format!(
+            "no verification key at {}/auth.pub.hex -- run `dispatch init`",
+            keys_dir.display()
+        )
+    })
+}
+
+/// Only NotFound moves on, so a fault on a primary file never falls through to a legacy key.
+fn first_existing(dir: &Path, names: &[&str]) -> Result<Option<String>, String> {
+    for name in names {
+        let path = dir.join(name);
+        match std::fs::read_to_string(&path) {
+            Ok(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    return Err(format!("{} is empty", path.display()));
+                }
+                return Ok(Some(t.to_string()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(format!(
+                    "cannot read {} -- it is owner-only by design; \
+                     run this as the service account: sudo -u dispatch <cmd>",
+                    path.display()
+                ));
+            }
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -109,5 +111,98 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("auth.pub.hex"), "   \n").unwrap();
         assert!(resolve_verify_key(tmp.path()).is_err());
+    }
+
+    fn unreadable(path: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::read(path).is_err()
+    }
+
+    #[test]
+    fn a_blank_primary_key_does_not_fall_through_to_dev() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.pub.hex"), "  \n").unwrap();
+        std::fs::write(tmp.path().join("auth-dev.pub.hex"), "dev\n").unwrap();
+        let err = resolve_verify_key(tmp.path()).unwrap_err();
+        assert!(err.contains("auth.pub.hex is empty"), "{err}");
+    }
+
+    #[test]
+    fn an_unreadable_primary_key_does_not_fall_through_to_dev() {
+        let tmp = tempfile::tempdir().unwrap();
+        let primary = tmp.path().join("auth.pub.hex");
+        std::fs::write(&primary, "prod\n").unwrap();
+        std::fs::write(tmp.path().join("auth-dev.pub.hex"), "dev\n").unwrap();
+        if !unreadable(&primary) {
+            return;
+        }
+        let err = resolve_verify_key(tmp.path()).unwrap_err();
+        assert!(err.contains("owner-only") && err.contains("auth.pub.hex"), "{err}");
+    }
+
+    #[test]
+    fn a_directory_or_non_utf8_primary_key_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("auth.pub.hex")).unwrap();
+        std::fs::write(tmp.path().join("auth-dev.pub.hex"), "dev\n").unwrap();
+        let err = resolve_verify_key(tmp.path()).unwrap_err();
+        assert!(err.contains("cannot read") && err.contains("auth.pub.hex"), "{err}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.pub.hex"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(tmp.path().join("auth-dev.pub.hex"), "dev\n").unwrap();
+        assert!(resolve_verify_key(tmp.path()).is_err());
+    }
+
+    #[test]
+    fn signing_seed_is_read_and_trimmed() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.seed"), "\n  abcd \n").unwrap();
+        assert_eq!(resolve_signing_seed(tmp.path()).unwrap(), "abcd");
+    }
+
+    #[test]
+    fn signing_seed_prefers_auth_seed_over_dev() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.seed"), "prod\n").unwrap();
+        std::fs::write(tmp.path().join("auth-dev.seed.hex"), "dev\n").unwrap();
+        assert_eq!(resolve_signing_seed(tmp.path()).unwrap(), "prod");
+    }
+
+    #[test]
+    fn a_dev_seed_alone_still_mints() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth-dev.seed.hex"), "dev\n").unwrap();
+        assert_eq!(resolve_signing_seed(tmp.path()).unwrap(), "dev");
+    }
+
+    #[test]
+    fn missing_seed_is_an_error_naming_the_fix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = resolve_signing_seed(tmp.path()).unwrap_err();
+        assert!(err.contains("no auth seed") && err.contains("dispatch init"), "{err}");
+    }
+
+    #[test]
+    fn a_blank_seed_does_not_fall_through_to_dev() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.seed"), " \n").unwrap();
+        std::fs::write(tmp.path().join("auth-dev.seed.hex"), "dev\n").unwrap();
+        let err = resolve_signing_seed(tmp.path()).unwrap_err();
+        assert!(err.contains("auth.seed is empty"), "{err}");
+    }
+
+    #[test]
+    fn an_unreadable_seed_names_the_service_account() {
+        let tmp = tempfile::tempdir().unwrap();
+        let seed = tmp.path().join("auth.seed");
+        std::fs::write(&seed, "prod\n").unwrap();
+        std::fs::write(tmp.path().join("auth-dev.seed.hex"), "dev\n").unwrap();
+        if !unreadable(&seed) {
+            return;
+        }
+        let err = resolve_signing_seed(tmp.path()).unwrap_err();
+        assert!(err.contains("owner-only") && err.contains("sudo -u dispatch"), "{err}");
     }
 }
