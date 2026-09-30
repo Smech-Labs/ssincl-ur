@@ -13,3 +13,6 @@ description = "Shared version primitives: total-order compare + range match, ups
 # The sealed Lua sandbox: per-recipe track predicates, version
 # pack/unpack transforms, and line/branch projection all run here.
 pkg-lua = { path = "../pkg-lua" }
+
+[dev-dependencies]
+proptest = "1"

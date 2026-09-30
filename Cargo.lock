@@ -4493,6 +4493,7 @@ name = "version-line"
 version = "0.0.0"
 dependencies = [
  "pkg-lua",
+ "proptest",
 ]
 
 [[package]]

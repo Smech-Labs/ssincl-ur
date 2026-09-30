@@ -109,6 +109,7 @@ fn portable_suffix_start(raw: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::{TagTemplate, normalize};
+    use proptest::prelude::*;
 
     #[test]
     fn normalize_strips_tag_style_v_prefix() {
@@ -187,5 +188,15 @@ mod tests {
         assert!(TagTemplate::parse("v").is_none());
         assert!(TagTemplate::parse("").is_none());
         assert!(TagTemplate::parse("1.2.3rc").is_none());
+    }
+
+    proptest! {
+        #[test]
+        fn parse_then_render_round_trips(raw in "(\\PC|[0-9._v-]){0,16}") {
+            if let Some((t, dotted)) = TagTemplate::parse(&raw) {
+                prop_assert_eq!(t.render(&dotted), raw.clone());
+            }
+            let _ = normalize(&raw);
+        }
     }
 }

@@ -119,6 +119,7 @@ pub fn in_range(version: &str, introduced: Option<&str>, fixed: Option<&str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use std::cmp::Ordering::*;
 
     #[test]
@@ -195,5 +196,37 @@ mod tests {
     #[test]
     fn fully_open_range_matches_everything() {
         assert!(in_range("1.2.3", None, None));
+    }
+
+    fn version() -> impl Strategy<Value = String> {
+        "[0-9a-z._-]{0,12}"
+    }
+
+    proptest! {
+        #[test]
+        fn compare_is_antisymmetric(a in version(), b in version()) {
+            prop_assert_eq!(compare(&a, &b), compare(&b, &a).reverse());
+            prop_assert_eq!(compare(&a, &a), Equal);
+        }
+
+        #[test]
+        fn compare_is_transitive(a in version(), b in version(), c in version()) {
+            if compare(&a, &b) != Greater && compare(&b, &c) != Greater {
+                prop_assert_ne!(compare(&a, &c), Greater);
+            }
+        }
+
+        #[test]
+        fn in_range_is_the_half_open_compare(v in version(), i in version(), f in version()) {
+            let intro = matches!(i.as_str(), "0" | "") || compare(&v, &i) != Less;
+            let below = f.is_empty() || compare(&v, &f) == Less;
+            prop_assert_eq!(in_range(&v, Some(&i), Some(&f)), intro && below);
+        }
+    }
+
+    #[test]
+    fn overflowing_digit_run_is_text_and_leading_zeros_are_equal() {
+        assert_eq!(compare("1.99999999999999999999", "1.1"), Less);
+        assert_eq!(compare("1.01", "1.1"), Equal);
     }
 }

@@ -149,6 +149,7 @@ fn run(sb: &mut LuaSandbox, program: &str) -> Result<(), String> {
 /// Emit the Lua preamble that binds the `v` table for `raw`.
 fn build_v(raw: &str) -> String {
     let dotted = normalize(raw);
+    // Unlike compare's tokenizer this stops at the first non-integer component: 10.3p1 has no minor.
     let comps: Vec<u64> = dotted.split('.').map_while(|s| s.parse().ok()).collect();
     let comp = |i: usize| comps.get(i).map_or("nil".to_string(), u64::to_string);
     let mut s = String::from("local v = {}\n");
