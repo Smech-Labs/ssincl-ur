@@ -372,3 +372,26 @@ fn configure_script_shell_quotes_args_containing_spaces() {
     let script = configure_script(cmd);
     assert!(script.contains("'--with-foo=hello world'"), "got: {script:?}");
 }
+
+#[test]
+fn configure_ac_only_tree_autoreconfs_before_exec_configure() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("configure.ac"), b"").unwrap();
+    std::fs::write(t.path().join("Makefile.am"), b"").unwrap();
+    assert!(probe().applies(t.path()));
+    let p = probe().build_plan(t.path(), &env());
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    let script = configure_script(cmd);
+    let src = t.path().display();
+    let guard = script
+        .find("autoreconf -fiv")
+        .unwrap_or_else(|| panic!("missing autoreconf: {script:?}"));
+    let exec = script
+        .find(&format!("exec '{src}/configure'"))
+        .unwrap_or_else(|| panic!("missing exec configure: {script:?}"));
+    assert!(script.contains(&format!("test -e '{src}'/configure")), "got: {script:?}");
+    assert!(guard < exec, "autoreconf must precede exec configure: {script:?}");
+}
