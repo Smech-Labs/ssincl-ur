@@ -34,6 +34,8 @@ pub struct FileEntry {
     pub bytes: Vec<u8>,
 }
 
+type TrailerList = Vec<(String, String)>;
+
 const MODE_FILE: &str = "100644";
 const MODE_EXEC: &str = "100755";
 const MODE_LINK: &str = "120000";
@@ -443,10 +445,7 @@ impl Repo {
     /// Bounded by construction: the caller records the head it started
     /// at, so recovery reads the handful of commits made since, never
     /// the whole history.
-    pub fn trailers_between(
-        &self,
-        from: &Sha,
-    ) -> Result<Vec<(Sha, Vec<(String, String)>)>, Error> {
+    pub fn trailers_between(&self, from: &Sha) -> Result<Vec<(Sha, TrailerList)>, Error> {
         let range = format!("{}..HEAD", from.as_str());
         let listed = self.git.try_run(&["rev-list", &range], &[], None)?;
         if !listed.ok {
@@ -582,7 +581,7 @@ mod tests {
 
     #[test]
     fn ls_tree_z_keeps_mode_and_oid_per_path() {
-        let raw = b"100755 blob abc123\tbin/run\0120000 blob def456\tlink\0";
+        let raw = b"100755 blob abc123\tbin/run\x00120000 blob def456\tlink\0";
         let got = parse_ls_tree_z(raw);
         assert_eq!(got["bin/run"].0, "100755");
         assert_eq!(got["link"].0, "120000");
