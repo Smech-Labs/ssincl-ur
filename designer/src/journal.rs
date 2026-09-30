@@ -64,6 +64,14 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (26, include_str!("../migrations/0026_closure_created_by.sql")),
 ];
 
+/// Per-connection settings. `0001` carries the same lines for a
+/// hand-opened shell, but it only runs on a fresh journal: re-running
+/// its `CREATE TABLE IF NOT EXISTS` would resurrect tables that later
+/// migrations dropped.
+const PRAGMAS: &str = "PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;";
+
 fn promotion_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Promotion> {
     Ok(Promotion {
         target_id: row.get(0)?,
@@ -83,8 +91,7 @@ pub struct Journal {
 
 impl Journal {
     /// Open the journal at `path`, creating + migrating if absent.
-    /// Pragmas (WAL, FK on, NORMAL sync) come from the migration
-    /// itself so a hand-opened sqlite shell sees the same shape.
+    /// Pragmas (WAL, FK on, NORMAL sync) are applied on every open.
     pub fn open_or_init(path: &Path) -> Result<Self, Error> {
         let conn = Connection::open(path)?;
         apply_migrations(&conn)?;
@@ -3810,7 +3817,16 @@ fn validate_table_name(table: &str) -> Result<&'static str, Error> {
 /// migrations only run when their version is unseen, and each one
 /// records itself in `schema_version` on success.
 fn apply_migrations(conn: &Connection) -> Result<(), Error> {
-    conn.execute_batch(MIGRATIONS[0].1)?;
+    conn.execute_batch(PRAGMAS)?;
+    let initialized: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master \
+         WHERE type = 'table' AND name = 'schema_version')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !initialized {
+        conn.execute_batch(MIGRATIONS[0].1)?;
+    }
     let current: i64 = conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_version",
         [],
@@ -5917,6 +5933,29 @@ mod tests {
             j.get_target(&tid).unwrap().unwrap().state,
             TargetState::Proposed
         );
+    }
+
+    #[test]
+    fn reopen_does_not_rerun_the_initial_schema() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("journal.sqlite");
+        Journal::open_or_init(&path)
+            .unwrap()
+            .conn()
+            .execute_batch("DROP TABLE rule_applications")
+            .unwrap();
+        let j = Journal::open_or_init(&path).unwrap();
+        let back: bool = j
+            .conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'rule_applications')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!back);
+        let fk: i64 = j.conn().query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 1);
     }
 
     #[test]
