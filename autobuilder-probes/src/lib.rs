@@ -1,25 +1,8 @@
-//! The canonical build-system probe set for the Ur Project autobuilder.
-//!
-//! [`default_probes`] is the single source of truth for which probes run
-//! and in what order. Both the producer (the dispatcher worker) and the
-//! consumer (`pkg build`, the offline-repro verifier) must detect with the
-//! *same* set, or a build could select a different winning probe on replay
-//! than it did originally. Keeping the list here -- rather than duplicated
-//! per caller -- is what guarantees that.
-//!
-//! This crate exists to break a dependency cycle: every
-//! `autobuilder-probe-*` crate depends on `autobuilder-core` (for the
-//! `Probe` trait), so the aggregator that instantiates them all cannot
-//! live *in* `autobuilder-core`. It sits one layer above both.
+//! Canonical build-system probe set shared by dispatcher and pkg build.
 
 use autobuilder_core::Probe;
 
-/// The default build-system probe set, highest-precedence first by
-/// convention. Actual precedence is resolved by the policy `order` key
-/// (`ProbePolicy`), not by position; `make` is listed last because it
-/// backs off whenever a more specific marker (configure / CMakeLists.txt /
-/// meson.build / ...) is present, so listing it after the build-system-
-/// specific probes is the right mental model.
+/// Precedence comes from the policy `order` key, not list position; unranked probes tie-break by input order.
 pub fn default_probes() -> Vec<Box<dyn Probe>> {
     vec![
         Box::new(autobuilder_probe_autotools::probe()),
