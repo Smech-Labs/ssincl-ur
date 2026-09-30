@@ -4,33 +4,8 @@ use pkg_sign::PublicKey;
 
 use crate::Error;
 
-/// Step 1 of the composition pipeline: verify the embedded Ed25519
-/// signature on every manifest the closure wants to materialize.
-///
-/// "Verify" here means three things, in order, for each install /
-/// upgrade-new entry:
-///
-/// 1. The closure's `Selected` resolves to a manifest in `repo`. If
-///    the resolver and the index disagree we fail with
-///    `ManifestMissing` -- the closure is no longer coherent against
-///    this index and we refuse to proceed.
-/// 2. The manifest's `signature.public_key` (hex) decodes to a key
-///    that appears in `trusted_keys`. If not, `SignatureUntrusted`:
-///    we have no basis to trust this manifest no matter what its
-///    signature checksums to.
-/// 3. The signature itself (`pkg_sign::verify`) -- canonical bytes
-///    of the manifest with `signature.value` cleared, Ed25519,
-///    constant-time. On failure: `SignatureInvalid`.
-///
-/// Removals (`closure.remove` and the old side of upgrades) are not
-/// verified -- composition only needs trusted bytes for the input
-/// side. Removal-side manifests come from the live state on the
-/// online (FHS) backend; offline backends do not remove anything.
-///
-/// The pipeline calls this *before* any composer method runs, so a
-/// failure here means nothing has touched the target. Mirrors the
-/// "verification before any state mutation" invariant in
-/// `docs/components/compose-core.md`.
+/// Removals are not verified: composition only needs trusted bytes for the
+/// input side.
 pub(crate) fn verify_install_side(
     closure: &pkg_resolve::Closure,
     repo: &RepoIndex,

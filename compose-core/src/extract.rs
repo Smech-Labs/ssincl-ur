@@ -1,8 +1,4 @@
-//! The shared closure-extract step: materialize a verified closure's
-//! payloads into a staging tree. compose-slice's and compose-disk's
-//! `write_files` are exactly this -- the materializer step common to the
-//! payload-extracting backends. compose-core owns it so the two backends
-//! cannot drift on which bytes they extract or how the failure modes map.
+//! The closure-extract step shared by the payload-extracting backends.
 
 use std::path::Path;
 
@@ -11,12 +7,8 @@ use pkg_install::PayloadStore;
 use crate::verify::{install_side, repo_manifest};
 use crate::{Closure, Error, RepoIndex};
 
-/// Extract every package in `closure` (the `install` set plus the new
-/// side of each `upgrade`) into `staging_dir`. Each `Selected` is
-/// resolved to the same manifest compose-core's signature step already
-/// trusted (via `repo_manifest`), so the bytes extracted are exactly the
-/// verified bytes; `pkg_payload`'s per-file hash check inside `extract_to`
-/// is the step-2 payload-verification signal.
+/// Does not verify signatures: the caller must have run [`crate::compose`]
+/// against the same `repo`, so the bytes extracted are the ones it trusted.
 pub fn extract_closure(
     closure: &Closure,
     repo: &RepoIndex,
