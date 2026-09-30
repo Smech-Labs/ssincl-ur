@@ -920,6 +920,7 @@ pub fn seed_boot_entries(
     }
     let out = match cmd.output() {
         Ok(o) => o,
+        Err(e) if dracut => return Err(Error::io(&bin, e)),
         Err(e) => {
             eprintln!(
                 "warn: cannot run {} ({e}); boot menu not seeded",
@@ -935,7 +936,7 @@ pub fn seed_boot_entries(
     }
 
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if dracut && stderr.contains("--sysroot") && stderr.contains("unknown flag") {
+    if dracut && stderr.contains("unknown flag") {
         return Err(Error::Layout(format!(
             "initrd = dracut needs a boot-manager that generates initrds offline \
              (update --sysroot); {} is older: {}",
@@ -1301,6 +1302,43 @@ mod tests {
             .expect("chmod");
         let r = seed_boot_entries(&s.0, &s.0, &cfg);
         assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("--sysroot")), "{r:?}");
+    }
+
+    #[test]
+    fn a_boot_manager_rejecting_offline_is_an_error_for_dracut() {
+        if std::env::var_os("BOOT_MANAGER_BIN").is_some() {
+            eprintln!("skip: BOOT_MANAGER_BIN overrides the staged stand-in");
+            return;
+        }
+        let s = Scratch::new("nooffline");
+        let cfg = GuestConfig { initrd: Initrd::Dracut, ..GuestConfig::default() };
+        let bin = s.0.join("usr/bin/boot-manager");
+        std::fs::create_dir_all(bin.parent().unwrap()).expect("bin dir");
+        std::fs::write(&bin, "#!/bin/sh\necho 'update: unknown flag \"--offline\"' >&2\nexit 1\n")
+            .expect("stand-in");
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+        let r = seed_boot_entries(&s.0, &s.0, &cfg);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("--offline")), "{r:?}");
+        let r = seed_boot_entries(&s.0, &s.0, &GuestConfig::default());
+        assert!(matches!(r, Ok(false)), "{r:?}");
+    }
+
+    #[test]
+    fn a_missing_boot_manager_is_an_error_only_for_dracut() {
+        if std::env::var_os("BOOT_MANAGER_BIN").is_some() {
+            eprintln!("skip: BOOT_MANAGER_BIN overrides the staged stand-in");
+            return;
+        }
+        let s = Scratch::new("nobm");
+        let cfg = GuestConfig { initrd: Initrd::Dracut, ..GuestConfig::default() };
+        let r = seed_boot_entries(&s.0, &s.0, &cfg);
+        assert!(
+            matches!(&r, Err(Error::Io { path, .. }) if path.ends_with("usr/bin/boot-manager")),
+            "{r:?}"
+        );
+        let r = seed_boot_entries(&s.0, &s.0, &GuestConfig::default());
+        assert!(matches!(r, Ok(false)), "{r:?}");
     }
 
     /// No initramfs means the root must be named by PARTUUID -- a bare kernel

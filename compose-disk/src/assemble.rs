@@ -406,8 +406,7 @@ pub(crate) fn install_bootloader_into(
 /// Returns whether one was installed. A missing sd-boot is **not** an error:
 /// systemd is still built `-Dbootloader=disabled`, so a tree without it is the
 /// expected case today, and the image is still usable by handing a kernel to
-/// the VM directly. It becomes a real problem only when something expects the
-/// image to boot itself, which `validate_boot_menu` is what checks.
+/// the VM directly.
 pub fn install_bootloader(
     raw: &Path,
     layout: &GptLayout,
