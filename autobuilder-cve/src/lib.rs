@@ -4,8 +4,9 @@
 //! every package name + upstream version passing through
 //! `autobuilder-core`, groups the hits into one review unit per
 //! `(source_name, version)`, persists the result and any human verdict in
-//! `data/cve/journal.sqlite`, and exposes [`promotion_gate`] -- the
-//! predicate the dispatcher checks before a package enters a closure.
+//! `data/cve/journal.sqlite`, and exposes [`promotion_gate`] -- the gate
+//! predicate for closure promotion (not yet called by the dispatcher or
+//! designer; see docs/components/autobuilder-cve.md).
 //!
 //! The Ur Project ships upstream versions without backporting, so the match key
 //! is `(source_name, upstream_version)` -- the same tuple OSV files CVEs

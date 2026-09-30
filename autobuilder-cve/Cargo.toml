@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Build-time CVE scan gate over a local OSV index: version-range matching, CVE grouping per (source, version), a verdict journal, and the promotion-gate predicate the dispatcher checks before a package enters a closure. See docs/components/autobuilder-cve.md."
+description = "Build-time CVE scan gate over a local OSV index: version-range matching, CVE grouping per (source, version), a verdict journal, and the promotion-gate predicate for closure promotion. See docs/components/autobuilder-cve.md."
 
 [lib]
 

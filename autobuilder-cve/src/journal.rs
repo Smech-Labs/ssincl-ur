@@ -469,8 +469,9 @@ fn upsert_clean(
     }
 }
 
-/// Gate predicate the dispatcher checks before a package enters a
-/// closure. `Ok(())` means promotable; `Err` carries the block reason.
+/// The gate predicate for closure promotion (not yet called by the
+/// dispatcher or designer; see docs/components/autobuilder-cve.md).
+/// `Ok(())` means promotable; `Err` carries the block reason.
 pub fn promotion_gate(
     conn: &Connection,
     source_name: &str,
