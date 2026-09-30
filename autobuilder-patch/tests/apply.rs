@@ -372,3 +372,72 @@ fn empty_patch_path_is_read_error() {
     let err = apply_stage(&series, PatchStage::Build, dir.path()).unwrap_err();
     assert!(matches!(err, Error::Read { .. }), "got {err:?}");
 }
+
+fn hostile_apply(dir: &Path, patch_body: &str, strip: u32) {
+    let source = dir.join("src");
+    let patch = write(dir.join("hostile.patch"), patch_body);
+    let series = PatchSeries {
+        patches: vec![PatchEntry {
+            file: patch,
+            stage: PatchStage::Build,
+            strip,
+        }],
+    };
+    assert!(apply_stage(&series, PatchStage::Build, &source).is_err());
+}
+
+fn hostile_setup() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::create_dir(dir.path().join("out")).unwrap();
+    let outside = dir.path().join("out").join("escape.txt");
+    fs::write(&outside, "x\n").unwrap();
+    (dir, outside)
+}
+
+#[test]
+fn parent_traversal_in_patch_header_cannot_escape_source_tree() {
+    let (dir, outside) = hostile_setup();
+    hostile_apply(
+        dir.path(),
+        "--- a/../out/escape.txt\n+++ b/../out/escape.txt\n@@ -1 +1 @@\n-x\n+PWNED\n",
+        1,
+    );
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "x\n");
+}
+
+#[test]
+fn absolute_path_in_patch_header_cannot_escape_source_tree() {
+    let (dir, outside) = hostile_setup();
+    let o = outside.display();
+    hostile_apply(
+        dir.path(),
+        &format!("--- {o}\n+++ {o}\n@@ -1 +1 @@\n-x\n+PWNED\n"),
+        0,
+    );
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "x\n");
+}
+
+#[test]
+fn symlinked_directory_in_tree_cannot_redirect_a_write() {
+    let (dir, outside) = hostile_setup();
+    std::os::unix::fs::symlink("../out", dir.path().join("src").join("link")).unwrap();
+    hostile_apply(
+        dir.path(),
+        "--- a/link/escape.txt\n+++ b/link/escape.txt\n@@ -1 +1 @@\n-x\n+PWNED\n",
+        1,
+    );
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "x\n");
+}
+
+#[test]
+fn symlinked_file_in_tree_is_not_followed() {
+    let (dir, outside) = hostile_setup();
+    std::os::unix::fs::symlink(&outside, dir.path().join("src").join("f.txt")).unwrap();
+    hostile_apply(
+        dir.path(),
+        "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-x\n+PWNED\n",
+        1,
+    );
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "x\n");
+}
