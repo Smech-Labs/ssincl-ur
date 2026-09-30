@@ -136,7 +136,7 @@ pub(crate) fn strip_staging(
         captured: Arc::new(Mutex::new(Vec::new())),
     };
 
-    if !sep.eu_strip_available() {
+    if !sep.eu_strip_available()? {
         if require_tool {
             return Err(Error::StripToolUnavailable { count: entries.len() });
         }
@@ -165,7 +165,7 @@ pub(crate) fn strip_staging(
             uid_map,
             captured: Arc::new(Mutex::new(Vec::new())),
         };
-        if !editor.debugedit_available() {
+        if !editor.debugedit_available()? {
             if req.required {
                 return Err(Error::DebugsrcToolUnavailable { count: entries.len() });
             }
@@ -290,14 +290,8 @@ impl SandboxEuStrip {
         )
     }
 
-    fn eu_strip_available(&self) -> bool {
-        let cmd = Command::new(EU_STRIP).arg("--version");
-        match spawn_command_streaming(self.spec(), cmd, Discard, Discard) {
-            Ok(status) => status.success(),
-            // A launch error (binary absent, exec failure) means unavailable;
-            // a genuine sandbox-setup error would already have failed a phase.
-            Err(_) => false,
-        }
+    fn eu_strip_available(&self) -> Result<bool, Error> {
+        tool_available(self.spec(), EU_STRIP)
     }
 }
 
@@ -360,12 +354,8 @@ impl SandboxDebugedit {
         )
     }
 
-    fn debugedit_available(&self) -> bool {
-        let cmd = Command::new(DEBUGEDIT).arg("--version");
-        match spawn_command_streaming(self.spec(), cmd, Discard, Discard) {
-            Ok(status) => status.success(),
-            Err(_) => false,
-        }
+    fn debugedit_available(&self) -> Result<bool, Error> {
+        tool_available(self.spec(), DEBUGEDIT)
     }
 }
 
@@ -419,7 +409,27 @@ impl Write for CaptureSink {
     }
 }
 
-/// Sink that drops everything; used for the eu-strip availability probe.
+/// Probe `tool --version` in the strip sandbox. Only an exec failure or a
+/// non-zero exit means "absent"; any other launch error is a real sandbox fault.
+fn tool_available(spec: SandboxSpec, tool: &str) -> Result<bool, Error> {
+    match spawn_command_streaming(spec, Command::new(tool).arg("--version"), Discard, Discard) {
+        Ok(status) => Ok(status.success()),
+        Err(e) if launch_error_means_absent(&e) => Ok(false),
+        Err(e) => Err(Error::SandboxLaunch(e)),
+    }
+}
+
+fn launch_error_means_absent(e: &pkg_sandbox::Error) -> bool {
+    match e {
+        pkg_sandbox::Error::Spawn(io) => matches!(
+            io.raw_os_error(),
+            Some(libc::ENOENT | libc::EACCES | libc::ENOEXEC | libc::ENOTDIR)
+        ),
+        _ => false,
+    }
+}
+
+/// Sink that drops everything; used for the tool availability probes.
 struct Discard;
 
 impl Write for Discard {
@@ -434,6 +444,54 @@ impl Write for Discard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_failure_means_tool_absent() {
+        for errno in [libc::ENOENT, libc::EACCES, libc::ENOEXEC, libc::ENOTDIR] {
+            let e = pkg_sandbox::Error::Spawn(io::Error::from_raw_os_error(errno));
+            assert!(launch_error_means_absent(&e), "errno {errno}");
+        }
+    }
+
+    #[test]
+    fn sandbox_fault_is_not_tool_absent() {
+        let cases = [
+            pkg_sandbox::Error::Spawn(io::Error::from_raw_os_error(libc::EIO)),
+            pkg_sandbox::Error::Spawn(io::Error::from_raw_os_error(libc::ENOSPC)),
+            pkg_sandbox::Error::PivotScratch(io::Error::from_raw_os_error(libc::ENOENT)),
+            pkg_sandbox::Error::UsernsSetup(io::Error::from_raw_os_error(libc::EPERM)),
+            pkg_sandbox::Error::NewuidmapUnavailable,
+            pkg_sandbox::Error::SandboxSetup {
+                step: "landlock",
+                path: None,
+                source: io::Error::from_raw_os_error(libc::ENOENT),
+            },
+        ];
+        for e in cases {
+            assert!(!launch_error_means_absent(&e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn tool_available_propagates_a_scratch_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"").unwrap();
+        let spec = strip_sandbox_spec(
+            Path::new("/build"),
+            &None,
+            &[],
+            &Some(dir.path().to_path_buf()),
+            &Some(file.join("scratch")),
+            Duration::from_secs(5),
+            &None,
+            &crate::uid::current_user_identity(),
+        );
+        match tool_available(spec, EU_STRIP) {
+            Err(Error::SandboxLaunch(e)) => assert!(!launch_error_means_absent(&e), "{e:?}"),
+            other => panic!("expected SandboxLaunch, got {other:?}"),
+        }
+    }
     use pkg_format::{DirectoryEntry, RegularFile, SymlinkEntry};
 
     fn reg(path: &str) -> FileEntry {
