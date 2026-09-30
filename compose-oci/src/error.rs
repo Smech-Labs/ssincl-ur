@@ -37,6 +37,19 @@ pub enum Error {
     #[error("compose-oci: output {output} is inside the staging tree {staging}")]
     OutputInsideStaging { output: PathBuf, staging: PathBuf },
 
+    /// A descriptor digest is not `sha256:` and 64 lowercase hex digits,
+    /// so it cannot name a blob file.
+    #[error("compose-oci: malformed blob digest {digest:?}")]
+    BadDigest { digest: String },
+
+    /// A blob's bytes do not hash to the digest that names it.
+    #[error("compose-oci: blob {path} hashes to {actual}, expected {expected}")]
+    DigestMismatch {
+        path: PathBuf,
+        expected: String,
+        actual: String,
+    },
+
     /// A staged path could not be represented as a tar entry name.
     /// Tar entry names are bytes, but the OCI layer has to round-trip
     /// through the runtime's own extractor, so a non-UTF-8 name is

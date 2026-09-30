@@ -59,10 +59,17 @@ pub fn unpack(
     bundle: &Path,
     spec: &BundleSpec,
 ) -> Result<PathBuf, Error> {
+    let layer = crate::image::blob_path(image_root, layer_digest)?;
+    let actual = crate::layer::digest_of_file(&layer)?.digest;
+    if actual != layer_digest {
+        return Err(Error::DigestMismatch {
+            path: layer,
+            expected: layer_digest.into(),
+            actual,
+        });
+    }
     let rootfs = bundle.join("rootfs");
     std::fs::create_dir_all(&rootfs).map_err(|e| Error::io(&rootfs, e))?;
-
-    let layer = crate::image::blob_path(image_root, layer_digest);
     let file = std::fs::File::open(&layer).map_err(|e| Error::io(&layer, e))?;
     let mut archive = tar::Archive::new(std::io::BufReader::new(file));
     archive.set_preserve_permissions(true);

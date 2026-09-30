@@ -51,6 +51,14 @@ pub fn write_layer(staging: &Path, out: &Path) -> Result<Blob, Error> {
     Ok(sink.finish())
 }
 
+/// The blob identity of an existing file's bytes.
+pub(crate) fn digest_of_file(path: &Path) -> Result<Blob, Error> {
+    let mut file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    let mut sink = HashWriter::new(io::sink());
+    io::copy(&mut file, &mut sink).map_err(|e| Error::io(path, e))?;
+    Ok(sink.finish())
+}
+
 /// Write `staging` as the same tar stream [`write_layer`] produces,
 /// gzip-compressed, at `out`: a root filesystem tarball as WSL imports it.
 ///

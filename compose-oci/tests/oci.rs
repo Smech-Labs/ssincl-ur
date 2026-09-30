@@ -485,3 +485,69 @@ fn a_rootfs_tarball_creates_its_parent_directory() {
         compose_fixture_as(tmp.path(), OciArtifact::RootfsTarGz, "out/nested/base.wsl");
     assert!(rootfs.is_file());
 }
+
+fn index_naming(layout: &Path, manifest_digest: &str) {
+    std::fs::create_dir_all(layout).unwrap();
+    let index = serde_json::json!({"manifests": [{"digest": manifest_digest}]});
+    std::fs::write(layout.join("index.json"), index.to_string()).unwrap();
+}
+
+#[test]
+fn a_traversal_digest_is_refused_before_it_becomes_a_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let secret = tmp.path().join("secret");
+    std::fs::write(&secret, b"{\"layers\":[{\"digest\":\"x\"}]}").unwrap();
+    let layout = tmp.path().join("a/b/c/layout");
+    index_naming(&layout, "sha256:../../../../../secret");
+
+    let err = compose_oci::read_layer_digest(&layout).unwrap_err();
+    assert!(matches!(err, compose_oci::Error::BadDigest { .. }), "got {err}");
+
+    let err = compose_oci::bundle::unpack(
+        &layout,
+        "sha256:../../../../../secret",
+        &tmp.path().join("bundle"),
+        &compose_oci::bundle::BundleSpec::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, compose_oci::Error::BadDigest { .. }), "got {err}");
+    assert!(!tmp.path().join("bundle").exists());
+}
+
+#[test]
+fn a_manifest_naming_a_malformed_layer_digest_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = tmp.path().join("layout");
+    let manifest = br#"{"layers":[{"digest":"sha256:/etc/shadow"}]}"#;
+    let mdigest = format!("sha256:{}", sha256_hex(manifest));
+    index_naming(&layout, &mdigest);
+    std::fs::create_dir_all(layout.join("blobs/sha256")).unwrap();
+    std::fs::write(blob(&layout, &mdigest), manifest).unwrap();
+
+    let err = compose_oci::read_layer_digest(&layout).unwrap_err();
+    assert!(matches!(err, compose_oci::Error::BadDigest { .. }), "got {err}");
+}
+
+#[test]
+fn unpack_refuses_a_layer_modified_after_compose() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (layout, _) = compose_fixture(tmp.path());
+    let digest = compose_oci::read_layer_digest(&layout).unwrap();
+    let path = blob(&layout, &digest);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[600] ^= 1;
+    std::fs::write(&path, bytes).unwrap();
+
+    let err = compose_oci::bundle::unpack(
+        &layout,
+        &digest,
+        &tmp.path().join("bundle"),
+        &compose_oci::bundle::BundleSpec::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::DigestMismatch { ref expected, .. } if *expected == digest),
+        "got {err}"
+    );
+    assert!(!tmp.path().join("bundle/rootfs").exists());
+}

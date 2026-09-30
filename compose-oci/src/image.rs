@@ -174,7 +174,7 @@ pub fn write_layout(
     let blobs = root.join("blobs").join("sha256");
     std::fs::create_dir_all(&blobs).map_err(|e| Error::io(&blobs, e))?;
 
-    let layer_dest = blobs.join(hex_of(&layer.digest));
+    let layer_dest = blobs.join(hex_of(&layer.digest)?);
     std::fs::rename(layer_tmp, &layer_dest).map_err(|e| Error::io(&layer_dest, e))?;
 
     let config = ImageConfig {
@@ -229,7 +229,7 @@ pub fn write_layout(
 fn put_json<T: Serialize>(blobs: &Path, value: &T, what: &'static str) -> Result<Blob, Error> {
     let bytes = serde_json::to_vec(value).map_err(|e| Error::json(what, e))?;
     let blob = blob_of(&bytes);
-    let dest = blobs.join(hex_of(&blob.digest));
+    let dest = blobs.join(hex_of(&blob.digest)?);
     std::fs::write(&dest, &bytes).map_err(|e| Error::io(&dest, e))?;
     Ok(blob)
 }
@@ -250,13 +250,20 @@ fn blob_of(bytes: &[u8]) -> Blob {
 }
 
 /// Blob filenames are the bare hex, the algorithm being the directory.
-fn hex_of(digest: &str) -> &str {
-    digest.strip_prefix("sha256:").unwrap_or(digest)
+fn hex_of(digest: &str) -> Result<&str, Error> {
+    match digest.strip_prefix("sha256:") {
+        Some(h) if h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) => {
+            Ok(h)
+        }
+        _ => Err(Error::BadDigest {
+            digest: digest.into(),
+        }),
+    }
 }
 
 /// Where the blob for `digest` lives under an image-layout `root`.
-pub fn blob_path(root: &Path, digest: &str) -> PathBuf {
-    root.join("blobs").join("sha256").join(hex_of(digest))
+pub fn blob_path(root: &Path, digest: &str) -> Result<PathBuf, Error> {
+    Ok(root.join("blobs").join("sha256").join(hex_of(digest)?))
 }
 
 #[cfg(test)]
@@ -271,9 +278,29 @@ mod tests {
     }
 
     #[test]
-    fn hex_of_strips_the_algorithm_prefix_and_tolerates_a_bare_hex() {
-        assert_eq!(hex_of("sha256:abc"), "abc");
-        assert_eq!(hex_of("abc"), "abc");
+    fn hex_of_strips_the_algorithm_prefix_of_a_well_formed_digest() {
+        let hex = "ab".repeat(32);
+        assert_eq!(hex_of(&format!("sha256:{hex}")).unwrap(), hex);
+    }
+
+    #[test]
+    fn hex_of_refuses_anything_but_sha256_and_64_lowercase_hex() {
+        let hex = "ab".repeat(32);
+        for bad in [
+            hex.clone(),
+            "sha256:../../../../etc/shadow".to_string(),
+            "sha256:/etc/shadow".to_string(),
+            format!("sha256:{}", hex.to_uppercase()),
+            format!("sha256:{}", &hex[..63]),
+            format!("sha256:{hex}0"),
+            format!("sha512:{hex}"),
+            format!("sha256:{}/..", &hex[..61]),
+        ] {
+            assert!(
+                matches!(hex_of(&bad), Err(Error::BadDigest { .. })),
+                "{bad:?} was accepted"
+            );
+        }
     }
 
     #[test]
@@ -299,11 +326,12 @@ pub fn read_layer_digest(root: &Path) -> Result<String, Error> {
         .first()
         .ok_or_else(|| Error::io(root, std::io::Error::other("index.json lists no manifest")))?;
     let manifest: ManifestDoc =
-        read_json(&blob_path(root, &manifest_desc.digest), "image manifest")?;
+        read_json(&blob_path(root, &manifest_desc.digest)?, "image manifest")?;
     let layer = manifest
         .layers
         .first()
         .ok_or_else(|| Error::io(root, std::io::Error::other("manifest lists no layer")))?;
+    hex_of(&layer.digest)?;
     Ok(layer.digest.clone())
 }
 
