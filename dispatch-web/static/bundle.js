@@ -6227,33 +6227,53 @@
 
   // What the sweep would do with this composition right now. The wording
   // is the operator's answer to "why has this not rebuilt", so it says the
-  // reason rather than a status word.
+  // reason and, when a build is coming, how soon.
   // Classes are scoped (`cstate-*`) rather than the global .ok/.err: the
   // plain .err rule is a boxed alert, too loud for a table cell -- the same
   // reason table.set-members has its own inline .unbuilt.
   const DRIFT_LABEL = {
-    "never-built": ["cstate-drift", "never built"],
-    "descriptor-changed": ["cstate-drift", "descriptor changed"],
-    "closure-changed": ["cstate-drift", "closure changed"],
-    "held-off": ["cstate-held", "held off"],
+    "never-built": ["cstate-drift", "never built -- queued"],
+    "descriptor-changed": ["cstate-drift", "descriptor changed -- queued"],
+    "closure-changed": ["cstate-drift", "packages changed -- queued"],
     "up-to-date": ["cstate-ok", "up to date"],
+    suppressed: ["cstate-bad", "failing -- auto-retry stopped"],
     unresolvable: ["cstate-bad", "unresolvable"],
   };
 
-  function driftCell(c) {
-    if (c.error) {
-      return h("td", null, h("span", { class: "cstate-bad", title: c.error }, "! broken"));
+  // `running` is the compose job in flight for this composition, if any.
+  function driftLabel(c, running) {
+    if (c.error) return h("span", { class: "cstate-bad", title: c.error }, "! broken");
+    if (running) {
+      const since = running.started_at || running.created_at;
+      return h(
+        "a",
+        { class: "cstate-drift", href: `#/jobs/${encodeURIComponent(running.id)}` },
+        running.state === "running" ? `building, ${fmtAgo(since).replace(/ ago$/, "")}` : "queued",
+      );
+    }
+    // The sweep holds drift off after a publish and backs off after a
+    // failure; either way the countdown is when the next build starts.
+    // It starts on the first sweep past zero, so "due" rather than "0s".
+    if (c.drift === "held-off" || c.drift === "backoff") {
+      const left = c.hold_off_remaining_secs;
+      const when = left ? `in ${fmtDuration(left)}` : "due";
+      return c.drift === "held-off"
+        ? h(
+            "span",
+            { class: "cstate-held", title: "drift seen; waiting out the hold-off since the last publish" },
+            `rebuild ${when}`,
+          )
+        : h(
+            "span",
+            { class: "cstate-bad", title: "the last compose failed; backing off before retrying" },
+            `retry ${when}`,
+          );
     }
     const known = DRIFT_LABEL[c.drift];
-    if (!known) return h("td", { class: "muted" }, "--");
-    const [cls, text] = known;
-    // A held-off composition has already drifted; saying only "held" would
-    // hide that, and how long is what the operator actually wants.
-    const suffix =
-      c.drift === "held-off" && c.hold_off_remaining_secs != null
-        ? ` (${fmtDuration(c.hold_off_remaining_secs)})`
-        : "";
-    return h("td", null, h("span", { class: cls }, text + suffix));
+    if (!known) {
+      return h("span", { class: "muted", title: "not assessed since the dispatcher started" }, "--");
+    }
+    return h("span", { class: known[0] }, known[1]);
   }
 
   async function viewCompositions() {
@@ -6264,12 +6284,24 @@
     slot.appendChild(renderLoading());
 
     let data;
+    let active = [];
     try {
-      data = await api("/api/v1/compositions");
+      [data, active] = await Promise.all([
+        api("/api/v1/compositions"),
+        Promise.all(
+          ["running", "pending"].map((st) => api(`/api/v1/jobs?state=${st}`).catch(() => [])),
+        ).then((ls) => ls.flat().filter((j) => j.kind === "compose")),
+      ]);
     } catch (e) {
       clear(slot);
       slot.appendChild(h("p", { class: "empty" }, `compositions unavailable: ${e.message}`));
       return root;
+    }
+    // A compose job's `recipe` is the composition name. Running wins over
+    // pending when both exist.
+    const inFlight = new Map();
+    for (const j of active) {
+      if (!inFlight.has(j.recipe) || j.state === "running") inFlight.set(j.recipe, j);
     }
     clear(slot);
     if (!data || !data.length) {
@@ -6312,7 +6344,7 @@
         h("td", null, c.type || "--"),
         h("td", { class: "muted" }, c.version || "--"),
         h("td", { class: "desc", title: c.description || "" }, c.description || ""),
-        driftCell(c),
+        h("td", null, driftLabel(c, inFlight.get(c.name))),
         h(
           "td",
           { class: "muted", title: c.last_build ? c.last_build.published_at : "" },
@@ -6374,13 +6406,7 @@
           metaRow("version", d.version || "--"),
           metaRow("description", d.description || "--"),
           metaRow("descriptor sha256", d.composition_sha256 || "--"),
-          metaRow(
-            "state",
-            (DRIFT_LABEL[d.drift] || [null, d.drift || "--"])[1] +
-              (d.drift === "held-off" && d.hold_off_remaining_secs != null
-                ? ` (${fmtDuration(d.hold_off_remaining_secs)} remaining)`
-                : ""),
-          ),
+          metaRow("state", driftLabel(d, null)),
         ),
       ),
     );
