@@ -59,8 +59,14 @@ pub fn create(dir: &Path) -> io::Result<Vec<u8>> {
     let mut entries: Vec<(String, Content)> = Vec::new();
     for name in TOP_LEVEL_FILES {
         let p = dir.join(name);
-        if p.is_file() {
-            entries.push(((*name).to_string(), Content::File { src: p, exec: false }));
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.file_type().is_symlink() => return Err(recipe_symlink(&p)),
+            Ok(m) if m.is_file() => {
+                entries.push(((*name).to_string(), Content::File { src: p, exec: false }));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
     let patches = dir.join(PATCHES_DIR);
@@ -305,9 +311,11 @@ fn collect_files(
                     target: std::fs::read_link(&child)?,
                 },
             ));
-        } else if child.is_dir() {
+        } else if meta.file_type().is_symlink() {
+            return Err(recipe_symlink(&child));
+        } else if meta.is_dir() {
             collect_files(&child, &arc, keep_metadata, entries)?;
-        } else if child.is_file() {
+        } else if meta.is_file() {
             entries.push((
                 arc,
                 Content::File {
@@ -318,6 +326,14 @@ fn collect_files(
         }
     }
     Ok(())
+}
+
+// Recipe files are bundled flat, so a followed link could loop or read outside the tree.
+fn recipe_symlink(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{}: symlink in the recipe's own files", path.display()),
+    )
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -544,6 +560,27 @@ mod tests {
         // Same recipe.toml bytes plus an unrelated directory: nothing to add.
         write(e.path(), "source/stray.txt", b"not declared\n");
         assert_eq!(address(e.path()).unwrap(), bare);
+    }
+
+    #[test]
+    fn a_symlink_among_the_recipe_files_is_an_error() {
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "secret", b"s");
+        let secret = outside.path().join("secret");
+        let cases: [&dyn Fn(&Path); 3] = [
+            &|d| std::os::unix::fs::symlink(".", d.join("patches/loop")).unwrap(),
+            &|d| std::os::unix::fs::symlink(&secret, d.join("patches/x.patch")).unwrap(),
+            &|d| {
+                std::fs::rename(d.join("recipe.toml"), d.join("real.toml")).unwrap();
+                std::os::unix::fs::symlink("real.toml", d.join("recipe.toml")).unwrap();
+            },
+        ];
+        for add in cases {
+            let d = tempfile::tempdir().unwrap();
+            sample(d.path());
+            add(d.path());
+            assert_eq!(create(d.path()).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
     }
 
     #[test]
