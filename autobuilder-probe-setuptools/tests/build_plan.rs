@@ -56,6 +56,7 @@ fn build_phase_runs_setup_py_build() {
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/python3"));
     assert_eq!(cmd.args, vec!["setup.py".to_string(), "build".to_string()]);
+    assert_eq!(cmd.cwd, None);
 }
 
 #[test]
@@ -66,11 +67,25 @@ fn install_phase_runs_setup_py_install_with_fhs_prefix() {
         _ => unreachable!(),
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/python3"));
-    assert_eq!(cmd.args[0], "setup.py");
-    assert_eq!(cmd.args[1], "install");
-    assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
-    assert!(cmd.args.iter().any(|a| a == "--root=/staging"));
-    assert!(cmd.args.iter().any(|a| a == "--single-version-externally-managed"));
+    assert_eq!(
+        cmd.args,
+        [
+            "setup.py",
+            "install",
+            "--prefix=/usr",
+            "--root=/staging",
+            "--single-version-externally-managed",
+        ]
+    );
+    assert_eq!(cmd.cwd, None);
+}
+
+#[test]
+fn plan_source_tree_follows_the_argument() {
+    for tree in ["/src/foo", "/elsewhere/bar"] {
+        let p = probe().build_plan(&PathBuf::from(tree), &env());
+        assert_eq!(p.source_tree, PathBuf::from(tree));
+    }
 }
 
 #[test]
