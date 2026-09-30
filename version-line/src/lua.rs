@@ -39,12 +39,19 @@ pub fn validate(src: &str) -> Result<(), String> {
         return Err("lua snippet is empty".into());
     }
     let mut sb = sandbox()?;
-    let probe = format!("local __f = function(v)\n{src}\nend\n");
-    match sb.run(&probe) {
-        Ok(()) => Ok(()),
-        Err(pkg_lua::Error::Syntax) => Err(format!("not valid Lua: {src:?}")),
-        Err(e) => Err(format!("lua snippet failed to compile: {e:?}")),
+    // The chunk-level copy ends at EOF, so a stray `end` cannot close the wrapper early.
+    for probe in [wrap(src), format!("do return end\n{src}\n")] {
+        match sb.run(&probe) {
+            Ok(()) => {}
+            Err(pkg_lua::Error::Syntax) => return Err(format!("not valid Lua: {src:?}")),
+            Err(e) => return Err(format!("lua snippet failed to compile: {e:?}")),
+        }
     }
+    Ok(())
+}
+
+fn wrap(src: &str) -> String {
+    format!("local __f = function()\n{src}\nend\n")
 }
 
 /// Evaluate `src` as a predicate over the version parsed from `raw`.
@@ -61,8 +68,9 @@ pub fn eval_predicate(src: &str, raw: &str) -> Result<bool, String> {
         .map_err(|e| format!("lua sandbox: {e:?}"))?;
     }
     let program = format!(
-        "{}local __f = function()\n{src}\nend\n__result(__f() and 1 or 0)\n",
-        build_v(raw)
+        "{}{}__result(__f() and 1 or 0)\n",
+        build_v(raw),
+        wrap(src)
     );
     run(&mut sb, &program)?;
     out.borrow_mut()
@@ -89,8 +97,9 @@ pub fn eval_transform(src: &str, input: &str) -> Result<String, String> {
         .map_err(|e| format!("lua sandbox: {e:?}"))?;
     }
     let program = format!(
-        "{}local __f = function()\n{src}\nend\n__result(tostring(__f()))\n",
-        build_v(input)
+        "{}{}__result(tostring(__f()))\n",
+        build_v(input),
+        wrap(src)
     );
     run(&mut sb, &program)?;
     out.borrow_mut()
@@ -132,8 +141,9 @@ pub fn eval_line(src: &str, raw: &str) -> Result<Vec<LineAtom>, String> {
         .map_err(|e| format!("lua sandbox: {e:?}"))?;
     }
     let program = format!(
-        "{}local __f = function()\n{src}\nend\n__result(__f())\n",
-        build_v(raw)
+        "{}{}__result(__f())\n",
+        build_v(raw),
+        wrap(src)
     );
     run(&mut sb, &program)?;
     let mut atoms = out
@@ -293,6 +303,13 @@ mod tests {
         assert!(validate("return v.major ==").is_err());
         assert!(validate("").is_err());
         assert!(validate("return v.major == 3").is_ok());
+    }
+
+    #[test]
+    fn validate_refuses_a_snippet_that_closes_the_wrapper() {
+        assert!(validate("return 1 end local x = function()").is_err());
+        assert!(validate("return ...").is_err());
+        assert!(validate("local x = 1 -- trailing comment").is_ok());
     }
 
     #[test]
