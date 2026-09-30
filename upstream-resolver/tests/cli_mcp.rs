@@ -55,3 +55,36 @@ fn mcp_binary_version_subcommand() {
     let s = String::from_utf8(out.stdout).unwrap();
     assert!(s.starts_with("upstream-resolver-mcp "));
 }
+
+fn run_mcp(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_upstream-resolver-mcp"))
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn mcp_binary_help_and_bad_args() {
+    let out = run_mcp(&[]);
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stderr).unwrap().contains("usage:"));
+
+    let out = run_mcp(&["bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("unknown subcommand"));
+
+    let out = run_mcp(&["serve", "--bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn mcp_binary_refuses_a_malformed_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = deploy_env::Layout::under(tmp.path()).config_file("upstream-resolver.toml");
+    std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    std::fs::write(&cfg, "this = [ not valid").unwrap();
+    let out = run_mcp(&["serve", "--root", tmp.path().to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("config:"));
+}

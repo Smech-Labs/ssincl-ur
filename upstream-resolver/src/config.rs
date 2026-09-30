@@ -139,6 +139,43 @@ mod tests {
     }
 
     #[test]
+    fn zero_byte_caps_rejected_by_name() {
+        for (cfg, field) in [
+            (
+                Config {
+                    max_sidecar_bytes: 0,
+                    ..Config::default()
+                },
+                "max_sidecar_bytes",
+            ),
+            (
+                Config {
+                    max_key_bytes: 0,
+                    ..Config::default()
+                },
+                "max_key_bytes",
+            ),
+        ] {
+            match cfg.validate().unwrap_err() {
+                Error::ConfigInvalid { field: f, .. } => assert_eq!(f, field),
+                other => panic!("expected ConfigInvalid, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn read_rejects_an_invalid_value_and_a_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("upstream-resolver.toml");
+        std::fs::write(&p, "max_key_bytes = 0\n").unwrap();
+        assert!(matches!(
+            Config::read(&p).unwrap_err(),
+            Error::ConfigInvalid { field: "max_key_bytes", .. }
+        ));
+        assert!(Config::read(&tmp.path().join("nope.toml")).is_err());
+    }
+
+    #[test]
     fn round_trips_through_toml() {
         let cfg = Config::default();
         let s = toml::to_string(&cfg).unwrap();

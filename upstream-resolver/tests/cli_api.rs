@@ -145,3 +145,70 @@ fn key_lookup_persist_needs_curator() {
     );
     assert_eq!(status, 403);
 }
+
+fn run_api(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_upstream-resolver-api"))
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn serve_under(dir: &std::path::Path) -> (Option<i32>, String) {
+    let out = run_api(&["serve", "--root", dir.to_str().unwrap()]);
+    (out.status.code(), String::from_utf8(out.stderr).unwrap())
+}
+
+#[test]
+fn serve_without_a_verification_key_refuses_to_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (code, err) = serve_under(tmp.path());
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.starts_with("upstream-resolver-api serve: "), "{err}");
+    let socket = deploy_env::Layout::under(tmp.path()).socket("upstream-resolver-api");
+    assert!(!socket.exists());
+}
+
+#[test]
+fn serve_with_a_malformed_verification_key_refuses_to_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = deploy_env::Layout::under(tmp.path());
+    std::fs::create_dir_all(layout.keys()).unwrap();
+    std::fs::write(layout.key_file("auth-dev.pub.hex"), "not-hex").unwrap();
+    let (code, err) = serve_under(tmp.path());
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.starts_with("upstream-resolver-api serve: "), "{err}");
+}
+
+#[test]
+fn serve_with_a_malformed_config_refuses_to_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = deploy_env::Layout::under(tmp.path());
+    std::fs::create_dir_all(layout.keys()).unwrap();
+    std::fs::write(layout.key_file("auth-dev.pub.hex"), verify_key_hex()).unwrap();
+    let cfg = layout.config_file("upstream-resolver.toml");
+    std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    std::fs::write(&cfg, "http_timeout_secs = 0\n").unwrap();
+    let (code, err) = serve_under(tmp.path());
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("config:"), "{err}");
+}
+
+#[test]
+fn api_binary_help_version_and_bad_args() {
+    let out = run_api(&["--help"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stderr).unwrap().contains("usage:"));
+
+    let out = run_api(&["version"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stdout).unwrap().starts_with("upstream-resolver-api "));
+
+    let out = run_api(&["bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("unknown subcommand"));
+
+    let out = run_api(&["serve", "--bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("unknown flag"));
+}
