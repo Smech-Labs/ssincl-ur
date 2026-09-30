@@ -13,7 +13,9 @@
 //!    outside the paths this promotion wrote can be swept in, and the
 //!    operator's own index is never touched.
 //! 2. **We move refs, never the working tree.** There is no checkout,
-//!    no reset, no restore anywhere in this crate. Undoing a commit is
+//!    no restore and no worktree-touching reset anywhere in this crate;
+//!    the one index write is a path-scoped `reset <sha> -- <paths>` that
+//!    settles the committed paths. Undoing a commit is
 //!    [`Repo::undo_ref`], which moves the branch back and leaves every
 //!    file alone; restoring file content is the caller's job, because
 //!    git cannot restore the untracked content a promotion overwrote.
