@@ -50,12 +50,7 @@ pub enum Error {
     #[error("trust root path {0} escapes the catalog trust/ directory")]
     TrustRootOutsideTrustDir(PathBuf),
 
-    // Same tuf_root_path declared by two stage/release repos with
-    // different sha256 values. Pre-fix this silently kept whichever
-    // pair landed last in BTreeMap::collect order; one of the
-    // intended verifications was lost. The catalog declares two
-    // different things about one file -- the on-disk content cannot
-    // satisfy both, so loading must refuse.
+    // One file cannot satisfy two different pinned shas.
     #[error("trust root path {path} declared with conflicting sha256 values: {sha_a} vs {sha_b}")]
     DuplicateTrustRootPath {
         path: PathBuf,

@@ -38,23 +38,7 @@ pub use types::{
 const CATALOG_TOML: &str = "catalog.toml";
 const CATALOG_SIG: &str = "catalog.toml.sig";
 
-/// Load and fully validate a catalog from a local checkout.
-///
-/// Returns either a fully-validated [`Catalog`] or a typed [`Error`].
-/// No partial-`Catalog` state is ever exposed: if any validation rule
-/// fails, the error is returned and nothing in the returned value is
-/// partially populated.
-///
-/// The caller is responsible for:
-///
-/// - fetching the catalog repo to `root` (e.g. `git clone`);
-/// - supplying the `owner_key` it expects (compiled into the
-///   orchestrator binary; flag-supplied for CLI dry-runs);
-/// - supplying `expected_schema` so the parser refuses a catalog
-///   whose schema doesn't match what this caller knows how to
-///   consume.
-///
-/// This function performs no I/O beyond reading files under `root`.
+/// Load and fully validate a catalog checked out at `root`; reads nothing outside `root`.
 pub fn load(
     root: &Path,
     owner_key: &pkg_sign::PublicKey,
@@ -125,10 +109,7 @@ fn verify_signature(
     Ok(())
 }
 
-// docs/design/catalog.md: tuf_root_path is "a path inside the catalog
-// repo (under trust/)". Enforce that fail-closed before any join so a
-// declared `../../etc/x` or `/etc/x` cannot escape `root` even when its
-// sha happens to match.
+// Lexical gate before any join, so `../x` or `/etc/x` is refused even when its sha matches.
 fn validate_trust_root_path(declared: &str) -> Result<(), Error> {
     use std::path::Component;
     let mut comps = Path::new(declared).components();
@@ -150,11 +131,7 @@ fn load_trust_root(
     expected_sha: &str,
 ) -> Result<TrustRoot, Error> {
     validate_trust_root_path(declared_path)?;
-    // The lexical check above constrains the declared string; fs::read
-    // would then follow symlinks, so `trust/x.json` pointing out of the
-    // tree still got read. Resolve the path and require it to land under
-    // the real trust/ directory, then read the resolved path so nothing
-    // is re-walked between the check and the use.
+    // Canonicalize so a symlink under trust/ cannot escape, and read the resolved path.
     let path = match fs::canonicalize(root.join(declared_path)) {
         Ok(p) => p,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -180,13 +157,7 @@ fn load_trust_root(
             found: actual_sha,
         });
     }
-    // The sha256 pin is the catalog owner's signed statement about these
-    // exact bytes, so it gates first and cheaply; TUF verification is a
-    // second, independent guarantee about their *contents*, and neither
-    // stands in for the other. `previous: None` because the catalog is
-    // where the anchor is declared -- there is no prior root to rotate
-    // from, which is the same call every other consumer makes on first
-    // load.
+    // Independent of the sha pin; previous=None because this is the anchor declaration.
     let root_json = pkg_tuf::verify_root(&bytes, None).map_err(|e| Error::TrustRootInvalid {
         path: declared_path.into(),
         reason: e.to_string(),
