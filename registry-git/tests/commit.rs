@@ -665,3 +665,25 @@ fn a_path_with_a_newline_is_refused() {
         .unwrap_err();
     assert!(matches!(err, registry_git::Error::NewlineInPath(_)), "{err}");
 }
+
+#[test]
+fn a_dash_leading_sha_is_refused_before_it_reaches_git_as_an_option() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let bad = registry_git::Sha::from("--output=pwned");
+    let paths = [Path::new("recipes/zlib")];
+
+    let err = repo.trailers_between(&bad).unwrap_err();
+    assert!(matches!(err, registry_git::Error::BadSha(_)), "{err}");
+    let err = repo.verify_tree(&bad, &paths).unwrap_err();
+    assert!(matches!(err, registry_git::Error::BadSha(_)), "{err}");
+    let head = repo.head().unwrap();
+    let err = repo.undo_ref(&bad, &head, &paths).unwrap_err();
+    assert!(matches!(err, registry_git::Error::BadSha(_)), "{err}");
+    let forged = registry_git::Head { sha: bad.clone(), branch: head.branch.clone() };
+    let err = repo
+        .commit(&paths, &msg("x"), &approver(), &service(), &when(), &forged)
+        .unwrap_err();
+    assert!(matches!(err, registry_git::Error::BadSha(_)), "{err}");
+    assert!(!root.join("pwned").exists());
+}

@@ -223,6 +223,7 @@ impl Repo {
         let (cn, ce) = committer.sanitized("committer")?;
         let message = msg.render()?;
         let paths = self.member_rels(add)?;
+        head.sha.checked()?;
 
         let index = ScratchIndex::new(&self.git_dir)?;
         let env = [index.env()];
@@ -313,6 +314,8 @@ impl Repo {
     /// file-level undo belongs to the caller's own rollback record.
     pub fn undo_ref(&self, from: &Sha, back_to: &Head, paths: &[&Path]) -> Result<(), Error> {
         self.member_rels(paths)?;
+        from.checked()?;
+        back_to.sha.checked()?;
         let run = self.git.try_run(
             &["update-ref", &back_to.ref_name(), back_to.sha.as_str(), from.as_str()],
             &[],
@@ -374,6 +377,7 @@ impl Repo {
     /// promotion is refused before its journal transaction commits.
     pub fn verify_tree(&self, sha: &Sha, rels: &[&Path]) -> Result<(), Error> {
         self.member_rels(rels)?;
+        sha.checked()?;
         let on_disk = self.snapshot(rels)?;
         let mut args = vec![
             "ls-tree".to_string(),
@@ -488,7 +492,7 @@ impl Repo {
     /// at, so recovery reads the handful of commits made since, never
     /// the whole history.
     pub fn trailers_between(&self, from: &Sha) -> Result<Vec<(Sha, TrailerList)>, Error> {
-        let range = format!("{}..HEAD", from.as_str());
+        let range = format!("{}..HEAD", from.checked()?);
         let listed = self.git.try_run(&["rev-list", &range], &[], None)?;
         if !listed.ok {
             return Err(Error::Git {

@@ -45,6 +45,22 @@ impl Sha {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// A full object id: 40 (sha1) or 64 (sha256) hex digits.
+    pub fn parse(s: &str) -> Result<Sha, Error> {
+        if matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(Sha(s.to_string()));
+        }
+        Err(Error::BadSha(s.to_string()))
+    }
+
+    /// A value that reaches git argv as a revision must not parse as an option.
+    pub(crate) fn checked(&self) -> Result<&str, Error> {
+        if !self.0.is_empty() && self.0.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(&self.0);
+        }
+        Err(Error::BadSha(self.0.clone()))
+    }
 }
 
 impl From<&str> for Sha {
@@ -203,6 +219,9 @@ pub enum Error {
     #[error("commit message: {0}")]
     Message(String),
 
+    #[error("{0:?} is not a hex object id")]
+    BadSha(String),
+
     #[error("timestamp {0:?} is not usable as a git date")]
     BadTimestamp(String),
 
@@ -239,6 +258,18 @@ mod tests {
     fn an_ident_that_sanitizes_to_nothing_is_refused() {
         let id = Identity::new("<<>>", "someone@example.org");
         assert!(id.sanitized("author").is_err());
+    }
+
+    #[test]
+    fn a_sha_is_full_length_hex_and_never_an_option() {
+        assert!(Sha::parse(&"a".repeat(40)).is_ok());
+        assert!(Sha::parse(&"0".repeat(64)).is_ok());
+        for bad in ["-x", "", "abc123", "--output=/tmp/x", &"g".repeat(40)] {
+            assert!(Sha::parse(bad).is_err(), "{bad}");
+        }
+        assert!(Sha::from("-x").checked().is_err());
+        assert!(Sha::from("").checked().is_err());
+        assert!(Sha::from("abc123").checked().is_ok());
     }
 
     #[test]
