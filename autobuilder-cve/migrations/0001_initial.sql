@@ -19,9 +19,8 @@
 -- enums are enforced in Rust, not via CHECK, so new variants land in a
 -- migration without ALTER-TABLE acrobatics on sqlite.
 
-PRAGMA foreign_keys = ON;
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
+-- Connection PRAGMAs (foreign_keys, WAL, synchronous) are set per
+-- connection by open_or_init; migrations run inside a transaction.
 
 CREATE TABLE IF NOT EXISTS schema_version (
     version    INTEGER PRIMARY KEY,

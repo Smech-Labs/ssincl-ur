@@ -55,23 +55,29 @@ pub fn open_in_memory() -> Result<Connection, Error> {
 }
 
 fn apply_migrations(conn: &Connection) -> Result<(), Error> {
+    // Connection-scoped settings; 0001 setting them only reached the connection that ran it.
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS schema_version (
+        "PRAGMA foreign_keys = ON;
+         PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         CREATE TABLE IF NOT EXISTS schema_version (
              version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
     )?;
-    let applied: i64 = conn
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let applied: i64 = tx
         .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |r| {
             r.get(0)
         })?;
     for (ver, sql) in MIGRATIONS {
         if *ver > applied {
-            conn.execute_batch(sql)?;
-            conn.execute(
+            tx.execute_batch(sql)?;
+            tx.execute(
                 &format!("INSERT INTO schema_version (version, applied_at) VALUES (?1, {NOW})"),
                 params![ver],
             )?;
         }
     }
+    tx.commit()?;
     Ok(())
 }
 

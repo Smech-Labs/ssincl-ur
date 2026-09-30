@@ -939,3 +939,53 @@ fn rejected_survives_concurrent_scans_and_decides() {
     let after_reject = g.verdicts.iter().skip_while(|v| v.status != CveStatus::Rejected).count();
     assert_eq!(after_reject, 1, "no verdict may follow Rejected");
 }
+
+fn v1_only_journal(path: &std::path::Path) {
+    let c = Connection::open(path).unwrap();
+    c.execute_batch(include_str!("../migrations/0001_initial.sql")).unwrap();
+    c.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (1, '2026-06-15T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
+fn concurrent_open_of_an_old_journal_migrates_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.sqlite");
+    v1_only_journal(&path);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4).map(|_| s.spawn(|| open_or_init(&path).map(drop))).collect();
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+    });
+    let conn = open_or_init(&path).unwrap();
+    let versions: Vec<i64> = conn
+        .prepare("SELECT version FROM schema_version ORDER BY version")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(versions, [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn every_connection_enforces_foreign_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.sqlite");
+    drop(open_or_init(&path).unwrap());
+    let conn = open_or_init(&path).unwrap();
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 1);
+    let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+    assert_eq!(mode, "wal");
+    let orphan = conn.execute(
+        "INSERT INTO cve_verdicts (id, group_id, status, rationale, decided_by, decided_at)
+         VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'nope', 'Waived', 'x', 'alice', 'now')",
+        [],
+    );
+    assert!(orphan.is_err(), "verdict for a missing group must be refused");
+}
