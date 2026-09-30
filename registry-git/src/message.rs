@@ -45,13 +45,7 @@ impl Message {
         }
     }
 
-    /// Render to the bytes handed to `commit-tree`.
-    ///
-    /// Values are folded to a single line before they are written. A
-    /// trailer value is operator-supplied text (a decision note), and a
-    /// newline inside one would otherwise let it forge further trailers
-    /// -- `parse_trailers` would read them back as if this crate had
-    /// written them.
+    /// Values are folded to one line so a newline in a decision note cannot forge trailers.
     pub fn render(&self) -> Result<String, Error> {
         let subject = fold(&self.subject);
         if subject.is_empty() {

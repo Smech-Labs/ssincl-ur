@@ -161,7 +161,7 @@ pub(crate) struct ScratchIndex {
 }
 
 impl ScratchIndex {
-    pub(crate) fn new(git_dir: &Path) -> Result<Self, Error> {
+    pub(crate) fn new(git_dir: &Path) -> Self {
         let unique = format!(
             "registry-git-{}-{}.index",
             std::process::id(),
@@ -170,11 +170,9 @@ impl ScratchIndex {
                 .map(|d| d.as_nanos())
                 .unwrap_or_default()
         );
-        let path = git_dir.join(unique);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(Error::io("create git dir", parent))?;
+        Self {
+            path: git_dir.join(unique),
         }
-        Ok(Self { path })
     }
 
     pub(crate) fn env(&self) -> (&'static str, OsString) {

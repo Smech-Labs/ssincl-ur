@@ -35,7 +35,7 @@ mod plumbing;
 mod repo;
 
 pub use message::{Message, parse_trailers};
-pub use repo::{FileEntry, Head, Repo};
+pub use repo::{Head, Repo};
 
 /// A commit or tree object id, as git printed it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -141,7 +141,7 @@ impl Timestamp {
         Ok(Self(s))
     }
 
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }

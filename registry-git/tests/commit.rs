@@ -551,7 +551,6 @@ fn head_reports_the_branch_the_promotion_will_move() {
     let head = repo.head().unwrap();
     assert_eq!(head.branch, "main");
     assert_eq!(head.sha.to_string(), git(&root, &["rev-parse", "HEAD"]));
-    assert_eq!(repo.work_root(), root.canonicalize().unwrap());
 }
 
 #[cfg(unix)]

@@ -1,7 +1,7 @@
 //! The registry's git tree: what may be committed into it, how, and
 //! how to take it back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
@@ -25,13 +25,13 @@ impl Head {
 /// One file as it exists in the working tree, in the form a git tree
 /// stores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileEntry {
+pub(crate) struct FileEntry {
     /// Path relative to the repository root.
-    pub rel: PathBuf,
-    pub mode: &'static str,
+    pub(crate) rel: PathBuf,
+    pub(crate) mode: &'static str,
     /// File content, or for a symlink its target -- which is what git
     /// stores in the blob.
-    pub bytes: Vec<u8>,
+    pub(crate) bytes: Vec<u8>,
 }
 
 type TrailerList = Vec<(String, String)>;
@@ -95,10 +95,6 @@ impl Repo {
             prefix,
             registry_root,
         }))
-    }
-
-    pub fn work_root(&self) -> &Path {
-        &self.work_root
     }
 
     /// A registry-root-relative path, as a repository-root-relative one.
@@ -225,7 +221,7 @@ impl Repo {
         let paths = self.member_rels(add)?;
         head.sha.checked()?;
 
-        let index = ScratchIndex::new(&self.git_dir)?;
+        let index = ScratchIndex::new(&self.git_dir);
         let env = [index.env()];
 
         self.git.run(&["read-tree", head.sha.as_str()], &env, None)?;
@@ -284,20 +280,7 @@ impl Repo {
         }
     }
 
-    /// Point the repository's own index at what the commit says, for
-    /// these paths only.
-    ///
-    /// The commit was built in a private index, so without this the
-    /// real one still describes the previous commit: `git status` would
-    /// report every file the promotion added as deleted-from-the-index,
-    /// with the working-tree copies alongside as untracked. Nothing
-    /// would be lost, but the operator's next `git status` would be a
-    /// wall of noise about work that landed correctly.
-    ///
-    /// `reset <sha> -- <paths>` sets index entries from a commit and
-    /// touches no file. It is path-scoped to what this promotion wrote,
-    /// where preflight already established the operator had nothing
-    /// staged, so it cannot discard their work.
+    /// Without this the real index still describes the previous commit; path-scoped, it touches no file.
     fn sync_index(&self, sha: &Sha, paths: &[&Path]) -> Result<(), Error> {
         let mut args = vec!["reset".to_string(), "-q".to_string(), sha.as_str().to_string(), "--".to_string()];
         args.extend(self.member_rels(paths)?);
@@ -356,7 +339,7 @@ impl Repo {
     /// Empty directories are absent, because git has no way to record
     /// one; `verify_tree` compares against this, so an empty
     /// `patches/` directory in a recipe is not a divergence.
-    pub fn snapshot(&self, rels: &[&Path]) -> Result<Vec<FileEntry>, Error> {
+    pub(crate) fn snapshot(&self, rels: &[&Path]) -> Result<Vec<FileEntry>, Error> {
         let mut out = Vec::new();
         for rel in rels {
             let repo_rel = self.repo_rel(rel)?;
@@ -368,13 +351,7 @@ impl Repo {
     }
 
     /// Assert that what `sha` records under `rels` is exactly what the
-    /// working tree holds there.
-    ///
-    /// This is the check that replaces guessing at the ways a
-    /// repository can rewrite content on its way into a commit: a
-    /// `.gitattributes` filter, eol conversion, a pathspec that missed
-    /// a file, a mode that did not survive. Whatever the cause, the
-    /// promotion is refused before its journal transaction commits.
+    /// working tree holds there, whatever rewrote it on the way in.
     pub fn verify_tree(&self, sha: &Sha, rels: &[&Path]) -> Result<(), Error> {
         self.member_rels(rels)?;
         sha.checked()?;
@@ -391,7 +368,7 @@ impl Repo {
         let listed = self.git.run(&argv, &[], None)?;
         let in_tree = parse_ls_tree_z(&listed.stdout);
 
-        let disk_paths: Vec<String> = on_disk.iter().map(|e| path_str(&e.rel)).collect();
+        let disk_paths: BTreeSet<String> = on_disk.iter().map(|e| path_str(&e.rel)).collect();
         for path in in_tree.keys() {
             if !disk_paths.contains(path) {
                 return Err(Error::Verify {
@@ -402,6 +379,7 @@ impl Repo {
             }
         }
 
+        let disk_paths: Vec<String> = disk_paths.into_iter().collect();
         let blobs = self.read_blobs(sha, &disk_paths)?;
         for entry in &on_disk {
             let path = path_str(&entry.rel);
