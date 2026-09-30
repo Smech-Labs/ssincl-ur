@@ -1,10 +1,7 @@
 //! compose-slice behavior tests.
 //!
-//! erofs-dependent tests skip cleanly (early return) when
-//! `mkfs.erofs` is absent, so a checkout without erofs-utils still
-//! goes green -- fixture-less CI stays green. erofs-utils is a declared build dependency of
-//! this backend (spec References); where it is present these tests
-//! exercise the real image path.
+//! erofs-dependent tests skip when `mkfs.erofs` is absent, unless
+//! REQUIRE_MKFS_EROFS=1 (set it in CI) turns the skip into a failure.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
@@ -24,11 +21,11 @@ use pkg_resolve::{Closure, Selected};
 use sha2::{Digest, Sha256};
 
 fn mkfs_available() -> bool {
-    Command::new("mkfs.erofs")
-        .arg("--help")
-        .output()
-        .map(|_| true)
-        .unwrap_or(false)
+    let found = Command::new("mkfs.erofs").arg("--help").output().is_ok();
+    if !found && std::env::var_os("REQUIRE_MKFS_EROFS").is_some_and(|v| v == "1") {
+        panic!("REQUIRE_MKFS_EROFS=1 but mkfs.erofs is not on PATH");
+    }
+    found
 }
 
 #[derive(Default)]
@@ -237,46 +234,35 @@ fn build_erofs_is_byte_identical_across_runs() {
 
 #[test]
 fn additive_slice_conflicting_with_base_is_rejected_before_image_build() {
+    let t = tempfile::tempdir().unwrap();
+    let add_stage = t.path().join("add");
+    std::fs::create_dir_all(add_stage.join("usr/bin")).unwrap();
+    std::fs::write(add_stage.join("usr/bin/a"), b"different").unwrap();
+
+    let msg = additive_finalize_err(&add_stage, &base_owning(&["usr/bin/a", "usr/lib/b.so"]));
+    assert!(
+        msg.contains("conflicts with base") && msg.contains("usr/bin/a"),
+        "expected additive-conflict on usr/bin/a, got: {msg}"
+    );
+    assert!(!t.path().join("add.erofs").exists());
+}
+
+#[test]
+fn additive_slice_disjoint_from_a_built_base_composes() {
     if !mkfs_available() {
         eprintln!("skip: mkfs.erofs not present");
         return;
     }
     let t = tempfile::tempdir().unwrap();
-
-    // Base owns usr/bin/a.
     let base_stage = t.path().join("base");
     stage_fixed(&base_stage);
-    let base_out = t.path().join("base.erofs");
-    let base_manifest = build_erofs(&base_stage, &base_out).unwrap();
+    let base_manifest = build_erofs(&base_stage, &t.path().join("base.erofs")).unwrap();
 
-    // Additive stages a tree that also contains usr/bin/a -> conflict.
-    let add_stage = t.path().join("add");
-    std::fs::create_dir_all(add_stage.join("usr/bin")).unwrap();
-    std::fs::write(add_stage.join("usr/bin/a"), b"different").unwrap();
-
-    let repo = RepoIndex::new();
-    let store = MapStore::default();
-    let composer = open(
-        &add_stage,
-        SliceMode::Additive {
-            base: SliceRef::from_manifest(&base_manifest),
-        },
-        &repo,
-        &store,
-    )
-    .unwrap();
-
-    let err = composer.finalize().expect_err("overlap must be rejected");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("conflicts with base") && msg.contains("usr/bin/a"),
-        "expected additive-conflict on usr/bin/a, got: {msg}"
-    );
-
-    // Non-overlapping additive succeeds.
     let add2 = t.path().join("add2");
     std::fs::create_dir_all(add2.join("usr/share")).unwrap();
     std::fs::write(add2.join("usr/share/new.dat"), b"fresh").unwrap();
+    let repo = RepoIndex::new();
+    let store = MapStore::default();
     let c2 = open(
         &add2,
         SliceMode::Additive {
