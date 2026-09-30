@@ -38,6 +38,8 @@ struct Entry<'a> {
 /// `PT_INTERP`: the program header that names a dynamic loader.
 const PT_INTERP: u32 = 3;
 
+const EM_X86_64: usize = 0x3e;
+
 /// Whether the ELF at `path` asks for a dynamic loader, which an initramfs
 /// holding nothing but `/init` does not have. Anything that is not a
 /// little-endian ELF64 is refused outright: a script needs a shell the
@@ -49,11 +51,15 @@ pub(crate) fn interpreter(path: &Path) -> Result<bool, Error> {
         return Err(not_elf());
     }
     let u16_at = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
-    let phoff = u64::from_le_bytes(b[0x20..0x28].try_into().map_err(|_| not_elf())?) as usize;
+    if u16_at(0x12) != EM_X86_64 {
+        return Err(not_elf());
+    }
+    let phoff = u64::from_le_bytes(b[0x20..0x28].try_into().map_err(|_| not_elf())?);
+    let phoff = usize::try_from(phoff).map_err(|_| not_elf())?;
     let (entsize, count) = (u16_at(0x36), u16_at(0x38));
     for i in 0..count {
-        let at = phoff + i * entsize;
-        let Some(p_type) = b.get(at..at + 4) else {
+        let at = i.checked_mul(entsize).and_then(|o| o.checked_add(phoff));
+        let Some(p_type) = at.and_then(|at| b.get(at..at.checked_add(4)?)) else {
             return Err(not_elf());
         };
         if u32::from_le_bytes(p_type.try_into().map_err(|_| not_elf())?) == PT_INTERP {
@@ -156,6 +162,7 @@ mod tests {
         b[..4].copy_from_slice(b"\x7fELF");
         b[4] = 2;
         b[5] = 1;
+        b[0x12] = 0x3e;
         b[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
         b[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
         b[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes());
@@ -187,6 +194,24 @@ mod tests {
         let mut short = elf_with(1);
         short[0x38..0x3a].copy_from_slice(&9u16.to_le_bytes());
         assert!(interp_of(&short).is_err(), "program headers past the end");
+    }
+
+    #[test]
+    fn a_hostile_program_header_offset_is_refused_without_a_panic() {
+        let mut far = elf_with(PT_INTERP);
+        far[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(interp_of(&far).is_err());
+        let mut wide = elf_with(PT_INTERP);
+        wide[0x20..0x28].copy_from_slice(&(u64::MAX - 8).to_le_bytes());
+        wide[0x38..0x3a].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(interp_of(&wide).is_err());
+    }
+
+    #[test]
+    fn an_elf_for_another_machine_is_not_an_init() {
+        let mut arm = elf_with(PT_INTERP);
+        arm[0x12] = 0xb7;
+        assert!(matches!(interp_of(&arm), Err(Error::Layout(m)) if m.contains("not an x86-64 ELF")));
     }
 
     #[test]

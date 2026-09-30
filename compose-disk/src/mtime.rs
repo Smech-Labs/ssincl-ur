@@ -37,14 +37,19 @@ pub const FAT_EPOCH_SECS: u64 = 315_619_200;
 pub fn pin_mtimes(dir: &Path, secs: u64) -> Result<(), Error> {
     let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
     let times = std::fs::FileTimes::new().set_accessed(when).set_modified(when);
-    if dir.is_dir() {
+    let kind = std::fs::symlink_metadata(dir).map_err(|e| Error::io(dir, e))?.file_type();
+    // A symlink may point out of the tree, at the host; an in-tree target is
+    // pinned on its own visit.
+    if kind.is_symlink() {
+        return Ok(());
+    }
+    if kind.is_dir() {
         for e in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
             pin_mtimes(&e.map_err(|e| Error::io(dir, e))?.path(), secs)?;
         }
     }
     // Directories are opened read-only and still take futimens, so one arm
-    // covers both. A symlink is followed deliberately: its target is in the
-    // tree and gets pinned on its own visit.
+    // covers both.
     std::fs::File::open(dir)
         .and_then(|f| f.set_times(times))
         .map_err(|e| Error::io(dir, e))
@@ -92,6 +97,25 @@ mod tests {
     fn the_fat_epoch_clears_the_1980_floor() {
         assert!(FAT_EPOCH_SECS > 315_532_800, "1980-01-01 UTC is the floor");
         assert!(ROOT_EPOCH_SECS < 315_532_800, "the root epoch is below it");
+    }
+
+    #[test]
+    fn symlinks_out_of_the_tree_and_loops_are_not_followed() {
+        let t = tempfile::tempdir().unwrap();
+        let (tree, outside) = (t.path().join("tree"), t.path().join("outside"));
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("f"), b"f").unwrap();
+        let before = secs_of(&outside.join("f"));
+        std::os::unix::fs::symlink(&outside, tree.join("dir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("f"), tree.join("file")).unwrap();
+        std::os::unix::fs::symlink(&tree, tree.join("loop")).unwrap();
+
+        pin_mtimes(&tree, FAT_EPOCH_SECS).unwrap();
+
+        assert_eq!(secs_of(&tree), FAT_EPOCH_SECS);
+        assert_eq!(secs_of(&outside.join("f")), before);
+        assert_ne!(secs_of(&outside), FAT_EPOCH_SECS);
     }
 
     #[test]
