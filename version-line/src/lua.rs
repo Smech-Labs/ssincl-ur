@@ -273,6 +273,20 @@ mod tests {
     }
 
     #[test]
+    fn lua_string_escapes_every_metacharacter() {
+        assert_eq!(lua_string("plain"), "\"plain\"");
+        assert_eq!(lua_string("a\"b\\c\nd\re"), "\"a\\\"b\\\\c\\nd\\re\"");
+    }
+
+    #[test]
+    fn raw_tag_round_trips_through_v_raw() {
+        for tag in ["a\"b", "x\\y", "a\nb", "a\rb", "1.2\"] = 1 --", "1\"; __result('pwned') --"] {
+            assert_eq!(eval_transform("return v.raw", tag).unwrap(), tag);
+        }
+        assert!(!eval_predicate("return false", "1\"; __result(1) --").unwrap());
+    }
+
+    #[test]
     fn runtime_error_surfaces_not_silent() {
         assert!(eval_predicate("return v.nope.deeper", "1.2.3").is_err());
     }
