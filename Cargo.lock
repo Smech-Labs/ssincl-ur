@@ -310,6 +310,7 @@ name = "autobuilder-license"
 version = "0.0.0"
 dependencies = [
  "askalono",
+ "proptest",
  "spdx",
  "tempfile",
  "thiserror 2.0.18",
