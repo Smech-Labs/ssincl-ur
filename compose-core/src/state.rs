@@ -22,9 +22,8 @@
 
 use std::path::Path;
 
-use pkg_format::Manifest;
-
-use crate::{Closure, Error, RepoIndex, Roots, Selected};
+use crate::verify::{install_side, repo_manifest};
+use crate::{Closure, Error, RepoIndex, Roots};
 
 /// Where the guest's own `pkg` looks for its package database.
 ///
@@ -56,9 +55,9 @@ pub fn record_installed(staging: &Path, closure: &Closure, repo: &RepoIndex) -> 
     };
     let mut state = pkg_state::open(&root).map_err(state_err)?;
     let mut txn = state.begin_transaction().map_err(state_err)?;
-    for sel in installed_set(closure) {
+    for sel in install_side(closure) {
         let manifest =
-            manifest_for(repo, sel).ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
+            repo_manifest(repo, sel).ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
         txn.add(manifest.clone()).map_err(state_err)?;
     }
     txn.commit().map_err(state_err)
@@ -96,23 +95,6 @@ pub fn record_roots(staging: &Path, roots: &Roots) -> Result<(), Error> {
         .map_err(state_err)
 }
 
-/// The install set plus the new side of each upgrade -- exactly what
-/// `extract_closure` puts on disk, so the record and the files cannot disagree.
-fn installed_set(closure: &Closure) -> impl Iterator<Item = &Selected> {
-    closure
-        .install
-        .iter()
-        .chain(closure.upgrade.iter().map(|(_, new)| new))
-}
-
-/// The manifest the resolver picked, matched by version. The index holds every
-/// candidate for an id; a [`Selected`] names which one.
-fn manifest_for<'a>(repo: &'a RepoIndex, sel: &Selected) -> Option<&'a Manifest> {
-    repo.candidates(&sel.id)
-        .iter()
-        .find(|m| m.package.version == sel.version)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,36 +104,6 @@ mod tests {
     #[test]
     fn the_state_dir_is_where_the_client_looks() {
         assert_eq!(STATE_DIR, "var/lib/pkg");
-    }
-
-    #[test]
-    fn the_installed_set_is_installs_plus_the_new_side_of_upgrades() {
-        let closure = Closure {
-            install: vec![sel("a", "1")],
-            remove: vec![sel("gone", "1")],
-            upgrade: vec![(sel("b", "1"), sel("b", "2"))],
-        };
-        let got: Vec<String> = installed_set(&closure)
-            .map(|s| format!("{}-{}", s.id.name, s.version))
-            .collect();
-        assert_eq!(got, vec!["a-1".to_string(), "b-2".to_string()]);
-    }
-
-    /// The removed set and the OLD side of an upgrade are what a wrong
-    /// implementation would sweep in; both would put a package in the database
-    /// that is not on disk.
-    #[test]
-    fn the_installed_set_excludes_removals_and_superseded_versions() {
-        let closure = Closure {
-            install: vec![],
-            remove: vec![sel("gone", "1")],
-            upgrade: vec![(sel("b", "1"), sel("b", "2"))],
-        };
-        let names: Vec<String> = installed_set(&closure)
-            .map(|s| format!("{}-{}", s.id.name, s.version))
-            .collect();
-        assert!(!names.contains(&"gone-1".to_string()), "{names:?}");
-        assert!(!names.contains(&"b-1".to_string()), "{names:?}");
     }
 
     /// Read back through pkg-state, the same reader the guest's `pkg` uses, so
@@ -178,9 +130,5 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         record_roots(d.path(), &Roots::default()).unwrap();
         assert!(!d.path().join(STATE_DIR).exists());
-    }
-
-    fn sel(name: &str, version: &str) -> Selected {
-        Selected::new(pkg_resolve::PackageId::new(name, "bin"), version, 1, "")
     }
 }

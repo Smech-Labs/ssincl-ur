@@ -484,6 +484,21 @@ fn error_backend_carries_source() {
     assert!(rendered.contains("backend error"));
 }
 
+#[test]
+fn the_selected_release_is_verified_not_a_same_version_sibling() {
+    let (pk, sk) = pkg_sign::generate();
+    let (_, other_sk) = untrusted_keypair();
+    let mut repo = RepoIndex::new();
+    let first = sample_manifest("hello", "1.0.0");
+    let mut second = sample_manifest("hello", "1.0.0");
+    second.package.release = 2;
+    second.payload.sha256 = "22".repeat(32);
+    signed_into_existing_repo(&mut repo, &other_sk, first);
+    let (sel, ()) = signed_into_existing_repo(&mut repo, &sk, second);
+    compose(FakeComposer::ok(), install_closure(sel), TriggerMode::Prebake, &repo, &[pk])
+        .expect("the selected candidate is signed by a trusted key");
+}
+
 fn signed_into_existing_repo(
     repo: &mut RepoIndex,
     sk: &PrivateKey,

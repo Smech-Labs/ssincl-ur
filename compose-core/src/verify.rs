@@ -42,7 +42,7 @@ pub(crate) fn verify_install_side(
     Ok(())
 }
 
-fn install_side(closure: &pkg_resolve::Closure) -> impl Iterator<Item = &Selected> {
+pub(crate) fn install_side(closure: &pkg_resolve::Closure) -> impl Iterator<Item = &Selected> {
     closure
         .install
         .iter()
@@ -78,7 +78,43 @@ fn decode_trusted_key(
 }
 
 pub(crate) fn repo_manifest<'a>(repo: &'a RepoIndex, sel: &Selected) -> Option<&'a Manifest> {
-    repo.candidates(&sel.id)
-        .iter()
-        .find(|m| m.package.version == sel.version)
+    repo.exact(sel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pkg_resolve::Closure;
+
+    fn names(closure: &Closure) -> Vec<String> {
+        install_side(closure)
+            .map(|s| format!("{}-{}", s.id.name, s.version))
+            .collect()
+    }
+
+    #[test]
+    fn the_install_side_is_installs_plus_the_new_side_of_upgrades() {
+        let closure = Closure {
+            install: vec![sel("a", "1")],
+            remove: vec![sel("gone", "1")],
+            upgrade: vec![(sel("b", "1"), sel("b", "2"))],
+        };
+        assert_eq!(names(&closure), vec!["a-1".to_string(), "b-2".to_string()]);
+    }
+
+    #[test]
+    fn the_install_side_excludes_removals_and_superseded_versions() {
+        let closure = Closure {
+            install: vec![],
+            remove: vec![sel("gone", "1")],
+            upgrade: vec![(sel("b", "1"), sel("b", "2"))],
+        };
+        let got = names(&closure);
+        assert!(!got.contains(&"gone-1".to_string()), "{got:?}");
+        assert!(!got.contains(&"b-1".to_string()), "{got:?}");
+    }
+
+    fn sel(name: &str, version: &str) -> Selected {
+        Selected::new(pkg_resolve::PackageId::new(name, "bin"), version, 1, "")
+    }
 }

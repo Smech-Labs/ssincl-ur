@@ -55,7 +55,22 @@ impl PayloadStore for OneStore {
     }
 }
 
+/// Serves each payload by its hash.
+struct MapStore(Vec<(String, Vec<u8>)>);
+impl PayloadStore for MapStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        match self.0.iter().find(|(h, _)| h == sha256) {
+            Some((_, b)) => Ok(Box::new(&b[..])),
+            None => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        }
+    }
+}
+
 fn dir_and_link_manifest(name: &str, version: &str) -> (pkg_format::Manifest, Vec<u8>) {
+    link_manifest(name, version, version)
+}
+
+fn link_manifest(name: &str, version: &str, target: &str) -> (pkg_format::Manifest, Vec<u8>) {
     let mut m = sample_manifest(name, version);
     m.files = vec![
         FileEntry::Directory(DirectoryEntry {
@@ -66,7 +81,7 @@ fn dir_and_link_manifest(name: &str, version: &str) -> (pkg_format::Manifest, Ve
         }),
         FileEntry::Symlink(SymlinkEntry {
             path: format!("/usr/share/{name}/link"),
-            target: version.into(),
+            target: target.into(),
             uid: 0,
             gid: 0,
         }),
@@ -108,6 +123,30 @@ fn installs_and_upgrade_new_side_land_in_staging() {
     let link = |n: &str| std::fs::read_link(d.path().join(format!("usr/share/{n}/link"))).unwrap();
     assert_eq!(link("a"), Path::new("1.0"));
     assert_eq!(link("b"), Path::new("2.0"));
+}
+
+#[test]
+fn the_selected_release_is_extracted_not_a_same_version_sibling() {
+    let (first, first_bytes) = link_manifest("a", "1.0", "first");
+    let (mut second, second_bytes) = link_manifest("a", "1.0", "second");
+    second.package.release = 2;
+    let sel = Selected::from_manifest(&second);
+    let store = MapStore(vec![
+        (first.payload.sha256.clone(), first_bytes),
+        (second.payload.sha256.clone(), second_bytes),
+    ]);
+    let mut repo = RepoIndex::new();
+    repo.insert(first);
+    repo.insert(second);
+    let d = tempfile::tempdir().unwrap();
+
+    let closure = Closure {
+        install: vec![sel],
+        ..Closure::default()
+    };
+    extract_closure(&closure, &repo, &store, d.path()).unwrap();
+    let link = std::fs::read_link(d.path().join("usr/share/a/link")).unwrap();
+    assert_eq!(link, Path::new("second"));
 }
 
 #[test]

@@ -55,6 +55,30 @@ fn the_version_the_resolver_picked_is_recorded_not_another_candidate() {
 }
 
 #[test]
+fn the_selected_release_is_recorded_not_a_same_version_sibling() {
+    let mut repo = RepoIndex::new();
+    let first = sample_manifest("a", "1.0");
+    let mut second = sample_manifest("a", "1.0");
+    second.package.release = 2;
+    second.payload.sha256 = "22".repeat(32);
+    let closure = Closure {
+        install: vec![Selected::from_manifest(&second)],
+        ..Closure::default()
+    };
+    repo.insert(first);
+    repo.insert(second);
+
+    let d = tempfile::tempdir().unwrap();
+    record_installed(d.path(), &closure, &repo).unwrap();
+    let state = pkg_state::open_readonly(&d.path().join(STATE_DIR)).unwrap();
+    let got: Vec<(u32, String)> = state
+        .list()
+        .map(|(_, m)| (m.package.release, m.payload.sha256.clone()))
+        .collect();
+    assert_eq!(got, vec![(2, "22".repeat(32))]);
+}
+
+#[test]
 fn a_selected_missing_from_the_repo_is_manifest_missing() {
     let closure = Closure {
         install: vec![Selected::from_manifest(&sample_manifest("ghost", "1.0"))],

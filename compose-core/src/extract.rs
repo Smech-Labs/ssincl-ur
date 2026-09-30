@@ -8,11 +8,11 @@ use std::path::Path;
 
 use pkg_install::PayloadStore;
 
-use crate::verify::repo_manifest;
-use crate::{Closure, Error, RepoIndex, Selected};
+use crate::verify::{install_side, repo_manifest};
+use crate::{Closure, Error, RepoIndex};
 
 /// Extract every package in `closure` (the `install` set plus the new
-/// side of each `upgrade`) into `staging_dir`. Each [`Selected`] is
+/// side of each `upgrade`) into `staging_dir`. Each `Selected` is
 /// resolved to the same manifest compose-core's signature step already
 /// trusted (via `repo_manifest`), so the bytes extracted are exactly the
 /// verified bytes; `pkg_payload`'s per-file hash check inside `extract_to`
@@ -23,9 +23,7 @@ pub fn extract_closure(
     store: &dyn PayloadStore,
     staging_dir: &Path,
 ) -> Result<(), Error> {
-    let mut install: Vec<&Selected> = closure.install.iter().collect();
-    install.extend(closure.upgrade.iter().map(|(_, new)| new));
-    for sel in install {
+    for sel in install_side(closure) {
         let manifest =
             repo_manifest(repo, sel).ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
         let reader = store
