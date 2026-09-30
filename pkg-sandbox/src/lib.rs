@@ -15,13 +15,15 @@
 //! `SeccompDenyAction`. The launcher pipes and captures the child's
 //! stdout/stderr into `Output`; stdin is wired to /dev/null.
 //!
-//! Crate-level safety policy: unsafe is `deny`'d everywhere except three
+//! Crate-level safety policy: unsafe is `deny`'d everywhere except four
 //! modules that locally allow it and isolate it to a small, audited surface:
 //! `run` (`unshare(2)`, `/proc/self/uid_map`, `Command::pre_exec`),
 //! `landlock_apply` (the `landlock_*` syscalls and `open(O_PATH)` the child
 //! issues post-fork), and `netns_loopback` (raw netlink `socket`/`send`/
-//! `recv` to bring `lo` up).
+//! `recv` to bring `lo` up), and `coverage` (the profile runtime's buffer
+//! dump, compiled in only under `cfg(coverage)`).
 
+mod coverage;
 mod error;
 mod landlock_apply;
 mod netns_loopback;

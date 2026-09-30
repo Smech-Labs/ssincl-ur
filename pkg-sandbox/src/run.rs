@@ -63,7 +63,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply, netns_loopback, seccomp_apply};
+use crate::{
+    Error, IdRange, NetMode, SandboxSpec, coverage, landlock_apply, netns_loopback, seccomp_apply,
+};
 
 /// Max wait for a pipe drainer after the command's namespace is torn down,
 /// before abandoning it. The PID namespace already guarantees no descendant
@@ -312,6 +314,7 @@ where
     let (pid1_rd, pid1_wr) = create_pipe().map_err(Error::Spawn)?;
     let (step_rd, step_wr) = create_pipe().map_err(Error::Spawn)?;
     unsafe { libc::fcntl(step_rd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let profile = coverage::Profile::open();
     let setup = ChildSetup {
         idmap,
         pid1_wr: pid1_wr.as_raw_fd(),
@@ -325,6 +328,7 @@ where
         cwd_after_pivot,
         landlock: landlock_plan,
         seccomp: seccomp_bpf,
+        profile: profile.sink(),
     };
     unsafe {
         std_cmd.pre_exec(move || child_setup(&setup));
@@ -1130,7 +1134,10 @@ unsafe fn apply_uts_hostname(hostname: Option<&[u8]>) -> std::io::Result<()> {
 /// reap the entire namespace, so a `setsid`-detached descendant (e.g. a
 /// `meson test` child launched with start_new_session) can no longer outlive
 /// the group kill the way it did when the process group was the only boundary.
-unsafe fn enter_pid_namespace(pid1_report: libc::c_int) -> std::io::Result<()> {
+unsafe fn enter_pid_namespace(
+    pid1_report: libc::c_int,
+    profile: &coverage::Sink,
+) -> std::io::Result<()> {
     unsafe {
         if libc::unshare(libc::CLONE_NEWPID) != 0 {
             return Err(std::io::Error::last_os_error());
@@ -1147,7 +1154,7 @@ unsafe fn enter_pid_namespace(pid1_report: libc::c_int) -> std::io::Result<()> {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
             return Ok(());
         }
-        supervise_pid1_and_exit(pid, pid1_report);
+        supervise_pid1_and_exit(pid, pid1_report, profile);
     }
 }
 
@@ -1156,7 +1163,11 @@ unsafe fn enter_pid_namespace(pid1_report: libc::c_int) -> std::io::Result<()> {
 /// outcome (a killing signal is re-raised; otherwise the exit code is
 /// propagated). Never returns. Async-signal-safe: only libc syscalls, no
 /// allocations.
-unsafe fn supervise_pid1_and_exit(pid1: libc::pid_t, pid1_report: libc::c_int) -> ! {
+unsafe fn supervise_pid1_and_exit(
+    pid1: libc::pid_t,
+    pid1_report: libc::c_int,
+    profile: &coverage::Sink,
+) -> ! {
     unsafe {
         // The launcher kills PID 1 by pidfd on timeout; it needs the host pid.
         let _ = write_all_fd(pid1_report, &pid1.to_ne_bytes());
@@ -1172,7 +1183,13 @@ unsafe fn supervise_pid1_and_exit(pid1: libc::pid_t, pid1_report: libc::c_int) -
         // copies likewise lets the drainers see EOF from PID 1's tree alone.
         // We need no fd ourselves: the wait/mirror path below is pure
         // syscalls.
-        libc::close_range(0, libc::c_uint::MAX, 0);
+        match profile.supervisor_fd() {
+            None => libc::close_range(0, libc::c_uint::MAX, 0),
+            Some(keep) => {
+                libc::close_range(0, keep as libc::c_uint - 1, 0);
+                libc::close_range(keep as libc::c_uint + 1, libc::c_uint::MAX, 0)
+            }
+        };
         let mut status: libc::c_int = 0;
         loop {
             let r = libc::waitpid(pid1, &mut status, 0);
@@ -1196,9 +1213,11 @@ unsafe fn supervise_pid1_and_exit(pid1: libc::pid_t, pid1_report: libc::c_int) -
             };
             libc::setrlimit(libc::RLIMIT_CORE, &no_core);
             libc::signal(sig, libc::SIG_DFL);
+            profile.dump_supervisor();
             libc::raise(sig);
             libc::_exit(128 + sig);
         }
+        profile.dump_supervisor();
         libc::_exit(libc::WEXITSTATUS(status));
     }
 }
@@ -1239,6 +1258,7 @@ struct ChildSetup {
     cwd_after_pivot: Option<Vec<u8>>,
     landlock: landlock_apply::LandlockPlan,
     seccomp: Vec<seccompiler::BpfProgram>,
+    profile: coverage::Sink,
 }
 
 /// The pre_exec steps, in order. A failing step reports itself to the
@@ -1307,6 +1327,7 @@ unsafe fn child_setup(c: &ChildSetup) -> std::io::Result<()> {
         report[0] = step as u8;
         report[1..].copy_from_slice(&rule.to_ne_bytes());
         let _ = unsafe { write_all_fd(c.step_wr, &report) };
+        unsafe { c.profile.dump_setup() };
     }
     r
 }
@@ -1384,7 +1405,7 @@ unsafe fn child_setup_steps(
         // The payload becomes PID 1, so killing PID 1 reaps the whole
         // namespace. Only PID 1 returns from here; the supervisor never does.
         *step = Step::PidNamespace;
-        enter_pid_namespace(c.pid1_wr)?;
+        enter_pid_namespace(c.pid1_wr, &c.profile)?;
         *step = Step::Mounts;
 
         // Always a private mount ns, even with no binds and no pivot: /proc
@@ -1461,6 +1482,8 @@ unsafe fn child_setup_steps(
         *rule = u32::MAX;
         *step = Step::Capabilities;
         drop_capabilities()?;
+        // Last point where write(2) is sure to be allowed.
+        c.profile.dump_setup();
         *step = Step::Seccomp;
         seccomp_apply::apply(&c.seccomp)?;
     }
