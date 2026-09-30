@@ -258,10 +258,11 @@ fn cargo_build_env(
     .map(|(k, val)| (k.to_string(), val))
     .collect();
     // Cargo always sets PRE, empty when absent; ring's build.rs unwraps it.
-    let (core, pre) = manifest
+    let version = manifest
         .version
-        .split_once('-')
-        .unwrap_or((manifest.version.as_str(), ""));
+        .split_once('+')
+        .map_or(manifest.version.as_str(), |(v, _)| v);
+    let (core, pre) = version.split_once('-').unwrap_or((version, ""));
     let mut parts = core.split('.');
     for key in [
         "CARGO_PKG_VERSION_MAJOR",
@@ -2268,6 +2269,35 @@ mod tests {
                 "bin {b} not emitted: {script}"
             );
         }
+    }
+
+    #[test]
+    fn cargo_pkg_version_parts_ignore_build_metadata() {
+        let parts = |ver: &str| {
+            let m = autobuilder_crate::parse_manifest(&format!(
+                "[package]\nname=\"v\"\nversion=\"{ver}\"\n"
+            ))
+            .unwrap();
+            let env = cargo_build_env(&m, "x86_64", "x86_64-unknown-linux-gnu", "/build");
+            [
+                "CARGO_PKG_VERSION_MAJOR",
+                "CARGO_PKG_VERSION_MINOR",
+                "CARGO_PKG_VERSION_PATCH",
+                "CARGO_PKG_VERSION_PRE",
+                "CARGO_PKG_VERSION",
+            ]
+            .map(|k| env.iter().find(|(kk, _)| kk == k).unwrap().1.clone())
+        };
+        assert_eq!(parts("1.0.0+meta"), ["1", "0", "0", "", "1.0.0+meta"]);
+        assert_eq!(parts("1.0.0-rc1"), ["1", "0", "0", "rc1", "1.0.0-rc1"]);
+        assert_eq!(
+            parts("0.14.2+wasi-0.2.4"),
+            ["0", "14", "2", "", "0.14.2+wasi-0.2.4"]
+        );
+        assert_eq!(
+            parts("2.1.0-beta.2+build.5"),
+            ["2", "1", "0", "beta.2", "2.1.0-beta.2+build.5"]
+        );
     }
 
     #[test]
