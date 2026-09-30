@@ -296,7 +296,7 @@ impl GptLayout {
                 Self::MIN_SEED_BYTES
             )));
         }
-        let overhead = ALIGN * 2 + esp_bytes + seed_bytes;
+        let overhead = (ALIGN * 2).saturating_add(esp_bytes).saturating_add(seed_bytes);
         if total_bytes <= overhead {
             return Err(Error::Layout(format!(
                 "total {total_bytes} leaves no room for a root partition after {overhead} of ESP, seed and GPT overhead"
@@ -378,7 +378,9 @@ impl GptLayout {
         root_bytes: u64,
         persist_bytes: u64,
     ) -> u64 {
-        ALIGN * 2 + esp_bytes + seed_bytes + root_bytes + persist_bytes
+        [esp_bytes, seed_bytes, root_bytes, persist_bytes]
+            .into_iter()
+            .fold(ALIGN * 2, u64::saturating_add)
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -1860,6 +1862,65 @@ mod tests {
         let l = GptLayout::new(64 * ALIGN, 16 * ALIGN).unwrap();
         let _ = esp_mkdir_pinned(&dir.path().join("absent.raw"), &l, dir.path(), &["/EFI"]);
         assert!(keep.is_dir());
+    }
+
+    fn check_invariants(l: &GptLayout) {
+        let parts = [
+            (l.esp_offset(), l.esp_len()),
+            (l.seed_offset(), l.seed_len()),
+            (l.root_offset(), l.root_len()),
+            (l.persist_offset(), l.persist_len()),
+        ];
+        let mut at = ALIGN;
+        for (off, len) in parts {
+            assert_eq!(off % ALIGN, 0);
+            assert_eq!(len % ALIGN, 0);
+            assert_eq!(off, at, "partitions are back to back");
+            at = off + len;
+        }
+        assert!(l.root_len() > 0);
+        assert_eq!(at + l.free_tail() + ALIGN, l.total_bytes());
+    }
+
+    fn mib_or_any() -> impl proptest::strategy::Strategy<Value = u64> {
+        use proptest::prelude::*;
+        prop_oneof![(0u64..1 << 20).prop_map(|m| m * ALIGN), any::<u64>()]
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_seeded_layout_is_aligned_ordered_and_fits_or_is_refused(
+            total in mib_or_any(),
+            esp in mib_or_any(),
+            seed in mib_or_any(),
+        ) {
+            if let Ok(l) = GptLayout::new_with_seed(total, esp, seed) {
+                check_invariants(&l);
+            }
+        }
+
+        #[test]
+        fn a_persist_layout_is_aligned_ordered_and_fits_or_is_refused(
+            total in mib_or_any(),
+            esp in mib_or_any(),
+            seed in mib_or_any(),
+            root in mib_or_any(),
+            persist in mib_or_any(),
+        ) {
+            if let Ok(l) = GptLayout::new_with_persist(total, esp, seed, root, persist) {
+                check_invariants(&l);
+            }
+            let min = GptLayout::minimum_total(esp, seed, root, persist);
+            proptest::prop_assert!(min >= 2 * ALIGN);
+        }
+    }
+
+    #[test]
+    fn sizes_near_the_top_of_u64_are_refused_rather_than_wrapped() {
+        let top = u64::MAX / ALIGN * ALIGN;
+        assert!(GptLayout::new_with_seed(top, top, 0).is_err());
+        assert!(GptLayout::new_with_persist(top, ALIGN, 0, top, top).is_err());
+        assert_eq!(GptLayout::minimum_total(top, top, 0, 0), u64::MAX);
     }
 
     #[test]

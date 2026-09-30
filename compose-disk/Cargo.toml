@@ -27,6 +27,7 @@ pkg-set = { path = "../pkg-set" }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+proptest = "1"
 tempfile = { workspace = true }
 compose-fhs = { path = "../compose-fhs" }
 pkg-sign = { path = "../pkg-sign" }

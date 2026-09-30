@@ -919,6 +919,7 @@ dependencies = [
  "pkg-set",
  "pkg-sign",
  "pkg-tuf",
+ "proptest",
  "repo-layout",
  "serde",
  "serde_json",
