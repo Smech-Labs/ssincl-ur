@@ -16,8 +16,7 @@ pub fn probe() -> MakeProbe {
     MakeProbe
 }
 
-/// Top-level files whose presence means a more specific probe
-/// should own this source tree, not the plain-Makefile probe.
+/// A more specific probe owns a tree carrying any of these.
 const FOREIGN_MARKERS: &[&str] = &[
     "configure",
     "configure.ac",
@@ -28,24 +27,10 @@ const FOREIGN_MARKERS: &[&str] = &[
     "go.mod",
 ];
 
-/// How far to follow `include` chains. Deep enough for the fragment
-/// layouts real projects use, shallow enough to bound the work.
+/// Deep enough for real fragment layouts, shallow enough to bound the work.
 const MAX_INCLUDE_DEPTH: usize = 4;
 
-/// Whether `make install` has any chance of resolving.
-///
-/// The install phase is mandatory and fatal, so a Makefile with no
-/// `install` rule is a guaranteed failure -- and plenty of hand-written
-/// Makefiles genuinely have none. But a Makefile is a program, not a
-/// manifest: rules arrive via `include`d fragments, pattern rules and
-/// computed target names, so no static check can be exact.
-///
-/// This is therefore deliberately fail-open. It answers `false` only
-/// when every reachable Makefile was read end to end and none of them
-/// named `install`. Anything we cannot resolve -- an unreadable file, a
-/// variable in an `include` path or in a target name -- answers `true`,
-/// so the cost of imprecision is the pre-existing late install failure
-/// rather than a working tree we newly refuse to build.
+/// Fail-open: false only when every reachable Makefile was read and none names install.
 fn has_install_target(source_tree: &Path, makefile: &Path) -> bool {
     let mut seen = BTreeSet::new();
     scan_for_install(source_tree, makefile, 0, &mut seen)
@@ -70,8 +55,7 @@ fn scan_for_install(
 
     let mut includes = Vec::new();
     for raw in text.lines() {
-        // Recipe lines belong to the rule above them, not to the rule
-        // grammar; a `install:` inside one is shell text.
+        // Tab-indented lines are recipe shell text, not rule grammar.
         if raw.starts_with('\t') {
             continue;
         }
@@ -131,8 +115,7 @@ fn classify(line: &str) -> Line {
     if names.clone().any(|t| t == ".DEFAULT" || pattern_matches_install(t)) {
         return Line::Unresolvable;
     }
-    // `.PHONY: install` with no recipe is still a target make can
-    // resolve -- it just does nothing -- so it counts.
+    // A phony install with no recipe still resolves; make just does nothing.
     if names.next() == Some(".PHONY")
         && prereqs
             .trim_start_matches(':')
