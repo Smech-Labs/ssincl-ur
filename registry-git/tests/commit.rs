@@ -710,3 +710,69 @@ fn verify_reads_back_more_blobs_than_a_pipe_holds_without_deadlocking() {
         .expect("cat-file --batch deadlocked on a full pipe")
         .unwrap();
 }
+
+#[test]
+fn undo_refuses_a_branch_that_moved_past_the_commit_and_leaves_it_there() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    write(&root, "sets/desktop.toml", "operator commit\n");
+    git(&root, &["add", "sets/desktop.toml"]);
+    git(&root, &["commit", "-qm", "operator on top"]);
+    let theirs = git(&root, &["rev-parse", "HEAD"]);
+
+    let err = repo.undo_ref(&sha, &head, &paths).unwrap_err();
+    assert!(matches!(err, registry_git::Error::HeadMoved { .. }), "{err}");
+    assert!(err.to_string().contains(&theirs), "{err}");
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), theirs);
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_names_each_kind_of_divergence() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    let file = root.join("recipes/curl/recipe.toml");
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = repo.verify_tree(&sha, &paths).unwrap_err();
+    assert!(err.to_string().contains("mode 100644 in the commit, 100755 on disk"), "{err}");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    write(&root, "recipes/curl/recipe.toml", "edited after the commit\n");
+    let err = repo.verify_tree(&sha, &paths).unwrap_err();
+    assert!(err.to_string().contains("content differs"), "{err}");
+    promote(&root, "curl", "8.19.0");
+
+    write(&root, "recipes/curl/late.patch", "--- a\n");
+    let err = repo.verify_tree(&sha, &paths).unwrap_err();
+    assert!(err.to_string().contains("missing from the commit"), "{err}");
+}
+
+#[test]
+fn recovery_from_an_unknown_sha_is_an_error_not_an_empty_answer() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let unknown = registry_git::Sha::parse(&"1".repeat(40)).unwrap();
+    assert!(repo.trailers_between(&unknown).is_err());
+}
+
+#[test]
+fn a_repository_git_cannot_read_is_an_error_not_no_repository() {
+    let (_tmp, root) = fixture();
+    git(&root, &["config", "core.repositoryformatversion", "99"]);
+    assert!(Repo::discover(&root).is_err());
+}
