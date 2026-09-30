@@ -369,6 +369,110 @@ mod tests {
     }
 
     #[test]
+    fn sig_inspect_rejects_garbage_without_panicking() {
+        let (sk, _pub, _fpr) = make_test_key();
+        let sig = sign_detached(&sk, b"x");
+        let truncated = sig[..sig.len() / 2].to_string();
+        let mut noise = vec![0u8; 512];
+        for (i, b) in noise.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(151).wrapping_add(7);
+        }
+        let html = b"<html>nope</html>".to_vec();
+        for bytes in [Vec::new(), truncated.into_bytes(), noise, html] {
+            let e = sig_inspect(&FakeFetcher::new(), SigInput::Bytes(bytes), &cfg()).unwrap_err();
+            assert!(matches!(e, Error::Pgp(_)), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn sig_inspect_reports_an_issuer_fingerprint_without_a_key_id() {
+        use pgp::composed::{ArmorOptions, StandaloneSignature};
+        use pgp::crypto::hash::HashAlgorithm;
+        use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
+        use pgp::types::PublicKeyTrait;
+
+        let (sk, _pub, fpr) = make_test_key();
+        let mut sc =
+            SignatureConfig::v4(SignatureType::Binary, sk.algorithm(), HashAlgorithm::SHA2_256);
+        sc.hashed_subpackets = vec![
+            Subpacket::regular(SubpacketData::SignatureCreationTime(
+                std::time::SystemTime::now().into(),
+            )),
+            Subpacket::regular(SubpacketData::IssuerFingerprint(sk.fingerprint())),
+        ];
+        let sig = sc.sign(&sk, String::new, std::io::Cursor::new(b"x")).unwrap();
+        let armored = StandaloneSignature::new(sig)
+            .to_armored_string(ArmorOptions::default())
+            .unwrap();
+        let input = SigInput::Bytes(armored.into_bytes());
+        let info = sig_inspect(&FakeFetcher::new(), input, &cfg()).unwrap();
+        assert_eq!(info.issuer_keyid, None);
+        assert_eq!(info.issuer_fingerprint.as_deref(), Some(fpr.as_str()));
+    }
+
+    fn store_over<'a>(f: &'a FakeFetcher, dir: &'a Path, cfg: &'a Config) -> KeyStore<'a> {
+        KeyStore {
+            fetcher: f,
+            cache_dir: dir,
+            bootstrap_list: dir,
+            cfg,
+        }
+    }
+
+    #[test]
+    fn key_lookup_non_armor_body_is_a_miss() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fpr = "C".repeat(40);
+        let f = FakeFetcher::new()
+            .with_text(&format!("{OPENPGP_BY_FPR}{fpr}"), "<html><body>slow down</body></html>")
+            .with_text(&format!("{UBUNTU_LOOKUP}{fpr}"), "No results found");
+        let c = cfg();
+        let r = key_lookup(&store_over(&f, tmp.path(), &c), &fpr, None, None, true).unwrap();
+        assert!(!r.found);
+        assert!(!r.persisted);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn key_lookup_oversize_body_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_sk, pubkey, fpr) = make_test_key();
+        let f = FakeFetcher::new().with_text(&format!("{OPENPGP_BY_FPR}{fpr}"), &pubkey);
+        let c = Config {
+            max_key_bytes: 16,
+            ..cfg()
+        };
+        let e = key_lookup(&store_over(&f, tmp.path(), &c), &fpr, None, None, false).unwrap_err();
+        assert!(matches!(e, Error::Oversize { limit: 16, .. }), "{e:?}");
+    }
+
+    #[test]
+    fn key_lookup_picks_the_matching_key_from_a_multi_key_body() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_ska, pub_a, fpr_a) = make_test_key();
+        let (_skb, pub_b, fpr_b) = make_test_key();
+        let keys: Vec<_> = [&pub_a, &pub_b]
+            .iter()
+            .map(|a| {
+                use pgp::composed::{Deserializable, SignedPublicKey};
+                SignedPublicKey::from_string(a).unwrap().0
+            })
+            .collect();
+        let mut out = Vec::new();
+        let block = pgp::armor::BlockType::PublicKey;
+        pgp::armor::write(&keys.as_slice(), block, &mut out, None, true).unwrap();
+        let body = String::from_utf8(out).unwrap();
+        let f = FakeFetcher::new().with_text(&format!("{OPENPGP_BY_FPR}{fpr_b}"), &body);
+        let c = cfg();
+        let r = key_lookup(&store_over(&f, tmp.path(), &c), &fpr_b, None, None, false).unwrap();
+        assert!(r.found);
+        assert_eq!(r.fingerprint, fpr_b);
+        let (got, _, _) = parse_and_match(r.armored.as_deref().unwrap(), &fpr_b).unwrap();
+        assert_eq!(got, fpr_b);
+        assert!(parse_and_match(r.armored.as_deref().unwrap(), &fpr_a).is_none());
+    }
+
+    #[test]
     fn key_lookup_cache_hit() {
         let tmp = tempfile::tempdir().unwrap();
         let (_sk, pubkey, fpr) = make_test_key();
