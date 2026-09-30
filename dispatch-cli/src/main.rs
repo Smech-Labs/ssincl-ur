@@ -1307,16 +1307,22 @@ mod tests {
     }
 
     fn with_daemon(responder: Responder, body: impl FnOnce()) -> Vec<String> {
+        with_daemon_bodies(responder, body).into_iter().map(|(r, _)| r).collect()
+    }
+
+    fn with_daemon_bodies(responder: Responder, body: impl FnOnce()) -> Vec<(String, String)> {
         let _g = env_lock();
         let tmp = tempfile::tempdir().unwrap();
         let socket = tmp.path().join("d.sock");
-        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let rec = Arc::clone(&seen);
         let resp = Arc::clone(&responder);
         let handle = serve_unix(&socket, 2, move |req| {
             let method = req.method().as_str().to_string();
             let url = req.url().to_string();
-            rec.lock().unwrap().push(format!("{method} {url}"));
+            let mut payload = String::new();
+            let _ = std::io::Read::read_to_string(req.as_reader(), &mut payload);
+            rec.lock().unwrap().push((format!("{method} {url}"), payload));
             let (status, b) = resp(&method, &url);
             HttpResponse::json(status, b)
         })
@@ -1346,6 +1352,32 @@ mod tests {
             rebuild(&argv(&["--registry", "core", "--recipe", "make"])).unwrap();
         });
         assert!(saw(&seen, "POST /api/v1/jobs"), "{seen:?}");
+    }
+
+    fn sent_json(seen: &[(String, String)], req: &str) -> serde_json::Value {
+        let (_, body) = seen.iter().find(|(r, _)| r == req).unwrap_or_else(|| panic!("{req} not in {seen:?}"));
+        serde_json::from_str(body).unwrap()
+    }
+
+    #[test]
+    fn submit_recipe_path_sends_an_absolute_path_and_the_stage_repo() {
+        let seen = with_daemon_bodies(ok_responder(), || {
+            submit(&argv(&["--recipe-path", "rel/dir", "--stage-repo", "scratch"])).unwrap();
+        });
+        let v = sent_json(&seen, "POST /api/v1/jobs");
+        let want = std::env::current_dir().unwrap().join("rel/dir");
+        assert_eq!(v["recipe_path"], want.display().to_string());
+        assert_eq!(v["stage_repo"], "scratch");
+        assert!(v.get("registry").is_none_or(|r| r.is_null()), "{v}");
+        assert!(v.get("recipe").is_none_or(|r| r.is_null()), "{v}");
+    }
+
+    #[test]
+    fn submit_recipe_path_keeps_an_absolute_path() {
+        let seen = with_daemon_bodies(ok_responder(), || {
+            submit(&argv(&["--recipe-path", "/abs/dir", "--stage-repo", "scratch"])).unwrap();
+        });
+        assert_eq!(sent_json(&seen, "POST /api/v1/jobs")["recipe_path"], "/abs/dir");
     }
 
     #[test]

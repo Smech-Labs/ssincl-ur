@@ -202,3 +202,32 @@ fn a_recipe_named_help_is_submitted_not_treated_as_help() {
     let s = String::from_utf8_lossy(&out.stderr);
     assert!(s.contains("connect"), "stderr = {s:?}");
 }
+
+fn submit_usage(args: &[&str]) -> String {
+    let out = Command::new(cli_bin())
+        .env("DISPATCH_SOCKET", "/nonexistent/dispatch.sock")
+        .env("DISPATCH_TOKEN", "t")
+        .arg("submit")
+        .args(args)
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(2), "stderr = {:?}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn submit_recipe_path_requires_a_stage_repo() {
+    assert!(submit_usage(&["--recipe-path", "x"]).contains("requires --stage-repo"));
+}
+
+#[test]
+fn submit_recipe_path_refuses_a_recipe_name() {
+    let s = submit_usage(&["--recipe-path", "x", "--stage-repo", "s", "--recipe", "r"]);
+    assert!(s.contains("must not set --recipe"), "stderr = {s:?}");
+}
+
+#[test]
+fn submit_refuses_both_registry_and_recipe_path() {
+    let s = submit_usage(&["--registry", "r", "--recipe-path", "x"]);
+    assert!(s.contains("exactly one of --registry or --recipe-path"), "stderr = {s:?}");
+}
