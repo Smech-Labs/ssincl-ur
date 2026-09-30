@@ -33,6 +33,7 @@ pub enum Kind {
     Slice,
     Disk,
     Oci,
+    Wsl,
     Pkgtar,
     Fhs,
     Pins,
@@ -44,6 +45,7 @@ impl Kind {
             Kind::Slice => "slice",
             Kind::Disk => "disk",
             Kind::Oci => "oci",
+            Kind::Wsl => "wsl",
             Kind::Pkgtar => "pkgtar",
             Kind::Fhs => "fhs",
             Kind::Pins => "pins",
@@ -64,6 +66,7 @@ impl Kind {
         match self {
             Kind::Disk => Some("qcow2"),
             Kind::Slice => Some("erofs"),
+            Kind::Wsl => Some("wsl"),
             Kind::Pkgtar => Some("pkgtar"),
             Kind::Pins => Some("pins.toml"),
             Kind::Oci | Kind::Fhs => None,
@@ -702,7 +705,7 @@ type = "disk"
 
     #[test]
     fn fhs_is_the_one_kind_with_nothing_to_publish() {
-        for k in [Kind::Slice, Kind::Disk, Kind::Oci, Kind::Pkgtar, Kind::Pins] {
+        for k in [Kind::Slice, Kind::Disk, Kind::Oci, Kind::Wsl, Kind::Pkgtar, Kind::Pins] {
             assert!(k.publishes_artifact(), "{}", k.as_str());
         }
         assert!(!Kind::Fhs.publishes_artifact());
@@ -713,6 +716,7 @@ type = "disk"
         assert_eq!(Kind::Oci.artifact_extension(), None);
         assert_eq!(Kind::Disk.artifact_extension(), Some("qcow2"));
         assert_eq!(Kind::Slice.artifact_extension(), Some("erofs"));
+        assert_eq!(Kind::Wsl.artifact_extension(), Some("wsl"));
         assert_eq!(Kind::Pkgtar.artifact_extension(), Some("pkgtar"));
         assert_eq!(Kind::Pins.artifact_extension(), Some("pins.toml"));
     }
