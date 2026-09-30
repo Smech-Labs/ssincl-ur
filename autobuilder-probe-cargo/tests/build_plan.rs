@@ -79,3 +79,23 @@ fn plan_is_deterministic() {
     let b = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     assert_eq!(a.env, b.env);
 }
+
+#[test]
+fn an_applying_tree_yields_a_valid_locked_frozen_plan() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("Cargo.toml"), "[package]\nname = \"x\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(t.path().join("Cargo.lock"), "version = 4\n").unwrap();
+    std::fs::create_dir(t.path().join("src")).unwrap();
+    std::fs::write(t.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    assert!(probe().applies(t.path()));
+    let p = probe().build_plan(t.path(), &env());
+    p.validate().unwrap();
+    for phase in &p.phases {
+        let cmd = match phase {
+            Phase::Build(c) | Phase::Install(c) => c,
+            _ => unreachable!(),
+        };
+        assert!(cmd.args.iter().any(|a| a == "--locked"));
+        assert!(cmd.args.iter().any(|a| a == "--frozen"));
+    }
+}
