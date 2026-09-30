@@ -116,6 +116,10 @@ pub enum Divergence {
     /// Present in both, but the content (payload and/or per-file map)
     /// differs. `report` localizes the drift.
     Content { coord: Coord, report: String },
+    /// Two differing manifests share this coordinate in the first stage.
+    DuplicateInFirst(Coord),
+    /// Two differing manifests share this coordinate in the witness.
+    DuplicateInWitness(Coord),
 }
 
 impl Divergence {
@@ -123,7 +127,9 @@ impl Divergence {
         match self {
             Divergence::MissingInWitness(c)
             | Divergence::ExtraInWitness(c)
-            | Divergence::Content { coord: c, .. } => c,
+            | Divergence::Content { coord: c, .. }
+            | Divergence::DuplicateInFirst(c)
+            | Divergence::DuplicateInWitness(c) => c,
         }
     }
 }
@@ -178,6 +184,12 @@ impl FixedPoint {
                         out.push(format!("    {line}"));
                     }
                 }
+                Divergence::DuplicateInFirst(c) => {
+                    out.push(format!("  duplicate in first: {c}"));
+                }
+                Divergence::DuplicateInWitness(c) => {
+                    out.push(format!("  duplicate in witness: {c}"));
+                }
             }
         }
         let shown = self.diverged.len().min(MAX_REPORT_TARGETS);
@@ -195,8 +207,8 @@ impl FixedPoint {
 /// their union of coordinates. `first` is the earlier stage
 /// (`bootstrap-stage1`), `witness` the later (`bootstrap-stage2`).
 pub fn compare(first: &[Manifest], witness: &[Manifest]) -> FixedPoint {
-    let a = index(first);
-    let b = index(witness);
+    let (a, dup_a) = index(first);
+    let (b, dup_b) = index(witness);
 
     let keys: BTreeSet<&Coord> = a.keys().chain(b.keys()).collect();
     let total = keys.len();
@@ -204,6 +216,14 @@ pub fn compare(first: &[Manifest], witness: &[Manifest]) -> FixedPoint {
     let mut diverged: Vec<Divergence> = Vec::new();
 
     for k in keys {
+        if dup_a.contains(k) {
+            diverged.push(Divergence::DuplicateInFirst(k.clone()));
+            continue;
+        }
+        if dup_b.contains(k) {
+            diverged.push(Divergence::DuplicateInWitness(k.clone()));
+            continue;
+        }
         match (a.get(k), b.get(k)) {
             (Some(_), None) => diverged.push(Divergence::MissingInWitness(k.clone())),
             (None, Some(_)) => diverged.push(Divergence::ExtraInWitness(k.clone())),
@@ -229,11 +249,22 @@ pub fn compare(first: &[Manifest], witness: &[Manifest]) -> FixedPoint {
     }
 }
 
-/// Index a manifest set by coordinate. A repo holds at most one manifest
-/// per coordinate; a duplicate (two pkg-meta with the same coordinate)
-/// keeps the last seen -- a malformed repo, not a fixed-point question.
-fn index(manifests: &[Manifest]) -> BTreeMap<Coord, &Manifest> {
-    manifests.iter().map(|m| (Coord::of(m), m)).collect()
+/// Index a manifest set by coordinate, also returning the coordinates
+/// held by content-differing duplicates: keeping either one would leave
+/// the other's content unexamined. Identical duplicates collapse.
+fn index(manifests: &[Manifest]) -> (BTreeMap<Coord, &Manifest>, BTreeSet<Coord>) {
+    let mut map: BTreeMap<Coord, &Manifest> = BTreeMap::new();
+    let mut dups: BTreeSet<Coord> = BTreeSet::new();
+    for m in manifests {
+        let c = Coord::of(m);
+        if let Some(prev) = map.get(&c)
+            && !delta(prev, m).is_empty()
+        {
+            dups.insert(c.clone());
+        }
+        map.insert(c, m);
+    }
+    (map, dups)
 }
 
 /// The drift between two builds of one target, one line per change and
@@ -476,6 +507,56 @@ mod tests {
         let fp = compare(&[a], &[b]);
         assert_eq!(fp.total, 2);
         assert_eq!(fp.fail_count(), 2);
+    }
+
+    #[test]
+    fn differing_duplicate_coordinate_in_first_fails() {
+        let s1 = vec![manifest("foo", "pa", vec![]), manifest("foo", "pb", vec![])];
+        let s2 = vec![manifest("foo", "pb", vec![])];
+        let fp = compare(&s1, &s2);
+        assert!(!fp.passed());
+        assert_eq!((fp.total, fp.matched, fp.fail_count()), (1, 0, 1));
+        assert!(matches!(fp.diverged[0], Divergence::DuplicateInFirst(_)));
+        assert_eq!(fp.diverged[0].coord().name, "foo");
+        assert!(fp.report().contains("duplicate in first: foo/ 1.0-1 x86_64"), "{}", fp.report());
+    }
+
+    #[test]
+    fn differing_duplicate_coordinate_in_witness_fails() {
+        let s1 = vec![manifest("foo", "pa", vec![])];
+        let s2 = vec![manifest("foo", "pa", vec![]), manifest("foo", "pa", vec![regular("/x", "y")])];
+        let fp = compare(&s1, &s2);
+        assert!(!fp.passed());
+        assert_eq!((fp.total, fp.matched, fp.fail_count()), (1, 0, 1));
+        assert!(matches!(fp.diverged[0], Divergence::DuplicateInWitness(_)));
+        assert_eq!(fp.diverged[0].coord().name, "foo");
+        assert!(fp.report().contains("duplicate in witness: foo/"), "{}", fp.report());
+    }
+
+    #[test]
+    fn duplicates_on_both_sides_are_one_divergence() {
+        let s1 = vec![manifest("foo", "pa", vec![]), manifest("foo", "pb", vec![])];
+        let s2 = vec![manifest("foo", "pa", vec![]), manifest("foo", "pc", vec![])];
+        let fp = compare(&s1, &s2);
+        assert_eq!(fp.diverged, vec![Divergence::DuplicateInFirst(Coord::of(&s1[0]))]);
+    }
+
+    #[test]
+    fn identical_duplicate_coordinate_is_tolerated() {
+        let s1 = vec![signed(manifest("foo", "p", vec![]), "k1"), signed(manifest("foo", "p", vec![]), "k2")];
+        let s2 = vec![manifest("foo", "p", vec![])];
+        let fp = compare(&s1, &s2);
+        assert!(fp.passed(), "{}", fp.report());
+        assert_eq!((fp.total, fp.matched), (1, 1));
+    }
+
+    #[test]
+    fn duplicate_path_in_one_manifest_keeps_the_last_entry() {
+        // pkg-format's parser rejects this; a hand-built Manifest is last-wins.
+        let dup = manifest("foo", "p", vec![regular("/a", "x"), regular("/a", "y")]);
+        let last = manifest("foo", "p", vec![regular("/a", "y")]);
+        assert!(delta(&dup, &last).is_empty());
+        assert_eq!(files_root(&dup), files_root(&last));
     }
 
     #[test]
