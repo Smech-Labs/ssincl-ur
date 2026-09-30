@@ -989,3 +989,44 @@ fn every_connection_enforces_foreign_keys() {
     );
     assert!(orphan.is_err(), "verdict for a missing group must be refused");
 }
+
+#[test]
+fn upgrading_a_v1_journal_keeps_groups_and_backfills_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.sqlite");
+    v1_only_journal(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO cve_groups (id, source_name, version, purl, cve_ids, osv_ids,
+             max_severity, max_cvss, summary, status, scanned_at)
+             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'bash', '5.1', 'pkg:rpm/ur/bash@5.1-1',
+             '[\"CVE-1\",\"CVE-2\"]', '[\"OSV-1\"]', 'High', 7.5, 's', 'Waived',
+             '2026-06-15T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    let conn = open_or_init(&path).unwrap();
+    let g = get_group(&conn, &GroupId::from("01ARZ3NDEKTSV4RRFFQ69G5FAV")).unwrap().unwrap();
+    assert_eq!(g.status, CveStatus::Waived);
+    assert_eq!(g.cve_ids, ["CVE-1", "CVE-2"]);
+    assert_eq!(g.applicable_count, 2);
+    assert!(promotion_gate(&conn, "bash", "5.1").is_ok());
+}
+
+#[test]
+fn a_journal_from_a_newer_binary_opens_without_migrating() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.sqlite");
+    drop(open_or_init(&path).unwrap());
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO schema_version (version, applied_at) VALUES (999, '2026-06-15T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    let conn = open_or_init(&path).unwrap();
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 6);
+}
