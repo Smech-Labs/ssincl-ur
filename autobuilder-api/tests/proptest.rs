@@ -4,7 +4,7 @@
 
 use autobuilder_api::{
     ArtifactRef, BuildMode, Job, JobEvent, JobFailureKind, JobKind, JobState, LogEvent, LogStream, Run,
-    RunSummary, Trigger,
+    RunSummary, Scope, Trigger,
 };
 use proptest::prelude::*;
 
@@ -213,5 +213,18 @@ proptest! {
     #[test]
     fn log_event_round_trips(e in arb_log_event()) {
         roundtrips(&e);
+    }
+}
+
+proptest! {
+    #[test]
+    fn scope_pattern_without_star_matches_iff_equal(
+        pattern in "[a-z*-]{0,6}[a-z-]",
+        name in "[a-z*-]{0,7}",
+    ) {
+        let s = Scope { registries: vec![pattern.clone()], stage_repos: vec![pattern.clone()] };
+        prop_assert_eq!(s.matches_registry(&name), pattern == name);
+        prop_assert_eq!(s.matches_stage_repo(&name), pattern == name);
+        prop_assert!(s.matches_registry(&pattern));
     }
 }

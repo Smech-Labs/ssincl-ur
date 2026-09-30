@@ -740,3 +740,42 @@ fn token_claims_identity_requires_both_non_blank() {
     assert_eq!(claims_with(Some("Alice"), Some("")).identity(), None);
     assert_eq!(claims_with(Some(""), Some("  ")).identity(), None);
 }
+
+fn registry_scope(patterns: &[&str]) -> Scope {
+    Scope {
+        registries: patterns.iter().map(|p| p.to_string()).collect(),
+        stage_repos: vec![],
+    }
+}
+
+#[test]
+fn scope_empty_pattern_list_denies_everything() {
+    let s = registry_scope(&[]);
+    assert!(!s.matches_registry("x"));
+    assert!(!s.matches_registry(""));
+    assert!(!s.matches_registry("*"));
+    assert!(!s.matches_stage_repo("x"));
+}
+
+#[test]
+fn scope_glob_adversarial_patterns() {
+    let mid = registry_scope(&["a*b"]);
+    assert!(mid.matches_registry("a*b"));
+    assert!(!mid.matches_registry("ab"));
+    assert!(!mid.matches_registry("axb"));
+
+    let empty = registry_scope(&[""]);
+    assert!(empty.matches_registry(""));
+    assert!(!empty.matches_registry("x"));
+
+    let double = registry_scope(&["**"]);
+    assert!(double.matches_registry("*"));
+    assert!(double.matches_registry("*x"));
+    assert!(!double.matches_registry("x"));
+    assert!(!double.matches_registry(""));
+
+    let exact = registry_scope(&["native"]);
+    assert!(!exact.matches_registry("*"));
+    assert!(!exact.matches_registry("native*"));
+    assert!(!exact.matches_registry("nativ"));
+}
