@@ -389,10 +389,23 @@ fn create_parent(path: &Path) -> Result<(), Error> {
 }
 
 fn symlink_file(target: &str, link: &Path) -> Result<(), Error> {
-    std::os::unix::fs::symlink(target, link).map_err(|source| Error::Io {
+    let io = |source| Error::Io {
         path: link.to_path_buf(),
         source,
-    })
+    };
+    match std::os::unix::fs::symlink(target, link) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = fs::read_link(link).map_err(io)?;
+            if existing == Path::new(target) {
+                return Ok(());
+            }
+            Err(io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("staging already has this link pointing at {existing:?}, not {target:?}"),
+            )))
+        }
+        r => r.map_err(io),
+    }
 }
 
 /// Identity and locations needed to generate the `debugsrc` subpackage.

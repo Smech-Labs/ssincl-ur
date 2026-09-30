@@ -879,3 +879,35 @@ fn generate_debugsrc_reports_the_list_read_error_before_the_cleanup_error() {
         "{err}"
     );
 }
+
+#[test]
+fn strip_entries_accepts_a_preexisting_identical_build_id_link() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+    fs::create_dir_all(root.path().join("usr/lib/debug/.build-id/ab")).unwrap();
+    fs::write(root.path().join("usr/bin/foo"), elf_with_build_id(&[0xab, 0xcd])).unwrap();
+    let link = root.path().join("usr/lib/debug/.build-id/ab/cd.debug");
+    std::os::unix::fs::symlink("../../usr/bin/foo.debug", &link).unwrap();
+
+    let entries = scan(root.path()).unwrap();
+    let outcome =
+        strip_entries(root.path(), &entries, &MockSeparator::new(), &StripConfig::default()).unwrap();
+    assert!(outcome.debug_files.contains(&"/usr/lib/debug/.build-id/ab/cd.debug".to_string()));
+    assert_eq!(fs::read_link(&link).unwrap().to_str().unwrap(), "../../usr/bin/foo.debug");
+}
+
+#[test]
+fn strip_entries_rejects_a_preexisting_build_id_link_to_another_file() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+    fs::create_dir_all(root.path().join("usr/lib/debug/.build-id/ab")).unwrap();
+    fs::write(root.path().join("usr/bin/foo"), elf_with_build_id(&[0xab, 0xcd])).unwrap();
+    let link = root.path().join("usr/lib/debug/.build-id/ab/cd.debug");
+    std::os::unix::fs::symlink("../../usr/bin/other.debug", &link).unwrap();
+
+    let entries = scan(root.path()).unwrap();
+    let err = strip_entries(root.path(), &entries, &MockSeparator::new(), &StripConfig::default())
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("other.debug") && msg.contains("foo.debug"), "{msg}");
+}
