@@ -9,26 +9,22 @@ pub enum Error {
     #[error("set name must not be empty")]
     EmptyName,
 
-    // A set's own name is a bare identifier; the '+' is only worn at the
-    // reference site. `name = "+dev-tools"` is a mistake, not a nested ref.
+    // The '+' is only worn at the reference site, never in a set's own name.
     #[error("set name must not carry the '+' sigil: {0}")]
     SigiledName(String),
 
-    // A set is inherently a chain-wide union, so pinning a reference to one
-    // repo is meaningless. See package-sets.md "Grammar".
+    // A set is a chain-wide union, so pinning a reference to one repo is meaningless.
     #[error("set reference must not carry an '@repo' suffix: +{0}")]
     RepoQualifiedRef(String),
 
     #[error("empty member entry in set +{set}")]
     EmptyMember { set: String },
 
-    // Members are version-blind: the chain answers which N-V-R a name is at,
-    // so a member spelling one out would be a pin in curation's clothing.
+    // Members are version-blind: a version here would be a pin in disguise.
     #[error("set +{set} member must not carry a version: {member}")]
     VersionedMember { set: String, member: String },
 
-    // Same rule as a nested reference: a set is chain-wide, so a member
-    // pinned to one repo is meaningless.
+    // Same rule as a nested reference: a member is chain-wide.
     #[error("set +{set} member must not carry an '@repo' suffix: {member}")]
     RepoQualifiedMember { set: String, member: String },
 

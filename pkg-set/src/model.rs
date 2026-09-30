@@ -1,26 +1,14 @@
 use crate::error::Error;
 
-/// One member of a set as declared: either a package -- optionally narrowed to
-/// one subpkg coordinate -- or a nested `+set` reference. Parsed from the raw
-/// member string; the `+` sigil is the sole discriminator (a package name may
-/// contain `+` but never leads with one -- see docs/design/naming.md).
+/// A package name may contain `+` but never leads with one (docs/design/naming.md).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Member {
-    /// `vim` -> `{ name: "vim", subpkg: None }`, the package's whole runtime
-    /// content; `vim/minimal` -> `{ name: "vim", subpkg: Some("minimal") }`,
-    /// that subpkg alone. A variant suffix stays with the subpkg, so
-    /// `coreutils/lang/af` narrows to `lang/af`.
+    /// `subpkg: None` selects the package's whole runtime content.
     Package { name: String, subpkg: Option<String> },
     Set(String),
 }
 
-/// Split a package member into its package name and optional subpkg
-/// coordinate, without validating either. The split is at the FIRST `/`, so a
-/// subpkg keeps its variant suffix (`coreutils/lang/af` -> `("coreutils",
-/// Some("lang/af"))`) -- the same rule the client's spec parser uses.
-///
-/// For consumers that have already ruled out a `+set` reference (via
-/// [`crate::set_ref_name`]) and only need "which package answers this member?"
+/// Split at the FIRST `/` so a subpkg keeps its variant suffix, as the client's spec parser does.
 pub fn split_package_member(raw: &str) -> (&str, Option<&str>) {
     match raw.split_once('/') {
         Some((name, subpkg)) => (name, Some(subpkg)),
@@ -28,10 +16,7 @@ pub fn split_package_member(raw: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Classify one raw member string, in the context of the set that lists it
-/// (named only for error messages). Version-blind: no N-V-R is ever parsed
-/// here, and a member carrying a version or an `@repo` suffix is a grammar
-/// error rather than a pin -- the chain answers both of those questions.
+/// `set` names the listing set for error messages only.
 pub fn parse_member(raw: &str, set: &str) -> Result<Member, Error> {
     if raw.is_empty() {
         return Err(Error::EmptyMember { set: set.to_string() });
@@ -41,8 +26,6 @@ pub fn parse_member(raw: &str, set: &str) -> Result<Member, Error> {
             if rest.is_empty() {
                 return Err(Error::EmptyMember { set: set.to_string() });
             }
-            // A set reference is chain-wide; an @repo suffix would try to pin
-            // it to one repo, which the grammar forbids.
             if rest.contains('@') {
                 return Err(Error::RepoQualifiedRef(rest.to_string()));
             }

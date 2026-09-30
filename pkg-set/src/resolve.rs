@@ -4,27 +4,14 @@ use crate::error::Error;
 use crate::model::{Member, parse_member};
 use crate::parse::{SetEntry, SetsJson};
 
-/// The chain-wide merged view of every set, unioned across repos.
-///
-/// This is the object the client resolves `+name` against. It is produced
-/// once per chain from the ordered per-repo `sets.json` files and is
-/// version-blind: it names members, never N-V-Rs.
+/// Every set unioned across a repo chain; what the client resolves `+name` against.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergedSets {
     sets: BTreeMap<String, SetEntry>,
 }
 
 impl MergedSets {
-    /// Union same-named sets across the chain. `chain` is highest-precedence
-    /// first (the same order the pins chain uses).
-    ///
-    /// - members: union, order-stable, deduped -- higher-precedence repos'
-    ///   members come first, then each lower repo's new members in order.
-    /// - description: the highest-precedence repo that carries one wins.
-    ///
-    /// This is the deliberate inverse of the pin shadow rule: two repos
-    /// defining `+dev-tools` are contributors, not alternatives. See
-    /// docs/design/package-sets.md "Cross-registry resolution".
+    /// `chain` is highest-precedence first. Unlike pins, same-named sets are contributors, not alternatives.
     pub fn union_chain(chain: &[SetsJson]) -> Self {
         let mut merged: BTreeMap<String, SetEntry> = BTreeMap::new();
         for repo in chain {
@@ -58,14 +45,7 @@ impl MergedSets {
         self.sets.keys().map(String::as_str)
     }
 
-    /// Expand `+name` to a flat, deduped, order-stable list of **package
-    /// members** (`gcc`, or the narrowed `vim/minimal`), resolving nested
-    /// `+set` references depth-first.
-    ///
-    /// Version-blind: the result feeds the pins chain / pkg-resolve, which
-    /// is where versions enter. An unknown top-level set is `UnknownSet`; an
-    /// unknown nested reference is `UnknownNestedSet`; a reference loop is
-    /// `Cycle`.
+    /// Flat, deduped, depth-first order; package members are kept verbatim.
     pub fn expand(&self, name: &str) -> Result<Vec<String>, Error> {
         if !self.sets.contains_key(name) {
             return Err(Error::UnknownSet(name.to_string()));
@@ -90,8 +70,6 @@ impl MergedSets {
             return Ok(());
         }
         not_on_stack(stack, name)?;
-        // Present by construction on the top call; a nested miss is the
-        // caller-facing UnknownNestedSet.
         let entry = match self.sets.get(name) {
             Some(e) => e,
             None => {
@@ -105,8 +83,7 @@ impl MergedSets {
         stack.push(name.to_string());
         for raw in &entry.members {
             match parse_member(raw, name)? {
-                // Verbatim: `vim` and `vim/minimal` are different selections,
-                // and the coordinate is what the client's spec pipeline takes.
+                // `vim` and `vim/minimal` are different selections.
                 Member::Package { .. } => {
                     if seen_pkgs.insert(raw.clone()) {
                         out.push(raw.clone());
@@ -120,12 +97,7 @@ impl MergedSets {
         Ok(())
     }
 
-    /// Cycle-only validation, tolerant of nested references that resolve in
-    /// another repo of the chain (cross-registry sets). Use at registry load,
-    /// where only one registry's sets are visible: an unknown nested reference
-    /// is a leaf here (it may be defined elsewhere in the chain), not an
-    /// error, but a reference loop among locally-defined sets is always a
-    /// defect. See docs/design/package-sets.md.
+    /// For registry load: an unknown nested ref is a leaf, since it may be defined elsewhere in the chain.
     pub fn check_cycles(&self) -> Result<(), Error> {
         let mut done = BTreeSet::new();
         for name in self.sets.keys() {
@@ -169,9 +141,7 @@ fn not_on_stack(stack: &[String], name: &str) -> Result<(), Error> {
     Err(Error::Cycle(path.join(" -> ")))
 }
 
-/// Set names that collide with a package name. A collision means `+x` and
-/// `x` would denote two different things; the registry loader rejects it.
-/// Order-stable in `set_names` iteration order.
+/// Set names that are also package names, in `set_names` order.
 pub fn collisions<'a>(
     set_names: impl IntoIterator<Item = &'a str>,
     package_names: &BTreeSet<String>,

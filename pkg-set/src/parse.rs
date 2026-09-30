@@ -4,14 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 
-/// A single set definition as declared in a registry `sets/<name>.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetDef {
     pub name: String,
     pub description: Option<String>,
-    /// Raw member strings, verbatim (`"gcc"`, `"+rust-toolchain"`). Kept
-    /// unparsed so the published sets.json is a faithful copy and nested
-    /// refs stay expandable across the whole chain.
+    /// Kept unparsed so the published sets.json is a faithful copy of the registry.
     pub members: Vec<String>,
 }
 
@@ -41,8 +38,7 @@ pub fn parse_set_toml(doc: &str) -> Result<SetDef, Error> {
     if name.starts_with('+') {
         return Err(Error::SigiledName(name));
     }
-    // Validate each member classifies (empty / bad sigil surface here rather
-    // than at expand time).
+    // Surface a bad member at registry load rather than at expand time.
     for raw in &parsed.set.members {
         crate::model::parse_member(raw, &name)?;
     }
@@ -53,9 +49,7 @@ pub fn parse_set_toml(doc: &str) -> Result<SetDef, Error> {
     })
 }
 
-/// The published `metadata/sets.json` shape: one repo's set contributions.
-/// A near-verbatim copy of that repo's registry definitions (no built-ness
-/// gate). See docs/design/repo.md "sets.json".
+/// One repo's `metadata/sets.json`; no built-ness gate (docs/design/repo.md).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetsJson {
     #[serde(default)]
@@ -70,7 +64,6 @@ pub struct SetEntry {
 }
 
 impl SetsJson {
-    /// Build a repo's sets.json from its parsed set definitions.
     pub fn from_defs(defs: impl IntoIterator<Item = SetDef>) -> Self {
         let sets = defs
             .into_iter()
