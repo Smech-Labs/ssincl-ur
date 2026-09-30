@@ -124,9 +124,7 @@ pub fn assemble_deferred_dir_chmod(
     req: &AssembleRequest<'_>,
 ) -> Result<(AssembleSummary, Vec<(PathBuf, u32)>), Error> {
     if req.stage_repos.is_empty() {
-        return Err(Error::StageRepoEmpty {
-            root: req.sysroot.to_path_buf(),
-        });
+        return Err(Error::NoStageRepos);
     }
     for repo in req.stage_repos {
         if !repo.is_dir() {
@@ -871,6 +869,52 @@ mod tests {
         };
         let err = assemble(&req).unwrap_err();
         assert!(matches!(err, Error::NotADirectory(_)));
+    }
+
+    #[test]
+    fn assemble_with_an_empty_repo_chain_is_no_stage_repos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        let install = vec!["x".to_string()];
+        let pins = std::collections::BTreeMap::new();
+        let err = assemble(&AssembleRequest {
+            stage_repos: &[],
+            install: &install,
+            sysroot: &sysroot,
+            pins: &pins,
+            soft_pins: false,
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::NoStageRepos), "got {err:?}");
+        assert_eq!(err.to_string(), "no stage repos given");
+        assert!(!sysroot.exists());
+    }
+
+    #[test]
+    fn one_missing_package_among_many_fails_the_whole_assemble() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sysroot = tmp.path().join("sysroot");
+        let good = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+        for n in good {
+            seed_one_file_repo(&repo, n, &format!("/usr/bin/{n}"), n.as_bytes());
+        }
+        let mut install: Vec<String> = good.iter().map(|n| n.to_string()).collect();
+        install.insert(3, "ghost".to_string());
+        let repo_ref: &Path = &repo;
+        let pins = std::collections::BTreeMap::new();
+        let err = assemble(&AssembleRequest {
+            stage_repos: &[repo_ref],
+            install: &install,
+            sysroot: &sysroot,
+            pins: &pins,
+            soft_pins: false,
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&err, Error::PackageNotFound { name, .. } if name == "ghost"),
+            "got {err:?}"
+        );
     }
 
     #[test]

@@ -8,6 +8,9 @@ pub enum Error {
     #[error("not a directory: {0}")]
     NotADirectory(PathBuf),
 
+    #[error("no stage repos given")]
+    NoStageRepos,
+
     #[error("stage repo {root} has no pkgs/ subdirectory")]
     StageRepoEmpty { root: PathBuf },
 
