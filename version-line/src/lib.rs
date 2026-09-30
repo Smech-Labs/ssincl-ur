@@ -21,12 +21,12 @@
 
 mod compare;
 mod line;
-pub mod lua;
+mod lua;
 mod normalize;
 mod track;
 
 pub use compare::{compare, in_range};
-pub use line::{DEFAULT_LINE, LineAtom, LineKey, line_key, same_line};
+pub use line::{DEFAULT_LINE, LineAtom, LineKey, line_key};
 pub use lua::{eval_line, eval_predicate, eval_transform, validate};
 pub use normalize::{TagTemplate, normalize};
 pub use track::Track;

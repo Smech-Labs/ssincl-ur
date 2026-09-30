@@ -60,14 +60,13 @@ pub fn line_key(version: &str, src: &str) -> Result<LineKey, String> {
     crate::lua::eval_line(src, version).map(LineKey)
 }
 
-/// Whether `a` and `b` are on the same line under `src`.
-pub fn same_line(a: &str, b: &str, src: &str) -> Result<bool, String> {
-    Ok(line_key(a, src)? == line_key(b, src)?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn same_line(a: &str, b: &str, src: &str) -> Result<bool, String> {
+        Ok(line_key(a, src)? == line_key(b, src)?)
+    }
 
     #[test]
     fn default_line_splits_openssl_branches_but_shares_a_curl_track() {
