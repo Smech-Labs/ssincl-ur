@@ -53,3 +53,29 @@ fn rejects_subdir_cmakelists_without_root() {
 fn name_is_cmake() {
     assert_eq!(probe().name(), "cmake");
 }
+
+#[cfg(unix)]
+#[test]
+fn applies_when_cmakelists_is_symlink_to_file() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "real.txt");
+    std::os::unix::fs::symlink("real.txt", t.path().join("CMakeLists.txt")).unwrap();
+    assert!(probe().applies(t.path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_dangling_cmakelists_symlink() {
+    let t = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing.txt", t.path().join("CMakeLists.txt")).unwrap();
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn rejects_cmakelists_name_variants() {
+    for name in ["cmakelists.txt", "CMakeLists.txt.in"] {
+        let t = tempfile::tempdir().unwrap();
+        touch(t.path(), name);
+        assert!(!probe().applies(t.path()), "{name}");
+    }
+}

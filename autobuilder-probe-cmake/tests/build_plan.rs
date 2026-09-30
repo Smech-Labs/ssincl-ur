@@ -225,3 +225,18 @@ fn plan_carries_extra_env() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
     assert_eq!(env_value(&p, "DEMO_KNOB"), Some("on"));
 }
+
+#[test]
+fn source_path_with_space_stays_single_args() {
+    let p = probe().build_plan(&PathBuf::from("/src/my foo"), &env());
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    assert_eq!(cmd.args[..4], ["-S", "/src/my foo", "-B", "/src/my foo/build"]);
+    let cmd = match &p.phases[2] {
+        Phase::Install(c) => c,
+        _ => unreachable!(),
+    };
+    assert_eq!(cmd.args, ["--install", "/src/my foo/build"]);
+}
