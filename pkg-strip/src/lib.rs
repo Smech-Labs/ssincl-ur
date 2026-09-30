@@ -555,10 +555,15 @@ fn read_source_list(path: &Path) -> Result<Vec<String>, Error> {
         path: path.to_path_buf(),
         source,
     })?;
-    let text = String::from_utf8(bytes).map_err(|_| Error::NonUtf8Path(path.to_path_buf()))?;
+    let text = String::from_utf8(bytes).map_err(|e| Error::Io {
+        path: path.to_path_buf(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("source list is not UTF-8: {e}"),
+        ),
+    })?;
     Ok(text
         .split(['\0', '\n'])
-        .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect())

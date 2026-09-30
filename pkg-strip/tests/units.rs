@@ -873,11 +873,10 @@ fn generate_debugsrc_errors_when_the_scratch_list_cannot_be_removed() {
 #[test]
 fn generate_debugsrc_reports_the_list_read_error_before_the_cleanup_error() {
     let Some(res) = debugsrc_with_locking_editor(b"\xff\xfe\0") else { return };
-    let err = res.unwrap_err();
-    assert!(
-        !matches!(&err, pkg_strip::Error::Io { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied),
-        "{err}"
-    );
+    match res.unwrap_err() {
+        pkg_strip::Error::Io { source, .. } => assert_eq!(source.kind(), std::io::ErrorKind::InvalidData),
+        other => panic!("{other}"),
+    }
 }
 
 #[test]
@@ -910,4 +909,26 @@ fn strip_entries_rejects_a_preexisting_build_id_link_to_another_file() {
         .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("other.debug") && msg.contains("foo.debug"), "{msg}");
+}
+
+#[test]
+fn generate_debugsrc_keeps_surrounding_whitespace_in_listed_names() {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    touch_binary(staging.path(), "/usr/bin/foo");
+    fs::write(build.path().join(" a.c "), b"spaced\n").unwrap();
+    fs::write(build.path().join("a.c"), b"other\n").unwrap();
+
+    let editor = MockDebugEditor::new(vec![" a.c ".into()]);
+    let cfg = DebugsrcConfig {
+        name: "p".into(),
+        version: "1".into(),
+        base_dir: "/build".into(),
+        source_root: build.path().to_path_buf(),
+    };
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None, build_id_error: None }];
+    let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
+    assert_eq!(out.sources, vec!["/usr/src/debug/p-1/ a.c ".to_string()]);
+    assert_eq!(fs::read(staging.path().join("usr/src/debug/p-1/ a.c ")).unwrap(), b"spaced\n");
+    assert!(!staging.path().join("usr/src/debug/p-1/a.c").exists());
 }
