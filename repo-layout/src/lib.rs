@@ -412,10 +412,10 @@ pub fn encode_subpkg_path(name: &str) -> String {
 }
 
 /// Reverse of [`encode_subpkg_path`]. Rejects malformed escapes,
-/// unescaped unsafe bytes, decoded output that isn't valid UTF-8,
-/// and any `.` / `..` path component (path-traversal hygiene; a
-/// well-formed logical name never carries those as a separator-
-/// bounded label).
+/// escapes the encoder never emits (a safe byte, `/`, or NUL), unescaped
+/// unsafe bytes, decoded output that isn't valid UTF-8, and any empty,
+/// `.` or `..` path component, so each logical name has exactly one
+/// accepted on-disk spelling.
 pub fn decode_subpkg_path(s: &str) -> Result<String, String> {
     let bytes = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -431,7 +431,11 @@ pub fn decode_subpkg_path(s: &str) -> Result<String, String> {
                     .ok_or_else(|| format!("invalid hex digit at byte {}", i + 2))?;
                 let lo = decode_hex_digit(bytes[i + 3])
                     .ok_or_else(|| format!("invalid hex digit at byte {}", i + 3))?;
-                out.push((hi << 4) | lo);
+                let byte = (hi << 4) | lo;
+                if byte == 0 || byte == b'/' || is_safe_subpkg_byte(byte) {
+                    return Err(format!("non-canonical escape of 0x{byte:02x} at byte {i}"));
+                }
+                out.push(byte);
                 i += 4;
             }
             b'/' => {
@@ -450,7 +454,7 @@ pub fn decode_subpkg_path(s: &str) -> Result<String, String> {
     let decoded = String::from_utf8(out)
         .map_err(|e| format!("decoded bytes are not valid UTF-8: {e}"))?;
     for component in decoded.split('/') {
-        if component == "." || component == ".." {
+        if component.is_empty() || component == "." || component == ".." {
             return Err(format!("disallowed path component {component:?}"));
         }
     }
@@ -1094,6 +1098,27 @@ mod tests {
         // decode and must be rejected -- the encoder must not let it
         // through and the decoder is the second line of defence.
         assert!(decode_subpkg_path("\\x2e\\x2e").is_err());
+    }
+
+    #[test]
+    fn decode_rejects_empty_components() {
+        for bad in ["", "/x", "x/", "lang//en", "/"] {
+            assert!(decode_subpkg_path(bad).is_err(), "expected rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn decode_rejects_non_canonical_and_nul_escapes() {
+        for bad in ["\\x00", "a\\x00b", "\\x41", "lang/\\x2e", "a\\x2fb", "\\x5f"] {
+            assert!(decode_subpkg_path(bad).is_err(), "expected rejection for {bad:?}");
+        }
+        assert_eq!(decode_subpkg_path("a\\x5cb").unwrap(), "a\\b");
+    }
+
+    #[test]
+    fn parse_pkgs_target_key_rejects_empty_subpkg() {
+        assert!(parse_pkgs_target_key("pkgs/a//1/1/x86_64/pkg-meta").is_none());
+        assert!(parse_pkgs_target_key("pkgs/a/lang//1/1/x86_64/pkg-meta").is_none());
     }
 
     #[test]
