@@ -168,3 +168,28 @@ fn an_unidentified_licence_survives_into_both_documents() {
         .iter()
         .any(|c| c["licenses"][0]["expression"] == "LicenseRef-public-domain"));
 }
+
+#[test]
+fn an_out_of_range_or_self_edge_is_dropped_not_a_panic() {
+    let mut d = doc();
+    d.components[0].depends_on = vec![99, 0, 1];
+    for format in [Format::Spdx, Format::CycloneDx] {
+        let v: serde_json::Value = serde_json::from_str(&format.render(&d)).unwrap();
+        assert!(v.is_object(), "{format:?}");
+    }
+    d.canonicalize();
+    assert_eq!(d.components[0].depends_on, vec![1]);
+    let spdx: serde_json::Value = serde_json::from_str(&Format::Spdx.render(&d)).unwrap();
+    let ids: Vec<&str> = spdx["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["SPDXID"].as_str().unwrap())
+        .collect();
+    for r in spdx["relationships"].as_array().unwrap() {
+        assert!(ids.contains(&r["relatedSpdxElement"].as_str().unwrap()), "{r}");
+    }
+    let cdx: serde_json::Value = serde_json::from_str(&Format::CycloneDx.render(&d)).unwrap();
+    let row = &cdx["dependencies"][1];
+    assert_eq!(row["dependsOn"].as_array().unwrap().len(), 1);
+}

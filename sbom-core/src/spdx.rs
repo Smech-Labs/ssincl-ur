@@ -87,11 +87,11 @@ pub fn render(doc: &Document) -> String {
             "relationshipType": "CONTAINS",
             "relatedSpdxElement": id,
         }));
-        for &d in &c.depends_on {
+        for dep in c.depends_on.iter().filter_map(|&d| doc.components.get(d)) {
             relationships.push(json!({
                 "spdxElementId": id,
                 "relationshipType": "DEPENDS_ON",
-                "relatedSpdxElement": doc.components[d].element_id(),
+                "relatedSpdxElement": dep.element_id(),
             }));
         }
     }

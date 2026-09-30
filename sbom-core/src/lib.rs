@@ -156,7 +156,7 @@ pub struct Component {
     pub description: String,
     /// `[meta] homepage`, empty when the recipe set none.
     pub homepage: String,
-    /// Indices into [`Document::components`] this package depends on.
+    /// Indices into [`Document::components`]; out-of-range and self edges are dropped.
     pub depends_on: Vec<usize>,
 }
 
@@ -250,8 +250,13 @@ impl Document {
             remap[old] = new;
         }
         let mut sorted: Vec<Component> = order.iter().map(|&i| self.components[i].clone()).collect();
-        for c in &mut sorted {
-            let mut edges: Vec<usize> = c.depends_on.iter().map(|&d| remap[d]).collect();
+        for (new, c) in sorted.iter_mut().enumerate() {
+            let mut edges: Vec<usize> = c
+                .depends_on
+                .iter()
+                .filter_map(|&d| remap.get(d).copied())
+                .filter(|&d| d != new)
+                .collect();
             edges.sort_unstable();
             edges.dedup();
             c.depends_on = edges;

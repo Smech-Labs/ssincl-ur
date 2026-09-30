@@ -64,7 +64,8 @@ pub fn render(doc: &Document) -> String {
             "dependsOn": c
                 .depends_on
                 .iter()
-                .map(|&d| doc.components[d].purl())
+                .filter_map(|&d| doc.components.get(d))
+                .map(|dep| dep.purl())
                 .collect::<Vec<_>>(),
         }));
     }
