@@ -1030,3 +1030,24 @@ fn a_journal_from_a_newer_binary_opens_without_migrating() {
     let n: i64 = conn.query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 6);
 }
+
+#[test]
+fn a_line_spec_that_fails_at_runtime_never_suppresses_a_cve() {
+    for bad in ["return v.nope.x", "return {}", "while true do end"] {
+        let conn = open_in_memory().unwrap();
+        osv(&conn, "OSV-A", "CVE-2026-2673", "openssl", Some("0"), Some("3.5.5"), 6.5, "cmp");
+        osv(&conn, "OSV-A", "CVE-2026-2673", "openssl", Some("0"), Some("3.6.2"), 6.5, "cmp");
+        conn.execute(
+            "INSERT INTO cve_line_specs (source_name, line_src, set_by, set_at)
+             VALUES ('openssl', ?1, 'alice', 'now')",
+            params![bad],
+        )
+        .unwrap();
+        let g = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap().group.unwrap();
+        assert_eq!(g.status, CveStatus::NeedsReview, "{bad}");
+        assert_eq!(g.applicable_count, 1, "{bad}");
+        assert!(promotion_gate(&conn, "openssl", "3.5.7").is_err(), "{bad}");
+        let details = group_cve_details(&conn, &g.id).unwrap();
+        assert_eq!(details[0].applicability.as_str(), "HigherBranchOnly", "{bad}");
+    }
+}
