@@ -151,6 +151,8 @@ fn build_id_link_path_splits_first_byte() {
 fn build_id_link_path_rejects_short_and_nonhex() {
     assert_eq!(build_id_link_path("ab"), None);
     assert_eq!(build_id_link_path("zzggxx"), None);
+    assert_eq!(build_id_link_path("ABCDEF"), None);
+    assert_eq!(build_id_link_path("abcDef"), None);
 }
 
 #[test]

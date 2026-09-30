@@ -40,7 +40,7 @@ pub fn debug_file_path(install_path: &str) -> String {
 ///
 /// `abcdef...` -> `/usr/lib/debug/.build-id/ab/cdef....debug`.
 pub fn build_id_link_path(build_id: &str) -> Option<String> {
-    if build_id.len() < 3 || !build_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if build_id.len() < 3 || !build_id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
     let (prefix, rest) = build_id.split_at(2);
