@@ -990,3 +990,97 @@ fn generate_debugsrc_errors_when_the_editor_writes_no_list() {
         other => panic!("{other}"),
     }
 }
+
+
+fn debugsrc_cfg(build: &Path) -> DebugsrcConfig {
+    DebugsrcConfig {
+        name: "p".into(),
+        version: "1".into(),
+        base_dir: "/build".into(),
+        source_root: build.to_path_buf(),
+    }
+}
+
+fn foo_binary() -> Vec<ElfScan> {
+    vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None, build_id_error: None }]
+}
+
+#[test]
+fn generate_debugsrc_does_not_write_through_a_staged_destination_symlink() {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    touch_binary(staging.path(), "/usr/bin/foo");
+    fs::write(build.path().join("a.c"), b"src\n").unwrap();
+    fs::create_dir_all(build.path().join("sub")).unwrap();
+    fs::write(build.path().join("sub/b.c"), b"src\n").unwrap();
+    fs::create_dir_all(staging.path().join("usr/src/debug/p-1")).unwrap();
+    let victim = outside.path().join("victim");
+    std::os::unix::fs::symlink(&victim, staging.path().join("usr/src/debug/p-1/a.c")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), staging.path().join("usr/src/debug/p-1/sub")).unwrap();
+
+    let editor = MockDebugEditor::new(vec!["a.c".into(), "sub/b.c".into()]);
+    let out = generate_debugsrc(staging.path(), &foo_binary(), &editor, &debugsrc_cfg(build.path())).unwrap();
+
+    assert!(out.sources.is_empty(), "{:?}", out.sources);
+    assert_eq!(out.warnings.len(), 2, "{:?}", out.warnings);
+    assert!(out.warnings.iter().all(|w| w.message.contains("symlink")));
+    assert!(!victim.exists(), "wrote through the file symlink");
+    assert!(!outside.path().join("b.c").exists(), "wrote through the directory symlink");
+}
+
+#[test]
+fn generate_debugsrc_skips_symlinked_and_dangling_sources() {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    touch_binary(staging.path(), "/usr/bin/foo");
+    fs::write(outside.path().join("secret.c"), b"secret\n").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.c"), build.path().join("out.c")).unwrap();
+    std::os::unix::fs::symlink(build.path().join("missing.c"), build.path().join("dangling.c")).unwrap();
+
+    let editor = MockDebugEditor::new(vec!["out.c".into(), "dangling.c".into()]);
+    let out = generate_debugsrc(staging.path(), &foo_binary(), &editor, &debugsrc_cfg(build.path())).unwrap();
+
+    assert!(out.sources.is_empty());
+    assert_eq!(out.warnings.len(), 2);
+    assert!(out.warnings.iter().all(|w| w.message.contains("absent on disk")));
+    assert!(!staging.path().join("usr/src/debug/p-1/out.c").exists());
+    assert!(!staging.path().join("usr/src/debug/p-1/dangling.c").exists());
+}
+
+#[test]
+fn generate_debugsrc_rejects_absolute_and_nul_split_entries() {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    touch_binary(staging.path(), "/usr/bin/foo");
+    fs::write(build.path().join("ok.c"), b"x\n").unwrap();
+
+    // An embedded NUL splits the entry; the absolute half is refused.
+    let editor = MockDebugEditor::new(vec!["ok.c\0/etc/passwd".into(), "/abs.c".into()]);
+    let out = generate_debugsrc(staging.path(), &foo_binary(), &editor, &debugsrc_cfg(build.path())).unwrap();
+
+    assert_eq!(out.sources, vec!["/usr/src/debug/p-1/ok.c".to_string()]);
+    assert_eq!(out.warnings.len(), 2, "{:?}", out.warnings);
+    assert!(out.warnings.iter().all(|w| w.message.contains("unsafe or non-relative")));
+    assert!(!staging.path().join("etc/passwd").exists());
+}
+
+#[test]
+fn generate_debugsrc_survives_a_huge_listed_entry() {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    touch_binary(staging.path(), "/usr/bin/foo");
+
+    let huge = "a".repeat(1 << 20);
+    let editor = MockDebugEditor::new(vec![huge]);
+    let res = generate_debugsrc(staging.path(), &foo_binary(), &editor, &debugsrc_cfg(build.path()));
+    match res {
+        Ok(out) => {
+            assert!(out.sources.is_empty());
+            assert_eq!(out.warnings.len(), 1);
+        }
+        Err(pkg_strip::Error::Io { .. }) => {}
+        Err(other) => panic!("{other}"),
+    }
+}

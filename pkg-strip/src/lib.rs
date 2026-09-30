@@ -525,6 +525,13 @@ pub fn generate_debugsrc(
             if !seen.insert(dest_rel.clone()) {
                 continue;
             }
+            if symlink_on_path(staging, &dest_rel)? {
+                outcome.warnings.push(StripWarning {
+                    install_path: dest_rel,
+                    message: "staging already has a symlink on this debugsrc path; copy skipped".into(),
+                });
+                continue;
+            }
             let src = config.source_root.join(&rel);
             if copy_source(&src, &under(staging, &dest_rel))? {
                 outcome.sources.push(dest_rel);
@@ -538,6 +545,22 @@ pub fn generate_debugsrc(
     }
     outcome.sources.sort();
     Ok(outcome)
+}
+
+/// Whether any existing component of `install_path` under `staging` is a
+/// symlink; copying through one could write outside the staging tree.
+fn symlink_on_path(staging: &Path, install_path: &str) -> Result<bool, Error> {
+    let mut p = staging.to_path_buf();
+    for c in install_path.split('/').filter(|c| !c.is_empty()) {
+        p.push(c);
+        match fs::symlink_metadata(&p) {
+            Ok(m) if m.file_type().is_symlink() => return Ok(true),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(source) => return Err(Error::Io { path: p, source }),
+        }
+    }
+    Ok(false)
 }
 
 /// The scratch list-file path debugedit writes the source list to, beside the
