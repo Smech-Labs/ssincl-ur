@@ -88,10 +88,10 @@ impl SetsJson {
     }
 
     pub fn to_json(&self) -> Result<String, Error> {
-        serde_json::to_string_pretty(self).map_err(|e| Error::Json(e.to_string()))
+        Ok(serde_json::to_string_pretty(self)?)
     }
 
     pub fn from_json(s: &str) -> Result<Self, Error> {
-        serde_json::from_str(s).map_err(|e| Error::Json(e.to_string()))
+        Ok(serde_json::from_str(s)?)
     }
 }

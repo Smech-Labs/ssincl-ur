@@ -137,7 +137,9 @@ fn sets_json_round_trip() {
     let s = sj.to_json().unwrap();
     let back = SetsJson::from_json(&s).unwrap();
     assert_eq!(sj, back);
-    assert!(matches!(SetsJson::from_json("{ bad"), Err(Error::Json(_))));
+    let err = SetsJson::from_json("{ bad").unwrap_err();
+    assert!(matches!(err, Error::Json(_)));
+    assert!(std::error::Error::source(&err).is_some());
     // description is omitted from json when absent
     let none = sets_json(&[("d", None, &["gcc"])]).to_json().unwrap();
     assert!(!none.contains("description"));

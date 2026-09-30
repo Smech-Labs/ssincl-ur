@@ -4,7 +4,7 @@ pub enum Error {
     Toml(#[from] toml::de::Error),
 
     #[error("sets.json (de)serialization: {0}")]
-    Json(String),
+    Json(#[from] serde_json::Error),
 
     #[error("set name must not be empty")]
     EmptyName,
