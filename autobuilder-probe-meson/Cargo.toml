@@ -12,8 +12,8 @@ description = "Meson + Ninja build-system probe for the Ur Project autobuilder."
 [dependencies]
 autobuilder-core = { path = "../autobuilder-core" }
 pkg-build = { path = "../pkg-build" }
-pkg-sandbox = { path = "../pkg-sandbox" }
 
 [dev-dependencies]
 autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
+pkg-sandbox = { path = "../pkg-sandbox" }
 tempfile = { workspace = true }
