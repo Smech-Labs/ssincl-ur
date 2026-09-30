@@ -319,6 +319,28 @@ mod tests {
         Config::default()
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn key_and_sig_parsers_never_panic(
+            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512),
+            raw in "(?s).{0,80}",
+        ) {
+            let text = String::from_utf8_lossy(&bytes);
+            let _ = parse_and_match(&text, "AAAAAAAAAAAAAAAA");
+            let armored = format!(
+                "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n{text}\n-----END PGP PUBLIC KEY BLOCK-----\n"
+            );
+            let _ = parse_and_match(&armored, "AAAAAAAAAAAAAAAA");
+            let _ = sig_inspect(&FakeFetcher::new(), SigInput::Bytes(bytes), &cfg());
+            if let Some(n) = normalize_fingerprint(&raw) {
+                proptest::prop_assert!((16..=64).contains(&n.len()) && n.len() % 2 == 0);
+                proptest::prop_assert!(n.chars().all(|c| matches!(c, '0'..='9' | 'A'..='F')));
+            }
+        }
+    }
+
     #[test]
     fn normalize_strips_prefix_spaces_and_uppercases() {
         assert_eq!(

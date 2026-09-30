@@ -51,6 +51,7 @@ tempfile = { workspace = true }
 # pgp dependency above) so the sig_inspect + key_lookup paths are
 # self-contained. Mirrors pkg-fetch's test pattern.
 rand = "0.8"
+proptest = "1"
 smallvec = "1"
 # Test-only: derive a verification key from a seed + mint PASETO
 # tokens to exercise the HTTP API's RBAC gate end-to-end.

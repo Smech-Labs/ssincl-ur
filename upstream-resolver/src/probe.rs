@@ -311,6 +311,41 @@ mod tests {
         Config::default()
     }
 
+    fn is_lower_sha256(h: &str) -> bool {
+        h.len() == 64 && h.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn checksum_parsers_never_panic_and_yield_lowercase_hex(
+            body in "(?s).{0,400}",
+            name in "[a-z0-9._/-]{0,20}",
+            url in "(?s).{0,80}",
+        ) {
+            if let Some(h) = lookup_in_sha256sums(&body, &name) {
+                proptest::prop_assert!(is_lower_sha256(&h));
+            }
+            for filename in [None, Some(name.as_str())] {
+                if let Some(h) = parse_sidecar_sha256(&body, filename) {
+                    proptest::prop_assert!(is_lower_sha256(&h));
+                }
+            }
+            if let Some((parent, file)) = split_url_filename(&url) {
+                proptest::prop_assert!(!file.is_empty() && !file.contains('/'));
+                proptest::prop_assert!(url.starts_with(&parent));
+            }
+        }
+
+        #[test]
+        fn sha256sums_finds_a_listed_hash(hash in "[0-9a-fA-F]{64}", name in "[a-z0-9._-]{1,20}") {
+            let body = format!("junk\n{hash} *{name}\n");
+            proptest::prop_assert_eq!(
+                lookup_in_sha256sums(&body, &name),
+                Some(hash.to_ascii_lowercase())
+            );
+        }
+    }
+
     #[test]
     fn split_filename_handles_query_and_trailing_slash() {
         assert_eq!(
