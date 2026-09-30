@@ -188,7 +188,7 @@ fn shq(s: &str) -> String {
 /// none: an explicit `[package].build`, else the default `build.rs` when it
 /// exists on disk (checked against the host source tree at plan time).
 fn build_script_rel(
-    manifest: &autobuilder_crate::CargoManifest,
+    manifest: &CargoManifest,
     host_src: &Path,
 ) -> Option<String> {
     if let Some(p) = &manifest.build_script {
@@ -219,12 +219,12 @@ fn source_identity(host_src: &Path, manifest: &CargoManifest) -> Result<String, 
 /// triple's facets are the linux-gnu constants. `RUSTC` is required -- some
 /// scripts (libc) run `$RUSTC --version` and panic without it.
 fn cargo_build_env(
-    manifest: &autobuilder_crate::CargoManifest,
+    manifest: &CargoManifest,
     arch: &str,
     triple: &str,
     manifest_dir: &str,
 ) -> Vec<(String, String)> {
-    let mut v: Vec<(&str, String)> = vec![
+    let mut out: Vec<(String, String)> = [
         ("RUSTC", "/usr/bin/rustc".into()),
         ("RUSTDOC", "/usr/bin/rustdoc".into()),
         ("TARGET", triple.to_string()),
@@ -244,30 +244,20 @@ fn cargo_build_env(
         ("PROFILE", "release".into()),
         ("DEBUG", "false".into()),
         ("NUM_JOBS", "1".into()),
-        // pkg-config discovery for `-sys` crates' build scripts (system-deps
-        // and the hand-rolled `pkg_config`-crate path). The buildroot IS the
-        // sysroot, so the staged `.pc` files sit at the canonical prefixes
-        // (the Ur Project is lib-only -> /usr/lib, plus the arch-independent
-        // datadir tree). PKG_CONFIG_SYSROOT_DIR stays unset: the `.pc`
-        // prefixes are already correct and would otherwise be double-applied.
-        // A fixed literal -> no host leakage, reproducible. See SYS-SYSTEMDEPS.
+        // The buildroot is the sysroot; a PKG_CONFIG_SYSROOT_DIR would double-prefix.
         (
             "PKG_CONFIG_PATH",
             "/usr/lib/pkgconfig:/usr/share/pkgconfig".into(),
         ),
         ("PKG_CONFIG_ALLOW_SYSTEM_LIBS", "1".into()),
         ("PKG_CONFIG_ALLOW_SYSTEM_CFLAGS", "1".into()),
-        // Forbid system-deps' vendored-C fallback: we always link the distro
-        // library, never a build-from-source copy, keeping builds hermetic.
+        // Always link the distro library, never system-deps' vendored build.
         ("SYSTEM_DEPS_BUILD_INTERNAL", "never".into()),
-    ];
-    // Cargo always sets all four CARGO_PKG_VERSION_* vars, PRE included --
-    // empty string when the version has no `-prerelease` suffix, never
-    // unset. A build.rs is entitled to assume it's present (ring's does,
-    // unconditionally: `env::var("CARGO_PKG_VERSION_PRE").unwrap()`).
-    // Split on the first '-' to separate the numeric core from the
-    // prerelease identifier before the MAJOR.MINOR.PATCH dot-split, or a
-    // prerelease version (e.g. "1.0.0-beta.1") would corrupt PATCH too.
+    ]
+    .into_iter()
+    .map(|(k, val)| (k.to_string(), val))
+    .collect();
+    // Cargo always sets PRE, empty when absent; ring's build.rs unwraps it.
     let (core, pre) = manifest
         .version
         .split_once('-')
@@ -278,16 +268,10 @@ fn cargo_build_env(
         "CARGO_PKG_VERSION_MINOR",
         "CARGO_PKG_VERSION_PATCH",
     ] {
-        v.push((key, parts.next().unwrap_or("0").to_string()));
+        out.push((key.to_string(), parts.next().unwrap_or("0").to_string()));
     }
-    v.push(("CARGO_PKG_VERSION_PRE", pre.to_string()));
-    // CARGO_MANIFEST_LINKS: cargo sets this iff the crate declares
-    // [package].links (e.g. ring's build.rs asserts it against a
-    // self-derived name+version string) -- absent entirely otherwise, not
-    // an empty string, so a crate that doesn't declare `links` but still
-    // unwraps this var would be a bug in that crate, not here.
-    let mut out: Vec<(String, String)> =
-        v.into_iter().map(|(k, val)| (k.to_string(), val)).collect();
+    out.push(("CARGO_PKG_VERSION_PRE".to_string(), pre.to_string()));
+    // Cargo leaves it unset, not empty, without `[package].links`.
     if let Some(links) = &manifest.links {
         out.push(("CARGO_MANIFEST_LINKS".to_string(), links.clone()));
     }
@@ -348,7 +332,7 @@ fn cargo_feature_var(name: &str) -> String {
 fn buildrs_prologue(
     base_args: &[String],
     build_script_args: &[String],
-    manifest: &autobuilder_crate::CargoManifest,
+    manifest: &CargoManifest,
     arch: &str,
     triple: &str,
     bs_path: &str,
@@ -356,30 +340,19 @@ fn buildrs_prologue(
 ) -> String {
     let edition = manifest.edition.as_deref().unwrap_or("2015");
     let mut s = String::new();
-    // `set -x` traces each step to stderr; the log then shows the build-script
-    // compile, the run, the parse, and the crate compile as they happen.
     s.push_str("set -eux\n");
-    // Build-script scratch lives under the crate's own (writable) source tree,
-    // not the /build mount root: a `[build] subdir` build only grants landlock
-    // RW to /build/<subdir> and /build/staging, so a hardcoded
-    // /build/rustcrate-buildrs is denied. The source tree is not packaged
-    // (only staging is), so this leaves no turds in the artifact.
+    // A `[build] subdir` build gets landlock RW only on /build/<subdir> and staging.
     s.push_str(&format!(
         "BS={}\n",
         shq(&format!("{manifest_dir}/rustcrate-buildrs"))
     ));
     s.push_str("mkdir -p \"$BS/out\"\n");
-    // 1. Compile the build script. It links its own [build-dependencies]
-    //    (build_script_args = -L + --extern per staged build-dep), otherwise
-    //    std-only.
     let bs_deps = build_script_args
         .iter()
         .map(|a| shq(a))
         .collect::<Vec<_>>()
         .join(" ");
-    // Cargo compiles the build script WITH the crate's features, so its own
-    // `cfg!(feature = ...)` sees them. Mirror the `--cfg feature="NAME"` pairs
-    // from the crate compile onto the script compile.
+    // Cargo compiles the build script with the crate's features.
     let feats = features_from_args(base_args);
     let feat_cfgs = feats
         .iter()
@@ -393,40 +366,24 @@ fn buildrs_prologue(
         feat_cfgs,
         shq(bs_path),
     ));
-    // 2. Export the cargo env, then run the script (cwd = the crate's manifest
-    //    dir, so a build.rs reading relative paths -- e.g. cc-rs compiling a
-    //    vendored C tree under the crate -- resolves them), capturing stdout.
     for (k, val) in cargo_build_env(manifest, arch, triple, manifest_dir) {
         s.push_str(&format!("export {}={}\n", k, shq(&val)));
     }
     s.push_str("export OUT_DIR=\"$BS/out\"\n");
-    // Cargo sets CARGO_FEATURE_<NAME>=1 for every enabled feature when running
-    // a build script; a build.rs that selects behaviour by feature via
-    // `env::var` (libsqlite3-sys's bindings choice) needs these present.
     for f in &feats {
         s.push_str(&format!("export {}=1\n", cargo_feature_var(f)));
     }
     s.push_str(&format!("cd {}\n", shq(manifest_dir)));
     s.push_str("\"$BS/script\" > \"$BS/stdout\"\n");
-    // Surface what the build script emitted -- otherwise this is invisible.
     s.push_str("echo '--- build.rs output (cargo directives) ---' >&2\n");
     s.push_str("cat \"$BS/stdout\" >&2\n");
-    // 3. rustc-cfg -> @argfile (--cfg <val> per pair of lines).
     s.push_str(": > \"$BS/cfg.args\"\n");
     s.push_str("awk '/^cargo::?rustc-cfg=/ { v=$0; sub(/^cargo::?rustc-cfg=/,\"\",v); print \"--cfg\"; print v }' \"$BS/stdout\" >> \"$BS/cfg.args\"\n");
     s.push_str("echo '--- build.rs applied rustc-cfg ---' >&2\n");
     s.push_str("cat \"$BS/cfg.args\" >&2\n");
-    // 3b. Native link directives -> the crate's OWN compile, mirroring the
-    //     rustc-cfg handling above. A build script names the C libraries and
-    //     search paths the crate needs (cargo:rustc-link-lib / -link-search);
-    //     rustc bundles a build-produced static (ring_core, bundled sqlite3/
-    //     bzip2/lua) into the rlib and records a dynamic one (zstd) in the
-    //     metadata, so both reach any downstream binary link automatically.
-    //     This is exactly the set cargo passes a `-sys` crate's rustc; dropping
-    //     it left the final binary link with undefined C symbols.
+    // rustc bundles a static lib into the rlib and records a dynamic one for the final link.
     s.push_str("awk '/^cargo::?rustc-link-search=/ { v=$0; sub(/^cargo::?rustc-link-search=/,\"\",v); print \"-L\"; print v }' \"$BS/stdout\" >> \"$BS/cfg.args\"\n");
     s.push_str("awk '/^cargo::?rustc-link-lib=/ { v=$0; sub(/^cargo::?rustc-link-lib=/,\"\",v); print \"-l\"; print v }' \"$BS/stdout\" >> \"$BS/cfg.args\"\n");
-    // 4. rustc-env -> exports (env!() reads process env).
     s.push_str("awk '/^cargo::?rustc-env=/ { v=$0; sub(/^cargo::?rustc-env=/,\"\",v); print v }' \"$BS/stdout\" > \"$BS/env.list\"\n");
     s.push_str("while IFS= read -r kv; do export \"$kv\"; done < \"$BS/env.list\"\n");
     s
@@ -445,7 +402,7 @@ fn buildrs_prologue(
 fn buildrs_script(
     base_args: &[String],
     build_script_args: &[String],
-    manifest: &autobuilder_crate::CargoManifest,
+    manifest: &CargoManifest,
     arch: &str,
     triple: &str,
     bs_path: &str,
@@ -623,19 +580,13 @@ impl Probe for RustcrateProbe {
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
-        // `source_tree` is the in-sandbox path (/build), correct for baking
-        // into the rustc command but not readable on the host at plan time.
-        // Read Cargo.toml from the host source tree instead.
+        // `source_tree` is the in-sandbox path, unreadable at plan time.
         let host_src = env.host_source_tree.as_deref().unwrap_or(source_tree);
         let manifest_path = host_src.join("Cargo.toml");
         let text = match fs::read_to_string(&manifest_path) {
             Ok(t) => t,
             Err(e) => return failing_plan(source_tree, env, format!("read Cargo.toml: {e}")),
         };
-        // A workspace member (built via `[build] subdir`) inherits
-        // version/edition from the workspace root; resolve it by walking up
-        // from the member dir. A standalone crates.io crate finds no
-        // workspace and stays self-contained.
         let ws = find_workspace_package(host_src);
         let manifest = match parse_manifest_in_workspace(&text, ws.as_ref()) {
             Ok(m) => m.resolve_target(&env.arch),
@@ -643,8 +594,6 @@ impl Probe for RustcrateProbe {
         };
 
         let triple = target_triple(&env.arch);
-        // Available deps: scan the sysroot's rustlib dir on the host (plan
-        // time); rustc reads them at the in-sandbox path.
         let available = match &env.sysroot {
             Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple)),
             None => Default::default(),
@@ -653,18 +602,6 @@ impl Probe for RustcrateProbe {
             lib_dir: insandbox_rustlib_lib_dir(&triple),
             remap_prefix: "/build=.".to_string(),
         };
-        // A binary crate (an Ur Project tool at the top of the graph) emits an
-        // executable into /usr/bin, not an .rlib. The rustcrate probe only wins
-        // a bin over the cargo probe when a recipe prefers it (Model R); a pure
-        // library falls through to the lib path below.
-        //
-        // A package whose Cargo.toml declares BOTH a `[lib]` and a `[[bin]]`
-        // (e.g. zopfli: a CLI wrapping its own library) always auto-detects as
-        // a bin -- right for the end-user tool recipe, wrong for a sibling
-        // recipe that exists purely to publish the library half as a rustlib
-        // package (e.g. `rust-zopfli`, so `zip` can link zopfli-as-a-library).
-        // `[rust] crate_type` lets a recipe force either side; absent, the
-        // auto-detection below is unchanged.
         if is_bin(env, host_src, &text) {
             return self.bin_build_plan(
                 source_tree,
@@ -676,18 +613,11 @@ impl Probe for RustcrateProbe {
                 host_src,
             );
         }
-        // A `cdylib` recipe builds the crate's `#[no_mangle]` C ABI into a shared
-        // object under /usr/lib (librsvg-c -> librsvg-2.so), rather than an rlib
-        // under the rustlib tree. The rlib plan already carries the `--extern`
-        // rustlib deps and the `-sys` native link flags a final link needs; we
-        // retarget the crate-type, emit, and output dir below.
         let is_cdylib = matches!(env.rust_crate_type, Some(RustCrateType::Cdylib));
         let identity = match source_identity(host_src, &manifest) {
             Ok(id) => id,
             Err(e) => return failing_plan(source_tree, env, format!("source digest: {e}")),
         };
-        // Features: the recipe's selection over the crate's [features] closure
-        // (default features on unless the recipe opts out).
         let mut plan = match plan_single_crate_with_externs(
             &manifest,
             &available,
@@ -701,22 +631,11 @@ impl Probe for RustcrateProbe {
             Ok(p) => p,
             Err(e) => return failing_plan(source_tree, env, format!("plan crate: {e}")),
         };
-        // Retarget the rlib plan to a C shared object: `--crate-type cdylib` and
-        // `--emit link` (a cdylib ships no rmeta), keeping the `--extern` rustlib
-        // deps and the native `-sys` link flags for the final link.
         if is_cdylib {
-            // Fail closed: the `-o <name>.so.<version>` below applies regardless,
-            // so a rewrite that silently matched nothing would emit an *rlib*
-            // under a `.so` name and ship it as a shared library.
             if let Err(e) = retarget_to_cdylib(&mut plan.args) {
                 return failing_plan(source_tree, env, e);
             }
-            // A cdylib links, so it gets the build-id too. An rlib does not
-            // link at all, so the flag would be inert there.
             push_rust_link_flags(&mut plan.args);
-            // `[rust.cdylib]` -> a versioned, sonamed shared object. Set
-            // DT_SONAME at link time; the file name + symlink chain are laid
-            // below.
             if let Some(cd) = &env.rust_cdylib {
                 plan.args.push("-C".into());
                 plan.args.push(format!(
@@ -726,12 +645,7 @@ impl Probe for RustcrateProbe {
             }
         }
 
-        // Outputs land in staging under the rustlib tree so the `rustlib`
-        // classify rule packages them. work_dir is None, so the in-sandbox
-        // staging path equals the host path the pipeline handed us.
-        // A cdylib is a normal shared library: it lands in /usr/lib (classified
-        // by the soname rule, no rustlib provide). An rlib lands in the rustlib
-        // tree so the `rustlib` classify rule packages it.
+        // work_dir is None, so the in-sandbox staging path is the host path.
         let out_dir = if is_cdylib {
             env.staging.join("usr/lib").display().to_string()
         } else {
@@ -742,10 +656,6 @@ impl Probe for RustcrateProbe {
                 .display()
                 .to_string()
         };
-        // A named cdylib writes `<name>.so.<crate-version>` directly via `-o`
-        // (not --out-dir auto-naming), so the file carries the version; a
-        // post-build phase then lays the `<name>.so.<soversion>` + `<name>.so`
-        // symlink chain. Unnamed builds keep --out-dir (rlib, or bare cdylib).
         let cdylib_naming = if is_cdylib {
             env.rust_cdylib.clone()
         } else {
@@ -758,25 +668,17 @@ impl Probe for RustcrateProbe {
             Some(file) => ("-o".to_string(), format!("{out_dir}/{file}")),
             None => ("--out-dir".to_string(), out_dir.clone()),
         };
-        // Crate root: `[lib].path` when the manifest sets one, else cargo's
-        // default src/lib.rs.
         let crate_root = source_tree
             .join(manifest.crate_root_rel())
             .display()
             .to_string();
-        // The in-sandbox crate dir: build.rs cwd + CARGO_MANIFEST_DIR + the
-        // build-script scratch root. Under `[build] subdir` this is
-        // /build/<subdir>, not the /build mount root.
         let manifest_dir = source_tree.display().to_string();
 
         let mkdir = Command::new("/usr/bin/mkdir")
             .arg("-p")
-            .arg(out_dir.clone());
+            .arg(&out_dir);
 
-        // A crate with a build script (`[package].build` or a build.rs at the
-        // root) needs its script compiled + run before the crate compile, with
-        // its emitted rustc-cfg/rustc-env fed into rustc. Static phases can't
-        // pipe output between commands, so this becomes one sh orchestration.
+        // Static phases cannot pipe build.rs output into rustc, so one sh script.
         let build_phase = match build_script_rel(&manifest, host_src) {
             Some(bs_rel) => {
                 let bs_path = source_tree.join(&bs_rel).display().to_string();
@@ -788,7 +690,6 @@ impl Probe for RustcrateProbe {
                     &triple,
                     &bs_path,
                     &out_flag,
-                    // A library has exactly one output.
                     &[(out_value.clone(), crate_root.clone())],
                     &manifest_dir,
                 );
@@ -804,7 +705,6 @@ impl Probe for RustcrateProbe {
         };
 
         let mut phases = vec![Phase::Configure(mkdir), build_phase];
-        // Lay the soname + dev symlink chain for a named cdylib:
         // `<name>.so -> <name>.so.<soversion> -> <name>.so.<crate-version>`.
         if let (Some(cd), Some(file)) = (&cdylib_naming, &versioned_so) {
             let soname = format!("{}.so.{}", cd.name, cd.soversion);
@@ -820,12 +720,7 @@ impl Probe for RustcrateProbe {
             phases.push(Phase::Build(Command::new("/bin/sh").arg("-c").arg(links)));
         }
 
-        // CARGO_PKG_*/CARGO_CFG_*/etc. ride in the plan-level env (not just
-        // exported inside the build.rs shell orchestration) so they're set
-        // for every phase from the start -- including the build-script's OWN
-        // compile step (env!() in build.rs reads compile-time process env,
-        // which a later `export` can't retroactively supply) and a direct
-        // (no-build.rs) crate compile whose own lib.rs uses env!("CARGO_PKG_*").
+        // Plan-level, so env!() in build.rs's own compile and in a direct compile sees it.
         let mut plan_env = canonical_env(env);
         plan_env.extend(cargo_build_env(
             &manifest,
