@@ -551,3 +551,82 @@ fn unpack_refuses_a_layer_modified_after_compose() {
     );
     assert!(!tmp.path().join("bundle/rootfs").exists());
 }
+
+fn layout_with_manifest(root: &Path, manifest: &[u8]) -> std::path::PathBuf {
+    let layout = root.join("layout");
+    let mdigest = format!("sha256:{}", sha256_hex(manifest));
+    index_naming(&layout, &mdigest);
+    std::fs::create_dir_all(layout.join("blobs/sha256")).unwrap();
+    std::fs::write(blob(&layout, &mdigest), manifest).unwrap();
+    layout
+}
+
+#[test]
+fn read_layer_digest_errors_on_an_index_with_no_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = tmp.path().join("layout");
+    std::fs::create_dir_all(&layout).unwrap();
+    std::fs::write(layout.join("index.json"), br#"{"manifests":[]}"#).unwrap();
+    let err = compose_oci::read_layer_digest(&layout).unwrap_err();
+    assert!(err.to_string().contains("lists no manifest"), "got {err}");
+}
+
+#[test]
+fn read_layer_digest_errors_on_a_manifest_with_no_layer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = layout_with_manifest(tmp.path(), br#"{"layers":[]}"#);
+    let err = compose_oci::read_layer_digest(&layout).unwrap_err();
+    assert!(err.to_string().contains("lists no layer"), "got {err}");
+}
+
+#[test]
+fn read_layer_digest_errors_on_garbage_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = tmp.path().join("layout");
+    std::fs::create_dir_all(&layout).unwrap();
+    std::fs::write(layout.join("index.json"), b"not json").unwrap();
+    let err = compose_oci::read_layer_digest(&layout).unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::Json { what: "image index", .. }),
+        "got {err}"
+    );
+
+    let layout = layout_with_manifest(&tmp.path().join("m"), b"{\"layers\":");
+    let err = compose_oci::read_layer_digest(&layout).unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::Json { what: "image manifest", .. }),
+        "got {err}"
+    );
+}
+
+#[test]
+fn read_layer_digest_and_unpack_error_on_a_missing_blob() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = tmp.path().join("layout");
+    let missing = format!("sha256:{}", "0".repeat(64));
+    index_naming(&layout, &missing);
+    let err = compose_oci::read_layer_digest(&layout).unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::Io { ref path, .. } if path.ends_with("0".repeat(64))),
+        "got {err}"
+    );
+
+    let err = compose_oci::bundle::unpack(
+        &layout,
+        &missing,
+        &tmp.path().join("bundle"),
+        &compose_oci::bundle::BundleSpec::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, compose_oci::Error::Io { .. }), "got {err}");
+}
+
+#[test]
+fn read_layer_digest_errors_without_an_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let err = compose_oci::read_layer_digest(tmp.path()).unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::Io { ref path, .. } if path.ends_with("index.json")),
+        "got {err}"
+    );
+}
