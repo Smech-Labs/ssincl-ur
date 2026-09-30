@@ -88,6 +88,11 @@ const SPECS: &[Spec] = &[
         hint: "/opt is outside the managed FHS tree; fix the install prefix to land under /usr",
     },
     Spec {
+        code: "usr-etc",
+        glob: "/usr/etc/**",
+        hint: "configuration belongs under /etc, which nothing reads as /usr/etc; set sysconfdir (--sysconfdir=/etc, -DSYSCONF_INSTALL_DIR=/etc, or meson's sysconfdir) rather than letting it default to $prefix/etc",
+    },
+    Spec {
         code: "usr-man",
         glob: "/usr/man/**",
         hint: "man pages belong under /usr/share/man, not /usr/man; fix the install prefix/mandir",
@@ -514,6 +519,19 @@ mod tests {
     fn usr_local_and_opt_are_denied() {
         let v = lint(&pkg(vec![reg("/usr/local/bin/foo"), reg("/opt/bar/x")]));
         assert_eq!(codes(&v), vec!["opt-dir", "usr-local"]);
+    }
+
+    // evolution-data-server's cmake defaulted SYSCONF_INSTALL_DIR to
+    // $prefix/etc, and its alarm notifier's autostart entry sat in
+    // /usr/etc/xdg/autostart, where no session looks.
+    #[test]
+    fn usr_etc_is_denied() {
+        let v = lint(&pkg(vec![
+            dir("/usr/etc"),
+            reg("/usr/etc/xdg/autostart/org.gnome.Evolution-alarm-notify.desktop"),
+            reg("/etc/xdg/autostart/fine.desktop"),
+        ]));
+        assert_eq!(codes(&v), vec!["usr-etc", "usr-etc"]);
     }
 
     #[test]
