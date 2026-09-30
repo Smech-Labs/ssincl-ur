@@ -81,10 +81,7 @@ pub struct CheckPlan {
 /// One phase of a build plan.
 ///
 /// Configure/Build/Check/Install carry a `pkg_sandbox::Command`. `Lua`
-/// is the escape hatch for cases the four standard phases cannot
-/// express; the inner `LuaScript` is a placeholder until `pkg-lua` is
-/// implemented and `LuaScript` becomes a re-export of that crate's
-/// script type.
+/// is the escape hatch for cases the four standard phases cannot express.
 #[derive(Debug, Clone)]
 pub enum Phase {
     /// Configure-style phase. May use `NetMode::Loopback` if the plan asks.
@@ -99,8 +96,8 @@ pub enum Phase {
     /// Install phase. Network is forced off; the phase env gets
     /// `DESTDIR=<staging>` overlaid on top of the canonical+plan env.
     Install(Command),
-    /// Lua escape hatch. Not implemented yet -- runs return
-    /// `Error::LuaUnimplemented` until `pkg-lua` exposes a Script API.
+    /// Runs host-side in a memory- and instruction-capped pkg-lua sandbox;
+    /// no landlock/seccomp and no timeout beyond the instruction cap.
     Lua(LuaScript),
 }
 
@@ -116,10 +113,7 @@ impl Phase {
     }
 }
 
-/// Placeholder for a Lua phase script.
-///
-/// Will be replaced by a re-export from `pkg-lua` once that crate
-/// exposes a Script API.
+/// A named Lua script run by [`Phase::Lua`].
 #[derive(Debug, Clone)]
 pub struct LuaScript {
     pub name: String,
