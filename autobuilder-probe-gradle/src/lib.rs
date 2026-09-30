@@ -111,7 +111,7 @@ fn build_files_declare_application(dir: &Path) -> bool {
 // Bounded to one level: deeper nesting is rare, and walking an arbitrary
 // source tree to answer a detection question is not worth the cost.
 fn settings_text(source_tree: &Path) -> String {
-    let text: String = ["settings.gradle", "settings.gradle.kts"]
+    let text: String = GRADLE_MARKERS[2..]
         .iter()
         .filter_map(|f| fs::read_to_string(source_tree.join(f)).ok())
         .collect();
