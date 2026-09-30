@@ -2923,7 +2923,7 @@ fn render_chain(chain: &[&Path]) -> String {
 /// Applied to both the wholesale buildroot enumeration and the
 /// cross-recipe overlay so neither pass installs them. Enumeration
 /// (`subpackages_of`) stays faithful; this is the policy layer.
-fn is_build_relevant_subpkg(subpkg: &str) -> bool {
+pub(crate) fn is_build_relevant_subpkg(subpkg: &str) -> bool {
     !matches!(
         subpkg,
         "debug" | "debugsrc" | "source" | "mod" | "man" | "info" | "doc" | "lang"

@@ -1714,9 +1714,10 @@ pub struct BuildFloorView {
     /// empty `[floor].base`.
     pub wholesale: bool,
     pub base: Vec<crate::buildroot_config::FloorEntry>,
-    /// Every subpackage the floor chain carries for each floor package, at
-    /// its newest build in the first chain repo that has it -- what tells a
-    /// floor library (has `dev`) from a floor tool (has none). A package the
+    /// The build-relevant subpackages the floor chain carries for each floor
+    /// package, at its newest build in the first chain repo that has it --
+    /// what a bare `[build_deps]` name would stage. Where the floor already
+    /// stages all of them, restating the name adds nothing. A package the
     /// chain lacks is absent.
     pub chain_subpkgs: std::collections::BTreeMap<String, Vec<String>>,
     pub probe_tools: std::collections::BTreeMap<String, Vec<String>>,
@@ -1786,6 +1787,10 @@ async fn get_build_floor(
             for root in &chain {
                 let subs = crate::worker_pipeline::subpackages_of(root, &name, None)?;
                 if !subs.is_empty() {
+                    let subs: Vec<String> = subs
+                        .into_iter()
+                        .filter(|s| crate::worker_pipeline::is_build_relevant_subpkg(s))
+                        .collect();
                     out.insert(name.clone(), subs);
                     break;
                 }

@@ -330,9 +330,10 @@ async fn build_floor_reports_the_expanded_base_and_probe_tools() {
     )
     .unwrap();
     // test-stage floors on Buildroot-1.5, which carries bison without a dev
-    // subpackage and zlib with one; glibc is in no chain repo.
+    // subpackage and zlib with one; glibc is in no chain repo. bison/man is
+    // not build-relevant, so a bare bison dep would not stage it.
     let br = fx._tmp.path().join("br");
-    for (name, sub) in [("bison", "bin"), ("zlib", "lib"), ("zlib", "dev")] {
+    for (name, sub) in [("bison", "bin"), ("bison", "man"), ("zlib", "lib"), ("zlib", "dev")] {
         let meta = repo_layout::pkgs_path(&br, name, sub, "1.0", 1, "x86_64");
         fs::create_dir_all(meta.parent().unwrap()).unwrap();
         fs::write(&meta, b"x").unwrap();
