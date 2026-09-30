@@ -61,7 +61,7 @@ pub fn render(doc: &Document) -> String {
             // The Ur Project distributes it; who wrote it upstream is not a
             // field any manifest carries today.
             "originator": "NOASSERTION",
-            "licenseDeclared": c.license,
+            "licenseDeclared": if c.license.trim().is_empty() { "NOASSERTION" } else { &c.license },
             // Declared is the recipe's statement. Concluding is an act of
             // review this tool has not performed and must not claim.
             "licenseConcluded": "NOASSERTION",
@@ -214,6 +214,14 @@ mod tests {
         assert_eq!(e.len(), 1);
         assert_eq!(e[0]["licenseId"], "LicenseRef-vendor");
         assert_eq!(e[0]["extractedText"], "NOASSERTION");
+    }
+
+    #[test]
+    fn an_empty_license_is_declared_as_noassertion() {
+        let mut c = component("a", "bin");
+        c.license = " ".into();
+        let v = parse(&document(vec![c]));
+        assert_eq!(v["packages"][1]["licenseDeclared"], "NOASSERTION");
     }
 
     #[test]

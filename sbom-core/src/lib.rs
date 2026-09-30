@@ -299,7 +299,7 @@ impl Document {
                 // The cross-document form names a ref in another document,
                 // which this one neither defines nor can.
                 if tok.starts_with("LicenseRef-") {
-                    out.insert(tok.to_string());
+                    out.insert(tok.trim_end_matches('+').to_string());
                 }
             }
         }
@@ -501,6 +501,14 @@ mod tests {
                 .into_iter()
                 .collect()
         );
+    }
+
+    #[test]
+    fn an_or_later_license_ref_is_collected_without_its_plus() {
+        let mut a = component("a", "bin");
+        a.license = "LicenseRef-foo+ OR MIT".into();
+        let doc = document(vec![a]);
+        assert_eq!(doc.license_refs(), ["LicenseRef-foo".to_string()].into_iter().collect());
     }
 
     #[test]

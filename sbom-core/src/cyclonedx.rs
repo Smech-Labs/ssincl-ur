@@ -27,7 +27,6 @@ pub fn render(doc: &Document) -> String {
                 "version": c.vr(),
                 "purl": c.purl(),
                 "publisher": "Ur Project",
-                "licenses": [{ "expression": c.license }],
                 "hashes": [{ "alg": "SHA-256", "content": c.payload_sha256 }],
                 "properties": [
                     { "name": "ur:subpkg", "value": c.subpkg },
@@ -36,6 +35,9 @@ pub fn render(doc: &Document) -> String {
                 ],
             });
             let obj = v.as_object_mut().expect("object");
+            if !c.license.trim().is_empty() {
+                obj.insert("licenses".into(), json!([{ "expression": c.license }]));
+            }
             if !c.description.is_empty() {
                 obj.insert("description".into(), json!(c.description));
             }
@@ -173,6 +175,14 @@ mod tests {
         let b_row = deps.iter().find(|d| d["ref"].as_str().unwrap().contains("/b@")).unwrap();
         // Empty, not absent: "nothing" is a claim, silence is not.
         assert_eq!(b_row["dependsOn"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn an_empty_license_omits_the_licenses_array() {
+        let mut c = component("a", "bin");
+        c.license = String::new();
+        let v = parse(&document(vec![c]));
+        assert!(v["components"][0].get("licenses").is_none());
     }
 
     #[test]
