@@ -116,18 +116,8 @@ pub enum ImageTarget {
     Device(PathBuf),
 }
 
-/// Partition layout. Scaffold-level: the only shape so far is the spec
-/// default (GPT + ESP + erofs /usr + writable /etc + /var). Other
-/// shapes will land as named variants as the design firms up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PartitionLayout {
-    /// GPT + ESP + erofs /usr + writable /etc + writable /var.
-    Default,
-}
-
-/// Caller-supplied description of the image to build. Mirrors the
-/// public fields of [`DiskImageComposer`] so callers can fill in a
-/// spec value-style and hand it to [`open`].
+/// Caller-supplied description of the image to build, filled in value-style
+/// and handed to [`open`].
 #[derive(Debug, Clone)]
 pub struct DiskImageSpec {
     pub size: DiskSize,
@@ -135,7 +125,6 @@ pub struct DiskImageSpec {
     /// BIOS as well as UEFI. [`Firmware::Hybrid`] is implemented for an ISO
     /// only, where isolinux is the BIOS loader.
     pub firmware: Firmware,
-    pub layout: PartitionLayout,
     /// ESP size in bytes. The ESP holds the kernel (16 MiB of it) plus the
     /// bootloader and BLS entries, so it is sized independently of the disk.
     pub esp_bytes: u64,
@@ -167,7 +156,6 @@ impl Default for DiskImageSpec {
             size: DiskSize::Bytes(DEFAULT_DISK_BYTES),
             bootloader: Bootloader::SystemdBoot,
             firmware: Firmware::Uefi,
-            layout: PartitionLayout::Default,
             esp_bytes: GptLayout::DEFAULT_ESP_BYTES,
             esp_label: "ESP".to_string(),
             root_label: "ur-root".to_string(),
@@ -229,24 +217,7 @@ pub const DEFAULT_DISK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// into `staging_dir`, `run_triggers` prebakes against it, and `finalize`
 /// turns the finished tree into the image.
 pub struct DiskImageComposer<'r, 's> {
-    pub size: DiskSize,
-    pub bootloader: Bootloader,
-    pub firmware: Firmware,
-    pub layout: PartitionLayout,
-    pub esp_bytes: u64,
-    pub esp_label: String,
-    pub root_label: String,
-    /// Per-image identity and policy, applied to the staged tree just before
-    /// assembly. `None` composes the packages and nothing else -- a tree with
-    /// no machine-id, no fstab and no boot menu, which will not boot itself.
-    pub guest: Option<GuestConfig>,
-    /// The seed: a NoCloud partition written after assembly, or baked into
-    /// the mounted root of an in-place install. `None` omits it.
-    pub seed: Option<SeedSpec>,
-    pub root: RootShape,
-    pub root_compression: String,
-    pub target: ImageTarget,
-    pub roots: compose_core::Roots,
+    pub spec: DiskImageSpec,
     staging_dir: PathBuf,
     /// Where `finalize` writes the raw image: a sibling of `staging_dir`, so
     /// it is never nested inside the tree being imaged.
@@ -280,19 +251,7 @@ pub fn open<'r, 's>(
         ImageTarget::Device(dev) => dev.clone(),
     };
     DiskImageComposer {
-        size: spec.size,
-        bootloader: spec.bootloader,
-        firmware: spec.firmware,
-        layout: spec.layout,
-        esp_bytes: spec.esp_bytes,
-        esp_label: spec.esp_label,
-        root_label: spec.root_label,
-        guest: spec.guest,
-        seed: spec.seed,
-        root: spec.root,
-        root_compression: spec.root_compression,
-        target: spec.target,
-        roots: spec.roots,
+        spec,
         output,
         staging_dir: staging_dir.to_path_buf(),
         repo,
@@ -332,7 +291,7 @@ impl DiskImageComposer<'_, '_> {
 
     /// See [`DiskImageSpec::installs_in_place`].
     pub fn installs_in_place(&self) -> bool {
-        installs_in_place(&self.target, self.root)
+        installs_in_place(&self.spec.target, self.spec.root)
     }
 
     /// Partition, format and mount the target of an in-place install, after
@@ -347,15 +306,15 @@ impl DiskImageComposer<'_, '_> {
         // mount the root being composed beside it is refused while the target
         // disk is still untouched and nothing has been downloaded. It used to
         // be caught in the bake, which is after both.
-        if let Some(guest) = &self.guest {
-            guest::check_root_cmdline(self.root, &guest.cmdline)?;
+        if let Some(guest) = &self.spec.guest {
+            guest::check_root_cmdline(self.spec.root, &guest.cmdline)?;
         }
         self.check_seed()?;
         self.check_medium()?;
         if !self.installs_in_place() || self.mounted.is_some() {
             return Ok(());
         }
-        let ImageTarget::Device(disk) = &self.target else {
+        let ImageTarget::Device(disk) = &self.spec.target else {
             return Ok(());
         };
         let layout = self.gpt_layout()?;
@@ -367,11 +326,11 @@ impl DiskImageComposer<'_, '_> {
         let mounted = mounted::Mounted::prepare(&mounted::Prepare {
             disk,
             layout: &layout,
-            shape: self.root,
+            shape: self.spec.root,
             root: &self.staging_dir,
             work: &work,
-            esp_label: &self.esp_label,
-            root_label: &self.root_label,
+            esp_label: &self.spec.esp_label,
+            root_label: &self.spec.root_label,
             identity: &identity,
         })?;
         self.identity = identity;
@@ -395,23 +354,24 @@ impl DiskImageComposer<'_, '_> {
         };
         let root = self.staging_dir.clone();
         let guest = self
+            .spec
             .guest
             .as_ref()
             .map(|g| installed_guest(g, &self.identity));
         if let Some(guest) = &guest {
             guest::apply(&root, guest)?;
         }
-        if let Some(seed) = self.seed.as_ref().filter(|s| s.layout == SeedLayout::Baked) {
+        if let Some(seed) = self.spec.seed.as_ref().filter(|s| s.layout == SeedLayout::Baked) {
             seed::bake(&root, m.work(), seed)?;
         }
         m.mount_esp()?;
-        assemble::install_bootloader_into(&root.join("boot"), &root, self.bootloader)?;
+        assemble::install_bootloader_into(&root.join("boot"), &root, self.spec.bootloader)?;
         if let Some(guest) = &guest {
             if guest.seed_boot_entries {
                 guest::seed_boot_entries(&root, m.work(), guest)?;
             }
         }
-        m.finish(self.seed.as_ref())?;
+        m.finish(self.spec.seed.as_ref())?;
         Ok(self.output.clone())
     }
 
@@ -434,7 +394,7 @@ impl DiskImageComposer<'_, '_> {
     fn assemble_in(&self, work: &Path) -> Result<PathBuf, Error> {
         // The initramfs goes in before the guest facts, because boot-manager's
         // template copies it and boot-manager runs during seeding.
-        if !self.root.is_writable() {
+        if !self.spec.root.is_writable() {
             self.stage_initramfs()?;
         }
 
@@ -442,11 +402,11 @@ impl DiskImageComposer<'_, '_> {
         // write into <staging>/boot and the assembly mirrors that onto the ESP
         // and clears it. Anything written afterwards is baked into the root
         // filesystem where the ESP mount permanently shadows it.
-        if let Some(guest) = &self.guest {
+        if let Some(guest) = &self.spec.guest {
             guest::apply(&self.staging_dir, guest)?;
             if guest.seed_boot_entries {
                 guest::seed_boot_entries(&self.staging_dir, work, guest)?;
-                if !self.root.is_writable() {
+                if !self.spec.root.is_writable() {
                     assemble::attach_initrd(
                         &self.staging_dir.join("boot"),
                         &self.staging_dir.join(guest::LIVE_INITRAMFS),
@@ -455,21 +415,21 @@ impl DiskImageComposer<'_, '_> {
             }
         }
 
-        if self.root == RootShape::LiveIso {
+        if self.spec.root == RootShape::LiveIso {
             iso::assemble_iso(&IsoImage {
                 out: &self.output,
                 staging: &self.staging_dir,
                 work,
-                firmware: self.firmware,
-                label: &self.root_label,
-                esp_label: &self.esp_label,
-                compression: &self.root_compression,
-                timeout_secs: self.guest.as_ref().map_or(5, |g| g.boot_timeout),
+                firmware: self.spec.firmware,
+                label: &self.spec.root_label,
+                esp_label: &self.spec.esp_label,
+                compression: &self.spec.root_compression,
+                timeout_secs: self.spec.guest.as_ref().map_or(5, |g| g.boot_timeout),
             })?;
             return Ok(self.output.clone());
         }
 
-        let layout = match self.root {
+        let layout = match self.spec.root {
             shape if shape.is_writable() => {
                 let layout = self.gpt_layout()?;
                 assemble::assemble_raw(&assemble::WritableImage {
@@ -477,9 +437,9 @@ impl DiskImageComposer<'_, '_> {
                     layout: &layout,
                     staging: &self.staging_dir,
                     work,
-                    bootloader: self.bootloader,
-                    esp_label: &self.esp_label,
-                    root_label: &self.root_label,
+                    bootloader: self.spec.bootloader,
+                    esp_label: &self.spec.esp_label,
+                    root_label: &self.spec.root_label,
                     root: shape,
                 })?;
                 layout
@@ -491,12 +451,12 @@ impl DiskImageComposer<'_, '_> {
                 raw: &self.output,
                 staging: &self.staging_dir,
                 work,
-                bootloader: self.bootloader,
+                bootloader: self.spec.bootloader,
                 size: self.total_size()?,
-                esp_bytes: self.esp_bytes,
-                seed_bytes: self.seed.as_ref().map_or(0, SeedSpec::partition_bytes),
-                esp_label: &self.esp_label,
-                compression: &self.root_compression,
+                esp_bytes: self.spec.esp_bytes,
+                seed_bytes: self.spec.seed.as_ref().map_or(0, SeedSpec::partition_bytes),
+                esp_label: &self.spec.esp_label,
+                compression: &self.spec.root_compression,
             })?,
         };
 
@@ -504,7 +464,7 @@ impl DiskImageComposer<'_, '_> {
         // not part of the boot chain, and keeping it out of assemble_raw means
         // the seed can be rewritten on an already-built image without
         // reformatting anything else.
-        if let Some(seed) = &self.seed {
+        if let Some(seed) = &self.spec.seed {
             seed::write_seed(&self.output, &layout, &work.join("seed-staging"), seed)?;
         }
         Ok(self.output.clone())
@@ -551,8 +511,8 @@ impl DiskImageComposer<'_, '_> {
     /// size is ignored rather than checked -- `size_mib` is documented as a
     /// floor for the file case, and a device has no such freedom.
     fn total_size(&self) -> Result<DiskSize, Error> {
-        match &self.target {
-            ImageTarget::File => Ok(self.size),
+        match &self.spec.target {
+            ImageTarget::File => Ok(self.spec.size),
             // Floored to a whole MiB, because a device's size is a physical
             // fact and almost never one: a 2 TB disk is 4000797360 sectors,
             // 344 KiB past a MiB boundary. The layout wants aligned
@@ -583,10 +543,10 @@ impl DiskImageComposer<'_, '_> {
     /// Closing it properly needs upstream work in xfsprogs and btrfs-progs.
     fn check_reproducible_root(&self) -> Result<(), Error> {
         let reproducible = matches!(
-            self.root,
+            self.spec.root,
             RootShape::WritableExt4 | RootShape::ReadOnlyErofs | RootShape::LiveIso
         );
-        if reproducible || matches!(self.target, ImageTarget::Device(_)) {
+        if reproducible || matches!(self.spec.target, ImageTarget::Device(_)) {
             return Ok(());
         }
         Err(Error::Layout(format!(
@@ -594,33 +554,33 @@ impl DiskImageComposer<'_, '_> {
              refused for an image file, which is an artifact somebody can \
              publish and expect to rebuild. It is allowed for a device target, \
              where nothing is published. Use ext4 or erofs for an image.",
-            self.root
+            self.spec.root
         )))
     }
 
     /// An ISO is a file, carries no seed, and is found by the volume id its
     /// cmdline must name; BIOS boot exists for an ISO only.
     fn check_medium(&self) -> Result<(), Error> {
-        if self.root != RootShape::LiveIso {
-            if self.firmware == Firmware::Hybrid {
+        if self.spec.root != RootShape::LiveIso {
+            if self.spec.firmware == Firmware::Hybrid {
                 return Err(Error::Unimplemented("BIOS boot of a disk image"));
             }
             return Ok(());
         }
-        if let ImageTarget::Device(d) = &self.target {
+        if let ImageTarget::Device(d) = &self.spec.target {
             return Err(Error::Layout(format!(
                 "an ISO is an image file to upload or write whole, not an install onto {}",
                 d.display()
             )));
         }
-        if self.seed.is_some() {
+        if self.spec.seed.is_some() {
             return Err(Error::Layout(
                 "an ISO has nowhere to carry a seed; attach it as a second ISO labelled cidata"
                     .into(),
             ));
         }
-        if let Some(guest) = &self.guest {
-            guest::check_iso_cmdline(&guest.cmdline, &self.root_label)?;
+        if let Some(guest) = &self.spec.guest {
+            guest::check_iso_cmdline(&guest.cmdline, &self.spec.root_label)?;
         }
         Ok(())
     }
@@ -629,7 +589,7 @@ impl DiskImageComposer<'_, '_> {
     /// against; an image file is also a published artifact, where an account
     /// is a shared credential.
     fn check_seed(&self) -> Result<(), Error> {
-        let Some(seed) = self.seed.as_ref().filter(|s| s.layout == SeedLayout::Baked) else {
+        let Some(seed) = self.spec.seed.as_ref().filter(|s| s.layout == SeedLayout::Baked) else {
             return Ok(());
         };
         if seed.bytes != 0 {
@@ -644,8 +604,8 @@ impl DiskImageComposer<'_, '_> {
                 "a baked seed needs a writable root installed in place on a device \
                  ({:?} onto {}); an image file or a read-only root cannot be baked into, \
                  so use a nocloud seed partition there",
-                self.root,
-                match &self.target {
+                self.spec.root,
+                match &self.spec.target {
                     ImageTarget::File => "an image file".to_string(),
                     ImageTarget::Device(d) => d.display().to_string(),
                 }
@@ -664,8 +624,8 @@ impl DiskImageComposer<'_, '_> {
             DiskSize::Bytes(n) => n,
             DiskSize::Smallest => return Err(Error::Unimplemented("DiskSize::Smallest")),
         };
-        let seed_bytes = self.seed.as_ref().map_or(0, SeedSpec::partition_bytes);
-        GptLayout::new_with_seed(total, self.esp_bytes, seed_bytes)
+        let seed_bytes = self.spec.seed.as_ref().map_or(0, SeedSpec::partition_bytes);
+        GptLayout::new_with_seed(total, self.spec.esp_bytes, seed_bytes)
     }
 
     /// Run the ruleset against the staged tree. Rules match FHS paths, so the
@@ -704,7 +664,7 @@ impl Composer for DiskImageComposer<'_, '_> {
         // Files alone are not packages. Without this the guest's own `pkg` sees
         // an empty system and has no baseline to upgrade from.
         compose_core::record_installed(&self.staging_dir, closure, self.repo)?;
-        compose_core::record_roots(&self.staging_dir, &self.roots)
+        compose_core::record_roots(&self.staging_dir, &self.spec.roots)
     }
 
     fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {
@@ -785,14 +745,14 @@ pub fn write_image_as(
     // A device target has already been written in place, so there is no
     // intermediate to publish and `out` describes nothing. Refused by name:
     // copying a whole disk to a second path is not what the caller meant.
-    if let ImageTarget::Device(dev) = &composer.target {
+    if let ImageTarget::Device(dev) = &composer.spec.target {
         return Err(Error::Layout(format!(
             "{} is a device target: it is written in place, so there is no image to publish at {}",
             dev.display(),
             out.display()
         )));
     }
-    check_format(composer.root, format)?;
+    check_format(composer.spec.root, format)?;
     let raw = composer.assemble()?;
     match format {
         ImageFormat::Qcow2 => gpt::to_qcow2(&raw, out),

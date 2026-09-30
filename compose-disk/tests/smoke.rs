@@ -5,7 +5,7 @@
 use std::io::Read;
 
 use compose_disk::{
-    open, Bootloader, DiskImageSpec, DiskSize, Error, PartitionLayout, RepoIndex,
+    open, Bootloader, DiskImageSpec, DiskSize, Error, RepoIndex,
 };
 
 /// A spec that does not pin a size, so assembly stops at the one step still
@@ -35,9 +35,8 @@ fn open_returns_composer_with_passed_through_fields() {
     let t = tempfile::tempdir().unwrap();
     let repo = RepoIndex::new();
     let c = open(spec(), t.path(), &repo, &NoStore);
-    assert_eq!(c.size, DiskSize::Smallest);
-    assert_eq!(c.bootloader, Bootloader::SystemdBoot);
-    assert_eq!(c.layout, PartitionLayout::Default);
+    assert_eq!(c.spec.size, DiskSize::Smallest);
+    assert_eq!(c.spec.bootloader, Bootloader::SystemdBoot);
     assert_eq!(c.staging_dir(), t.path());
 }
 
