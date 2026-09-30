@@ -438,7 +438,7 @@ designer-init:
 # --- license-corpus: seed the full SPDX reference texts -------------
 #
 # Downloads the official SPDX license-list-data plain texts into
-# $(LICENSE_REF)/ (uncommitted assets, ~700 files).
+# $(LICENSE_REF)/ (uncommitted assets, ~800 files).
 # license-api loads them at startup: every text joins the tier-2
 # scanning store (so a verbatim bzip2-1.0.6 / GFDL / FSFAP body
 # matches at scan time instead of landing in review) and the
@@ -446,28 +446,20 @@ designer-init:
 # spdx.org). Idempotent; re-run to refresh. Restart license-api
 # afterwards to pick the texts up.
 #
-# The checked-in `autobuilder-license/licenses-custom/` bodies land in
-# the same directory: licenses SPDX does not publish (nmap's NPSL, ...)
-# under `LicenseRef-<id>`. They ride the same four consumers as the SPDX
-# texts -- scan store, review picker, autobuilder-core's license_ref
-# pinning, `pkg-cli provenance` -- and are copied last so a refreshed
-# SPDX drop can never shadow them.
+# The work is `license-api seed-reference`, which `dispatch init` also
+# runs on a packaged node with no checkout. It writes the checked-in
+# `autobuilder-license/licenses-custom/` bodies too: licenses SPDX does
+# not publish (nmap's NPSL, ...) under `LicenseRef-<id>`, compiled into
+# the binary. They ride the same four consumers as the SPDX texts --
+# scan store, review picker, autobuilder-core's license_ref pinning,
+# `pkg-cli provenance` -- and are written last so a refreshed SPDX drop
+# can never shadow them.
 
-LICENSE_LIST_TARBALL := https://github.com/spdx/license-list-data/archive/refs/heads/main.tar.gz
+LICENSE_API_BIN       = $(BINROOT)/license-api
 LICENSE_CUSTOM_DIR   := autobuilder-license/licenses-custom
 
 license-corpus:
-	mkdir -p "$(LICENSE_REF)"
-	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	echo "fetching SPDX license-list-data..."; \
-	curl -fsSL "$(LICENSE_LIST_TARBALL)" -o "$$tmp/spdx.tar.gz"; \
-	tar -C "$$tmp" -xzf "$$tmp/spdx.tar.gz" --wildcards '*/text/*.txt'; \
-	count=$$(find "$$tmp" -path '*/text/*.txt' | wc -l); \
-	if [ "$$count" -eq 0 ]; then echo "license-corpus: no texts extracted" >&2; exit 1; fi; \
-	find "$$tmp" -path '*/text/*.txt' -exec cp -t "$(LICENSE_REF)/" {} +; \
-	echo "license-corpus: $$count reference texts in $(LICENSE_REF)/"; \
-	$(MAKE) --no-print-directory license-corpus-custom
-	echo "restart license-api to load them: systemctl --user restart license-api.service"
+	"$(LICENSE_API_BIN)" seed-reference $(ROOT_ARG)
 
 # Split out so custom texts can be re-seeded without the network fetch.
 license-corpus-custom:
