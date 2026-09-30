@@ -336,6 +336,12 @@ mod tests {
     }
 
     #[test]
+    fn typographic_variants_fold_to_ascii() {
+        let fancy = "\u{201c}AS IS\u{201d} \u{2014} \u{00a9} it\u{2019}s \u{201b}x\u{201f} a\u{2212}b";
+        assert_eq!(normalize_for_grouping(fancy), "\"as is\" - c it's 'x\" a-b");
+    }
+
+    #[test]
     fn scaffolding_only_input_yields_no_key() {
         assert_eq!(normalize_for_grouping("/*\n *****\n */\n"), "");
         assert_eq!(normalize_for_grouping("#\n# ----\n#"), "");

@@ -537,6 +537,24 @@ maintainer before shipping alpha versions.\n\n\
     }
 
     #[test]
+    fn match_prepared_agrees_with_match_text() {
+        let store = builtin_store();
+        let mit = corpus_text("MIT");
+        let half = &mit[..mit.len() / 2];
+        let cases: [&[u8]; 3] = [mit.as_bytes(), half.as_bytes(), b"fn main() {}\n"];
+        let mut outcomes = Vec::new();
+        for bytes in cases {
+            let prepared = PreparedText::from_bytes(bytes).unwrap();
+            let got = match_prepared(&store, &prepared);
+            assert_eq!(got, match_text(&store, bytes));
+            assert_eq!(match_prepared(&Store::empty(), &prepared), MatchOutcome::None);
+            outcomes.push(std::mem::discriminant(&got));
+        }
+        outcomes.dedup();
+        assert_eq!(outcomes.len(), 3, "cases must cover Found, LowConfidence and None");
+    }
+
+    #[test]
     fn match_text_with_thresholds_honors_bounds() {
         let (_, text) = crate::CORPUS[0];
         let store = builtin_store();
