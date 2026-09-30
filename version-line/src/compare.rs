@@ -101,7 +101,7 @@ pub fn compare(a: &str, b: &str) -> Ordering {
 pub fn in_range(version: &str, introduced: Option<&str>, fixed: Option<&str>) -> bool {
     let after_intro = match introduced {
         None => true,
-        Some(i) if i == "0" || i.is_empty() => true,
+        Some("0" | "") => true,
         Some(i) => compare(version, i) != Ordering::Less,
     };
     if !after_intro {
@@ -109,7 +109,7 @@ pub fn in_range(version: &str, introduced: Option<&str>, fixed: Option<&str>) ->
     }
     match fixed {
         None => true,
-        Some(f) if f.is_empty() => true,
+        Some("") => true,
         Some(f) => compare(version, f) == Ordering::Less,
     }
 }
