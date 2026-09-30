@@ -433,3 +433,25 @@ fn gnu_debuglink_malformed_sections_are_errors() {
         }
     }
 }
+
+#[test]
+fn reads_real_linker_output() {
+    let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    assert!(class(&exe).is_some());
+    let deps = dynamic_deps(&exe).unwrap();
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        assert!(deps.needed.iter().any(|n| n.starts_with("libc.so")), "{deps:?}");
+    }
+    build_id(&exe).unwrap();
+    gnu_debuglink(&exe).unwrap();
+
+    let Ok(ls) = std::fs::read("/usr/bin/ls") else {
+        return;
+    };
+    if !is_elf(&ls) {
+        return;
+    }
+    dynamic_deps(&ls).unwrap();
+    build_id(&ls).unwrap();
+    gnu_debuglink(&ls).unwrap();
+}
