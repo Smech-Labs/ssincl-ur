@@ -60,9 +60,10 @@ pub fn probe_url(f: &dyn Fetcher, url: &str, cfg: &Config) -> Result<ProbeResult
 
     // 1. `<url>.sha256` -- a per-file checksum sidecar.
     let sha_sidecar = format!("{url}.sha256");
+    let filename = split_url_filename(url).map(|(_, name)| name);
     if let Some(body) = f.get_text(&sha_sidecar, cfg.max_sidecar_bytes)? {
         siblings.sha256_url = Some(sha_sidecar);
-        sha256 = parse_first_sha256(&body);
+        sha256 = parse_sidecar_sha256(&body, filename.as_deref());
     }
 
     // 2. Parent-directory `SHA256SUMS` (or lowercase `sha256sums`) listing.
@@ -134,12 +135,38 @@ fn split_url_filename(url: &str) -> Option<(String, String)> {
     Some((parent.to_string(), file.to_string()))
 }
 
-/// First 64-hex token in a `.sha256` sidecar body (which is either a
-/// bare hash or `<hash>  <filename>`).
-fn parse_first_sha256(body: &str) -> Option<String> {
-    for tok in body.split_whitespace() {
-        if tok.len() == 64 && tok.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Some(tok.to_ascii_lowercase());
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The hash a `.sha256` sidecar publishes for `filename`: a lone bare
+/// hash, or the line (coreutils `<hash>  <name>` or BSD
+/// `SHA256 (<name>) = <hash>`) whose name is `filename`, optionally
+/// behind a directory prefix.
+fn parse_sidecar_sha256(body: &str, filename: Option<&str>) -> Option<String> {
+    let mut toks = body.split_whitespace();
+    if let (Some(tok), None) = (toks.next(), toks.next()) {
+        return is_sha256_hex(tok).then(|| tok.to_ascii_lowercase());
+    }
+    let filename = filename?;
+    let names_file = |name: &str| {
+        name == filename
+            || name
+                .strip_suffix(filename)
+                .is_some_and(|dir| dir.ends_with('/'))
+    };
+    for line in body.lines() {
+        let line = line.trim();
+        let pair = match line.strip_prefix("SHA256 (") {
+            Some(tagged) => tagged.rsplit_once(") = ").map(|(name, hex)| (hex, name)),
+            None => line.split_once(char::is_whitespace).map(|(hex, rest)| {
+                (hex, rest.trim_start_matches(|c: char| c.is_whitespace() || c == '*'))
+            }),
+        };
+        if let Some((hex, name)) = pair {
+            if is_sha256_hex(hex) && names_file(name) {
+                return Some(hex.to_ascii_lowercase());
+            }
         }
     }
     None
@@ -154,7 +181,7 @@ fn lookup_in_sha256sums(body: &str, filename: &str) -> Option<String> {
             continue;
         };
         let name = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '*');
-        if name == filename && hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        if name == filename && is_sha256_hex(hex) {
             return Some(hex.to_ascii_lowercase());
         }
     }
@@ -288,11 +315,42 @@ mod tests {
     }
 
     #[test]
-    fn parse_first_sha256_finds_bare_and_named() {
+    fn parse_sidecar_sha256_finds_bare_and_named() {
         let hash = "a".repeat(64);
-        assert_eq!(parse_first_sha256(&hash), Some(hash.clone()));
-        assert_eq!(parse_first_sha256(&format!("{hash}  f.tar.xz")), Some(hash));
-        assert_eq!(parse_first_sha256("not a hash"), None);
+        let f = Some("f.tar.xz");
+        assert_eq!(parse_sidecar_sha256(&format!("{hash}\n"), f), Some(hash.clone()));
+        assert_eq!(parse_sidecar_sha256(&hash, None), Some(hash.clone()));
+        assert_eq!(parse_sidecar_sha256(&format!("{hash}  f.tar.xz"), f), Some(hash.clone()));
+        assert_eq!(parse_sidecar_sha256(&format!("{hash} *dist/f.tar.xz"), f), Some(hash.clone()));
+        assert_eq!(
+            parse_sidecar_sha256(&format!("SHA256 (f.tar.xz) = {}", hash.to_uppercase()), f),
+            Some(hash.clone())
+        );
+        assert_eq!(parse_sidecar_sha256("not a hash", f), None);
+        assert_eq!(parse_sidecar_sha256("nothash", f), None);
+    }
+
+    #[test]
+    fn parse_sidecar_sha256_rejects_another_files_hash() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let f = Some("f.tar.xz");
+        assert_eq!(parse_sidecar_sha256(&format!("{a}  other.tar.xz"), f), None);
+        assert_eq!(parse_sidecar_sha256(&format!("{a}  pref.tar.xz"), f), None);
+        assert_eq!(parse_sidecar_sha256(&format!("{a}  f.tar.xz"), None), None);
+        let listing = format!("{a}  other.tar.xz\n{b}  f.tar.xz\n");
+        assert_eq!(parse_sidecar_sha256(&listing, f), Some(b));
+    }
+
+    #[test]
+    fn probe_ignores_a_sidecar_naming_another_file() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let f = FakeFetcher::new()
+            .with_text("https://h/d/f.tar.xz", "x")
+            .with_text("https://h/d/f.tar.xz.sha256", &format!("{a}  g.tar.xz"))
+            .with_text("https://h/d/SHA256SUMS", &format!("{b}  f.tar.xz"));
+        let r = probe_url(&f, "https://h/d/f.tar.xz", &cfg()).unwrap();
+        assert!(r.siblings.sha256_url.is_some());
+        assert_eq!(r.sha256, Some(b));
     }
 
     #[test]
