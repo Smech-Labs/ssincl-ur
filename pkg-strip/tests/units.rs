@@ -264,6 +264,7 @@ fn strip_entries_with_build_id_writes_debug_and_symlink() {
     let entries = vec![ElfScan {
         install_path: "/usr/bin/foo".into(),
         build_id: Some("abcd1234".into()),
+        build_id_error: None,
     }];
     let sep = MockSeparator::new();
     let outcome = strip_entries(root.path(), &entries, &sep, &StripConfig::default()).unwrap();
@@ -357,10 +358,11 @@ fn strip_entries_shares_one_symlink_across_identical_build_ids() {
 
     // Sorted scan order: /usr/bin/getconf precedes the libexec copy.
     let entries = vec![
-        ElfScan { install_path: "/usr/bin/getconf".into(), build_id: Some("ff432c".into()) },
+        ElfScan { install_path: "/usr/bin/getconf".into(), build_id: Some("ff432c".into()), build_id_error: None },
         ElfScan {
             install_path: "/usr/libexec/getconf/POSIX_V7_LP64_OFF64".into(),
             build_id: Some("ff432c".into()),
+            build_id_error: None,
         },
     ];
     let outcome =
@@ -398,6 +400,7 @@ fn strip_entries_without_build_id_warns_and_skips_symlink() {
     let entries = vec![ElfScan {
         install_path: "/usr/bin/bar".into(),
         build_id: None,
+        build_id_error: None,
     }];
     let outcome =
         strip_entries(root.path(), &entries, &MockSeparator::new(), &StripConfig::default())
@@ -418,6 +421,7 @@ fn strip_entries_short_build_id_warns() {
     let entries = vec![ElfScan {
         install_path: "/usr/bin/baz".into(),
         build_id: Some("ab".into()),
+        build_id_error: None,
     }];
     let outcome =
         strip_entries(root.path(), &entries, &MockSeparator::new(), &StripConfig::default())
@@ -434,7 +438,7 @@ fn strip_config_can_silence_missing_build_id_warning() {
     fs::create_dir_all(root.path().join("usr/bin")).unwrap();
     fs::write(root.path().join("usr/bin/q"), b"\x7fELF\x02").unwrap();
 
-    let entries = vec![ElfScan { install_path: "/usr/bin/q".into(), build_id: None }];
+    let entries = vec![ElfScan { install_path: "/usr/bin/q".into(), build_id: None, build_id_error: None }];
     let cfg = StripConfig { warn_missing_build_id: false };
     let outcome =
         strip_entries(root.path(), &entries, &MockSeparator::new(), &cfg).unwrap();
@@ -584,6 +588,7 @@ fn generate_debugsrc_copies_listed_sources() {
     let binaries = vec![ElfScan {
         install_path: "/usr/bin/foo".into(),
         build_id: Some("abcd".into()),
+        build_id_error: None,
     }];
 
     let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
@@ -629,7 +634,7 @@ fn generate_debugsrc_warns_on_absent_source() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None }];
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None, build_id_error: None }];
 
     let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
     assert!(out.sources.is_empty());
@@ -654,7 +659,7 @@ fn generate_debugsrc_propagates_unexpected_io_error() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None }];
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None, build_id_error: None }];
 
     assert!(generate_debugsrc(staging.path(), &binaries, &editor, &cfg).is_err());
 }
@@ -674,7 +679,7 @@ fn generate_debugsrc_warns_on_absolute_or_unsafe_listed_path() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None }];
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None, build_id_error: None }];
 
     let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
     assert!(out.sources.is_empty());
@@ -698,7 +703,7 @@ fn generate_debugsrc_skips_directory_entries_silently() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None }];
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None, build_id_error: None }];
 
     let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
     assert_eq!(out.sources, vec!["/usr/src/debug/p-1/real.c".to_string()]);
@@ -724,8 +729,8 @@ fn generate_debugsrc_dedupes_sources_shared_across_binaries() {
         source_root: build.path().to_path_buf(),
     };
     let binaries = vec![
-        ElfScan { install_path: "/usr/bin/foo".into(), build_id: None },
-        ElfScan { install_path: "/usr/bin/bar".into(), build_id: None },
+        ElfScan { install_path: "/usr/bin/foo".into(), build_id: None, build_id_error: None },
+        ElfScan { install_path: "/usr/bin/bar".into(), build_id: None, build_id_error: None },
     ];
 
     let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
@@ -747,7 +752,7 @@ fn generate_debugsrc_skips_a_binary_that_is_not_there() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None }];
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None, build_id_error: None }];
 
     let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
     assert!(out.sources.is_empty());
@@ -790,4 +795,22 @@ fn strip_entries_errors_when_the_split_changes_the_build_id() {
     fs::write(root.path().join("usr/bin/foo"), elf_with_build_id(&[0xab, 0xcd, 0x12, 0x34])).unwrap();
     let err = strip_entries(root.path(), &entries, &dropped, &StripConfig::default()).unwrap_err();
     assert!(err.to_string().contains("None after"), "{err}");
+}
+
+#[test]
+fn scan_reports_a_malformed_build_id_note_distinctly() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+    fs::write(root.path().join("usr/bin/bad"), elf_note(&[0xab, 0xcd], 4096)).unwrap();
+
+    let entries = scan(root.path()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].build_id, None);
+    assert!(entries[0].build_id_error.is_some(), "the parse failure is kept, not coalesced");
+
+    let cfg = StripConfig { warn_missing_build_id: false };
+    let outcome = strip_entries(root.path(), &entries, &MockSeparator::new(), &cfg).unwrap();
+    assert_eq!(outcome.warnings.len(), 1);
+    assert!(outcome.warnings[0].message.contains("build-id unreadable"), "{:?}", outcome.warnings);
+    assert!(!outcome.warnings[0].message.contains("no build-id"));
 }

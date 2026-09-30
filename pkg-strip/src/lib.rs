@@ -66,6 +66,8 @@ pub struct ElfScan {
     pub install_path: String,
     /// Build-id read from the ELF, or `None` if absent or unreadable.
     pub build_id: Option<String>,
+    /// Why the build-id note could not be parsed, when it could not.
+    pub build_id_error: Option<String>,
 }
 
 /// A binary that was stripped, paired with the build-id recorded for it.
@@ -144,7 +146,8 @@ fn elf_object_type(data: &[u8]) -> Option<u16> {
 
 /// Walk a staging tree and return every ELF file, sorted by install path.
 /// A file with ELF magic but an unreadable build-id is still reported with
-/// `build_id: None` -- that is a downstream warning, not a scan failure.
+/// `build_id: None` and the parse error kept -- a downstream warning, not a
+/// scan failure.
 /// Relocatable objects (`ET_REL`) are excluded: see [`scan_dir`].
 pub fn scan(staging: &Path) -> Result<Vec<ElfScan>, Error> {
     let mut out = Vec::new();
@@ -201,11 +204,15 @@ fn scan_dir(root: &Path, dir: &Path, out: &mut Vec<ElfScan>) -> Result<(), Error
             if elf_object_type(&data) == Some(ET_REL) {
                 continue;
             }
-            let build_id = read_build_id(&data).unwrap_or(None);
+            let (build_id, build_id_error) = match read_build_id(&data) {
+                Ok(id) => (id, None),
+                Err(e) => (None, Some(e.to_string())),
+            };
             let install_path = install_path_of(root, &path)?;
             out.push(ElfScan {
                 install_path,
                 build_id,
+                build_id_error,
             });
         }
     }
@@ -326,6 +333,13 @@ pub fn strip_entries(
                     message: format!("build-id {id:?} too short for a .build-id symlink"),
                 }),
             },
+            None if e.build_id_error.is_some() => outcome.warnings.push(StripWarning {
+                install_path: e.install_path.clone(),
+                message: format!(
+                    "build-id unreadable ({}); .build-id symlink skipped",
+                    e.build_id_error.as_deref().unwrap_or_default()
+                ),
+            }),
             None if config.warn_missing_build_id => outcome.warnings.push(StripWarning {
                 install_path: e.install_path.clone(),
                 message: "ELF has no build-id; .build-id symlink skipped".into(),
