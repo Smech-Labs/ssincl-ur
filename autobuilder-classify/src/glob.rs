@@ -275,6 +275,42 @@ mod tests {
     }
 
     #[test]
+    fn embedded_double_star_is_segment_local() {
+        assert_eq!(m("/a**b", "/axxb"), Some(None));
+        assert_eq!(m("/a**b", "/ab"), Some(None));
+        assert_eq!(m("/a**b", "/a/b"), None);
+    }
+
+    #[test]
+    fn last_locale_capture_wins() {
+        assert_eq!(m("/<L>/x/<L>", "/de/x/fr"), Some(Some("fr".to_string())));
+    }
+
+    #[test]
+    fn repeated_slashes_are_skipped() {
+        assert_eq!(m("//usr//bin", "/usr/bin"), Some(None));
+        assert_eq!(m("/usr/bin", "//usr//bin/"), Some(None));
+    }
+
+    #[test]
+    fn embedded_locale_token_is_literal() {
+        assert_eq!(m("/x<L>y", "/x<L>y"), Some(None));
+        assert_eq!(m("/x<L>y", "/xdey"), None);
+    }
+
+    #[test]
+    fn double_star_matches_zero_segments_mid_pattern() {
+        assert_eq!(m("/usr/lib*/**/lib*.a", "/usr/lib64/libfoo.a"), Some(None));
+        assert_eq!(m("/usr/lib*/**/lib*.a", "/usr/lib64/gcc/x/libgcc.a"), Some(None));
+    }
+
+    #[test]
+    fn source_strips_leading_slash() {
+        assert_eq!(Pattern::compile("/usr/**").source(), "usr/**");
+        assert_eq!(Pattern::compile("usr/**").source(), "usr/**");
+    }
+
+    #[test]
     fn empty_pattern_matches_empty_path() {
         assert_eq!(m("", ""), Some(None));
         assert_eq!(m("/", "/"), Some(None));

@@ -6,9 +6,9 @@
 
 use autobuilder_classify::{
     arch_neutral_from_overrides, default_arch_neutral, default_classifier, from_overrides,
-    ArchNeutral, ClassifyOverrides, Pattern, Rule,
+    ArchNeutral, ClassifyOverrides, EntryKind, Pattern, Rule, Target,
 };
-use pkg_format::{FileEntry, RegularFile};
+use pkg_format::{DirectoryEntry, FileEntry, RegularFile, SymlinkEntry};
 
 fn reg(path: &str) -> FileEntry {
     FileEntry::Regular(RegularFile {
@@ -150,4 +150,59 @@ fn arch_neutral_defaults_to_empty_and_matches_nothing() {
     let n = ArchNeutral::default();
     assert!(n.is_empty());
     assert!(!n.matches("/usr/lib/firmware/anything"));
+}
+
+fn kind_rule(pattern: &str, name: &str, kind: EntryKind) -> Rule {
+    Rule {
+        entry: Some(kind),
+        ..Rule::fixed(pattern, name)
+    }
+}
+
+fn entries_at(path: &str) -> Vec<FileEntry> {
+    vec![
+        reg(path),
+        FileEntry::Symlink(SymlinkEntry {
+            path: path.to_string(),
+            target: "x".to_string(),
+            uid: 0,
+            gid: 0,
+        }),
+        FileEntry::Directory(DirectoryEntry {
+            path: path.to_string(),
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+        }),
+    ]
+}
+
+#[test]
+fn regular_and_directory_rules_reject_other_entry_kinds() {
+    let overrides = ClassifyOverrides {
+        prepend: vec![
+            kind_rule("/opt/x", "r", EntryKind::Regular),
+            kind_rule("/opt/x", "d", EntryKind::Directory),
+        ],
+        ..Default::default()
+    };
+    let out = from_overrides(&default_classifier(), &overrides).classify(&entries_at("/opt/x"));
+    assert!(matches!(out["r"].as_slice(), [FileEntry::Regular(_)]));
+    assert!(matches!(out["d"].as_slice(), [FileEntry::Directory(_)]));
+    assert!(matches!(out["data"].as_slice(), [FileEntry::Symlink(_)]));
+    assert_eq!(out.len(), 3);
+}
+
+#[test]
+fn locale_target_without_capture_uses_the_bare_prefix() {
+    let rule = Rule {
+        target: Target::Locale("lang".to_string()),
+        ..Rule::fixed("/opt/locale/**", "unused")
+    };
+    let overrides = ClassifyOverrides {
+        prepend: vec![rule],
+        ..Default::default()
+    };
+    let out = from_overrides(&default_classifier(), &overrides).classify(&[reg("/opt/locale/x")]);
+    assert_eq!(out.keys().collect::<Vec<_>>(), vec!["lang"]);
 }
