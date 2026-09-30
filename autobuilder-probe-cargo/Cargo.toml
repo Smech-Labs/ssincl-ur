@@ -13,6 +13,7 @@ description = "Cargo (Rust) build-system probe for the Ur Project autobuilder."
 autobuilder-core = { path = "../autobuilder-core" }
 pkg-build = { path = "../pkg-build" }
 pkg-sandbox = { path = "../pkg-sandbox" }
+toml = { workspace = true }
 
 [dev-dependencies]
 autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }

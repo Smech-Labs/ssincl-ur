@@ -2,11 +2,14 @@
 
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
 use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
+use toml::{Table, Value};
 
 #[derive(Debug, Clone, Copy)]
 pub struct CargoProbe;
@@ -15,35 +18,73 @@ pub fn probe() -> CargoProbe {
     CargoProbe
 }
 
-fn has_package_block(manifest: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(manifest) else {
+// cargo install stages only bin targets; a lib-only or feature-gated tree stages nothing.
+fn produces_binary(source_tree: &Path, manifest: &Table) -> bool {
+    let Some(package) = manifest.get("package").and_then(Value::as_table) else {
         return false;
     };
-    text.lines().any(|l| l.trim_start().starts_with("[package]"))
-}
-
-// The cargo probe's build plan is `cargo install --path .`, which
-// stages only binary targets. A library-only crate satisfies
-// has_package_block yet `cargo install` fails with "there is nothing
-// to install" and stages zero /usr/bin -- so the probe must apply only
-// when the tree actually produces a binary. Mirrors cargo's default
-// target auto-discovery: src/main.rs, any src/bin/ entry, or an
-// explicit [[bin]] target in the manifest.
-fn produces_binary(source_tree: &Path, manifest: &Path) -> bool {
-    if source_tree.join("src/main.rs").is_file() {
+    let enabled = default_features(manifest);
+    let explicit: Vec<&Table> = manifest
+        .get("bin")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_table).collect())
+        .unwrap_or_default();
+    if explicit.iter().any(|b| features_satisfied(b, &enabled)) {
         return true;
     }
-    if let Ok(mut entries) = fs::read_dir(source_tree.join("src/bin")) {
-        if entries.any(|e| e.is_ok()) {
-            return true;
-        }
+    if package.get("autobins").and_then(Value::as_bool) == Some(false) {
+        return false;
     }
-    if let Ok(text) = fs::read_to_string(manifest) {
-        if text.lines().any(|l| l.trim_start().starts_with("[[bin]]")) {
-            return true;
-        }
+    let claimed = |name: Option<&str>, path: &Path| {
+        explicit.iter().any(|b| {
+            (name.is_some() && b.get("name").and_then(Value::as_str) == name)
+                || b.get("path").and_then(Value::as_str).map(Path::new) == Some(path)
+        })
+    };
+    let main = Path::new("src/main.rs");
+    if source_tree.join(main).is_file()
+        && !claimed(package.get("name").and_then(Value::as_str), main)
+    {
+        return true;
     }
-    false
+    let Ok(entries) = fs::read_dir(source_tree.join("src/bin")) else {
+        return false;
+    };
+    entries.filter_map(Result::ok).any(|e| {
+        let file = e.path();
+        let rel = Path::new("src/bin").join(e.file_name());
+        let (name, rel) = if file.is_file() && file.extension() == Some(OsStr::new("rs")) {
+            (file.file_stem().and_then(OsStr::to_str).map(str::to_string), rel)
+        } else if file.join("main.rs").is_file() {
+            (e.file_name().to_str().map(str::to_string), rel.join("main.rs"))
+        } else {
+            return false;
+        };
+        !claimed(name.as_deref(), &rel)
+    })
+}
+
+fn default_features(manifest: &Table) -> HashSet<String> {
+    let features = manifest.get("features").and_then(Value::as_table);
+    let mut enabled = HashSet::new();
+    let mut queue = vec!["default".to_string()];
+    while let Some(f) = queue.pop() {
+        if !enabled.insert(f.clone()) {
+            continue;
+        }
+        if let Some((dep, _)) = f.split_once('/').filter(|(d, _)| !d.ends_with('?')) {
+            queue.push(dep.to_string());
+        }
+        let implied = features.and_then(|t| t.get(&f)).and_then(Value::as_array);
+        queue.extend(implied.into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
+    }
+    enabled
+}
+
+fn features_satisfied(bin: &Table, enabled: &HashSet<String>) -> bool {
+    bin.get("required-features")
+        .and_then(Value::as_array)
+        .is_none_or(|r| r.iter().all(|f| f.as_str().is_some_and(|f| enabled.contains(f))))
 }
 
 impl Probe for CargoProbe {
@@ -51,19 +92,16 @@ impl Probe for CargoProbe {
         "cargo"
     }
 
-    // Every phase runs `--locked --frozen`, which refuses to create a
-    // missing Cargo.lock and exits nonzero rather than resolving. A
-    // plain GitHub source archive (as opposed to `cargo package`
-    // output) routinely ships without one, so the lockfile is a
-    // precondition for this probe, not a detail. Trees that lack it
-    // fall through to the rustcrate probe, which drives rustc directly
-    // against packaged rustlib deps and needs no lockfile.
+    // --locked --frozen needs Cargo.lock; lockless trees fall through to rustcrate.
     fn applies(&self, source_tree: &Path) -> bool {
-        let manifest = source_tree.join("Cargo.toml");
-        manifest.is_file()
-            && source_tree.join("Cargo.lock").is_file()
-            && has_package_block(&manifest)
-            && produces_binary(source_tree, &manifest)
+        if !source_tree.join("Cargo.lock").is_file() {
+            return false;
+        }
+        let Ok(text) = fs::read_to_string(source_tree.join("Cargo.toml")) else {
+            return false;
+        };
+        text.parse::<Table>()
+            .is_ok_and(|manifest| produces_binary(source_tree, &manifest))
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {

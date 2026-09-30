@@ -358,6 +358,7 @@ dependencies = [
  "pkg-build",
  "pkg-sandbox",
  "tempfile",
+ "toml",
 ]
 
 [[package]]
