@@ -191,7 +191,8 @@ Run `recipe_lint(path: "<candidate-dir>")` (mirrors `designer lint`).
 Passing a **directory** runs the full pass: format (F1-F6) plus the
 semantic + cross-file checks -- missing/orphan patch blobs,
 version/url drift, TODO placeholders, `upstream-key.asc` hygiene, missing homepage/description, and
-description-content provenance. **Errors gate** (a lint error blocks
+description-content provenance, and `[build_deps]` entries that restate
+the build floor (`deps-restates-floor`). **Errors gate** (a lint error blocks
 promotion outright); warnings advise; infos note. Drive every candidate
 to `lint_clean` before you resume the closure. Passing inline `text`
 gives format-only feedback -- always lint the dir so the cross-file
@@ -259,6 +260,7 @@ promotion decision to the maintainer.
 | Inspect a target / attempt / log | `target_inspect` / `attempt_inspect` / `attempt_log_tail` | designer-mcp |
 | Re-run a target after editing its candidate | `target_retry` | designer-mcp |
 | Lint a candidate (gate before resume) | `recipe_lint` (path = dir) | designer-mcp |
+| Check a build dep against the build floor | `build_floor` | designer-mcp |
 | Query license/scan/journal state | `journal_query` | designer-mcp |
 | Find + verify an upstream tarball URL | `suggest_urls` / `probe_url` | upstream-resolver-mcp |
 | Resolve a signing key | `sig_inspect` / `key_lookup` | upstream-resolver-mcp |

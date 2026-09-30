@@ -264,6 +264,18 @@ free-form.
   authoring-time half of the "validate in publisher tooling, check at
   consumer" split (autobuilder-core cross-checks the same field at
   build time; the pkg-format manifest parser is the lenient consumer).
+- **L15 -- deps-restates-floor (warning).** A `[build_deps]` `needed`
+  or `host_only` entry that stages nothing the build floor does not
+  already stage: a floor tool the build only runs, or a floor package
+  whose every build-relevant subpackage the floor already carries. A
+  floor library named for its `dev` or `staticdev` (headers, `pkg.m4`,
+  `liby.a`) is not flagged -- a bare floor entry stages only
+  bin/data/lib. The only check that reads live state: it asks the
+  dispatcher's `GET /api/v1/buildroot/floor`, so it runs from
+  designer-api (`recipe_lint`) and `designer lint`, not from the
+  promote gate, and is skipped with an info `floor-unavailable` (a
+  stderr line from the CLI) when the floor cannot be read. Exempt: the
+  recipe's own name (a bootstrap self-pin) and a wholesale floor.
 
 ### `[recipe]` -- identity
 

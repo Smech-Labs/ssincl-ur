@@ -40,7 +40,7 @@ and pins live elsewhere (see [Boundaries](#boundaries-what-lives-where)).
 |---|---|---|
 | X is a library/tool this recipe compiles or links against, from the registry | `[build_deps].needed` | In sysroot (incl. `dev`); becomes a runtime Requires; hard DAG edge (X must build first) |
 | X is a tool the build only *executes* (codegen, a bootstrap compiler), must not leak into runtime Requires | `[build_deps].host_only` | In sysroot (incl. `dev` via the merged pass); NOT a runtime Requires; DAG edge that a dependency cycle can relax |
-| X is part of the universal base every build needs (libc, gcc, make) | `[floor].base` in `buildroot.toml` | Permanent floor; do not list per-recipe |
+| X is part of the universal base every build needs (libc, gcc, make) | `[floor].base` in `buildroot.toml` | Permanent floor; do not list per-recipe unless the build uses what X keeps in `dev`/`staticdev` (headers, `pkg.m4`, `liby.a`) -- a bare floor entry stages only bin/data/lib. `build_floor` says what naming X would add |
 | X is the build system itself (cmake/meson) for the detected probe | `[probe_tools]` in `buildroot.toml` | Injected when that probe wins; usually already in the floor |
 | X is this recipe itself, as a bootstrap snapshot (rust needs a prior rustc/cargo) | `[build_deps].host_only = ["<self>"]` | Cycle-relaxed DAG edge; the self-pin is dropped at resolution so the prior seed is used |
 

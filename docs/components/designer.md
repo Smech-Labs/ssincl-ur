@@ -606,6 +606,8 @@ proposal_inspect(id: &ProposalId)           -> ProposalDetail      // diff + rat
 closure_test_diff(baseline: &str, current: &str) -> TestDiff       // per-package check delta between two closures
 block_list(state: BlockState)               -> Vec<BlockSummary>
 block_inspect(id: &BlockId)                 -> BlockDetail         // ladder + log + tried
+build_floor(repo: Option<&str>)             -> BuildFloor          // what every build already stages; per floor
+                                                                   // package, what naming it in [build_deps] adds
 
 // ---- decide (writes to journal + signals designer) ----
 proposal_decide(id: &ProposalId, decision: Decision, note: Option<String>) -> ()
