@@ -419,8 +419,8 @@ migration and `build_metrics_for_closure` in `journal.rs`.
 
 `0027` dropped the rule and suggestion machinery: the
 `knowledge_rules`, `rule_applications`, `seed_suggestions` and
-`curation_rules` tables, and the `attempts.rule_id` and
-`blocks.waiting_for_target_id` columns that pointed into it.
+`curation_rules` tables, and the `attempts.rule_id` column that
+pointed into it.
 
 ```sql
 CREATE TABLE closures (
@@ -511,9 +511,11 @@ CREATE TABLE blocks (
                                             -- | conflicting_options | license_unclear
                                             -- | upstream_choice | budget_exhausted
                                             -- | dep_inference_uncertain
+                                            -- | waiting_on_target (0002; pairs with
+                                            --   waiting_for_target_id below)
                                             -- | dep_cycle | upstream_url_missing
-                                            -- (waiting_on_target, mutation_no_progress
-                                            --  and patch_hint were retired in 0027)
+                                            -- (mutation_no_progress and patch_hint
+                                            --  were retired in 0027)
     summary         TEXT NOT NULL,          -- one-liner
     detail          TEXT NOT NULL,          -- full prose context
     attempts_ladder TEXT NOT NULL,          -- JSON [attempt_id, ...]
@@ -521,7 +523,9 @@ CREATE TABLE blocks (
     created_at      TEXT NOT NULL,
     resolved_at     TEXT,
     resolved_by     TEXT,
-    resolution      TEXT                    -- free-form instruction
+    resolution      TEXT,                   -- free-form instruction
+    waiting_for_target_id TEXT REFERENCES targets(id)  -- (0002) set when kind=waiting_on_target;
+                                            -- auto-resolves when that target reaches proposed
 );
 
 CREATE TABLE license_scans (               -- (0012) completed license-mcp scans, keyed by
