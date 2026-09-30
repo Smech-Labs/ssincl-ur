@@ -1457,6 +1457,40 @@ mod tests {
     }
 
     #[test]
+    fn manifest_read_parse_and_bin_plan_errors_yield_failing_plans() {
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        let fails_with = |src: &Path, needle: &str| {
+            let plan = RustcrateProbe.build_plan(src, &env);
+            assert_eq!(plan.phases.len(), 1);
+            let script = first_build(&plan);
+            assert!(script.contains(needle), "{script}");
+            assert!(script.contains("exit 1"), "{script}");
+        };
+
+        let unreadable = TempDir::new().unwrap();
+        fs::create_dir_all(unreadable.path().join("Cargo.toml")).unwrap();
+        fails_with(unreadable.path(), "read Cargo.toml");
+
+        let malformed = TempDir::new().unwrap();
+        write(&malformed.path().join("Cargo.toml"), "[package\nname = \"x\"\n");
+        write(&malformed.path().join("src/lib.rs"), "pub fn f() {}\n");
+        fails_with(malformed.path(), "parse Cargo.toml");
+        assert!(RustcrateProbe.check_command(malformed.path(), &env).is_none());
+
+        let bin = TempDir::new().unwrap();
+        write(
+            &bin.path().join("Cargo.toml"),
+            "[package]\nname = \"tool\"\nversion = \"1.0.0\"\n\n[dependencies]\nserde = \"1\"\n",
+        );
+        write(&bin.path().join("src/main.rs"), "fn main() {}\n");
+        fails_with(bin.path(), "plan bin crate");
+    }
+
+    #[test]
     fn build_rs_with_build_deps_links_the_script_against_the_dep() {
         // A crate whose build.rs itself links a [build-dependencies] crate
         // (num-traits' build.rs -> autocfg). The staged build-dep must appear
