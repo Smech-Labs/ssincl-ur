@@ -1,7 +1,7 @@
 //! Bake the real version in. The workspace version is a placeholder
 //! (`0.0.0`); the version that means something is the git tag.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 
 include!("src/pick.rs");
@@ -22,14 +22,16 @@ fn main() {
     // `0.0.46-1-g90f8ab01` because cargo saw no watched input change and
     // skipped this script. Cargo watches the directory's mtime, which git
     // bumps when it renames a new loose ref into place.
-    for p in [
-        "../.git/logs/HEAD",
-        "../.git/HEAD",
-        "../.git/packed-refs",
-        "../.git/refs/tags",
-    ] {
-        if Path::new(p).exists() {
-            println!("cargo:rerun-if-changed={p}");
+    if let Some((git_dir, common_dir)) = git_dirs() {
+        for p in [
+            git_dir.join("logs/HEAD"),
+            git_dir.join("HEAD"),
+            common_dir.join("packed-refs"),
+            common_dir.join("refs/tags"),
+        ] {
+            if p.exists() {
+                println!("cargo:rerun-if-changed={}", p.display());
+            }
         }
     }
 
@@ -49,4 +51,20 @@ fn git_describe() -> Option<String> {
         return None;
     }
     String::from_utf8(out.stdout).ok()
+}
+
+// In a worktree or submodule `.git` is a file, so the paths come from git.
+fn git_dirs() -> Option<(PathBuf, PathBuf)> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--git-dir", "--git-common-dir"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let mut lines = text.lines();
+    let git_dir = PathBuf::from(lines.next()?);
+    let common_dir = PathBuf::from(lines.next()?);
+    Some((git_dir, common_dir))
 }
