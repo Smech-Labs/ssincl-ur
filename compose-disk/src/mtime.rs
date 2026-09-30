@@ -95,8 +95,8 @@ mod tests {
     /// floor would have left it passing.
     #[test]
     fn the_fat_epoch_clears_the_1980_floor() {
-        assert!(FAT_EPOCH_SECS > 315_532_800, "1980-01-01 UTC is the floor");
-        assert!(ROOT_EPOCH_SECS < 315_532_800, "the root epoch is below it");
+        const { assert!(FAT_EPOCH_SECS > 315_532_800, "1980-01-01 UTC is the floor") };
+        const { assert!(ROOT_EPOCH_SECS < 315_532_800, "the root epoch is below it") };
     }
 
     #[test]

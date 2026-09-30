@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn default_seed_size_clears_the_layout_minimum() {
-        assert!(DEFAULT_SEED_BYTES >= GptLayout::MIN_SEED_BYTES);
+        const { assert!(DEFAULT_SEED_BYTES >= GptLayout::MIN_SEED_BYTES) };
     }
 
     #[test]

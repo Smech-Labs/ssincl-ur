@@ -135,7 +135,7 @@ pub fn inspect(path: &Path) -> Result<Vec<Refusal>, Error> {
     if sysfs.join("partition").exists() {
         let parent = sysfs
             .parent()
-            .map(|p| device_name(p))
+            .map(device_name)
             .unwrap_or_else(|| "?".to_string());
         out.push(Refusal::NotWholeDisk { parent });
     }
@@ -322,12 +322,14 @@ fn holders(dir: &Path) -> Vec<String> {
     out
 }
 
+type Mount = ((u64, u64), String);
+
 /// `(major, minor)` -> mount point, from `/proc/self/mountinfo`.
 ///
 /// Field 3 is the device's `major:minor`, which is what makes this immune to
 /// the spelling in field 10: `/dev/sda1`, `/dev/disk/by-uuid/...` and a
 /// bind mount of the same filesystem all resolve to one pair.
-fn mountinfo() -> Result<Vec<((u64, u64), String)>, Error> {
+fn mountinfo() -> Result<Vec<Mount>, Error> {
     let path = Path::new("/proc/self/mountinfo");
     let body = match std::fs::read_to_string(path) {
         Ok(b) => b,
@@ -339,7 +341,7 @@ fn mountinfo() -> Result<Vec<((u64, u64), String)>, Error> {
     Ok(parse_mountinfo(&body))
 }
 
-fn parse_mountinfo(body: &str) -> Vec<((u64, u64), String)> {
+fn parse_mountinfo(body: &str) -> Vec<Mount> {
     let mut out = Vec::new();
     for line in body.lines() {
         let mut f = line.split_whitespace();
@@ -496,7 +498,6 @@ mod tests {
     fn a_btrfs_superblock_past_sixty_four_kib_is_still_in_the_window() {
         let mut head = zeros(HEAD_BYTES as usize);
         head[0x10040..0x10040 + 8].copy_from_slice(b"_BHRfS_M");
-        assert!(0x10040 > 64 * 1024);
         assert_eq!(head_signatures(&head), vec![("btrfs", 0x10040)]);
     }
 

@@ -2,10 +2,10 @@
 
 //! Bootable disk-image composition backend for the Ur Project.
 //!
-//! Produces a complete bootable image: GPT partition table, ESP
-//! holding bootloader + kernel + initramfs, signed erofs `/usr` (built
-//! by `compose-slice`), and writable filesystems for `/etc` and
-//! `/var`. systemd-boot for UEFI, GRUB for BIOS legacy.
+//! Produces a complete bootable image: GPT partition table, ESP holding
+//! systemd-boot, kernel and initramfs, and a root that is either writable
+//! (ext4, xfs, btrfs) or a read-only erofs built with `mkfs.erofs`. A disk
+//! image boots UEFI only; an ISO also boots BIOS through isolinux.
 //!
 //! Spec: [`docs/components/compose-disk.md`](../../docs/components/compose-disk.md).
 //!

@@ -153,19 +153,11 @@ mod tests {
         assert!(is_runtime("bin/extra"));
     }
 
-    fn index(entries: &[(&str, &str)]) -> RepoIndex {
-        // RepoIndex is built from manifests, which need payload bytes to
-        // construct; the selection logic only consults ids, so the id-level
-        // behaviour is exercised through expand_ids below instead.
-        let _ = entries;
-        RepoIndex::new()
-    }
-
     /// An empty repo cannot satisfy anything, and the error names the spec
     /// rather than failing anonymously.
     #[test]
     fn an_unknown_name_is_reported_with_the_spec_that_asked_for_it() {
-        let repo = index(&[]);
+        let repo = RepoIndex::new();
         let sets = pkg_set::MergedSets::default();
         let err = expand_selection(&["nosuchpkg".to_string()], &sets, &repo)
             .expect_err("should not resolve");
@@ -175,7 +167,7 @@ mod tests {
 
     #[test]
     fn an_empty_selection_expands_to_nothing() {
-        let repo = index(&[]);
+        let repo = RepoIndex::new();
         let sets = pkg_set::MergedSets::default();
         assert!(expand_selection(&[], &sets, &repo).expect("expand").is_empty());
     }
