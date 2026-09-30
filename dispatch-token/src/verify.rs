@@ -25,6 +25,7 @@
 //! - `signer`    -> signer  (orthogonal; not implied by admin)
 //! - `tester`    -> tester  (orthogonal; one test host's credential)
 
+use std::panic::AssertUnwindSafe;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use autobuilder_api::{Role, TOKEN_AUDIENCE, TokenClaims};
@@ -35,6 +36,9 @@ use crate::Error;
 /// Allow this many seconds of clock skew for `iat` (issued-at) being
 /// slightly in the future. Token expiry (`exp`) is checked strictly.
 const IAT_SKEW_TOLERANCE_SECS: i64 = 60;
+
+/// Unpadded base64url length of a bare 64-byte Ed25519 signature.
+const MIN_V4_PUBLIC_BODY_CHARS: usize = 86;
 
 /// Authorization decision: granted, or denied with a human-readable
 /// reason suitable for an error body.
@@ -91,13 +95,24 @@ impl PasetoVerifier {
     pub fn verify(&self, bearer: &str) -> Result<TokenClaims, Error> {
         let token_str = bearer.strip_prefix("Bearer ").unwrap_or(bearer);
 
+        if !well_formed_v4_public(token_str) {
+            return Err(Error::Verify {
+                reason: "malformed token".into(),
+            });
+        }
+
         let key = Key::<32>::from(self.public_key_bytes);
         let public_key = PasetoAsymmetricPublicKey::<V4, Public>::from(&key);
 
-        let payload = Paseto::<V4, Public>::try_verify(token_str, &public_key, None, None)
-            .map_err(|e| Error::Verify {
-                reason: format!("paseto verify: {e}"),
-            })?;
+        let payload = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            Paseto::<V4, Public>::try_verify(token_str, &public_key, None, None)
+        }))
+        .map_err(|_| Error::Verify {
+            reason: "paseto verify panicked".into(),
+        })?
+        .map_err(|e| Error::Verify {
+            reason: format!("paseto verify: {e}"),
+        })?;
 
         let claims: TokenClaims = serde_json::from_str(&payload).map_err(|e| Error::Verify {
             reason: format!("token payload not deserializable as claims: {e}"),
@@ -190,6 +205,15 @@ pub fn authorize(
 /// than the tolerance is rejected.
 fn iat_within_skew(iat: i64, now: i64) -> bool {
     iat <= now + IAT_SKEW_TOLERANCE_SECS
+}
+
+// rusty_paseto 0.7 slices off a 64-byte signature without a length check.
+fn well_formed_v4_public(token: &str) -> bool {
+    let parts: Vec<&str> = token.split('.').collect();
+    (3..=4).contains(&parts.len())
+        && parts[0] == "v4"
+        && parts[1] == "public"
+        && parts[2].len() >= MIN_V4_PUBLIC_BODY_CHARS
 }
 
 fn unix_seconds_now() -> i64 {
@@ -340,6 +364,33 @@ mod tests {
         let v = verifier_for_seed(TEST_SEED_HEX);
         let err = v.verify(&token).unwrap_err();
         assert!(matches!(err, Error::Verify { ref reason } if reason.contains("audience")));
+    }
+
+    #[test]
+    fn short_or_malformed_tokens_are_errors_not_panics() {
+        let v = verifier_for_seed(TEST_SEED_HEX);
+        let short_body = "A".repeat(MIN_V4_PUBLIC_BODY_CHARS - 1);
+        let long_body = "A".repeat(MIN_V4_PUBLIC_BODY_CHARS);
+        for t in [
+            "v4.public.".to_string(),
+            "Bearer v4.public.".to_string(),
+            "v4.public.AAAA".to_string(),
+            "v4.public.AAAA.".to_string(),
+            format!("v4.public.{short_body}"),
+            format!("v4.public.{long_body}"),
+            format!("v4.public.{long_body}."),
+        ] {
+            assert!(matches!(v.verify(&t), Err(Error::Verify { .. })), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_minted_token_is_well_formed() {
+        let token = mint_token(TEST_SEED_HEX, Role::Viewer, "x", 3600).unwrap();
+        assert!(well_formed_v4_public(&token));
+        assert!(!well_formed_v4_public(&token.replacen("v4.", "v3.", 1)));
+        assert!(!well_formed_v4_public(&token.replacen(".public.", ".local.", 1)));
+        assert!(!well_formed_v4_public(&format!("{token}.a.b")));
     }
 
     #[test]
