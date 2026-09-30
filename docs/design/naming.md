@@ -76,7 +76,7 @@ pattern = "usr/bin/sshd"
 target = "server"
 ```
 
-`server` is the one content class a **bare name never installs** -- unlike
+`server` is a content class a **bare name never installs** -- unlike
 `bin`/`lib`/`data`, which are the package's runtime content
 ([`pkg-cli.md`](../components/pkg-cli.md), "Subpackage expansion"). A daemon
 changes what the machine *is*, so it is asked for by name (`openssh/server`)
@@ -104,6 +104,12 @@ target = "python"
 
 The interp dependency follows the script, `bin` stays interpreter-free, and
 whoever wants the script installs `<name>/python` and accepts python3 with it.
+That holds only because a **bare name never installs these classes either**,
+for the same reason as `server`: otherwise the split is undone the moment
+anyone names the package. It was, until the rule covered them -- gnome-shell,
+mutter and power-profiles-daemon each split one script out, a bare name took
+it straight back, and a GNOME image carried all of CPython (98 MB compressed,
+live-usb, 2026-09-21) for three helper scripts totalling 74 KB.
 
 | Subpkg | Split out when `bin` would otherwise require |
 |---|---|
