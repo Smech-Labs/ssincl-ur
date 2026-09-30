@@ -1,0 +1,7 @@
+#cloud-config
+users:
+  - name: "bad name"
+  - name: ../evil
+  - name: ok
+    groups: ["", "x y", wheel]
+    uid: "4294967295"

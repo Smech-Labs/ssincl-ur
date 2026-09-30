@@ -1,0 +1,9 @@
+#cloud-config
+groups:
+  - admins
+  - devs: [alice, bob]
+users:
+  - name: alice
+    groups: devs, admins
+  - name: bob
+    system: true

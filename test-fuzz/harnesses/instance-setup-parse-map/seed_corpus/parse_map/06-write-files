@@ -1,0 +1,9 @@
+#cloud-config
+write_files:
+  - path: /etc/gdm/custom.conf
+    content: |
+      [daemon]
+      AutomaticLoginEnable=True
+      AutomaticLogin=live
+    permissions: "0644"
+    owner: root:root

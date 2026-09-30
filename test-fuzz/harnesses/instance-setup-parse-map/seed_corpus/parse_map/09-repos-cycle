@@ -1,0 +1,11 @@
+#cloud-config
+repos:
+  - name: A
+    path: /a
+    consumes: [B]
+  - name: B
+    path: /b
+    consumes: [A]
+  - name: C
+    path: /c
+    consumes: [Missing]

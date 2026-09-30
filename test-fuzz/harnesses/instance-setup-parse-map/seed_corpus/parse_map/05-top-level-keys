@@ -1,0 +1,6 @@
+#cloud-config
+ssh_authorized_keys:
+  - ssh-ed25519 AAAA first
+  - no-pty,from="a,b" ssh-rsa BBBB second
+users:
+  - name: op

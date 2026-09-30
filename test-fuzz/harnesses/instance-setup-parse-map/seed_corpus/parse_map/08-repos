@@ -1,0 +1,12 @@
+#cloud-config
+repos:
+  - name: Base
+    url: http://ur-build.lan/Base
+    tuf_root: "{\"signed\": {}}"
+    priority: 10
+  - name: Local
+    path: /srv/repo
+    consumes: [Base]
+  - name: Off
+    path: /srv/off
+    enabled: false

@@ -1,0 +1,11 @@
+#cloud-config
+hostname: box
+users:
+  - name: sofar
+    shell: /bin/bash
+    passwd: "$y$j9T$salt$hash"
+    lock_passwd: false
+    sudo: ALL=(ALL) ALL
+    groups:
+      - wheel
+      - video

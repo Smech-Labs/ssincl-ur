@@ -1,0 +1,3 @@
+#cloud-config
+fqdn: host.example.com
+hostname: "-x"

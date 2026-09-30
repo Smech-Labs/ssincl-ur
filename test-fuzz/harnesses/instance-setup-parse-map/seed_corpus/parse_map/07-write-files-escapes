@@ -1,0 +1,10 @@
+#cloud-config
+write_files:
+  - path: /etc/a
+    content: " -%H \\x41\t\r %% "
+  - path: /etc/b
+    content: "-"
+    permissions: "600"
+    owner: op
+  - path: /etc/a
+    content: dup

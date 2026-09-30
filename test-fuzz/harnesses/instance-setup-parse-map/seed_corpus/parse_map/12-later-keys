@@ -1,0 +1,5 @@
+#cloud-config
+runcmd: [ls]
+packages: [vim]
+envar: {A: b}
+unknown_key: 1

@@ -332,3 +332,13 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "repo_search::fts_match through search and count_by_kind: never an FTS5 syntax error, facets agree with hits, ASCII text finds its own document."
+
+[[harness]]
+id              = "instance-setup-parse-map"
+crate           = "harnesses/instance-setup-parse-map"
+target          = "parse_map"
+seed_corpus     = "harnesses/instance-setup-parse-map/seed_corpus/parse_map"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "instance-setup's cloud-config parse, then map for the live and offline targets: tmpfiles lines stay single lines of literal fields, write_files content round-trips through tmpfiles decoding, userdb records name their own account. Needs ../instance-setup checked out beside ur-project."
