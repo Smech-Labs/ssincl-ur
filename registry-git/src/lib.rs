@@ -178,6 +178,12 @@ pub enum Error {
     HeadMoved { expected: Sha, found: Sha },
 
     #[error(
+        "commit {sha} is on the registry branch but the promotion failed after it landed: \
+         {reason}"
+    )]
+    Landed { sha: Sha, reason: String },
+
+    #[error(
         "commit {sha} does not match what was written to disk at {path}: {reason}. \
          The repository rewrote content on the way in (a .gitattributes filter, \
          eol conversion) or the pathspec missed a file."

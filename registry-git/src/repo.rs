@@ -248,8 +248,27 @@ impl Repo {
             return Err(self.head_moved(&head.sha));
         }
         let new = Sha(new);
-        self.sync_index(&new, add)?;
+        if let Err(cause) = self.sync_index(&new, add) {
+            return Err(self.take_back(head, &new, cause));
+        }
         Ok(new)
+    }
+
+    /// An Err from commit must mean the branch did not move, so a commit
+    /// whose index sync failed is taken back off the branch.
+    fn take_back(&self, head: &Head, landed: &Sha, cause: Error) -> Error {
+        let args = ["update-ref", &head.ref_name(), head.sha.as_str(), landed.as_str()];
+        match self.git.try_run(&args, &[], None) {
+            Ok(run) if run.ok => cause,
+            Ok(run) => Error::Landed {
+                sha: landed.clone(),
+                reason: format!("{cause}; taking it back failed: {}", run.stderr),
+            },
+            Err(e) => Error::Landed {
+                sha: landed.clone(),
+                reason: format!("{cause}; taking it back failed: {e}"),
+            },
+        }
     }
 
     /// Point the repository's own index at what the commit says, for

@@ -575,3 +575,23 @@ fn a_group_or_other_exec_bit_alone_is_not_an_exec_file() {
     repo.verify_tree(&sha, &paths)
         .expect("git records only the owner exec bit");
 }
+
+#[test]
+fn a_commit_whose_index_sync_fails_is_taken_back_off_the_branch() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    std::fs::write(root.join(".git/index.lock"), "").unwrap();
+
+    let err = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap_err();
+    assert!(err.to_string().contains("index.lock"), "{err}");
+    assert_eq!(
+        git(&root, &["rev-parse", "refs/heads/main"]),
+        head.sha.to_string(),
+        "an Err never leaves the branch moved"
+    );
+}
