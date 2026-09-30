@@ -90,3 +90,28 @@ fn applies_alongside_cmake() {
     touch(t.path(), "CMakeLists.txt");
     assert!(probe().applies(t.path()));
 }
+
+#[test]
+fn real_world_layouts() {
+    let cases: &[(&str, &[&str], bool)] = &[
+        ("glib", &["meson.build", "meson_options.txt", "subprojects/gvdb.wrap", "gio/meson.build"], true),
+        ("mesa", &["meson.build", "meson.options", "src/meson.build", "bin/install_megadrivers.py"], true),
+        ("systemd", &["meson.build", "meson_options.txt", "configure", "Makefile"], true),
+        ("gtk-with-cmake-helper", &["meson.build", "CMakeLists.txt", "subprojects/glib/meson.build"], true),
+        ("wrapped-only", &["subprojects/zlib/meson.build", "subprojects/zlib.wrap"], false),
+        ("options-only", &["meson_options.txt", "meson.options"], false),
+        ("cmake-project", &["CMakeLists.txt", "cmake/modules/meson.build.in"], false),
+        ("autotools-project", &["configure.ac", "Makefile.am", "build-aux/meson.build"], false),
+        ("cargo-project", &["Cargo.toml", "src/lib.rs"], false),
+        ("tarball-wrapper-dir", &["foo-1.0/meson.build", "foo-1.0/meson_options.txt"], false),
+    ];
+    for (label, files, expect) in cases {
+        let t = tempfile::tempdir().unwrap();
+        for f in *files {
+            let path = t.path().join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"").unwrap();
+        }
+        assert_eq!(probe().applies(t.path()), *expect, "{label}");
+    }
+}
