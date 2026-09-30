@@ -1,12 +1,11 @@
 [package]
 name = "mcp-stdio"
-version = "0.0.0"
-edition = "2024"
-license = "GPL-3.0-or-later"
-authors = ["Auke Kok <sofar@foo-projects.org>"]
-rust-version = "1.85"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 description = "JSON-RPC 2.0 line-delimited stdio transport shared by the workspace's MCP server binaries. Owns the envelope and the loop; knows nothing about tools or schemas."
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json.workspace = true
