@@ -10,18 +10,12 @@ description = "Build-time CVE scan gate over a local OSV index: version-range ma
 [lib]
 
 [dependencies]
-# Journal + OSV index storage. `bundled` is mandatory: the
-# reproducibility CI gate cannot depend on the host's libsqlite3.
-# Same convention as designer and license-mcp.
+# `bundled` (workspace): the reproducibility gate cannot depend on the host libsqlite3.
 rusqlite = { workspace = true }
-# ULID row ids (sortable + stable; stored as TEXT, greppable).
 ulid = { workspace = true }
-# cve_ids / osv_ids / references are JSON arrays in TEXT columns.
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-# Shared version primitive: the total-order comparator + range match, and
-# the Lua line/branch projection used for CVE applicability tiering.
 version-line = { path = "../version-line" }
 
 [dev-dependencies]

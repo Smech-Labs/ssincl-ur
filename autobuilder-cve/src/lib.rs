@@ -16,6 +16,8 @@
 //! (review surface) and `cve-watcher` (index refresh + advisory feed)
 //! depend on it for that schema.
 
+#![forbid(unsafe_code)]
+
 mod error;
 mod id;
 mod journal;
