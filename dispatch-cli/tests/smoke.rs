@@ -1,8 +1,4 @@
-//! Surface smoke for dispatch-cli: the binary builds and the
-//! `version` subcommand prints something usable. Wire-talking tests
-//! live alongside the daemon (dispatcher's integration tests) since
-//! they need a live UDS; the CLI's own tests cover only argv parsing
-//! and the version path.
+//! Binary-level smoke for dispatch-cli: argv handling, exit codes and the error surface.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -230,4 +226,45 @@ fn submit_recipe_path_refuses_a_recipe_name() {
 fn submit_refuses_both_registry_and_recipe_path() {
     let s = submit_usage(&["--registry", "r", "--recipe-path", "x"]);
     assert!(s.contains("exactly one of --registry or --recipe-path"), "stderr = {s:?}");
+}
+
+#[test]
+fn connect_failure_exits_1() {
+    let out = Command::new(cli_bin())
+        .env("DISPATCH_SOCKET", "/nonexistent/dispatch.sock")
+        .env("DISPATCH_TOKEN", "t")
+        .arg("registries")
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("connect /nonexistent/dispatch.sock"), "stderr = {s:?}");
+}
+
+fn against_status(status: u16, body: &'static str) -> std::process::Output {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("d.sock");
+    let handle = uds_http::serve_unix(&socket, 1, move |_req| uds_http::HttpResponse::json(status, body))
+        .unwrap();
+    let out = Command::new(cli_bin())
+        .env("DISPATCH_SOCKET", &socket)
+        .env("DISPATCH_TOKEN", "t")
+        .arg("registries")
+        .output()
+        .expect("run");
+    handle.shutdown();
+    out
+}
+
+#[test]
+fn daemon_refusals_exit_1_with_the_structured_error() {
+    let out = against_status(403, r#"{"status":403,"code":"forbidden","message":"nope"}"#);
+    assert_eq!(out.status.code(), Some(1));
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("daemon: 403 forbidden -- nope"), "stderr = {s:?}");
+
+    let out = against_status(500, "plain boom");
+    assert_eq!(out.status.code(), Some(1));
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("daemon: 500  -- plain boom"), "stderr = {s:?}");
 }

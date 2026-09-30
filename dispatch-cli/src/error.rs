@@ -51,3 +51,39 @@ impl From<uds_http::Error> for Error {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uds_http_errors_map_to_their_cli_variants() {
+        let e: Error = uds_http::Error::Connect {
+            path: PathBuf::from("/s"),
+            source: io::Error::from(io::ErrorKind::NotFound),
+        }
+        .into();
+        assert!(matches!(e, Error::Connect { ref path, .. } if path == &PathBuf::from("/s")), "{e:?}");
+        assert!(e.to_string().starts_with("connect /s: "), "{e}");
+
+        let e: Error = uds_http::Error::Io(io::Error::from(io::ErrorKind::TimedOut)).into();
+        assert!(matches!(e, Error::Io(ref s) if s.kind() == io::ErrorKind::TimedOut), "{e:?}");
+
+        let e: Error = uds_http::Error::Status(503).into();
+        assert!(
+            matches!(e, Error::Api { status: 503, ref code, ref message } if code.is_empty() && message.is_empty()),
+            "{e:?}"
+        );
+
+        let e: Error = uds_http::Error::Protocol("bad chunk".into()).into();
+        assert!(matches!(e, Error::Http(ref m) if m.contains("bad chunk")), "{e:?}");
+        let e: Error = uds_http::Error::BodyTooLarge { limit: 7 }.into();
+        assert!(matches!(e, Error::Http(ref m) if m.contains('7')), "{e:?}");
+    }
+
+    #[test]
+    fn api_error_display_carries_status_code_and_message() {
+        let e = Error::Api { status: 403, code: "forbidden".into(), message: "nope".into() };
+        assert_eq!(e.to_string(), "daemon: 403 forbidden -- nope");
+    }
+}
