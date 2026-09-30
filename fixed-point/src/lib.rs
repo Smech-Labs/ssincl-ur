@@ -1,54 +1,20 @@
-//! Manifest content comparison -- the one rule that decides whether two
-//! builds of a target came out the same.
-//!
-//! `bootstrap-rebuild.md` defines self-hosting as stage1 == stage2 over
-//! the bootstrap subset, where two builds of a target are equal iff
-//! their `payload.sha256` and per-file map match. This is NOT the
-//! within-stage reproducibility check (`autobuilder_core::repro_delta`):
-//! that one compares `canonical_bytes`, which embeds the `[signature]`
-//! block, and two stages are signed by different keys by design (and
-//! ship different `run-id` provenance). This comparison is content-only:
-//! payload bytes plus the per-file content map, nothing operational.
-//!
-//! The comparison key is the full package coordinate
-//! `(name, subpkg, version, release, arch)`. A target built in the first
-//! stage but absent from the witness (or vice versa) is a divergence,
-//! same as a content mismatch -- the round is at a fixed point only when
-//! every target matches.
-//!
-//! ## Two shapes of the same rule
-//!
-//! The callers hold different things, so the rule is offered twice:
-//!
-//! - [`compare`] takes whole manifests and answers for a target set at
-//!   once. The daemon has them in hand when it closes a round, and the
-//!   result is what the bootstrap attestation records.
-//! - [`Fingerprint`] reduces one manifest to two hashes. A console
-//!   comparing three rounds of a wave cannot hold three sets of file
-//!   maps -- several hundred thousand entries -- so it fingerprints as
-//!   it reads and re-reads only the targets that differ, to [`delta`]
-//!   them.
-//!
-//! The two agree by construction: [`files_root`] digests exactly the map
-//! [`compare`] walks, so a fingerprint match is a `compare` match. The
-//! `fingerprint_agrees_with_compare` test asserts it directly, because
-//! the shortcut is sound only while that holds.
+//! Manifest content comparison for the bootstrap fixed point (`bootstrap-rebuild.md`).
+//! Content-only, unlike `autobuilder_core::repro_delta`: stages are signed by different keys.
+//! [`Fingerprint`] must agree with [`compare`]; `fingerprint_agrees_with_compare` pins that.
+
+#![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use pkg_format::{FileEntry, Manifest};
 
-/// Per-target report lines are capped so a wholesale divergence (a
-/// different compressor, a global non-determinism source) can't dump a
-/// package's entire file table into the round record.
+/// Keeps a wholesale divergence from dumping a whole file table into the round record.
 const MAX_TARGET_LINES: usize = 50;
 
 /// Targets shown in a [`FixedPoint::report`] before the tail is elided.
 const MAX_REPORT_TARGETS: usize = 200;
 
-/// Package coordinate -- the comparison key. A target built in one round
-/// and absent from the next is a divergence, not a match, so version and
-/// release are part of the key rather than fields to compare.
+/// The comparison key; version and release are key, so a bump is missing plus extra.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Coord {
     pub name: String,
@@ -81,11 +47,7 @@ impl std::fmt::Display for Coord {
     }
 }
 
-/// A target reduced to what the comparison actually asks of it.
-///
-/// Two hashes answer "did this match" for every target; the few that did
-/// not are re-read and passed to [`delta`]. Equality here is the same
-/// judgement [`compare`] makes over whole manifests.
+/// Two hashes whose equality is the judgement [`compare`] makes over whole manifests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprint {
     pub payload: String,
@@ -113,8 +75,7 @@ pub enum Divergence {
     MissingInWitness(Coord),
     /// Present in the witness, absent from the first stage.
     ExtraInWitness(Coord),
-    /// Present in both, but the content (payload and/or per-file map)
-    /// differs. `report` localizes the drift.
+    /// Payload or per-file map differs; `report` localizes the drift.
     Content { coord: Coord, report: String },
     /// Two differing manifests share this coordinate in the first stage.
     DuplicateInFirst(Coord),
@@ -146,9 +107,7 @@ pub struct FixedPoint {
 }
 
 impl FixedPoint {
-    /// A round is at a fixed point only when nothing diverged. There is
-    /// no soft-fail threshold (`bootstrap-rebuild.md`): any divergence
-    /// fails the round.
+    /// No soft-fail threshold: any divergence fails the round.
     pub fn passed(&self) -> bool {
         self.diverged.is_empty()
     }
@@ -158,8 +117,7 @@ impl FixedPoint {
         self.diverged.len()
     }
 
-    /// Human-readable divergence report for the round record. Empty
-    /// string when the round passed.
+    /// Divergence report for the round record; empty when the round passed.
     pub fn report(&self) -> String {
         if self.diverged.is_empty() {
             return String::new();
@@ -203,9 +161,7 @@ impl FixedPoint {
     }
 }
 
-/// Compare the first stage's manifests against the witness stage's over
-/// their union of coordinates. `first` is the earlier stage
-/// (`bootstrap-stage1`), `witness` the later (`bootstrap-stage2`).
+/// `first` is `bootstrap-stage1`, `witness` is `bootstrap-stage2`.
 pub fn compare(first: &[Manifest], witness: &[Manifest]) -> FixedPoint {
     let (a, dup_a) = index(first);
     let (b, dup_b) = index(witness);
@@ -249,9 +205,8 @@ pub fn compare(first: &[Manifest], witness: &[Manifest]) -> FixedPoint {
     }
 }
 
-/// Index a manifest set by coordinate, also returning the coordinates
-/// held by content-differing duplicates: keeping either one would leave
-/// the other's content unexamined. Identical duplicates collapse.
+/// Also returns coordinates held by content-differing duplicates, since
+/// keeping either one would leave the other unexamined.
 fn index(manifests: &[Manifest]) -> (BTreeMap<Coord, &Manifest>, BTreeSet<Coord>) {
     let mut map: BTreeMap<Coord, &Manifest> = BTreeMap::new();
     let mut dups: BTreeSet<Coord> = BTreeSet::new();
@@ -267,10 +222,7 @@ fn index(manifests: &[Manifest]) -> (BTreeMap<Coord, &Manifest>, BTreeSet<Coord>
     (map, dups)
 }
 
-/// The drift between two builds of one target, one line per change and
-/// capped at [`MAX_TARGET_LINES`]. Empty when the two are content-identical
-/// (payload hash and per-file map both match) -- which is exactly when
-/// their [`Fingerprint`]s are equal.
+/// Capped drift lines; empty exactly when the two [`Fingerprint`]s are equal.
 pub fn delta(first: &Manifest, witness: &Manifest) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
 
@@ -303,12 +255,7 @@ pub fn delta(first: &Manifest, witness: &Manifest) -> Vec<String> {
     lines
 }
 
-/// A stable digest over a target's per-file content map -- the
-/// `files_root` recorded per target in a bootstrap attestation
-/// (`bootstrap-rebuild.md`). Computed as SHA-256 over the sorted
-/// `path\0token\n` lines of [`file_map`], so two builds share a
-/// `files_root` exactly when [`compare`] finds their file maps equal.
-/// Single-sources the content-token definition with the comparator.
+/// Recorded in every bootstrap attestation: never change the tokens or the framing.
 pub fn files_root(m: &Manifest) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -321,11 +268,7 @@ pub fn files_root(m: &Manifest) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// The per-file content map: path -> a token identifying the file's
-/// installed content. Regular files key on their payload sha256;
-/// symlinks on their target; directories carry no content. Mode and
-/// ownership drift surface through the payload sha256, which hashes the
-/// tar those bits live in -- this map localizes *content* drift.
+/// Mode and ownership drift surface through the payload sha256, not here.
 /// Tokens are unambiguous only because pkg-format validates sha256 as hex.
 fn file_map(m: &Manifest) -> BTreeMap<&str, String> {
     m.files
@@ -372,9 +315,7 @@ mod tests {
                 files: vec![],
             },
             files,
-            // Signing differs across stages by design; the comparison
-            // must ignore it. Tests give the two stages *different*
-            // signatures to prove that.
+            // Stages are signed differently by design; tests vary it to prove it is ignored.
             signature: Signature {
                 algorithm: "ed25519".into(),
                 public_key: "ab".into(),
@@ -766,10 +707,7 @@ mod tests {
         assert!(root.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 
-    /// The invariant the two-hash shortcut rests on: a [`Fingerprint`]
-    /// match and a [`compare`] match are the same judgement. If this
-    /// ever parts, a console reporting a fixed point over fingerprints
-    /// is reporting something the daemon would not attest.
+    // If this parts, a console would report a fixed point the daemon would not attest.
     #[test]
     fn fingerprint_agrees_with_compare() {
         let cases: Vec<(Manifest, Manifest)> = vec![
