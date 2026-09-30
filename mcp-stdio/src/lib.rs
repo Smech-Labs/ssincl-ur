@@ -92,8 +92,10 @@ fn skip_line<R: BufRead>(input: &mut R) -> std::io::Result<()> {
 /// Read lines from `input`, parse each as a [`Request`], hand it to
 /// `handle`, write the returned response line (if any) to `output`.
 /// Malformed JSON, invalid UTF-8 and lines over 16 MiB become a
-/// [`PARSE_ERROR`] envelope with null id; the loop does not exit on
-/// bad input. Blank lines are skipped. Returns `Ok(())` at EOF.
+/// [`PARSE_ERROR`] envelope with null id; a non-object or a missing
+/// or non-string method becomes [`INVALID_REQUEST`] without calling
+/// `handle`. The loop does not exit on bad input. Blank lines are
+/// skipped. Returns `Ok(())` at EOF.
 pub fn serve<R: BufRead, W: Write>(
     mut input: R,
     mut output: W,
@@ -107,15 +109,15 @@ pub fn serve<R: BufRead, W: Write>(
             Line::Data => serde_json::from_slice::<Value>(&line).map_err(|e| e.to_string()),
         };
         let resp = match parsed {
-            Ok(v) => handle(Request {
-                method: v
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                params: v.get("params").cloned().unwrap_or(Value::Null),
-                id: v.get("id").cloned(),
-            }),
+            Ok(v) if !v.is_object() => Some(error_response(None, INVALID_REQUEST, "invalid request")),
+            Ok(v) => match v.get("method").and_then(Value::as_str) {
+                Some(method) => handle(Request {
+                    method: method.to_string(),
+                    params: v.get("params").cloned().unwrap_or(Value::Null),
+                    id: v.get("id").cloned(),
+                }),
+                None => Some(error_response(v.get("id"), INVALID_REQUEST, "missing method")),
+            },
             Err(e) => Some(error_response(
                 None,
                 PARSE_ERROR,
@@ -176,7 +178,7 @@ mod tests {
     fn request_fields_parsed() {
         let mut seen = Vec::new();
         run(
-            "{\"id\":\"abc\",\"method\":\"tools/call\",\"params\":[1,2]}\n{}\n",
+            "{\"id\":\"abc\",\"method\":\"tools/call\",\"params\":[1,2]}\n{\"method\":\"n\"}\n",
             |req| {
                 seen.push(req);
                 None
@@ -186,7 +188,7 @@ mod tests {
         assert_eq!(seen[0].method, "tools/call");
         assert_eq!(seen[0].params, json!([1, 2]));
         assert_eq!(seen[0].id, Some(json!("abc")));
-        assert_eq!(seen[1].method, "");
+        assert_eq!(seen[1].method, "n");
         assert_eq!(seen[1].params, Value::Null);
         assert_eq!(seen[1].id, None);
     }
@@ -369,15 +371,21 @@ mod tests {
     }
 
     #[test]
-    fn non_object_json_is_a_notification_shaped_request() {
-        let mut seen = Vec::new();
-        let out = run("42\n", |req| {
-            seen.push(req);
-            None
-        });
-        assert!(out.is_empty());
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].method, "");
-        assert_eq!(seen[0].id, None);
+    fn invalid_envelopes_yield_invalid_request_without_calling_handler() {
+        let cases = [
+            ("[{\"id\":1,\"method\":\"ping\"}]", Value::Null),
+            ("42", Value::Null),
+            ("{}", Value::Null),
+            ("{\"id\":1}", json!(1)),
+            ("{\"id\":1,\"method\":5}", json!(1)),
+        ];
+        for (line, id) in cases {
+            let out = run(&format!("{line}\n"), |_| panic!("handler must not run for {line}"));
+            let lines: Vec<&str> = out.lines().collect();
+            assert_eq!(lines.len(), 1, "{line}");
+            let v: Value = serde_json::from_str(lines[0]).unwrap();
+            assert_eq!(v["error"]["code"], INVALID_REQUEST, "{line}");
+            assert_eq!(v["id"], id, "{line}");
+        }
     }
 }
