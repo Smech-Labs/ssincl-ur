@@ -404,6 +404,12 @@ data/designer/
 The split mirrors the recipe model: proven intent is committed
 (closures, proposals), iteration is not (attempts, candidates, logs).
 
+`designer license-export` / `license-import` move settled license-scan
+verdicts between hosts through `data/knowledge/license-scans.toml`, an
+exchange folder beside `data/designer/` rather than inside it:
+per-machine journal state does not transfer, but a verdict keyed by
+source sha-set does.
+
 ## Design journal schema
 
 SQLite, WAL mode, FK on. ULIDs everywhere so rows sort
