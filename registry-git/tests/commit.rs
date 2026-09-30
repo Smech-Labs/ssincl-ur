@@ -841,3 +841,25 @@ fn preflight_refuses_every_interrupted_operation() {
     }
     repo.preflight(&paths, &[]).unwrap();
 }
+
+#[test]
+fn verify_frames_empty_binary_and_large_blobs_by_size() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let dir = root.join("recipes/curl");
+    std::fs::write(dir.join("a-empty"), b"").unwrap();
+    std::fs::write(dir.join("b-binary"), b"\n\0deadbeef blob 3\n\0\n").unwrap();
+    std::fs::write(dir.join("c-large"), vec![b'\n'; 1 << 20]).unwrap();
+    std::fs::write(dir.join("d-empty"), b"").unwrap();
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    repo.verify_tree(&sha, &paths).unwrap();
+
+    std::fs::write(dir.join("b-binary"), b"\n\0deadbeef blob 3\n\0\0").unwrap();
+    let err = repo.verify_tree(&sha, &paths).unwrap_err();
+    assert!(err.to_string().contains("b-binary"), "{err}");
+}
