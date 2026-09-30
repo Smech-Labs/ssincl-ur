@@ -42,7 +42,33 @@ fn names_app_plugin(line: &str) -> bool {
         .any(|tok| APP_PLUGIN_IDS.contains(&tok))
 }
 
+fn applies_app_plugin(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let apply_false = words.windows(2).any(|w| w == ["apply", "false"]);
+    names_app_plugin(line) && !apply_false
+}
+
+// Only a `/*` at a token start opens a comment, so globs like '**/*.java' survive.
+fn strip_block_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest
+        .match_indices("/*")
+        .map(|(i, _)| i)
+        .find(|&i| i == 0 || rest[..i].ends_with(char::is_whitespace))
+    {
+        out.push_str(&rest[..i]);
+        let body = &rest[i + 2..];
+        let end = body.find("*/").map_or(body.len(), |j| j + 2);
+        out.extend(body[..end].chars().filter(|&c| c == '\n'));
+        rest = &body[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn declares_application_plugin(text: &str) -> bool {
+    let text = strip_block_comments(text);
     let mut in_plugins_block = false;
     for raw in text.lines() {
         let line = raw.split("//").next().unwrap_or(raw).trim();
@@ -52,13 +78,13 @@ fn declares_application_plugin(text: &str) -> bool {
         if in_plugins_block {
             if line.starts_with('}') {
                 in_plugins_block = false;
-            } else if names_app_plugin(line) {
+            } else if applies_app_plugin(line) {
                 return true;
             }
             continue;
         }
         if line.starts_with("plugins") && line.contains('{') {
-            if names_app_plugin(line) {
+            if applies_app_plugin(line) {
                 return true;
             }
             in_plugins_block = !line.contains('}');

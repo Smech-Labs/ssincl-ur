@@ -150,6 +150,50 @@ fn does_not_match_a_commented_out_plugin() {
 }
 
 #[test]
+fn does_not_match_a_plugin_declared_apply_false() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "build.gradle",
+        "plugins {\n    id 'java'\n    id 'application' version '1.0' apply false\n}\n",
+    );
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn does_not_match_a_single_line_plugins_block_apply_false() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "build.gradle.kts",
+        "plugins { id(\"application\") apply false }\n",
+    );
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn does_not_match_a_plugin_inside_a_block_comment() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "build.gradle",
+        "plugins {\n    id 'java'\n    /* id 'application' */\n}\n/*\napply plugin: 'application'\n*/\n",
+    );
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn a_glob_string_does_not_open_a_block_comment() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "build.gradle",
+        "sourceSets { main { java { include '**/*.java' } } }\nplugins {\n    id 'application'\n}\n",
+    );
+    assert!(probe().applies(t.path()));
+}
+
+#[test]
 fn does_not_match_application_named_outside_a_plugins_block() {
     let t = tempfile::tempdir().unwrap();
     write(
