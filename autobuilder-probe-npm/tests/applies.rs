@@ -93,3 +93,29 @@ fn rejects_package_json_as_directory() {
 fn name_is_npm() {
     assert_eq!(probe().name(), "npm");
 }
+
+#[test]
+fn applies_with_symlinked_package_json_and_lockfile() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "real-package.json");
+    touch(t.path(), "real-lock.json");
+    std::os::unix::fs::symlink("real-package.json", t.path().join("package.json")).unwrap();
+    std::os::unix::fs::symlink("real-lock.json", t.path().join("package-lock.json")).unwrap();
+    assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn declines_a_dangling_lockfile_symlink() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "package.json");
+    std::os::unix::fs::symlink("missing.json", t.path().join("package-lock.json")).unwrap();
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn declines_a_dangling_package_json_symlink() {
+    let t = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing.json", t.path().join("package.json")).unwrap();
+    touch(t.path(), "package-lock.json");
+    assert!(!probe().applies(t.path()));
+}
