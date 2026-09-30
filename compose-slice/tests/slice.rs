@@ -186,6 +186,34 @@ fn compose_base_slice_via_pipeline_builds_signed_image_and_dispatches_prebake() 
             .map(|r| &r.rule_name)
             .collect::<Vec<_>>()
     );
+
+    if Command::new("fsck.erofs").arg("--help").output().is_err() {
+        eprintln!("skip content check: fsck.erofs not present");
+        return;
+    }
+    let x = staging.path().join("extracted");
+    let st = Command::new("fsck.erofs")
+        .arg(format!("--extract={}", x.display()))
+        .arg(&out.artifact)
+        .output()
+        .unwrap();
+    assert!(st.status.success(), "fsck.erofs: {}", String::from_utf8_lossy(&st.stderr));
+    assert_eq!(
+        std::fs::read(x.join(LIB.trim_start_matches('/'))).unwrap(),
+        b"\x7fELF\x02\x01\x01\x00slice-fixture-lib"
+    );
+    assert_eq!(
+        std::fs::read(x.join(BIN.trim_start_matches('/'))).unwrap(),
+        b"#!/bin/sh\necho hi\n"
+    );
+    let ldconfig_ran = out
+        .triggers
+        .results
+        .iter()
+        .any(|r| r.rule_name.contains("ldconfig") && format!("{:?}", r.status) == "Success");
+    if ldconfig_ran {
+        assert!(x.join("etc/ld.so.cache").exists(), "prebake output must be in the image");
+    }
 }
 
 /// Hand-stage a fixed tree (no payload path) so this isolates erofs
