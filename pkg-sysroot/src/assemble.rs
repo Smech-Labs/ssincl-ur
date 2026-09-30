@@ -292,11 +292,11 @@ fn extract_one(
 // UR_SYSROOT_EXTRACT_THREADS to override; values < 1 are
 // treated as 1.
 fn worker_count() -> usize {
-    std::env::var("UR_SYSROOT_EXTRACT_THREADS")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .map(|n| n.max(1))
-        .unwrap_or(4)
+    parse_workers(std::env::var("UR_SYSROOT_EXTRACT_THREADS").ok().as_deref())
+}
+
+fn parse_workers(v: Option<&str>) -> usize {
+    v.and_then(|v| v.parse::<usize>().ok()).map_or(4, |n| n.max(1))
 }
 
 /// Apply a list of `(dir, mode)` pairs accumulated across one or
@@ -1371,14 +1371,20 @@ mod tests {
     }
 
     #[test]
-    fn worker_count_default_is_four() {
-        // The crate forbids unsafe, so the override env var cannot be set
-        // from a test; pin the documented default instead. This is enough
-        // to kill the `worker_count -> 1` mutant (the default is 4, not 1).
-        // Guarded so a developer box that exports the override does not see
-        // a spurious failure.
+    fn parse_workers_defaults_to_four_and_floors_at_one() {
+        assert_eq!(parse_workers(None), 4);
+        assert_eq!(parse_workers(Some("0")), 1);
+        assert_eq!(parse_workers(Some("1")), 1);
+        assert_eq!(parse_workers(Some("8")), 8);
+        assert_eq!(parse_workers(Some("garbage")), 4);
+        assert_eq!(parse_workers(Some("")), 4);
+        assert_eq!(parse_workers(Some("-3")), 4);
+    }
+
+    #[test]
+    fn worker_count_reads_the_default_when_unset() {
         if std::env::var_os("UR_SYSROOT_EXTRACT_THREADS").is_none() {
-            assert_eq!(worker_count(), 4, "default must be 4, not 1");
+            assert_eq!(worker_count(), 4);
         }
     }
 }
