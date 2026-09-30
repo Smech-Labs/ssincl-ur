@@ -159,7 +159,8 @@ pub fn canonical_source_date_epoch(name: &str, version: &str, release: &str) -> 
     let mut hasher = Sha256::new();
     hasher.update(format!("{name}-{version}-{release}").as_bytes());
     let digest: [u8; 32] = hasher.finalize().into();
-    let offset = u64::from_be_bytes(digest[..8].try_into().unwrap()) % EPOCH_WINDOW;
+    let [a, b, c, d, e, f, g, h, ..] = digest;
+    let offset = u64::from_be_bytes([a, b, c, d, e, f, g, h]) % EPOCH_WINDOW;
     EPOCH_FLOOR + offset
 }
 
