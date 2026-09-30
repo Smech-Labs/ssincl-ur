@@ -135,7 +135,7 @@ Tokens:
                   print a PASETO token on stdout; the summary goes to stderr
       --role      admin     everything
                   operator  builds: submit, rebuild, converge, cancel
-                  curator   designer approvals: proposals, blocks, suggestions
+                  curator   designer approvals: proposals, blocks
                   submitter files into closures it created, approves nothing
                   viewer    read-only (dispatch-web token box)
                   signer, tester  machine roles
@@ -975,7 +975,7 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
     // admin, not operator. Operator and Curator are siblings in the role
     // lattice, not rungs: operator covers the build domain (submit,
     // rebuild, converge) and curator the designer-approval domain
-    // (proposals, suggestions, blocks). Only admin spans both, so admin is
+    // (proposals, blocks). Only admin spans both, so admin is
     // the WEAKEST role that covers what this credential is for -- a
     // dashboard where someone does both. Defaulting to operator handed out
     // a token that looked fine and then 403'd on the first approval with
