@@ -308,10 +308,10 @@ async fn list_jobs_with_viewer_returns_empty() {
     assert!(jobs.is_empty());
 }
 
-async fn get_build_floor(fx: Fixture) -> (StatusCode, serde_json::Value) {
+async fn get_build_floor(fx: Fixture, query: &str) -> (StatusCode, serde_json::Value) {
     let (name, value) = auth_header(Role::Viewer);
     let req = Request::builder()
-        .uri("/api/v1/buildroot/floor")
+        .uri(format!("/api/v1/buildroot/floor{query}"))
         .header(name, value)
         .body(Body::empty())
         .unwrap();
@@ -326,22 +326,45 @@ async fn build_floor_reports_the_expanded_base_and_probe_tools() {
     fs::create_dir_all(&etc).unwrap();
     fs::write(
         etc.join("buildroot.toml"),
-        "[floor]\nbase = [\"bison\", \"glibc/dev\"]\n[probe_tools]\nmeson = [\"meson\", \"ninja\"]\n",
+        "[floor]\nbase = [\"bison\", \"zlib\", \"glibc/dev\"]\n[probe_tools]\nmeson = [\"meson\", \"ninja\"]\n",
     )
     .unwrap();
-    let (status, v) = get_build_floor(fx).await;
+    // test-stage floors on Buildroot-1.5, which carries bison without a dev
+    // subpackage and zlib with one; glibc is in no chain repo.
+    let br = fx._tmp.path().join("br");
+    for (name, sub) in [("bison", "bin"), ("zlib", "lib"), ("zlib", "dev")] {
+        let meta = repo_layout::pkgs_path(&br, name, sub, "1.0", 1, "x86_64");
+        fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        fs::write(&meta, b"x").unwrap();
+    }
+    let mut repo = api_stage_repo("Buildroot-1.5", br, "test", false);
+    repo.buildroot_repo = None;
+    fx.topology.write().unwrap().stage_repos.push(repo);
+
+    let (status, v) = get_build_floor(fx, "?repo=test-stage").await;
     assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["buildroot_repo"], "Buildroot-1.5");
     assert_eq!(v["wholesale"], false);
     assert_eq!(v["base"][0]["package"], "bison");
     assert_eq!(v["base"][0]["subpkgs"], serde_json::json!(["bin", "data", "lib", "main"]));
-    assert_eq!(v["base"][1]["package"], "glibc");
-    assert_eq!(v["base"][1]["subpkgs"], serde_json::json!(["dev"]));
+    assert_eq!(v["base"][2]["package"], "glibc");
+    assert_eq!(v["base"][2]["subpkgs"], serde_json::json!(["dev"]));
+    assert_eq!(
+        v["chain_subpkgs"],
+        serde_json::json!({ "bison": ["bin"], "zlib": ["dev", "lib"] })
+    );
     assert_eq!(v["probe_tools"]["meson"], serde_json::json!(["meson", "ninja"]));
 }
 
 #[tokio::test]
+async fn build_floor_for_an_unknown_repo_is_not_found() {
+    let (status, v) = get_build_floor(build_fixture(), "?repo=nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+}
+
+#[tokio::test]
 async fn build_floor_without_a_buildroot_toml_is_wholesale() {
-    let (status, v) = get_build_floor(build_fixture()).await;
+    let (status, v) = get_build_floor(build_fixture(), "").await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["wholesale"], true);
     assert_eq!(v["base"], serde_json::json!([]));

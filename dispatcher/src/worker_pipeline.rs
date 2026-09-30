@@ -3282,7 +3282,7 @@ fn warn_once(line: String) -> bool {
 /// `pin` names the exact `(version, release)` to enumerate subpackages
 /// at (named-pointer selection); `None` keeps the legacy newest-build
 /// behaviour.
-fn subpackages_of(
+pub(crate) fn subpackages_of(
     stage_repo: &Path,
     name: &str,
     pin: Option<&(String, u32)>,

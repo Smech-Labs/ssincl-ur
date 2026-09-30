@@ -1707,20 +1707,37 @@ async fn get_layout(
 /// probe injects on top.
 #[derive(Debug, Serialize)]
 pub struct BuildFloorView {
-    /// `[floor].base` is empty: the entire buildroot repo is the floor.
+    /// The repo `[floor].base` resolves against: the target repo's
+    /// `buildroot_repo`, else the scratch floor. `None` when neither exists.
+    pub buildroot_repo: Option<String>,
+    /// The entire buildroot repo is the floor: a seed-kind buildroot, or an
+    /// empty `[floor].base`.
     pub wholesale: bool,
     pub base: Vec<crate::buildroot_config::FloorEntry>,
+    /// Every subpackage the floor chain carries for each floor package, at
+    /// its newest build in the first chain repo that has it -- what tells a
+    /// floor library (has `dev`) from a floor tool (has none). A package the
+    /// chain lacks is absent.
+    pub chain_subpkgs: std::collections::BTreeMap<String, Vec<String>>,
     pub probe_tools: std::collections::BTreeMap<String, Vec<String>>,
     /// What a bare floor, host_only or probe-tool name stages.
     pub host_subpkgs: Vec<String>,
 }
 
-/// GET /api/v1/buildroot/floor -- `buildroot.toml` as the worker reads it,
-/// so a recipe author can see what never belongs in `[build_deps]`.
+#[derive(Debug, Deserialize)]
+struct BuildFloorQuery {
+    /// The stage repo a build publishes to. Absent -> the scratch floor.
+    repo: Option<String>,
+}
+
+/// GET /api/v1/buildroot/floor[?repo=] -- `buildroot.toml` as the worker
+/// reads it, resolved against the floor chain a build targeting `repo`
+/// sees, so a recipe author can tell what never belongs in `[build_deps]`.
 /// role = Viewer.
 async fn get_build_floor(
     State(app): State<AppState>,
     headers: HeaderMap,
+    Query(q): Query<BuildFloorQuery>,
 ) -> Result<Json<BuildFloorView>, ApiErr> {
     let _ = require_role(&app, &headers, Role::Viewer)?;
     let dir = app.sysconf_dir.clone().ok_or_else(|| {
@@ -1730,10 +1747,59 @@ async fn get_build_floor(
             "no operator config dir on this daemon; buildroot.toml is not readable here",
         )
     })?;
+    let (buildroot_repo, seed, chain) = {
+        let topo = app.topology();
+        let repos = &topo.stage_repos;
+        let scratch = repos.iter().find(|s| s.scratch_floor).map(|s| s.name.clone());
+        let floor_name = match q.repo.as_deref() {
+            Some(name) => repos
+                .iter()
+                .find(|s| s.name == name)
+                .ok_or_else(|| Error::StageRepoUnknown(name.to_string()))?
+                .buildroot_repo
+                .clone()
+                .or(scratch),
+            None => scratch,
+        };
+        match floor_name.as_deref().and_then(|n| repos.iter().find(|s| s.name == n)) {
+            Some(floor) => {
+                let mut chain = vec![floor.root.clone()];
+                for root in crate::config::floor_chain_roots(repos, &floor.name) {
+                    if !chain.contains(&root) {
+                        chain.push(root);
+                    }
+                }
+                (Some(floor.name.clone()), matches!(floor.kind, StageRepoKind::Seed), chain)
+            }
+            None => (floor_name, false, Vec::new()),
+        }
+    };
     let cfg = crate::buildroot_config::BuildrootConfig::load(&dir)?;
+    let base = cfg.floor_entries();
+    let packages: Vec<String> = base.iter().map(|e| e.package.clone()).collect();
+    let chain_subpkgs = tokio::task::spawn_blocking(move || {
+        let mut out = std::collections::BTreeMap::new();
+        for name in packages {
+            if out.contains_key(&name) {
+                continue;
+            }
+            for root in &chain {
+                let subs = crate::worker_pipeline::subpackages_of(root, &name, None)?;
+                if !subs.is_empty() {
+                    out.insert(name.clone(), subs);
+                    break;
+                }
+            }
+        }
+        Ok::<_, Error>(out)
+    })
+    .await
+    .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("floor walk: {e}")))??;
     Ok(Json(BuildFloorView {
-        wholesale: cfg.floor.base.is_empty(),
-        base: cfg.floor_entries(),
+        buildroot_repo,
+        wholesale: seed || cfg.floor.base.is_empty(),
+        base,
+        chain_subpkgs,
         probe_tools: cfg.probe_tools,
         host_subpkgs: crate::buildroot_config::HOST_SUBPKGS.iter().map(|s| s.to_string()).collect(),
     }))
