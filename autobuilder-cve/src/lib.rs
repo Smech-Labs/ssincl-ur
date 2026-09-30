@@ -193,6 +193,9 @@ pub enum PromotionBlocked {
     /// The package has never been scanned. Treated as `NeedsReview` for
     /// gate purposes: it blocks until a scan runs.
     NoScan,
+    /// The journal could not be read. Fails closed, but names the real
+    /// cause instead of reporting the package as never scanned.
+    JournalUnreadable { message: String },
 }
 
 impl std::fmt::Display for PromotionBlocked {
@@ -211,6 +214,9 @@ impl std::fmt::Display for PromotionBlocked {
                 write!(f, "group {group_id} rejected: {rationale}")
             }
             PromotionBlocked::NoScan => write!(f, "package has never been CVE-scanned"),
+            PromotionBlocked::JournalUnreadable { message } => {
+                write!(f, "CVE journal unreadable: {message}")
+            }
         }
     }
 }

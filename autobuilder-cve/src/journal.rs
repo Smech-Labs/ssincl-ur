@@ -485,7 +485,7 @@ pub fn promotion_gate(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
-        .map_err(|_| PromotionBlocked::NoScan)?;
+        .map_err(unreadable)?;
 
     let (id, status_str, cve_ids_json, severity_str, _fixed) = match row {
         Some(v) => v,
@@ -499,7 +499,7 @@ pub fn promotion_gate(
 
     match status {
         CveStatus::Rejected => {
-            let rationale = latest_rationale(conn, &id).unwrap_or_default();
+            let rationale = latest_rationale(conn, &id).map_err(unreadable)?.unwrap_or_default();
             Err(PromotionBlocked::Rejected { group_id: id, rationale })
         }
         _ => {
@@ -513,7 +513,13 @@ pub fn promotion_gate(
     }
 }
 
-fn latest_rationale(conn: &Connection, id: &GroupId) -> Option<String> {
+fn unreadable(e: rusqlite::Error) -> PromotionBlocked {
+    PromotionBlocked::JournalUnreadable {
+        message: e.to_string(),
+    }
+}
+
+fn latest_rationale(conn: &Connection, id: &GroupId) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT rationale FROM cve_verdicts WHERE group_id = ?1 AND status = 'Rejected'
          ORDER BY id DESC LIMIT 1",
@@ -521,8 +527,6 @@ fn latest_rationale(conn: &Connection, id: &GroupId) -> Option<String> {
         |r| r.get(0),
     )
     .optional()
-    .ok()
-    .flatten()
 }
 
 /// Record a reviewer's verdict on a group and update its gate status.

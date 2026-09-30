@@ -334,6 +334,65 @@ fn promotion_blocked_displays() {
     assert!(rej.to_string().contains("no fix"));
 
     assert!(PromotionBlocked::NoScan.to_string().contains("never"));
+    let bad = PromotionBlocked::JournalUnreadable { message: "disk I/O error".into() };
+    assert!(bad.to_string().contains("unreadable"));
+    assert!(bad.to_string().contains("disk I/O error"));
+}
+
+#[test]
+fn gate_unknown_status_fails_closed_as_needs_review() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "bash", Some("5.0"), Some("5.3"), 9.1, "x");
+    scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap();
+    conn.execute("UPDATE cve_groups SET status = 'Bogus'", []).unwrap();
+    match promotion_gate(&conn, "bash", "5.1").unwrap_err() {
+        PromotionBlocked::NeedsReview { cve_count, .. } => assert_eq!(cve_count, 1),
+        other => panic!("expected NeedsReview, got {other:?}"),
+    }
+}
+
+#[test]
+fn gate_malformed_cve_ids_still_blocks_with_zero_count() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "bash", Some("5.0"), Some("5.3"), 9.1, "x");
+    scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap();
+    conn.execute("UPDATE cve_groups SET cve_ids = 'not json'", []).unwrap();
+    match promotion_gate(&conn, "bash", "5.1").unwrap_err() {
+        PromotionBlocked::NeedsReview { cve_count, max_severity, .. } => {
+            assert_eq!(cve_count, 0);
+            assert_eq!(max_severity, Severity::Critical);
+        }
+        other => panic!("expected NeedsReview, got {other:?}"),
+    }
+}
+
+#[test]
+fn gate_reports_an_unreadable_journal_not_noscan() {
+    let conn = open_in_memory().unwrap();
+    conn.execute_batch("DROP TABLE cve_verdicts; DROP TABLE cve_groups;").unwrap();
+    match promotion_gate(&conn, "bash", "5.1").unwrap_err() {
+        PromotionBlocked::JournalUnreadable { message } => {
+            assert!(message.contains("cve_groups"), "{message}");
+        }
+        other => panic!("expected JournalUnreadable, got {other:?}"),
+    }
+}
+
+#[test]
+fn gate_rejected_with_unreadable_verdicts_is_journal_unreadable() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "bash", Some("5.0"), Some("5.3"), 9.1, "x");
+    scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap();
+    conn.execute("UPDATE cve_groups SET status = 'Rejected'", []).unwrap();
+    match promotion_gate(&conn, "bash", "5.1").unwrap_err() {
+        PromotionBlocked::Rejected { rationale, .. } => assert_eq!(rationale, ""),
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    conn.execute_batch("DROP TABLE cve_verdicts;").unwrap();
+    assert!(matches!(
+        promotion_gate(&conn, "bash", "5.1").unwrap_err(),
+        PromotionBlocked::JournalUnreadable { .. }
+    ));
 }
 
 #[test]
