@@ -1,27 +1,12 @@
 use thiserror::Error;
 
-/// FHS-composer-local errors.
-///
-/// Constructor-time errors (`open` / `open_at`) and pipeline-protocol
-/// errors (e.g., finalize called before write_files) surface as this
-/// type directly. Errors arising during delegation to `pkg-install`
-/// are wrapped in `PkgInstall` and then boxed into
-/// `compose_core::Error::Backend` for the pipeline.
+/// Reaches callers boxed inside `compose_core::Error::Backend`.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// `Composer::finalize` was reached without `write_files` ever
-    /// having been called -- the closure buffer is empty. The
-    /// `compose-core` pipeline calls write_files itself, so this only
-    /// fires when a caller invokes `finalize` directly (e.g., in tests
-    /// that exercise the trait bodies one at a time).
+    /// Only reachable by calling `finalize` directly; the pipeline always calls write_files.
     #[error("compose-fhs: finalize called before write_files (no closure buffered)")]
     WriteFilesSkipped,
 
-    /// Wraps a failure from the underlying `pkg_install::Engine`.
-    /// `Engine::open_with` and `Engine::apply` are the two call sites
-    /// that produce these; the inner error preserves the full
-    /// pkg-install variant chain (state / resolve / store / payload /
-    /// manifest-missing / blocked).
     #[error("compose-fhs: pkg-install: {0}")]
     PkgInstall(#[source] Box<pkg_install::Error>),
 }
