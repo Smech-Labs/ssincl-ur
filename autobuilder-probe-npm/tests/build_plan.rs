@@ -61,10 +61,11 @@ fn build_phase_runs_npm_ci_offline_no_scripts() {
         _ => unreachable!(),
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/npm"));
-    assert_eq!(cmd.args[0], "ci");
-    assert!(cmd.args.iter().any(|a| a == "--omit=dev"));
-    assert!(cmd.args.iter().any(|a| a == "--offline"));
-    assert!(cmd.args.iter().any(|a| a == "--ignore-scripts"));
+    assert_eq!(
+        cmd.args,
+        ["ci", "--omit=dev", "--offline", "--no-audit", "--no-fund", "--ignore-scripts"]
+    );
+    assert_eq!(cmd.cwd, None);
 }
 
 #[test]
@@ -75,12 +76,28 @@ fn install_phase_runs_npm_install_global_prefix_staging() {
         _ => unreachable!(),
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/npm"));
-    assert_eq!(cmd.args[0], "install");
-    assert!(cmd.args.iter().any(|a| a == "-g"));
-    assert!(cmd.args.iter().any(|a| a == "--prefix=/staging/usr"));
-    assert!(cmd.args.iter().any(|a| a == "--offline"));
-    assert!(cmd.args.iter().any(|a| a == "--ignore-scripts"));
-    assert_eq!(cmd.args.last().map(|s| s.as_str()), Some("."));
+    assert_eq!(
+        cmd.args,
+        [
+            "install",
+            "-g",
+            "--prefix=/staging/usr",
+            "--offline",
+            "--no-audit",
+            "--no-fund",
+            "--ignore-scripts",
+            ".",
+        ]
+    );
+    assert_eq!(cmd.cwd, None);
+}
+
+#[test]
+fn plan_source_tree_follows_the_argument() {
+    for tree in ["/src/foo", "/elsewhere/bar"] {
+        let p = probe().build_plan(&PathBuf::from(tree), &env());
+        assert_eq!(p.source_tree, PathBuf::from(tree));
+    }
 }
 
 #[test]
@@ -88,4 +105,13 @@ fn plan_is_deterministic() {
     let a = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let b = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     assert_eq!(a.env, b.env);
+    assert_eq!(a.phases.len(), b.phases.len());
+    for (x, y) in a.phases.iter().zip(&b.phases) {
+        match (x, y) {
+            (Phase::Build(x), Phase::Build(y)) | (Phase::Install(x), Phase::Install(y)) => {
+                assert_eq!(x, y)
+            }
+            _ => panic!("phase kinds differ: {x:?} vs {y:?}"),
+        }
+    }
 }
