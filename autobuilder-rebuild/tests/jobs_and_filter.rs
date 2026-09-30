@@ -2,8 +2,9 @@ mod common;
 use common::{StubIndex, mk_manifest};
 
 use autobuilder_rebuild::{
-    AbiSymbolsFilter, FilterCtx, JobId, NoopFilter, RebuildJob, RecipeName,
-    affected_consumers, diff_abi, propagate, rebuild_jobs,
+    AbiCap, AbiSymbolsFilter, FilterCtx, JobId, NoopFilter, PackageName,
+    RebuildJob, RecipeName, affected_consumers, diff_abi, propagate,
+    rebuild_jobs,
 };
 
 fn libb_diff() -> autobuilder_rebuild::AbiDiff {
@@ -180,4 +181,46 @@ fn propagate_deterministic_repeat() {
     };
     assert_eq!(go(), go());
     assert_eq!(go(), go());
+}
+
+struct DropRecipe(&'static str);
+impl AbiSymbolsFilter for DropRecipe {
+    fn filter(
+        &self,
+        job: &RebuildJob,
+        ctx: &FilterCtx<'_>,
+    ) -> Option<RebuildJob> {
+        assert_eq!(ctx.consumer_recipe, &job.recipe);
+        assert_eq!(ctx.diff.caps_removed, vec![AbiCap::soname("libB.so.1")]);
+        (job.recipe.as_str() != self.0).then(|| job.clone())
+    }
+}
+
+#[test]
+fn propagate_filter_drops_one_job_and_keeps_order() {
+    let previous = mk_manifest("libB", "1.0", &["libB.so.1"], &[]);
+    let candidate = mk_manifest("libB", "2.0", &["libB.so.2"], &[]);
+    let mut idx = StubIndex::new();
+    idx.insert("A", "A", &["libB.so.1"]);
+    idx.insert("C", "C", &["libB.so.1"]);
+    idx.insert("D", "D", &["libB.so.1"]);
+    let jobs = propagate(
+        &candidate,
+        &RecipeName::from("libB"),
+        Some(&previous),
+        &idx,
+        JobId::from("job-libB-2.0"),
+        1,
+        Some(&DropRecipe("C")),
+    )
+    .unwrap();
+    let names: Vec<&str> = jobs.iter().map(|j| j.recipe.as_str()).collect();
+    assert_eq!(names, vec!["A", "D"]);
+}
+
+#[test]
+fn newtypes_convert_from_owned_and_borrowed_strings() {
+    assert_eq!(PackageName::from(String::from("a/bin")).as_str(), "a/bin");
+    assert_eq!(RecipeName::from("a"), RecipeName::from(String::from("a")));
+    assert_eq!(JobId::from(String::from("j")).as_str(), "j");
 }
