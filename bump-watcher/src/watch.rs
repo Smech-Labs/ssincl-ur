@@ -18,7 +18,8 @@ use crate::{Drift, DriftKind, RepoAbi, compute_drift, registry_pins};
 
 /// The designer seam. `Designer` is the real client; tests supply a stub.
 pub trait Seeder {
-    fn ensure_closure(&self, closure: &str, registry: Option<&str>, note: &str) -> Result<(), String>;
+    /// `Ok(Some(note))` when the closure exists but will not build.
+    fn ensure_closure(&self, closure: &str, registry: Option<&str>, note: &str) -> Result<Option<String>, String>;
     fn redo(
         &self,
         recipe: &str,
@@ -34,7 +35,7 @@ pub trait Seeder {
 }
 
 impl Seeder for Designer {
-    fn ensure_closure(&self, closure: &str, registry: Option<&str>, note: &str) -> Result<(), String> {
+    fn ensure_closure(&self, closure: &str, registry: Option<&str>, note: &str) -> Result<Option<String>, String> {
         Designer::ensure_closure(self, closure, registry, note)
     }
     fn redo(
@@ -302,11 +303,13 @@ impl Reconciler {
             // Create the owning layer's closure once, lazily (only layers
             // that actually have drift get a closure).
             if ensured.insert(li) {
-                seeder.ensure_closure(
+                if let Some(note) = seeder.ensure_closure(
                     &layer.closure,
                     Some(&layer.registry_name),
                     "bump-watcher: automatic ABI-drift rebuilds",
-                )?;
+                )? {
+                    summary.notes.push(note);
+                }
             }
             // Redo the consumer at most once per pass; a second stale soname
             // (or a second provider) of the same consumer piggybacks on it,
@@ -438,6 +441,7 @@ mod tests {
         inspected: RefCell<Vec<String>>,
         fail_redo: RefCell<BTreeSet<String>>,
         fail_closure: std::cell::Cell<bool>,
+        closure_note: RefCell<Option<String>>,
     }
     impl StubSeeder {
         fn new() -> Self {
@@ -449,16 +453,17 @@ mod tests {
                 inspected: RefCell::new(Vec::new()),
                 fail_redo: RefCell::new(BTreeSet::new()),
                 fail_closure: std::cell::Cell::new(false),
+                closure_note: RefCell::new(None),
             }
         }
     }
     impl Seeder for StubSeeder {
-        fn ensure_closure(&self, closure: &str, _r: Option<&str>, _n: &str) -> Result<(), String> {
+        fn ensure_closure(&self, closure: &str, _r: Option<&str>, _n: &str) -> Result<Option<String>, String> {
             self.closures.borrow_mut().push(closure.to_string());
             if self.fail_closure.get() {
                 return Err("closure_create: journal locked".into());
             }
-            Ok(())
+            Ok(self.closure_note.borrow().clone())
         }
         fn redo(
             &self,
@@ -988,6 +993,17 @@ mod tests {
         assert_eq!(s.seeded, 1, "the failed seed is retried");
         assert!(db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds").unwrap());
         assert_eq!(*seeder.redos.borrow(), vec!["gnutls", "gnutls"]);
+    }
+
+    #[test]
+    fn an_inactive_closure_note_reaches_the_summary_and_seeding_goes_on() {
+        let (_reg, _repo, recon) = fixture();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        *seeder.closure_note.borrow_mut() = Some("closure abi-rebuilds is paused".into());
+        let s = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!(s.seeded, 1);
+        assert!(s.notes.contains(&"closure abi-rebuilds is paused".to_string()), "{:?}", s.notes);
     }
 
     #[test]

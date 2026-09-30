@@ -37,7 +37,7 @@ fn ensure_closure_creates_an_active_closure_in_the_registry() {
     let tmp = tempfile::tempdir().unwrap();
     let cap = tmp.path().join("call.json");
     let d = fake(&cap, &reply(r#"{"closure":{"name":"base-bumps","state":"active"}}"#, false));
-    d.ensure_closure("base-bumps", Some("base"), "why").unwrap();
+    assert_eq!(d.ensure_closure("base-bumps", Some("base"), "why").unwrap(), None);
     let p = call(&cap);
     assert_eq!(p["name"], "closure_create");
     assert_eq!(p["arguments"]["name"], "base-bumps");
@@ -59,12 +59,33 @@ fn ensure_closure_accepts_already_exists_and_propagates_other_refusals() {
     let tmp = tempfile::tempdir().unwrap();
     let cap = tmp.path().join("call.json");
     let exists = "closure \"base-bumps\" already exists; abandon it first to recreate";
-    fake(&cap, &reply(exists, true)).ensure_closure("base-bumps", Some("base"), "n").unwrap();
+    let d = fake(&cap, &reply(exists, true));
+    assert_eq!(d.ensure_closure("base-bumps", Some("base"), "n").unwrap(), None, "status unknown");
 
     let e = fake(&cap, &reply("unknown registry \"nope\"", true))
         .ensure_closure("base-bumps", Some("nope"), "n")
         .unwrap_err();
     assert!(e.starts_with("closure_create: ") && e.contains("unknown registry"), "{e}");
+}
+
+fn per_tool(create: &str, status: &str) -> Designer {
+    let script = format!(
+        "read -r init\nprintf '%s\\n' '{INIT_RESPONSE}'\nread -r initialized\nread -r call\n\
+         case \"$call\" in *closure_create*) printf '%s\\n' '{create}';; \
+         *) printf '%s\\n' '{status}';; esac\n"
+    );
+    Designer::new(vec!["sh".into(), "-c".into(), script]).unwrap()
+}
+
+#[test]
+fn an_existing_closure_that_is_not_active_yields_a_note() {
+    let exists = reply("closure \"base-bumps\" already exists; abandon it first to recreate", true);
+    let paused = per_tool(&exists, &reply(r#"{"name":"base-bumps","state":"paused"}"#, false));
+    let note = paused.ensure_closure("base-bumps", Some("base"), "n").unwrap().unwrap();
+    assert!(note.contains("base-bumps is paused"), "{note}");
+
+    let active = per_tool(&exists, &reply(r#"{"name":"base-bumps","state":"active"}"#, false));
+    assert_eq!(active.ensure_closure("base-bumps", Some("base"), "n").unwrap(), None);
 }
 
 #[test]

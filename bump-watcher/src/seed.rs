@@ -101,24 +101,32 @@ impl Designer {
         }
     }
 
-    /// Idempotently ensure the target closure exists and is active. Treats
-    /// an "already exists" refusal as success, so it is safe to call every
-    /// reconcile.
+    /// Idempotently ensure the target closure exists. An existing closure is
+    /// success, but one that is not active (an operator paused it) yields a
+    /// note, since seeds filed into it will not build.
     pub fn ensure_closure(
         &self,
         closure: &str,
         registry: Option<&str>,
         note: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let mut args = json!({ "name": closure, "paused": false, "note": note });
         if let Some(r) = registry {
             args["registry"] = json!(r);
         }
         match self.call("closure_create", args) {
-            Ok(_) => Ok(()),
-            Err(e) if e.contains("already exists") => Ok(()),
+            Ok(_) => Ok(None),
+            Err(e) if e.contains("already exists") => Ok(self.inactive_note(closure)),
             Err(e) => Err(e),
         }
+    }
+
+    fn inactive_note(&self, closure: &str) -> Option<String> {
+        let v = self.call("closure_status", json!({ "name": closure })).ok()?;
+        let state = v.get("state").and_then(Value::as_str)?;
+        (state != "active").then(|| {
+            format!("closure {closure} is {state}: rebuilds seeded into it will not build until it is resumed")
+        })
     }
 
     /// The designer state of a seeded target (`blocked`, `promoted`, ...).
