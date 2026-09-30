@@ -305,14 +305,17 @@ pub fn build_erofs(staging_dir: &Path, output: &Path) -> Result<SliceManifest, E
 }
 
 fn run_mkfs(staging_dir: &Path, output: &Path) -> Result<(), Error> {
-    which_mkfs()?;
+    run_mkfs_with(Path::new("mkfs.erofs"), staging_dir, output)
+}
+
+fn run_mkfs_with(program: &Path, staging_dir: &Path, output: &Path) -> Result<(), Error> {
     // Overwrite any stale image so a partial previous run cannot leak
     // into the new one.
     if output.exists() {
         std::fs::remove_file(output).map_err(|e| Error::io(output, e))?;
     }
 
-    let out = Command::new("mkfs.erofs")
+    let out = Command::new(program)
         .arg("-T1")
         .arg("-U")
         .arg("00000000-0000-0000-0000-000000000000")
@@ -320,7 +323,7 @@ fn run_mkfs(staging_dir: &Path, output: &Path) -> Result<(), Error> {
         .arg(output)
         .arg(staging_dir)
         .output()
-        .map_err(|e| spawn_err("mkfs.erofs", e))?;
+        .map_err(|e| spawn_err(program, e))?;
     if !out.status.success() {
         return Err(Error::Mkfs {
             code: compose_core::exit_code(&out.status),
@@ -330,15 +333,7 @@ fn run_mkfs(staging_dir: &Path, output: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn which_mkfs() -> Result<(), Error> {
-    let probe = Command::new("mkfs.erofs").arg("--help").output();
-    match probe {
-        Ok(_) => Ok(()),
-        Err(e) => Err(spawn_err("mkfs.erofs", e)),
-    }
-}
-
-fn spawn_err(tool: &str, e: std::io::Error) -> Error {
+fn spawn_err(tool: &Path, e: std::io::Error) -> Error {
     if compose_core::spawn_missing(&e) {
         Error::MkfsMissing
     } else {
@@ -353,13 +348,13 @@ mod tests {
     #[test]
     fn spawn_err_maps_notfound_to_mkfs_missing() {
         let e = std::io::Error::from(std::io::ErrorKind::NotFound);
-        assert!(matches!(spawn_err("mkfs.erofs", e), Error::MkfsMissing));
+        assert!(matches!(spawn_err(Path::new("mkfs.erofs"), e), Error::MkfsMissing));
     }
 
     #[test]
     fn spawn_err_maps_other_kinds_to_generic_io() {
         let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert!(matches!(spawn_err("mkfs.erofs", e), Error::Io { .. }));
+        assert!(matches!(spawn_err(Path::new("mkfs.erofs"), e), Error::Io { .. }));
     }
 
     #[test]
@@ -374,6 +369,17 @@ mod tests {
         assert_eq!(m[Path::new("one")], "symlink-bytes:74ff");
         assert_eq!(m[Path::new("two")], "symlink-bytes:74fe");
         assert_eq!(m[Path::new("three")], "symlink:plain");
+    }
+
+    #[test]
+    fn a_missing_mkfs_binary_is_reported_as_mkfs_missing() {
+        let t = tempfile::tempdir().unwrap();
+        let r = run_mkfs_with(
+            Path::new("/nonexistent/mkfs.erofs"),
+            t.path(),
+            &t.path().join("out.erofs"),
+        );
+        assert!(matches!(r, Err(Error::MkfsMissing)), "got {r:?}");
     }
 
     #[test]
