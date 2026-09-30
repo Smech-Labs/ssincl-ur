@@ -136,7 +136,7 @@ pub fn open_at<'r, 's>(
     if layout != OciLayout::Merged {
         return Err(Error::UnsupportedLayout(layout));
     }
-    if output.starts_with(staging_dir) {
+    if resolved(output).starts_with(resolved(staging_dir)) {
         return Err(Error::OutputInsideStaging {
             output: output.into(),
             staging: staging_dir.into(),
@@ -151,6 +151,31 @@ pub fn open_at<'r, 's>(
         output: output.to_path_buf(),
         seam: Seam { repo, store },
     })
+}
+
+/// `p` with symlinks and `..` resolved, whether or not it exists yet: the
+/// deepest existing ancestor is canonicalized, the rest applied lexically.
+fn resolved(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let comps: Vec<Component> = abs.components().collect();
+    for split in (0..=comps.len()).rev() {
+        let head: PathBuf = comps[..split].iter().collect();
+        let Ok(mut out) = head.canonicalize() else {
+            continue;
+        };
+        for c in &comps[split..] {
+            match c {
+                Component::ParentDir => {
+                    out.pop();
+                }
+                Component::Normal(n) => out.push(n),
+                _ => {}
+            }
+        }
+        return out;
+    }
+    abs
 }
 
 /// Manual because the payload store is a trait object, which carries no

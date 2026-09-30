@@ -802,3 +802,49 @@ fn recomposing_into_an_existing_layout_leaves_no_stale_blobs() {
     assert_eq!(std::fs::read_dir(layout.join("blobs/sha256")).unwrap().count(), 3);
     assert!(!layout.join(".layer.tar.tmp").exists());
 }
+
+fn assert_nested_output_refused(staging: &Path, output: &Path) {
+    let store = MapStore::default();
+    let repo = RepoIndex::from_manifests([]);
+    let err = open_at(staging, output, OciLayout::Merged, &repo, &store).unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::OutputInsideStaging { .. }),
+        "{} inside {}: got {err}",
+        output.display(),
+        staging.display()
+    );
+}
+
+#[test]
+fn a_nested_output_is_refused_however_it_is_spelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("stage");
+    std::fs::create_dir_all(&staging).unwrap();
+
+    assert_nested_output_refused(&staging, &tmp.path().join("stage/../stage/img.oci"));
+    assert_nested_output_refused(&staging, &tmp.path().join("stage/sub/../img.oci"));
+    assert_nested_output_refused(&staging, &tmp.path().join("other/../stage/img.oci"));
+
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&staging, &link).unwrap();
+    assert_nested_output_refused(&staging, &link.join("img.oci"));
+    assert_nested_output_refused(&link, &staging.join("img.oci"));
+
+    let cwd = std::env::current_dir().unwrap();
+    let up = "../".repeat(cwd.components().count() - 1);
+    let relative = Path::new(&up).join(staging.strip_prefix("/").unwrap());
+    assert_nested_output_refused(&relative, &staging.join("img.oci"));
+    assert_nested_output_refused(&staging, &relative.join("img.oci"));
+}
+
+#[test]
+fn a_sibling_output_whose_name_extends_the_staging_name_is_accepted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = MapStore::default();
+    let repo = RepoIndex::from_manifests([]);
+    let staging = tmp.path().join("stage");
+    std::fs::create_dir_all(&staging).unwrap();
+    open_at(&staging, &tmp.path().join("stage.oci"), OciLayout::Merged, &repo, &store).unwrap();
+    open_at(&staging, &tmp.path().join("stage/../out.oci"), OciLayout::Merged, &repo, &store)
+        .unwrap();
+}
