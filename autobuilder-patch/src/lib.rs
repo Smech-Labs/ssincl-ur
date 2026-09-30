@@ -7,6 +7,8 @@
 //! patches already applied in the stage are reverse-applied (`patch -R`) so
 //! `apply_stage` leaves the source tree in its pre-call state.
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 
 mod apply;
@@ -17,16 +19,14 @@ pub use apply::apply_stage;
 pub use error::Error;
 pub use series::parse_series;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[derive(Default)]
 pub enum PatchStage {
     PreProbe,
     #[default]
     Build,
     PostBuild,
 }
-
 
 fn default_strip() -> u32 {
     1

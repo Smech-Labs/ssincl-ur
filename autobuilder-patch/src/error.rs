@@ -26,12 +26,7 @@ pub enum Error {
         stderr: String,
     },
 
-    // Reverse-apply during rollback failed for at least one already-applied
-    // patch. The source tree is in an inconsistent state -- partway between
-    // "fully applied N-1 patches" and "fully restored" -- and the caller
-    // cannot rely on the documented "fully succeeds or leaves the tree as
-    // it was on entry" invariant. Operator intervention (or the snapshot
-    // fallback noted in this crate's CLAUDE.md) is required.
+    // The tree is left partway between applied and restored; the caller must intervene.
     #[error(
         "patch apply failed and rollback was incomplete ({} reverse-apply failure(s)); source tree is in an inconsistent state. original failure: {original}",
         rollback_failures.len()
