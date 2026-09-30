@@ -16,7 +16,6 @@ version-stamp = { path = "../version-stamp" }
 autobuilder-api = { path = "../autobuilder-api" }
 deploy-env = { path = "../deploy-env" }
 libc = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 uds-http = { path = "../uds-http" }
