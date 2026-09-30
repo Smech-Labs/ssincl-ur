@@ -211,6 +211,9 @@ pub enum Error {
 
     #[error("path {0} is not inside the registry root")]
     PathEscapes(PathBuf),
+
+    #[error("path {0:?} contains a newline, which git's line-framed input cannot carry")]
+    NewlineInPath(PathBuf),
 }
 
 impl Error {

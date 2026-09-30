@@ -635,3 +635,33 @@ fn an_empty_or_dot_path_list_never_stands_for_the_whole_tree() {
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), head.sha.to_string());
     assert_eq!(git(&root, &["diff", "--cached", "--name-only"]), staged_before);
 }
+
+#[test]
+fn a_path_is_a_literal_not_a_glob() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let head = repo.head().unwrap();
+    write(&root, "recipes/a*/recipe.toml", "name = \"a*\"\n");
+    write(&root, "recipes/ab/recipe.toml", "name = \"ab\"\n");
+
+    let paths = [Path::new("recipes/a*")];
+    let sha = repo
+        .commit(&paths, &msg("a*: 1-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    repo.verify_tree(&sha, &paths).unwrap();
+    assert_eq!(
+        git(&root, &["show", "--name-only", "--format=", &sha.to_string()]),
+        "recipes/a*/recipe.toml"
+    );
+    assert!(git(&root, &["status", "--porcelain"]).contains("?? recipes/ab/"));
+}
+
+#[test]
+fn a_path_with_a_newline_is_refused() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let err = repo
+        .preflight(&[Path::new("recipes/x\nHEAD:registry.toml")], &[])
+        .unwrap_err();
+    assert!(matches!(err, registry_git::Error::NewlineInPath(_)), "{err}");
+}

@@ -111,6 +111,9 @@ impl Repo {
         {
             return Err(Error::PathEscapes(rel.to_path_buf()));
         }
+        if rel.as_os_str().as_encoded_bytes().contains(&b'\n') {
+            return Err(Error::NewlineInPath(rel.to_path_buf()));
+        }
         Ok(self.prefix.join(rel))
     }
 
