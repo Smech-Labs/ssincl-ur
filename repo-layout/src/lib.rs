@@ -358,9 +358,6 @@ pub fn parse_pkgs_target_key(key: &str) -> Option<PkgsTarget> {
     let version = segs[segs.len() - 4];
     let name = segs[1];
     let sub_segs = &segs[2..segs.len() - 4];
-    if sub_segs.is_empty() {
-        return None;
-    }
     let subpkg = decode_subpkg_path(&sub_segs.join("/")).ok()?;
     if [name, version, release, arch].iter().any(|s| s.is_empty()) {
         return None;
@@ -1375,6 +1372,41 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("pkgs/foo")).unwrap();
         assert_eq!(pkg_meta_paths(tmp.path()).count(), 0);
+    }
+
+    #[test]
+    fn pkg_meta_paths_unreadable_subdir_yields_err_and_keeps_walking() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let good = root.join("pkgs/foo/bin/1.0/1/x86_64");
+        let locked = root.join("pkgs/locked");
+        std::fs::create_dir_all(&good).unwrap();
+        std::fs::create_dir_all(locked.join("bin")).unwrap();
+        std::fs::write(good.join("pkg-meta"), b"a").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable_anyway = std::fs::read_dir(&locked).is_ok();
+        let results: Vec<_> = pkg_meta_paths(root).collect();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if readable_anyway {
+            return;
+        }
+        let oks: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        assert_eq!(oks, [&good.join("pkg-meta")]);
+        assert_eq!(results.iter().filter(|r| r.is_err()).count(), 1);
+    }
+
+    #[test]
+    fn atomic_write_rootless_path_is_invalid_input() {
+        let err = atomic_write(Path::new("/"), b"").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn parse_pkgs_target_key_rejects_too_few_segments() {
+        assert!(parse_pkgs_target_key("pkgs/a/1/1/x86_64/pkg-meta").is_none());
+        assert!(parse_pkgs_target_key("pkgs/pkg-meta").is_none());
+        assert!(parse_pkgs_target_key("").is_none());
     }
 
     #[test]
