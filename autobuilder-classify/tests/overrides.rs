@@ -48,7 +48,7 @@ fn override_demotes_unversioned_so_back_to_bin() {
         out.get("lib").map(|v| v.iter().map(|f| f.path()).collect::<Vec<_>>()),
         Some(vec!["/usr/lib64/libfoo.so.1"]),
     );
-    assert!(out.get("dev").is_none(), "default dev rule must be preempted");
+    assert!(!out.contains_key("dev"), "default dev rule must be preempted");
 }
 
 #[test]

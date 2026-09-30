@@ -137,7 +137,7 @@ fn aclocal_macros_land_in_dev() {
         paths_in(&out, "dev"),
         vec!["/usr/share/aclocal/npth.m4", "/usr/share/aclocal/gettext.m4"],
     );
-    assert!(out.get("data").is_none());
+    assert!(!out.contains_key("data"));
 }
 
 #[test]
@@ -167,8 +167,8 @@ fn unversioned_so_symlink_lands_in_dev() {
         paths_in(&out, "dev"),
         vec!["/usr/lib64/libcrypt.so", "/usr/lib/libfoo.so"],
     );
-    assert!(out.get("data").is_none());
-    assert!(out.get("lib").is_none());
+    assert!(!out.contains_key("data"));
+    assert!(!out.contains_key("lib"));
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn non_lib_prefixed_regular_so_routes_to_lib() {
     let files = vec![reg("/usr/lib64/preloadable_libintl.so")];
     let out = classify_all(&c, &files);
     assert_eq!(paths_in(&out, "lib"), vec!["/usr/lib64/preloadable_libintl.so"]);
-    assert!(out.get("data").is_none());
+    assert!(!out.contains_key("data"));
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn libtool_archive_la_lands_in_dev() {
         paths_in(&out, "dev"),
         vec!["/usr/lib64/libcrypt.la", "/usr/lib/libfoo.la"],
     );
-    assert!(out.get("data").is_none());
+    assert!(!out.contains_key("data"));
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn crt_objects_route_to_dev_not_data() {
         paths_in(&out, "dev"),
         vec!["/usr/lib64/crt1.o", "/usr/lib64/crti.o", "/usr/lib64/Scrt1.o"],
     );
-    assert!(out.get("data").is_none());
+    assert!(!out.contains_key("data"));
 }
 
 #[test]
@@ -479,7 +479,7 @@ fn extensionless_elf_in_libdir_routes_to_lib() {
         paths_in(&out, "lib"),
         vec!["/usr/lib64/bash/mkdir", "/usr/lib64/e2initrd_helper"],
     );
-    assert!(out.get("data").is_none());
+    assert!(!out.contains_key("data"));
 }
 
 #[test]
@@ -496,7 +496,7 @@ fn stray_elf_outside_libdir_routes_to_lib_via_net() {
         paths_in(&out, "lib"),
         vec!["/usr/x86_64-pc-linux-gnu/bin/ar", "/usr/x86_64-pc-linux-gnu/bin/ld"],
     );
-    assert!(out.get("data").is_none());
+    assert!(!out.contains_key("data"));
 }
 
 #[test]
@@ -507,7 +507,7 @@ fn executable_elf_still_routes_to_bin() {
     let files = vec![elf("/usr/bin/foo"), elf("/usr/sbin/bar")];
     let out = classify_all(&c, &files);
     assert_eq!(paths_in(&out, "bin"), vec!["/usr/bin/foo", "/usr/sbin/bar"]);
-    assert!(out.get("lib").is_none());
+    assert!(!out.contains_key("lib"));
 }
 
 #[test]
@@ -524,7 +524,7 @@ fn dev_surface_unaffected_by_elf_rules() {
     let out = classify_all(&c, &files);
     assert_eq!(paths_in(&out, "dev"), vec!["/usr/lib64/libfoo.so", "/usr/lib64/crt1.o"]);
     assert_eq!(paths_in(&out, "staticdev"), vec!["/usr/lib64/libfoo.a"]);
-    assert!(out.get("lib").is_none());
+    assert!(!out.contains_key("lib"));
 }
 
 #[test]
