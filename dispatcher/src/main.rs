@@ -224,10 +224,35 @@ fn init(args: &[String]) -> Result<(), Error> {
     seed_registry_manifest(&layout)?;
     seed_registry_git(&layout)?;
     mint_designer_token(&layout)?;
+    seed_license_reference(&layout);
     check_seeded_config(&layout)?;
 
     println!("dispatch init: ok ({})", keys.display());
     Ok(())
+}
+
+/// The SPDX texts license-api and the worker read. Best effort: a node
+/// without network still finishes init, and the operator re-runs
+/// `license-api seed-reference` later. A re-rooted init is a staging or
+/// test tree, which must not reach the network.
+fn seed_license_reference(layout: &deploy_env::Layout) {
+    if layout.prefix().is_some() {
+        return;
+    }
+    let status = std::process::Command::new("license-api")
+        .args(["seed-reference", "--if-empty"])
+        .status();
+    match status {
+        Ok(st) if st.success() => {}
+        Ok(st) => eprintln!(
+            "dispatch init: warning: license-api seed-reference {st}; license scans \
+             match only the bundled texts until it is re-run"
+        ),
+        Err(e) => eprintln!(
+            "dispatch init: warning: run license-api seed-reference: {e}; license scans \
+             match only the bundled texts until it is run"
+        ),
+    }
 }
 
 fn pkg_repos_dir(layout: &deploy_env::Layout) -> PathBuf {
