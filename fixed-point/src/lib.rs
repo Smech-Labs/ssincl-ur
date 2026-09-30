@@ -326,6 +326,7 @@ pub fn files_root(m: &Manifest) -> String {
 /// symlinks on their target; directories carry no content. Mode and
 /// ownership drift surface through the payload sha256, which hashes the
 /// tar those bits live in -- this map localizes *content* drift.
+/// Tokens are unambiguous only because pkg-format validates sha256 as hex.
 fn file_map(m: &Manifest) -> BTreeMap<&str, String> {
     m.files
         .iter()
@@ -742,6 +743,19 @@ mod tests {
         assert_eq!(files_root(&m), "0b6baa6b181c6d968907a2956890b36bdf999f807efffd7a2d08508b64ffcd3e");
         let empty = manifest("foo", "p", vec![]);
         assert_eq!(files_root(&empty), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    }
+
+    #[test]
+    fn non_hex_sha256_collides_with_other_entry_kinds() {
+        // Known collisions, kept because files_root is attested; a v2 must fix them.
+        let dir = manifest("foo", "p", vec![directory("/d")]);
+        let fake_dir = manifest("foo", "p", vec![regular("/d", "(dir)")]);
+        assert_eq!(files_root(&dir), files_root(&fake_dir));
+        assert!(delta(&dir, &fake_dir).is_empty());
+        let link = manifest("foo", "p", vec![symlink("/l", "t")]);
+        let fake_link = manifest("foo", "p", vec![regular("/l", "-> t")]);
+        assert_eq!(files_root(&link), files_root(&fake_link));
+        assert!(delta(&link, &fake_link).is_empty());
     }
 
     #[test]
