@@ -4,6 +4,8 @@
 //! subpackage name to file lists. Rules are matched in declared order with the
 //! first match winning; empty buckets are not emitted.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, HashSet};
 
 use pkg_format::FileEntry;
