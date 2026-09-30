@@ -33,6 +33,9 @@ fn remove_blocker_display_for_each_variant() {
         path: PathBuf::from("/usr/lib/modules/6.7.0/kernel/fs/ext4/ext4.ko"),
     };
     assert_eq!(format!("{module}"), "kernel module 'ext4' is loaded");
+
+    let gap = RemoveBlocker::ScanUnavailable { what: "x".into() };
+    assert_eq!(format!("{gap}"), "safety scan unavailable: x");
 }
 
 #[test]

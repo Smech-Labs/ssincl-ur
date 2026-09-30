@@ -59,7 +59,7 @@ fn fails_closed_when_proc_modules_read_errors() {
         .check_removable(&state, &PackageId::new("myfs", "mod"))
         .unwrap_err();
     assert!(
-        matches!(err, RemoveBlocker::ScanUnavailable { .. }),
+        matches!(&err, RemoveBlocker::ScanUnavailable { what } if what.contains("modules")),
         "expected ScanUnavailable, got {err:?}"
     );
 }
@@ -528,7 +528,7 @@ fn fails_closed_when_a_retained_binary_is_malformed_elf() {
         .check_removable(&state, &PackageId::new("foo", "lib"))
         .unwrap_err();
     assert!(
-        matches!(err, RemoveBlocker::ScanUnavailable { .. }),
+        matches!(&err, RemoveBlocker::ScanUnavailable { what } if what.contains("/usr/bin/bar")),
         "expected ScanUnavailable, got {err:?}"
     );
 }
