@@ -198,6 +198,50 @@ impl GuestConfig {
             ..GuestConfig::default()
         }
     }
+
+    /// Every string here lands in a line-oriented file or a unit path.
+    fn validate(&self) -> Result<(), Error> {
+        let bad = |field: &str, why: &str| Err(Error::Layout(format!("[guest] {field}: {why}")));
+        let texts = [
+            ("machine_id", Some(&self.machine_id)),
+            ("cmdline", Some(&self.cmdline)),
+            ("root_password_hash", self.root_password_hash.as_ref()),
+            ("autologin_console", self.autologin_console.as_ref()),
+            ("graphical_autologin", self.graphical_autologin.as_ref()),
+            ("root_shell", Some(&self.root_shell)),
+            ("esp_label", Some(&self.esp_label)),
+            ("root_partuuid", Some(&self.root_partuuid)),
+            ("esp_partuuid", self.esp_partuuid.as_ref()),
+            ("entry_token", Some(&self.entry_token)),
+        ];
+        for (field, v) in texts {
+            if v.is_some_and(|v| v.chars().any(char::is_control)) {
+                return bad(field, "carries a control character");
+            }
+        }
+        if self.root_password_hash.as_ref().is_some_and(|h| h.contains(':'))
+            || self.root_shell.contains(':')
+        {
+            return bad("root_password_hash/root_shell", "a ':' splits the passwd/shadow line");
+        }
+        let name = |v: &str| {
+            !v.is_empty()
+                && !v.starts_with(['-', '.'])
+                && v.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        };
+        if let Some(c) = self.autologin_console.as_deref().filter(|c| !name(c)) {
+            return bad("autologin_console", &format!("{c:?} is not a tty name"));
+        }
+        if let Some(u) = self.graphical_autologin.as_deref().filter(|u| !name(u)) {
+            return bad("graphical_autologin", &format!("{u:?} is not a login name"));
+        }
+        Ok(())
+    }
+}
+
+/// A TOML basic string.
+fn toml_str(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 impl Default for GuestConfig {
@@ -319,6 +363,7 @@ pub(crate) fn check_iso_cmdline(cmdline: &str, label: &str) -> Result<(), Error>
 
 /// Write every guest fact into the staged tree.
 pub fn apply(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
+    cfg.validate()?;
     bake_boot_config(staging, cfg)?;
     match cfg.root {
         RootShape::LiveIso => {}
@@ -501,12 +546,12 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
         &etc.join("boot-manager.toml"),
         &format!(
             "boot_root = \"/boot\"\n\
-             entry_token = \"{}\"\n\
+             entry_token = {}\n\
              timeout = {}\n\
              extra = {}\n\
              \n\
              {}",
-            cfg.entry_token,
+            toml_str(&cfg.entry_token),
             cfg.boot_timeout,
             cfg.boot_extra,
             initrd_section(cfg.root, cfg.initrd, Path::new("/")),
@@ -820,8 +865,18 @@ fn set_root_password(staging: &Path, hash: &str, shell: &str) -> Result<(), Erro
         "root",
         &format!("root:x:0:0:root:/root:{shell}"),
     )?;
+    let shadow = etc.join("shadow");
+    if !shadow.exists() {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&shadow)
+            .map_err(|e| Error::io(&shadow, e))?;
+    }
     rewrite_line(
-        &etc.join("shadow"),
+        &shadow,
         "root",
         &format!("root:{hash}:20000:0:99999:7:::"),
     )
@@ -870,6 +925,7 @@ pub fn seed_boot_entries(
     work_dir: &Path,
     cfg: &GuestConfig,
 ) -> Result<bool, Error> {
+    cfg.validate()?;
     check_initrd(cfg.root, cfg.initrd)?;
     let dracut = cfg.initrd == Initrd::Dracut;
     // The read-only shapes still run with no initrd here, and attach_initrd
@@ -890,16 +946,16 @@ pub fn seed_boot_entries(
     write(
         &cfg_path,
         &format!(
-            "boot_root   = \"{}\"\n\
-             entry_token = \"{}\"\n\
-             cmdline     = \"{}\"\n\
+            "boot_root   = {}\n\
+             entry_token = {}\n\
+             cmdline     = {}\n\
              timeout     = {}\n\
              extra       = {}\n\
              \n\
              {}",
-            staging.join("boot").display(),
-            cfg.entry_token,
-            cfg.cmdline,
+            toml_str(&staging.join("boot").to_string_lossy()),
+            toml_str(&cfg.entry_token),
+            toml_str(&cfg.cmdline),
             cfg.boot_timeout,
             cfg.boot_extra,
             initrd,
@@ -1335,6 +1391,57 @@ mod tests {
         );
         let r = seed_boot_entries(&s.0, &s.0, &GuestConfig::default());
         assert!(matches!(r, Ok(false)), "{r:?}");
+    }
+
+    #[test]
+    fn hostile_guest_strings_are_refused() {
+        let s = Scratch::new("hostile");
+        let d = GuestConfig::default;
+        let cases = [
+            GuestConfig { cmdline: format!("{}\nextra = 1", default_cmdline()), ..d() },
+            GuestConfig { entry_token: "tok\n[x]".into(), ..d() },
+            GuestConfig { root_password_hash: Some("$6$x:0:0".into()), ..d() },
+            GuestConfig { root_password_hash: Some("$6$x\nevil::".into()), ..d() },
+            GuestConfig { root_shell: "/bin/sh:x".into(), ..d() },
+            GuestConfig { graphical_autologin: Some("u\nAutomaticLogin=root".into()), ..d() },
+            GuestConfig { graphical_autologin: Some("-u".into()), ..d() },
+            GuestConfig { autologin_console: Some("../../x".into()), ..d() },
+        ];
+        for cfg in cases {
+            let r = apply(&s.0, &cfg);
+            assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("[guest]")), "{r:?}");
+            let r = seed_boot_entries(&s.0, &s.0, &cfg);
+            assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("[guest]")), "{r:?}");
+        }
+        assert!(!s.0.join("etc").exists());
+    }
+
+    #[test]
+    fn a_quote_in_the_cmdline_is_escaped_in_the_offline_config() {
+        if std::env::var_os("BOOT_MANAGER_BIN").is_some() {
+            eprintln!("skip: BOOT_MANAGER_BIN overrides the staged stand-in");
+            return;
+        }
+        let s = Scratch::new("quote");
+        let cfg = GuestConfig {
+            cmdline: format!("{} foo=\"a b\" c=\\x", default_cmdline()),
+            ..GuestConfig::default()
+        };
+        let _ = seed_boot_entries(&s.0, &s.0, &cfg);
+        let body = s.read("boot-manager.offline.toml");
+        let line = body.lines().find(|l| l.starts_with("cmdline")).expect("cmdline line");
+        assert!(line.ends_with(" foo=\\\"a b\\\" c=\\\\x\""), "{line}");
+    }
+
+    #[test]
+    fn a_created_shadow_is_readable_by_root_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new("shadow");
+        let cfg = GuestConfig { root_password_hash: Some("$6$salt$hash".into()), ..Default::default() };
+        apply(&s.0, &cfg).expect("apply");
+        let mode = std::fs::metadata(s.0.join("etc/shadow")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(s.read("etc/shadow").starts_with("root:$6$salt$hash:"));
     }
 
     /// No initramfs means the root must be named by PARTUUID -- a bare kernel
