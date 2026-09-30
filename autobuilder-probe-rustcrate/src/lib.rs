@@ -89,7 +89,7 @@ fn failing_plan(source_tree: &Path, env: &BuildEnv, message: String) -> BuildPla
         phases: vec![Phase::Build(
             Command::new("/bin/sh")
                 .arg("-c")
-                .arg(format!("echo 'rustcrate probe: {message}' >&2; exit 1")),
+                .arg(format!("echo {} >&2; exit 1", shq(&format!("rustcrate probe: {message}")))),
         )],
         env: canonical_env(env),
         net: NetMode::None,
@@ -795,7 +795,12 @@ impl Probe for RustcrateProbe {
             let soname = format!("{}.so.{}", cd.name, cd.soversion);
             let dev = format!("{}.so", cd.name);
             let links = format!(
-                "cd '{out_dir}' && ln -sf '{file}' '{soname}' && ln -sf '{soname}' '{dev}'"
+                "cd {} && ln -sf {} {} && ln -sf {} {}",
+                shq(&out_dir),
+                shq(file),
+                shq(&soname),
+                shq(&soname),
+                shq(&dev)
             );
             phases.push(Phase::Build(Command::new("/bin/sh").arg("-c").arg(links)));
         }
@@ -1123,6 +1128,61 @@ mod tests {
         assert!(
             links.contains("ln -sf 'librsvg-2.so.2' 'librsvg-2.so'"),
             "{links}"
+        );
+    }
+
+    fn run_sh(script: &str) -> std::process::Output {
+        std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn failing_plan_passes_a_quoted_message_through_verbatim() {
+        let message = "bad 'dep' name; echo pwned $(id) `x`".to_string();
+        let plan = failing_plan(Path::new("/build"), &BuildEnv::default(), message.clone());
+        let Phase::Build(c) = &plan.phases[0] else {
+            panic!("expected a Build phase")
+        };
+        let out = run_sh(c.args.last().unwrap());
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("rustcrate probe: {message}\n")
+        );
+    }
+
+    #[test]
+    fn cdylib_symlink_phase_quotes_a_name_with_a_quote() {
+        let td = lib_crate("");
+        let staging = TempDir::new().unwrap();
+        let mut env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        env.rust_crate_type = Some(RustCrateType::Cdylib);
+        env.rust_cdylib = Some(autobuilder_core::CdylibNaming {
+            name: "lib'q".to_string(),
+            soversion: "2".to_string(),
+        });
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        let Some(Phase::Build(links)) = plan.phases.last() else {
+            panic!("expected the symlink phase")
+        };
+        let libdir = staging.path().join("usr/lib");
+        fs::create_dir_all(&libdir).unwrap();
+        let out = run_sh(links.args.last().unwrap());
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            fs::read_link(libdir.join("lib'q.so.2")).unwrap(),
+            Path::new("lib'q.so.1.0.0")
+        );
+        assert_eq!(
+            fs::read_link(libdir.join("lib'q.so")).unwrap(),
+            Path::new("lib'q.so.2")
         );
     }
 
