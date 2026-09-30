@@ -80,8 +80,7 @@ fn scan_for_install(
             continue;
         }
         match classify(line.trim()) {
-            Line::DeclaresInstall => return true,
-            Line::Unresolvable => return true,
+            Line::DeclaresInstall | Line::Unresolvable => return true,
             Line::Include(paths) => includes.extend(paths),
             Line::Other => {}
         }
