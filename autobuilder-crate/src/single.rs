@@ -248,7 +248,7 @@ fn link_deps(
                 linked.push(LinkedDep { local_ident, artifact: art.clone() })
             }
             None => {
-                return Err(Error::UnresolvedDependency {
+                return Err(Error::NotStaged {
                     of: of.to_string(),
                     dep: dep.crate_name.clone(),
                 });
@@ -800,7 +800,7 @@ pub fn parse_manifest_in_workspace(
             .collect()
     }
 
-    let raw: Raw = toml::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
+    let raw: Raw = toml::from_str(text).map_err(|e| Error::Manifest(e.to_string()))?;
     let deps = to_deps(raw.dependencies);
     let build_deps = to_deps(raw.build_dependencies);
     let target_deps: Vec<TargetDeps> = raw
@@ -820,7 +820,7 @@ pub fn parse_manifest_in_workspace(
     let version = match raw.package.version {
         Inherit::Value(v) => v,
         Inherit::FromWorkspace { .. } => ws.and_then(|w| w.version.clone()).ok_or_else(|| {
-            Error::Parse(
+            Error::Manifest(
                 "[package].version = { workspace = true } but no enclosing [workspace.package].version was found".to_string(),
             )
         })?,
@@ -899,7 +899,11 @@ mod tests {
             "[package]\nname = \"x\"\nversion.workspace = true\n",
             None,
         );
-        assert!(matches!(r, Err(Error::Parse(_))));
+        let err = r.unwrap_err();
+        assert!(matches!(err, Error::Manifest(_)));
+        assert!(err.to_string().starts_with("Cargo.toml parse error: "), "{err}");
+        let bad = parse_manifest("[package\n").unwrap_err();
+        assert!(bad.to_string().starts_with("Cargo.toml parse error: "), "{bad}");
     }
 
     #[test]
@@ -1469,7 +1473,7 @@ autocfg = "1"
         )
         .unwrap();
         let err = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], true, &opts()).unwrap_err();
-        assert!(matches!(err, Error::UnresolvedDependency { .. }), "got: {err:?}");
+        assert!(matches!(err, Error::NotStaged { .. }), "got: {err:?}");
     }
 
     #[test]
@@ -1486,7 +1490,8 @@ serde = "1"
         )
         .unwrap();
         let err = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], true, &opts()).unwrap_err();
-        assert!(matches!(err, Error::UnresolvedDependency { .. }), "got: {err:?}");
+        assert!(matches!(err, Error::NotStaged { .. }), "got: {err:?}");
+        assert_eq!(err.to_string(), r#"dependency "serde" of crate "app" is not staged in the sysroot"#);
     }
 
     #[test]
