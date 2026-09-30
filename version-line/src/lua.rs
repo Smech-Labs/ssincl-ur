@@ -23,7 +23,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pkg_lua::LuaSandbox;
+use std::fmt::Write;
+
+use pkg_lua::{LuaContext, LuaSandbox};
 
 use crate::line::LineAtom;
 use crate::normalize;
@@ -57,54 +59,20 @@ fn wrap(src: &str) -> String {
 /// Evaluate `src` as a predicate over the version parsed from `raw`.
 /// `Ok(true)`/`Ok(false)` is on/off the series; `Err` is a snippet error.
 pub fn eval_predicate(src: &str, raw: &str) -> Result<bool, String> {
-    let out: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
-    let mut sb = sandbox()?;
-    {
-        let out = out.clone();
-        sb.register("__result", move |ctx| {
-            *out.borrow_mut() = Some(ctx.arg_integer(1).unwrap_or(0) != 0);
-            Ok(0)
-        })
-        .map_err(|e| format!("lua sandbox: {e:?}"))?;
-    }
-    let program = format!(
-        "{}{}__result(__f() and 1 or 0)\n",
-        build_v(raw),
-        wrap(src)
-    );
-    run(&mut sb, &program)?;
-    out.borrow_mut()
-        .take()
-        .ok_or_else(|| "predicate produced no result".to_string())
+    eval(src, raw, "__f() and 1 or 0", "predicate", |ctx| {
+        ctx.arg_integer(1).unwrap_or(0) != 0
+    })
 }
 
 /// Evaluate `src` as a transform returning a string, over the version
 /// parsed from `input`. Used for version pack (dotted -> packed) and unpack
 /// (packed -> dotted).
 pub fn eval_transform(src: &str, input: &str) -> Result<String, String> {
-    let out: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-    let mut sb = sandbox()?;
-    {
-        let out = out.clone();
-        sb.register("__result", move |ctx| {
-            let s = ctx
-                .arg_string(1)
-                .map(|b| String::from_utf8_lossy(b).into_owned())
-                .unwrap_or_default();
-            *out.borrow_mut() = Some(s);
-            Ok(0)
-        })
-        .map_err(|e| format!("lua sandbox: {e:?}"))?;
-    }
-    let program = format!(
-        "{}{}__result(tostring(__f()))\n",
-        build_v(input),
-        wrap(src)
-    );
-    run(&mut sb, &program)?;
-    out.borrow_mut()
-        .take()
-        .ok_or_else(|| "transform produced no result".to_string())
+    eval(src, input, "tostring(__f())", "transform", |ctx| {
+        ctx.arg_string(1)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default()
+    })
 }
 
 /// Evaluate `src` as a line projection over the version parsed from `raw`,
@@ -116,40 +84,17 @@ pub fn eval_transform(src: &str, input: &str) -> Result<String, String> {
 /// yields `[Int(8)]`. An interior `nil` (a gap between values) or an empty
 /// result is an error.
 pub fn eval_line(src: &str, raw: &str) -> Result<Vec<LineAtom>, String> {
-    let out: Rc<RefCell<Option<Vec<Option<LineAtom>>>>> = Rc::new(RefCell::new(None));
-    let mut sb = sandbox()?;
-    {
-        let out = out.clone();
-        sb.register("__result", move |ctx| {
-            let n = ctx.arg_count();
-            let mut atoms = Vec::with_capacity(n.max(0) as usize);
-            for i in 1..=n {
-                // A value that coerces to an integer is Int; a stringable
-                // value (including a number-as-string) is Text; nil / other
-                // is None (trimmed or rejected by the caller).
-                if let Some(v) = ctx.arg_integer(i) {
-                    atoms.push(Some(LineAtom::Int(v)));
-                } else if let Some(b) = ctx.arg_string(i) {
-                    atoms.push(Some(LineAtom::Text(String::from_utf8_lossy(b).into_owned())));
-                } else {
-                    atoms.push(None);
-                }
-            }
-            *out.borrow_mut() = Some(atoms);
-            Ok(0)
-        })
-        .map_err(|e| format!("lua sandbox: {e:?}"))?;
-    }
-    let program = format!(
-        "{}{}__result(__f())\n",
-        build_v(raw),
-        wrap(src)
-    );
-    run(&mut sb, &program)?;
-    let mut atoms = out
-        .borrow_mut()
-        .take()
-        .ok_or_else(|| "line produced no result".to_string())?;
+    let mut atoms = eval(src, raw, "__f()", "line", |ctx| {
+        (1..=ctx.arg_count())
+            .map(|i| {
+                // An integer-coercible value is Int, a stringable one Text, nil / other None.
+                ctx.arg_integer(i).map(LineAtom::Int).or_else(|| {
+                    ctx.arg_string(i)
+                        .map(|b| LineAtom::Text(String::from_utf8_lossy(b).into_owned()))
+                })
+            })
+            .collect::<Vec<_>>()
+    })?;
     while matches!(atoms.last(), Some(None)) {
         atoms.pop();
     }
@@ -160,6 +105,27 @@ pub fn eval_line(src: &str, raw: &str) -> Result<Vec<LineAtom>, String> {
         return Err("line snippet returned a nil between values".to_string());
     }
     Ok(atoms.into_iter().flatten().collect())
+}
+
+fn eval<T: 'static>(
+    src: &str,
+    raw: &str,
+    call: &str,
+    what: &str,
+    read: impl Fn(&LuaContext<'_>) -> T + 'static,
+) -> Result<T, String> {
+    let out: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
+    let mut sb = sandbox()?;
+    let sink = out.clone();
+    sb.register("__result", move |ctx| {
+        *sink.borrow_mut() = Some(read(ctx));
+        Ok(0)
+    })
+    .map_err(|e| format!("lua sandbox: {e:?}"))?;
+    run(&mut sb, &format!("{}{}__result({call})\n", build_v(raw), wrap(src)))?;
+    out.borrow_mut()
+        .take()
+        .ok_or_else(|| format!("{what} produced no result"))
 }
 
 fn sandbox() -> Result<LuaSandbox, String> {
@@ -183,27 +149,21 @@ fn run(sb: &mut LuaSandbox, program: &str) -> Result<(), String> {
 /// Emit the Lua preamble that binds the `v` table for `raw`.
 fn build_v(raw: &str) -> String {
     let dotted = normalize(raw);
-    let comps: Vec<u64> = dotted
-        .split('.')
-        .map(|s| s.parse::<u64>())
-        .take_while(|r| r.is_ok())
-        .filter_map(|r| r.ok())
-        .collect();
+    let comps: Vec<u64> = dotted.split('.').map_while(|s| s.parse().ok()).collect();
+    let comp = |i: usize| comps.get(i).map_or("nil".to_string(), u64::to_string);
     let mut s = String::from("local v = {}\n");
     for (i, c) in comps.iter().enumerate() {
-        s.push_str(&format!("v[{}] = {}\n", i + 1, c));
+        let _ = writeln!(s, "v[{}] = {c}", i + 1);
     }
-    s.push_str(&format!("v.n = {}\n", comps.len()));
-    let comp = |i: usize| {
-        comps
-            .get(i)
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "nil".to_string())
-    };
-    s.push_str(&format!("v.major = {}\n", comp(0)));
-    s.push_str(&format!("v.minor = {}\n", comp(1)));
-    s.push_str(&format!("v.patch = {}\n", comp(2)));
-    s.push_str(&format!("v.raw = {}\n", lua_string(&dotted)));
+    let _ = writeln!(
+        s,
+        "v.n = {}\nv.major = {}\nv.minor = {}\nv.patch = {}\nv.raw = {}",
+        comps.len(),
+        comp(0),
+        comp(1),
+        comp(2),
+        lua_string(&dotted)
+    );
     s
 }
 
