@@ -94,8 +94,15 @@ fn finalize_without_write_files_errors() {
     let err = composer
         .finalize()
         .expect_err("finalize before write_files should error");
-    let s = format!("{err}");
-    assert!(s.contains("write_files"), "error message: {s}");
+    let compose_core::Error::Backend(inner) = &err else {
+        panic!("expected Backend, got {err:?}");
+    };
+    let fhs = inner.downcast_ref::<compose_fhs::Error>().expect("compose_fhs::Error");
+    assert!(matches!(fhs, compose_fhs::Error::WriteFilesSkipped), "got {fhs:?}");
+    assert_eq!(
+        fhs.to_string(),
+        "compose-fhs: finalize called before write_files (no closure buffered)"
+    );
 }
 
 #[test]
