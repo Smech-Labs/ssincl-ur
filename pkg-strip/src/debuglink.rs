@@ -159,6 +159,13 @@ mod tests {
     }
 
     #[test]
+    fn crc_table_is_the_reflected_0xedb88320_table() {
+        let t = crc_table();
+        assert_eq!(t, CRC_TABLE);
+        assert_eq!((t[0], t[1], t[128], t[255]), (0, 0x7707_3096, 0xedb8_8320, 0x2d02_ef8d));
+    }
+
+    #[test]
     fn crc32_file_matches_in_memory_crc() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("f");

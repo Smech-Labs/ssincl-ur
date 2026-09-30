@@ -7,56 +7,10 @@ use pkg_strip::{
     strip_entries, DebugEditor, DebugsrcConfig, ElfScan, Separator, StripConfig,
 };
 
-/// Minimal ELF64 LE carrying a `.note.gnu.build-id`. `desc_len` is the
-/// descsz written into the note header; a value past the section end makes the
-/// note malformed.
-fn elf_note(id: &[u8], desc_len: u32) -> Vec<u8> {
-    let shstr = b"\0.shstrtab\0.note.gnu.build-id\0";
-    let mut note = Vec::new();
-    note.extend_from_slice(&4u32.to_le_bytes());
-    note.extend_from_slice(&desc_len.to_le_bytes());
-    note.extend_from_slice(&3u32.to_le_bytes());
-    note.extend_from_slice(b"GNU\0");
-    note.extend_from_slice(id);
-    while note.len() % 4 != 0 {
-        note.push(0);
-    }
-    let shstr_off = 64u64;
-    let note_off = (shstr_off + shstr.len() as u64).next_multiple_of(4);
-    let shoff = (note_off + note.len() as u64).next_multiple_of(8);
-
-    let mut out = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    out.extend_from_slice(&3u16.to_le_bytes());
-    out.extend_from_slice(&0x3eu16.to_le_bytes());
-    out.extend_from_slice(&1u32.to_le_bytes());
-    out.extend_from_slice(&[0u8; 16]);
-    out.extend_from_slice(&shoff.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    for v in [64u16, 0, 0, 64, 3, 1] {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out.extend_from_slice(shstr);
-    out.resize(note_off as usize, 0);
-    out.extend_from_slice(&note);
-    out.resize(shoff as usize, 0);
-    out.extend_from_slice(&[0u8; 64]);
-    for (name, ty, off, size, align) in
-        [(1u32, 3u32, shstr_off, shstr.len() as u64, 1u64), (11, 7, note_off, note.len() as u64, 4)]
-    {
-        out.extend_from_slice(&name.to_le_bytes());
-        out.extend_from_slice(&ty.to_le_bytes());
-        out.extend_from_slice(&[0u8; 16]);
-        out.extend_from_slice(&off.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&[0u8; 8]);
-        out.extend_from_slice(&align.to_le_bytes());
-        out.extend_from_slice(&0u64.to_le_bytes());
-    }
-    out
-}
+mod common;
 
 fn elf_with_build_id(id: &[u8]) -> Vec<u8> {
-    elf_note(id, id.len() as u32)
+    common::elf_note(id, id.len() as u32)
 }
 
 /// Records the inputs it was handed and writes a placeholder debug file,
@@ -803,7 +757,7 @@ fn strip_entries_errors_when_the_split_changes_the_build_id() {
 fn scan_reports_a_malformed_build_id_note_distinctly() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("usr/bin")).unwrap();
-    fs::write(root.path().join("usr/bin/bad"), elf_note(&[0xab, 0xcd], 4096)).unwrap();
+    fs::write(root.path().join("usr/bin/bad"), common::elf_note(&[0xab, 0xcd], 4096)).unwrap();
 
     let entries = scan(root.path()).unwrap();
     assert_eq!(entries.len(), 1);
@@ -933,4 +887,106 @@ fn generate_debugsrc_keeps_surrounding_whitespace_in_listed_names() {
     assert_eq!(out.sources, vec!["/usr/src/debug/p-1/ a.c ".to_string()]);
     assert_eq!(fs::read(staging.path().join("usr/src/debug/p-1/ a.c ")).unwrap(), b"spaced\n");
     assert!(!staging.path().join("usr/src/debug/p-1/a.c").exists());
+}
+
+#[test]
+fn scan_errors_on_a_non_utf8_elf_name() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    let name = std::ffi::OsStr::from_bytes(b"bad\xff");
+    fs::write(root.path().join(name), elf_with_build_id(&[0xab, 0xcd])).unwrap();
+    match scan(root.path()).unwrap_err() {
+        pkg_strip::Error::NonUtf8Path(p) => assert_eq!(p, root.path().join(name)),
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn scan_errors_on_an_unreadable_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let locked = root.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::read_dir(&locked).is_ok();
+    let res = scan(root.path());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if readable {
+        return; // CAP_DAC_OVERRIDE: the lock does not hold
+    }
+    match res.unwrap_err() {
+        pkg_strip::Error::Io { path, .. } => assert_eq!(path, locked),
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn strip_entries_propagates_a_separator_error() {
+    struct Failing;
+    impl Separator for Failing {
+        fn separate(&self, input: &Path, _: &Path) -> Result<(), pkg_strip::Error> {
+            Err(pkg_strip::Error::Separator { input: input.to_path_buf(), message: "boom".into() })
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+    fs::write(root.path().join("usr/bin/foo"), elf_with_build_id(&[0xab, 0xcd])).unwrap();
+    let entries = scan(root.path()).unwrap();
+    let err = strip_entries(root.path(), &entries, &Failing, &StripConfig::default()).unwrap_err();
+    assert!(err.to_string().contains("boom"), "{err}");
+}
+
+#[test]
+fn strip_entries_errors_when_the_debug_dir_cannot_be_created() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+    fs::create_dir_all(root.path().join("usr/lib")).unwrap();
+    fs::write(root.path().join("usr/lib/debug"), b"a file, not a dir").unwrap();
+    fs::write(root.path().join("usr/bin/foo"), elf_with_build_id(&[0xab, 0xcd])).unwrap();
+    let entries = scan(root.path()).unwrap();
+    let err = strip_entries(root.path(), &entries, &MockSeparator::new(), &StripConfig::default())
+        .unwrap_err();
+    assert!(matches!(err, pkg_strip::Error::Io { .. }), "{err}");
+}
+
+#[test]
+fn scan_errors_on_an_unreadable_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let f = root.path().join("secret");
+    fs::write(&f, b"\x7fELF").unwrap();
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&f).is_ok() {
+        return; // CAP_DAC_OVERRIDE: the file stays readable
+    }
+    match scan(root.path()).unwrap_err() {
+        pkg_strip::Error::Io { path, .. } => assert_eq!(path, f),
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn generate_debugsrc_errors_when_the_editor_writes_no_list() {
+    struct Silent;
+    impl DebugEditor for Silent {
+        fn rewrite_and_list(&self, _: &Path, _: &str, _: &str, _: &Path) -> Result<(), pkg_strip::Error> {
+            Ok(())
+        }
+    }
+    let staging = tempfile::tempdir().unwrap();
+    touch_binary(staging.path(), "/usr/bin/foo");
+    let cfg = DebugsrcConfig {
+        name: "p".into(),
+        version: "1".into(),
+        base_dir: "/build".into(),
+        source_root: staging.path().to_path_buf(),
+    };
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None, build_id_error: None }];
+    match generate_debugsrc(staging.path(), &binaries, &Silent, &cfg).unwrap_err() {
+        pkg_strip::Error::Io { path, source } => {
+            assert!(path.ends_with("foo.srclist"));
+            assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+        }
+        other => panic!("{other}"),
+    }
 }

@@ -74,6 +74,92 @@ fn verify_skips_non_elf() {
     assert!(verify_debug_links(staging.path(), &stripped).unwrap().is_empty());
 }
 
+fn stage_debuglink(staging: &Path, file: &str, crc: u32) -> Vec<StrippedBinary> {
+    let bin = staging.join("usr/bin/foo");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(&bin, common::elf_debuglink(file, crc)).unwrap();
+    vec![StrippedBinary {
+        install_path: "/usr/bin/foo".into(),
+        build_id: None,
+        debug_file: "/usr/lib/debug/usr/bin/foo.debug".into(),
+    }]
+}
+
+fn write_debug(staging: &Path, body: &[u8]) -> PathBuf {
+    let debug = staging.join("usr/lib/debug/usr/bin/foo.debug");
+    std::fs::create_dir_all(debug.parent().unwrap()).unwrap();
+    std::fs::write(&debug, body).unwrap();
+    debug
+}
+
+#[test]
+fn verify_reports_a_debuglink_naming_another_file() {
+    let staging = tempfile::tempdir().unwrap();
+    write_debug(staging.path(), b"debug");
+    let stripped = stage_debuglink(staging.path(), "other.debug", 0x6ca5_47a7);
+    let problems = verify_debug_links(staging.path(), &stripped).unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].message.contains("\"other.debug\""), "{}", problems[0].message);
+    assert!(problems[0].message.contains("\"foo.debug\""), "{}", problems[0].message);
+}
+
+#[test]
+fn verify_accepts_a_matching_synthetic_debuglink() {
+    let staging = tempfile::tempdir().unwrap();
+    write_debug(staging.path(), b"debug");
+    let stripped = stage_debuglink(staging.path(), "foo.debug", 0x6ca5_47a7);
+    assert!(verify_debug_links(staging.path(), &stripped).unwrap().is_empty());
+}
+
+#[test]
+fn verify_reports_a_crc_mismatch_on_synthetic_elf() {
+    let staging = tempfile::tempdir().unwrap();
+    write_debug(staging.path(), b"debug, rewritten");
+    let stripped = stage_debuglink(staging.path(), "foo.debug", 0x6ca5_47a7);
+    let problems = verify_debug_links(staging.path(), &stripped).unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].message.contains("0x6ca547a7"), "{}", problems[0].message);
+}
+
+#[test]
+fn verify_reports_a_missing_synthetic_debug_file() {
+    let staging = tempfile::tempdir().unwrap();
+    let stripped = stage_debuglink(staging.path(), "foo.debug", 0);
+    let problems = verify_debug_links(staging.path(), &stripped).unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].message.contains("no debug file ships"), "{}", problems[0].message);
+}
+
+#[test]
+fn verify_errors_on_a_missing_binary() {
+    let staging = tempfile::tempdir().unwrap();
+    let stripped = vec![StrippedBinary {
+        install_path: "/usr/bin/gone".into(),
+        build_id: None,
+        debug_file: "/usr/lib/debug/usr/bin/gone.debug".into(),
+    }];
+    match verify_debug_links(staging.path(), &stripped).unwrap_err() {
+        pkg_strip::Error::Io { path, .. } => assert!(path.ends_with("usr/bin/gone")),
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn verify_errors_on_an_unreadable_debug_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let staging = tempfile::tempdir().unwrap();
+    let debug = write_debug(staging.path(), b"debug");
+    std::fs::set_permissions(&debug, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&debug).is_ok() {
+        return; // CAP_DAC_OVERRIDE: the file stays readable
+    }
+    let stripped = stage_debuglink(staging.path(), "foo.debug", 0x6ca5_47a7);
+    match verify_debug_links(staging.path(), &stripped).unwrap_err() {
+        pkg_strip::Error::Io { path, .. } => assert_eq!(path, debug),
+        other => panic!("{other}"),
+    }
+}
+
 // ---- real-ELF tests --------------------------------------------------
 
 fn have(tool: &str) -> bool {
