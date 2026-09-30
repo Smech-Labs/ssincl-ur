@@ -522,6 +522,67 @@ mod tests {
         }
     }
 
+    const ALL_ROLES: [Role; 7] = [
+        Role::Admin,
+        Role::Operator,
+        Role::Curator,
+        Role::Submitter,
+        Role::Viewer,
+        Role::Signer,
+        Role::Tester,
+    ];
+
+    fn expected_satisfied(have: Role) -> &'static [Role] {
+        use Role::*;
+        match have {
+            Admin => &[Admin, Curator, Submitter, Operator, Viewer],
+            Operator => &[Operator, Viewer],
+            Curator => &[Curator, Submitter, Viewer],
+            Submitter => &[Submitter, Viewer],
+            Viewer => &[Viewer],
+            Signer => &[Signer],
+            Tester => &[Tester],
+        }
+    }
+
+    #[test]
+    fn role_satisfies_matches_the_full_matrix() {
+        for have in ALL_ROLES {
+            for want in ALL_ROLES {
+                assert_eq!(
+                    role_satisfies(have, want),
+                    expected_satisfied(have).contains(&want),
+                    "{have:?} >= {want:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn authorize_checks_role_before_scope_and_every_target() {
+        let claims = TokenClaims {
+            sub: "x".into(),
+            role: Role::Viewer,
+            scope: Scope {
+                registries: vec!["dev-*".into()],
+                stage_repos: vec!["bootstrap-*".into()],
+            },
+            iat: now() - 30,
+            exp: now() + 3600,
+            aud: TOKEN_AUDIENCE.into(),
+            name: None,
+            email: None,
+        };
+        let d = authorize(&claims, Role::Operator, Some("dev-core"), Some("bootstrap-core"));
+        assert!(matches!(d, AuthorizationDecision::Denied { ref reason } if reason.contains("role")), "{d:?}");
+        let d = authorize(&claims, Role::Viewer, Some("dev-core"), Some("release"));
+        assert!(matches!(d, AuthorizationDecision::Denied { ref reason } if reason.contains("stage repo")), "{d:?}");
+        assert_eq!(
+            authorize(&claims, Role::Viewer, Some("dev-core"), Some("bootstrap-core")),
+            AuthorizationDecision::Granted
+        );
+    }
+
     #[test]
     fn authorize_grants_curator_for_curator_role() {
         let claims = TokenClaims {
