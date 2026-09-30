@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pkg_format::{
     Deps, DirectoryEntry, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader,
@@ -65,17 +65,6 @@ pub fn symlink(path: &str, target: &str) -> FileEntry {
 
 pub fn directory(path: &str) -> FileEntry {
     FileEntry::Directory(DirectoryEntry { path: path.into(), mode: 0o755, uid: 0, gid: 0 })
-}
-
-pub fn install_state_dir(root: &Path, manifest: &Manifest) -> PathBuf {
-    let dir = root
-        .join("var/lib/pkg/installed")
-        .join(&manifest.package.name)
-        .join(&manifest.package.subpkg);
-    fs::create_dir_all(&dir).unwrap();
-    let bytes = pkg_format::canonical_bytes(manifest);
-    fs::write(dir.join("manifest.toml"), bytes).unwrap();
-    dir
 }
 
 pub fn place_file(rootfs: &Path, abs_path: &str, bytes: &[u8]) {
@@ -142,17 +131,4 @@ pub fn write_proc_pid_raw_maps(proc_dir: &Path, pid: i32, command: &str, maps: &
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("comm"), format!("{}\n", command)).unwrap();
     fs::write(dir.join("maps"), maps).unwrap();
-}
-
-/// Minimal ELF64 little-endian shared object with the requested DT_SONAME and
-/// DT_NEEDED entries. Suitable input for the dynamic-section parser; not
-/// runnable. Thin wrapper over the shared `elf-read` fixture.
-pub fn build_elf_with_needed(soname: Option<&str>, needed: &[&str]) -> Vec<u8> {
-    elf_read::fixtures::build_elf64(soname, needed)
-}
-
-/// ELF32 counterpart of `build_elf_with_needed`, for the ELFCLASS32
-/// dynamic-section parse path.
-pub fn build_elf32_with_needed(soname: Option<&str>, needed: &[&str]) -> Vec<u8> {
-    elf_read::fixtures::build_elf32(soname, needed)
 }

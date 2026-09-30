@@ -1,11 +1,9 @@
-mod common;
-
-use common::{build_elf32_with_needed, build_elf_with_needed};
+use elf_read::fixtures::{build_elf32, build_elf64};
 use tempfile::tempdir;
 
 #[test]
 fn parses_dt_needed_and_dt_soname() {
-    let bytes = build_elf_with_needed(Some("libfoo.so.2"), &["libc.so.6", "libm.so.6"]);
+    let bytes = build_elf64(Some("libfoo.so.2"), &["libc.so.6", "libm.so.6"]);
     let dir = tempdir().unwrap();
     let path = dir.path().join("libfoo.so.2.4.1");
     std::fs::write(&path, &bytes).unwrap();
@@ -19,7 +17,7 @@ fn parses_dt_needed_and_dt_soname() {
 fn elf_with_no_dynamic_section_returns_empty_deps() {
     // dynamic section is mandatory in our builder; for "no DT_NEEDED" we
     // pass an empty list and verify both soname and needed come back empty.
-    let bytes = build_elf_with_needed(None, &[]);
+    let bytes = build_elf64(None, &[]);
     let dir = tempdir().unwrap();
     let path = dir.path().join("nodeps.so");
     std::fs::write(&path, &bytes).unwrap();
@@ -76,7 +74,7 @@ fn unreadable_file_errors_rather_than_none() {
 
 #[test]
 fn parses_elfclass32_dt_needed_and_dt_soname() {
-    let bytes = build_elf32_with_needed(Some("libfoo.so.2"), &["libc.so.6", "libm.so.6"]);
+    let bytes = build_elf32(Some("libfoo.so.2"), &["libc.so.6", "libm.so.6"]);
     let dir = tempdir().unwrap();
     let path = dir.path().join("libfoo32.so.2.4.1");
     std::fs::write(&path, &bytes).unwrap();
@@ -88,7 +86,7 @@ fn parses_elfclass32_dt_needed_and_dt_soname() {
 
 #[test]
 fn elfclass32_with_no_dynamic_entries_returns_empty() {
-    let bytes = build_elf32_with_needed(None, &[]);
+    let bytes = build_elf32(None, &[]);
     let dir = tempdir().unwrap();
     let path = dir.path().join("nodeps32.so");
     std::fs::write(&path, &bytes).unwrap();
@@ -117,7 +115,7 @@ fn elf_dynamic_section_with_unrelated_tags_is_handled() {
     // (the SONAME tag word) to DT_HASH (0x4) -- exercising the wildcard
     // arm in parse_with's match. DT_NEEDED parsing must still produce
     // libc.so.6, proving the wildcard skips cleanly.
-    let mut bytes = build_elf_with_needed(Some("libtagged.so.1"), &["libc.so.6"]);
+    let mut bytes = build_elf64(Some("libtagged.so.1"), &["libc.so.6"]);
     // The fixture lays out: ELF header (64) + shstrtab + dynstr + dynamic.
     // Find the dynamic section by scanning section headers at e_shoff for
     // the entry whose sh_type == SHT_DYNAMIC (6).

@@ -1,9 +1,10 @@
 mod common;
 
 use common::{
-    build_elf_with_needed, directory, install, manifest, place_file, regular, write_proc_modules,
-    write_proc_pid, write_proc_pid_deleted, write_proc_pid_raw_maps,
+    directory, install, manifest, place_file, regular, write_proc_modules, write_proc_pid,
+    write_proc_pid_deleted, write_proc_pid_raw_maps,
 };
+use elf_read::fixtures::build_elf64;
 use std::collections::BTreeSet;
 
 use pkg_gc::{RemoveBlocker, Scanner};
@@ -74,7 +75,7 @@ fn removable_when_no_other_package_uses_lib() {
     place_file(
         rootfs.path(),
         "/usr/lib64/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     install(
         &mut state,
@@ -97,12 +98,12 @@ fn refuses_when_other_binary_dt_needs_our_soname() {
     place_file(
         rootfs.path(),
         "/usr/lib64/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     place_file(
         rootfs.path(),
         "/usr/bin/userapp",
-        &build_elf_with_needed(None, &["libfoo.so.1"]),
+        &build_elf64(None, &["libfoo.so.1"]),
     );
     install(
         &mut state,
@@ -136,7 +137,7 @@ fn refuses_when_running_process_maps_a_file() {
     place_file(
         rootfs.path(),
         "/usr/lib64/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     install(
         &mut state,
@@ -175,7 +176,7 @@ fn refuses_when_running_process_holds_a_deleted_inode() {
     place_file(
         rootfs.path(),
         "/usr/lib64/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     install(
         &mut state,
@@ -321,12 +322,12 @@ fn non_library_file_with_a_soname_does_not_provide_it() {
     place_file(
         rootfs.path(),
         "/usr/bin/oddly-soname",
-        &build_elf_with_needed(Some("libweird.so.1"), &[]),
+        &build_elf64(Some("libweird.so.1"), &[]),
     );
     place_file(
         rootfs.path(),
         "/usr/bin/consumer",
-        &build_elf_with_needed(None, &["libweird.so.1"]),
+        &build_elf64(None, &["libweird.so.1"]),
     );
     install(
         &mut state,
@@ -393,12 +394,12 @@ fn cascade_set_unblocks_when_dependent_is_also_removed() {
     place_file(
         rootfs.path(),
         "/usr/lib64/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     place_file(
         rootfs.path(),
         "/usr/bin/userapp",
-        &build_elf_with_needed(None, &["libfoo.so.1"]),
+        &build_elf64(None, &["libfoo.so.1"]),
     );
     install(
         &mut state,
@@ -441,7 +442,7 @@ fn cascade_does_not_unblock_running_process() {
     place_file(
         rootfs.path(),
         "/usr/lib64/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     install(
         &mut state,
@@ -470,12 +471,12 @@ fn does_not_block_on_self_dt_needed() {
     place_file(
         rootfs.path(),
         "/usr/lib64/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     place_file(
         rootfs.path(),
         "/usr/bin/foo-tool",
-        &build_elf_with_needed(None, &["libfoo.so.1"]),
+        &build_elf64(None, &["libfoo.so.1"]),
     );
     install(
         &mut state,
@@ -510,7 +511,7 @@ fn fails_closed_when_a_retained_binary_is_malformed_elf() {
     place_file(
         rootfs.path(),
         "/usr/lib/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     install(
         &mut state,
@@ -547,7 +548,7 @@ fn fails_closed_when_a_retained_binary_is_unreadable() {
     place_file(
         rootfs.path(),
         "/usr/lib/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     install(
         &mut state,
@@ -557,7 +558,7 @@ fn fails_closed_when_a_retained_binary_is_unreadable() {
     place_file(
         rootfs.path(),
         "/usr/bin/bar",
-        &build_elf_with_needed(None, &["libfoo.so.1"]),
+        &build_elf64(None, &["libfoo.so.1"]),
     );
     let bar = rootfs.path().join("usr/bin/bar");
     std::fs::set_permissions(&bar, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -645,7 +646,7 @@ fn a_concrete_binary_blocker_wins_over_an_incomplete_scan() {
     place_file(
         rootfs.path(),
         "/usr/lib/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     install(
         &mut state,
@@ -661,7 +662,7 @@ fn a_concrete_binary_blocker_wins_over_an_incomplete_scan() {
     place_file(
         rootfs.path(),
         "/usr/bin/zzz-user",
-        &build_elf_with_needed(None, &["libfoo.so.1"]),
+        &build_elf64(None, &["libfoo.so.1"]),
     );
     install(
         &mut state,
@@ -768,7 +769,7 @@ fn fails_closed_when_a_retained_regular_file_is_a_directory_on_disk() {
     place_file(
         rootfs.path(),
         "/usr/lib/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     install(
         &mut state,

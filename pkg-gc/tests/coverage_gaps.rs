@@ -3,10 +3,8 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{
-    build_elf_with_needed, install, manifest, place_file, regular, symlink,
-    write_proc_modules,
-};
+use common::{install, manifest, place_file, regular, symlink, write_proc_modules};
+use elf_read::fixtures::build_elf64;
 use pkg_gc::{RemoveBlocker, Scanner};
 use pkg_state::{PackageId, State};
 use tempfile::tempdir;
@@ -193,7 +191,7 @@ fn binary_blocker_skips_non_elf_files_in_other_packages() {
     place_file(
         rootfs.path(),
         "/usr/lib64/libfoo.so.1",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     place_file(rootfs.path(), "/usr/bin/wrapper", b"#!/bin/sh\nexec /usr/bin/foo\n");
     install(
@@ -263,7 +261,7 @@ fn library_path_classifier_ignores_non_so_files() {
     place_file(
         rootfs.path(),
         "/usr/share/data.soup",
-        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+        &build_elf64(Some("libfoo.so.1"), &[]),
     );
     install(
         &mut state,
