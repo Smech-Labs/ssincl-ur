@@ -5,6 +5,7 @@
 //! without a rustc.
 
 use crate::graph::{CrateGraph, ResolvedCrate};
+use crate::single::crate_ident;
 
 /// What rustc emits for a crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,25 +52,7 @@ pub struct CompilePlan {
     pub args: Vec<String>,
 }
 
-/// rustc's crate identifier: hyphens become underscores.
-fn crate_ident(name: &str) -> String {
-    name.replace('-', "_")
-}
-
-/// Optimization level for every crate the distro compiles.
-///
-/// rustc defaults to `opt-level=0`, and nothing here used to override it, so
-/// every Rust binary the distro shipped ran unoptimized -- roughly a tenth of
-/// its speed. It is why `pkg upgrade` took ~20s on the VM where the same work
-/// takes ~2s from an optimized build on the same CPU.
-///
-/// `2` is what cargo's release profile uses. Build scripts deliberately do NOT
-/// get this: they run once and are thrown away, and cargo likewise leaves
-/// `build-override` at 0.
-///
-/// Fixed policy for now. A recipe-level override (`[rust] opt_level`) is the
-/// obvious extension but is deliberately not wired yet -- per-package
-/// optimization levels are easy to reach for and hard to reason about.
+/// Cargo's release level; build scripts stay at 0 like cargo's build-override.
 pub const OPT_LEVEL: &str = "2";
 
 /// `-C opt-level=<OPT_LEVEL>`, as an argv pair.

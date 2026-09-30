@@ -26,15 +26,7 @@ pub fn compute_token(
     // Length-prefixed, domain-separated framing so no two distinct input sets
     // can serialize to the same byte stream.
     field(&mut h, b"rustc", rustc_version.as_bytes());
-    // Optimization level is a codegen input: it changes the emitted .rlib and
-    // with it rustc's SVH. Leaving it out would let a rebuilt crate reuse the
-    // same token, and therefore the same `lib<ident>-<token>.rlib` filename,
-    // with different content -- the exact wedge folding rustc version and
-    // source content into the token was added to close. Already-built
-    // consumers would then link a mismatched SVH.
-    //
-    // A fixed policy constant rather than a parameter for now; it becomes an
-    // argument when a recipe-level override lands.
+    // opt-level changes the SVH, so it must change the rlib filename too.
     field(&mut h, b"optlevel", crate::plan::OPT_LEVEL.as_bytes());
     field(&mut h, b"name", name.as_bytes());
     field(&mut h, b"version", version.as_bytes());

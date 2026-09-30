@@ -41,7 +41,7 @@ pub fn resolve(
     rustc_version: &str,
     features: &FeatureMap,
 ) -> Result<CrateGraph, Error> {
-    let index = build_index(locked)?;
+    let index = build_index(locked);
     let order = topo_order(locked, &index)?;
 
     // Map original lockfile index -> position in the final topo order, so
@@ -89,14 +89,14 @@ struct Index {
     by_name_version: BTreeMap<(String, String), usize>,
 }
 
-fn build_index(locked: &[LockedCrate]) -> Result<Index, Error> {
+fn build_index(locked: &[LockedCrate]) -> Index {
     let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut by_name_version = BTreeMap::new();
     for (i, lc) in locked.iter().enumerate() {
         by_name.entry(lc.name.clone()).or_default().push(i);
         by_name_version.insert((lc.name.clone(), lc.version.clone()), i);
     }
-    Ok(Index { by_name, by_name_version })
+    Index { by_name, by_name_version }
 }
 
 /// Resolve one crate's `deps` to original lockfile indices.

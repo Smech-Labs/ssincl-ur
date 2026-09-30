@@ -182,7 +182,8 @@ pub struct SingleCratePlan {
     pub requires: Vec<(Capability, String)>,
 }
 
-fn crate_ident(name: &str) -> String {
+/// rustc's crate identifier: hyphens become underscores.
+pub(crate) fn crate_ident(name: &str) -> String {
     name.replace('-', "_")
 }
 
@@ -637,7 +638,6 @@ pub fn plan_bin_crate_with_externs(
     Ok(BinCratePlan { bins, args, build_script_args, requires })
 }
 
-/// Parse the planner-relevant subset of a `Cargo.toml`.
 /// The `[workspace.package]` fields a member crate can inherit via
 /// `field.workspace = true`. Only the two the build needs -- version (folds
 /// into CARGO_PKG_VERSION + the metadata token) and edition (the rustc

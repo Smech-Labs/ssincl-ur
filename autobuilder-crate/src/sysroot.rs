@@ -13,10 +13,7 @@ use crate::single::DepArtifact;
 /// deferred (see the aarch64 note), so anything else falls through to the
 /// GNU/Linux convention rather than erroring.
 pub fn target_triple(arch: &str) -> String {
-    match arch {
-        "x86_64" => "x86_64-unknown-linux-gnu".to_string(),
-        other => format!("{other}-unknown-linux-gnu"),
-    }
+    format!("{arch}-unknown-linux-gnu")
 }
 
 /// The rustlib library directory relative to a `/usr` root:
@@ -50,9 +47,8 @@ pub fn parse_rlib_filename(fname: &str) -> Option<DepArtifact> {
     if ident.is_empty() || token.is_empty() {
         return None;
     }
-    // A token is a lowercase-hex metadata hash; reject anything else so a
-    // hyphenated non-crate file can't masquerade as an artifact.
-    if !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+    // A hyphenated non-crate file must not masquerade as an artifact.
+    if !token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
     Some(DepArtifact {
@@ -69,9 +65,9 @@ pub fn parse_rlib_filename(fname: &str) -> Option<DepArtifact> {
 /// rides alongside and would otherwise mis-set the proc-macro flag (a
 /// proc-macro ships `.so` + `.rmeta`).
 pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> BTreeMap<String, DepArtifact> {
-    let mut out: BTreeMap<String, DepArtifact> = BTreeMap::new();
+    let mut out: BTreeMap<String, (DepArtifact, bool)> = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(rustlib_lib_dir) else {
-        return out;
+        return BTreeMap::new();
     };
     // Sorted, so which artifact wins never depends on readdir order.
     let mut names: Vec<String> = entries
@@ -88,40 +84,19 @@ pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> BTreeMap<String, DepArtifact>
             continue;
         };
         let linkable = rlib_is_linkable(&rustlib_lib_dir.join(&name));
+        // A linkable artifact displaces a metadata stub; nothing displaces a linkable one.
         match out.get(&art.ident) {
-            // A linkable artifact displaces a metadata stub for the same
-            // ident; nothing displaces a linkable one.
-            Some(_) if !linkable => {}
-            Some(prev) if rlib_is_linkable(&rustlib_lib_dir.join(rlib_name(prev))) => {}
+            Some((_, prev_linkable)) if *prev_linkable || !linkable => {}
             _ => {
-                out.insert(art.ident.clone(), art);
+                out.insert(art.ident.clone(), (art, linkable));
             }
         }
     }
-    out
+    out.into_iter().map(|(k, (art, _))| (k, art)).collect()
 }
 
-fn rlib_name(art: &DepArtifact) -> String {
-    let ext = if art.proc_macro { "so" } else { "rlib" };
-    format!("lib{}-{}.{}", art.ident, art.token, ext)
-}
-
-/// Whether an `.rlib` can actually be linked through `--extern`, as opposed
-/// to being one of rustc's private metadata stubs.
-///
-/// Base's `rust` package stages rustc's own std-build copies into the same
-/// `/usr/lib/rustlib/<triple>/lib` that Common's crate packages use, so two
-/// differently-hashed `liblibc-*.rlib` can sit side by side: a stub whose real
-/// metadata lives in the sibling `.rmeta`, and the full crate. Link against the
-/// stub and rustc fails with "only metadata stub found for rlib dependency".
-///
-/// Two signals, because neither alone covers the field. Most toolchain stubs
-/// still carry one `.rcgu.o`, so the member scan cannot see them -- but every
-/// one is built `-Zembed-metadata=no`, which leaves its metadata in the sibling
-/// `.rmeta` and so makes that file the larger of the pair. Ours embeds the
-/// metadata, so our `.rlib` is always the larger. Measured on the four idents
-/// the toolchain and Common both ship (object, libc, memchr, hashbrown), the
-/// size relation separates every case.
+/// Not one of the toolchain's `-Zembed-metadata=no` stubs (larger sibling
+/// `.rmeta`, measured on object/libc/memchr/hashbrown) and carries an object.
 fn rlib_is_linkable(path: &Path) -> bool {
     !rmeta_holds_the_metadata(path) && rlib_carries_objects(path)
 }
@@ -268,6 +243,7 @@ mod tests {
         assert_eq!(parse_rlib_filename("lib-abc.rlib"), None); // empty ident
         // A non-hex "token" (a hyphenated name with no real token) is rejected.
         assert_eq!(parse_rlib_filename("libsome_thing.rlib"), None); // no '-'
+        assert_eq!(parse_rlib_filename("libserde-AAAA1111.rlib"), None);
     }
 
     #[test]
