@@ -1464,6 +1464,11 @@ pub(crate) fn tool_build_floor(ctx: &Context<'_>, args: &Value) -> Result<Value,
             return Err("no dispatcher configured; the build floor is unavailable".to_string());
         }
     };
+    // `full` is designer-api's own query for `designer lint`, which needs
+    // the uncompacted view for check_floor; the MCP tool never takes it.
+    if args.get("full").and_then(Value::as_bool) == Some(true) {
+        return serde_json::to_value(&floor).map_err(|e| e.to_string());
+    }
     Ok(floor.compact())
 }
 

@@ -308,7 +308,10 @@ usage:
                                                       recipes that deviate from canonical form or
                                                       trip a semantic lint check, and exit non-zero
                                                       (on drift or any lint error), without
-                                                      modifying anything.
+                                                      modifying anything. Also warns on
+                                                      [build_deps] that restate the build floor
+                                                      (from the dispatcher, else designer-api
+                                                      with ~/.config/ur/designer-token).
     designer run [--once | --watch [--poll SECONDS]]
                                                       run the design loop until idle (default),
                                                       one step (--once), or stay resident and
@@ -348,6 +351,36 @@ fn fetch_topology(cfg: &Config) -> Option<designer::decision::TopologyView> {
     DispatcherClient::from_token_source(&cfg.dispatcher_socket, &cfg.dispatcher_token)
         .ok()
         .and_then(|c| c.layout().ok())
+}
+
+/// The build floor of designer's scratch stage repo, for `designer lint`'s
+/// deps-restates-floor check. Straight from the dispatcher when designer's
+/// own config is readable, else through designer-api with the caller's
+/// designer-token, which is what an operator or agent account has.
+fn fetch_floor() -> Result<designer::dispatcher::BuildFloor, String> {
+    let direct = || -> Result<designer::dispatcher::BuildFloor, String> {
+        let dirs = DataDirs::at(designer::cli::data_dir(layout()));
+        let cfg = Config::read(&dirs.config_path)
+            .map_err(|e| format!("read {}: {e}", dirs.config_path.display()))?;
+        DispatcherClient::from_token_source(&cfg.dispatcher_socket, &cfg.dispatcher_token)
+            .map_err(|e| e.to_string())?
+            .build_floor(Some(&cfg.scratch_stage_repo))
+            .map_err(|e| e.to_string())
+    };
+    let via_api = || -> Result<designer::dispatcher::BuildFloor, String> {
+        let token_file = mcp_api_client::cli::default_token_file("designer-token")
+            .ok_or("no designer-token path (HOME unset)")?;
+        let token = mcp_api_client::cli::read_token(&token_file)?;
+        let socket = layout().client_socket("designer-api");
+        let client = mcp_api_client::ApiClient::connect(&socket, token, "/designer/v1/closures")?;
+        let v = client.call(&mcp_api_client::Call {
+            method: "GET",
+            path: "/designer/v1/build-floor?full=1".into(),
+            body: None,
+        })?;
+        serde_json::from_value(v).map_err(|e| format!("build-floor response: {e}"))
+    };
+    direct().or_else(|d| via_api().map_err(|a| format!("{d}; via designer-api: {a}")))
 }
 
 /// The registry set as the dispatcher topology has it, degrading to the
@@ -823,6 +856,18 @@ fn fmt<I: Iterator<Item = String>>(args: I, force_check: bool) -> ExitCode {
         return ExitCode::from(2);
     }
 
+    let floor = if force_check {
+        match fetch_floor() {
+            Ok(f) => Some(f),
+            Err(e) => {
+                eprintln!("designer {cmd}: build floor not checked: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let (mut changed, mut clean, mut errors) = (0usize, 0usize, 0usize);
     let (mut diag_errors, mut diag_warns, mut diag_infos) = (0usize, 0usize, 0usize);
     for f in &files {
@@ -840,7 +885,10 @@ fn fmt<I: Iterator<Item = String>>(args: I, force_check: bool) -> ExitCode {
         // patch blob or a mis-typed stage pin. Errors gate; warns advise.
         if let Some(dir) = f.parent() {
             match lint_recipe_dir(dir) {
-                Ok(diags) => {
+                Ok(mut diags) => {
+                    if let Some(floor) = &floor {
+                        diags.extend(designer::recipe_lint::check_floor(&src, floor));
+                    }
                     for d in &diags {
                         match d.severity {
                             designer::Severity::Error => diag_errors += 1,

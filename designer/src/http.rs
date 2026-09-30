@@ -450,7 +450,10 @@ pub fn handle_request(
                 );
             }
             ["designer", "v1", "build-floor"] => {
-                return viewer(json!({ "repo": q("repo") }), crate::mcp::tool_build_floor);
+                return viewer(
+                    json!({ "repo": q("repo"), "full": q("full").as_deref() == Some("1") }),
+                    crate::mcp::tool_build_floor,
+                );
             }
             ["designer", "v1", "source-diff"] => {
                 return viewer(
@@ -4939,6 +4942,15 @@ mod tests {
         assert_eq!(r.body["restating_adds"]["bison"], "");
         let r = get(&state_with(Some("dev")), "/designer/v1/build-floor", Role::Viewer);
         assert_ne!(r.status, 200, "no fetcher means no floor: {:?}", r.body);
+    }
+
+    #[test]
+    fn build_floor_full_returns_the_uncompacted_view_for_the_cli() {
+        let r = get(&floor_state(), "/designer/v1/build-floor?full=1", Role::Viewer);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let floor: crate::dispatcher::BuildFloor = serde_json::from_value(r.body.clone()).unwrap();
+        assert_eq!(floor.base[0].package, "bison");
+        assert_eq!(floor.chain_subpkgs["bison"], vec!["bin"]);
     }
 
     #[test]
