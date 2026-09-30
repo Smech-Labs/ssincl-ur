@@ -1876,6 +1876,15 @@ mod tests {
     // is a FAT16 volume with a FAT32 BPB: Linux mounts it, edk2 refuses it,
     // and the image looks like it has no bootloader.
     #[test]
+    fn min_esp_bytes_is_the_first_whole_mib_over_the_fat32_floor() {
+        let min = min_esp_bytes();
+        assert_eq!(min % ALIGN, 0);
+        assert!(esp_cluster_estimate(min) >= FAT32_MIN_CLUSTERS);
+        assert!(esp_cluster_estimate(min - ALIGN) < FAT32_MIN_CLUSTERS);
+        assert!(min <= GptLayout::DEFAULT_ESP_BYTES);
+    }
+
+    #[test]
     fn default_esp_clears_the_fat32_cluster_floor() {
         let clusters = esp_cluster_estimate(GptLayout::DEFAULT_ESP_BYTES);
         assert!(

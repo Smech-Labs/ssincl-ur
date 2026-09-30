@@ -308,6 +308,18 @@ mod tests {
     const GIB: u64 = 1024 * 1024 * 1024;
 
     #[test]
+    fn an_occupied_mountpoint_is_refused_and_a_missing_one_is_made() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        refuse_occupied(&root).expect("missing is made");
+        assert!(root.is_dir());
+        refuse_occupied(&root).expect("empty is fine");
+        std::fs::write(root.join("x"), b"x").unwrap();
+        let r = refuse_occupied(&root);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("not empty")), "{r:?}");
+    }
+
+    #[test]
     fn ext4_and_xfs_mount_the_partition_once_at_the_root() {
         for (shape, fstype) in [
             (RootShape::WritableExt4, "ext4"),
