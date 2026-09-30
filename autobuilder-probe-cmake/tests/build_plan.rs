@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use autobuilder_core::fixtures::build_env as env;
-use autobuilder_core::Probe;
+use autobuilder_core::{Probe, ProbePolicy};
 use autobuilder_probe_cmake::probe;
 use pkg_build::{NetMode, Phase};
 
@@ -45,12 +45,31 @@ fn configure_passes_fhs_prefixes_and_build_dir() {
         _ => unreachable!(),
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/cmake"));
-    assert!(cmd.args.iter().any(|a| a == "-S"));
-    assert!(cmd.args.iter().any(|a| a == "/src/foo"));
-    assert!(cmd.args.iter().any(|a| a == "-B"));
-    assert!(cmd.args.iter().any(|a| a == "/src/foo/build"));
-    assert!(cmd.args.iter().any(|a| a == "-DCMAKE_INSTALL_PREFIX=/usr"));
-    assert!(cmd.args.iter().any(|a| a == "-DCMAKE_BUILD_TYPE=RelWithDebInfo"));
+    assert_eq!(
+        cmd.args,
+        [
+            "-S",
+            "/src/foo",
+            "-B",
+            "/src/foo/build",
+            "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+            "-DCMAKE_INSTALL_PREFIX=/usr",
+            "-DCMAKE_INSTALL_SYSCONFDIR=/etc",
+            "-DCMAKE_INSTALL_LOCALSTATEDIR=/var",
+            "-DCMAKE_INSTALL_LIBDIR=lib",
+        ]
+    );
+    assert_eq!(cmd.cwd, None);
+}
+
+#[test]
+fn check_phase_runs_ctest_in_build_dir() {
+    let cmd = ProbePolicy::active()
+        .check_phase_for("cmake", &PathBuf::from("/src/foo"), &env())
+        .expect("cmake has a check phase");
+    assert_eq!(cmd.program, PathBuf::from("/usr/bin/ctest"));
+    assert_eq!(cmd.args, ["--output-on-failure"]);
+    assert_eq!(cmd.cwd, Some(PathBuf::from("/src/foo/build")));
 }
 
 #[test]
@@ -60,8 +79,9 @@ fn build_phase_invokes_cmake_build_against_build_dir() {
         Phase::Build(c) => c,
         _ => unreachable!(),
     };
-    assert_eq!(cmd.args[0], "--build");
-    assert_eq!(cmd.args[1], "/src/foo/build");
+    assert_eq!(cmd.program, PathBuf::from("/usr/bin/cmake"));
+    assert_eq!(cmd.args, ["--build", "/src/foo/build", "-j", "4"]);
+    assert_eq!(cmd.cwd, None);
 }
 
 #[test]
@@ -71,8 +91,9 @@ fn install_phase_invokes_cmake_install_against_build_dir() {
         Phase::Install(c) => c,
         _ => unreachable!(),
     };
-    assert_eq!(cmd.args[0], "--install");
-    assert_eq!(cmd.args[1], "/src/foo/build");
+    assert_eq!(cmd.program, PathBuf::from("/usr/bin/cmake"));
+    assert_eq!(cmd.args, ["--install", "/src/foo/build"]);
+    assert_eq!(cmd.cwd, None);
 }
 
 #[test]
