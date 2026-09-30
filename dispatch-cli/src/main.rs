@@ -284,10 +284,7 @@ fn rebuild(args: &[String]) -> Result<(), Error> {
 fn converge(args: &[String]) -> Result<(), Error> {
     let registry = parse_flag(args, "--registry")?;
     let body = serde_json::to_vec(&serde_json::json!({ "registry": registry }))?;
-    let (status, resp) =
-        call_timeout("POST", "/api/v1/converge", Some(&body), true, HEAVY_CALL_TIMEOUT)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    let v = call_json("POST", "/api/v1/converge", Some(&body), Some(HEAVY_CALL_TIMEOUT))?;
     let count = |k: &str| v.get(k).and_then(|n| n.as_u64()).unwrap_or(0);
     let dispatched = v
         .get("dispatched")
@@ -300,8 +297,7 @@ fn converge(args: &[String]) -> Result<(), Error> {
         count("buildable"),
         count("blocked"),
     );
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&v)
 }
 
 /// Evaluate one bootstrap rebuild round on demand: gate stage2 on
@@ -320,13 +316,9 @@ fn round(args: &[String]) -> Result<(), Error> {
         "stage1": stage1,
         "stage2": stage2,
     }))?;
-    let (status, resp) =
-        call_timeout("POST", "/api/v1/round", Some(&body), true, HEAVY_CALL_TIMEOUT)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    let v = call_json("POST", "/api/v1/round", Some(&body), Some(HEAVY_CALL_TIMEOUT))?;
     println!("round: {}", round_summary(&v));
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&v)
 }
 
 /// Resolve a registry's build closure against one stage repo's native
@@ -342,13 +334,9 @@ fn closed_check(args: &[String]) -> Result<(), Error> {
     if let Some(repo) = parse_flag(args, "--repo")? {
         path.push_str(&format!("&repo={}", enc(&repo)));
     }
-    let (status, resp) =
-        call_timeout("GET", &path, None, true, HEAVY_CALL_TIMEOUT)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    let v = call_json("GET", &path, None, Some(HEAVY_CALL_TIMEOUT))?;
     println!("{}", closed_check_line(&registry, &v));
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&v)
 }
 
 fn closed_check_line(registry: &str, v: &serde_json::Value) -> String {
@@ -400,19 +388,16 @@ fn parse_mode(args: &[String]) -> Result<BuildMode, Error> {
 /// stdout so the operator can grep for run_id and inspect the rest.
 fn post_job_submit(req: &JobSubmitRequest) -> Result<(), Error> {
     let body = serde_json::to_vec(req)?;
-    let (status, resp) = call("POST", "/api/v1/jobs", Some(&body), true)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    let v = call_json("POST", "/api/v1/jobs", Some(&body), None)?;
     let id = v.get("id").and_then(|s| s.as_str()).unwrap_or("?");
     println!("dispatched: run_id={id}");
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&v)
 }
 
 /// DELETE /api/v1/jobs/{id} cancels the run containing the job.
 fn cancel(args: &[String]) -> Result<(), Error> {
     let id = first_positional(args).ok_or_else(|| Error::Usage("cancel requires JOB_ID".into()))?;
-    let (status, resp) = call("DELETE", &format!("/api/v1/jobs/{}", enc(&id)), None, true)?;
+    let (status, resp) = call("DELETE", &format!("/api/v1/jobs/{}", enc(&id)), None, None)?;
     check_status(status, &resp)?;
     println!("cancelled: {id}");
     Ok(())
@@ -423,9 +408,7 @@ fn runs(_args: &[String]) -> Result<(), Error> {
     // it surfaces runs via the stage-repo passthrough and via jobs'
     // `run_id`. Until /api/v1/runs lands, derive the run set by
     // listing jobs and deduplicating run_id values.
-    let (status, resp) = call("GET", "/api/v1/jobs", None, true)?;
-    check_status(status, &resp)?;
-    let jobs: serde_json::Value = serde_json::from_slice(&resp)?;
+    let jobs = call_json("GET", "/api/v1/jobs", None, None)?;
     let mut seen = std::collections::BTreeSet::new();
     if let Some(arr) = jobs.as_array() {
         for j in arr {
@@ -459,9 +442,7 @@ fn jobs(args: &[String]) -> Result<(), Error> {
         path.push('?');
         path.push_str(&query.join("&"));
     }
-    let (status, resp) = call("GET", &path, None, true)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    let v = call_json("GET", &path, None, None)?;
     if let Some(arr) = v.as_array() {
         if arr.is_empty() {
             println!("(no jobs)");
@@ -487,11 +468,7 @@ fn job_line(j: &serde_json::Value) -> String {
 
 fn job(args: &[String]) -> Result<(), Error> {
     let id = first_positional(args).ok_or_else(|| Error::Usage("job requires JOB_ID".into()))?;
-    let (status, resp) = call("GET", &format!("/api/v1/jobs/{}", enc(&id)), None, true)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&call_json("GET", &format!("/api/v1/jobs/{}", enc(&id)), None, None)?)
 }
 
 /// Idle read timeout for non-`--follow` SSE consumers. Long enough
@@ -592,11 +569,7 @@ fn stream_sse(path: &str, follow: bool, mut emit: impl FnMut(&str)) -> Result<()
 }
 
 fn registries(_args: &[String]) -> Result<(), Error> {
-    let (status, resp) = call("GET", "/api/v1/registries", None, true)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&call_json("GET", "/api/v1/registries", None, None)?)
 }
 
 /// `layout show` (default) and `layout export` print GET /api/v1/layout;
@@ -604,13 +577,7 @@ fn registries(_args: &[String]) -> Result<(), Error> {
 fn layout(args: &[String]) -> Result<(), Error> {
     let sub = positional(args, 0).unwrap_or_else(|| "show".into());
     match sub.as_str() {
-        "show" | "export" => {
-            let (status, resp) = call("GET", "/api/v1/layout", None, true)?;
-            check_status(status, &resp)?;
-            let v: serde_json::Value = serde_json::from_slice(&resp)?;
-            println!("{}", serde_json::to_string_pretty(&v)?);
-            Ok(())
-        }
+        "show" | "export" => print_json(&call_json("GET", "/api/v1/layout", None, None)?),
         "set-repo" => layout_set_repo(args),
         "set-registry" => layout_set_registry(args),
         "add-repo" => layout_add_repo(args),
@@ -618,20 +585,8 @@ fn layout(args: &[String]) -> Result<(), Error> {
         "set-primary" => layout_set_primary(args),
         "rm-repo" => layout_delete(args, "repos"),
         "rm-registry" => layout_delete(args, "registries"),
-        "reload-trust" => {
-            let (status, resp) = call("POST", "/api/v1/layout/reload-trust", None, true)?;
-            check_status(status, &resp)?;
-            let v: serde_json::Value = serde_json::from_slice(&resp)?;
-            println!("{}", serde_json::to_string_pretty(&v)?);
-            Ok(())
-        }
-        "audit" => {
-            let (status, resp) = call("GET", "/api/v1/layout/audit", None, true)?;
-            check_status(status, &resp)?;
-            let v: serde_json::Value = serde_json::from_slice(&resp)?;
-            println!("{}", serde_json::to_string_pretty(&v)?);
-            Ok(())
-        }
+        "reload-trust" => print_json(&call_json("POST", "/api/v1/layout/reload-trust", None, None)?),
+        "audit" => print_json(&call_json("GET", "/api/v1/layout/audit", None, None)?),
         other => Err(Error::Usage(format!(
             "unknown layout subcommand '{other}' (expected show|export|audit|set-repo|set-registry|\
              add-repo|add-registry|set-primary|rm-repo|rm-registry|reload-trust)"
@@ -645,11 +600,7 @@ fn layout_delete(args: &[String], kind: &str) -> Result<(), Error> {
     let name = positional(args, 1).ok_or_else(|| {
         Error::Usage(format!("layout rm-{} NAME", if kind == "repos" { "repo" } else { "registry" }))
     })?;
-    let (status, resp) = call("DELETE", &format!("/api/v1/layout/{kind}/{}", enc(&name)), None, true)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&call_json("DELETE", &format!("/api/v1/layout/{kind}/{}", enc(&name)), None, None)?)
 }
 
 /// `layout add-repo NAME --root PATH --trust-root PATH [--realizes REG]
@@ -688,11 +639,7 @@ fn layout_add_repo(args: &[String]) -> Result<(), Error> {
         body.insert("primary".into(), true.into());
     }
     let payload = serde_json::to_vec(&serde_json::Value::Object(body))?;
-    let (status, resp) = call("POST", "/api/v1/layout/repos", Some(&payload), true)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&call_json("POST", "/api/v1/layout/repos", Some(&payload), None)?)
 }
 
 /// `layout add-registry NAME --git-url URL --local-path PATH [--consumes a,b]
@@ -716,22 +663,13 @@ fn layout_add_registry(args: &[String]) -> Result<(), Error> {
     body.insert("git_url".into(), git_url.into());
     body.insert("local_path".into(), local_path.into());
     if let Some(v) = parse_flag(args, "--consumes")? {
-        let list: Vec<serde_json::Value> = if v.is_empty() {
-            Vec::new()
-        } else {
-            v.split(',').map(|s| s.trim().into()).collect()
-        };
-        body.insert("consumes".into(), serde_json::Value::Array(list));
+        body.insert("consumes".into(), parse_consumes(&v));
     }
     if let Some(v) = parse_flag(args, "--mode")? {
         body.insert("default_mode".into(), v.into());
     }
     let payload = serde_json::to_vec(&serde_json::Value::Object(body))?;
-    let (status, resp) = call("POST", "/api/v1/layout/registries", Some(&payload), true)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&call_json("POST", "/api/v1/layout/registries", Some(&payload), None)?)
 }
 
 /// `layout set-primary REGISTRY REPO` -- atomically make REPO the sole
@@ -745,16 +683,8 @@ fn layout_set_primary(args: &[String]) -> Result<(), Error> {
     };
     let body = serde_json::json!({ "repo": repo });
     let payload = serde_json::to_vec(&body)?;
-    let (status, resp) = call(
-        "POST",
-        &format!("/api/v1/layout/registries/{}/primary", enc(&registry)),
-        Some(&payload),
-        true,
-    )?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    let path = format!("/api/v1/layout/registries/{}/primary", enc(&registry));
+    print_json(&call_json("POST", &path, Some(&payload), None)?)
 }
 
 /// `layout set-registry NAME [--consumes a,b] [--mode release|bootstrap]` --
@@ -770,12 +700,7 @@ fn layout_set_registry(args: &[String]) -> Result<(), Error> {
     })?;
     let mut patch = serde_json::Map::new();
     if let Some(v) = parse_flag(args, "--consumes")? {
-        let list: Vec<serde_json::Value> = if v.is_empty() {
-            Vec::new()
-        } else {
-            v.split(',').map(|s| s.trim().into()).collect()
-        };
-        patch.insert("consumes".into(), serde_json::Value::Array(list));
+        patch.insert("consumes".into(), parse_consumes(&v));
     }
     if let Some(v) = parse_flag(args, "--mode")? {
         patch.insert("default_mode".into(), v.into());
@@ -786,11 +711,7 @@ fn layout_set_registry(args: &[String]) -> Result<(), Error> {
         ));
     }
     let body = serde_json::to_vec(&serde_json::Value::Object(patch))?;
-    let (status, resp) = call("PATCH", &format!("/api/v1/layout/registries/{}", enc(&name)), Some(&body), true)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&call_json("PATCH", &format!("/api/v1/layout/registries/{}", enc(&name)), Some(&body), None)?)
 }
 
 /// `layout set-repo NAME [--primary BOOL] [--floor REPO] [--realizes REG]
@@ -841,73 +762,60 @@ fn layout_set_repo(args: &[String]) -> Result<(), Error> {
         ));
     }
     let body = serde_json::to_vec(&serde_json::Value::Object(patch))?;
-    let (status, resp) = call("PATCH", &format!("/api/v1/layout/repos/{}", enc(&name)), Some(&body), true)?;
-    check_status(status, &resp)?;
-    let v: serde_json::Value = serde_json::from_slice(&resp)?;
-    println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
+    print_json(&call_json("PATCH", &format!("/api/v1/layout/repos/{}", enc(&name)), Some(&body), None)?)
 }
 
-/// Buffered request against the daemon. Read timeouts and unclean
-/// EOF are hard errors -- a partial body is never presented as a
-/// successful response.
+/// Read timeout for endpoints whose server-side work can outlast the
+/// default: `closed-check`, `round` and `converge` resolve whole
+/// registry closures; the default timeout expires mid-work with EAGAIN.
+const HEAVY_CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Buffered, authenticated request. Read timeouts and unclean EOF are
+/// hard errors -- a partial body is never presented as a success.
 fn call(
     method: &str,
     path: &str,
     body: Option<&[u8]>,
-    need_auth: bool,
+    timeout: Option<Duration>,
 ) -> Result<(u16, Vec<u8>), Error> {
     let socket = resolve_socket()?;
-    let mut headers: Vec<(String, String)> = Vec::new();
-    if need_auth {
-        let tok = resolve_token()?;
-        headers.push(("authorization".into(), format!("Bearer {tok}")));
-    }
+    let auth = format!("Bearer {}", resolve_token()?);
+    let mut headers = vec![("authorization", auth.as_str())];
     if body.is_some() {
-        headers.push(("content-type".into(), "application/json".into()));
+        headers.push(("content-type", "application/json"));
     }
-    let header_refs: Vec<(&str, &str)> = headers
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    let resp = uds_http::Client::new(&socket).request(method, path, &header_refs, body)?;
+    let mut client = uds_http::Client::new(&socket);
+    if let Some(t) = timeout {
+        client = client.timeout(t);
+    }
+    let resp = client.request(method, path, &headers, body)?;
     Ok((resp.status, resp.body))
 }
 
-/// Read timeout for endpoints whose server-side work can outlast the
-/// default: `closed-check` re-reads a whole stage repo and resolves every
-/// recipe's closure; `round` re-reads two stage repos and diffs every
-/// target; `converge` resolves the full registry closure. The default
-/// timeout expires mid-work and the UDS read returns EAGAIN.
-const HEAVY_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
-
-/// `call` with a custom read timeout, for the heavy endpoints above.
-/// Mirrors `call`'s body handling so POSTs (`round`, `converge`) can use
-/// it, not just GETs (`closed-check`).
-fn call_timeout(
+/// `call`, then refuse a non-2xx and decode the JSON body.
+fn call_json(
     method: &str,
     path: &str,
     body: Option<&[u8]>,
-    need_auth: bool,
-    timeout: std::time::Duration,
-) -> Result<(u16, Vec<u8>), Error> {
-    let socket = resolve_socket()?;
-    let mut headers: Vec<(String, String)> = Vec::new();
-    if need_auth {
-        let tok = resolve_token()?;
-        headers.push(("authorization".into(), format!("Bearer {tok}")));
+    timeout: Option<Duration>,
+) -> Result<serde_json::Value, Error> {
+    let (status, resp) = call(method, path, body, timeout)?;
+    check_status(status, &resp)?;
+    Ok(serde_json::from_slice(&resp)?)
+}
+
+fn print_json(v: &serde_json::Value) -> Result<(), Error> {
+    println!("{}", serde_json::to_string_pretty(v)?);
+    Ok(())
+}
+
+/// `--consumes a,b` -> ["a", "b"]; "" clears the list.
+fn parse_consumes(v: &str) -> serde_json::Value {
+    if v.is_empty() {
+        serde_json::Value::Array(Vec::new())
+    } else {
+        v.split(',').map(|s| serde_json::Value::from(s.trim())).collect()
     }
-    if body.is_some() {
-        headers.push(("content-type".into(), "application/json".into()));
-    }
-    let header_refs: Vec<(&str, &str)> = headers
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    let resp = uds_http::Client::new(&socket)
-        .timeout(timeout)
-        .request(method, path, &header_refs, body)?;
-    Ok((resp.status, resp.body))
 }
 
 fn resolve_socket() -> Result<PathBuf, Error> {
@@ -1843,6 +1751,14 @@ mod tests {
             res.unwrap().is_err(),
             "a 2xx buffered re-fetch must not mask the SSE status error"
         );
+    }
+
+    #[test]
+    fn parse_consumes_splits_trims_and_clears() {
+        assert_eq!(parse_consumes(""), serde_json::json!([]));
+        assert_eq!(parse_consumes("a"), serde_json::json!(["a"]));
+        assert_eq!(parse_consumes(" a , b,"), serde_json::json!(["a", "b", ""]));
+        assert_eq!(parse_consumes(" "), serde_json::json!([""]));
     }
 
     #[test]
