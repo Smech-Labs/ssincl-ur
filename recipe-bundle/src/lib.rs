@@ -664,6 +664,26 @@ mod tests {
         assert_eq!(std::fs::read(dest.join("recipe.toml")).unwrap(), b"orig");
     }
 
+    // Changing this hex moves every recipe_bundle_sha256 already pinned in
+    // published provenance records; only a deliberate re-pin may do that.
+    #[test]
+    fn golden_address_pins_the_bundle_format() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        sample(d.path());
+        write(
+            d.path(),
+            "recipe.toml",
+            b"[recipe]\nname = \"g\"\nversion = \"1\"\nrelease = 1\n\n[[source]]\npath = \"source\"\n",
+        );
+        write(d.path(), "source/Makefile", b"all:\n");
+        let script = d.path().join("source/gen.sh");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("Makefile", d.path().join("source/GNUmakefile")).unwrap();
+        assert_eq!(address(d.path()).unwrap(), "6651fe4a72a512c4c832911e22860bdc5c26314af0679bf44a5079202b9abc32");
+    }
+
     #[test]
     fn link_stays_inside_rejects_escapes() {
         assert!(link_stays_inside(Path::new("source/link"), Path::new("Makefile")));
