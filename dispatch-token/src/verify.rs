@@ -150,20 +150,13 @@ impl PasetoVerifier {
 /// role `want`. See the module-level hierarchy.
 pub fn role_satisfies(have: Role, want: Role) -> bool {
     use Role::*;
-    match (have, want) {
-        (Admin, Admin)
-        | (Admin, Curator)
-        | (Admin, Submitter)
-        | (Admin, Operator)
-        | (Admin, Viewer) => true,
-        (Operator, Operator) | (Operator, Viewer) => true,
-        (Curator, Curator) | (Curator, Submitter) | (Curator, Viewer) => true,
-        (Submitter, Submitter) | (Submitter, Viewer) => true,
-        (Viewer, Viewer) => true,
-        (Signer, Signer) => true,
-        (Tester, Tester) => true,
-        _ => false,
-    }
+    have == want
+        || matches!(
+            (have, want),
+            (Admin, Curator | Submitter | Operator | Viewer)
+                | (Operator | Curator | Submitter, Viewer)
+                | (Curator, Submitter)
+        )
 }
 
 /// Authorize a verified claim set against a required role and optional
@@ -468,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn role_hierarchy_admin_satisfies_all_but_signer() {
+    fn role_hierarchy_admin_satisfies_all_but_signer_and_tester() {
         for want in [Role::Admin, Role::Curator, Role::Submitter, Role::Operator, Role::Viewer] {
             assert!(role_satisfies(Role::Admin, want), "admin !>= {want:?}");
         }
@@ -477,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn role_hierarchy_curator_satisfies_curator_and_viewer_only() {
+    fn role_hierarchy_curator_satisfies_curator_submitter_viewer() {
         assert!(role_satisfies(Role::Curator, Role::Curator));
         assert!(role_satisfies(Role::Curator, Role::Submitter));
         assert!(role_satisfies(Role::Curator, Role::Viewer));
