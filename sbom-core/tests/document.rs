@@ -47,29 +47,64 @@ fn a_document_renders_identically_every_time() {
     }
 }
 
-/// Collection order is the caller's -- a state walk, a resolved closure, a
-/// map iteration -- and none of it may reach the rendered bytes.
+fn five() -> Document {
+    let mut d = doc();
+    let mut acl = component("acl", "lib", "LGPL-2.1-or-later");
+    acl.depends_on = vec![2];
+    d.components.push(acl);
+    d.components.push(component("zstd", "bin", "BSD-3-Clause"));
+    d.components[0].depends_on = vec![2, 3];
+    d.components[4].depends_on = vec![3, 2, 0];
+    d
+}
+
+fn permuted(d: &Document, perm: &[usize]) -> Document {
+    let mut pos = vec![0; perm.len()];
+    for (new, &old) in perm.iter().enumerate() {
+        pos[old] = new;
+    }
+    let mut out = d.clone();
+    out.components = perm
+        .iter()
+        .map(|&old| {
+            let mut c = d.components[old].clone();
+            c.depends_on = c.depends_on.iter().rev().map(|&e| pos[e]).collect();
+            c
+        })
+        .collect();
+    out
+}
+
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![Vec::new()];
+    }
+    let mut out = Vec::new();
+    for p in permutations(n - 1) {
+        for i in 0..=p.len() {
+            let mut q = p.clone();
+            q.insert(i, n - 1);
+            out.push(q);
+        }
+    }
+    out
+}
+
+/// Collection order is the caller's and must not reach the rendered bytes.
 #[test]
 fn collection_order_does_not_reach_the_document() {
-    let mut reversed = doc();
-    reversed.components.reverse();
-    // The edge indices moved with the reversal, so fix them the way a caller
-    // would not have to: canonicalize is what makes this safe.
-    reversed = {
-        let mut d = doc();
-        d.components.rotate_left(1);
-        // Re-point the one edge at wherever zlib landed.
-        let zlib = d.components.iter().position(|c| c.name == "zlib").unwrap();
-        for c in &mut d.components {
-            if c.name == "openssl" {
-                c.depends_on = vec![zlib];
-            }
-        }
+    let mut base = five();
+    base.canonicalize();
+    let expected: Vec<String> =
+        [Format::Spdx, Format::CycloneDx].iter().map(|f| f.render(&base)).collect();
+    let perms = permutations(base.components.len());
+    assert_eq!(perms.len(), 120);
+    for perm in perms {
+        let mut d = permuted(&base, &perm);
         d.canonicalize();
-        d
-    };
-    for format in [Format::Spdx, Format::CycloneDx] {
-        assert_eq!(format.render(&doc()), format.render(&reversed), "{format:?}");
+        for (format, want) in [Format::Spdx, Format::CycloneDx].iter().zip(&expected) {
+            assert_eq!(&format.render(&d), want, "{format:?} {perm:?}");
+        }
     }
 }
 
