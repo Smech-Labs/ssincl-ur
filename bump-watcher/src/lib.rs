@@ -16,6 +16,8 @@
 //!
 //! First cut: report-only. No seeding, no daemon loop.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

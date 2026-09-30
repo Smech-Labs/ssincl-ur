@@ -390,16 +390,14 @@ mod tests {
         std::fs::create_dir_all(topology.parent().unwrap()).unwrap();
         std::fs::write(
             &topology,
-            format!(
-                "[[registries]]\nname = \"base\"\ngit_url = \"x\"\n\
-                 local_path = \"recipes/base\"\ndefault_mode = \"release\"\n\n\
-                 [[registries]]\nname = \"muted\"\ngit_url = \"x\"\n\
-                 local_path = \"recipes/muted\"\ndefault_mode = \"release\"\n\n\
-                 [[stage_repos]]\nname = \"bs\"\nroot = \"repo/Base\"\n\
-                 trust_root_path = \"x\"\nrealizes = \"base\"\nprimary = true\n\n\
-                 [[stage_repos]]\nname = \"ms\"\nroot = \"repo/Muted\"\n\
-                 trust_root_path = \"x\"\nrealizes = \"muted\"\nprimary = true\nwatch_bump = false\n",
-            ),
+            "[[registries]]\nname = \"base\"\ngit_url = \"x\"\n\
+             local_path = \"recipes/base\"\ndefault_mode = \"release\"\n\n\
+             [[registries]]\nname = \"muted\"\ngit_url = \"x\"\n\
+             local_path = \"recipes/muted\"\ndefault_mode = \"release\"\n\n\
+             [[stage_repos]]\nname = \"bs\"\nroot = \"repo/Base\"\n\
+             trust_root_path = \"x\"\nrealizes = \"base\"\nprimary = true\n\n\
+             [[stage_repos]]\nname = \"ms\"\nroot = \"repo/Muted\"\n\
+             trust_root_path = \"x\"\nrealizes = \"muted\"\nprimary = true\nwatch_bump = false\n",
         )
         .unwrap();
         let layout = Layout::under(root.path());
