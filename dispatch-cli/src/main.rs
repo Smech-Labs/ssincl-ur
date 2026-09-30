@@ -346,15 +346,19 @@ fn closed_check(args: &[String]) -> Result<(), Error> {
         call_timeout("GET", &path, None, true, HEAVY_CALL_TIMEOUT)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
-    let repo = v.get("repo").and_then(|x| x.as_str()).unwrap_or("?");
-    if v.get("closed").and_then(|x| x.as_bool()).unwrap_or(false) {
-        println!("closed-check: {registry} is CLOSED against {repo} (self-hosting)");
-    } else {
-        let n = v.get("escape_count").and_then(|x| x.as_u64()).unwrap_or(0);
-        println!("closed-check: {registry} NOT closed against {repo}: {n} escape(s)");
-    }
+    println!("{}", closed_check_line(&registry, &v));
     println!("{}", serde_json::to_string_pretty(&v)?);
     Ok(())
+}
+
+fn closed_check_line(registry: &str, v: &serde_json::Value) -> String {
+    let repo = v.get("repo").and_then(|x| x.as_str()).unwrap_or("?");
+    if v.get("closed").and_then(|x| x.as_bool()).unwrap_or(false) {
+        format!("closed-check: {registry} is CLOSED against {repo} (self-hosting)")
+    } else {
+        let n = v.get("escape_count").and_then(|x| x.as_u64()).unwrap_or(0);
+        format!("closed-check: {registry} NOT closed against {repo}: {n} escape(s)")
+    }
 }
 
 /// Render a one-line operator summary from the externally-tagged
@@ -528,17 +532,15 @@ fn events(args: &[String]) -> Result<(), Error> {
         path.push('?');
         path.push_str(&query.join("&"));
     }
-    stream_sse(&path, follow, |payload| {
-        // Each event is a JSON-encoded JobEvent. Pretty-print so
-        // operators can read state transitions at a glance.
-        match serde_json::from_str::<serde_json::Value>(payload) {
-            Ok(v) => match serde_json::to_string_pretty(&v) {
-                Ok(s) => println!("{s}"),
-                Err(_) => println!("{payload}"),
-            },
-            Err(_) => println!("{payload}"),
-        }
-    })
+    stream_sse(&path, follow, |payload| println!("{}", render_event(payload)))
+}
+
+/// Pretty-print a JSON JobEvent; anything else passes through verbatim.
+fn render_event(payload: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        .unwrap_or_else(|| payload.to_string())
 }
 
 /// Open an SSE stream against the daemon and call `emit` on each
@@ -1381,6 +1383,120 @@ mod tests {
     }
 
     #[test]
+    fn layout_add_repo_sends_every_optional_flag_under_its_wire_key() {
+        let seen = with_daemon_bodies(ok_responder(), || {
+            layout(&argv(&[
+                "add-repo", "R", "--root", "/r", "--trust-root", "/t.json", "--realizes", "reg",
+                "--floor", "F", "--kind", "seed", "--url", "http://u", "--primary",
+            ]))
+            .unwrap();
+        });
+        assert_eq!(
+            sent_json(&seen, "POST /api/v1/layout/repos"),
+            serde_json::json!({
+                "name": "R", "root": "/r", "trust_root_path": "/t.json", "realizes": "reg",
+                "buildroot_repo": "F", "kind": "seed", "url": "http://u", "primary": true,
+            })
+        );
+    }
+
+    #[test]
+    fn layout_add_repo_omits_absent_optional_flags() {
+        let seen = with_daemon_bodies(ok_responder(), || {
+            layout(&argv(&["add-repo", "R", "--root", "/r", "--trust-root", "/t.json"])).unwrap();
+        });
+        assert_eq!(
+            sent_json(&seen, "POST /api/v1/layout/repos"),
+            serde_json::json!({"name": "R", "root": "/r", "trust_root_path": "/t.json"})
+        );
+    }
+
+    #[test]
+    fn layout_set_repo_sends_every_flag_under_its_wire_key() {
+        let seen = with_daemon_bodies(ok_responder(), || {
+            layout(&argv(&[
+                "set-repo", "B", "--realizes", "reg", "--floor", "F", "--kind", "native",
+                "--primary", "false", "--watch-upstream", "yes", "--watch-cve", "no", "--watch-bump", "on",
+            ]))
+            .unwrap();
+        });
+        assert_eq!(
+            sent_json(&seen, "PATCH /api/v1/layout/repos/B"),
+            serde_json::json!({
+                "realizes": "reg", "buildroot_repo": "F", "kind": "native", "primary": false,
+                "watch_upstream": true, "watch_cve": false, "watch_bump": true,
+            })
+        );
+    }
+
+    #[test]
+    fn layout_set_repo_rejects_a_non_bool_primary() {
+        assert!(matches!(
+            layout(&argv(&["set-repo", "B", "--primary", "yes"])),
+            Err(Error::Usage(ref m)) if m.contains("true or false")
+        ));
+    }
+
+    #[test]
+    fn layout_set_registry_clears_consumes_and_sets_mode() {
+        let seen = with_daemon_bodies(ok_responder(), || {
+            layout(&argv(&["set-registry", "c", "--consumes", "", "--mode", "bootstrap"])).unwrap();
+        });
+        assert_eq!(
+            sent_json(&seen, "PATCH /api/v1/layout/registries/c"),
+            serde_json::json!({"consumes": [], "default_mode": "bootstrap"})
+        );
+    }
+
+    #[test]
+    fn layout_add_registry_trims_consumes_and_keeps_empty_entries() {
+        let seen = with_daemon_bodies(ok_responder(), || {
+            layout(&argv(&[
+                "add-registry", "x", "--git-url", "g", "--local-path", "/l", "--consumes", " a , b,",
+                "--mode", "release",
+            ]))
+            .unwrap();
+        });
+        assert_eq!(
+            sent_json(&seen, "POST /api/v1/layout/registries"),
+            serde_json::json!({
+                "name": "x", "git_url": "g", "local_path": "/l", "consumes": ["a", "b", ""],
+                "default_mode": "release",
+            })
+        );
+    }
+
+    #[test]
+    fn layout_set_primary_sends_the_repo() {
+        let seen = with_daemon_bodies(ok_responder(), || {
+            layout(&argv(&["set-primary", "reg", "R"])).unwrap();
+        });
+        assert_eq!(
+            sent_json(&seen, "POST /api/v1/layout/registries/reg/primary"),
+            serde_json::json!({"repo": "R"})
+        );
+    }
+
+    #[test]
+    fn converge_and_round_send_their_registry_and_defaults() {
+        let round_ok: Responder = Arc::new(|method: &str, url: &str| match (method, url) {
+            ("POST", "/api/v1/round") => (200, r#"{"FixedPoint":{"total":1}}"#.into()),
+            _ => ok_responder()(method, url),
+        });
+        let seen = with_daemon_bodies(round_ok, || {
+            converge(&argv(&[])).unwrap();
+            round(&argv(&[])).unwrap();
+        });
+        assert_eq!(sent_json(&seen, "POST /api/v1/converge"), serde_json::json!({"registry": null}));
+        assert_eq!(
+            sent_json(&seen, "POST /api/v1/round"),
+            serde_json::json!({
+                "registry": "bootstrap", "stage1": "bootstrap-stage1", "stage2": "bootstrap-stage2",
+            })
+        );
+    }
+
+    #[test]
     fn converge_posts_to_converge_endpoint() {
         let seen = with_daemon(ok_responder(), || {
             converge(&argv(&[])).unwrap();
@@ -1727,6 +1843,55 @@ mod tests {
             res.unwrap().is_err(),
             "a 2xx buffered re-fetch must not mask the SSE status error"
         );
+    }
+
+    #[test]
+    fn round_summary_marks_unrecognized_shapes() {
+        assert_eq!(round_summary(&serde_json::json!("FixedPoint")), "unrecognized outcome");
+        assert_eq!(round_summary(&serde_json::json!({})), "unrecognized outcome");
+        assert_eq!(round_summary(&serde_json::json!({"Weird": {}})), "unrecognized outcome 'Weird'");
+        assert_eq!(round_summary(&serde_json::json!({"FixedPoint": {}})), "fixed-point PASSED over 0 targets");
+    }
+
+    #[test]
+    fn closed_check_line_reports_escapes_and_missing_fields() {
+        let v = serde_json::json!({"repo": "s", "closed": false, "escape_count": 3});
+        assert_eq!(closed_check_line("r", &v), "closed-check: r NOT closed against s: 3 escape(s)");
+        let v = serde_json::json!({"repo": "s", "closed": true});
+        assert_eq!(closed_check_line("r", &v), "closed-check: r is CLOSED against s (self-hosting)");
+        assert_eq!(
+            closed_check_line("r", &serde_json::json!({})),
+            "closed-check: r NOT closed against ?: 0 escape(s)"
+        );
+    }
+
+    #[test]
+    fn render_event_pretty_prints_json_and_passes_other_text_through() {
+        assert_eq!(render_event(r#"{"a":1}"#), "{\n  \"a\": 1\n}");
+        assert_eq!(render_event("not json {"), "not json {");
+    }
+
+    #[test]
+    fn runs_dedupes_run_ids_and_tolerates_non_array_bodies() {
+        let jobs_body = |body: &'static str| -> Responder { Arc::new(move |_: &str, _: &str| (200, body.into())) };
+        with_daemon(jobs_body(r#"[{"run_id":"r1"},{"run_id":"r1"},{"id":"no-run"}]"#), || {
+            runs(&argv(&[])).unwrap();
+        });
+        with_daemon(jobs_body(r#"{"not":"an array"}"#), || {
+            runs(&argv(&[])).unwrap();
+            jobs(&argv(&[])).unwrap();
+        });
+        with_daemon(jobs_body(r#"[{"id":"j","recipe":"r","state":"s"}]"#), || {
+            jobs(&argv(&[])).unwrap();
+        });
+    }
+
+    #[test]
+    fn log_follow_asks_for_the_live_stream() {
+        let seen = with_daemon(ok_responder(), || {
+            log(&argv(&["job-9", "--follow"])).unwrap();
+        });
+        assert!(saw(&seen, "GET /api/v1/jobs/job-9/log?live=true"), "{seen:?}");
     }
 
     #[test]
