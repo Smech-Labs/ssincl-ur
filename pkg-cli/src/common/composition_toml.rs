@@ -38,6 +38,7 @@ pub enum Kind {
     Slice,
     Disk,
     Oci,
+    Wsl,
     Pkgtar,
     Fhs,
     Pins,
@@ -49,6 +50,7 @@ impl Kind {
             Kind::Slice => "slice",
             Kind::Disk => "disk",
             Kind::Oci => "oci",
+            Kind::Wsl => "wsl",
             Kind::Pkgtar => "pkgtar",
             Kind::Fhs => "fhs",
             Kind::Pins => "pins",
@@ -1188,8 +1190,18 @@ layer_strategy = "merged"
     }
 
     #[test]
+    fn a_wsl_descriptor_carrying_an_oci_table_is_refused() {
+        let err = parse(
+            "[composition]\nname = \"x\"\ntype = \"wsl\"\n[packages]\nneeded = [\"bash\"]\n\
+             [oci]\nlabels = { a = \"b\" }\n",
+        )
+        .expect_err("refuse");
+        assert!(format!("{err}").contains("[oci]"), "{err}");
+    }
+
+    #[test]
     fn every_type_in_the_spec_parses() {
-        for k in ["slice", "disk", "oci", "pkgtar", "fhs", "pins"] {
+        for k in ["slice", "disk", "oci", "wsl", "pkgtar", "fhs", "pins"] {
             let d = parse(&format!(
                 "[composition]\nname = \"x\"\ntype = \"{k}\"\n[packages]\nneeded = [\"bash\"]\n"
             ))

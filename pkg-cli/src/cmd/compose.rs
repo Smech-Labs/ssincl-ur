@@ -252,6 +252,26 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
 /// `[oci]` table reaches compose-oci instead of every knob being a built-in
 /// default. Same split as [`image_with_format`] for the disk backend.
 pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -> Result<(), Error> {
+    oci_shaped(ctx, args, spec, compose_oci::OciArtifact::ImageLayout)
+}
+
+/// A WSL distribution: the OCI merged layer as one gzip tar. No image spec,
+/// since WSL starts the tree itself.
+pub fn wsl(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
+    oci_shaped(
+        ctx,
+        args,
+        compose_oci::ImageSpec::default(),
+        compose_oci::OciArtifact::RootfsTarGz,
+    )
+}
+
+fn oci_shaped(
+    ctx: &Ctx,
+    args: ComposeOciArgs,
+    spec: compose_oci::ImageSpec,
+    artifact: compose_oci::OciArtifact,
+) -> Result<(), Error> {
     let Some(prep) = prepare(ctx, &args.inputs, &args.output)? else {
         return Ok(());
     };
@@ -269,6 +289,7 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
     let mut composer = compose_oci::open_at(&staging, &args.output, layout, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
     composer.spec = spec;
+    composer.artifact = artifact;
     let p = verbose::phase("materialize");
     let _out = compose_core::compose(
         composer,
@@ -279,10 +300,14 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
     p.done_with(args.output.display().to_string());
+    let (what, kind) = match artifact {
+        compose_oci::OciArtifact::ImageLayout => ("oci image", "oci"),
+        compose_oci::OciArtifact::RootfsTarGz => ("wsl rootfs", "wsl"),
+    };
     if !ctx.json {
-        println!("composed oci image: {}", args.output.display());
+        println!("composed {what}: {}", args.output.display());
     }
-    crate::cmd::sbom::emit_sidecars(ctx, &args.reports, "oci", &args.output, &sbom)?;
+    crate::cmd::sbom::emit_sidecars(ctx, &args.reports, kind, &args.output, &sbom)?;
     Ok(())
 }
 
@@ -748,6 +773,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
         Kind::Disk if doc.disk_or_default().format == "iso" => "iso",
         Kind::Disk => "qcow2",
         Kind::Oci => "oci",
+        Kind::Wsl => "wsl",
         Kind::Slice => "erofs",
         Kind::Fhs => "root",
         Kind::Pkgtar => "pkgtar",
@@ -862,6 +888,15 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 spec,
             )
         }
+        Kind::Wsl => wsl(
+            ctx,
+            crate::cli::ComposeOciArgs {
+                output,
+                inputs,
+                layout: crate::cli::OciLayout::Merged,
+                reports: args.reports.clone(),
+            },
+        ),
         Kind::Fhs => root(
             ctx,
             crate::cli::ComposeRootArgs {

@@ -59,3 +59,5 @@ trycmd = "0.15"
 # In-process HTTP server for the canonical-layout / http install
 # loop integration tests. Not in the runtime dep graph.
 tiny_http = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { workspace = true }
