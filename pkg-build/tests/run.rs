@@ -1086,15 +1086,7 @@ fn meson_reproducibility_gate_n_3() {
     expect_staged_hello(&a);
 }
 
-#[test]
-#[ignore = "skips automatically when /usr/bin/cargo absent; flip to non-ignored once a system cargo is the norm in CI"]
-fn cargo_build_install_pipeline() {
-    skip_unless_userns!();
-    if !require_bins(&["/usr/bin/cargo", "/usr/bin/sh"]) {
-        return;
-    }
-
-    let (_keep, source_tree, staging) = fresh_tree();
+fn cargo_hello_plan(source_tree: PathBuf) -> BuildPlan {
     std::fs::write(
         source_tree.join("Cargo.toml"),
         "[package]\n\
@@ -1107,14 +1099,16 @@ fn cargo_build_install_pipeline() {
          path = \"src/main.rs\"\n",
     )
     .unwrap();
-    std::fs::create_dir_all(source_tree.join("src")).unwrap();
     std::fs::write(
-        source_tree.join("src/main.rs"),
-        "fn main() {}\n",
+        source_tree.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"hello\"\nversion = \"0.0.0\"\n",
     )
     .unwrap();
-
-    let plan = BuildPlan {
+    std::fs::create_dir_all(source_tree.join("src")).unwrap();
+    std::fs::write(source_tree.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let remap = format!("--remap-path-prefix={}=.", source_tree.display());
+    let cargo_home = source_tree.join(".cargo-home").to_string_lossy().into_owned();
+    BuildPlan {
         source_tree,
         phases: vec![
             Phase::Build(
@@ -1133,12 +1127,23 @@ fn cargo_build_install_pipeline() {
         env: vec![
             ("SOURCE_DATE_EPOCH".into(), "1700000000".into()),
             ("CARGO_TARGET_DIR".into(), "target".into()),
+            ("CARGO_HOME".into(), cargo_home),
+            ("RUSTFLAGS".into(), remap),
         ],
         net: NetMode::None,
         sysroot: None,
         work_dir: None,
-    };
-    let out = match run(plan, &staging) {
+    }
+}
+
+#[test]
+fn cargo_build_install_pipeline() {
+    skip_unless_userns!();
+    if !require_bins(&["/usr/bin/cargo", "/usr/bin/rustc", "/usr/bin/sh"]) {
+        return;
+    }
+    let (_keep, source_tree, staging) = fresh_tree();
+    let out = match run(cargo_hello_plan(source_tree), &staging) {
         Ok(out) => out,
         Err(pkg_build::Error::PhaseFailed { phase, status, log }) => {
             panic!(
@@ -1149,6 +1154,24 @@ fn cargo_build_install_pipeline() {
         Err(e) => panic!("unexpected error: {e:?}"),
     };
     expect_staged_hello(&out);
+}
+
+#[test]
+fn cargo_reproducibility_gate_n_3() {
+    skip_unless_userns!();
+    if !require_bins(&["/usr/bin/cargo", "/usr/bin/rustc", "/usr/bin/sh"]) {
+        return;
+    }
+    let run_once = || {
+        let (keep, source_tree, staging) = fresh_tree();
+        let out = run(cargo_hello_plan(source_tree), &staging)
+            .unwrap_or_else(|e| panic!("cargo repro run failed: {e:?}"));
+        drop(keep);
+        out
+    };
+    let hashes: Vec<[u8; 32]> = (0..3).map(|_| run_once().files_hash()).collect();
+    assert_eq!(hashes[0], hashes[1], "files_hash drift between runs 1 and 2");
+    assert_eq!(hashes[1], hashes[2], "files_hash drift between runs 2 and 3");
 }
 
 /// Regression gate for the `libxcrypt/static` reproducibility failure
