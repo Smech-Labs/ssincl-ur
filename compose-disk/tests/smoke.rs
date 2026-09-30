@@ -50,6 +50,32 @@ fn write_image_is_unimplemented_in_scaffold() {
     assert!(matches!(r, Err(Error::Unimplemented(_))));
 }
 
+/// The steps of an assembly clear fixed names in their work directory, so it
+/// is the composer's own and never the directory the staging tree sits in.
+#[test]
+fn assembly_leaves_the_staging_parent_alone_and_removes_its_work_dir() {
+    let t = tempfile::tempdir().unwrap();
+    let staging = t.path().join("disk.staging");
+    std::fs::create_dir(&staging).unwrap();
+    let names = ["EFI", "loader", "boot-stash", "iso-tree", "efi-root"];
+    for n in names {
+        std::fs::create_dir_all(t.path().join(n).join("keep")).unwrap();
+    }
+    let repo = RepoIndex::new();
+    let spec = DiskImageSpec {
+        size: DiskSize::Bytes(1024 * 1024 * 1024),
+        ..DiskImageSpec::default()
+    };
+    let _ = compose_disk::write_image(
+        &t.path().join("disk.qcow2"),
+        open(spec, &staging, &repo, &NoStore),
+    );
+    for n in names {
+        assert!(t.path().join(n).join("keep").is_dir(), "{n} was touched");
+    }
+    assert!(!t.path().join("disk.staging.work").exists());
+}
+
 /// A cmdline that cannot mount the root it is composed beside is refused by
 /// prepare(), which is what write_files calls before it extracts anything --
 /// so the refusal costs neither the download nor, on a device, the partition

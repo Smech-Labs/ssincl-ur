@@ -886,7 +886,8 @@ pub(crate) fn esp_mkdir_pinned(
     dirs: &[&str],
 ) -> Result<(), Error> {
     let spec = esp_spec(image, layout);
-    std::fs::create_dir_all(work).map_err(|e| Error::io(work, e))?;
+    let work = work.join("esp-mkdir");
+    std::fs::create_dir_all(&work).map_err(|e| Error::io(&work, e))?;
     for d in dirs {
         let d = d.trim_start_matches('/');
         let (parent, name) = d.rsplit_once('/').unwrap_or(("", d));
@@ -1849,6 +1850,16 @@ mod tests {
             esp_spec(Path::new("/tmp/d.raw"), &l),
             format!("/tmp/d.raw@@{}", ALIGN)
         );
+    }
+
+    #[test]
+    fn esp_mkdir_pinned_never_touches_a_same_named_directory_in_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = dir.path().join("EFI/keep");
+        std::fs::create_dir_all(&keep).unwrap();
+        let l = GptLayout::new(64 * ALIGN, 16 * ALIGN).unwrap();
+        let _ = esp_mkdir_pinned(&dir.path().join("absent.raw"), &l, dir.path(), &["/EFI"]);
+        assert!(keep.is_dir());
     }
 
     #[test]

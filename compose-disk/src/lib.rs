@@ -424,15 +424,18 @@ impl DiskImageComposer<'_, '_> {
     fn assemble(&self) -> Result<PathBuf, Error> {
         self.check_seed()?;
         self.check_medium()?;
-        // Beside the staging tree, not beside the output: for a file target
-        // those are the same directory, and for a device target the output's
-        // parent is /dev, which is not somewhere an intermediate belongs.
-        let work = self
-            .staging_dir
-            .parent()
-            .unwrap_or(Path::new("."))
-            .to_path_buf();
+        // Its own directory beside the staging tree: the staging tree's parent
+        // is the caller's output directory or a shared /var/tmp, and the steps
+        // below clear fixed names in their work directory.
+        let work = sibling(&self.staging_dir, "work");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).map_err(|e| Error::io(&work, e))?;
+        let built = self.assemble_in(&work);
+        let _ = std::fs::remove_dir_all(&work);
+        built
+    }
 
+    fn assemble_in(&self, work: &Path) -> Result<PathBuf, Error> {
         // The initramfs goes in before the guest facts, because boot-manager's
         // template copies it and boot-manager runs during seeding.
         if !self.root.is_writable() {
@@ -446,7 +449,7 @@ impl DiskImageComposer<'_, '_> {
         if let Some(guest) = &self.guest {
             guest::apply(&self.staging_dir, guest)?;
             if guest.seed_boot_entries {
-                guest::seed_boot_entries(&self.staging_dir, &work, guest)?;
+                guest::seed_boot_entries(&self.staging_dir, work, guest)?;
                 if !self.root.is_writable() {
                     assemble::attach_initrd(
                         &self.staging_dir.join("boot"),
@@ -460,7 +463,7 @@ impl DiskImageComposer<'_, '_> {
             iso::assemble_iso(&IsoImage {
                 out: &self.output,
                 staging: &self.staging_dir,
-                work: &work,
+                work,
                 firmware: self.firmware,
                 label: &self.root_label,
                 esp_label: &self.esp_label,
@@ -477,7 +480,7 @@ impl DiskImageComposer<'_, '_> {
                     raw: &self.output,
                     layout: &layout,
                     staging: &self.staging_dir,
-                    work: &work,
+                    work,
                     bootloader: self.bootloader,
                     esp_label: &self.esp_label,
                     root_label: &self.root_label,
@@ -491,7 +494,7 @@ impl DiskImageComposer<'_, '_> {
             _ => assemble::assemble_live_raw(&assemble::LiveImage {
                 raw: &self.output,
                 staging: &self.staging_dir,
-                work: &work,
+                work,
                 bootloader: self.bootloader,
                 size: self.total_size()?,
                 esp_bytes: self.esp_bytes,
