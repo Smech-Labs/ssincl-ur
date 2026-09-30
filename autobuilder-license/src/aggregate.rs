@@ -34,8 +34,24 @@ where
     if distinct.len() == 1 {
         return SpdxExpression::parse(distinct.iter().next().unwrap());
     }
-    let joined = distinct.iter().copied().collect::<Vec<_>>().join(" AND ");
+    let joined = distinct
+        .iter()
+        .map(|e| if has_top_level_or(e) { format!("({e})") } else { e.to_string() })
+        .collect::<Vec<_>>()
+        .join(" AND ");
     SpdxExpression::parse(&joined)
+}
+
+fn has_top_level_or(expr: &str) -> bool {
+    let mut depth = 0i32;
+    for w in expr.split_whitespace() {
+        depth += w.matches('(').count() as i32;
+        if depth == 0 && w.eq_ignore_ascii_case("OR") {
+            return true;
+        }
+        depth -= w.matches(')').count() as i32;
+    }
+    false
 }
 
 /// Surface known-conflict pairs in a per-file expression stream.
@@ -143,6 +159,32 @@ mod tests {
         let bsd = expr("BSD-3-Clause");
         let got = aggregate_spdx([&mit, &apache, &bsd]).unwrap();
         assert_eq!(got.as_str(), "Apache-2.0 AND BSD-3-Clause AND MIT");
+    }
+
+    #[test]
+    fn or_compound_is_parenthesized_inside_the_and_chain() {
+        let dual = expr("MIT OR Apache-2.0");
+        let gpl = expr("GPL-2.0-only");
+        let got = aggregate_spdx([&dual, &gpl]).unwrap();
+        assert_eq!(got.as_str(), "GPL-2.0-only AND (MIT OR Apache-2.0)");
+    }
+
+    #[test]
+    fn single_or_compound_passes_through_unwrapped() {
+        let dual = expr("MIT OR Apache-2.0");
+        assert_eq!(aggregate_spdx([&dual]).unwrap().as_str(), "MIT OR Apache-2.0");
+    }
+
+    #[test]
+    fn already_grouped_or_is_not_wrapped_again() {
+        let grouped = expr("(MIT OR Apache-2.0) AND Zlib");
+        let pre = expr("(BSD-2-Clause OR ISC)");
+        let gpl = expr("GPL-2.0-only");
+        let got = aggregate_spdx([&grouped, &pre, &gpl]).unwrap();
+        assert_eq!(
+            got.as_str(),
+            "(BSD-2-Clause OR ISC) AND (MIT OR Apache-2.0) AND Zlib AND GPL-2.0-only"
+        );
     }
 
     #[test]
