@@ -99,10 +99,10 @@ fn append<W: Write>(
     header.set_mtime(0);
     header.set_uid(0);
     header.set_gid(0);
-    header.set_username("").ok();
-    header.set_groupname("").ok();
-    header.set_device_major(0).ok();
-    header.set_device_minor(0).ok();
+    header.set_username("").map_err(|e| Error::io(rel, e))?;
+    header.set_groupname("").map_err(|e| Error::io(rel, e))?;
+    header.set_device_major(0).map_err(|e| Error::io(rel, e))?;
+    header.set_device_minor(0).map_err(|e| Error::io(rel, e))?;
 
     match staged {
         Staged::Dir { mode } => {

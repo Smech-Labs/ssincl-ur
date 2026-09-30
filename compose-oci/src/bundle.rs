@@ -70,17 +70,42 @@ pub fn unpack(
     }
     let rootfs = bundle.join("rootfs");
     std::fs::create_dir_all(&rootfs).map_err(|e| Error::io(&rootfs, e))?;
-    let file = std::fs::File::open(&layer).map_err(|e| Error::io(&layer, e))?;
-    let mut archive = tar::Archive::new(std::io::BufReader::new(file));
-    archive.set_preserve_permissions(true);
-    archive.set_overwrite(true);
-    archive.unpack(&rootfs).map_err(|e| Error::io(&rootfs, e))?;
+    extract(&layer, &rootfs)?;
 
     let config = runtime_config(spec)?;
     let dest = bundle.join("config.json");
     let bytes = serde_json::to_vec_pretty(&config).map_err(|e| Error::json("runtime config", e))?;
     std::fs::write(&dest, &bytes).map_err(|e| Error::io(&dest, e))?;
     Ok(bundle.to_path_buf())
+}
+
+/// `tar::Archive::unpack`, entry by entry so a failure names the entry.
+fn extract(layer: &Path, rootfs: &Path) -> Result<(), Error> {
+    let file = std::fs::File::open(layer).map_err(|e| Error::io(layer, e))?;
+    let mut archive = tar::Archive::new(std::io::BufReader::new(file));
+    archive.set_preserve_permissions(true);
+    archive.set_overwrite(true);
+    let rootfs = &rootfs.canonicalize().map_err(|e| Error::io(rootfs, e))?;
+    let mut directories = Vec::new();
+    for entry in archive.entries().map_err(|e| Error::io(layer, e))? {
+        let mut entry = entry.map_err(|e| Error::io(layer, e))?;
+        if entry.header().entry_type() == tar::EntryType::Directory {
+            directories.push(entry);
+        } else {
+            unpack_entry(&mut entry, rootfs)?;
+        }
+    }
+    // Deepest first, as tar does, so a read-only parent is applied last.
+    directories.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
+    for mut dir in directories {
+        unpack_entry(&mut dir, rootfs)?;
+    }
+    Ok(())
+}
+
+fn unpack_entry<R: std::io::Read>(entry: &mut tar::Entry<'_, R>, rootfs: &Path) -> Result<(), Error> {
+    let at = rootfs.join(String::from_utf8_lossy(&entry.path_bytes()).as_ref());
+    entry.unpack_in(rootfs).map(|_| ()).map_err(|e| Error::io(at, e))
 }
 
 fn runtime_config(spec: &BundleSpec) -> Result<RuntimeSpec, Error> {

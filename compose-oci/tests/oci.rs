@@ -630,3 +630,66 @@ fn read_layer_digest_errors_without_an_index() {
         "got {err}"
     );
 }
+
+/// An image layout around a hand-built layer, blob named by its real digest.
+fn layout_with_layer(root: &Path, layer: &[u8]) -> (std::path::PathBuf, String) {
+    let ldigest = format!("sha256:{}", sha256_hex(layer));
+    let manifest = serde_json::json!({"layers": [{"digest": ldigest}]}).to_string();
+    let layout = layout_with_manifest(root, manifest.as_bytes());
+    std::fs::write(blob(&layout, &ldigest), layer).unwrap();
+    (layout, ldigest)
+}
+
+fn tar_of(entries: &[(&str, tar::EntryType, &[u8], &str)]) -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    for (name, kind, data, link) in entries {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(*kind);
+        h.set_mode(0o644);
+        h.set_size(data.len() as u64);
+        if !link.is_empty() {
+            h.set_link_name(link).unwrap();
+        }
+        let raw = &mut h.as_old_mut().name;
+        raw[..name.len()].copy_from_slice(name.as_bytes());
+        h.set_cksum();
+        b.append(&h, *data).unwrap();
+    }
+    b.into_inner().unwrap()
+}
+
+fn unpack_layer(root: &Path, layer: &[u8]) -> Result<std::path::PathBuf, compose_oci::Error> {
+    let (layout, digest) = layout_with_layer(root, layer);
+    compose_oci::bundle::unpack(
+        &layout,
+        &digest,
+        &root.join("bundle"),
+        &compose_oci::bundle::BundleSpec::default(),
+    )
+}
+
+#[test]
+fn an_unpack_failure_names_the_entry_it_failed_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_of(&[
+        ("etc", tar::EntryType::Regular, b"x", ""),
+        ("etc/passwd", tar::EntryType::Regular, b"root", ""),
+    ]);
+    let err = unpack_layer(tmp.path(), &layer).unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::Io { ref path, .. } if path.ends_with("rootfs/etc/passwd")),
+        "got {err}"
+    );
+}
+
+#[test]
+fn a_truncated_layer_fails_to_unpack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut layer = tar_of(&[("usr/big", tar::EntryType::Regular, &[7u8; 4096], "")]);
+    layer.truncate(512 + 100);
+    let err = unpack_layer(tmp.path(), &layer).unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::Io { ref path, .. } if path.ends_with("rootfs/usr/big")),
+        "got {err}"
+    );
+}
