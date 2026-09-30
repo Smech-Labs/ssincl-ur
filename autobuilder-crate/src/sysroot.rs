@@ -153,7 +153,12 @@ fn rlib_carries_objects(path: &Path) -> bool {
     // 10B size, 2B terminator.
     let mut header = [0u8; 60];
     let mut long_names = Vec::new();
-    while f.read_exact(&mut header).is_ok() {
+    loop {
+        match read_full(&mut f, &mut header) {
+            Some(0) => break,
+            Some(60) => {}
+            _ => return true,
+        }
         let raw = String::from_utf8_lossy(&header[0..16])
             .trim_end()
             .to_string();
@@ -171,9 +176,10 @@ fn rlib_carries_objects(path: &Path) -> bool {
         // rlib -- which is how eefa36ff's member scan came to pass its
         // short-name tests and still decide nothing in a live sysroot.
         if raw == "//" {
-            long_names.resize(size as usize, 0u8);
-            if f.read_exact(&mut long_names).is_err() {
-                return true;
+            long_names.clear();
+            match f.by_ref().take(size).read_to_end(&mut long_names) {
+                Ok(n) if n as u64 == size => {}
+                _ => return true,
             }
             if size % 2 == 1 && f.read_exact(&mut [0u8; 1]).is_err() {
                 return true;
@@ -181,7 +187,8 @@ fn rlib_carries_objects(path: &Path) -> bool {
             continue;
         }
         let name = match raw.strip_prefix('/').and_then(|r| r.parse::<usize>().ok()) {
-            Some(off) => String::from_utf8_lossy(&long_names[off.min(long_names.len())..])
+            Some(off) if off >= long_names.len() => return true,
+            Some(off) => String::from_utf8_lossy(&long_names[off..])
                 .split(['/', '\n'])
                 .next()
                 .unwrap_or("")
@@ -191,11 +198,26 @@ fn rlib_carries_objects(path: &Path) -> bool {
         if name.ends_with(".o") {
             return true;
         }
-        if std::io::copy(&mut f.by_ref().take(skip), &mut std::io::sink()).is_err() {
-            return true;
+        match std::io::copy(&mut f.by_ref().take(skip), &mut std::io::sink()) {
+            Ok(n) if n >= size => {}
+            _ => return true,
         }
     }
     false
+}
+
+// Bytes read before EOF, or None on an I/O error.
+fn read_full(f: &mut impl std::io::Read, buf: &mut [u8]) -> Option<usize> {
+    let mut got = 0;
+    while got < buf.len() {
+        match f.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    Some(got)
 }
 
 #[cfg(test)]
@@ -419,6 +441,63 @@ mod tests {
             seen.push(scan_staged_deps(td.path())["serde"].token.clone());
         }
         assert_eq!(seen[0], seen[1]);
+    }
+
+    #[test]
+    fn stub_without_objects_carries_none() {
+        assert!(!rlib_carries_objects_of(&ar_with_members(&[("lib.rmeta", b"stub")])));
+        assert!(!rlib_carries_objects_of(&ar_with_long_named_members(&[(
+            "a-very-long-member-name.rmeta",
+            b"stub"
+        )])));
+        assert!(!rlib_carries_objects_of(b"!<arch>\n"));
+        assert!(rlib_carries_objects_of(b"not an archive"));
+        assert!(rlib_carries_objects(Path::new("/no/such/file.rlib")));
+    }
+
+    fn raw_header(name: &str, size: &str) -> String {
+        format!("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", name, 0, 0, 0, 100644, size)
+    }
+
+    #[test]
+    fn oversize_long_name_table_is_linkable_without_allocating() {
+        let mut ar = b"!<arch>\n".to_vec();
+        ar.extend_from_slice(raw_header("//", "9999999999").as_bytes());
+        ar.extend_from_slice(b"short");
+        assert!(rlib_carries_objects_of(&ar));
+    }
+
+    #[test]
+    fn malformed_archives_are_linkable() {
+        let mut truncated = ar_with_members(&[("lib.rmeta", b"stub")]);
+        truncated.extend_from_slice(&raw_header("lib.rmeta/", "4").as_bytes()[..30]);
+        assert!(rlib_carries_objects_of(&truncated));
+
+        let mut bad_size = b"!<arch>\n".to_vec();
+        bad_size.extend_from_slice(raw_header("lib.rmeta/", "12x").as_bytes());
+        assert!(rlib_carries_objects_of(&bad_size));
+
+        let mut short_body = b"!<arch>\n".to_vec();
+        short_body.extend_from_slice(raw_header("lib.rmeta/", "100").as_bytes());
+        short_body.extend_from_slice(b"stub");
+        assert!(rlib_carries_objects_of(&short_body));
+
+        let mut bad_offset = ar_with_long_named_members(&[("lib.rmeta", b"stub")]);
+        bad_offset.extend_from_slice(raw_header("/999999", "4").as_bytes());
+        bad_offset.extend_from_slice(b"stub");
+        assert!(rlib_carries_objects_of(&bad_offset));
+    }
+
+    #[test]
+    fn rustlib_dirs_are_exact() {
+        assert_eq!(
+            rustlib_lib_dir(Path::new("/stage"), "x86_64-unknown-linux-gnu"),
+            PathBuf::from("/stage/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib")
+        );
+        assert_eq!(
+            insandbox_rustlib_lib_dir("x86_64-unknown-linux-gnu"),
+            "/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib"
+        );
     }
 
     #[test]
