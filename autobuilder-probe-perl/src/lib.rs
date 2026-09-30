@@ -19,18 +19,7 @@ impl Probe for PerlProbe {
         "perl"
     }
 
-    /// A CPAN distribution's configure step is its own program: running
-    /// `Makefile.PL` is what writes the Makefile the build phase then runs.
-    /// The marker is that script, nothing else -- a dist ships no other
-    /// stable top-level file (`META.json`, `MANIFEST` and `t/` are all
-    /// optional in practice).
-    ///
-    /// Module::Build's `Build.PL` is deliberately NOT a marker. It is a
-    /// different generator with a different phase set (`./Build`, not
-    /// `make`), and the dists that ship both also ship a Makefile.PL that
-    /// works, so accepting only the MakeMaker marker never loses one. A
-    /// Build.PL-only dist gets no probe and the documented hard error,
-    /// which is the signal to add the second probe rather than to guess.
+    // Build.PL (Module::Build) is deliberately not a marker: different phase set, and dists shipping it also ship a working Makefile.PL.
     fn applies(&self, source_tree: &Path) -> bool {
         source_tree.join("Makefile.PL").is_file()
     }
