@@ -71,5 +71,19 @@ fn install_phase_invokes_go_install_with_trimpath_and_vendor() {
 fn plan_is_deterministic() {
     let a = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let b = probe().build_plan(&PathBuf::from("/src/foo"), &env());
-    assert_eq!(a.env, b.env);
+    assert_eq!(format!("{a:?}"), format!("{b:?}"));
+}
+
+#[test]
+fn plan_source_tree_follows_input() {
+    for src in ["/src/foo", "/src/other bar"] {
+        let p = probe().build_plan(&PathBuf::from(src), &env());
+        assert_eq!(p.source_tree, PathBuf::from(src));
+        let cmd = match &p.phases[0] {
+            Phase::Install(c) => c,
+            _ => unreachable!(),
+        };
+        assert_eq!(cmd.cwd, None);
+        assert_eq!(cmd.args.last().map(String::as_str), Some("./..."));
+    }
 }
