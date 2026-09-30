@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +36,7 @@ pub fn scan(proc_dir: &Path) -> io::Result<Vec<ProcEntry>> {
 }
 
 fn read_one(pid_dir: &Path, pid: i32) -> Option<ProcEntry> {
-    let maps = fs::read_to_string(pid_dir.join("maps")).ok()?;
+    let maps = fs::read(pid_dir.join("maps")).ok()?;
     let command = read_command(pid_dir);
     let mapped_paths = parse_maps(&maps);
     Some(ProcEntry { pid, command, mapped_paths })
@@ -51,16 +53,11 @@ fn read_command(pid_dir: &Path) -> String {
     String::new()
 }
 
-fn parse_maps(text: &str) -> Vec<PathBuf> {
-    // format: addr perms offset dev inode  pathname
-    // example: 7f0c2cf6e000-7f0c2cf73000 r--p 00000000 fd:00 1234  /usr/lib/libfoo.so.1
+fn parse_maps(text: &[u8]) -> Vec<PathBuf> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for line in text.lines() {
+    for line in text.split(|b| *b == b'\n') {
         if let Some(path) = parse_line(line) {
-            // A busy process maps the same library dozens of times, one line
-            // per segment; a linear rescan of the kept list per line makes
-            // this quadratic in a maps file that runs to thousands of lines.
             if seen.insert(path.clone()) {
                 out.push(path);
             }
@@ -69,26 +66,25 @@ fn parse_maps(text: &str) -> Vec<PathBuf> {
     out
 }
 
-fn parse_line(line: &str) -> Option<PathBuf> {
-    let mut iter = line.split_whitespace();
-    iter.nth(4)?; // addr range, perms, offset, dev, inode
-    let rest = iter.collect::<Vec<&str>>().join(" ");
-    if rest.is_empty() {
+fn skip_field(line: &[u8]) -> Option<&[u8]> {
+    let start = line.iter().position(|b| *b != b' ')?;
+    let rest = &line[start..];
+    let end = rest.iter().position(|b| *b == b' ').unwrap_or(rest.len());
+    Some(&rest[end..])
+}
+
+fn parse_line(line: &[u8]) -> Option<PathBuf> {
+    // addr, perms, offset, dev, inode; the path after them is raw bytes, kept verbatim
+    let mut rest = line;
+    for _ in 0..5 {
+        rest = skip_field(rest)?;
+    }
+    let start = rest.iter().position(|b| *b != b' ')?;
+    let rest = &rest[start..];
+    if rest.starts_with(b"[") || rest.starts_with(b"anon_inode:") {
         return None;
     }
-    if rest.starts_with('[') {
-        return None;
-    }
-    if rest.starts_with("anon_inode:") {
-        return None;
-    }
-    // The Linux kernel appends " (deleted)" to a mapping whose backing
-    // file has been unlinked or replaced -- precisely the case
-    // check_removable's process_blocker and needs_restart exist to
-    // surface (an upgrade replaces a library while a process still
-    // has the old inode mapped). Strip the suffix here so that
-    // downstream set-membership checks against clean manifest paths
-    // still match.
-    let path = rest.strip_suffix(" (deleted)").unwrap_or(&rest);
-    Some(PathBuf::from(path))
+    // the kernel suffixes replaced/unlinked mappings; manifest paths are clean
+    let path = rest.strip_suffix(b" (deleted)").unwrap_or(rest);
+    Some(PathBuf::from(OsStr::from_bytes(path)))
 }

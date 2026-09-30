@@ -3,7 +3,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use common::{manifest, regular, write_proc_pid, write_proc_pid_deleted};
+use common::{manifest, regular, write_proc_pid, write_proc_pid_deleted, write_proc_pid_raw_maps};
 use pkg_gc::Scanner;
 use pkg_state::{PackageId, State};
 use tempfile::tempdir;
@@ -173,4 +173,19 @@ fn empty_transaction_means_no_restart() {
     let txn = state.begin_transaction().unwrap();
     let scanner = Scanner::new("/", proc_dir.path());
     assert!(scanner.needs_restart(&txn).is_empty());
+}
+
+#[test]
+fn a_non_utf8_mapping_does_not_hide_a_stale_process() {
+    let proc_dir = tempdir().unwrap();
+    let maps = b"7f00-7f01 r--p 00000000 fd:00 11     /home/u/x\xff\n\
+7f01-7f02 r-xp 00000000 fd:00 12     /usr/lib/libssl.so.3\n";
+    write_proc_pid_raw_maps(proc_dir.path(), 88, "indexer", maps);
+
+    let scanner = Scanner::new("/", proc_dir.path());
+    let updated: BTreeSet<PathBuf> = [PathBuf::from("/usr/lib/libssl.so.3")].into_iter().collect();
+    let restart = scanner.needs_restart_for_paths(&updated);
+    assert_eq!(restart.len(), 1);
+    assert_eq!(restart[0].pid, 88);
+    assert_eq!(restart[0].stale_mappings, vec![PathBuf::from("/usr/lib/libssl.so.3")]);
 }

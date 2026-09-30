@@ -1,6 +1,8 @@
 mod common;
 
-use common::{write_proc_pid, write_proc_pid_deleted};
+use common::{write_proc_pid, write_proc_pid_deleted, write_proc_pid_raw_maps};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use tempfile::tempdir;
 
@@ -117,4 +119,41 @@ fn deleted_suffix_is_stripped_from_mapped_paths() {
             "suffix leaked through into PathBuf: {p:?}"
         );
     }
+}
+
+#[test]
+fn non_utf8_mapping_does_not_hide_the_process() {
+    let dir = tempdir().unwrap();
+    let proc_dir = dir.path().join("proc");
+    let maps = b"7f00-7f01 r--p 00000000 fd:00 11     /home/u/x\xff\n\
+7f01-7f02 r-xp 00000000 fd:00 12     /usr/lib/libssl.so.3\n";
+    write_proc_pid_raw_maps(&proc_dir, 88, "indexer", maps);
+
+    let entries = pkg_gc::proc_maps::scan(&proc_dir).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].mapped_paths,
+        vec![
+            PathBuf::from(OsStr::from_bytes(b"/home/u/x\xff")),
+            PathBuf::from("/usr/lib/libssl.so.3"),
+        ]
+    );
+}
+
+#[test]
+fn whitespace_in_paths_round_trips_exactly() {
+    let dir = tempdir().unwrap();
+    let proc_dir = dir.path().join("proc");
+    let paths = ["/opt/a  b/lib.so", "/opt/tab\there.so", "/opt/trailing.so ", "/opt/x\r"];
+    let mut maps = String::new();
+    for (i, p) in paths.iter().enumerate() {
+        maps.push_str(&format!("7f0{i}-7f1{i} r-xp 00000000 fd:00 {i}     {p}\n"));
+    }
+    maps.push_str("7f20-7f21 r-xp 00000000 fd:00 9     /opt/d  d.so (deleted)\n");
+    write_proc_pid_raw_maps(&proc_dir, 9, "x", maps.as_bytes());
+
+    let entries = pkg_gc::proc_maps::scan(&proc_dir).unwrap();
+    let mut want: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    want.push(PathBuf::from("/opt/d  d.so"));
+    assert_eq!(entries[0].mapped_paths, want);
 }

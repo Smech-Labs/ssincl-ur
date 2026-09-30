@@ -137,6 +137,13 @@ fn write_pid_maps(
     fs::write(dir.join("maps"), maps).unwrap();
 }
 
+pub fn write_proc_pid_raw_maps(proc_dir: &Path, pid: i32, command: &str, maps: &[u8]) {
+    let dir = proc_dir.join(pid.to_string());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("comm"), format!("{}\n", command)).unwrap();
+    fs::write(dir.join("maps"), maps).unwrap();
+}
+
 /// Minimal ELF64 little-endian shared object with the requested DT_SONAME and
 /// DT_NEEDED entries. Suitable input for the dynamic-section parser; not
 /// runnable. Thin wrapper over the shared `elf-read` fixture.

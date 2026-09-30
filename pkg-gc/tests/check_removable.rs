@@ -2,7 +2,7 @@ mod common;
 
 use common::{
     build_elf_with_needed, directory, install, manifest, place_file, regular, write_proc_modules,
-    write_proc_pid, write_proc_pid_deleted,
+    write_proc_pid, write_proc_pid_deleted, write_proc_pid_raw_maps,
 };
 use std::collections::BTreeSet;
 
@@ -728,5 +728,32 @@ fn a_candidate_with_no_kernel_module_never_reads_proc_modules() {
         scanner
             .check_removable(&state, &PackageId::new("foo", "bin"))
             .is_ok()
+    );
+}
+
+#[test]
+fn a_non_utf8_mapping_does_not_hide_a_holder() {
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+    install(
+        &mut state,
+        manifest("ssl", "lib", "3.0", vec![regular("/usr/lib/libssl.so.3")]),
+    );
+    let maps = b"7f00-7f01 r--p 00000000 fd:00 11     /home/u/x\xff\n\
+7f01-7f02 r-xp 00000000 fd:00 12     /usr/lib/libssl.so.3\n";
+    write_proc_pid_raw_maps(proc_dir.path(), 88, "indexer", maps);
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let err = scanner
+        .check_removable(&state, &PackageId::new("ssl", "lib"))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        RemoveBlocker::RunningProcessHolds {
+            pid: 88,
+            mapped_path: "/usr/lib/libssl.so.3".into()
+        }
     );
 }
