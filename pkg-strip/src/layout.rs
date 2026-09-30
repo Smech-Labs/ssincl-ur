@@ -1,29 +1,11 @@
 //! Pure path computations for the build-id debug tree. No filesystem access.
 
-/// Install-path prefixes whose ELF files must never be handed to `eu-strip`.
-///
-/// Both hold ELF that is not a host binary we own the debug story for, and in
-/// both cases stripping silently destroys something a consumer needs rather
-/// than failing loudly:
-///
-/// - `/usr/lib/rustlib/`: a proc-macro or dylib crate's `.so` carries its
-///   crate metadata in a non-alloc `.rustc` section that a consumer's rustc
-///   reads via `--extern`. eu-strip removes it and rustc then rejects the
-///   crate with "no `.rustc` section" (E0786). (`.rlib` are `ar` archives, so
-///   the scan never sees them.) See `docs/design/rust-packaging.md`.
-/// - `/usr/lib/firmware/`: device firmware images are frequently ELF built for
-///   the device's own CPU (xtensa, ARC, ARM), not ours. `scan` recognizes ELF
-///   by magic alone and exempts only `ET_REL`, so an `ET_EXEC`/`ET_DYN` blob
-///   would otherwise be stripped -- discarding sections the device loader
-///   needs and yielding firmware that fails to load at runtime, with nothing
-///   wrong at build time.
+/// Install-path prefixes whose ELF must never be stripped: rustlib dylibs
+/// lose the `.rustc` metadata section consumers need (E0786), and firmware is
+/// foreign-CPU ELF whose loader needs the sections eu-strip drops.
 const STRIP_EXEMPT_PREFIXES: [&str; 2] = ["/usr/lib/rustlib/", "/usr/lib/firmware/"];
 
-/// Whether an install path is exempt from stripping.
-///
-/// Prefix match against [`STRIP_EXEMPT_PREFIXES`], whose doc comment records
-/// why each tree is listed. The path is the leading-slash install path
-/// [`crate::ElfScan`] carries, not a host path.
+/// Whether a leading-slash install path is exempt from stripping.
 pub fn is_strip_exempt(install_path: &str) -> bool {
     STRIP_EXEMPT_PREFIXES.iter().any(|p| install_path.starts_with(p))
 }
@@ -58,8 +40,7 @@ pub fn build_id_link_target(install_path: &str) -> String {
 }
 
 /// The eu-strip invocation that separates debug data into `debug_out` and
-/// strips `input` in place, leaving a `.gnu_debuglink`. Flags are provisional
-/// until the strip phase is wired into pkg-build's sandbox.
+/// strips `input` in place, leaving a `.gnu_debuglink`.
 pub fn eu_strip_argv(input: &str, debug_out: &str) -> Vec<String> {
     vec![
         "eu-strip".into(),
@@ -80,10 +61,7 @@ pub fn debugsrc_dir(name: &str, version: &str) -> String {
 /// The debugedit invocation that rewrites `DW_AT_comp_dir`/`DW_AT_name` in
 /// `debug_file` from `base_dir` to `dest_dir` and writes the list of
 /// DWARF-referenced source files (NUL-separated, absolute under `base_dir`)
-/// to `list_out`. `-i` is deliberately omitted so debugedit leaves the
-/// build-id note untouched -- the `.debug` build-id must stay equal to the
-/// stripped binary's. Flags are provisional until the phase is wired into
-/// pkg-build's sandbox.
+/// to `list_out`. No `-i`: the build-id note must stay the stripped binary's.
 pub fn debugedit_argv(debug_file: &str, base_dir: &str, dest_dir: &str, list_out: &str) -> Vec<String> {
     vec![
         "debugedit".into(),
@@ -104,10 +82,8 @@ pub fn debugedit_argv(debug_file: &str, base_dir: &str, dest_dir: &str, list_out
 /// `("/usr/src/debug/bc-1.08.2", "bc/main.c")`
 /// -> `Some("/usr/src/debug/bc-1.08.2/bc/main.c")`.
 ///
-/// `None` when `rel` is empty, absolute, or contains an empty or `..`
-/// component -- the result is guaranteed to stay under `dest_dir`. The single
-/// component check subsumes all three: an empty string splits to one empty
-/// component, an absolute path to a leading empty component.
+/// `None` when `rel` is empty, absolute, or has an empty or `..` component,
+/// so the result stays under `dest_dir`.
 pub fn debugsrc_dest_path(dest_dir: &str, rel: &str) -> Option<String> {
     if rel.split('/').any(|c| c.is_empty() || c == "..") {
         return None;

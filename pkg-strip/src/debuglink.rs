@@ -1,11 +1,5 @@
-//! Verification of the separate-debuginfo linkage a strip pass leaves behind.
-//!
-//! `eu-strip -f` stamps a `.gnu_debuglink` into the stripped binary holding
-//! the debug file's basename and a CRC-32 of its bytes *at that moment*. gdb
-//! recomputes that CRC when it opens the debug file and **silently discards**
-//! a debug file whose CRC disagrees -- no warning, just unsymbolised frames.
-//! So any later step that rewrites the `.debug` invalidates the link without
-//! failing anything. This module makes that state detectable.
+//! Verification of the `.gnu_debuglink` a strip pass leaves behind. gdb
+//! silently discards a `.debug` whose CRC no longer matches the link.
 
 use std::fs::File;
 use std::io::Read;
@@ -66,18 +60,9 @@ fn crc32_file(path: &Path) -> Result<u32, Error> {
     }
 }
 
-/// Check that every stripped binary still resolves to the `.debug` file
-/// shipped beside it, and report each one that does not.
-///
-/// An empty result means the debug subpackage is usable. A non-empty one is a
-/// pipeline defect, not a property of the package being built: `eu-strip`
-/// always writes a correct CRC, so a mismatch means something rewrote the
-/// `.debug` after the split (the `debugedit` comp-dir rewrite is the step that
-/// did it -- see [`crate::generate_debugsrc`]).
-///
-/// Deliberately not checked here: a missing build-id. The spec allows a
-/// prebuilt blob to ship debuglink-only, so that stays the `strip_entries`
-/// warning it already is.
+/// Report each stripped binary whose `.gnu_debuglink` does not name, or does
+/// not match the CRC of, the `.debug` shipped for it. A missing build-id is
+/// not checked here; `strip_entries` already warns on it.
 pub fn verify_debug_links(
     staging: &Path,
     stripped: &[StrippedBinary],
@@ -97,9 +82,7 @@ pub fn verify_debug_links(
             message,
         };
 
-        // Not `debug_file_path(install_path)`: a hardlink alias ships no
-        // `.debug` of its own and its debuglink names the one the inode was
-        // stripped under. `strip_entries` recorded which that is.
+        // Not debug_file_path(install_path): a hardlink alias shares its inode's.
         let debug_rel = b.debug_file.as_str();
         let expected = debug_rel.rsplit('/').next().unwrap_or(debug_rel).to_string();
         let link = match elf_read::gnu_debuglink(&bytes) {

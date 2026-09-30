@@ -1,34 +1,9 @@
 #![forbid(unsafe_code)]
 //! ELF stripping and debug-symbol separation for Ur Project package builds.
-//!
-//! Runs inside `pkg-build`'s build phase, after install and before
-//! `walk_staging` captures file hashes -- stripping mutates binary
-//! content, so the manifest must hash the stripped binary that ships.
-//! The build-id is read Rust-native via the shared `elf-read` crate; the
-//! debug-section separation itself is delegated to `eu-strip` (elfutils)
-//! via [`Separator`].
-//!
-//! Authoritative spec: `docs/design/debuginfo.md`.
-//!
-//! The debug-tree orchestration ([`scan`], [`strip_entries`]) and pure
-//! helpers are implemented; the actual
-//! debug-section split is delegated to a [`Separator`]. The `debugsrc`
-//! subpackage ([`generate_debugsrc`]) mirrors that shape: it copies the
-//! DWARF-referenced sources into `/usr/src/debug/<name>-<version>/` and
-//! delegates the comp-dir rewrite + source-list extraction to a
-//! [`DebugEditor`] (backed by `debugedit`).
-//!
-//! A pass runs the three in a fixed order, and the order is load-bearing:
-//!
-//! ```text
-//! scan -> generate_debugsrc (rewrites DWARF) -> strip_entries (splits and
-//!         stamps the debuglink CRC) -> verify_debug_links
-//! ```
-//!
-//! The `.gnu_debuglink` CRC is computed over the `.debug` file at split time
-//! and gdb silently discards a debug file that no longer matches it, so
-//! nothing may edit the DWARF after the split. [`verify_debug_links`] is the
-//! check that fails loudly if anything does.
+//! Spec: `docs/design/debuginfo.md`. Pass order is load-bearing:
+//! scan -> generate_debugsrc -> strip_entries -> verify_debug_links, because
+//! the `.gnu_debuglink` CRC is stamped at the split and nothing may edit the
+//! DWARF after it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -120,16 +95,12 @@ pub trait Separator {
     fn separate(&self, input: &Path, debug_out: &Path) -> Result<(), Error>;
 }
 
-// ELF `e_ident[EI_DATA]` endianness markers, and the one `e_type` value the
-// strip pass must never touch.
 const ELFDATA2LSB: u8 = 1;
 const ELFDATA2MSB: u8 = 2;
 const ET_REL: u16 = 1;
 
-/// `e_type` of an ELF image read straight from the header. `None` when the
-/// buffer is too short to carry one or `EI_DATA` is not a known endianness.
-/// `e_type` sits at offset 16 (`EI_NIDENT`) for both ELFCLASS32 and
-/// ELFCLASS64, so a single offset serves both.
+/// `e_type` from the header (offset 16 in both classes), `None` when short or
+/// of unknown endianness.
 fn elf_object_type(data: &[u8]) -> Option<u16> {
     let little = match *data.get(5)? {
         ELFDATA2LSB => true,
@@ -145,10 +116,8 @@ fn elf_object_type(data: &[u8]) -> Option<u16> {
 }
 
 /// Walk a staging tree and return every ELF file, sorted by install path.
-/// A file with ELF magic but an unreadable build-id is still reported with
-/// `build_id: None` and the parse error kept -- a downstream warning, not a
-/// scan failure.
-/// Relocatable objects (`ET_REL`) are excluded: see [`scan_dir`].
+/// An unreadable build-id is kept in `build_id_error`, not a scan failure.
+/// Relocatable objects (`ET_REL`) are excluded.
 pub fn scan(staging: &Path) -> Result<Vec<ElfScan>, Error> {
     let mut out = Vec::new();
     scan_dir(staging, staging, &mut out)?;
@@ -174,10 +143,7 @@ fn scan_dir(root: &Path, dir: &Path, out: &mut Vec<ElfScan>) -> Result<(), Error
         if meta.is_dir() {
             scan_dir(root, &path, out)?;
         } else if meta.is_file() {
-            // Read only the 4-byte ELF magic first. A staging tree
-            // routinely holds large non-ELF payloads (firmware blobs,
-            // fonts, archives, data files); slurping each fully into a
-            // Vec just to reject it is an OOM hazard on big trees.
+            // Magic first: slurping every large non-ELF payload is an OOM hazard.
             let mut f = fs::File::open(&path).map_err(|source| Error::Io {
                 path: path.clone(),
                 source,
@@ -188,19 +154,12 @@ fn scan_dir(root: &Path, dir: &Path, out: &mut Vec<ElfScan>) -> Result<(), Error
             })? {
                 continue;
             }
-            // Confirmed ELF: read the rest for the build-id note. The
-            // cursor sits at offset 4, so seeding the buffer with the
-            // magic and appending continues the file.
             let mut data = b"\x7fELF".to_vec();
             f.read_to_end(&mut data).map_err(|source| Error::Io {
                 path: path.clone(),
                 source,
             })?;
-            // crtbegin.o/crtend.o carry ELF magic but are ET_REL relocatable
-            // objects; eu-strip on them destroys link-time sections
-            // (__TMC_END__/__FRAME_END__). The spec strips only executables
-            // and shared objects -- the same link-time case it already exempts
-            // for static archives, which survive only by lacking ELF magic.
+            // eu-strip destroys link-time sections of ET_REL (crtbegin.o).
             if elf_object_type(&data) == Some(ET_REL) {
                 continue;
             }
@@ -227,24 +186,9 @@ fn install_path_of(root: &Path, path: &Path) -> Result<String, Error> {
     Ok(format!("/{rel}"))
 }
 
-/// Map each install path that is a second name for an inode already listed
-/// to the first name that reached it. A path absent from the map is one to
-/// strip; a path present in it must be left alone.
-///
-/// A hardlink pair is one file, so `eu-strip` has to run over it once.
-/// A second run finds no debug sections left, writes a stub `.debug`, and
-/// -- because `.gnu_debuglink` lives in the shared inode -- repoints *every*
-/// name at that stub, orphaning the real debug file the first run wrote.
-/// Nothing in either tool fails; the `debug` subpackage just ships symbols
-/// gdb will not use. qttools installs `qtdiag` and `qtdiag6` this way and
-/// [`verify_debug_links`] is what turned it into a visible build failure.
-///
-/// Byte-identical files at distinct inodes are deliberately *not* folded
-/// together here: each is its own file on the installed system, each needs
-/// its own `.debug`, and stripping one does not touch the other.
-///
-/// A path whose metadata cannot be read is reported as no alias -- the
-/// strip that follows opens the same file and raises the real error.
+/// Map each extra name of an already-listed inode to its first name. A
+/// second eu-strip over a hardlinked inode repoints every name's debuglink at
+/// an empty stub (qttools' qtdiag/qtdiag6), so aliases must not be stripped.
 fn hardlink_aliases(staging: &Path, entries: &[ElfScan]) -> BTreeMap<String, String> {
     let mut first: HashMap<(u64, u64), &str> = HashMap::new();
     let mut aliases = BTreeMap::new();
@@ -252,8 +196,6 @@ fn hardlink_aliases(staging: &Path, entries: &[ElfScan]) -> BTreeMap<String, Str
         let Ok(meta) = fs::symlink_metadata(under(staging, &e.install_path)) else {
             continue;
         };
-        // The overwhelming majority of a staging tree is unlinked-once;
-        // skip the bookkeeping for it.
         if meta.nlink() < 2 {
             continue;
         }
@@ -269,31 +211,11 @@ fn hardlink_aliases(staging: &Path, entries: &[ElfScan]) -> BTreeMap<String, Str
     aliases
 }
 
-/// Strip a known set of ELF entries under `staging`. For each, separate
-/// debug data into `/usr/lib/debug/<path>.debug`, then -- when a build-id
-/// is present -- create the `/usr/lib/debug/.build-id/<ab>/<rest>.debug`
-/// symlink pointing back at it.
-///
-/// This is the last step that may touch a binary's DWARF. The separator
-/// stamps a `.gnu_debuglink` CRC over the `.debug` it just wrote, so any
-/// later rewrite of that file invalidates the link; [`generate_debugsrc`]
-/// therefore runs *before* this, not after.
-///
-/// Two kinds of duplicate reach this function, and they are not the same
-/// thing:
-///
-/// - **One inode under several names** (a hardlink pair, e.g. qttools'
-///   `qtdiag`/`qtdiag6`). Stripped once, by the first name in iteration
-///   order; see `hardlink_aliases` for what a second pass destroys. The
-///   other names ship no `.debug` of their own and resolve through the one
-///   the shared `.gnu_debuglink` names.
-/// - **Distinct inodes with identical content** (glibc's `getconf` spec
-///   helpers), which share a content-derived build-id. Each is stripped on
-///   its own and gets its own `.debug`; only the build-id-keyed symlink is
-///   deduplicated, the first entry in iteration order winning.
-///
-/// Both tie-breaks are "first in iteration order", so `scan`'s sort by
-/// install path makes the outcome deterministic for the production caller.
+/// Separate each entry's debug data into `/usr/lib/debug/<path>.debug` and
+/// link `/usr/lib/debug/.build-id/<ab>/<rest>.debug` to it. A hardlink alias
+/// is stripped once, under its first name; distinct files sharing a build-id
+/// each get a `.debug` but share one symlink. Both tie-breaks take the first
+/// entry, so `scan`'s sorted order keeps the outcome deterministic.
 pub fn strip_entries(
     staging: &Path,
     entries: &[ElfScan],
@@ -433,13 +355,9 @@ pub struct DebugsrcOutcome {
     pub warnings: Vec<StripWarning>,
 }
 
-/// Rewrites `DW_AT_comp_dir`/`DW_AT_name` in `elf` from `base_dir` to
-/// `dest_dir` and writes the list of DWARF-referenced source files to
-/// `list_out`. Implemented by the caller so the actual `debugedit` process
-/// runs inside pkg-build's sandbox. Symmetric to [`Separator`].
-///
-/// `elf` is the unstripped binary, not a separated `.debug`: see
-/// [`generate_debugsrc`] for why the order cannot be the other way round.
+/// Rewrites `DW_AT_comp_dir`/`DW_AT_name` in the unstripped `elf` from
+/// `base_dir` to `dest_dir` and writes the referenced sources to `list_out`.
+/// Implemented by the caller so `debugedit` runs inside pkg-build's sandbox.
 pub trait DebugEditor {
     fn rewrite_and_list(
         &self,
@@ -450,33 +368,11 @@ pub trait DebugEditor {
     ) -> Result<(), Error>;
 }
 
-/// Copy the DWARF-referenced sources of every ELF into staging under
-/// `/usr/src/debug/<name>-<version>/`, and rewrite the comp-dir in each
-/// binary's DWARF so the recorded paths resolve there.
-///
-/// **Runs before [`strip_entries`], against the unstripped binaries.** The
-/// order is load-bearing, not a preference. `eu-strip -f` stamps a
-/// `.gnu_debuglink` into the stripped binary holding a CRC-32 of the `.debug`
-/// file as it stands at that instant; gdb recomputes that CRC and silently
-/// discards a debug file that disagrees. Editing the DWARF afterwards -- which
-/// is exactly what the comp-dir rewrite does -- leaves the CRC describing
-/// bytes that no longer exist, and every `debug` subpackage built that way is
-/// unusable with no diagnostic anywhere. Rewriting first means the `.debug`
-/// eu-strip separates already carries the shipped paths, so the CRC it stamps
-/// is correct by construction. (This is also the order elfutils' own
-/// `find-debuginfo` uses.) [`verify_debug_links`] is the guard that keeps the
-/// two steps from drifting back apart.
-///
-/// The editor is invoked without `-i`, so it does not touch the build-id note:
-/// the id [`scan`] already read stays the id the stripped binary and its
-/// `.debug` both carry.
-///
-/// `binaries` is [`scan`]'s output, with the caller's exemptions applied. A
-/// referenced source that is not under `base_dir`, or that is absent on disk
-/// (generated or temporary), is skipped with a warning rather than failing the
-/// pass. Sources shared across binaries are copied once, and a hardlinked
-/// second name is mined once -- the rewrite already landed in the shared
-/// inode, so a second pass has no comp-dir left to match and lists nothing.
+/// Copy the DWARF-referenced sources of every ELF into
+/// `/usr/src/debug/<name>-<version>/` and rewrite each comp-dir to match.
+/// Must run before [`strip_entries`]: rewriting a `.debug` after the split
+/// invalidates the `.gnu_debuglink` CRC and gdb silently drops it. Unsafe or
+/// absent sources are skipped with a warning.
 pub fn generate_debugsrc(
     staging: &Path,
     binaries: &[ElfScan],
@@ -495,8 +391,7 @@ pub fn generate_debugsrc(
         }
         let list_abs = srclist_path(&bin_abs);
         editor.rewrite_and_list(&bin_abs, &config.base_dir, &dest_dir, &list_abs)?;
-        // Removed whether or not the list parses: the scratch file sits in
-        // the staging tree, and a leftover would ship.
+        // Removed even when unparseable: a leftover in staging would ship.
         let rels = read_source_list(&list_abs);
         let removed = match fs::remove_file(&list_abs) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Io {
@@ -509,9 +404,7 @@ pub fn generate_debugsrc(
         removed?;
 
         for rel in rels {
-            // debugedit's -l lists directory entries (trailing slash) next to
-            // the source files; they are not sources to copy -- skip silently
-            // rather than warn, so the log is not flooded on large packages.
+            // debugedit -l also lists directories; skip them without a warning.
             if rel.ends_with('/') {
                 continue;
             }
