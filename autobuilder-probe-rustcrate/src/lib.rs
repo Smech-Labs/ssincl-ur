@@ -1140,6 +1140,47 @@ mod tests {
     }
 
     #[test]
+    fn shq_escapes_quotes_and_survives_one_shell_word_split() {
+        assert_eq!(shq("a'b"), "'a'\\''b'");
+        assert_eq!(shq(""), "''");
+        for word in ["a'b", "$(id)", "`id`", "a b\tc", "line1\nline2", "$HOME \\ \"q\"", "''"] {
+            let out = run_sh(&format!("printf %s {}", shq(word)));
+            assert!(out.status.success(), "{word:?}: {out:?}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), word);
+        }
+    }
+
+    #[test]
+    fn cargo_feature_var_uppercases_and_maps_non_alphanumerics() {
+        assert_eq!(cargo_feature_var("std"), "CARGO_FEATURE_STD");
+        assert_eq!(cargo_feature_var("pkg-config"), "CARGO_FEATURE_PKG_CONFIG");
+        assert_eq!(cargo_feature_var("v1_2"), "CARGO_FEATURE_V1_2");
+        assert_eq!(cargo_feature_var("caf\u{e9}"), "CARGO_FEATURE_CAF_");
+    }
+
+    #[test]
+    fn features_from_args_takes_only_quoted_feature_cfgs() {
+        let args: Vec<String> = [
+            "--cfg",
+            "feature=\"std\"",
+            "--cfg",
+            "foo",
+            "--cfg",
+            "feature=bare",
+            "--edition",
+            "feature=\"notacfg\"",
+            "--cfg",
+            "feature=\"pkg-config\"",
+            "--cfg",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(features_from_args(&args), vec!["std", "pkg-config"]);
+        assert!(features_from_args(&[]).is_empty());
+    }
+
+    #[test]
     fn failing_plan_passes_a_quoted_message_through_verbatim() {
         let message = "bad 'dep' name; echo pwned $(id) `x`".to_string();
         let plan = failing_plan(Path::new("/build"), &BuildEnv::default(), message.clone());
