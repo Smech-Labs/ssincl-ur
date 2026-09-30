@@ -162,35 +162,37 @@ mod tests {
         assert!(t.starts_with("v4.public."), "got {t}");
     }
 
-    #[test]
-    fn mint_token_each_role_is_distinct_token() {
-        let viewer = mint_token(TEST_SEED_HEX, Role::Viewer, "x", 3600).unwrap();
-        let operator = mint_token(TEST_SEED_HEX, Role::Operator, "x", 3600).unwrap();
-        let admin = mint_token(TEST_SEED_HEX, Role::Admin, "x", 3600).unwrap();
-        let signer = mint_token(TEST_SEED_HEX, Role::Signer, "x", 3600).unwrap();
-        assert_ne!(viewer, operator);
-        assert_ne!(viewer, admin);
-        assert_ne!(viewer, signer);
-        assert_ne!(operator, admin);
+    fn verifier() -> PasetoVerifier {
+        let seed = decode_seed(TEST_SEED_HEX).unwrap();
+        PasetoVerifier::from_bytes(SigningKey::from_bytes(&seed).verifying_key().to_bytes())
     }
 
     #[test]
-    fn mint_with_claims_round_trips_via_decode() {
+    fn mint_token_carries_each_role() {
+        for role in [Role::Viewer, Role::Operator, Role::Admin, Role::Signer] {
+            let t = mint_token(TEST_SEED_HEX, role, "x", 3600).unwrap();
+            assert_eq!(verifier().verify(&t).unwrap().role, role);
+        }
+    }
+
+    #[test]
+    fn mint_with_claims_round_trips_via_verify() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
         let claims = TokenClaims {
             sub: "operator-7".into(),
             role: Role::Operator,
-            scope: Scope::unrestricted(),
-            iat: 1_000_000,
-            exp: 1_003_600,
+            scope: Scope {
+                registries: vec!["dev-*".into()],
+                stage_repos: vec!["bootstrap-core".into()],
+            },
+            iat: now - 30,
+            exp: now + 3600,
             aud: TOKEN_AUDIENCE.into(),
-            name: None,
-            email: None,
+            name: Some("Auke Kok".into()),
+            email: Some("sofar@foo-projects.org".into()),
         };
         let token = mint_with_claims(TEST_SEED_HEX, &claims).unwrap();
-        // Surface check only; full verifier round-trip is exercised by
-        // dispatcher::auth_paseto's tests.
-        assert!(token.starts_with("v4.public."), "got {token}");
-        assert!(token.len() > 60, "suspiciously short: {token}");
+        assert_eq!(verifier().verify(&token).unwrap(), claims);
     }
 
     #[test]
