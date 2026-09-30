@@ -375,7 +375,6 @@ version = "0.0.0"
 dependencies = [
  "autobuilder-core",
  "pkg-build",
- "pkg-sandbox",
  "tempfile",
 ]
 
