@@ -384,6 +384,64 @@ mod tests {
         }
     }
 
+    fn sign_raw(payload: &str, footer: Option<&str>) -> String {
+        use rusty_paseto::core::{Footer, PasetoAsymmetricPrivateKey, Payload};
+        let seed: [u8; 32] = hex::decode(TEST_SEED_HEX).unwrap().try_into().unwrap();
+        let key = Key::<64>::from(SigningKey::from_bytes(&seed).to_keypair_bytes());
+        let private = PasetoAsymmetricPrivateKey::<V4, Public>::from(key.as_slice());
+        let mut b = Paseto::<V4, Public>::builder();
+        b.set_payload(Payload::from(payload));
+        if let Some(f) = footer {
+            b.set_footer(Footer::from(f));
+        }
+        b.try_sign(&private).unwrap()
+    }
+
+    #[test]
+    fn adversarial_tokens_are_rejected() {
+        let v = verifier_for_seed(TEST_SEED_HEX);
+        let good = mint_token(TEST_SEED_HEX, Role::Admin, "x", 3600).unwrap();
+        let body_at = "v4.public.".len() + 10;
+        let flipped_char = if &good[body_at..body_at + 1] == "A" { "B" } else { "A" };
+        let mut flipped = good.clone();
+        flipped.replace_range(body_at..body_at + 1, flipped_char);
+        for t in [
+            flipped,
+            good.replacen("v4.public.", "v4.local.", 1),
+            good.replacen("v4.public.", "v3.public.", 1),
+            sign_raw(&serde_json::to_string(&TokenClaims {
+                sub: "x".into(),
+                role: Role::Admin,
+                scope: Scope::unrestricted(),
+                iat: now() - 30,
+                exp: now() + 3600,
+                aud: TOKEN_AUDIENCE.into(),
+                name: None,
+                email: None,
+            }).unwrap(), Some("foo")),
+            String::new(),
+            "Bearer ".into(),
+            "v4.public.".into(),
+            "Bearer v4.public.!!!!".into(),
+            format!("Bearer v4.public.{}", "!".repeat(MIN_V4_PUBLIC_BODY_CHARS)),
+        ] {
+            assert!(matches!(v.verify(&t), Err(Error::Verify { .. })), "{t}");
+        }
+        assert!(v.verify(&good).is_ok());
+    }
+
+    #[test]
+    fn a_signed_payload_that_is_not_claims_is_rejected() {
+        let v = verifier_for_seed(TEST_SEED_HEX);
+        for payload in ["{}", r#"{"sub":"x"}"#] {
+            let err = v.verify(&sign_raw(payload, None)).unwrap_err();
+            assert!(
+                matches!(err, Error::Verify { ref reason } if reason.contains("token payload not deserializable as claims")),
+                "{payload}: {err:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_minted_token_is_well_formed() {
         let token = mint_token(TEST_SEED_HEX, Role::Viewer, "x", 3600).unwrap();
