@@ -64,6 +64,15 @@ fn malformed_toml_returns_toml_error() {
 }
 
 #[test]
+fn non_utf8_catalog_returns_toml_error() {
+    let fx = Fixture::build();
+    fx.replace_catalog_bytes(b"\xff\xfe[catalog]\n");
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("non-UTF-8 catalog");
+    assert!(matches!(err, Error::Toml(_)), "{err:?}");
+    assert!(err.to_string().contains("not valid UTF-8"), "{err}");
+}
+
+#[test]
 fn missing_required_field_returns_toml_error() {
     let mut fx = Fixture::build();
     let stripped = fx.catalog_toml.replace("schema = 1\n", "");

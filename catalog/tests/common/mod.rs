@@ -117,6 +117,13 @@ impl Fixture {
         self.write_catalog_and_resign();
     }
 
+    /// Overwrite `catalog.toml` with raw bytes and sign them.
+    pub fn replace_catalog_bytes(&self, content: &[u8]) {
+        fs::write(self.toml_path(), content).unwrap();
+        let sig = pkg_sign::sign_bytes(&self.owner_sk, content);
+        fs::write(self.sig_path(), sig.to_hex()).unwrap();
+    }
+
     /// Overwrite `catalog.toml` without re-signing. The existing
     /// signature will no longer verify against the new bytes.
     pub fn replace_catalog_no_resign(&self, content: &str) {
