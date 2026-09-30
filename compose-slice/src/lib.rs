@@ -1,42 +1,14 @@
 #![forbid(unsafe_code)]
 
-//! Slice composition backend for the Ur Project.
+//! Slice composition backend: builds an erofs slice from a package
+//! closure through the [`compose_core::Composer`] pipeline. Spec:
+//! `docs/components/compose-slice.md`.
 //!
-//! Builds an immutable, signed erofs slice from a verified package
-//! closure. Slices are the recommended deployment target for atomic,
-//! rollback-capable systems: a base slice plus N additive slices,
-//! every owned path belonging to exactly one slice.
+//! Prebake triggers run against the staged tree before `finalize`, so
+//! their generated caches are part of the image.
 //!
-//! Spec: [`docs/components/compose-slice.md`](../../docs/components/compose-slice.md).
-//! This crate implements [`compose_core::Composer`]; the shared
-//! pipeline (signature verify -> write_files -> apply_drops ->
-//! run_triggers -> finalize) lives in `compose-core`.
-//!
-//! ## Trigger model
-//!
-//! Slices are an offline backend: the caller passes
-//! [`compose_core::TriggerMode::Prebake`]. Triggers run during
-//! composition, in a sandbox, against the staged tree (via
-//! `triggers-runner`), and the generated cache files (ldconfig,
-//! icon/font caches, ...) are written into the staging tree *before*
-//! `finalize` builds the erofs -- so they are part of the image and
-//! hashed into the slice manifest. `run_triggers` returns the
-//! per-rule results; `finalize` returns an empty `TriggerResults`
-//! and the pipeline backfills it with the prebake results.
-//!
-//! ## Spec divergences (maintainer-approved 2026-05-15)
-//!
-//! - The spec's planned `open(staging_dir, mode)` cannot extract
-//!   payload bytes -- a closure only carries manifest refs. Like
-//!   compose-fhs, `open` threads a `repo` + [`PayloadStore`] seam.
-//!   The store is re-used from `pkg-install`, which adds a dependency
-//!   the spec's dependency list omits. Both divergences were chosen
-//!   explicitly by the maintainer; `docs/components/compose-slice.md`
-//!   is flagged for reconciliation rather than edited here.
-//! - `sign_slice` returns `Result<Signature, Error>` (the sketch says
-//!   `-> Signature`); reading the built image off disk to sign it can
-//!   fail, so the fallible shape is honest. Same precedent as
-//!   compose-fhs returning `Result` where its sketch did not.
+//! Spec divergences (maintainer-approved 2026-05-15): `open` threads a
+//! `repo` + [`PayloadStore`] seam, and `sign_slice` is fallible.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
@@ -52,10 +24,6 @@ mod error;
 
 pub use error::Error;
 
-// Re-export the seam callers need to construct a `SliceComposer`,
-// mirroring compose-fhs. `pkg-install` owns `PayloadStore`;
-// `pkg-resolve` owns `RepoIndex`; `pkg-sign` owns the key/signature
-// vocabulary used by `sign_slice`.
 pub use pkg_install::PayloadStore;
 pub use pkg_resolve::RepoIndex;
 pub use pkg_sign::{PrivateKey, Signature};
@@ -71,10 +39,8 @@ pub enum SliceMode {
     Additive { base: SliceRef },
 }
 
-/// A reference to a previously-built base slice, for the additive
-/// conflict check. Holds the base's owned file/symlink paths
-/// (directories are structural and may legitimately coexist across
-/// slices, so they are not part of the ownership set).
+/// A built base slice's owned file/symlink paths, for the additive
+/// conflict check.
 pub struct SliceRef {
     owned: BTreeSet<PathBuf>,
 }
@@ -88,44 +54,26 @@ impl SliceRef {
     }
 }
 
-/// Deterministic description of a built slice: the relative path of
-/// every owned file/symlink mapped to a content signature, plus the
-/// digest and size of the erofs image itself. Two runs over the same
-/// closure produce an equal `SliceManifest`.
+/// Deterministic description of a built slice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SliceManifest {
-    /// Relative path -> content signature. Regular files map to
-    /// `sha256:<hex>`; symlinks to `symlink:<target>` (`symlink-bytes:<hex>`
-    /// when the target is not UTF-8). Ordered
-    /// (BTreeMap) so iteration and any derived hash are stable.
+    /// Relative path -> `sha256:<hex>`, `symlink:<target>`, or
+    /// `symlink-bytes:<hex>` for a non-UTF-8 target.
     pub entries: BTreeMap<PathBuf, String>,
-    /// SHA-256 of the built erofs image bytes.
     pub erofs_sha256: String,
-    /// Size of the built erofs image in bytes.
     pub erofs_size: u64,
 }
 
-/// Slice composer. Lifetimes mirror the borrowed repo (`'r`) and
-/// payload store (`'s`), as in `pkg_install::Engine`.
 pub struct SliceComposer<'r, 's> {
-    /// The staged tree payloads extract into and triggers run against.
-    pub staging_dir: PathBuf,
-    /// Base or additive.
-    pub mode: SliceMode,
-    /// Where `finalize` writes the erofs image. Derived in `open` as a
-    /// sibling of `staging_dir` so the image is never inside the tree
-    /// it is built from.
+    staging_dir: PathBuf,
+    mode: SliceMode,
     output: PathBuf,
     repo: &'r RepoIndex,
     store: &'s dyn PayloadStore,
 }
 
-/// Construct a slice composer.
-///
-/// `staging_dir` must have a parent and a final component: the erofs
-/// image is written to `<parent>/<name>.erofs` so it is never nested
-/// inside the directory being imaged. `repo` + `store` are the
-/// payload seam (see the crate-level spec-divergence note).
+/// The image goes to `<parent>/<name>.erofs`, a sibling of
+/// `staging_dir`, so it is never inside the tree it is built from.
 pub fn open<'r, 's>(
     staging_dir: &Path,
     mode: SliceMode,
@@ -162,13 +110,7 @@ impl<'r, 's> Composer for SliceComposer<'r, 's> {
     }
 
     fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {
-        // Drops (sysusers.d, tmpfiles.d, systemd-preset, factory) ship
-        // as ordinary files in package payloads and are already in the
-        // staged tree after write_files. Pre-populating /etc and /var
-        // from them so the slice is self-contained at first boot is a
-        // post-MVP refinement tracked in STATUS; for now the staged
-        // drop files bake into the erofs as-is, which is sufficient
-        // for the base/additive mount+verify acceptance criteria.
+        // Drop files are already staged by write_files and bake in as-is.
         Ok(())
     }
 
@@ -176,9 +118,7 @@ impl<'r, 's> Composer for SliceComposer<'r, 's> {
         &mut self,
         mode: TriggerMode,
     ) -> Result<TriggerResults, compose_core::Error> {
-        // Slices are offline; the caller passes Prebake. Be defensive:
-        // an Online request against a slice has nothing to do on the
-        // staged tree (the live-system run is pkg-install's path).
+        // Online runs belong to pkg-install on a live system.
         if mode != TriggerMode::Prebake {
             return Ok(TriggerResults::default());
         }
@@ -297,14 +237,7 @@ fn sha256_file(path: &Path) -> Result<(String, u64), Error> {
     Ok((hex::encode(h.finalize()), n))
 }
 
-/// Build a deterministic erofs image of `staging_dir` at `output` and
-/// return its [`SliceManifest`].
-///
-/// Determinism: `mkfs.erofs` is invoked with a fixed timestamp
-/// (`-T1`), a zero UUID (`-U 00000000-0000-0000-0000-000000000000`),
-/// and `--all-root` (uid/gid normalized) so the same staged tree
-/// yields byte-identical image bytes. erofs orders directory entries
-/// deterministically itself; no compression is requested.
+/// Build a byte-reproducible erofs image of `staging_dir` at `output`.
 pub fn build_erofs(staging_dir: &Path, output: &Path) -> Result<SliceManifest, Error> {
     let entries = walk_entries(staging_dir)?;
     run_mkfs(staging_dir, output)?;
@@ -321,8 +254,6 @@ fn run_mkfs(staging_dir: &Path, output: &Path) -> Result<(), Error> {
 }
 
 fn run_mkfs_with(program: &Path, staging_dir: &Path, output: &Path) -> Result<(), Error> {
-    // Overwrite any stale image so a partial previous run cannot leak
-    // into the new one.
     if output.exists() {
         std::fs::remove_file(output).map_err(|e| Error::io(output, e))?;
     }
@@ -349,8 +280,17 @@ fn spawn_err(tool: &Path, e: std::io::Error) -> Error {
     if compose_core::spawn_missing(&e) {
         Error::MkfsMissing
     } else {
-        Error::io(tool, e)
+        Error::Spawn {
+            tool: tool.to_path_buf(),
+            source: e,
+        }
     }
+}
+
+/// Sign the raw erofs bytes of a built slice image.
+pub fn sign_slice(slice: &Path, key: &PrivateKey) -> Result<Signature, Error> {
+    let bytes = std::fs::read(slice).map_err(|e| Error::io(slice, e))?;
+    Ok(pkg_sign::sign_bytes(key, &bytes))
 }
 
 #[cfg(test)]
@@ -364,9 +304,9 @@ mod tests {
     }
 
     #[test]
-    fn spawn_err_maps_other_kinds_to_generic_io() {
+    fn spawn_err_maps_other_kinds_to_spawn() {
         let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert!(matches!(spawn_err(Path::new("mkfs.erofs"), e), Error::Io { .. }));
+        assert!(matches!(spawn_err(Path::new("mkfs.erofs"), e), Error::Spawn { .. }));
     }
 
     #[test]
@@ -527,12 +467,4 @@ mod tests {
             other => panic!("expected Io on the fifo, got {other:?}"),
         }
     }
-}
-
-/// Sign a built slice image with `key`. The signature is over the
-/// raw erofs bytes (ed25519, via `pkg-sign`), the same crypto a
-/// consumer uses to verify the slice before mounting it.
-pub fn sign_slice(slice: &Path, key: &PrivateKey) -> Result<Signature, Error> {
-    let bytes = std::fs::read(slice).map_err(|e| Error::io(slice, e))?;
-    Ok(pkg_sign::sign_bytes(key, &bytes))
 }
