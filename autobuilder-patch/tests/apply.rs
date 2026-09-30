@@ -332,7 +332,7 @@ fn failure_after_applied_patch_restores_both() {
 
 #[test]
 fn relative_patch_path_resolves_against_cwd_not_source_tree() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let source = dir.path().join("src");
     fs::create_dir(&source).unwrap();
     fs::write(source.join("hello.txt"), "Hello\n").unwrap();
@@ -341,12 +341,13 @@ fn relative_patch_path_resolves_against_cwd_not_source_tree() {
         "--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-Hello\n+World\n",
     );
     let cwd = std::env::current_dir().unwrap();
+    let common = cwd.ancestors().find(|a| abs.starts_with(a)).unwrap();
     let mut rel = PathBuf::new();
-    for _ in cwd.components().skip(1) {
+    for _ in cwd.strip_prefix(common).unwrap().components() {
         rel.push("..");
     }
-    rel.push(abs.strip_prefix("/").unwrap());
-    assert!(rel.is_relative());
+    rel.push(abs.strip_prefix(common).unwrap());
+    assert!(!source.join(&rel).exists());
     let series = PatchSeries {
         patches: vec![PatchEntry {
             file: rel,
