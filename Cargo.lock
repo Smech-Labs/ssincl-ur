@@ -2377,6 +2377,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "mcp-api-client",
+ "proptest",
  "rusqlite",
  "serde_json",
  "tempfile",
