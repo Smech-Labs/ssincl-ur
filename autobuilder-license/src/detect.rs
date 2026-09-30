@@ -1,10 +1,4 @@
-//! Source-tree license discovery.
-//!
-//! Walks a tree, identifies plausible license-text candidates by filename,
-//! reads each one, and matches it against the bundled template store.
-//! Files that score above [`HIGH_CONFIDENCE`] populate `per_file`; files
-//! between [`LOW_CONFIDENCE`] and [`HIGH_CONFIDENCE`] go on `low_confidence`;
-//! anything below is treated as not-a-license-file.
+//! Source-tree license discovery: filename candidates matched against a template store.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,15 +18,8 @@ pub const LOW_CONFIDENCE: f32 = 0.5;
 /// License texts are well under this in practice.
 pub const MAX_FILE_BYTES: u64 = 1 << 20; // 1 MiB
 
-/// Outcome of fuzzy-matching a single file's bytes against a [`Store`],
-/// classified against the confidence thresholds. Intentionally not a
-/// `Result`: a low-confidence match is a *state* a caller propagates
-/// (e.g. "surface this file for review"), not an error.
-///
-/// This is the one shared matcher both this crate's tree walk
-/// ([`detect_with_store`]) and `license-mcp`'s per-file scan consume, so
-/// the askalono `analyze` + score-classification ladder lives in exactly
-/// one place.
+/// One file's match classified against the thresholds; shared by the tree walk and license-mcp.
+/// Not a `Result`: low confidence is a state to surface, not an error.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatchOutcome {
     /// Store empty, input not UTF-8, or best score below the low
@@ -61,17 +48,12 @@ pub fn match_text_with_thresholds(store: &Store, bytes: &[u8], low: f32, high: f
     }
 }
 
-/// A file's bytes tokenized once into askalono's internal form. The
-/// tokenization is store-independent and is the dominant per-file cost,
-/// so build this once and reuse it across every store comparison (the
-/// two-store ladder) and the containment scan instead of re-tokenizing
-/// the same bytes on each call. Pure CPU dedup -- verdicts are identical
-/// to the byte-taking entry points.
+/// A file's bytes tokenized once (the dominant per-file cost) for reuse across stores and scans.
+/// Verdicts are identical to the byte-taking entry points.
 pub struct PreparedText(TextData);
 
 impl PreparedText {
-    /// Tokenize `bytes`. Returns `None` for non-UTF-8 input -- the same
-    /// fall-through the byte-taking matchers apply.
+    /// `None` for non-UTF-8 input, the same fall-through the byte-taking matchers apply.
     pub fn from_bytes(bytes: &[u8]) -> Option<PreparedText> {
         let text = std::str::from_utf8(bytes).ok()?;
         Some(PreparedText(TextData::from(text)))
@@ -103,22 +85,8 @@ pub fn match_prepared_with_thresholds(
     }
 }
 
-/// Score `prepared` against EVERY template in `store` and return the
-/// `limit` best as `(name, score)`, highest first.
-///
-/// This is `askalono::Store::analyze` with the argmax replaced by a
-/// top-`limit` cut: same per-template n-gram Dice score, no threshold,
-/// no early exit. The caller is a human-facing reference picker that
-/// wants a shortlist of "closest bodies in the whole corpus" for a
-/// snippet that by construction matched nothing -- a confidence floor
-/// would hand back an empty list precisely when the reviewer needs
-/// help. Callers that want a *verdict* want [`match_prepared`].
-///
-/// Cost is one Dice comparison per template (n-gram set intersection,
-/// no text alignment), so it scales with corpus size, not with the
-/// square of the input -- ranking the full ~800-entry SPDX list runs
-/// in single-digit milliseconds. `store` iteration order is a HashMap's,
-/// so ties break on the id to keep the result deterministic.
+/// The `limit` best `(name, score)` over every template, highest first, with no confidence floor:
+/// a reviewer shortlist, not a verdict. Ties break on the id for determinism.
 pub fn rank_prepared(store: &Store, prepared: &PreparedText, limit: usize) -> Vec<(String, f32)> {
     if store.is_empty() || limit == 0 {
         return Vec::new();
@@ -140,17 +108,8 @@ pub fn rank_prepared(store: &Store, prepared: &PreparedText, limit: usize) -> Ve
     scored
 }
 
-/// Find every license CONTAINED in `bytes` -- the concatenated-file
-/// case (a NOTICE that is a custom preamble plus one or more full
-/// license texts appended). Whole-text `analyze` scores such files
-/// near zero against every single template because the regions
-/// dilute each other; askalono's Elimination strategy with
-/// `optimize` instead iteratively locates the highest-scoring
-/// region, subtracts it, and repeats. Returns the deduped
-/// `(name, score)` per contained license at or above `confidence`;
-/// empty on no hits / non-UTF-8 / empty store. Markedly more
-/// expensive than `analyze` -- callers should gate it (e.g. only
-/// run on license-shaped text that fell through direct matching).
+/// Every license contained in a concatenated text (askalono Elimination), deduped and sorted.
+/// Much costlier than `analyze`: run it only on text that fell through direct matching.
 pub fn scan_contained(store: &Store, bytes: &[u8], confidence: f32) -> Vec<(String, f32)> {
     if store.is_empty() {
         return Vec::new();
@@ -176,15 +135,8 @@ pub fn scan_contained_prepared(
     contained_with(store, strategy, prepared, confidence)
 }
 
-/// Like [`scan_contained_prepared`] with askalono's TopDown strategy,
-/// which walks the text with a window and names each license text it
-/// finds on its own -- askalono's mode "for attribution documents, or
-/// text files containing multiple licenses". Elimination starts from
-/// the best whole-document candidate, and against a store of ~800
-/// near-variants that is often a sibling (X11-swapped for a file of
-/// three MIT texts) whose refined score falls short, ending the scan.
-/// Markedly slower than Elimination: callers run it only on files
-/// named as license documents, and only when Elimination found nothing.
+/// [`scan_contained_prepared`] with askalono TopDown, for attribution documents where Elimination
+/// stalls on a near-variant sibling. Slower: run it only after Elimination found nothing.
 pub fn scan_contained_topdown_prepared(
     store: &Store,
     prepared: &PreparedText,
@@ -239,18 +191,8 @@ pub fn detect_with_store(source_tree: &Path, store: &Store) -> Result<LicenseRep
     detect_with_store_filtered(source_tree, store, None)
 }
 
-/// Detect licenses, restricting the walk to a caller-supplied allowlist of
-/// source-relative paths. `allow` is the set of paths that existed in the
-/// pristine source tree (post-unpack, post-patch, pre-build); any candidate
-/// not in it is build-generated output -- an in-tree build directory, a
-/// staging install tree -- and is skipped. `None` scans every candidate (the
-/// historic behaviour; correct for a tree that holds no build output).
-///
-/// Without this filter a build system that replicates license files into an
-/// in-source build tree (rust's `./x.py dist` stages a per-component tarball
-/// tree, each carrying `LICENSE-APACHE`/`LICENSE-MIT` plus a REUSE `LICENSES/`
-/// dir) floods `per_file` with thousands of derived copies that then ship in
-/// the package.
+/// `allow` is the pristine (pre-build) set of source-relative paths; candidates outside it are
+/// build output and skipped. `None` scans every candidate.
 pub fn detect_with_store_filtered(
     source_tree: &Path,
     store: &Store,
@@ -355,12 +297,8 @@ const LICENSE_WORDS: &[&str] = &[
     "unlicense",
 ];
 
-/// One `.`/`-`/`_`-separated piece of a filename, named as a license.
-///
-/// The digit trim catches a version welded onto the word rather than
-/// separated from it -- `COPYING3`, which is how GNU ships the GPLv3
-/// text alongside a GPLv2 `COPYING`. It requires a non-empty remainder
-/// and an actual trim, so a bare `3` from `GPL-3` matches nothing.
+/// One filename piece named as a license; a welded version (`COPYING3`) is trimmed,
+/// but a bare `3` is not a match.
 fn is_license_word(token: &str) -> bool {
     if LICENSE_WORDS.contains(&token) {
         return true;
@@ -369,28 +307,8 @@ fn is_license_word(token: &str) -> bool {
     base.len() != token.len() && LICENSE_WORDS.contains(&base)
 }
 
-/// Filename-based recognition of license-candidate files.
-///
-/// A path qualifies as a candidate if either:
-///
-/// - any path component (case-insensitively) is `licenses` -- the REUSE-style
-///   `LICENSES/<spdx-id>.txt` layout -- and the file is not a known binary
-///   extension; or
-/// - any `.`/`-`/`_`-separated piece of the filename is a license word (see
-///   [`LICENSE_WORDS`], [`is_license_word`]), and no extension is in
-///   `BINARY_EXTS`.
-///
-/// Matching *any* piece rather than only the first is what admits
-/// `MIT-LICENSE.txt` (standard across the JS and Ruby ecosystems),
-/// `BSD-LICENSE` and `APACHE-LICENSE-2.0`; splitting on `_` as well admits
-/// Boost's `LICENSE_1_0.txt`. Keying on the leading piece alone silently
-/// dropped every one of them.
-///
-/// This deliberately trades a little precision for recall. `license_check.rs`
-/// is now a candidate and was not before. That costs one content analysis
-/// which matches nothing, leaving at worst a `low_confidence` entry a human
-/// can dismiss -- whereas the miss it replaces is a package shipping with a
-/// license file nobody recorded, which nothing surfaces at all.
+/// Not a binary extension, and either under a `licenses` component (REUSE) or any
+/// `.`/`-`/`_` piece of the name is a license word: recall over precision.
 fn is_license_candidate(path: &Path) -> bool {
     let name = match path.file_name().and_then(|s| s.to_str()) {
         Some(n) => n.to_lowercase(),

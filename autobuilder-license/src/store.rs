@@ -1,10 +1,4 @@
-//! Template store. Wraps an `askalono::Store` populated from the bundled
-//! `licenses/<spdx-id>.txt` corpus.
-//!
-//! The corpus and runtime population are intentional: a checked-in pre-built
-//! askalono cache would be an unreviewable binary blob, while a build-time
-//! download is reproducibility-hostile. Plain-text templates give us
-//! human-reviewable diffs and a deterministic Store.
+//! askalono store built at runtime from plain-text templates: reviewable, no cache blob, no download.
 
 use std::collections::HashSet;
 
@@ -35,13 +29,8 @@ impl Store {
         self.seen_texts.insert(text.to_string());
     }
 
-    /// Like [`Store::add`] but keeps only askalono's n-gram match data,
-    /// dropping the normalized and processed text copies. Scoring
-    /// ([`crate::rank_prepared`], `analyze`) reads the n-grams alone;
-    /// only `optimize_bounds` / `white_out` need the text back. A
-    /// ranking-only store built this way costs a fraction of the
-    /// resident memory of a full one -- material when a long-lived
-    /// server holds a second copy of the whole SPDX list.
+    /// [`Store::add`] keeping only n-gram match data: enough for scoring, a fraction of the memory,
+    /// but `optimize_bounds` / `white_out` need the dropped text.
     pub fn add_match_only(&mut self, name: &str, text: &str) {
         self.inner
             .add_license(name.to_string(), TextData::from(text).without_text());
@@ -60,49 +49,15 @@ impl Store {
         &self.inner
     }
 
-    /// Extend the store with every `<spdx-id>.txt` reference text in
-    /// `dir` (the operator-seeded SPDX license-list set, see
-    /// `make license-corpus`). `deprecated_*` ids and SPDX *exception*
-    /// ids are skipped, files are loaded in sorted name order for
-    /// determinism, and a missing or unreadable directory is a no-op.
-    /// Returns the number of texts loaded.
-    ///
-    /// SPDX exceptions (`Linux-syscall-note`, `GCC-exception-3.1`, ...)
-    /// ship as their own `<id>.txt` in the reference set but are not
-    /// standalone licenses: a bare exception id is not a valid SPDX
-    /// license expression. Loaded into the matcher they let a source
-    /// file whose dominant text is the exception note win an id that
-    /// then fails to parse downstream and aborts the whole package
-    /// build. The matcher only classifies license *texts*; pairing a
-    /// license with its `WITH <exception>` is autobuilder-core's
-    /// preamble-reader job.
-    ///
-    /// Byte-identical texts already in the store are dropped: SPDX ships
-    /// the same license body under distinct ids (every `-only`/`-or-later`
-    /// pair, plus other equivalents). askalono scores such templates
-    /// identically, and its `analyze` resolves the top-score tie with a
-    /// parallel *unstable* sort -- a non-deterministic winner that leaks
-    /// into manifests and fails the reproducibility gate. Keeping only the
-    /// first id for any given text (sorted order, so `-only` wins over
-    /// `-or-later`) removes the tie at the source; resolving `-only` vs
-    /// `-or-later` is autobuilder-core's preamble-reader job, not the
-    /// matcher's.
+    /// Load every `<spdx-id>.txt` in `dir` in sorted order, skipping `deprecated_*`, exception ids
+    /// (not valid verdicts) and byte-identical texts (askalono breaks score ties nondeterministically,
+    /// so the first id, `-only` over `-or-later`, wins). A missing dir is a no-op; returns the count.
     pub fn extend_from_reference_dir(&mut self, dir: &std::path::Path) -> usize {
         self.extend_from_reference_dir_inner(dir, false, true)
     }
 
-    /// [`Store::extend_from_reference_dir`] for a *ranking* store rather
-    /// than the scan ladder: exception texts are kept and templates are
-    /// stored match-data-only.
-    ///
-    /// The exception skip above exists because a bare exception id is
-    /// not a valid license expression and must never become a file's
-    /// verdict. A ranking store never produces a verdict -- it offers a
-    /// human a shortlist of reference texts to eyeball -- and there the
-    /// exceptions are exactly what is wanted: a source file carrying
-    /// `BSD-3-Clause WITH PCRE2-exception` needs the reviewer to reach
-    /// the `PCRE2-exception` body, and the review UI already composes
-    /// the `WITH` rider rather than booking the exception alone.
+    /// [`Store::extend_from_reference_dir`] for a ranking store: match-data only, and exceptions are
+    /// kept since a reviewer shortlist never becomes a verdict.
     pub fn extend_from_reference_dir_for_ranking(&mut self, dir: &std::path::Path) -> usize {
         self.extend_from_reference_dir_inner(dir, true, false)
     }
@@ -157,9 +112,7 @@ pub fn builtin_store() -> Store {
     store
 }
 
-/// The bundled corpus as a *ranking* store: match-data only, and the
-/// seed for [`Store::extend_from_reference_dir_for_ranking`]. Feeds
-/// [`crate::rank_prepared`]; never a scan verdict.
+/// The bundled corpus as a match-data-only ranking store for [`crate::rank_prepared`].
 pub fn ranking_store() -> Store {
     let mut store = Store::empty();
     for (name, text) in CORPUS {

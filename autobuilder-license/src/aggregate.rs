@@ -31,12 +31,10 @@ where
     if distinct.is_empty() {
         return SpdxExpression::parse("NOASSERTION");
     }
-    if distinct.len() == 1 {
-        return SpdxExpression::parse(distinct.iter().next().unwrap());
-    }
+    let wrap = distinct.len() > 1;
     let joined = distinct
         .iter()
-        .map(|e| if has_top_level_or(e) { format!("({e})") } else { e.to_string() })
+        .map(|e| if wrap && has_top_level_or(e) { format!("({e})") } else { e.to_string() })
         .collect::<Vec<_>>()
         .join(" AND ");
     SpdxExpression::parse(&joined)
@@ -78,14 +76,9 @@ where
 }
 
 fn pairs<'a>(set: &'a BTreeSet<&'a str>) -> impl Iterator<Item = (&'a str, &'a str)> {
-    let v: Vec<&str> = set.iter().copied().collect();
-    let mut out = Vec::new();
-    for i in 0..v.len() {
-        for j in (i + 1)..v.len() {
-            out.push((v[i], v[j]));
-        }
-    }
-    out.into_iter()
+    set.iter()
+        .enumerate()
+        .flat_map(move |(i, a)| set.iter().skip(i + 1).map(move |b| (*a, *b)))
 }
 
 fn conflict_reason(a: &str, b: &str) -> Option<&'static str> {
