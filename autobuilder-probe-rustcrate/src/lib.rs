@@ -187,9 +187,9 @@ fn build_script_rel(
 /// `E0463`. The member dir, not the recipe's `[[source]] sha256` -- the
 /// self-hosted crates share one workspace tarball. `edition` rides along: it
 /// changes how the same bytes compile and is inherited from outside the dir.
-fn source_identity(host_src: &Path, manifest: &CargoManifest) -> Option<String> {
-    let tree = intree_content_digest(host_src).ok()?;
-    Some(format!(
+fn source_identity(host_src: &Path, manifest: &CargoManifest) -> Result<String, String> {
+    let tree = intree_content_digest(host_src).map_err(|e| e.to_string())?;
+    Ok(format!(
         "{tree}+edition={}",
         manifest.edition.as_deref().unwrap_or("")
     ))
@@ -667,13 +667,17 @@ impl Probe for RustcrateProbe {
         // rustlib deps and the `-sys` native link flags a final link needs; we
         // retarget the crate-type, emit, and output dir below.
         let is_cdylib = matches!(env.rust_crate_type, Some(RustCrateType::Cdylib));
+        let identity = match source_identity(host_src, &manifest) {
+            Ok(id) => id,
+            Err(e) => return failing_plan(source_tree, env, format!("source digest: {e}")),
+        };
         // Features: the recipe's selection over the crate's [features] closure
         // (default features on unless the recipe opts out).
         let mut plan = match plan_single_crate_with_externs(
             &manifest,
             &available,
             &env.rustc_version,
-            source_identity(host_src, &manifest).as_deref(),
+            Some(identity.as_str()),
             &env.rust_features,
             !env.rust_no_default_features,
             &opts,
@@ -842,6 +846,7 @@ impl Probe for RustcrateProbe {
             Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple)),
             None => Default::default(),
         };
+        let identity = source_identity(host_src, &manifest).ok()?;
         let libdir = insandbox_rustlib_lib_dir(&triple);
         let opts = PlanOptions {
             lib_dir: libdir.clone(),
@@ -851,7 +856,7 @@ impl Probe for RustcrateProbe {
             &manifest,
             &available,
             &env.rustc_version,
-            source_identity(host_src, &manifest).as_deref(),
+            Some(identity.as_str()),
             &env.rust_features,
             !env.rust_no_default_features,
             &opts,
@@ -1313,6 +1318,32 @@ mod tests {
             tok(&added),
             "an added source file must flip the token"
         );
+    }
+
+    #[test]
+    fn an_unreadable_source_tree_fails_the_plan_instead_of_dropping_the_identity() {
+        use std::os::unix::fs::PermissionsExt;
+        let td = lib_crate("");
+        let locked = td.path().join("src/locked");
+        write(&locked.join("x.rs"), "pub fn x() {}\n");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(&locked).is_ok() {
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        let check = RustcrateProbe.check_command(td.path(), &env);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(plan.phases.len(), 1);
+        let script = first_build(&plan);
+        assert!(script.contains("source digest"), "{script}");
+        assert!(script.contains("exit 1"), "{script}");
+        assert!(check.is_none());
     }
 
     #[test]
