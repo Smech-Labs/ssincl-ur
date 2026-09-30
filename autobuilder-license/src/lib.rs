@@ -7,6 +7,8 @@
 //! (`<A> AND <B>` for distinct licenses), known-conflict pairs, and a list
 //! of low-confidence matches for human review.
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
