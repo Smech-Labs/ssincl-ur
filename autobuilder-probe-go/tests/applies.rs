@@ -45,3 +45,28 @@ fn rejects_go_mod_as_directory() {
 fn name_is_go() {
     assert_eq!(probe().name(), "go");
 }
+
+#[cfg(unix)]
+#[test]
+fn applies_when_go_mod_is_symlink_to_file() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "real.mod");
+    std::os::unix::fs::symlink("real.mod", t.path().join("go.mod")).unwrap();
+    assert!(probe().applies(t.path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_dangling_go_mod_symlink() {
+    let t = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing.mod", t.path().join("go.mod")).unwrap();
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn rejects_go_mod_only_in_subdirectory() {
+    let t = tempfile::tempdir().unwrap();
+    fs::create_dir(t.path().join("sub")).unwrap();
+    touch(&t.path().join("sub"), "go.mod");
+    assert!(!probe().applies(t.path()));
+}
