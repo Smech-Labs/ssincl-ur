@@ -203,6 +203,8 @@ pub struct Summary {
     /// Skipped consumers whose seeded rebuild is blocked or abandoned; each
     /// has a `STUCK:` note.
     pub stuck: usize,
+    /// Redos or seed records that failed this pass; each has a note.
+    pub failed: usize,
     pub notes: Vec<String>,
 }
 
@@ -323,6 +325,7 @@ impl Reconciler {
                         receipt = Some(r);
                     }
                     Err(e) => {
+                        summary.failed += 1;
                         summary.notes.push(format!("seed {} failed: {e}", d.recipe));
                         continue;
                     }
@@ -338,6 +341,7 @@ impl Reconciler {
                 target_id: receipt.as_ref().map(|r| r.target_id.as_str()).unwrap_or(""),
                 release_bumped_to: receipt.as_ref().and_then(|r| r.release_bumped_to),
             }) {
+                summary.failed += 1;
                 summary.notes.push(format!("seeded {} but could not record it: {e}", d.recipe));
             }
         }
@@ -349,6 +353,8 @@ impl Reconciler {
 /// Every pass re-reads the layer source, so an empty watched set idles and
 /// picks up a registry enabled later; what was skipped and why is logged
 /// only when it changes. A reconcile error is logged and the loop continues.
+/// Under `once`, returns whether the pass failed: a discovery or reconcile
+/// error, or any seed that could not be filed or recorded.
 pub fn watch(
     source: &LayerSource,
     floor: Option<PathBuf>,
@@ -357,13 +363,17 @@ pub fn watch(
     interval: Duration,
     once: bool,
     dry_run: bool,
-) {
+) -> bool {
     let mut last_status: Option<Vec<String>> = None;
     loop {
         let mut status = Vec::new();
         let mut reconciler = None;
+        let mut failed = false;
         match source.discover() {
-            Err(e) => status.push(e),
+            Err(e) => {
+                failed = true;
+                status.push(e);
+            }
             Ok(d) => {
                 status = d.skipped;
                 if d.layers.is_empty() {
@@ -384,7 +394,9 @@ pub fn watch(
         }
         if let Some(r) = reconciler {
             match r.reconcile_once(seeder, db, dry_run) {
-                Ok(s) => eprintln!(
+                Ok(s) => {
+                    failed |= s.failed > 0;
+                    eprintln!(
                     "bump-watcher: {} winners, {} stale, {} report-only, {} seeded, {} skipped, {} stuck{}{}",
                     s.winners,
                     s.stale,
@@ -397,12 +409,16 @@ pub fn watch(
                         .iter()
                         .map(|n| format!("\n  note: {n}"))
                         .collect::<String>(),
-                ),
-                Err(e) => eprintln!("bump-watcher: reconcile error: {e}"),
+                    )
+                }
+                Err(e) => {
+                    failed = true;
+                    eprintln!("bump-watcher: reconcile error: {e}");
+                }
             }
         }
         if once {
-            break;
+            return failed;
         }
         std::thread::sleep(interval);
     }
@@ -963,7 +979,7 @@ mod tests {
         seeder.fail_redo.borrow_mut().insert("gnutls".into());
 
         let s = recon.reconcile_once(&seeder, &db, false).unwrap();
-        assert_eq!((s.seeded, s.skipped), (0, 0));
+        assert_eq!((s.seeded, s.skipped, s.failed), (0, 0, 1));
         assert!(s.notes.iter().any(|n| n.starts_with("seed gnutls failed:")), "{:?}", s.notes);
         assert!(!db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds").unwrap());
 
@@ -1017,6 +1033,7 @@ mod tests {
         assert_eq!(*seeder.redos.borrow(), vec!["perl-Parse-Yapp", "perl-Yapp-Two"]);
         let unrecorded = s.notes.iter().filter(|n| n.contains("could not record")).count();
         assert_eq!(unrecorded, 2, "{:?}", s.notes);
+        assert_eq!(s.failed, 2);
     }
 
     #[test]
@@ -1058,8 +1075,30 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let seeder = StubSeeder::new();
         let source = LayerSource::Fixed(Vec::new());
-        watch(&source, None, &seeder, &db, Duration::from_secs(1), true, false);
+        assert!(!watch(&source, None, &seeder, &db, Duration::from_secs(1), true, false));
         assert!(seeder.redos.borrow().is_empty());
         assert!(seeder.closures.borrow().is_empty());
+    }
+
+    #[test]
+    fn watch_once_reports_a_failed_pass() {
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        let tick = Duration::from_secs(1);
+        let missing = LayerSource::Topology {
+            path: PathBuf::from("/nonexistent/topology.toml"),
+            root: PathBuf::from("/nonexistent"),
+        };
+        assert!(watch(&missing, None, &seeder, &db, tick, true, false), "discovery error");
+
+        let (_reg, _repo, recon) = fixture();
+        let layers = LayerSource::Fixed(recon.layers.clone());
+        seeder.fail_closure.set(true);
+        assert!(watch(&layers, None, &seeder, &db, tick, true, false), "reconcile error");
+        seeder.fail_closure.set(false);
+        seeder.fail_redo.borrow_mut().insert("gnutls".into());
+        assert!(watch(&layers, None, &seeder, &db, tick, true, false), "seed failure");
+        seeder.fail_redo.borrow_mut().clear();
+        assert!(!watch(&layers, None, &seeder, &db, tick, true, false), "clean pass");
     }
 }

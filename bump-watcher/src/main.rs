@@ -170,7 +170,7 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
         }
     };
 
-    watch::watch(
+    let failed = watch::watch(
         &resolved.layers,
         resolved.floor,
         &designer,
@@ -179,7 +179,7 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
         once,
         dry_run,
     );
-    ExitCode::SUCCESS
+    if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
 }
 
 /// The designer-mcp binary shipped alongside this executable
