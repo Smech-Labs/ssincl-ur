@@ -1,29 +1,4 @@
 //! PASETO v4 public token verification and role/scope authorization.
-//!
-//! Verifies bearer tokens signed by the offline issuer's Ed25519
-//! secret key. A verifier holds only the 32-byte public key. There is
-//! no negotiation: V4 public, fixed.
-//!
-//! Verification steps, in order:
-//!
-//! 1. Strip an optional `"Bearer "` prefix.
-//! 2. Verify the PASETO v4 public signature.
-//! 3. Deserialise the payload as [`TokenClaims`].
-//! 4. Check `aud == TOKEN_AUDIENCE`.
-//! 5. Check `exp` is in the future (strict) and `iat` is not far in
-//!    the future (small skew tolerance).
-//!
-//! Authorization layers a role hierarchy plus a scope (registry /
-//! stage-repo glob) check on top of a verified claim set. The
-//! hierarchy (see [`role_satisfies`]):
-//!
-//! - `admin`     -> admin | curator | submitter | operator | viewer
-//! - `operator`  -> operator | viewer
-//! - `curator`   -> curator | submitter | viewer   (designer-domain approvals)
-//! - `submitter` -> submitter | viewer   (designer authoring, no decisions)
-//! - `viewer`    -> viewer
-//! - `signer`    -> signer  (orthogonal; not implied by admin)
-//! - `tester`    -> tester  (orthogonal; one test host's credential)
 
 use std::panic::AssertUnwindSafe;
 use std::time::{SystemTime, SystemTimeError, UNIX_EPOCH};
@@ -148,8 +123,7 @@ impl PasetoVerifier {
     }
 }
 
-/// Whether a token carrying role `have` satisfies a requirement for
-/// role `want`. See the module-level hierarchy.
+/// Whether role `have` satisfies a requirement for role `want`; the lattice is in docs/design/rbac.md.
 pub fn role_satisfies(have: Role, want: Role) -> bool {
     use Role::*;
     have == want
@@ -195,9 +169,7 @@ pub fn authorize(
     AuthorizationDecision::Granted
 }
 
-/// Whether an issued-at timestamp is acceptable: at or before now plus
-/// the small clock-skew tolerance. A token issued further in the future
-/// than the tolerance is rejected.
+/// Whether `iat` is at or before now plus the clock-skew tolerance.
 fn iat_within_skew(iat: i64, now: i64) -> bool {
     iat <= now + IAT_SKEW_TOLERANCE_SECS
 }

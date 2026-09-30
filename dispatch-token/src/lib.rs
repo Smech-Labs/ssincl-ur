@@ -1,25 +1,5 @@
 #![forbid(unsafe_code)]
-//! Mint PASETO v4 public tokens for the autobuilder pipeline auth
-//! model.
-//!
-//! The two consumer call sites:
-//!
-//! - `dispatcher`'s `token-mint` subcommand (operator-driven, mints
-//!   tokens of any role given the offline-held auth seed).
-//! - `dispatch-web`'s trivial-startup mode (in-process mint of a
-//!   short-lived Viewer-role token when the data tree carries an
-//!   auth seed and no pre-minted token is on disk).
-//!
-//! This crate holds both the signing path (mint) and the
-//! verification + authorization path ([`verify`]). Both the daemon
-//! (`dispatcher`) and the designer HTTP API verify the same tokens
-//! against the same public key, so the verify/authorize logic lives
-//! here once rather than being duplicated per consumer. Claim types
-//! live in `autobuilder-api` (types only, no crypto).
-//!
-//! Authoritative spec for the auth model:
-//! `docs/design/autobuilder-pipeline.md#auth-model` and
-//! `docs/design/rbac.md`.
+//! PASETO v4 public mint/verify for the autobuilder auth model; spec: docs/design/autobuilder-pipeline.md#auth-model, docs/design/rbac.md
 
 pub mod keyfile;
 pub mod verify;
@@ -62,15 +42,7 @@ pub enum Error {
     Verify { reason: String },
 }
 
-/// Mint a PASETO v4 public token signed by the 32-byte Ed25519 seed
-/// `seed_hex` (whitespace-trimmed, hex-encoded). The minted token
-/// carries `claims` verbatim; the caller is responsible for setting
-/// `iat`, `exp`, and `aud = TOKEN_AUDIENCE`.
-///
-/// This is the low-level entry point used by callers that want
-/// fine-grained control of the claim set. The vast majority of
-/// callers want [`mint_token`] instead, which constructs claims for
-/// the (role, sub, exp) tuple.
+/// Mint `claims` verbatim with the hex Ed25519 seed; the caller sets iat, exp and aud.
 pub fn mint_with_claims(seed_hex: &str, claims: &TokenClaims) -> Result<String, Error> {
     let seed = decode_seed(seed_hex)?;
     let signing = SigningKey::from_bytes(&seed);
@@ -100,13 +72,7 @@ pub fn mint_token(
     mint_identified(seed_hex, role, sub, None, None, exp_secs)
 }
 
-/// As [`mint_token`], with the human behind the subject.
-///
-/// A decision that ends up in a durable record outside the journal --
-/// a promotion commit, whose author is the approver -- needs a name and
-/// an email, and `sub` is an account id rather than a person. Both are
-/// optional here so machine tokens stay as they were; the surface that
-/// requires them refuses at use time, where it can say what to do.
+/// As [`mint_token`], plus the optional name and email of the human behind `sub`.
 pub fn mint_identified(
     seed_hex: &str,
     role: Role,
