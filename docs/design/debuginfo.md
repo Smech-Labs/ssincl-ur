@@ -123,8 +123,8 @@ Debug files are mode `0644`, owned `0:0`.
 
 Because the debug data lands in the staging tree under a fixed
 prefix, it flows through the existing path-glob classifier (see
-[`classification-rules.md`](classification-rules.md) for the rule
-machinery and `autobuilder-classify`) with two rules, placed
+[`autobuilder-classify`](../components/autobuilder-classify.md)
+for the rule machinery) with two rules, placed
 ahead of the lib rule:
 
 ```rust

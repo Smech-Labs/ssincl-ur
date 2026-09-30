@@ -12,13 +12,12 @@
 
 An autonomous recipe-crafting agent. Given a **closure** -- a goal
 like "build everything required for the gnome desktop, from a stage1
-sysroot" -- designer plans the dependency graph, generates a
-candidate recipe per target, dispatches scratch builds via the
-existing [`dispatcher`](dispatcher.md) HTTP+SSE API, classifies
-outcomes, mutates recipes based on accumulating knowledge, and
-escalates to a human when it gets stuck. It is **the** scalable
-answer to the otherwise unbounded "write a recipe for each of the
-thousands of packages we need" problem.
+sysroot" -- designer plans the dependency graph, generates a candidate
+recipe per target, dispatches scratch builds via the existing
+[`dispatcher`](dispatcher.md) HTTP+SSE API, classifies outcomes, and
+escalates to a human (or a recipe agent) when a build fails. It is
+**the** scalable answer to the otherwise unbounded "write a recipe for
+each of the thousands of packages we need" problem.
 
 Designer is **not** a maintainer. It iterates freely inside a
 designer-only working area; landing a recipe in the canonical
@@ -30,8 +29,7 @@ the autonomy slider later.
 The integration story has three pieces:
 
 - **`designer`** -- the long-lived agent process. Owns the design
-  loop, the SQLite journal, the candidate working tree, and the
-  knowledge-base curation logic.
+  loop, the SQLite journal, and the candidate working tree.
 - **`designer-mcp`** -- a separate, lightweight MCP server. Holds a
   read-only handle on the journal SQLite and exposes the
   inspection + decision surface defined in
@@ -102,8 +100,10 @@ tier has a different gate:
 
 **Tier 1 (autonomous)** covers the iteration inner loop: write
 `recipe.toml` plus optional `patches/` blobs to a candidate
-directory, dispatch a scratch build, observe verdict, mutate,
-repeat. Cap is the per-target attempt budget
+directory, dispatch a scratch build, observe the verdict. Designer
+does not rewrite a failing recipe itself; a failure opens a block,
+and the fix arrives as a resubmitted candidate or a `TryMutation`
+resolution. Cap is the per-target attempt budget
 ([Attempt budget](#attempt-budget)). Tier 1 writes never touch
 files outside `data/designer/`.
 
@@ -217,7 +217,7 @@ designer's own staging area and the one location the data-root rule
 exempts (a directory designer just wrote is by construction an
 isolated copy, not an alias of anything canonical), and the submit
 proceeds from there unchanged -- same NVR dedup, same name check, same
-reopen, same `build_deps` seeding. designer-mcp fills `files` in
+reopen. designer-mcp fills `files` in
 automatically when a caller passes `recipe_path`, reading the
 directory on the *caller's* side, so the agent-facing spelling stays
 `candidate_submit(closure, name, recipe_path)` and works from a home
@@ -227,13 +227,9 @@ directory.
 equivalent fix -- it is a whole Cargo workspace, not a handful of text
 files -- so it stays producer-side.
 
-Designer's planner expands seeds into a full transitive closure by
-asking each candidate target for its `build_deps.needed` (which
-the recipe declares; for first-attempt recipes, designer infers
-from `pkg-config` / `configure --help` / cmake's `find_package`
-output, then asks for human confirmation on novel deps). The
-expansion result lands as one `targets` row per package, with
-`topo_rank` populated.
+Each member lands as one `targets` row, with `topo_rank` computed
+from the `build_deps.needed` edges between members (see
+[Closure membership](#closure-membership)).
 
 Designer works leaves first, keeps independent subtrees moving in
 parallel up to dispatcher's worker capacity, and pauses any
@@ -249,111 +245,17 @@ A closure ends in one of:
 - **paused** -- temporary halt (you're working elsewhere). Resume
   with `closure_resume(name)`.
 
-## Seed suggestions and curation
+## Closure membership
 
-Closures grow. When a seed's recipe declares `build_deps.needed`,
-or when a successful attempt's `pkg-meta` reveals runtime
-`requires`, designer doesn't silently append those names as new
-targets. Each candidate dep is recorded as a **seed suggestion**
--- a row in `seed_suggestions` with `state = pending`, awaiting an
-operator decision. Approved suggestions become real `targets`
-rows; rejected ones stay as durable journal entries with
-attribution.
-
-### Suggestion lifecycle
-
-```
-pending -> accepted (operator approves; targets row created)
-pending -> rejected (operator declines OR an active curation
-                     rule auto-rejects at insert time)
-```
-
-Insertion points:
-
-- **Closure load.** `seed_build_deps_from_recipe` reads each
-  seed's `recipe.toml`, parses `[build_deps].needed`, and emits
-  one suggestion per dep that isn't already a target.
-- **Attempt success.** After a passing attempt, designer scans
-  the resulting artifacts' `pkg-meta` files and emits one
-  suggestion per unique `Requires` entry not already represented.
-
-Duplicates are squashed at insert: a name already a target in the
-same closure, or already pending as a suggestion, short-circuits.
-
-### Curation rules
-
-Per-suggestion accept/reject works for a handful of decisions per
-closure; it doesn't scale once designer is wandering deep into
-the transitive surface. A **curation rule** is a durable
-operator-authored policy that **auto-rejects** suggestions
-matching a pattern, so future iterations don't repeatedly
-re-surface the same families (Qt, sysvinit, Python 2 ports,
-deprecated libcrypto forks).
-
-Without curation rules, declining a family means rejecting every
-member by hand, every time it resurfaces. Designer can burn
-hundreds of attempts deep in a Qt-rooted subtree before the
-operator notices. A persistent deny-rule is the policy artifact
-that captures "we will not build anything based on X" once, and
-keeps applying it across closures.
-
-Rule shape:
-
-```
-kind        = 'deny'                    -- only kind in v0
-match_type  = 'exact' | 'prefix' | 'substring'
-pattern     = literal string            -- no regex
-reason      = operator-supplied rationale
-state       = 'active' | 'retired'
-```
-
-Matching is intentionally limited to three literal-pattern forms;
-regex is excluded as a footgun. The three forms cover the
-overwhelming case: exact for a specific package name, prefix for
-a family (`qt`, `kf6-`), substring for a stylistic ban
-(`-systemd`).
-
-Evaluation at insert:
-
-1. Before inserting a pending suggestion, designer evaluates
-   every active deny-rule against the candidate name.
-2. First match wins. The row lands as `state = rejected`,
-   `decided_by = 'auto-curation:<rule_slug>'`, `decision_note`
-   carrying the rule's `reason`.
-3. The operator can override an auto-rejection one-off via
-   `suggestion_accept` with a `force` flag (or the equivalent
-   TUI key). The override is recorded as a normal accept; the
-   rule itself stays active.
-
-Retroactive application: when a new rule lands, designer runs it
-over all currently-pending suggestions in the same transaction
-and rejects matches identically. Retiring a rule
-(`curation_rule_retire`) stops future applications but does
-**not** un-reject prior matches; the operator can manually
-accept any specific row if needed.
-
-Audit: the `decided_by` and `decision_note` fields surface in
-both MCP and the TUI, so an operator can always trace why a
-suggestion got rejected and which rule was responsible.
-
-### Transitive preview (deferred)
-
-Today closure-load expansion is one hop: designer emits
-suggestions only for the seed's immediate `build_deps.needed`.
-Going deeper means walking each candidate dep's recipe
-recursively (if one exists in the canonical tree), capped at a
-depth budget, and emitting the whole implied surface at
-closure-load time -- so an operator can gate the entire family
-*before* designer spends cycles iterating into it.
-
-Deferred until the canonical recipe tree has enough nodes that
-recursion isn't single-hop in practice. The mechanism is
-straightforward (a recursive variant of
-`seed_build_deps_from_recipe` plus a depth budget); the value
-appears only once recipes exist transitively to walk. Curation
-rules apply identically to whatever surface the preview emits,
-so the rule infrastructure built for the one-hop case is exactly
-the infrastructure the preview needs.
+Designer never grows a closure on its own. The members are exactly
+what the operator or an agent filed: closure seeds, `add-seed`,
+`candidate_submit`, `rust_plan`, and the watcher and converger
+producers. A member's `build_deps.needed` that names another member
+orders the two by `topo_rank`; any other name resolves against the
+published repos when the worker assembles the buildroot. A dependency
+missing from both fails the attempt, and the failure surfaces as a
+block like any other. The fix is to file the missing package, not to
+have designer guess at it.
 
 ## Attempt budget
 
@@ -362,32 +264,18 @@ hardcoded constant. Lives in `data/designer/config.toml`:
 
 ```toml
 [explore_budget]
-# Vague "novel failure" -- cast a wide net, try lots of common
-# autoconf/cmake/meson knobs before surfacing.
-default          = 20
-
-# A known rule already says what to try; if the rule fires the
-# build still has a few rounds to make it stick. This is also the
-# default budget class a probationary rule is allowed to spend.
-known_pattern    = 3
-
-# Rule applied but didn't help on first try -- try variations
-# before surfacing.
-known_pattern_2x = 6
-
-# Long-running compile (>10min); fewer rounds because each one
-# is expensive.
-expensive_build  = 10
+default = 20
 ```
 
-The actual classifier picks a budget per attempt based on
-failure verdict + wall-clock duration. The journal records the
-budget that was in effect, so we can later mine "how many attempts
-did we burn before resolution, by failure class" and re-tune.
+Every attempt is recorded with `budget_class = "default"`. The
+column stays so historical rows written under the retired
+per-rule classes remain readable. A config that still carries
+`known_pattern`, `known_pattern_2x`, `expensive_build` or a
+`[rule_lifecycle]` table parses; those keys are ignored.
 
 When the budget is exhausted without resolution, designer creates
 a `blocks` row with `kind = "budget_exhausted"` and the full
-ladder. The connected Claude session sees every mutation tried
+ladder. The connected Claude session sees every attempt tried
 plus its log excerpt in one MCP call.
 
 ## Registry routing
@@ -516,47 +404,23 @@ data/designer/
 The split mirrors the recipe model: proven intent is committed
 (closures, proposals), iteration is not (attempts, candidates, logs).
 
-Rules are **not** mirrored to disk: the journal (`knowledge_rules` +
-`curation_rules` tables) is their sole store -- consistent with the
-crate invariant that the journal is the source of truth and filesystem
-contents follow from it, never the other way. Rules are inspected via
-`designer rule-export`, `rule_inspect`, or `journal_query`, not by
-reading per-rule files. Rule portability uses a separate exchange
-folder, below.
-
-### data/knowledge/ -- the rule exchange folder
-
-`designer rule-export` / `rule-import` move rules through a
-`data/knowledge/` directory that sits **beside** `data/designer/`, not
-inside it:
-
-```
-data/
-    designer/                  # per-machine working state (above)
-    knowledge/
-        rules.toml             # default `rule-export` snapshot
-        <community-bundle>.toml # bundles dropped in for adoption
-```
-
-It lives outside `data/designer/` on purpose: per-machine designer
-state (journal, candidates, logs) does not transfer between hosts, but
-rule bundles are meant to be committed and shared. See
-[Sharing rules](#sharing-rules-export-and-import).
-
 ## Design journal schema
 
 SQLite, WAL mode, FK on. ULIDs everywhere so rows sort
 chronologically without join gymnastics.
 
-This reflects the effective schema at `schema_version = 16` -- the
-cumulative result of `designer/migrations/0001`..`0016`. Columns and
-tables added by later migrations carry an inline `(NNNN)` tag naming
-the migration that introduced them; everything untagged is original
-to `0001`. The migrations are the source of truth; this block tracks
-them. One table is not reproduced below: `0015` added `build_metrics`
-(per-N-V-R `make check` / `cargo test` results, keyed by
-`(closure_id, recipe_name, version, release, arch)`) -- see the
+Columns and tables added by later migrations carry an inline `(NNNN)`
+tag naming the migration that introduced them; everything untagged is
+original to `0001`. The migrations are the source of truth; this block
+tracks them. One table is not reproduced below: `0015` added
+`build_metrics` (per-N-V-R `make check` / `cargo test` results, keyed
+by `(closure_id, recipe_name, version, release, arch)`) -- see the
 migration and `build_metrics_for_closure` in `journal.rs`.
+
+`0027` dropped the rule and suggestion machinery: the
+`knowledge_rules`, `rule_applications`, `seed_suggestions` and
+`curation_rules` tables, and the `attempts.rule_id` and
+`blocks.waiting_for_target_id` columns that pointed into it.
 
 ```sql
 CREATE TABLE closures (
@@ -601,10 +465,9 @@ CREATE TABLE targets (
 CREATE TABLE attempts (
     id            TEXT PRIMARY KEY,
     target_id     TEXT NOT NULL REFERENCES targets(id),
-    parent_id     TEXT REFERENCES attempts(id),       -- mutation ladder
+    parent_id     TEXT REFERENCES attempts(id),       -- retry ladder
     recipe_path   TEXT NOT NULL,            -- data/designer/candidates/<name>/<id>/
     mutation      TEXT NOT NULL,            -- JSON: diff vs parent
-    rule_id       TEXT REFERENCES knowledge_rules(id),
     run_id        TEXT,                     -- dispatcher run id (NULL pre-dispatch)
     started_at    TEXT,
     finished_at   TEXT,
@@ -614,7 +477,8 @@ CREATE TABLE attempts (
                                             -- | timeout | error
     error_excerpt TEXT,                     -- <=4KB
     log_path      TEXT,                     -- data/designer/logs/<id>.log
-    budget_class  TEXT,                     -- default | known_pattern | ...
+    budget_class  TEXT,                     -- "default" (older rows may carry a
+                                            -- retired per-rule class)
     created_at    TEXT NOT NULL,
     job_id        TEXT                      -- (0010) worker job id; keys scratch-repo artifacts
 );
@@ -626,7 +490,7 @@ CREATE TABLE proposals (
     rationale           TEXT NOT NULL,      -- one line, facts first (it renders
                                             -- ellipsized in a review table cell):
                                             --   Origin: <ORIGIN>[ <cause>]; <name> <from>
-                                            --   -> <to>; <closure>[; rules: <slugs>]
+                                            --   -> <to>; <closure>
                                             -- Origin + cause come from the target row;
                                             -- the version vector is derived at proposal
                                             -- time from what the canonical registry ships
@@ -647,15 +511,9 @@ CREATE TABLE blocks (
                                             -- | conflicting_options | license_unclear
                                             -- | upstream_choice | budget_exhausted
                                             -- | dep_inference_uncertain
-                                            -- | waiting_on_target (0002; pairs with
-                                            --   waiting_for_target_id below)
                                             -- | dep_cycle | upstream_url_missing
-                                            -- | mutation_no_progress
-                                            -- | patch_hint (classification rule with
-                                            --   an emit_patch_hint body matched; summary
-                                            --   + detail carry the diagnosis + remedy,
-                                            --   resolve with Retry once patched. See
-                                            --   docs/design/classification-rules.md)
+                                            -- (waiting_on_target, mutation_no_progress
+                                            --  and patch_hint were retired in 0027)
     summary         TEXT NOT NULL,          -- one-liner
     detail          TEXT NOT NULL,          -- full prose context
     attempts_ladder TEXT NOT NULL,          -- JSON [attempt_id, ...]
@@ -663,68 +521,7 @@ CREATE TABLE blocks (
     created_at      TEXT NOT NULL,
     resolved_at     TEXT,
     resolved_by     TEXT,
-    resolution      TEXT,                   -- free-form instruction
-    waiting_for_target_id TEXT REFERENCES targets(id)  -- (0002) set when kind=waiting_on_target;
-                                            -- auto-resolves when that target reaches proposed
-);
-
-CREATE TABLE knowledge_rules (
-    id                    TEXT PRIMARY KEY,
-    slug                  TEXT NOT NULL UNIQUE,   -- "autoreconf-stale-config-guess"
-    state                 TEXT NOT NULL,          -- candidate | curated | retired
-                                                  --   (read as probationary | mature | retired;
-                                                  --   both candidate and curated rules fire --
-                                                  --   maturity gates budget, not firing. See
-                                                  --   docs/design/classification-rules.md)
-    description           TEXT NOT NULL,
-    condition             TEXT NOT NULL,          -- JSON pattern (verdict + log_scope + regex)
-    mutation              TEXT NOT NULL,          -- JSON action; shape depends on kind:
-                                                  --   mutation:       {add_build_deps:[...]}
-                                                  --                   | {set_overrides_build_serial:bool}
-                                                  --   classification: {emit_suggestion:{...}}
-                                                  --                   | {emit_patch_hint:{...}}  (2026-05-26)
-    successes             INTEGER NOT NULL DEFAULT 0,
-    failures              INTEGER NOT NULL DEFAULT 0,
-    derived_from_block_id TEXT REFERENCES blocks(id),
-    created_at            TEXT NOT NULL,
-    promoted_at           TEXT,
-    promoted_by           TEXT,
-    retired_at            TEXT,                   -- (0005) retirement audit trail
-    retired_by            TEXT,                   -- (0005)
-    retire_reason         TEXT,                   -- (0005)
-    budget_class          TEXT NOT NULL DEFAULT 'default',  -- (0006) default | known_pattern
-                                                  --   | known_pattern_2x | expensive_build
-    kind                  TEXT NOT NULL DEFAULT 'mutation'  -- (0009) mutation | classification
-);
-
-CREATE TABLE rule_applications (
-    id          TEXT PRIMARY KEY,
-    rule_id     TEXT NOT NULL REFERENCES knowledge_rules(id),
-    attempt_id  TEXT NOT NULL REFERENCES attempts(id),
-    outcome     TEXT NOT NULL,             -- helped | neutral | harmful
-    created_at  TEXT NOT NULL
-);
-
-CREATE TABLE seed_suggestions (             -- (0002)
-    id                TEXT PRIMARY KEY,    -- ULID
-    name              TEXT NOT NULL,
-    detail            TEXT NOT NULL,
-    source_kind       TEXT NOT NULL,       -- operator | attempt_dep | attempt_optional
-                                           -- | closure_expand | intercept_pkgconfig
-                                           -- | upstream_link | upstream_bump
-    source_attempt_id TEXT REFERENCES attempts(id),
-    confidence        TEXT NOT NULL,       -- low | medium | high
-    state             TEXT NOT NULL,       -- pending | accepted | rejected | snoozed
-    created_at        TEXT NOT NULL,
-    decided_at        TEXT,
-    decided_by        TEXT,                -- "auke" | "claude-session-<id>"
-                                           -- | "auto-curation:<rule_slug>"
-    decision_note     TEXT,
-    version           TEXT,                -- (0003) set by upstream_bump; NULL otherwise
-    closure_id        TEXT REFERENCES closures(id),       -- (0007) carries closure intent
-                                           --   for pre-attempt emissions
-    derived_from_rule_id TEXT REFERENCES knowledge_rules(id)  -- (0009) classification rule
-                                           --   that emitted this; accept/reject bumps its counters
+    resolution      TEXT                    -- free-form instruction
 );
 
 CREATE TABLE license_scans (               -- (0012) completed license-mcp scans, keyed by
@@ -754,153 +551,25 @@ CREATE TABLE license_scans (               -- (0012) completed license-mcp scans
     UNIQUE(recipe_name, source_sha256s)
 );
 
-CREATE TABLE curation_rules (              -- (0008) operator deny-rules; auto-reject
-    id           TEXT PRIMARY KEY,         -- ULID; matching seed_suggestions at insert time
-    slug         TEXT NOT NULL UNIQUE,     -- "deny-qt", "deny-python2"
-    kind         TEXT NOT NULL,            -- 'deny' (only kind in v0)
-    match_type   TEXT NOT NULL,            -- 'exact' | 'prefix' | 'substring'
-    pattern      TEXT NOT NULL,
-    reason       TEXT NOT NULL,
-    state        TEXT NOT NULL,            -- 'active' | 'retired'
-    created_at   TEXT NOT NULL,
-    created_by   TEXT NOT NULL,
-    retired_at   TEXT,
-    retired_by   TEXT,
-    retired_note TEXT
-);
-
 -- Indexes (hot paths only)
 CREATE INDEX idx_targets_blocked       ON targets(state)         WHERE state='blocked';
 CREATE INDEX idx_targets_building      ON targets(state)         WHERE state='building';
 CREATE INDEX idx_attempts_target_time  ON attempts(target_id, created_at);
 CREATE INDEX idx_proposals_pending     ON proposals(state)       WHERE state='pending';
 CREATE INDEX idx_blocks_open           ON blocks(state)          WHERE state='open';
-CREATE INDEX idx_rules_candidate       ON knowledge_rules(state) WHERE state='candidate';
-CREATE INDEX idx_suggestions_pending   ON seed_suggestions(state) WHERE state='pending';      -- (0002)
-CREATE INDEX idx_blocks_waiting_for    ON blocks(waiting_for_target_id) WHERE waiting_for_target_id IS NOT NULL;  -- (0002)
-CREATE INDEX idx_suggestions_closure   ON seed_suggestions(closure_id) WHERE closure_id IS NOT NULL;  -- (0007)
-CREATE INDEX idx_curation_rules_active ON curation_rules(state)   WHERE state='active';        -- (0008)
-CREATE INDEX idx_knowledge_rules_kind_state ON knowledge_rules(kind, state);                   -- (0009)
 CREATE INDEX idx_license_scans_recipe  ON license_scans(recipe_name);                          -- (0012)
 ```
 
 Two intentional design choices:
 
-- **Negative attempts are never deleted.** Mining "which mutations
-  historically helped" needs the failures. The journal is
+- **Negative attempts are never deleted.** Diagnosing a failed target
+  needs the whole ladder, not just the last attempt. The journal is
   append-mostly; state transitions are updates, but rows are not
   removed.
 - **Decisions are first-class rows with attribution.** `proposals.
   decided_by` and `blocks.resolved_by` capture who clicked
   through, distinguishing autonomous-Claude-decisions from
   BDFL-decisions when the autonomy slider is tuned later.
-
-## Knowledge base lifecycle
-
-Rules accumulate from human-resolved blocks (and direct
-`rule_propose`) and prove themselves through scored applications.
-**Rules fire from birth, on probation, and mature by score -- there
-is no manual approval gate** (the `candidate -> curated` promote was
-removed 2026-05-26; full rationale and policy in
-[`../design/classification-rules.md`](../design/classification-rules.md)
-"Rule lifecycle"). The stored `state` values stay
-`candidate / curated / retired` but read as
-*probationary / mature / retired*.
-
-1. A rule is born `state = candidate` (probationary) -- from a
-   `block` resolved with `ProposeRule(spec)` (carrying
-   `derived_from_block_id`) or directly via `rule_propose`. It
-   begins firing immediately.
-2. Designer's loop checks every new attempt against probationary
-   and mature rules alike. A probationary `mutation` rule fires
-   only when the attempt's budget class is cheap
-   (`probation_budget_classes`), and at most
-   `probation_max_inflight` probationary firings run concurrently
-   -- this bounds the compute a wrong rule can spend before it is
-   culled. Each firing records a `rule_applications` row.
-3. Outcomes score the rule: helped (`+1`), neutral / no-op
-   (`-0.25`), harmful (`-1`). For classification rules the signal
-   is the operator's suggestion accept/reject; for patch hints, the
-   block's resolution.
-4. When the accumulated score reaches `maturity_score` designer
-   moves the rule to `curated` (mature) automatically; mature rules
-   fire under the recipe's full budget. `rule_promote(id)` is an
-   optional manual fast-track to mature, not a precondition.
-   `rule_graduate(id)` is the separate `classification -> mutation`
-   behavior flip (ask -> act).
-5. Auto-retirement runs every loop iteration: a rule whose failures
-   outweigh its successes past the configured ratio (after
-   `min_evaluations` firings) is retired with
-   `retired_by = "auto-retire"`. `rule_retire(id, reason)` is the
-   manual kill switch on top of that.
-
-The journal (`knowledge_rules` table) is the sole store for rules and
-their scores -- there is no per-rule file mirror. To inspect a rule
-without an sqlite tool, use `rule_inspect`, `journal_query`, or dump
-the whole set with `designer rule-export`.
-
-### Sharing rules: export and import
-
-Rules are portable across installations. A downstream user adopts an
-upstream installation's accumulated knowledge, and the project adopts
-community-contributed rules, by moving a **rule bundle** -- one TOML
-file carrying both rule families (knowledge rules and curation rules).
-
-```
-designer rule-export <data-dir> [--out PATH]
-                     [--knowledge-only | --curation-only] [--include-retired]
-designer rule-import <data-dir> [bundle.toml | dir]
-                     [--knowledge-only | --curation-only]
-```
-
-Both default to the `data/knowledge/` exchange folder (sibling of the
-data dir; see [layout](#dataknowledge----the-rule-exchange-folder)).
-`rule-export` with no `--out` writes `data/knowledge/rules.toml` (use
-`--out /dev/stdout` to pipe instead). `rule-import` with no path
-ingests every `*.toml` in `data/knowledge/`, so adopting a set of
-community bundles is "drop the files in, run one import"; an explicit
-path may name a single bundle file or another directory of them.
-
-`rule-export` reports the exported counts (`N knowledge, M curation`)
-and treats an empty result as an error (exit 1), not a silent
-meta-only file: a missing journal, or a journal with zero rules,
-aborts with a wrong-data-dir hint. The usual cause is pointing at
-`data` instead of `data/designer`.
-
-Bundle shape (`[meta].format = "designer-rule-bundle"`, `version = 1`):
-
-```toml
-[meta]
-format = "designer-rule-bundle"
-version = 1
-exported_at = "2026-05-26T22:46:17Z"
-
-[[knowledge_rules]]
-slug = "configure-ac-prog-yacc-missing"
-description = "AC_PROG_YACC found no yacc; bison/byacc/yacc missing"
-kind = "classification"            # or "mutation"
-condition = "{ ... }"              # JSON, opaque to the journal
-mutation = "{ ... }"               # JSON, opaque to the journal
-# budget_class omitted at the implicit "default" class
-
-[[curation_rules]]
-slug = "deny-python"
-kind = "deny"
-match_type = "substring"           # exact | prefix | substring
-pattern = "python"
-reason = "no python anywhere"
-```
-
-**Trust is local and never travels.** Export carries only the rule
-itself -- ids, scores, lifecycle state, timestamps, and
-`derived_from_block_id` are dropped. On import every knowledge rule
-lands as a fresh `candidate` with zeroed scores, so an adopted rule
-re-enters probation and re-earns its keep in the importing
-environment exactly like a freshly proposed one. Curation rules land
-active with `created_by = "rule-import"`. Import is idempotent over
-slug (a slug already present is skipped, never overwritten), matching
-`seed-classification-corpus`. Export is deterministic (rules sorted by
-slug) modulo the `exported_at` timestamp.
 
 ## MCP tool surface
 
@@ -917,24 +586,18 @@ Three categories of tool:
 closure_list()                              -> Vec<ClosureSummary>
 closure_status(name: &str)                  -> ClosureStatus
 target_inspect(id: &TargetId)               -> TargetDetail        // attempt ladder + state
-attempt_inspect(id: &AttemptId)             -> AttemptDetail       // mutation + verdict + excerpt
+attempt_inspect(id: &AttemptId)             -> AttemptDetail       // recipe diff + verdict + excerpt
 attempt_log_tail(id: &AttemptId, bytes: u32) -> String             // full-log tail
 proposal_list(state: ProposalState)         -> Vec<ProposalSummary>
 proposal_inspect(id: &ProposalId)           -> ProposalDetail      // diff + rationale + alternatives
 closure_test_diff(baseline: &str, current: &str) -> TestDiff       // per-package check delta between two closures
 block_list(state: BlockState)               -> Vec<BlockSummary>
 block_inspect(id: &BlockId)                 -> BlockDetail         // ladder + log + tried
-rule_list(state: RuleState)                 -> Vec<RuleSummary>
-rule_inspect(id: &RuleId)                   -> RuleDetail          // pattern + firing history
-suggestion_list(state: SuggestionState)     -> Vec<SuggestionSummary>
-suggestion_inspect(id: &SuggestionId)       -> SuggestionDetail
-curation_rule_list(state: CurationRuleState) -> Vec<CurationRuleSummary>
-curation_rule_inspect(id: &CurationRuleId)  -> CurationRuleDetail
 
 // ---- decide (writes to journal + signals designer) ----
 proposal_decide(id: &ProposalId, decision: Decision, note: Option<String>) -> ()
 //   Over MCP, `decision` is Reject or Withdraw only. Reject moves
-//   the target back to building so designer tries another mutation;
+//   the target back to building so designer tries again;
 //   Withdraw retires the proposal without a rebuild. Neither writes
 //   outside `data/designer/`.
 //   Decision::Approve (promotion into the canonical recipe tree) is
@@ -950,18 +613,6 @@ block_resolve(id: &BlockId, instruction: BlockInstruction) -> ()
 //     Retry                  -- "I edited code; just retry"
 //     TryMutation(toml)      -- "apply this specific mutation, then retry"
 //     Abandon(reason)        -- "this target is hopeless"
-//     ProposeRule(rule_spec) -- "this pattern is general; create a candidate rule
-//                               AND apply it to this target as a mutation"
-
-rule_promote(id: &RuleId, edits: Option<RuleEdits>) -> ()
-rule_retire(id: &RuleId, reason: String) -> ()
-
-suggestion_accept(id: &SuggestionId, note: Option<String>, force: bool) -> ()
-//   `force = true` flips an auto-curation rejection back to
-//   accepted as a one-off override. The triggering rule stays
-//   active; the override is recorded as a normal accept with
-//   the operator (or claude-session) as `decided_by`.
-suggestion_reject(id: &SuggestionId, note: Option<String>) -> ()
 
 // license_attach -- RETIRED. The agent-callable attach path let the
 //   submitting agent fabricate an aggregate (or attach one
@@ -970,13 +621,6 @@ suggestion_reject(id: &SuggestionId, note: Option<String>) -> ()
 //   runner's pre-build gate (see "License scan gate") and the
 //   `designer license-gaps --scan` backfill sweep. Agents query
 //   status via journal_query / the dispatch-web License view.
-
-curation_rule_add(spec: CurationRuleSpec)         -> CurationRuleId
-//   Inserts an active rule and applies it retroactively to all
-//   currently-pending suggestions in one transaction. Returns
-//   the new rule id; the count of retroactive rejections is
-//   visible via journal_query.
-curation_rule_retire(id: &CurationRuleId, note: String) -> ()
 
 // ---- control (rare; for operator) ----
 closure_pause(name: &str)                   -> ()
@@ -1193,10 +837,10 @@ One target's lifecycle:
 ```
 created -> pending
 pending -> building (designer dispatches first attempt)
-building -> building (mutation, retry within budget)
+building -> building (retry within budget)
 building -> proposed (attempt verdict = pass + repro gate green)
 building -> blocked (budget exhausted, novel failure, rust change needed, ...)
-blocked -> building (block resolved with Retry / TryMutation / ProposeRule)
+blocked -> building (block resolved with Retry / TryMutation)
 blocked -> abandoned (block resolved with Abandon)
 proposed -> accepted (human approves; the approve + advance commit in one
             transaction so an ABI cascade set can promote together)
@@ -1348,8 +992,7 @@ Designer is a complex stateful component; per
 "orchestration" and the coverage gate is >=90% effective:
 
 - **Unit tests** -- every state-machine transition, every journal
-  query, every rule-application outcome path, every MCP tool
-  response shape.
+  query, every MCP tool response shape.
 - **Integration tests** -- end-to-end "submit a closure with
   three synthetic recipes, watch them flow through pending ->
   building -> proposed -> promoted" against a real dispatcher
@@ -1393,26 +1036,10 @@ Post-MVP slices:
 - Parallel closure execution (multiple closures in flight).
 - Multi-target parallelism within one closure (bounded by
   dispatcher worker pool).
-- Knowledge-base auto-graduation (candidate -> proposal after N
-  successes).
-- Designer-side dependency inference (parse `configure --help`,
-  `pkg-config --print-requires`, etc) to skip the "human
-  confirms initial build_deps" step on common build systems.
 - Rust-change-needed assists: when designer detects that a
   block's resolution would benefit from a specific probe
   extension, it writes a draft probe-extension proposal as
   prose context in the block's `detail` (not as code).
-- **Seed-suggestion curation rules**: durable operator-authored
-  deny-rules with auto-rejection at insert time, retroactive
-  application to pending rows, and one-off override via the
-  `force` flag on accept (see [Curation rules](#curation-rules)).
-- **Closure-load transitive preview**: recursive expansion of
-  `build_deps.needed` at seed-acceptance time, budget-capped,
-  so the operator can gate whole families before designer
-  iterates into them (see
-  [Transitive preview (deferred)](#transitive-preview-deferred)).
-  Deferred until the canonical recipe tree is deep enough that
-  recursion isn't single-hop.
 
 ## Out of scope (v0)
 

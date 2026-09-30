@@ -5,7 +5,7 @@
 **Layer:** Ops infrastructure
 **Sizing:** M
 **Status:** In production. The read-only dashboard and the authenticated
-RBAC write surface (proposal / suggestion / test-verdict decisions, closure
+RBAC write surface (proposal / test-verdict decisions, closure
 pause / resume / abandon / reap, build cancel, upstream curate) have shipped.
 v0 is long past; the "out of scope (v0)" notes below are retained only as a
 record of what the first cut deferred.
@@ -40,8 +40,8 @@ one binary:
   merge of build jobs (`/api/v1/jobs`, with `started_at` decoded
   client-side from the job's ULID since the wire shape carries
   none today), audit entries (`/api/v1/audit`), and the designer
-  journal's recent attempts / pending suggestions / pending
-  proposals / open blocks / curated rules (`/local/designer`).
+  journal's recent attempts / pending proposals / open blocks
+  (`/local/designer`).
   All three sources are fetched in parallel and merged in the
   browser; the feed also pulls `/api/v1/registries` and
   `/local/packages` once per poll to resolve recipe-name
@@ -51,13 +51,12 @@ one binary:
   dispatcher-side SSE for run/audit events. Audit rows show
   the token-holder subject on a per-subject coloured chip
   (today: `dev` = operator/CLI, `designer` = autonomous loop).
-  Designer suggestions and proposals contribute two events
-  each: a `wait`-outcome "filed" row at `created_at` plus a
-  decision row at `decided_at` once an operator accepts /
-  rejects / withdraws (kinds `seed.{accepted|rejected|snoozed}`
-  and `proposal.{approved|rejected|withdrawn}`; outcome
-  `ok` / `fail` / `warn` respectively). The kind facet still
-  filters by the top-level verb -- `seed` / `proposal`.
+  Designer proposals contribute two events each: a
+  `wait`-outcome "filed" row at `created_at` plus a decision row
+  at `decided_at` once an operator approves / rejects / withdraws
+  (kinds `proposal.{approved|rejected|withdrawn}`; outcome `ok` /
+  `fail` / `warn` respectively). The kind facet filters by the
+  top-level verb -- `proposal`.
   MCP interactions are *not* surfaced as a distinct source:
   there is no `designer-mcp` crate yet, and audit currently
   has no `mcp` subject. When designer-mcp lands and holds its
@@ -69,9 +68,8 @@ one binary:
   square fail, U+25D0 half circle running, U+25CB white circle
   waiting, U+25B2 black triangle warn) -- audit rows are informational and
   leave it blank. Kind is the verb (`build` / `dispatch` /
-  `seed` / `attempt` / `proposal` / `block` / `rule`), with
-  a dotted sub-tag where it carries real type info
-  (`seed.closure_expand`, `block.missing_dep`). Recipe
+  `attempt` / `proposal` / `block`), with a dotted sub-tag
+  where it carries real type info (`block.missing_dep`). Recipe
   references link to the recipe view; recipe references that
   have a published n-v-r link to the package view instead
   (the package shape wins because it's more specific).
@@ -141,8 +139,7 @@ one binary:
   SQLite journal under `<designer-dir>/journal.sqlite` (default:
   `<data-dir>/designer/journal.sqlite`; overridable via
   `--designer-dir`) read-only and projects a snapshot of
-  closures + proposals + suggestions + rules + blocks + recent
-  attempts. `GET /local/repos` enumerates every immediate child
+  closures + proposals + blocks + recent attempts. `GET /local/repos` enumerates every immediate child
   of `<data-dir>/repo/` carrying `metadata/targets.json` and
   projects per-repo TUF version/expires + package counts;
   `GET /local/repos/{name}` returns one repo's detail plus a
@@ -492,7 +489,7 @@ opaque byte streams.
   license-api socket, dispatch-web mounts `/designer/v1/{*rest}` and
   `/license/v1/{*rest}` and forwards every method (incl. POST/PUT/DELETE)
   plus the *operator's own* bearer token to those RBAC endpoints
-  (approve/reject proposals, retire rules, resolve license verdicts).
+  (approve/reject proposals, resolve blocks, resolve license verdicts).
   Authorization is enforced by the upstream service against the
   forwarded token's role; dispatch-web adds no privilege of its own and
   injects no Viewer token on these routes. The upstream tiny_http apis
@@ -634,7 +631,7 @@ now core, not future work:
   cookie session; the signed token gates every decision, and a viewer
   token hitting a curator endpoint reads back the upstream 401/403 reason.
 - **Privileged actions.** Build cancel (DELETE through the dispatcher
-  proxy), proposal / suggestion / test-verdict decisions, closure
+  proxy), proposal / test-verdict decisions, closure
   pause / resume / abandon / reap, and upstream curate (disable / assign) --
   all carrying the operator token, RBAC-gated upstream.
 - **Recipe editor.** An in-browser CodeMirror editor for authoring and

@@ -1,8 +1,7 @@
 # RBAC and web-based approvals
 
-All human approvals -- designer recipe promotions, suggestion
-triage, curation deny-rules, knowledge-rule lifecycle, and block
-resolution -- move from the MCP/TUI surfaces into a web SPA. The
+All human approvals -- designer recipe promotions, block
+resolution, test verdicts and license decisions -- move from the MCP/TUI surfaces into a web SPA. The
 SPA carries far more context per decision than the TUI can, and a
 browser is reachable from any operator workstation. Moving
 approvals to the web requires role-based access control: a
@@ -64,21 +63,16 @@ distinct role rather than overloading `Operator`.
 | viewer   | both        | read everything; make no decisions                        |
 | operator | dispatcher  | viewer + submit/cancel jobs, refresh registries           |
 | submitter | designer   | viewer + author and build inside closures it created      |
-| curator  | designer    | submitter + recipe-level approvals + author candidate rules |
-| admin    | both        | curator + operator + rule lifecycle + token/user mgmt     |
+| curator  | designer    | submitter + recipe-level approvals                        |
+| admin    | both        | curator + operator + token/user mgmt                      |
 | signer   | machine     | sign manifests (unchanged, machine-only)                  |
 | tester   | machine     | publish image test results; nothing else                  |
 
-The split between `curator` and `admin` for designer work follows
-**blast radius**, mirroring the autonomy tiers:
-
-- A **curator** decides recipe-level outcomes (which never change
-  autonomous behavior) and may *author* candidate rules. A
-  candidate rule is inert -- it never fires until promoted.
-- An **admin** controls what becomes **autonomous**: promoting a
-  candidate to curated, graduating a classification rule into a
-  mutation rule, or retiring a curated rule. These change how
-  designer behaves unsupervised, so they sit at the higher gate.
+A **curator** decides every designer outcome that moves a package
+toward a signed repo or undoes such a move: promotion, abandon, test
+verdicts, license resolution. An **admin** adds nothing
+designer-specific beyond curator; it is the role that also spans the
+dispatcher and administers tokens and users.
 
 A **submitter** sits below curator: it writes recipes and drives
 builds, but it decides nothing. It is the credential for an
@@ -118,26 +112,17 @@ never subject to the ownership check.
 | `closure_abandon` without `force`  | submitter, own | refuses a closure holding staged members     |
 | `closure_abandon` with `force`     | curator  | discards staged acceptances a curator made         |
 | `target_retry`, `seed_attach_upstream` | submitter, own | rebuild; no decision                      |
-| `block_resolve` retry / try_mutation / propose_rule | submitter, own | a rebuild, or one mutation to a candidate |
+| `block_resolve` retry / try_mutation | submitter, own | a rebuild, or one mutation to a candidate |
 | `block_resolve` abandon            | curator  | gives up on a target                               |
-| `rule_propose`                     | submitter | creates a *candidate* rule (inert)                |
 | `proposal_decide` withdraw         | submitter, own | retracts the caller's own proposal           |
 | `proposal_decide` approve / reject | curator  | tier-2 promotion gate; recipe-level only           |
-| `suggestion_accept` / `suggestion_reject` | curator | dependency triage; recipe-level           |
 | test verdict decide                | curator  | a verdict on a built image                         |
 | `closure_flush`, stage mode, `revert_staged` | curator | promotion and its undo                   |
 | `target_abandon`, `target_revert_accept` | curator | give up on, or undo, a decided target        |
-| `curation_rule_add` / `curation_rule_retire` | curator | deny-list curation policy              |
 | license scan resolve               | curator  | a compliance decision                              |
-| `rule_promote`                     | admin    | candidate -> curated: rule now fires autonomously  |
-| `rule_graduate`                    | admin    | classification -> mutation: autonomous recipe edits |
-| `rule_retire`                      | admin    | changes curated autonomous behavior                |
 | token mint / user management / read audit | admin | privileged administration                     |
 
-The dividing line is crisp: **curators author and decide; admins
-control what runs unattended.** A curator can propose a rule and
-apply its mutation once to unblock a target, but only an admin can
-let that rule fire across the corpus. Below both, **submitters write
+The dividing line is crisp: **curators decide; submitters write
 and build but never decide**: nothing a submitter can do moves a
 package toward a signed repo, and nothing it can do undoes a decision
 someone else made.
@@ -179,7 +164,7 @@ its basename, or an explicit `[[registry]]` map names several with a
 `default_registry`. `Config::registry_set().default_name()` returns
 that default (for a single-registry instance it is the only
 registry). Most journal rows -- targets, proposals, blocks,
-suggestions, rules -- carry no registry; the one exception is the
+attempts -- carry no registry; the one exception is the
 `closures.registry` column (migration `0016`), which routes a
 closure's promotions to a specific registry within the instance (see
 [designer.md Registry routing](../components/designer.md#registry-routing)).
@@ -351,8 +336,8 @@ currency.
 3. Proxy `/designer/v1/*` through `dispatch-web`, forwarding the
    operator's token unchanged.
 4. Extend the audit log to cover designer decisions.
-5. Build the SPA approval views (proposals, suggestions, blocks,
-   rules, curation rules) against the new API.
+5. Build the SPA approval views (proposals, blocks, test verdicts,
+   license scans) against the new API.
 6. Phase 1: WebAuthn login that mints per-user tokens.
 
 ## Open questions

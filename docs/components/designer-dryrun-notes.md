@@ -10,6 +10,10 @@ Authoritative spec: [`designer.md`](designer.md). Anything in
 this file that contradicts the spec is a finding to triage, not
 an alternate truth.
 
+The seed-suggestion, curation-rule and knowledge-rule surfaces these
+entries exercise were removed in migration `0027`; the entries stay
+as a historical record.
+
 ## 2026-05-18 -- designer V1 against `data/recipes/dev/m4`
 
 ### Setup

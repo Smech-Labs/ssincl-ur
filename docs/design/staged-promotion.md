@@ -112,7 +112,7 @@ Accepting a proposal in a stage-mode closure:
 - approves the proposal,
 - advances the target to `Accepted`,
 - writes nothing to the canonical tree,
-- fires no landing dispatch and gathers no rebuild requests.
+- fires no landing dispatch.
 
 The gates are the substantive point. They run *before* the journal is
 touched, so in stage mode they are pre-stage checks rather than
@@ -225,15 +225,12 @@ mechanical.
 ## Convergence and landing
 
 A per-proposal promotion fires a landing dispatch for the promoted
-recipe so its signed binary reaches the stage repo, plus a scratch
-rebuild for every accepted suggestion naming it.
+recipe so its signed binary reaches the stage repo.
 
 A flush does not fire N landing dispatches. It follows the precedent
 already set by the cascade's `also_flushed` set: convergence rebuilds
 the batch in build-dep order, which is both correct and cheaper than
-N independent landing builds racing each other. Rebuild requests
-across the whole batch are gathered and de-duplicated, and are
-dispatched once after the flush commits.
+N independent landing builds racing each other.
 
 ## Toggling
 

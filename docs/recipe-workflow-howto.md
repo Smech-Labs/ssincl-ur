@@ -133,9 +133,9 @@ right choice for batch work.
   SPDX expression from upstream's COPYING/LICENSE -- there is no UNKNOWN
   placeholder.
 
-`build_deps.needed` entries that are not already targets are
-auto-seeded as **suggestions** (pending operator decision), not as new
-targets -- they do not silently expand the campaign.
+`build_deps.needed` entries that are not closure members resolve
+against the published repos; designer never adds them to the closure.
+If a dep is not published yet, file it in the same closure yourself.
 
 ### 3. Edit the candidate (this is the editable surface)
 
@@ -275,7 +275,6 @@ they never write recipe bytes on your behalf beyond the initial clone.
 - **Patch apply semantics (why line counts matter):** [components/autobuilder-patch.md](components/autobuilder-patch.md)
 - **License detection and the SPDX policy:** [components/license-mcp.md](components/license-mcp.md) and [components/autobuilder-license.md](components/autobuilder-license.md)
 - **Upstream URL/key resolution:** [components/upstream-resolver.md](components/upstream-resolver.md)
-- **Classification rules and knowledge-base lifecycle:** [design/classification-rules.md](design/classification-rules.md)
 - **Build-flag policy that recipe overrides layer onto:** [design/probe-config.md](design/probe-config.md) and [design/toolchain-flags.md](design/toolchain-flags.md)
 - **Status protocol:** [design/status.md](design/status.md)
 - **Workspace conventions:** [../CLAUDE.md](../CLAUDE.md)
