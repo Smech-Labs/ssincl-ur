@@ -43,20 +43,39 @@ enum Staged {
 /// Write `staging` as a deterministic tar stream at `out`, returning the
 /// blob identity of the bytes written.
 pub fn write_layer(staging: &Path, out: &Path) -> Result<Blob, Error> {
-    let entries = walk(staging)?;
-
     let file = std::fs::File::create(out).map_err(|e| Error::io(out, e))?;
     let mut sink = HashWriter::new(io::BufWriter::new(file));
-    {
-        let mut builder = tar::Builder::new(&mut sink);
-        for (rel, staged) in &entries {
-            append(&mut builder, rel, staged)?;
-        }
-        builder.finish().map_err(|e| Error::io(out, e))?;
-    }
+    write_tar(staging, &mut sink, out)?;
     sink.flush().map_err(|e| Error::io(out, e))?;
 
     Ok(sink.finish())
+}
+
+/// Write `staging` as the same tar stream [`write_layer`] produces,
+/// gzip-compressed, at `out`: a root filesystem tarball as WSL imports it.
+///
+/// The gzip header is pinned (mtime 0, no file name, OS 255) because its
+/// defaults are the only thing that could make two runs over one tree
+/// differ.
+pub fn write_rootfs_gz(staging: &Path, out: &Path) -> Result<(), Error> {
+    let file = std::fs::File::create(out).map_err(|e| Error::io(out, e))?;
+    let mut gz = flate2::GzBuilder::new()
+        .mtime(0)
+        .operating_system(255)
+        .write(io::BufWriter::new(file), flate2::Compression::default());
+    write_tar(staging, &mut gz, out)?;
+    gz.finish()
+        .and_then(|mut w| w.flush())
+        .map_err(|e| Error::io(out, e))
+}
+
+fn write_tar<W: Write>(staging: &Path, sink: W, out: &Path) -> Result<(), Error> {
+    let entries = walk(staging)?;
+    let mut builder = tar::Builder::new(sink);
+    for (rel, staged) in &entries {
+        append(&mut builder, rel, staged)?;
+    }
+    builder.finish().map_err(|e| Error::io(out, e))
 }
 
 fn append<W: Write>(

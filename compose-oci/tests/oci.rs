@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use compose_core::{TriggerMode, compose};
-use compose_oci::{OciImage, OciLayout, RepoIndex, open_at, write_image};
+use compose_oci::{OciArtifact, OciImage, OciLayout, RepoIndex, open_at, write_image};
 use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
@@ -144,6 +144,14 @@ fn fixture() -> (Manifest, Vec<u8>, pkg_sign::PublicKey) {
 /// Compose the fixture into a fresh image layout under `dir`, returning
 /// the layout path and the prebake trigger results.
 fn compose_fixture(dir: &Path) -> (std::path::PathBuf, compose_core::TriggerResults) {
+    compose_fixture_as(dir, OciArtifact::ImageLayout, "container-base.oci")
+}
+
+fn compose_fixture_as(
+    dir: &Path,
+    artifact: OciArtifact,
+    output: &str,
+) -> (std::path::PathBuf, compose_core::TriggerResults) {
     let (manifest, payload, pk) = fixture();
     let store = MapStore::default();
     store.insert(manifest.payload.sha256.clone(), payload);
@@ -156,9 +164,10 @@ fn compose_fixture(dir: &Path) -> (std::path::PathBuf, compose_core::TriggerResu
 
     let stage_root = dir.join("container-base.staging");
     std::fs::create_dir_all(&stage_root).unwrap();
-    let layout_dir = dir.join("container-base.oci");
+    let out_path = dir.join(output);
 
-    let composer = open_at(&stage_root, &layout_dir, OciLayout::Merged, &repo, &store).unwrap();
+    let mut composer = open_at(&stage_root, &out_path, OciLayout::Merged, &repo, &store).unwrap();
+    composer.artifact = artifact;
     let out = compose(composer, closure, TriggerMode::Prebake, &repo, &[pk]).expect("compose");
     (out.artifact, out.triggers)
 }
@@ -426,4 +435,53 @@ fn the_layer_carries_the_package_database() {
             .filter(|n| n.starts_with("var/"))
             .collect::<Vec<_>>()
     );
+}
+
+fn gunzip(path: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(path).unwrap())
+        .read_to_end(&mut out)
+        .unwrap();
+    out
+}
+
+#[test]
+fn a_rootfs_tarball_is_the_image_layer_gzipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (layout, _) = compose_fixture(&tmp.path().join("oci"));
+    let (rootfs, triggers) =
+        compose_fixture_as(&tmp.path().join("wsl"), OciArtifact::RootfsTarGz, "base.wsl");
+
+    assert!(rootfs.is_file());
+    let digest = compose_oci::read_layer_digest(&layout).unwrap();
+    assert_eq!(
+        gunzip(&rootfs),
+        std::fs::read(blob(&layout, &digest)).unwrap(),
+        "the two shapes of one closure must carry the same tree"
+    );
+    assert!(triggers.results.iter().any(|r| r.rule_name.contains("ldconfig")));
+    assert!(!tmp.path().join("wsl/.layer.tar.tmp").exists());
+}
+
+#[test]
+fn a_rootfs_tarball_is_byte_reproducible_with_a_pinned_gzip_header() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let (ra, _) = compose_fixture_as(a.path(), OciArtifact::RootfsTarGz, "base.wsl");
+    let (rb, _) = compose_fixture_as(b.path(), OciArtifact::RootfsTarGz, "base.wsl");
+    let bytes = std::fs::read(&ra).unwrap();
+    assert_eq!(bytes, std::fs::read(&rb).unwrap());
+
+    // RFC 1952: magic, CM, FLG (no FNAME), MTIME 0, XFL, OS 255.
+    assert_eq!(&bytes[..4], &[0x1f, 0x8b, 8, 0]);
+    assert_eq!(&bytes[4..8], &[0, 0, 0, 0]);
+    assert_eq!(bytes[9], 255);
+}
+
+#[test]
+fn a_rootfs_tarball_creates_its_parent_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rootfs, _) =
+        compose_fixture_as(tmp.path(), OciArtifact::RootfsTarGz, "out/nested/base.wsl");
+    assert!(rootfs.is_file());
 }

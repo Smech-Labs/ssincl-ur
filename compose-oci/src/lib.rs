@@ -21,6 +21,11 @@
 //! runtime can execute. [`write_image`] tars the directory up for
 //! transport.
 //!
+//! With [`OciArtifact::RootfsTarGz`], `finalize` instead writes the layer
+//! tar gzip-compressed as a single file: the shape WSL imports as a
+//! distribution. Same staged tree, same prebake, same package database --
+//! only the container differs.
+//!
 //! ## Trigger model
 //!
 //! OCI is an offline backend: the caller passes
@@ -66,6 +71,17 @@ pub enum OciLayout {
     Merged,
 }
 
+/// What `finalize` writes at `output`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OciArtifact {
+    /// An OCI image-layout directory.
+    #[default]
+    ImageLayout,
+    /// The merged layer as one gzip-compressed tar file: a WSL
+    /// distribution. `spec` is unread, since WSL starts the tree itself.
+    RootfsTarGz,
+}
+
 /// A reference to a target registry. Scaffold-level: a single string;
 /// will grow into a structured (host, repo, tag, auth) value as
 /// `push` is wired up.
@@ -92,6 +108,7 @@ pub struct OciComposer<'r, 's> {
     /// How the image runs: architecture, entrypoint, environment, labels.
     /// Not derivable from a closure, so it is the caller's to set.
     pub spec: ImageSpec,
+    pub artifact: OciArtifact,
     staging_dir: PathBuf,
     output: PathBuf,
     seam: Seam<'r, 's>,
@@ -129,6 +146,7 @@ pub fn open_at<'r, 's>(
         layout,
         registry_target: None,
         spec: ImageSpec::default(),
+        artifact: OciArtifact::default(),
         staging_dir: staging_dir.to_path_buf(),
         output: output.to_path_buf(),
         seam: Seam { repo, store },
@@ -143,6 +161,7 @@ impl std::fmt::Debug for OciComposer<'_, '_> {
             .field("layout", &self.layout)
             .field("registry_target", &self.registry_target)
             .field("spec", &self.spec)
+            .field("artifact", &self.artifact)
             .field("staging_dir", &self.staging_dir)
             .field("output", &self.output)
             .finish()
@@ -150,7 +169,8 @@ impl std::fmt::Debug for OciComposer<'_, '_> {
 }
 
 impl OciComposer<'_, '_> {
-    /// The image-layout directory `finalize` will write.
+    /// The artifact `finalize` will write: an image-layout directory, or a
+    /// rootfs tarball.
     pub fn output_path(&self) -> &Path {
         &self.output
     }
@@ -198,6 +218,16 @@ impl Composer for OciComposer<'_, '_> {
 
 impl OciComposer<'_, '_> {
     fn build(&self) -> Result<CompositionOutput, Error> {
+        if self.artifact == OciArtifact::RootfsTarGz {
+            if let Some(parent) = self.output.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+            }
+            layer::write_rootfs_gz(&self.staging_dir, &self.output)?;
+            return Ok(CompositionOutput {
+                artifact: self.output.clone(),
+                triggers: TriggerResults::default(),
+            });
+        }
         std::fs::create_dir_all(&self.output).map_err(|e| Error::io(&self.output, e))?;
 
         // Written beside the layout, then renamed into blobs/sha256/ under

@@ -19,8 +19,10 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 tar = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tempfile = { workspace = true }
 pkg-format = { path = "../pkg-format" }
 pkg-payload = { path = "../pkg-payload" }

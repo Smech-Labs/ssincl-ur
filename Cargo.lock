@@ -948,6 +948,7 @@ name = "compose-oci"
 version = "0.0.0"
 dependencies = [
  "compose-core",
+ "flate2",
  "hex",
  "pkg-format",
  "pkg-install",
