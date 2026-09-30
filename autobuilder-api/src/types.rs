@@ -214,8 +214,8 @@ pub struct CheckCounts {
     pub errored: u32,
     pub xfailed: u32,
     pub status: String,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub extra: std::collections::BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, i64>,
 }
 
 /// One row of the append-only audit log served by `GET /api/v1/audit`.

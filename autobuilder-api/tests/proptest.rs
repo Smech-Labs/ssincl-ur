@@ -3,8 +3,8 @@
 //! out (Job, Run, JobEvent, LogEvent) plus the DTOs they nest.
 
 use autobuilder_api::{
-    ArtifactRef, BuildMode, CheckCounts, Job, JobEvent, JobFailureKind, JobKind, JobState, LogEvent, LogStream, Run,
-    RunSummary, Scope, Trigger,
+    ArtifactRef, BuildMode, CheckCounts, Job, JobEvent, JobFailureKind, JobKind, JobState, LogEvent,
+    LogStream, Run, RunSummary, Scope, Trigger,
 };
 use proptest::prelude::*;
 
@@ -289,7 +289,9 @@ fn decode_all(bytes: &[u8]) {
 
 proptest! {
     #[test]
-    fn decoding_arbitrary_bytes_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
+    fn decoding_arbitrary_bytes_never_panics(
+        bytes in proptest::collection::vec(any::<u8>(), 0..256),
+    ) {
         decode_all(&bytes);
     }
 

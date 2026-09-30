@@ -4,15 +4,15 @@
 //! and a few invariants from the spec are checked at the type level.
 
 use autobuilder_api::{
-    API_V1, API_VERSION, ApiError, ArtifactRef, BuildMode, CheckCounts, CompositionSummary, ERR_BAD_REQUEST, ERR_CONFLICT,
-    ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_NOT_IMPLEMENTED, ERR_SOURCE_NOT_CACHED,
-    ERR_UNAUTHORIZED, Error, Job, JobEvent, JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest,
-    LogEvent, LogStream, RecipeDetail, RecipeFile, RecipeName, RecipeSummary, RegistryName,
-    RegistrySummary, Role, Run, RunSummary, Scope, SourceDiffEntry, SourceDiffFile,
-    SourceDiffStat, SourceDiffStatus, StageRepoIndex, StageRepoName, TOKEN_AUDIENCE, TokenClaims,
-    Trigger, audit, job, job_events, job_log, jobs, registries, registry_recipe,
-    registry_recipes, registry_refresh, source_diff_file, source_diff_stat, stage_repo_index,
-    stage_repo_runs,
+    API_V1, API_VERSION, ApiError, ArtifactRef, BuildMode, CheckCounts, CompositionSummary,
+    ERR_BAD_REQUEST, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_NOT_IMPLEMENTED,
+    ERR_SOURCE_NOT_CACHED, ERR_UNAUTHORIZED, Error, Job, JobEvent, JobFailureKind, JobId, JobKind,
+    JobState, JobSubmitRequest, LogEvent, LogStream, RecipeDetail, RecipeFile, RecipeName,
+    RecipeSummary, RegistryName, RegistrySummary, Role, Run, RunSummary, Scope, SourceDiffEntry,
+    SourceDiffFile, SourceDiffStat, SourceDiffStatus, StageRepoIndex, StageRepoName,
+    TOKEN_AUDIENCE, TokenClaims, Trigger, audit, job, job_events, job_log, jobs, registries,
+    registry_recipe, registry_recipes, registry_refresh, source_diff_file, source_diff_stat,
+    stage_repo_index, stage_repo_runs,
 };
 
 fn roundtrip<T>(v: &T) -> T
