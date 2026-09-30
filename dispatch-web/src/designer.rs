@@ -3,7 +3,7 @@
 //! `GET /local/designer` -- not proxied; dispatch-web opens
 //! designer's SQLite journal under `<designer-dir>/journal.sqlite`
 //! in read-only mode and projects a flat snapshot of closure /
-//! target / proposal / suggestion / rule / block counts.
+//! target / proposal / block counts.
 //!
 //! Frame this view as "what designer has proposed" (and the
 //! intermediate state behind those proposals), not "what designer
@@ -42,23 +42,11 @@ pub struct DesignerView {
     pub schema_version: i64,
     pub closures: Vec<ClosureView>,
     pub pending_proposals: Vec<ProposalView>,
-    pub pending_suggestions: Vec<SuggestionView>,
     /// Proposals whose state is no longer `pending` -- approved,
     /// rejected, or withdrawn. Ordered by `decided_at` descending,
     /// capped at `RECENT_LIMIT`. Drives the "filed + decided" pair
     /// of rows the SPA's activity feed renders per decision.
     pub recent_proposal_decisions: Vec<ProposalView>,
-    /// Suggestions whose state is no longer `pending` -- accepted,
-    /// rejected, or snoozed. Same shape and rationale as
-    /// `recent_proposal_decisions`.
-    pub recent_suggestion_decisions: Vec<SuggestionView>,
-    pub curated_rules: Vec<RuleView>,
-    /// Candidate (not-yet-promoted) knowledge rules. Surfaced so the
-    /// web approval SPA can offer admin promote / graduate.
-    pub candidate_rules: Vec<RuleView>,
-    /// Active curation (deny) rules. Surfaced so the SPA can offer
-    /// curator retire and show what is auto-rejecting suggestions.
-    pub curation_rules: Vec<CurationRuleView>,
     pub open_blocks: Vec<BlockView>,
     pub recent_attempts: Vec<AttemptView>,
     pub totals: Totals,
@@ -69,8 +57,6 @@ pub struct Totals {
     pub closures: i64,
     pub targets: i64,
     pub pending_proposals: i64,
-    pub pending_suggestions: i64,
-    pub curated_rules: i64,
     pub open_blocks: i64,
 }
 
@@ -129,10 +115,9 @@ pub struct TargetView {
     pub name: String,
     pub state: String,
     pub topo_rank: i64,
-    /// True when `targets.recipe_path` is set. Auto-seeded
-    /// rows surfaced by `suggestion_accept` start with this
-    /// false; an operator needs to land a recipe via
-    /// `designer add-seed --from-url` before designer can
+    /// True when `targets.recipe_path` is set. A target filed
+    /// without one needs a recipe landed via `seed_attach_upstream`
+    /// or `designer add-seed --from-url` before designer can
     /// dispatch a build.
     pub has_recipe_path: bool,
     pub attempts_used: i64,
@@ -182,56 +167,6 @@ pub struct ProposalView {
     /// Parent closure name resolved from the target's `closure_id`.
     /// `None` only when the join misses (orphan target row).
     pub closure_name: Option<String>,
-}
-
-#[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct SuggestionView {
-    pub id: String,
-    /// Recipe / target name the suggestion is about.
-    pub name: String,
-    /// Where the suggestion came from (e.g. "build_dep_scan",
-    /// "manifest_scan", "operator").
-    pub source_kind: String,
-    pub detail: String,
-    pub confidence: String,
-    pub state: String,
-    pub created_at: String,
-    /// Closure this suggestion belongs to. `None` for pre-0007 rows
-    /// that never recorded a closure_id, or sources that don't set one.
-    pub closure_id: Option<String>,
-    /// Parent closure name resolved from `closures`. `None` when
-    /// `closure_id` is absent or the closure row was hard-deleted.
-    pub closure_name: Option<String>,
-    /// `decided_at` / `decided_by` / `decision_note` are populated
-    /// only for decided rows -- accepted / rejected / snoozed.
-    /// Pending rows leave them all `None`.
-    pub decided_at: Option<String>,
-    pub decided_by: Option<String>,
-    pub decision_note: Option<String>,
-}
-
-#[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct RuleView {
-    pub id: String,
-    pub slug: String,
-    pub state: String,
-    pub description: String,
-    pub successes: i64,
-    pub failures: i64,
-    pub promoted_at: Option<String>,
-    pub promoted_by: Option<String>,
-}
-
-#[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct CurationRuleView {
-    pub id: String,
-    pub slug: String,
-    pub kind: String,
-    pub match_type: String,
-    pub pattern: String,
-    pub reason: String,
-    pub created_at: String,
-    pub created_by: String,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -288,14 +223,12 @@ pub struct AttemptView {
     pub target_name: Option<String>,
     pub target_version: Option<String>,
     pub target_release: Option<u32>,
-    /// Raw mutation JSON and the authoring rule's slug. Populated
-    /// only on the target-detail projection, where the SPA walks
-    /// `parent_id` to render the page-level mutation chain; omitted
-    /// from the main-view `recent_attempts` rollup.
+    /// Raw mutation JSON. Populated only on the target-detail
+    /// projection, where the SPA walks `parent_id` to render the
+    /// page-level mutation chain; omitted from the main-view
+    /// `recent_attempts` rollup.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mutation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rule_slug: Option<String>,
 }
 
 /// One run-id -> closure/target back-link. Unlike `recent_attempts`
@@ -548,17 +481,8 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
     let closures = load_closures(&conn).map_err(|e| format!("closures: {e}"))?;
     let pending_proposals =
         load_pending_proposals(&conn).map_err(|e| format!("proposals: {e}"))?;
-    let pending_suggestions =
-        load_pending_suggestions(&conn).map_err(|e| format!("suggestions: {e}"))?;
     let recent_proposal_decisions = load_recent_proposal_decisions(&conn)
         .map_err(|e| format!("decided proposals: {e}"))?;
-    let recent_suggestion_decisions = load_recent_suggestion_decisions(&conn)
-        .map_err(|e| format!("decided suggestions: {e}"))?;
-    let curated_rules = load_curated_rules(&conn).map_err(|e| format!("rules: {e}"))?;
-    let candidate_rules =
-        load_candidate_rules(&conn).map_err(|e| format!("candidate rules: {e}"))?;
-    let curation_rules =
-        load_curation_rules(&conn).map_err(|e| format!("curation rules: {e}"))?;
     let open_blocks = load_open_blocks(&conn).map_err(|e| format!("blocks: {e}"))?;
     let recent_attempts =
         load_recent_attempts(&conn).map_err(|e| format!("attempts: {e}"))?;
@@ -567,8 +491,6 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
         closures: closures.len() as i64,
         targets: closures.iter().map(|c| c.target_counts.total).sum(),
         pending_proposals: pending_proposals.len() as i64,
-        pending_suggestions: pending_suggestions.len() as i64,
-        curated_rules: curated_rules.len() as i64,
         open_blocks: open_blocks.len() as i64,
     };
 
@@ -577,12 +499,7 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
         schema_version,
         closures,
         pending_proposals,
-        pending_suggestions,
         recent_proposal_decisions,
-        recent_suggestion_decisions,
-        curated_rules,
-        candidate_rules,
-        curation_rules,
         open_blocks,
         recent_attempts,
         totals,
@@ -1174,10 +1091,9 @@ fn load_attempts_for_target(
     let mut stmt = conn.prepare(
         "SELECT a.id, a.target_id, a.parent_id, a.run_id, a.job_id, a.verdict, a.budget_class,
                 a.started_at, a.finished_at, a.created_at, a.log_path,
-                t.name, a.recipe_path, a.mutation, r.slug
+                t.name, a.recipe_path, a.mutation
          FROM attempts a
          LEFT JOIN targets t ON t.id = a.target_id
-         LEFT JOIN knowledge_rules r ON r.id = a.rule_id
          WHERE a.target_id = ?1
          ORDER BY a.created_at DESC",
     )?;
@@ -1207,7 +1123,6 @@ fn load_attempts_for_target(
             target_version,
             target_release,
             mutation: row.get(13)?,
-            rule_slug: row.get(14)?,
         })
     })?;
     rows.collect()
@@ -1489,8 +1404,7 @@ fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalVie
         // proposals linger; keep them out of the operator's queue.
         // active / paused closures stay visible (paused is transient);
         // a NULL closure (orphan / operator target) can't be attributed
-        // to a dead closure, so it stays too. Mirrors
-        // `load_pending_suggestions`.
+        // to a dead closure, so it stays too.
         "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
                 t.name, wa.recipe_path, c.name
          FROM proposals p
@@ -1573,153 +1487,6 @@ fn load_recent_proposal_decisions(
     rows.collect()
 }
 
-fn load_pending_suggestions(conn: &Connection) -> rusqlite::Result<Vec<SuggestionView>> {
-    let mut stmt = conn.prepare(
-        // Pending suggestions whose closure is terminal (completed /
-        // abandoned) are dead weight -- the closure they would expand
-        // no longer exists. Keep them out of the operator's queue.
-        // active / paused closures stay visible (paused is transient);
-        // a NULL closure_id (operator / upstream sources) can't be
-        // attributed to a dead closure, so it stays too.
-        "SELECT s.id, s.name, s.source_kind, s.detail, s.confidence, s.state,
-                s.created_at, s.closure_id, c.name
-         FROM seed_suggestions s
-         LEFT JOIN closures c ON c.id = s.closure_id
-         WHERE s.state = 'pending'
-           AND (s.closure_id IS NULL OR c.state IN ('active', 'paused'))
-         ORDER BY s.created_at DESC
-         LIMIT ?1",
-    )?;
-    let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
-        Ok(SuggestionView {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            source_kind: row.get(2)?,
-            detail: row.get(3)?,
-            confidence: row.get(4)?,
-            state: row.get(5)?,
-            created_at: row.get(6)?,
-            closure_id: row.get(7)?,
-            closure_name: row.get(8)?,
-            decided_at: None,
-            decided_by: None,
-            decision_note: None,
-        })
-    })?;
-    rows.collect()
-}
-
-fn load_recent_suggestion_decisions(
-    conn: &Connection,
-) -> rusqlite::Result<Vec<SuggestionView>> {
-    let mut stmt = conn.prepare(
-        "SELECT s.id, s.name, s.source_kind, s.detail, s.confidence, s.state,
-                s.created_at, s.decided_at, s.decided_by, s.decision_note,
-                s.closure_id, c.name
-         FROM seed_suggestions s
-         LEFT JOIN closures c ON c.id = s.closure_id
-         WHERE s.state != 'pending' AND s.decided_at IS NOT NULL
-         ORDER BY s.decided_at DESC
-         LIMIT ?1",
-    )?;
-    let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
-        Ok(SuggestionView {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            source_kind: row.get(2)?,
-            detail: row.get(3)?,
-            confidence: row.get(4)?,
-            state: row.get(5)?,
-            created_at: row.get(6)?,
-            decided_at: row.get(7)?,
-            decided_by: row.get(8)?,
-            decision_note: row.get(9)?,
-            closure_id: row.get(10)?,
-            closure_name: row.get(11)?,
-        })
-    })?;
-    rows.collect()
-}
-
-fn load_curated_rules(conn: &Connection) -> rusqlite::Result<Vec<RuleView>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, slug, state, description, successes, failures, promoted_at, promoted_by
-         FROM knowledge_rules
-         WHERE state = 'curated'
-         ORDER BY slug ASC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(RuleView {
-            id: row.get(0)?,
-            slug: row.get(1)?,
-            state: row.get(2)?,
-            description: row.get(3)?,
-            successes: row.get(4)?,
-            failures: row.get(5)?,
-            promoted_at: row.get(6)?,
-            promoted_by: row.get(7)?,
-        })
-    })?;
-    rows.collect()
-}
-
-fn load_candidate_rules(conn: &Connection) -> rusqlite::Result<Vec<RuleView>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, slug, state, description, successes, failures, promoted_at, promoted_by
-         FROM knowledge_rules
-         WHERE state = 'candidate'
-         ORDER BY slug ASC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(RuleView {
-            id: row.get(0)?,
-            slug: row.get(1)?,
-            state: row.get(2)?,
-            description: row.get(3)?,
-            successes: row.get(4)?,
-            failures: row.get(5)?,
-            promoted_at: row.get(6)?,
-            promoted_by: row.get(7)?,
-        })
-    })?;
-    rows.collect()
-}
-
-fn load_curation_rules(conn: &Connection) -> rusqlite::Result<Vec<CurationRuleView>> {
-    // dispatch-web reads a journal it does not own; an older designer
-    // schema (pre-migration-0008) has no curation_rules table. Treat
-    // that as "no curation rules" rather than failing the whole view.
-    let has_table: bool = conn.query_row(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='curation_rules'",
-        [],
-        |_| Ok(true),
-    )
-    .optional()?
-    .unwrap_or(false);
-    if !has_table {
-        return Ok(Vec::new());
-    }
-    let mut stmt = conn.prepare(
-        "SELECT id, slug, kind, match_type, pattern, reason, created_at, created_by
-         FROM curation_rules
-         WHERE state = 'active'
-         ORDER BY slug ASC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(CurationRuleView {
-            id: row.get(0)?,
-            slug: row.get(1)?,
-            kind: row.get(2)?,
-            match_type: row.get(3)?,
-            pattern: row.get(4)?,
-            reason: row.get(5)?,
-            created_at: row.get(6)?,
-            created_by: row.get(7)?,
-        })
-    })?;
-    rows.collect()
-}
-
 fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
     let mut stmt = conn.prepare(
         "SELECT b.id, b.target_id, b.closure_id, b.kind, b.summary,
@@ -1790,7 +1557,6 @@ fn load_recent_attempts(conn: &Connection) -> rusqlite::Result<Vec<AttemptView>>
             target_version,
             target_release,
             mutation: None,
-            rule_slug: None,
         })
     })?;
     rows.collect()
@@ -1815,9 +1581,9 @@ mod tests {
         let p = tmp.path().join("journal.sqlite");
         {
             let conn = Connection::open(&p).unwrap();
-            // Minimal schema -- mirrors designer migration 0001 +
-            // 0002 (suggestions) + the schema_version sentinel,
-            // pared to what load_view actually selects from.
+            // Minimal schema -- mirrors the designer migrations plus
+            // the schema_version sentinel, pared to what load_view
+            // actually selects from.
             conn.execute_batch(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (7, '2026-05-18T00:00:00Z');
@@ -1829,10 +1595,8 @@ mod tests {
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);",
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);",
             )
             .unwrap();
         }
@@ -1840,8 +1604,6 @@ mod tests {
         assert_eq!(v.schema_version, 7);
         assert!(v.closures.is_empty());
         assert!(v.pending_proposals.is_empty());
-        assert!(v.pending_suggestions.is_empty());
-        assert!(v.curated_rules.is_empty());
         assert!(v.open_blocks.is_empty());
         assert!(v.recent_attempts.is_empty());
         assert_eq!(v.totals.closures, 0);
@@ -1865,10 +1627,8 @@ mod tests {
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('t1', 'c1', 'm4', 'proposed');
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('t2', 'c1', 'readline', 'proposed');
@@ -1970,10 +1730,8 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0, blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'active1',   'active',    't0', 't0', NULL);
                  INSERT INTO closures VALUES ('c2', 'dropped',   'abandoned', 't0', 't0', NULL);
                  INSERT INTO closures VALUES ('c3', 'gone',      'abandoned', 't0', 't0', 't9');",
@@ -2005,10 +1763,8 @@ mod tests {
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, recipe_path, attempts_used, topo_rank)
                      VALUES ('m4',  'c1', 'm4',  'building', '/abs/recipes/m4', 3, 0);
@@ -2050,10 +1806,8 @@ mod tests {
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('t-open', 'c1', 'aaa', 'proposed');
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('t-done', 'c1', 'bbb', 'promoted');
@@ -2092,10 +1846,8 @@ mod tests {
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('cA', 'alpha', 'active', 't0', 't0', NULL);
                  INSERT INTO closures VALUES ('cB', 'beta',  'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('1', 'cA', 'a1', 'pending');
@@ -2132,10 +1884,8 @@ mod tests {
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('cA', 'alpha', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('t1', 'cA', 'hello', 'pending');
                  INSERT INTO proposals VALUES ('p1', 't1', 'a1', 'hello passed', 'pending',  '2026-05-18T00:00:00Z', NULL, NULL, NULL);
@@ -2177,10 +1927,8 @@ mod tests {
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('cA', 'alpha',   'active',    't0', 't0', NULL);
                  INSERT INTO closures VALUES ('cP', 'paused',  'paused',    't0', 't0', NULL);
                  INSERT INTO closures VALUES ('cX', 'dropped', 'abandoned', 't0', 't0', NULL);
@@ -2221,10 +1969,8 @@ mod tests {
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);",
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);",
             )
             .unwrap();
             for i in 0..n {
@@ -2242,112 +1988,6 @@ mod tests {
         let v = load_view(&p).unwrap();
         assert_eq!(v.pending_proposals.len(), n);
         assert_eq!(v.totals.pending_proposals, n as i64);
-    }
-
-    #[test]
-    fn load_view_buckets_decided_suggestions_separately() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("journal.sqlite");
-        {
-            let conn = Connection::open(&p).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
-                 INSERT INTO schema_version VALUES (1);
-                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
-                 CREATE TABLE targets   (id TEXT, closure_id TEXT, name TEXT, state TEXT,
-                                         topo_rank INTEGER NOT NULL DEFAULT 0,
-                                         recipe_path TEXT,
-                                         attempts_used INTEGER NOT NULL DEFAULT 0,
-                                         blocked_on TEXT,
-                                         updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
-                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
-                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
-                 INSERT INTO seed_suggestions VALUES ('s1', 'readline', 'closure_expand', 'd', 'high', 'pending',  '2026-05-18T00:00:00Z', NULL, NULL, NULL, 'c1');
-                 INSERT INTO seed_suggestions VALUES ('s2', 'qtbase',   'closure_expand', 'd', 'high', 'accepted', '2026-05-18T00:00:01Z', '2026-05-19T09:00:00Z', 'auke', 'sure', 'c1');
-                 INSERT INTO seed_suggestions VALUES ('s3', 'shim',     'manifest_scan',  'd', 'low',  'rejected', '2026-05-18T00:00:02Z', '2026-05-19T10:00:00Z', 'tui', NULL, NULL);
-                 INSERT INTO seed_suggestions VALUES ('s4', 'curl',     'operator',       'd', 'high', 'snoozed',  '2026-05-18T00:00:03Z', '2026-05-19T11:00:00Z', 'auke', 'later', 'c1');",
-            )
-            .unwrap();
-        }
-        let v = load_view(&p).unwrap();
-        assert_eq!(v.pending_suggestions.len(), 1);
-        assert_eq!(v.pending_suggestions[0].id, "s1");
-        // closure_id resolves to the parent closure name via the join.
-        assert_eq!(v.pending_suggestions[0].closure_id.as_deref(), Some("c1"));
-        assert_eq!(
-            v.pending_suggestions[0].closure_name.as_deref(),
-            Some("stage1")
-        );
-        // A null closure_id (s3) leaves the name unresolved.
-        let s3 = v
-            .recent_suggestion_decisions
-            .iter()
-            .find(|s| s.id == "s3")
-            .unwrap();
-        assert!(s3.closure_id.is_none());
-        assert!(s3.closure_name.is_none());
-        // Decisions ordered newest decided_at first.
-        assert_eq!(v.recent_suggestion_decisions.len(), 3);
-        assert_eq!(v.recent_suggestion_decisions[0].state, "snoozed");
-        assert_eq!(v.recent_suggestion_decisions[1].state, "rejected");
-        assert_eq!(v.recent_suggestion_decisions[2].state, "accepted");
-        // Pending row leaves decision fields None even when surfaced.
-        assert!(v.pending_suggestions[0].decided_at.is_none());
-        assert!(v.pending_suggestions[0].decided_by.is_none());
-    }
-
-    /// Pending suggestions belonging to a terminal closure (completed
-    /// / abandoned) are dropped from the queue; active / paused closures
-    /// and NULL-closure suggestions stay.
-    #[test]
-    fn pending_suggestions_for_terminal_closures_are_hidden() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("journal.sqlite");
-        {
-            let conn = Connection::open(&p).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
-                 INSERT INTO schema_version VALUES (1);
-                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
-                 CREATE TABLE targets   (id TEXT, closure_id TEXT, name TEXT, state TEXT,
-                                         topo_rank INTEGER NOT NULL DEFAULT 0,
-                                         recipe_path TEXT,
-                                         attempts_used INTEGER NOT NULL DEFAULT 0,
-                                         blocked_on TEXT,
-                                         updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
-                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
-                 INSERT INTO closures VALUES ('ca', 'live',    'active',    't0', 't0', NULL);
-                 INSERT INTO closures VALUES ('cp', 'held',    'paused',    't0', 't0', NULL);
-                 INSERT INTO closures VALUES ('cd', 'done',    'completed', 't0', 't0', NULL);
-                 INSERT INTO closures VALUES ('cx', 'dropped', 'abandoned', 't0', 't0', NULL);
-                 INSERT INTO seed_suggestions VALUES ('s-active',    'a', 'closure_expand', 'd', 'high', 'pending', '2026-05-18T00:00:00Z', NULL, NULL, NULL, 'ca');
-                 INSERT INTO seed_suggestions VALUES ('s-paused',    'b', 'closure_expand', 'd', 'high', 'pending', '2026-05-18T00:00:01Z', NULL, NULL, NULL, 'cp');
-                 INSERT INTO seed_suggestions VALUES ('s-completed', 'c', 'closure_expand', 'd', 'high', 'pending', '2026-05-18T00:00:02Z', NULL, NULL, NULL, 'cd');
-                 INSERT INTO seed_suggestions VALUES ('s-abandoned', 'd', 'closure_expand', 'd', 'high', 'pending', '2026-05-18T00:00:03Z', NULL, NULL, NULL, 'cx');
-                 INSERT INTO seed_suggestions VALUES ('s-null',      'e', 'operator',       'd', 'high', 'pending', '2026-05-18T00:00:04Z', NULL, NULL, NULL, NULL);",
-            )
-            .unwrap();
-        }
-        let v = load_view(&p).unwrap();
-        let ids: Vec<&str> = v
-            .pending_suggestions
-            .iter()
-            .map(|s| s.id.as_str())
-            .collect();
-        assert!(ids.contains(&"s-active"));
-        assert!(ids.contains(&"s-paused"));
-        assert!(ids.contains(&"s-null"));
-        assert!(!ids.contains(&"s-completed"));
-        assert!(!ids.contains(&"s-abandoned"));
-        assert_eq!(v.pending_suggestions.len(), 3);
     }
 
     /// When a target has a `recipe_path` pointing at a parseable
@@ -2383,10 +2023,8 @@ release = 3
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, recipe_path)
                      VALUES ('patch', 'c1', 'patch', 'proposed', '{}');
@@ -2431,10 +2069,8 @@ release = 3
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, recipe_path)
                      VALUES ('x', 'c1', 'x', 'pending', '{}');",
@@ -2482,10 +2118,8 @@ release = 1
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, recipe_path)
                      VALUES ('patch', 'c1', 'patch', 'building', '{}');
@@ -2534,10 +2168,8 @@ release = 1
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
                  INSERT INTO closures VALUES ('ca', 'live',    'active',    't0', 't0', NULL);
                  INSERT INTO closures VALUES ('cp', 'disabled','paused',    't0', 't0', NULL);
                  INSERT INTO closures VALUES ('cx', 'dropped', 'abandoned', 't0', 't0', NULL);
@@ -2585,10 +2217,8 @@ release = 1
                                        created_at TEXT NOT NULL DEFAULT 't0',
                                        updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
-                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT, recipe_path TEXT);",
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);",
             )
             .unwrap();
         }
@@ -3108,14 +2738,13 @@ root = "/srv/recipes/khufu-common"
                 "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, upstream)
                      VALUES ('t1', 'c1', 'patch', 'building', 'https://example');
-                 INSERT INTO knowledge_rules (id, slug) VALUES ('kr1', 'add-gzip-dep');
                  INSERT INTO attempts (id, target_id, parent_id, run_id, verdict, budget_class,
-                                       started_at, finished_at, created_at, mutation, rule_id)
+                                       started_at, finished_at, created_at, mutation)
                      VALUES
-                     ('a1', 't1', NULL, 'r1', 'fail', 'fast', 't1-s', 't1-f', '2026-05-21T00:00:00Z', '{\"source\":\"seed\"}', NULL),
-                     ('a2', 't1', 'a1', 'r2', 'fail', 'fast', 't2-s', 't2-f', '2026-05-21T01:00:00Z', '{\"build_deps\":[\"gzip\"]}', 'kr1'),
-                     ('a3', 't1', 'a2', 'r3', 'pass', 'normal', 't3-s', 't3-f', '2026-05-21T02:00:00Z', '{}', NULL),
-                     ('aX', 'tOTHER', NULL, 'rOTHER', 'pass', 'fast', 't-s', 't-f', '2026-05-21T03:00:00Z', '{}', NULL);",
+                     ('a1', 't1', NULL, 'r1', 'fail', 'fast', 't1-s', 't1-f', '2026-05-21T00:00:00Z', '{\"source\":\"seed\"}'),
+                     ('a2', 't1', 'a1', 'r2', 'fail', 'fast', 't2-s', 't2-f', '2026-05-21T01:00:00Z', '{\"build_deps\":[\"gzip\"]}'),
+                     ('a3', 't1', 'a2', 'r3', 'pass', 'normal', 't3-s', 't3-f', '2026-05-21T02:00:00Z', '{}'),
+                     ('aX', 'tOTHER', NULL, 'rOTHER', 'pass', 'fast', 't-s', 't-f', '2026-05-21T03:00:00Z', '{}');",
             )
             .unwrap();
         }
@@ -3146,13 +2775,6 @@ root = "/srv/recipes/khufu-common"
                 Some("{\"source\":\"seed\"}"),
             ],
             "mutation JSON must ride along so the SPA can render the chain"
-        );
-        let slugs: Vec<Option<&str>> =
-            v.attempts.iter().map(|a| a.rule_slug.as_deref()).collect();
-        assert_eq!(
-            slugs,
-            vec![None, Some("add-gzip-dep"), None],
-            "rule slug resolves via knowledge_rules join, NULL for seed/manual"
         );
     }
 
@@ -3436,7 +3058,7 @@ root = "/srv/recipes/khufu-common"
     }
 
     #[test]
-    fn load_view_surfaces_rules_curation_rules_and_attempts() {
+    fn load_view_ignores_the_pre_0027_rule_and_suggestion_tables() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("journal.sqlite");
         {
@@ -3463,13 +3085,9 @@ root = "/srv/recipes/khufu-common"
             )
             .unwrap();
         }
+        // A journal designer has not migrated yet still carries the
+        // tables 0027 drops; the view must load without reading them.
         let v = load_view(&p).unwrap();
-        assert_eq!(v.curated_rules.len(), 1);
-        assert_eq!(v.curated_rules[0].slug, "mature-rule");
-        assert_eq!(v.candidate_rules.len(), 1);
-        assert_eq!(v.candidate_rules[0].slug, "baby-rule");
-        assert_eq!(v.curation_rules.len(), 1);
-        assert_eq!(v.curation_rules[0].slug, "deny-foo");
         assert_eq!(v.recent_attempts.len(), 1);
         assert_eq!(v.recent_attempts[0].id, "a1");
     }

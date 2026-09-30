@@ -1013,7 +1013,6 @@ table.designer-closures tr.closure-settled td { opacity: 0.5; }
 table.designer-closures tr.closure-settled:hover td { opacity: 1; }
 .closures-cleanup-all { margin: 0.6em 0 0.4em; }
 tr.scratch-orphan td { color: var(--warn); }
-table.designer-suggestions .muted { color: var(--fg-mute); }
 .scratch-orphan-tag { color: var(--warn); font-size: 0.85em; }
 table.builds td.build-packages {
   font-family: var(--mono);
@@ -2303,23 +2302,6 @@ button.act.gated.ok {
 }
 button.act.gated:hover { border-color: var(--border); }
 
-/* Curation deny-rule inline add form. */
-.curation-add {
-  display: flex;
-  gap: 0.4em;
-  align-items: center;
-  margin: 0.5em 0;
-  flex-wrap: wrap;
-}
-.curation-add input, .curation-add select {
-  font: inherit;
-  font-size: 0.9em;
-  padding: 0.15em 0.4em;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-}
-table.designer-curation td.pattern { font-family: var(--mono); }
-
 /* Convergence view */
 .health {
   display: inline-block;
@@ -2469,7 +2451,6 @@ dl.review-dl dd.path { font-size: 0.85em; }
 .mutation-chain { display: flex; flex-direction: column; gap: 0.2em; }
 .chain-step > summary { cursor: pointer; font-family: var(--mono); font-size: 0.9em; }
 .chain-ord { color: var(--fg-mute); }
-.chain-rule { color: var(--link); }
 .chain-verdict { color: var(--fg-mute); }
 
 .recipe-diff, .subpkg-diff { display: flex; flex-direction: column; gap: 0.3em; }

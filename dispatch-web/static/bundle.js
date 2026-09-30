@@ -1721,9 +1721,7 @@
 
   // The block-resolution actions, in one canonical order everywhere a
   // block is actionable: retry / mutate / abandon, destructive last.
-  // `opts.rule` appends the propose_rule button (the blocks table has
-  // room for it; the closure targets table does not). `opts.after`
-  // replaces the default in-place re-render.
+  // `opts.after` replaces the default in-place re-render.
   function blockResolveButtons(blockId, opts) {
     const o = opts || {};
     const after = o.after;
@@ -1766,42 +1764,6 @@
         return resolve({ instruction: "abandon", reason: v.reason });
       }, after),
     ];
-    if (o.rule) {
-      btns.push(decideBtn("rule", null, async () => {
-        const v = await modalForm({
-          title: "resolve block -- propose_rule",
-          submitLabel: "propose",
-          fields: [
-            { key: "slug", label: "slug", required: true, mono: true },
-            { key: "description", label: "description" },
-            {
-              key: "condition",
-              label: "condition (JSON)",
-              kind: "textarea",
-              rows: 4,
-              required: true,
-              mono: true,
-            },
-            {
-              key: "mutation",
-              label: "mutation",
-              kind: "textarea",
-              rows: 4,
-              required: true,
-              mono: true,
-            },
-          ],
-        });
-        if (!v) return false;
-        return resolve({
-          instruction: "propose_rule",
-          rule_slug: v.slug,
-          rule_description: v.description,
-          rule_condition: v.condition,
-          rule_mutation: v.mutation,
-        });
-      }, after));
-    }
     return btns;
   }
 
@@ -1984,9 +1946,9 @@
   const ACTIVITY_LIMIT = 100;
 
   // Facet definitions: which values exist, in display order. Kinds
-  // include the dotted sub-tags (seed.*, block.*) prefixed on their
-  // top-level verb at filter time so picking 'seed' includes all
-  // sub-kinds. The filter logic does a prefix match for these.
+  // include the dotted sub-tags (block.*) prefixed on their top-level
+  // verb at filter time so picking 'block' includes all sub-kinds. The
+  // filter logic does a prefix match for these.
   const FACETS = [
     {
       key: "source",
@@ -2004,12 +1966,11 @@
       key: "kind",
       label: "kind",
       // Top-level verbs. The match is a prefix-or-equal so
-      // 'seed' covers 'seed.closure_expand', 'block' covers
-      // 'block.missing_dep', etc.
+      // 'block' covers 'block.missing_dep', etc.
       // `build` is a package build and `compose` a composition build --
       // two pipelines, one feed, and the pair is the whole reason this
       // facet distinguishes them (see eventsFromJobs).
-      values: ["build", "compose", "dispatch", "cancel", "seed", "attempt", "proposal", "block", "rule"],
+      values: ["build", "compose", "dispatch", "cancel", "attempt", "proposal", "block"],
       match: (e, v) => e.kind === v || (e.kind || "").startsWith(v + "."),
     },
   ];
@@ -2485,56 +2446,8 @@
         tooltip: `target ${a.target_id || "?"} verdict=${a.verdict || "(none)"} budget=${a.budget_class || "?"}`,
       });
     }
-    // Suggestions: every row -- pending or decided -- emits a
-    // "filed" event at created_at. Decided rows additionally emit
-    // a decision event at decided_at so the feed records the
-    // accept/reject/snooze action separately from the original
-    // sighting.
-    for (const s of [...(d.pending_suggestions || []),
-                     ...(d.recent_suggestion_decisions || [])]) {
-      if (!s.created_at) continue;
-      out.push({
-        ts: s.created_at,
-        source: "designer",
-        outcome: "wait",
-        // Keep the source_kind sub-tag (closure_expand, manifest_scan,
-        // operator, ...) so the kind column stays useful for filtering
-        // at finer grain than just "all seeds".
-        kind: `seed.${s.source_kind || "?"}`,
-        entity: recipeOrPackageEntity(s.name, ctx),
-        href: "#/designer",
-        // Suggestions are pre-target -- no target_id, no run_id.
-        // The suggestion's own row id has no detail page. Leave
-        // the ID column empty.
-        id: null,
-        tooltip: `${s.detail || ""} (confidence: ${s.confidence || "?"})`,
-      });
-    }
-    for (const s of d.recent_suggestion_decisions || []) {
-      if (!s.decided_at) continue;
-      // 'rejected' is the operator deliberately discarding a
-      // suggestion -- an editorial decision, not a build failure.
-      // Map it to the 'discard' bucket so the activity feed does
-      // not paint it red next to actual build failures.
-      const outcome = s.state === "accepted" ? "ok"
-        : s.state === "rejected" ? "discard"
-        : "warn"; // snoozed -- operator deferred, not a verdict
-      out.push({
-        ts: s.decided_at,
-        source: "designer",
-        outcome,
-        kind: `seed.${s.state || "?"}`,
-        actor: s.decided_by,
-        entity: recipeOrPackageEntity(s.name, ctx),
-        href: "#/designer",
-        id: null,
-        tooltip: s.decision_note
-          ? `${s.state} by ${s.decided_by || "?"}: ${s.decision_note}`
-          : `${s.state} by ${s.decided_by || "?"}`,
-      });
-    }
-    // Proposals: same shape -- file at created_at, decide at
-    // decided_at. Pending rows only produce the filed event.
+    // Proposals: file at created_at, decide at decided_at. Pending
+    // rows only produce the filed event.
     // Helper: prefer joined target NVR / name for the entity
     // slot. Same fallback chain as the designer attempts table
     // and the activity-attempts case above.
@@ -2616,20 +2529,6 @@
         href: "#/designer",
         id: targetIdInfo(b.target_id || b.closure_id),
         tooltip: b.summary || "",
-      });
-    }
-    for (const r of d.curated_rules || []) {
-      if (!r.promoted_at) continue;
-      out.push({
-        ts: r.promoted_at,
-        source: "designer",
-        outcome: "ok",
-        kind: "rule",
-        actor: r.promoted_by,
-        entity: { kind: "rule", label: r.slug },
-        href: "#/designer",
-        id: r.id ? { text: r.id, cls: "id-target" } : null,
-        tooltip: r.description || "",
       });
     }
   }
@@ -7683,7 +7582,7 @@
   // disk footprint), the collapsed per-closure target lists, and the
   // scratch disk inspector (per-attempt sizes + on-disk-only orphans).
   // Split out of the designer page to keep that one focused on
-  // proposals / suggestions / rules.
+  // proposals and blocks.
   // Create a closure from the GUI (paused by default -- it accepts filed
   // targets but does not auto-build until resumed). The watchers file bumps
   // into per-registry `<name>-bumps` closures that must already exist, so this
@@ -7869,35 +7768,6 @@
       wrap.appendChild(h("p", { class: "empty" }, "(none)"));
     } else {
       wrap.appendChild(renderProposalsTable(d.pending_proposals));
-    }
-
-    wrap.appendChild(h("h2", null, `pending suggestions (${d.pending_suggestions.length})`));
-    if (!d.pending_suggestions.length) {
-      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
-    } else {
-      wrap.appendChild(renderSuggestionsTable(d.pending_suggestions));
-    }
-
-    wrap.appendChild(h("h2", null, `curated rules (${d.curated_rules.length})`));
-    if (!d.curated_rules.length) {
-      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
-    } else {
-      wrap.appendChild(renderRulesTable(d.curated_rules));
-    }
-
-    const candidates = d.candidate_rules || [];
-    wrap.appendChild(h("h2", null, `candidate rules (${candidates.length})`));
-    if (!candidates.length) {
-      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
-    } else {
-      wrap.appendChild(renderCandidateRulesTable(candidates));
-    }
-
-    const curation = d.curation_rules || [];
-    wrap.appendChild(h("h2", null, `curation deny-rules (${curation.length})`));
-    wrap.appendChild(renderCurationAddForm());
-    if (curation.length) {
-      wrap.appendChild(renderCurationRulesTable(curation));
     }
 
     wrap.appendChild(h("h2", null, `open blocks (${d.open_blocks.length})`));
@@ -8569,319 +8439,6 @@
     );
   }
 
-  function renderSuggestionsTable(suggestions) {
-    return h(
-      "table",
-      { class: "designer-suggestions" },
-      h(
-        "thead",
-        null,
-        h(
-          "tr",
-          null,
-          h("th", null, "actions"),
-          h("th", null, "when"),
-          h("th", null, "name"),
-          h("th", null, "closure"),
-          h("th", null, "source"),
-          h("th", null, "confidence"),
-          h("th", null, "detail"),
-        ),
-      ),
-      h(
-        "tbody",
-        null,
-        suggestions.map((s) => {
-          const path = (verb) =>
-            `/designer/v1/suggestions/${encodeURIComponent(s.id)}/${verb}`;
-          // Same table renders both pending and already-decided
-          // suggestions (e.g. on the target detail page). For
-          // decided ones, hide accept / reject -- same footgun
-          // as the proposals table -- and show a state badge with
-          // decided_by + the decision_note on hover.
-          const actionCell = s.state === "pending"
-            ? [
-                decideBtn("accept", "ok", () => apiPost(path("accept"), {})),
-                decideBtn("reject", "no", async () => {
-                  const v = await modalForm({
-                    title: "reject suggestion",
-                    submitLabel: "reject",
-                    danger: true,
-                    fields: [
-                      {
-                        key: "note",
-                        label: "reason (optional)",
-                        canned: ["not needed", "wrong approach", "duplicate"],
-                      },
-                    ],
-                  });
-                  if (!v) return false;
-                  return apiPost(path("reject"), { note: v.note || null });
-                }),
-              ]
-            : h(
-                "span",
-                {
-                  class: stateClass(s.state),
-                  title: s.decision_note || "",
-                },
-                `${s.state}${s.decided_by ? ` by ${s.decided_by}` : ""}`,
-              );
-          return h(
-            "tr",
-            null,
-            h("td", { class: "actions" }, actionCell),
-            h("td", null, fmtAgo(s.decided_at || s.created_at)),
-            h("td", { title: s.name || "" }, h("span", { class: "id-recipe" }, ellipsize(s.name, 24))),
-            h(
-              "td",
-              { title: s.closure_name || s.closure_id || "" },
-              s.closure_name
-                ? h("a", { class: "id-closure", href: closureHref(s.closure_name) }, ellipsize(s.closure_name, 16))
-                : h("span", { class: "muted" }, "--"),
-            ),
-            h("td", null, s.source_kind),
-            h("td", null, s.confidence),
-            h("td", { class: "detail", title: s.detail || "" }, ellipsize(s.detail, 120)),
-          );
-        }),
-      ),
-    );
-  }
-
-  function renderRulesTable(rules) {
-    return h(
-      "table",
-      { class: "designer-rules" },
-      h(
-        "thead",
-        null,
-        h(
-          "tr",
-          null,
-          h("th", null, "actions"),
-          h("th", null, "slug"),
-          h("th", null, "S"),
-          h("th", null, "F"),
-          h("th", null, "description"),
-          h("th", null, "promoted"),
-          h("th", null, "by"),
-        ),
-      ),
-      h(
-        "tbody",
-        null,
-        rules.map((r) =>
-          h(
-            "tr",
-            null,
-            h(
-              "td",
-              { class: "actions" },
-              // retire is admin-gated server-side; a curator token
-              // reads back 403 here. graduate (classification ->
-              // mutation) is also admin but needs the rule kind +
-              // a new mutation body -- left to a richer form / MCP.
-              decideBtn("retire", "no", async () => {
-                const v = await modalForm({
-                  title: `retire rule ${r.slug || ""}`,
-                  submitLabel: "retire",
-                  danger: true,
-                  fields: [
-                    {
-                      key: "reason",
-                      label: "reason",
-                      required: true,
-                      canned: ["harmful", "superseded", "no longer applies"],
-                    },
-                  ],
-                });
-                if (!v) return false;
-                return apiPost(
-                  `/designer/v1/rules/${encodeURIComponent(r.id)}/retire`,
-                  { reason: v.reason },
-                );
-              }),
-            ),
-            h("td", { class: "slug", title: r.slug || "" }, ellipsize(r.slug, 24)),
-            h("td", { class: stateClass("succeeded") }, String(r.successes)),
-            h(
-              "td",
-              { class: r.failures > 0 ? stateClass("failed") : null },
-              String(r.failures),
-            ),
-            h("td", { class: "desc", title: r.description || "" }, ellipsize(r.description, 100)),
-            h("td", null, r.promoted_at ? fmtAgo(r.promoted_at) : "--"),
-            h("td", null, r.promoted_by || "--"),
-          ),
-        ),
-      ),
-    );
-  }
-
-  function renderCandidateRulesTable(rules) {
-    // Same column shape as renderRulesTable -- a candidate fires on
-    // probation just like a curated rule (designer/runner.rs
-    // list_firing_rules), so its successes / failures move as
-    // rule_application rows land. Showing the counters here lets the
-    // operator see whether a candidate is actually firing and earning
-    // maturity; hiding them made probationary rules look review-gated
-    // when they aren't. `promoted` / `by` are "--" for candidates by
-    // definition (they haven't been promoted yet).
-    return h(
-      "table",
-      { class: "designer-rules" },
-      h(
-        "thead",
-        null,
-        h(
-          "tr",
-          null,
-          h("th", null, "actions"),
-          h("th", null, "slug"),
-          h("th", null, "S"),
-          h("th", null, "F"),
-          h("th", null, "description"),
-          h("th", null, "promoted"),
-          h("th", null, "by"),
-        ),
-      ),
-      h(
-        "tbody",
-        null,
-        rules.map((r) =>
-          h(
-            "tr",
-            null,
-            h(
-              "td",
-              { class: "actions" },
-              // promote + graduate are admin-gated server-side.
-              decideBtn("promote", "ok", () =>
-                apiPost(`/designer/v1/rules/${encodeURIComponent(r.id)}/promote`, {}),
-              ),
-              decideBtn("graduate", null, async () => {
-                const v = await modalForm({
-                  title: `graduate ${r.slug || ""}`,
-                  submitLabel: "graduate",
-                  fields: [
-                    {
-                      key: "new_mutation",
-                      label: "new mutation body (classification -> mutation)",
-                      kind: "textarea",
-                      required: true,
-                      mono: true,
-                    },
-                  ],
-                });
-                if (!v) return false;
-                return apiPost(
-                  `/designer/v1/rules/${encodeURIComponent(r.id)}/graduate`,
-                  { new_mutation: v.new_mutation },
-                );
-              }),
-            ),
-            h("td", { class: "slug", title: r.slug || "" }, ellipsize(r.slug, 24)),
-            h("td", { class: stateClass("succeeded") }, String(r.successes)),
-            h(
-              "td",
-              { class: r.failures > 0 ? stateClass("failed") : null },
-              String(r.failures),
-            ),
-            h("td", { class: "desc", title: r.description || "" }, ellipsize(r.description, 100)),
-            h("td", null, r.promoted_at ? fmtAgo(r.promoted_at) : "--"),
-            h("td", null, r.promoted_by || "--"),
-          ),
-        ),
-      ),
-    );
-  }
-
-  // Inline create form for a curation deny-rule. Curator-gated
-  // server-side; on success the view re-renders showing the new row.
-  function renderCurationAddForm() {
-    const slug = h("input", { type: "text", placeholder: "slug" });
-    const matchType = h(
-      "select",
-      null,
-      h("option", { value: "exact" }, "exact"),
-      h("option", { value: "prefix" }, "prefix"),
-      h("option", { value: "substring" }, "substring"),
-    );
-    const pattern = h("input", { type: "text", placeholder: "pattern" });
-    const reason = h("input", { type: "text", placeholder: "reason" });
-    const add = decideBtn("add deny-rule", "ok", () => {
-      if (!slug.value.trim() || !pattern.value.trim() || !reason.value.trim()) {
-        return Promise.reject(new Error("slug, pattern and reason are required"));
-      }
-      return apiPost("/designer/v1/curation-rules", {
-        slug: slug.value.trim(),
-        match_type: matchType.value,
-        pattern: pattern.value,
-        reason: reason.value,
-      });
-    });
-    return h("div", { class: "curation-add" }, slug, matchType, pattern, reason, add);
-  }
-
-  function renderCurationRulesTable(rules) {
-    return h(
-      "table",
-      { class: "designer-curation" },
-      h(
-        "thead",
-        null,
-        h(
-          "tr",
-          null,
-          h("th", null, "actions"),
-          h("th", null, "slug"),
-          h("th", null, "match"),
-          h("th", null, "pattern"),
-          h("th", null, "reason"),
-        ),
-      ),
-      h(
-        "tbody",
-        null,
-        rules.map((r) =>
-          h(
-            "tr",
-            null,
-            h(
-              "td",
-              { class: "actions" },
-              decideBtn("retire", "no", async () => {
-                const v = await modalForm({
-                  title: `retire deny-rule ${r.slug || ""}`,
-                  submitLabel: "retire",
-                  danger: true,
-                  fields: [
-                    {
-                      key: "note",
-                      label: "note",
-                      required: true,
-                      canned: ["superseded", "no longer applies"],
-                    },
-                  ],
-                });
-                if (!v) return false;
-                return apiPost(
-                  `/designer/v1/curation-rules/${encodeURIComponent(r.id)}/retire`,
-                  { note: v.note },
-                );
-              }),
-            ),
-            h("td", { class: "slug", title: r.slug || "" }, ellipsize(r.slug, 24)),
-            h("td", null, r.match_type),
-            h("td", { class: "pattern" }, r.pattern),
-            h("td", { class: "desc", title: r.reason || "" }, ellipsize(r.reason, 120)),
-          ),
-        ),
-      ),
-    );
-  }
-
   function renderBlocksTable(blocks) {
     return h(
       "table",
@@ -8916,7 +8473,7 @@
             h(
               "td",
               { class: "actions" },
-              ...blockResolveButtons(b.id, { rule: true }),
+              ...blockResolveButtons(b.id),
             ),
             h("td", null, fmtAgo(b.created_at)),
             h("td", { class: "kind" }, b.kind),
@@ -9021,9 +8578,7 @@
     const prov = diff.provenance || {};
     const author = prov.author || {};
     const dest = diff.destination || {};
-    const authorLabel = author.kind === "rule"
-      ? `rule ${author.rule_slug || author.rule_id || "?"}`
-      : author.kind || "--";
+    const authorLabel = author.kind || "--";
     const from = h(
       "dl",
       { class: "review-dl" },
@@ -9071,7 +8626,6 @@
             h("span", { class: "chain-ord" }, `#${i + 1}`),
             " ",
             h("span", { class: "id-target" }, shortHash(step.attempt_id)),
-            step.rule_slug ? h("span", { class: "chain-rule" }, ` rule:${step.rule_slug}`) : null,
             step.verdict ? h("span", { class: "chain-verdict" }, ` ${step.verdict}`) : null,
           ),
           h("pre", { class: "toml" }, step.mutation || "{}"),
@@ -10756,7 +10310,6 @@
     while (cur && steps.length < 256) {
       steps.push({
         attempt_id: cur.id,
-        rule_slug: cur.rule_slug,
         verdict: cur.verdict,
         mutation: cur.mutation,
       });

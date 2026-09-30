@@ -72,7 +72,7 @@ repo-layout = { path = "../repo-layout" }
 recipe-bundle = { path = "../recipe-bundle" }
 # Local-designer read endpoint (`GET /local/designer`): open
 # designer's SQLite journal read-only, project closure / target /
-# proposal / suggestion / block counts into a flat wire shape.
+# proposal / block counts into a flat wire shape.
 # The schema knowledge (table + column names) is duplicated here
 # rather than depending on the designer crate -- designer is
 # api_stable = false and a path dep would invite tighter coupling
