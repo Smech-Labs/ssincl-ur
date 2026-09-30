@@ -2373,13 +2373,11 @@ version = "0.0.0"
 dependencies = [
  "autobuilder-api",
  "autobuilder-malware",
- "deploy-env",
  "dispatch-token",
  "ed25519-dalek",
  "hex",
  "mcp-api-client",
  "rusqlite",
- "serde",
  "serde_json",
  "tempfile",
  "uds-http",
