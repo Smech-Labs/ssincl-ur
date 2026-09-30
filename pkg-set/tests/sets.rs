@@ -78,6 +78,14 @@ fn member_rejections() {
     // Half a coordinate names nothing.
     assert!(matches!(parse_member("vim/", "s"), Err(Error::EmptyCoordinate { .. })));
     assert!(matches!(parse_member("/minimal", "s"), Err(Error::EmptyCoordinate { .. })));
+    assert!(matches!(
+        parse_member("vim/minimal@Common", "s"),
+        Err(Error::RepoQualifiedMember { .. })
+    ));
+    assert!(matches!(
+        parse_member("vim/minimal=9.1", "s"),
+        Err(Error::VersionedMember { .. })
+    ));
 }
 
 #[test]
@@ -323,4 +331,11 @@ fn malformed_members_from_json_fail_expand_and_check_cycles() {
     let m = one("/x");
     assert!(matches!(m.expand("s"), Err(Error::EmptyCoordinate { .. })));
     assert!(matches!(m.check_cycles(), Err(Error::EmptyCoordinate { .. })));
+}
+
+#[test]
+fn duplicate_members_in_one_json_set_collapse_on_union() {
+    let sj = SetsJson::from_json(r#"{"sets":{"s":{"members":["gcc","+t","gcc","+t"]}}}"#).unwrap();
+    let merged = MergedSets::union_chain(&[sj]);
+    assert_eq!(merged.get("s").unwrap().members, vec!["gcc", "+t"]);
 }
