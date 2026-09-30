@@ -89,11 +89,7 @@ impl MergedSets {
         if done.contains(name) {
             return Ok(());
         }
-        if stack.iter().any(|s| s == name) {
-            let mut path: Vec<String> = stack.iter().map(|s| format!("+{s}")).collect();
-            path.push(format!("+{name}"));
-            return Err(Error::Cycle(path.join(" -> ")));
-        }
+        not_on_stack(stack, name)?;
         // Present by construction on the top call; a nested miss is the
         // caller-facing UnknownNestedSet.
         let entry = match self.sets.get(name) {
@@ -158,11 +154,7 @@ impl MergedSets {
         if done.contains(name) {
             return Ok(());
         }
-        if stack.iter().any(|s| s == name) {
-            let mut path: Vec<String> = stack.iter().map(|s| format!("+{s}")).collect();
-            path.push(format!("+{name}"));
-            return Err(Error::Cycle(path.join(" -> ")));
-        }
+        not_on_stack(stack, name)?;
         let Some(entry) = self.sets.get(name) else {
             return Ok(()); // unknown nested ref: a leaf here, resolved elsewhere
         };
@@ -176,6 +168,15 @@ impl MergedSets {
         done.insert(name.to_string());
         Ok(())
     }
+}
+
+fn not_on_stack(stack: &[String], name: &str) -> Result<(), Error> {
+    if !stack.iter().any(|s| s == name) {
+        return Ok(());
+    }
+    let mut path: Vec<String> = stack.iter().map(|s| format!("+{s}")).collect();
+    path.push(format!("+{name}"));
+    Err(Error::Cycle(path.join(" -> ")))
 }
 
 /// Set names that collide with a package name. A collision means `+x` and
