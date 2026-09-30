@@ -1151,6 +1151,7 @@ dependencies = [
  "deploy-env",
  "flate2",
  "pkg-format",
+ "proptest",
  "rusqlite",
  "serde",
  "serde_json",
