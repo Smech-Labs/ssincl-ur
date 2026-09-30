@@ -73,7 +73,8 @@ impl MergedSets {
         let mut out = Vec::new();
         let mut seen_pkgs = BTreeSet::new();
         let mut stack = Vec::new();
-        self.walk(name, &mut stack, &mut out, &mut seen_pkgs)?;
+        let mut done = BTreeSet::new();
+        self.walk(name, &mut stack, &mut done, &mut out, &mut seen_pkgs)?;
         Ok(out)
     }
 
@@ -81,9 +82,13 @@ impl MergedSets {
         &self,
         name: &str,
         stack: &mut Vec<String>,
+        done: &mut BTreeSet<String>,
         out: &mut Vec<String>,
         seen_pkgs: &mut BTreeSet<String>,
     ) -> Result<(), Error> {
+        if done.contains(name) {
+            return Ok(());
+        }
         if stack.iter().any(|s| s == name) {
             let mut path: Vec<String> = stack.iter().map(|s| format!("+{s}")).collect();
             path.push(format!("+{name}"));
@@ -111,10 +116,11 @@ impl MergedSets {
                         out.push(raw.clone());
                     }
                 }
-                Member::Set(child) => self.walk(&child, stack, out, seen_pkgs)?,
+                Member::Set(child) => self.walk(&child, stack, done, out, seen_pkgs)?,
             }
         }
         stack.pop();
+        done.insert(name.to_string());
         Ok(())
     }
 
@@ -135,14 +141,23 @@ impl MergedSets {
     /// error, but a reference loop among locally-defined sets is always a
     /// defect. See docs/design/package-sets.md.
     pub fn check_cycles(&self) -> Result<(), Error> {
+        let mut done = BTreeSet::new();
         for name in self.sets.keys() {
             let mut stack = Vec::new();
-            self.walk_cycles(name, &mut stack)?;
+            self.walk_cycles(name, &mut stack, &mut done)?;
         }
         Ok(())
     }
 
-    fn walk_cycles(&self, name: &str, stack: &mut Vec<String>) -> Result<(), Error> {
+    fn walk_cycles(
+        &self,
+        name: &str,
+        stack: &mut Vec<String>,
+        done: &mut BTreeSet<String>,
+    ) -> Result<(), Error> {
+        if done.contains(name) {
+            return Ok(());
+        }
         if stack.iter().any(|s| s == name) {
             let mut path: Vec<String> = stack.iter().map(|s| format!("+{s}")).collect();
             path.push(format!("+{name}"));
@@ -154,10 +169,11 @@ impl MergedSets {
         stack.push(name.to_string());
         for raw in &entry.members {
             if let Member::Set(child) = parse_member(raw, name)? {
-                self.walk_cycles(&child, stack)?;
+                self.walk_cycles(&child, stack, done)?;
             }
         }
         stack.pop();
+        done.insert(name.to_string());
         Ok(())
     }
 }

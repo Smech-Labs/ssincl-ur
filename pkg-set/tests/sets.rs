@@ -281,3 +281,27 @@ fn empty_chain_and_missing_set() {
     assert!(matches!(merged.expand("anything"), Err(Error::UnknownSet(_))));
     assert!(merged.validate().is_ok());
 }
+
+#[test]
+fn diamond_graph_expands_and_checks_in_linear_time() {
+    let levels = 30;
+    let mut defs: Vec<(String, Vec<String>)> = Vec::new();
+    for i in 0..levels {
+        let next = vec![format!("+a{}", i + 1), format!("+b{}", i + 1)];
+        defs.push((format!("a{i}"), next.clone()));
+        defs.push((format!("b{i}"), next));
+    }
+    defs.push((format!("a{levels}"), vec!["x".into(), "y".into()]));
+    defs.push((format!("b{levels}"), vec!["y".into(), "z".into()]));
+    let json = serde_json::json!({
+        "sets": defs
+            .iter()
+            .map(|(n, m)| (n.clone(), serde_json::json!({ "members": m })))
+            .collect::<serde_json::Map<_, _>>()
+    });
+    let merged = MergedSets::union_chain(&[SetsJson::from_json(&json.to_string()).unwrap()]);
+    let start = std::time::Instant::now();
+    assert_eq!(merged.expand("a0").unwrap(), vec!["x", "y", "z"]);
+    assert!(merged.check_cycles().is_ok());
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
