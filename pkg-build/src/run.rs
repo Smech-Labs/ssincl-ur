@@ -16,17 +16,7 @@ use crate::staging::walk_staging;
 use crate::strip::{DebugsrcRequest, StripPolicy, apply_build_ids, strip_staging};
 use crate::uid::{current_user_identity, current_user_to_root};
 
-/// Default per-phase wall-clock cap. The pkg-sandbox launcher
-/// SIGKILLs the child when the timer expires. Sized to fit a
-/// serial (no `-j`) build of a typical stage1 recipe. Recipes
-/// whose build phase legitimately runs longer (gcc's full
-/// 3-stage bootstrap, which compares stage2 vs stage3 serially
-/// and blows well past this default) raise it via the
-/// `[build] timeout_secs` override, threaded in by the caller
-/// through `run_with_timeout`. A future increment lights up
-/// `-jN` for the build phase once we have a reproducibility
-/// regression suite that catches parallel-make non-determinism;
-/// the default can then drop back to ~30 minutes.
+/// Default per-phase wall-clock cap; longer builds raise it via `[build] timeout_secs`.
 const PHASE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 
 const LUA_MEMORY_CAP_BYTES: usize = 64 * 1024 * 1024;
@@ -222,16 +212,6 @@ pub fn run_with_strip_cb(
         }
     }
 
-    // Translate captured uid/gid back to the install-phase
-    // namespace's *inside* values. When the install phase ran
-    // operator-as-namespace-root, files on the host appear with
-    // operator's uid; pkg-meta needs to record them as inside-uid
-    // 0 (root). For the rare case where /etc/subuid is unset and
-    // current_user_to_root errors, we record raw inode uid/gid --
-    // it'd be wrong but the build itself wouldn't have run the
-    // install phase under multi-range either, so the file-set
-    // captured here is identity-mapped anyway and uid translation
-    // would be a no-op.
     // Strip runs after the last phase and before the walk: stripping
     // mutates binary content, so the per-file hashes the walk captures
     // must describe the stripped binaries that actually ship.
@@ -257,6 +237,7 @@ pub fn run_with_strip_cb(
         build_ids = step.build_ids;
     }
 
+    // No subuid entry means no install phase ran multi-range, so raw inode ids are already right.
     let install_uid_map = current_user_to_root().ok();
     let mut files = walk_staging(staging, install_uid_map.as_ref())?;
     apply_build_ids(&mut files, &build_ids);
@@ -450,22 +431,10 @@ fn phase_spec(
         env,
         timeout,
         hostname,
-        // Thread plan.sysroot into the sandbox spec. Pre-fix this was
-        // hardcoded `None`, dropping `BuildPlan.sysroot` on the floor
-        // despite plan.rs documenting "pkg-build threads this into
-        // spec.sysroot." Callers shipping a pre-assembled sysroot
-        // had their value silently discarded.
         sysroot,
-        // Default bind set (usr, etc); a build has no reason to see the
-        // sysroot's /var.
+        // Default bind set (usr, etc); a build has no reason to see the sysroot's /var.
         sysroot_binds: None,
-        // When set, pkg-sandbox pivots the host work_dir to /build
-        // inside the sandbox. spec.working_dir / fs_allow / DESTDIR
-        // were already composed in the in-sandbox (/build/...) view
-        // by the caller of phase_spec.
         work_dir,
-        // Host-side placement of the pivot scratch mountpoint. Not a
-        // build input: nothing the build sees changes with it.
         scratch_base,
     })
 }
@@ -506,26 +475,10 @@ pub(crate) fn uid_map_for_phase(phase: &Phase) -> Result<pkg_sandbox::UidMap, cr
     }
 }
 
-/// Per-phase landlock allowlist. `staging` (the package's own output tree)
-/// is granted RW for every phase: `make install` writes it via DESTDIR, but
-/// an out-of-source build also emits directly into it (the rustcrate probe's
-/// `rustc --out-dir <staging>/rustlib` in the Build phase, and its `mkdir` in
-/// Configure). Previously this was Install-only, which happened to work only
-/// because `source_tree == /build` (the whole sandbox mount) covered staging
-/// recursively. A `[build] subdir` build narrows `source_tree` to the member
-/// crate dir, so `staging` -- a sibling under `/build` -- must be granted
-/// explicitly or Configure/Build mkdir/out-dir writes are landlock-denied.
+/// Per-phase landlock allowlist; `staging` is RW in every phase for out-of-source builds.
 pub(crate) fn fs_allow_for_phase(source_tree: &Path, staging: &Path) -> Vec<FsRule> {
     let mut rules = vec![
-        // Read the pivot root itself. It is a fresh tmpfs whose only
-        // entries are the bind-mount points below (usr/etc/dev/proc/tmp/
-        // build); `/oldroot` is detached post-pivot. Granting it lets a
-        // physical `pwd` succeed: autoreconf's nested getcwd opendir()s
-        // ".." (= "/") from the source root, and our native coreutils
-        // pwd walks `..` instead of trusting $PWD. Without this the walk
-        // is landlock-denied and autoreconf aborts ("cannot chdir to :").
-        // Read-only, and recursive only over subtrees already granted
-        // below -- it exposes nothing the build cannot already reach.
+        // The pivot root holds only the mount points below; RO lets a physical pwd walk `..`.
         FsRule::new("/", FsAccess::RO),
         FsRule::new("/usr", FsAccess::RX),
         FsRule::new("/etc", FsAccess::RO),
@@ -574,21 +527,7 @@ fn check_staging_empty(staging: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-// Check gets a private loopback; Build and Install stay fully networkless.
-//
-// The asymmetry is deliberate. Build and Install feed the artifact, so any
-// network -- even a private lo -- is a build input that could vary the
-// output, and they are clamped off regardless of what the plan asked for.
-// Check runs after the reproducibility gate, against artifacts that are
-// already built, compared and published, so nothing it observes can reach
-// the output. That is what makes lo free to grant there.
-//
-// It buys a lot: suites that stand up a shim daemon on 127.0.0.1 and talk
-// to themselves (rsync's daemon tests, perl's dist/IO socket tests) get
-// ENETUNREACH today and either fail en masse or wedge the whole run. The
-// netns is unshared per sandbox either way, so lo carries no reachability
-// to the host or to a concurrent build -- see the isolation tests in
-// pkg-sandbox/tests/escape.rs.
+// Build/Install feed the artifact; Check runs after the repro gate, so lo is free.
 pub(crate) fn effective_net_for_phase(phase: &Phase, plan_net: NetMode) -> NetMode {
     match phase {
         Phase::Configure(_) | Phase::Lua(_) => plan_net,

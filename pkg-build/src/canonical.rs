@@ -4,58 +4,18 @@ pub const SOURCE_DATE_EPOCH: &str = "SOURCE_DATE_EPOCH";
 
 pub fn canonical_base_env() -> Vec<(String, String)> {
     vec![
-        // LANG is the lowest-priority locale var; a recipe or upstream
-        // Makefile that sets LC_COLLATE / LC_ALL silently overrides it
-        // and sort order drifts. Pin LC_ALL (which beats everything) to
-        // C.UTF-8: C collation, UTF-8 charset -- avoids the ASCII-charset
-        // corruption that plain LC_ALL=C inflicts on UTF-8 output.
+        // LC_ALL beats a recipe LC_COLLATE; C.UTF-8 keeps C collation, UTF-8 intact.
         ("LC_ALL".into(), "C.UTF-8".into()),
         ("LANG".into(), "C.UTF-8".into()),
         ("TZ".into(), "UTC".into()),
         ("PATH".into(), "/usr/bin:/bin".into()),
-        // cmake (and meson's Path.home()) fail outright when HOME is
-        // unset or nonexistent. Point it at the post-pivot work root:
-        // already canonical across hosts (no repro surface if the path
-        // leaks into artifacts), never /root (whose ownership is a
-        // composition-layer concern), and outside the install root so
-        // dotfiles a tool drops there stay job-local and discarded.
+        // cmake and meson fail on an unset HOME; /build is host-invariant and job-local.
         ("HOME".into(), "/build".into()),
-        // Pin PWD to the post-pivot work root. Without it, a tool that
-        // resolves its cwd via `pwd` (perl's Cwd::cwd, which autoreconf
-        // calls) takes the physical path: glibc getcwd can't resolve
-        // /build through the pivot, so coreutils pwd falls back to
-        // walking up via `..` -- which landlock denies (fs_allow grants
-        // the source tree, not its parent). pwd returns empty, and
-        // autoreconf's cwd-restore does chdir("") and aborts. With PWD
-        // set and valid, `pwd -L` short-circuits to it (stat PWD == stat
-        // ".", both granted) and never touches `..`. Canonical across
-        // hosts (no repro surface) and matches the pivot root, so a
-        // stat-mismatch can't silently disable the short-circuit.
+        // Lets `pwd -L` short-circuit; a physical pwd walks `..`, which landlock denies.
         ("PWD".into(), "/build".into()),
-        // Static-archive determinism. Fedora's binutils ships with
-        // --enable-deterministic-archives, so `ar` zeroes member
-        // mtime/uid/gid/mode by default -- the `D` modifier is
-        // redundant for the `ar` side. `ranlib` is the part that
-        // still stamps the symbol-table member's mtime to wall-clock
-        // unless `-D` is passed, so force that one. We deliberately do
-        // NOT export ARFLAGS/AR_FLAGS: ncurses' CF_AR_FLAGS configure
-        // probe ("checking for options to update archives") rejects a
-        // pre-set ARFLAGS and bakes its `unknown` sentinel into the
-        // archive rule (`ar Dcr unknown <lib> ...`), which breaks the
-        // build. Determinism for `ar` rides the binutils default; the
-        // repro gate catches any package where that does not hold.
+        // ranlib -D pins the symtab mtime; no ARFLAGS, ncurses configure rejects it.
         ("RANLIB".into(), "ranlib -D".into()),
-        // NOTE: do NOT set XZ_DEFAULTS=--no-landlock here. xz reads
-        // XZ_DEFAULTS as prepended CLI args, and `--no-landlock` is a
-        // Fedora-patch flag the native from-source xz does not recognize,
-        // so it makes every xz / tar -J invocation in the sandbox die with
-        // "unrecognized option". It was a workaround for xz 5.4+ crashing
-        // when it self-sandboxes via landlock_restrict_self() inside our
-        // already-landlocked sandbox; that is now handled properly by
-        // allowing the landlock_* syscalls in the Build seccomp profile
-        // (pkg-sandbox seccomp_apply.rs), where a nested ruleset can only
-        // narrow access, never escape. The env knob is obsolete and, on a
-        // native xz, fatal.
+        // No XZ_DEFAULTS=--no-landlock: native xz rejects it; seccomp allows landlock.
     ]
 }
 
