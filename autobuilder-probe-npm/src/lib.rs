@@ -19,11 +19,7 @@ impl Probe for NpmProbe {
         "npm"
     }
 
-    // A lockfile is a precondition, not a nicety: the build phase is
-    // `npm ci`, which refuses to run without `package-lock.json` or
-    // `npm-shrinkwrap.json`, and `--offline` leaves no way to synthesize
-    // one. Claiming a lockfile-less tree would break the applies()
-    // precision invariant in docs/components/autobuilder-probes.md.
+    // npm ci needs a lockfile; a lockfile-less tree would break the applies() precision invariant.
     fn applies(&self, source_tree: &Path) -> bool {
         let has_pkg = source_tree.join("package.json").is_file();
         let has_lock = source_tree.join("package-lock.json").is_file()
