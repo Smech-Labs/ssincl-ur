@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use autobuilder_core::fixtures::build_env as env;
 use autobuilder_core::Probe;
 use autobuilder_probe_pep517::probe;
-use pkg_build::Phase;
-use pkg_sandbox::NetMode;
+use pkg_build::{NetMode, Phase};
 
 #[test]
 fn plan_is_single_install_phase() {

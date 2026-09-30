@@ -12,7 +12,6 @@ description = "PEP 517 (modern Python pyproject.toml) build-system probe for the
 [dependencies]
 autobuilder-core = { path = "../autobuilder-core" }
 pkg-build = { path = "../pkg-build" }
-pkg-sandbox = { path = "../pkg-sandbox" }
 
 [dev-dependencies]
 autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
