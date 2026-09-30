@@ -343,10 +343,11 @@ fn resolve_manifest<'a>(
     };
 
     let Some(owner) = owner else {
+        let searched: Vec<String> = stage_repos.iter().map(|r| r.display().to_string()).collect();
         return Err(Error::PackageNotFound {
             name: name.into(),
             subpkg: subpkg.into(),
-            root: PathBuf::from("<none>"),
+            root: PathBuf::from(searched.join(", ")),
         });
     };
     // Only the owning repo is consulted. A subpkg it does not carry is a hard
@@ -783,6 +784,21 @@ mod tests {
         let pin = ("3.5.6".to_string(), 14u32);
         let (_, got) = resolve_manifest(&chain, "openssl", "lib", Some(&pin), true).unwrap();
         assert_eq!(got, repo.join("pkgs/openssl/lib/3.5.6/14/x86_64/pkg-meta"));
+    }
+
+    #[test]
+    fn package_not_found_names_every_searched_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        fs::create_dir_all(a.join("pkgs")).unwrap();
+        fs::create_dir_all(b.join("pkgs")).unwrap();
+        let chain: Vec<&Path> = vec![&a, &b];
+        let err = resolve_manifest(&chain, "ghost", "bin", None, false).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(&a.display().to_string()), "{msg}");
+        assert!(msg.contains(&b.display().to_string()), "{msg}");
+        assert!(!msg.contains("<none>"), "{msg}");
     }
 
     #[test]
