@@ -22,19 +22,10 @@ const GRADLE_MARKERS: &[&str] = &[
     "settings.gradle.kts",
 ];
 
-// `installDist` comes from the `application` plugin, or from
-// `distribution` which `application` auto-applies. A plain java /
-// java-library project has neither, and the build phase will not catch
-// it: `assemble` is a lifecycle-base task that succeeds as a no-op on
-// any tree with a marker file, so a library sails through the build and
-// dies at install with "Task 'installDist' not found". Library-only is
-// the majority shape of real Gradle projects, so applies() has to read
-// the build script rather than trust the marker. Same reasoning as the
-// cargo probe's produces_binary().
+// installDist needs application/distribution; assemble is a no-op on libraries.
 const APP_PLUGIN_IDS: &[&str] = &["application", "distribution"];
 
-// A plugin id is a whole token. Keeping '.' and '-' inside the token is
-// what stops `com.example.application` and `java-library` from matching.
+// '.' and '-' stay inside the token so `com.example.application` and `java-library` miss.
 fn names_app_plugin(line: &str) -> bool {
     line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '.')
         .any(|tok| APP_PLUGIN_IDS.contains(&tok))
@@ -88,8 +79,7 @@ fn declares_application_plugin(text: &str) -> bool {
             in_plugins_block = !line.contains('}');
             continue;
         }
-        // `apply plugin: 'application'`, or an `application { ... }`
-        // extension block -- which only parses if the plugin is applied.
+        // An `application { ... }` extension block only parses with the plugin applied.
         if (line.starts_with("apply") && names_app_plugin(line))
             || (line.starts_with("application") && line.contains('{'))
         {
@@ -105,11 +95,6 @@ fn build_files_declare_application(dir: &Path) -> bool {
     })
 }
 
-// An unqualified `gradle installDist` from the root runs the task in
-// every project that has it and only fails when no project does, so a
-// multi-project build whose root is a bare aggregator still works.
-// Bounded to one level: deeper nesting is rare, and walking an arbitrary
-// source tree to answer a detection question is not worth the cost.
 fn settings_text(source_tree: &Path) -> String {
     let text: String = GRADLE_MARKERS[2..]
         .iter()
@@ -128,6 +113,7 @@ fn settings_include(settings: &str, name: &str) -> bool {
     })
 }
 
+// Root `gradle installDist` runs in every included project; one level deep only.
 fn subproject_declares_application(source_tree: &Path) -> bool {
     let Ok(entries) = fs::read_dir(source_tree) else {
         return false;
@@ -136,8 +122,7 @@ fn subproject_declares_application(source_tree: &Path) -> bool {
     entries.flatten().any(|e| {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        // buildSrc holds build logic for the build itself; plugins it
-        // applies never register tasks in the projects being built.
+        // buildSrc plugins never register tasks in the projects being built.
         if name.starts_with('.') || name == "buildSrc" || name == "gradle" {
             return false;
         }
