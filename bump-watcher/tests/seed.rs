@@ -139,3 +139,27 @@ fn a_missing_binary_and_an_empty_command_are_errors() {
     assert!(e.starts_with("spawn \"/nonexistent/designer-mcp\""), "{e}");
     assert!(Designer::new(Vec::new()).unwrap_err().contains("empty"));
 }
+
+#[test]
+fn a_server_that_never_answers_is_killed_at_the_deadline() {
+    let d = Designer::new(vec!["sh".into(), "-c".into(), "read -r init\nread -r never\n".into()])
+        .unwrap()
+        .with_deadline(std::time::Duration::from_millis(200));
+    let started = std::time::Instant::now();
+    let e = d.target_state("01T").unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(e.starts_with("target_inspect: designer-mcp timed out after 0.2s"), "{e}");
+}
+
+#[test]
+fn a_server_that_answers_but_never_exits_still_returns_its_answer() {
+    let script = format!(
+        "read -r init\nprintf '%s\\n' '{INIT_RESPONSE}'\nread -r initialized\nread -r call\n\
+         printf '%s\\n' '{}'\nwhile :; do read -r x || sleep 1; done\n",
+        reply(r#"{"state":"building"}"#, false)
+    );
+    let d = Designer::new(vec!["sh".into(), "-c".into(), script])
+        .unwrap()
+        .with_deadline(std::time::Duration::from_millis(200));
+    assert_eq!(d.target_state("01T").unwrap(), "building");
+}
