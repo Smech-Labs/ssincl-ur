@@ -547,4 +547,25 @@ mod tests {
         assert_eq!(v["ok"], true);
         drop(sc);
     }
+
+    #[test]
+    fn spawned_client_drop_closes_stdin_so_the_child_exits() {
+        let sc = SpawnedClient::spawn(&mut Command::new("cat")).unwrap();
+        drop(sc);
+    }
+
+    #[test]
+    fn spawn_of_missing_binary_is_an_error() {
+        assert!(SpawnedClient::spawn(&mut Command::new("/nonexistent/mcp-server")).is_err());
+    }
+
+    #[test]
+    fn child_exiting_before_responding_is_eof() {
+        let mut sc =
+            SpawnedClient::spawn(Command::new("sh").args(["-c", "read line; exit 0"])).unwrap();
+        match sc.client().request("ping", json!({})).unwrap_err() {
+            ClientError::Eof => {}
+            other => panic!("{other:?}"),
+        }
+    }
 }
