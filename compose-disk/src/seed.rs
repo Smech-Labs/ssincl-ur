@@ -261,10 +261,8 @@ mod tests {
     }
 
     fn fake_instance_setup(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("instance-setup");
-        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_stand_in(&bin, &format!("#!/bin/sh\n{body}\n"));
         bin
     }
 

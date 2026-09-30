@@ -795,3 +795,24 @@ pub fn check_format(root: RootShape, format: ImageFormat) -> Result<(), Error> {
          start, and a disk image cannot become one"
     )))
 }
+
+/// Write an executable stand-in script and wait until it can be exec'd: a
+/// sibling test thread forking while the write fd was open holds it until its
+/// own exec, and running the script before then fails with ETXTBSY.
+#[cfg(test)]
+pub(crate) fn write_stand_in(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let (shebang, rest) = script.split_once('\n').unwrap_or((script, ""));
+    let body = format!("{shebang}\n[ -n \"$STAND_IN_PROBE\" ] && exit 0\n{rest}");
+    std::fs::write(path, body).expect("stand-in");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    for _ in 0..500 {
+        match std::process::Command::new(path).env("STAND_IN_PROBE", "1").status() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => return,
+        }
+    }
+    panic!("{} stayed busy", path.display());
+}

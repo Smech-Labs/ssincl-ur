@@ -1241,10 +1241,8 @@ mod tests {
         let bin = s.0.join("usr/bin/boot-manager");
         std::fs::create_dir_all(bin.parent().unwrap()).expect("bin dir");
         let args = s.0.join("args");
-        std::fs::write(&bin, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", args.display()))
-            .expect("recorder");
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", args.display());
+        crate::write_stand_in(&bin, &script);
 
         let work = s.0.join("work");
         std::fs::create_dir_all(&work).expect("work");
@@ -1274,10 +1272,8 @@ mod tests {
         let bin = s.0.join("usr/bin/boot-manager");
         std::fs::create_dir_all(bin.parent().unwrap()).expect("bin dir");
         let args = s.0.join("args");
-        std::fs::write(&bin, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", args.display()))
-            .expect("recorder");
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", args.display());
+        crate::write_stand_in(&bin, &script);
         assert!(seed_boot_entries(&s.0, &s.0, &cfg).expect("seed"));
         let argv = std::fs::read_to_string(&args).expect("args");
         assert!(!argv.contains("--sysroot"), "a 0.0.10 boot-manager refuses the flag: {argv}");
@@ -1296,10 +1292,10 @@ mod tests {
         let cfg = GuestConfig { initrd: Initrd::Dracut, ..GuestConfig::default() };
         let bin = s.0.join("usr/bin/boot-manager");
         std::fs::create_dir_all(bin.parent().unwrap()).expect("bin dir");
-        std::fs::write(&bin, "#!/bin/sh\necho 'update: unknown flag \"--sysroot\"' >&2\nexit 1\n")
-            .expect("stand-in");
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        crate::write_stand_in(
+            &bin,
+            "#!/bin/sh\necho 'update: unknown flag \"--sysroot\"' >&2\nexit 1\n",
+        );
         let r = seed_boot_entries(&s.0, &s.0, &cfg);
         assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("--sysroot")), "{r:?}");
     }
@@ -1314,10 +1310,10 @@ mod tests {
         let cfg = GuestConfig { initrd: Initrd::Dracut, ..GuestConfig::default() };
         let bin = s.0.join("usr/bin/boot-manager");
         std::fs::create_dir_all(bin.parent().unwrap()).expect("bin dir");
-        std::fs::write(&bin, "#!/bin/sh\necho 'update: unknown flag \"--offline\"' >&2\nexit 1\n")
-            .expect("stand-in");
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        crate::write_stand_in(
+            &bin,
+            "#!/bin/sh\necho 'update: unknown flag \"--offline\"' >&2\nexit 1\n",
+        );
         let r = seed_boot_entries(&s.0, &s.0, &cfg);
         assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("--offline")), "{r:?}");
         let r = seed_boot_entries(&s.0, &s.0, &GuestConfig::default());
