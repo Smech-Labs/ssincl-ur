@@ -42,18 +42,43 @@ pub fn default_probes() -> Vec<Box<dyn Probe>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use autobuilder_core::ProbePolicy;
+
+    const UNRANKED: &[&str] = &["rustcrate"];
+
+    fn names() -> Vec<String> {
+        default_probes().iter().map(|p| p.name().to_string()).collect()
+    }
 
     #[test]
-    fn set_is_the_build_system_probes_with_make_last() {
-        let probes = default_probes();
-        assert_eq!(probes.len(), 14);
-        assert_eq!(probes.last().unwrap().name(), "make");
-        assert!(probes.iter().any(|p| p.name() == "rustcrate"));
-        // Names are unique -- no probe listed twice.
-        let mut names: Vec<&str> = probes.iter().map(|p| p.name()).collect();
-        names.sort();
-        let count = names.len();
-        names.dedup();
-        assert_eq!(names.len(), count, "duplicate probe in default set");
+    fn set_is_exactly_the_build_system_probes() {
+        let mut names = names();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "autotools", "cargo", "cmake", "go", "gradle", "make", "maven", "meson", "npm",
+                "pep517", "perl", "rustcrate", "setuptools", "yarn",
+            ]
+        );
+    }
+
+    #[test]
+    fn make_is_last() {
+        assert_eq!(names().last().map(String::as_str), Some("make"));
+    }
+
+    #[test]
+    fn every_probe_is_ranked_by_the_builtin_policy_or_deliberately_unranked() {
+        let order = ProbePolicy::builtin().probe_order();
+        let names = names();
+        for name in &names {
+            let ranked = order.contains(name);
+            let unranked = UNRANKED.contains(&name.as_str());
+            assert!(ranked != unranked, "{name}: ranked={ranked}, allowlisted unranked={unranked}");
+        }
+        for o in order {
+            assert!(names.contains(o), "policy ranks {o}, not in default_probes");
+        }
     }
 }
