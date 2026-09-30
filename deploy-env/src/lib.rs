@@ -412,6 +412,58 @@ mod tests {
     }
 
     #[test]
+    fn every_accessor_stays_under_the_prefix() {
+        let l = Layout::under("/stage");
+        for p in [
+            l.sysconf(),
+            l.config_file("dispatch.toml"),
+            l.pkg_trust_root("Base"),
+            l.factory_file("dispatch.toml"),
+            l.pkgdata("probes.toml"),
+            l.statedir(),
+            l.topology(),
+            l.state(),
+            l.keys(),
+            l.key_file("stage.seed"),
+            l.component("designer"),
+            l.repos(),
+            l.recipes(),
+            l.compositions(),
+            l.images(),
+            l.catalog(),
+            l.bootstrap(),
+            l.cache(),
+            l.sources(),
+            l.work("job-7"),
+            l.scratch_repos(),
+            l.upstream_cache(),
+            l.logs(),
+            l.socket("api"),
+            l.client_socket("designer-api"),
+        ] {
+            assert!(p.starts_with("/stage") && p != Path::new("/stage"), "{p:?} escapes the prefix");
+        }
+        assert_eq!(l.client_socket("designer-api"), PathBuf::from("/stage/run/designer-api/designer-api.sock"));
+        assert_eq!(l.factory_file("a"), PathBuf::from("/stage/usr/share/factory/etc/dispatcher/a"));
+    }
+
+    #[test]
+    fn segment_arguments_are_joined_unvalidated() {
+        let l = Layout::system();
+        assert_eq!(l.component("/x"), PathBuf::from("/x"));
+        assert_eq!(l.key_file("/etc/shadow"), PathBuf::from("/etc/shadow"));
+        assert_eq!(l.work(".."), PathBuf::from("/var/cache/dispatcher/work/.."));
+        assert_eq!(l.pkg_trust_root("../X"), PathBuf::from("/etc/pkg/../x.root.json"));
+    }
+
+    #[test]
+    fn empty_and_trailing_slash_prefixes() {
+        assert_eq!(Layout::under("").statedir(), PathBuf::from("var/lib/dispatcher"));
+        assert_eq!(Layout::under("/stage/").statedir(), PathBuf::from("/stage/var/lib/dispatcher"));
+        assert_eq!(Layout::under("/stage/").socket("api"), Layout::under("/stage").socket("api"));
+    }
+
+    #[test]
     fn a_relative_prefix_still_joins_cleanly() {
         let l = Layout::under("stage");
         assert_eq!(l.statedir(), PathBuf::from("stage/var/lib/dispatcher"));
