@@ -62,6 +62,8 @@ pub enum Refusal {
     PartitionTable { kind: &'static str },
     /// A filesystem, RAID or LVM signature, from the head or the tail.
     Signature { name: &'static str, offset: u64 },
+    /// The mount table could not be read, so nothing says the disk is unmounted.
+    MountStateUnknown { why: String },
 }
 
 impl std::fmt::Display for Refusal {
@@ -77,6 +79,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Signature { name, offset } => {
                 write!(f, "carries a {name} signature at offset {offset}")
             }
+            Refusal::MountStateUnknown { why } => write!(f, "mount state unknown: {why}"),
         }
     }
 }
@@ -145,7 +148,10 @@ pub fn inspect(path: &Path) -> Result<Vec<Refusal>, Error> {
     let mut nodes = vec![(md.rdev(), name.clone(), sysfs.clone())];
     nodes.extend(partitions(&sysfs));
 
-    let mounts = mountinfo()?;
+    let mounts = mountinfo(Path::new("/proc/self/mountinfo")).unwrap_or_else(|r| {
+        out.push(r);
+        Vec::new()
+    });
     for (rdev, dev, dir) in &nodes {
         let key = (major(*rdev), minor(*rdev));
         if let Some(at) = mounts.iter().find(|(k, _)| *k == key).map(|(_, at)| at) {
@@ -329,16 +335,12 @@ type Mount = ((u64, u64), String);
 /// Field 3 is the device's `major:minor`, which is what makes this immune to
 /// the spelling in field 10: `/dev/sda1`, `/dev/disk/by-uuid/...` and a
 /// bind mount of the same filesystem all resolve to one pair.
-fn mountinfo() -> Result<Vec<Mount>, Error> {
-    let path = Path::new("/proc/self/mountinfo");
-    let body = match std::fs::read_to_string(path) {
-        Ok(b) => b,
-        // A sandbox without /proc cannot answer this; that is not a reason to
-        // claim the device is unmounted, but it is also not this crate's to
-        // fix. Treated as "nothing mounted" and left to the other checks.
-        Err(_) => return Ok(Vec::new()),
-    };
-    Ok(parse_mountinfo(&body))
+fn mountinfo(path: &Path) -> Result<Vec<Mount>, Refusal> {
+    std::fs::read_to_string(path)
+        .map(|body| parse_mountinfo(&body))
+        .map_err(|e| Refusal::MountStateUnknown {
+            why: format!("cannot read {}: {e}", path.display()),
+        })
 }
 
 fn parse_mountinfo(body: &str) -> Vec<Mount> {
@@ -508,6 +510,15 @@ mod tests {
         assert_eq!(
             tail_signatures(&tail, 1_000_000),
             vec![("linux_raid", 1_000_000 + 0x1000)]
+        );
+    }
+
+    #[test]
+    fn an_unreadable_mount_table_is_a_refusal_not_an_empty_one() {
+        let r = mountinfo(Path::new("/nonexistent/mountinfo"));
+        assert!(
+            matches!(&r, Err(Refusal::MountStateUnknown { why }) if why.contains("/nonexistent")),
+            "{r:?}"
         );
     }
 
