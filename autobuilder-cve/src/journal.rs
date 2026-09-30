@@ -7,7 +7,7 @@
 //! `docs/components/autobuilder-cve.md`.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rusqlite::{
@@ -140,15 +140,10 @@ fn query_matches(
 
     // The source's line projection (default major.minor unless curated).
     let line_src = resolve_line(conn, source_name)?;
-    // Preserve first-seen order of osv_ids for stable output.
-    let mut order: Vec<String> = Vec::new();
-    let mut by_id: std::collections::HashMap<String, RecordAccum> = std::collections::HashMap::new();
+    let mut by_id: BTreeMap<String, RecordAccum> = BTreeMap::new();
     for row in rows {
         let (osv_id, aliases, introduced, fixed, cvss, summary, ecosystem) = row?;
-        let acc = by_id.entry(osv_id.clone()).or_insert_with(|| {
-            order.push(osv_id.clone());
-            RecordAccum::default()
-        });
+        let acc = by_id.entry(osv_id).or_default();
         if acc.cve_aliases.is_empty() {
             if let Some(a) = aliases.as_deref() {
                 acc.cve_aliases = parse_csv(a);
@@ -177,8 +172,7 @@ fn query_matches(
         .collect();
 
     let mut out = Vec::new();
-    for osv_id in order {
-        let acc = by_id.remove(&osv_id).expect("id came from order");
+    for (osv_id, acc) in by_id {
         if !acc.matched {
             continue;
         }
@@ -1020,4 +1014,26 @@ fn load_verdicts(conn: &Connection, id: &GroupId) -> Result<Vec<CveVerdict>, Err
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_matches_is_sorted_by_osv_id() {
+        let conn = open_in_memory().unwrap();
+        for id in ["OSV-C", "OSV-A", "OSV-B"] {
+            conn.execute(
+                "INSERT INTO osv_vuln (osv_id, cve_aliases, pkg_name, ecosystem, introduced, fixed,
+                 severity, cvss_score, summary, \"references\", refreshed_at)
+                 VALUES (?1, '', 'bash', 'Debian', '5.0', '5.3', NULL, 5.0, '', '[]', 'now')",
+                params![id],
+            )
+            .unwrap();
+        }
+        let ids: Vec<String> =
+            query_matches(&conn, "bash", "5.1").unwrap().into_iter().map(|m| m.osv_id).collect();
+        assert_eq!(ids, ["OSV-A", "OSV-B", "OSV-C"]);
+    }
 }
