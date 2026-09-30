@@ -336,9 +336,9 @@ fn round(args: &[String]) -> Result<(), Error> {
 fn closed_check(args: &[String]) -> Result<(), Error> {
     let registry = parse_flag(args, "--registry")?
         .ok_or_else(|| Error::Usage("closed-check requires --registry <name>".into()))?;
-    let mut path = format!("/api/v1/closed-check?registry={registry}");
+    let mut path = format!("/api/v1/closed-check?registry={}", enc(&registry));
     if let Some(repo) = parse_flag(args, "--repo")? {
-        path.push_str(&format!("&repo={repo}"));
+        path.push_str(&format!("&repo={}", enc(&repo)));
     }
     let (status, resp) =
         call_timeout("GET", &path, None, true, HEAVY_CALL_TIMEOUT)?;
@@ -406,7 +406,7 @@ fn post_job_submit(req: &JobSubmitRequest) -> Result<(), Error> {
 /// DELETE /api/v1/jobs/{id} cancels the run containing the job.
 fn cancel(args: &[String]) -> Result<(), Error> {
     let id = first_positional(args).ok_or_else(|| Error::Usage("cancel requires JOB_ID".into()))?;
-    let (status, resp) = call("DELETE", &format!("/api/v1/jobs/{id}"), None, true)?;
+    let (status, resp) = call("DELETE", &format!("/api/v1/jobs/{}", enc(&id)), None, true)?;
     check_status(status, &resp)?;
     println!("cancelled: {id}");
     Ok(())
@@ -443,10 +443,10 @@ fn jobs(args: &[String]) -> Result<(), Error> {
     if let Some(run) = parse_flag(args, "--run")? {
         // The daemon's JobFilter exposes this field as `run_id`;
         // we keep the user-facing flag as the shorter `--run`.
-        query.push(format!("run_id={run}"));
+        query.push(format!("run_id={}", enc(&run)));
     }
     if let Some(state) = parse_flag(args, "--state")? {
-        query.push(format!("state={state}"));
+        query.push(format!("state={}", enc(&state)));
     }
     let mut path = String::from("/api/v1/jobs");
     if !query.is_empty() {
@@ -481,7 +481,7 @@ fn job_line(j: &serde_json::Value) -> String {
 
 fn job(args: &[String]) -> Result<(), Error> {
     let id = first_positional(args).ok_or_else(|| Error::Usage("job requires JOB_ID".into()))?;
-    let (status, resp) = call("GET", &format!("/api/v1/jobs/{id}"), None, true)?;
+    let (status, resp) = call("GET", &format!("/api/v1/jobs/{}", enc(&id)), None, true)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     println!("{}", serde_json::to_string_pretty(&v)?);
@@ -501,7 +501,7 @@ const SSE_FOLLOW_TIMEOUT: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 fn log(args: &[String]) -> Result<(), Error> {
     let id = first_positional(args).ok_or_else(|| Error::Usage("log requires JOB_ID".into()))?;
     let follow = has_flag(args, "--follow");
-    let mut path = format!("/api/v1/jobs/{id}/log");
+    let mut path = format!("/api/v1/jobs/{}/log", enc(&id));
     if follow {
         path.push_str("?live=true");
     }
@@ -516,12 +516,12 @@ fn events(args: &[String]) -> Result<(), Error> {
 
     let mut query = Vec::new();
     if let Some(c) = after {
-        query.push(format!("after={c}"));
+        query.push(format!("after={}", enc(&c)));
     }
     if let Some(n) = limit {
-        query.push(format!("limit={n}"));
+        query.push(format!("limit={}", enc(&n)));
     }
-    let mut path = format!("/api/v1/jobs/{id}/events");
+    let mut path = format!("/api/v1/jobs/{}/events", enc(&id));
     if !query.is_empty() {
         path.push('?');
         path.push_str(&query.join("&"));
@@ -634,7 +634,7 @@ fn layout_delete(args: &[String], kind: &str) -> Result<(), Error> {
     let name = positional(args, 1).ok_or_else(|| {
         Error::Usage(format!("layout rm-{} NAME", if kind == "repos" { "repo" } else { "registry" }))
     })?;
-    let (status, resp) = call("DELETE", &format!("/api/v1/layout/{kind}/{name}"), None, true)?;
+    let (status, resp) = call("DELETE", &format!("/api/v1/layout/{kind}/{}", enc(&name)), None, true)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     println!("{}", serde_json::to_string_pretty(&v)?);
@@ -736,7 +736,7 @@ fn layout_set_primary(args: &[String]) -> Result<(), Error> {
     let payload = serde_json::to_vec(&body)?;
     let (status, resp) = call(
         "POST",
-        &format!("/api/v1/layout/registries/{registry}/primary"),
+        &format!("/api/v1/layout/registries/{}/primary", enc(&registry)),
         Some(&payload),
         true,
     )?;
@@ -775,7 +775,7 @@ fn layout_set_registry(args: &[String]) -> Result<(), Error> {
         ));
     }
     let body = serde_json::to_vec(&serde_json::Value::Object(patch))?;
-    let (status, resp) = call("PATCH", &format!("/api/v1/layout/registries/{name}"), Some(&body), true)?;
+    let (status, resp) = call("PATCH", &format!("/api/v1/layout/registries/{}", enc(&name)), Some(&body), true)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     println!("{}", serde_json::to_string_pretty(&v)?);
@@ -830,7 +830,7 @@ fn layout_set_repo(args: &[String]) -> Result<(), Error> {
         ));
     }
     let body = serde_json::to_vec(&serde_json::Value::Object(patch))?;
-    let (status, resp) = call("PATCH", &format!("/api/v1/layout/repos/{name}"), Some(&body), true)?;
+    let (status, resp) = call("PATCH", &format!("/api/v1/layout/repos/{}", enc(&name)), Some(&body), true)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     println!("{}", serde_json::to_string_pretty(&v)?);
@@ -1009,6 +1009,19 @@ fn positional(args: &[String], n: usize) -> Option<String> {
 
 fn first_positional(args: &[String]) -> Option<String> {
     positional(args, 0)
+}
+
+/// Percent-encode one path segment or query value (RFC 3986 unreserved set kept).
+fn enc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Turn a non-2xx response into a typed Error by parsing the
@@ -1786,6 +1799,25 @@ mod tests {
             let _ = parse_flag(&a, "--registry");
             let _ = first_positional(&a);
         }
+    }
+
+    #[test]
+    fn enc_keeps_unreserved_and_escapes_the_rest() {
+        assert_eq!(enc("Base-2.6_x~"), "Base-2.6_x~");
+        assert_eq!(enc("a/../b?c&d#e f\r\n"), "a%2F..%2Fb%3Fc%26d%23e%20f%0D%0A");
+        assert_eq!(enc("\u{e9}"), "%C3%A9");
+    }
+
+    #[test]
+    fn names_with_reserved_characters_stay_in_their_segment() {
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&["rm-repo", "a/../registries/b"])).unwrap();
+            jobs(&argv(&["--state", "x&run_id=y"])).unwrap();
+            let _ = closed_check(&argv(&["--registry", "r#1", "--repo", "s p"]));
+        });
+        assert!(saw(&seen, "DELETE /api/v1/layout/repos/a%2F..%2Fregistries%2Fb"), "{seen:?}");
+        assert!(saw(&seen, "GET /api/v1/jobs?state=x%26run_id%3Dy"), "{seen:?}");
+        assert!(saw(&seen, "GET /api/v1/closed-check?registry=r%231&repo=s%20p"), "{seen:?}");
     }
 
     #[test]
