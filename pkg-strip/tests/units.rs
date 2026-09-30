@@ -7,6 +7,58 @@ use pkg_strip::{
     strip_entries, DebugEditor, DebugsrcConfig, ElfScan, Separator, StripConfig,
 };
 
+/// Minimal ELF64 LE carrying a `.note.gnu.build-id`. `desc_len` is the
+/// descsz written into the note header; a value past the section end makes the
+/// note malformed.
+fn elf_note(id: &[u8], desc_len: u32) -> Vec<u8> {
+    let shstr = b"\0.shstrtab\0.note.gnu.build-id\0";
+    let mut note = Vec::new();
+    note.extend_from_slice(&4u32.to_le_bytes());
+    note.extend_from_slice(&desc_len.to_le_bytes());
+    note.extend_from_slice(&3u32.to_le_bytes());
+    note.extend_from_slice(b"GNU\0");
+    note.extend_from_slice(id);
+    while note.len() % 4 != 0 {
+        note.push(0);
+    }
+    let shstr_off = 64u64;
+    let note_off = (shstr_off + shstr.len() as u64).next_multiple_of(4);
+    let shoff = (note_off + note.len() as u64).next_multiple_of(8);
+
+    let mut out = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    out.extend_from_slice(&3u16.to_le_bytes());
+    out.extend_from_slice(&0x3eu16.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+    out.extend_from_slice(&shoff.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for v in [64u16, 0, 0, 64, 3, 1] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(shstr);
+    out.resize(note_off as usize, 0);
+    out.extend_from_slice(&note);
+    out.resize(shoff as usize, 0);
+    out.extend_from_slice(&[0u8; 64]);
+    for (name, ty, off, size, align) in
+        [(1u32, 3u32, shstr_off, shstr.len() as u64, 1u64), (11, 7, note_off, note.len() as u64, 4)]
+    {
+        out.extend_from_slice(&name.to_le_bytes());
+        out.extend_from_slice(&ty.to_le_bytes());
+        out.extend_from_slice(&[0u8; 16]);
+        out.extend_from_slice(&off.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&[0u8; 8]);
+        out.extend_from_slice(&align.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+    }
+    out
+}
+
+fn elf_with_build_id(id: &[u8]) -> Vec<u8> {
+    elf_note(id, id.len() as u32)
+}
+
 /// Records the inputs it was handed and writes a placeholder debug file,
 /// standing in for eu-strip without needing the real tool.
 struct MockSeparator {
@@ -207,7 +259,7 @@ fn build_id_link_target_climbs_two_dirs() {
 fn strip_entries_with_build_id_writes_debug_and_symlink() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("usr/bin")).unwrap();
-    fs::write(root.path().join("usr/bin/foo"), b"\x7fELF\x02binary").unwrap();
+    fs::write(root.path().join("usr/bin/foo"), elf_with_build_id(&[0xab, 0xcd, 0x12, 0x34])).unwrap();
 
     let entries = vec![ElfScan {
         install_path: "/usr/bin/foo".into(),
@@ -242,21 +294,16 @@ fn strip_entries_strips_a_hardlinked_pair_once() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("usr/bin")).unwrap();
     let primary = root.path().join("usr/bin/qtdiag");
-    fs::write(&primary, b"\x7fELF\x02bin").unwrap();
+    fs::write(&primary, elf_with_build_id(&[0xff, 0x43, 0x2c])).unwrap();
     fs::hard_link(&primary, root.path().join("usr/bin/qtdiag6")).unwrap();
 
-    let found = scan(root.path()).unwrap();
+    let entries = scan(root.path()).unwrap();
     assert_eq!(
-        found.iter().map(|e| e.install_path.as_str()).collect::<Vec<_>>(),
+        entries.iter().map(|e| e.install_path.as_str()).collect::<Vec<_>>(),
         ["/usr/bin/qtdiag", "/usr/bin/qtdiag6"],
         "the scan reports every name: they are separate files once installed"
     );
-    // A real pair shares one build-id by construction; the fixture ELF is
-    // too small to carry a note, so supply it.
-    let entries: Vec<ElfScan> = found
-        .into_iter()
-        .map(|e| ElfScan { build_id: Some("ff432c".into()), ..e })
-        .collect();
+    assert!(entries.iter().all(|e| e.build_id.as_deref() == Some("ff432c")));
 
     let sep = MockSeparator::new();
     let outcome = strip_entries(root.path(), &entries, &sep, &StripConfig::default()).unwrap();
@@ -304,12 +351,9 @@ fn strip_entries_shares_one_symlink_across_identical_build_ids() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("usr/bin")).unwrap();
     fs::create_dir_all(root.path().join("usr/libexec/getconf")).unwrap();
-    fs::write(root.path().join("usr/bin/getconf"), b"\x7fELF\x02bin").unwrap();
-    fs::write(
-        root.path().join("usr/libexec/getconf/POSIX_V7_LP64_OFF64"),
-        b"\x7fELF\x02bin",
-    )
-    .unwrap();
+    let getconf = elf_with_build_id(&[0xff, 0x43, 0x2c]);
+    fs::write(root.path().join("usr/bin/getconf"), &getconf).unwrap();
+    fs::write(root.path().join("usr/libexec/getconf/POSIX_V7_LP64_OFF64"), &getconf).unwrap();
 
     // Sorted scan order: /usr/bin/getconf precedes the libexec copy.
     let entries = vec![
@@ -369,7 +413,7 @@ fn strip_entries_without_build_id_warns_and_skips_symlink() {
 fn strip_entries_short_build_id_warns() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("usr/bin")).unwrap();
-    fs::write(root.path().join("usr/bin/baz"), b"\x7fELF\x02").unwrap();
+    fs::write(root.path().join("usr/bin/baz"), elf_with_build_id(&[0xab])).unwrap();
 
     let entries = vec![ElfScan {
         install_path: "/usr/bin/baz".into(),
@@ -709,4 +753,41 @@ fn generate_debugsrc_skips_a_binary_that_is_not_there() {
     assert!(out.sources.is_empty());
     assert!(out.warnings.is_empty());
     assert!(editor.calls.borrow().is_empty(), "editor not invoked without a binary");
+}
+
+#[test]
+fn elf_with_build_id_fixture_reads_back() {
+    assert_eq!(
+        read_build_id(&elf_with_build_id(&[0xab, 0xcd, 0x12, 0x34])).unwrap().as_deref(),
+        Some("abcd1234")
+    );
+}
+
+/// Stands in for a separator that rewrites the build-id note of the binary it
+/// strips, which would leave the .build-id symlink naming the wrong file.
+struct RewritingSeparator(Vec<u8>);
+
+impl Separator for RewritingSeparator {
+    fn separate(&self, input: &Path, debug_out: &Path) -> Result<(), pkg_strip::Error> {
+        fs::write(debug_out, b"debug").unwrap();
+        fs::write(input, &self.0).unwrap();
+        Ok(())
+    }
+}
+
+#[test]
+fn strip_entries_errors_when_the_split_changes_the_build_id() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+    fs::write(root.path().join("usr/bin/foo"), elf_with_build_id(&[0xab, 0xcd, 0x12, 0x34])).unwrap();
+    let entries = scan(root.path()).unwrap();
+
+    let changed = RewritingSeparator(elf_with_build_id(&[0x99, 0x88, 0x77]));
+    let err = strip_entries(root.path(), &entries, &changed, &StripConfig::default()).unwrap_err();
+    assert!(err.to_string().contains("build-id changed"), "{err}");
+
+    let dropped = RewritingSeparator(elf_read::fixtures::build_elf64(None, &[]));
+    fs::write(root.path().join("usr/bin/foo"), elf_with_build_id(&[0xab, 0xcd, 0x12, 0x34])).unwrap();
+    let err = strip_entries(root.path(), &entries, &dropped, &StripConfig::default()).unwrap_err();
+    assert!(err.to_string().contains("None after"), "{err}");
 }

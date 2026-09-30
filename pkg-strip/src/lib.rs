@@ -302,7 +302,11 @@ pub fn strip_entries(
         if alias_of.is_none() {
             let debug_abs = under(staging, &debug_rel);
             create_parent(&debug_abs)?;
-            separator.separate(&under(staging, &e.install_path), &debug_abs)?;
+            let bin_abs = under(staging, &e.install_path);
+            separator.separate(&bin_abs, &debug_abs)?;
+            if let Some(id) = &e.build_id {
+                check_build_id_kept(&bin_abs, id)?;
+            }
             outcome.debug_files.push(debug_rel.clone());
         }
 
@@ -337,6 +341,23 @@ pub fn strip_entries(
     }
     outcome.debug_files.sort();
     Ok(outcome)
+}
+
+// The .build-id symlink is keyed on the id read before the split; a separator
+// that drops or rewrites the note would leave it naming the wrong binary.
+fn check_build_id_kept(bin_abs: &Path, expected: &str) -> Result<(), Error> {
+    let data = fs::read(bin_abs).map_err(|source| Error::Io {
+        path: bin_abs.to_path_buf(),
+        source,
+    })?;
+    let after = read_build_id(&data)?;
+    if after.as_deref() != Some(expected) {
+        return Err(Error::Separator {
+            input: bin_abs.to_path_buf(),
+            message: format!("build-id changed by the split: {expected:?} before, {after:?} after"),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn under(staging: &Path, install_path: &str) -> std::path::PathBuf {
