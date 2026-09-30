@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use crate::message::Message;
-use crate::plumbing::{Git, ScratchIndex};
+use crate::plumbing::{Git, Run, ScratchIndex};
 use crate::{Error, Identity, Sha, Timestamp};
 
 /// Where the registry branch is, and what it is called.
@@ -245,7 +245,7 @@ impl Repo {
             None,
         )?;
         if !moved.ok {
-            return Err(self.head_moved(&head.sha));
+            return Err(self.ref_refused(&head.ref_name(), &head.sha, moved));
         }
         let new = Sha(new);
         if let Err(cause) = self.sync_index(&new, add) {
@@ -306,19 +306,28 @@ impl Repo {
             None,
         )?;
         if !run.ok {
-            return Err(self.head_moved(from));
+            return Err(self.ref_refused(&back_to.ref_name(), from, run));
         }
         self.sync_index(&back_to.sha, paths)
     }
 
-    fn head_moved(&self, expected: &Sha) -> Error {
+    /// A refused update-ref is HeadMoved only when the branch really is
+    /// elsewhere; otherwise (a stale lock, a full disk) git's own words.
+    fn ref_refused(&self, ref_name: &str, expected: &Sha, refused: Run) -> Error {
         let found = self
             .git
-            .try_run(&["rev-parse", "HEAD"], &[], None)
+            .try_run(&["rev-parse", "--verify", "--quiet", ref_name], &[], None)
             .ok()
             .filter(|r| r.ok)
             .map(|r| Sha(r.text()))
             .unwrap_or_else(|| Sha("unknown".into()));
+        if found == *expected {
+            return Error::Git {
+                cmd: format!("update-ref {ref_name}"),
+                status: refused.status,
+                stderr: refused.stderr,
+            };
+        }
         Error::HeadMoved {
             expected: expected.clone(),
             found,

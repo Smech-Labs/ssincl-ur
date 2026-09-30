@@ -595,3 +595,20 @@ fn a_commit_whose_index_sync_fails_is_taken_back_off_the_branch() {
         "an Err never leaves the branch moved"
     );
 }
+
+#[test]
+fn a_stale_branch_lock_is_reported_as_git_says_not_as_a_moved_branch() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    std::fs::write(root.join(".git/refs/heads/main.lock"), "").unwrap();
+
+    let err = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap_err();
+    assert!(matches!(err, registry_git::Error::Git { .. }), "{err}");
+    assert!(err.to_string().contains("main.lock"), "{err}");
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), head.sha.to_string());
+}
