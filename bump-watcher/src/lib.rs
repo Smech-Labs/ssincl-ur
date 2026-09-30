@@ -13,8 +13,6 @@
 //! (`runner.rs::cascade_abi_rebuilds`), which fires only on the single
 //! build that transitions a soname and can miss a promotion whose consumer
 //! rebuild never ran to completion. See docs/design/abi-rebuild.md.
-//!
-//! First cut: report-only. No seeding, no daemon loop.
 
 #![forbid(unsafe_code)]
 
