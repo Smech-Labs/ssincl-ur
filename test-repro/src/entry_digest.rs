@@ -1,15 +1,9 @@
 use pkg_format::FileEntry;
 use sha2::{Digest, Sha256};
 
-/// SHA-256 over `pkg_build::entry_digest_bytes`, the canonical per-entry
-/// encoding that `BuildOutput::files_hash` aggregates. Consuming the
-/// exported encoder (rather than re-deriving the byte layout here) keeps
-/// the per-entry digests consistent with the aggregate canary by
-/// construction.
-///
-/// Two `FileEntry` values produce the same digest iff every observable
-/// field is byte-equal -- so two rebuilds producing the same digest for
-/// a given path means that path's entry is byte-reproducible.
+/// SHA-256 over `pkg_build::entry_digest_bytes`, the per-entry encoding
+/// `BuildOutput::files_hash` aggregates. It covers path, type, mode, size,
+/// sha256 and symlink target only; uid, gid and build_id are not hashed.
 pub(crate) fn entry_digest(entry: &FileEntry) -> [u8; 32] {
     Sha256::digest(pkg_build::entry_digest_bytes(entry)).into()
 }
@@ -50,6 +44,44 @@ mod tests {
         assert_ne!(h_base, entry_digest(&regular("usr/bin/foo", 0o644, 12, "deadbeef")));
         assert_ne!(h_base, entry_digest(&regular("usr/bin/foo", 0o755, 13, "deadbeef")));
         assert_ne!(h_base, entry_digest(&regular("usr/bin/foo", 0o755, 12, "cafef00d")));
+    }
+
+    #[test]
+    fn ownership_and_build_id_are_not_hashed() {
+        let h_base = entry_digest(&FileEntry::Regular(base_regular()));
+        let variants = [
+            FileEntry::Regular(RegularFile { uid: 1000, ..base_regular() }),
+            FileEntry::Regular(RegularFile { gid: 1000, ..base_regular() }),
+            FileEntry::Regular(RegularFile { build_id: Some("abcd".into()), ..base_regular() }),
+        ];
+        for v in &variants {
+            assert_eq!(h_base, entry_digest(v), "known limitation: flip when pkg-build hashes {v:?}");
+        }
+        let sym = |uid| {
+            FileEntry::Symlink(SymlinkEntry {
+                path: "usr/lib/libfoo.so".into(),
+                target: "libfoo.so.1".into(),
+                uid,
+                gid: uid,
+            })
+        };
+        assert_eq!(entry_digest(&sym(0)), entry_digest(&sym(1000)));
+        let dir = |uid| {
+            FileEntry::Directory(DirectoryEntry {
+                path: "var/lib/foo".into(),
+                mode: 0o755,
+                uid,
+                gid: uid,
+            })
+        };
+        assert_eq!(entry_digest(&dir(0)), entry_digest(&dir(1000)));
+    }
+
+    fn base_regular() -> RegularFile {
+        match regular("usr/bin/foo", 0o755, 12, "deadbeef") {
+            FileEntry::Regular(r) => r,
+            _ => unreachable!(),
+        }
     }
 
     #[test]
