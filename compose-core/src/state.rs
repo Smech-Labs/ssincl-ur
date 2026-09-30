@@ -20,7 +20,7 @@
 //! `extract_closure` and `run_prebake_triggers`. compose-fhs does not call it:
 //! it materializes through `pkg_install::Engine`, which records for itself.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::verify::{install_side, repo_manifest};
 use crate::{Closure, Error, RepoIndex, Roots};
@@ -44,16 +44,8 @@ pub const STATE_DIR: &str = "var/lib/pkg";
 /// "asked for" and "pulled in" into one list. The caller that still has the
 /// descriptor's `[packages].needed` records them with [`record_roots`].
 pub fn record_installed(staging: &Path, closure: &Closure, repo: &RepoIndex) -> Result<(), Error> {
-    let root = staging.join(STATE_DIR);
-    std::fs::create_dir_all(&root).map_err(|e| Error::State {
-        path: root.clone(),
-        detail: e.to_string(),
-    })?;
-    let state_err = |e: pkg_state::Error| Error::State {
-        path: root.clone(),
-        detail: e.to_string(),
-    };
-    let mut state = pkg_state::open(&root).map_err(state_err)?;
+    let (root, mut state) = open_state(staging)?;
+    let state_err = state_err::<pkg_state::Error>(&root);
     let mut txn = state.begin_transaction().map_err(state_err)?;
     for sel in install_side(closure) {
         let manifest =
@@ -73,16 +65,8 @@ pub fn record_roots(staging: &Path, roots: &Roots) -> Result<(), Error> {
     if roots.is_empty() {
         return Ok(());
     }
-    let root = staging.join(STATE_DIR);
-    std::fs::create_dir_all(&root).map_err(|e| Error::State {
-        path: root.clone(),
-        detail: e.to_string(),
-    })?;
-    let state_err = |e: pkg_state::Error| Error::State {
-        path: root.clone(),
-        detail: e.to_string(),
-    };
-    let mut state = pkg_state::open(&root).map_err(state_err)?;
+    let (root, mut state) = open_state(staging)?;
+    let state_err = state_err::<pkg_state::Error>(&root);
     state
         .update_roots(|r| {
             for s in roots.sets() {
@@ -93,6 +77,22 @@ pub fn record_roots(staging: &Path, roots: &Roots) -> Result<(), Error> {
             }
         })
         .map_err(state_err)
+}
+
+fn open_state(staging: &Path) -> Result<(PathBuf, pkg_state::State), Error> {
+    let root = staging.join(STATE_DIR);
+    std::fs::create_dir_all(&root).map_err(state_err(&root))?;
+    let state = pkg_state::open(&root).map_err(state_err(&root))?;
+    Ok((root, state))
+}
+
+fn state_err<E: std::error::Error + Send + Sync + 'static>(
+    path: &Path,
+) -> impl Fn(E) -> Error + Copy + '_ {
+    move |e| Error::State {
+        path: path.to_path_buf(),
+        source: Box::new(e),
+    }
 }
 
 #[cfg(test)]

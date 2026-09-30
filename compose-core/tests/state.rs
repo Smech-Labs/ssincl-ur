@@ -131,6 +131,10 @@ fn an_uncreatable_state_dir_is_a_state_error_naming_the_path() {
         Error::State { path, .. } => assert_eq!(path, &d.path().join(STATE_DIR)),
         other => panic!("got: {other}"),
     }
+    match std::error::Error::source(&err).and_then(|s| s.downcast_ref::<std::io::Error>()) {
+        Some(io) => assert_eq!(io.kind(), std::io::ErrorKind::NotADirectory),
+        None => panic!("source is not the io error: {err:?}"),
+    }
 
     let mut roots = Roots::default();
     roots.add_set("sys");
@@ -147,6 +151,8 @@ fn an_unopenable_store_is_a_state_error() {
 
     let err = record_installed(d.path(), &Closure::default(), &RepoIndex::new()).unwrap_err();
     assert!(matches!(err, Error::State { .. }), "got: {err}");
+    let source = std::error::Error::source(&err).expect("the store error is kept as the source");
+    assert!(source.is::<pkg_state::Error>(), "got: {source:?}");
 
     let mut roots = Roots::default();
     roots.add_package("pkg");

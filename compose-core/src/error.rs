@@ -59,9 +59,10 @@ pub enum Error {
 
     /// Writing the composed tree's package database failed during
     /// [`crate::record_installed`] or [`crate::record_roots`].
-    #[error("package state at {path}: {detail}")]
+    #[error("package state at {path}: {source}")]
     State {
         path: std::path::PathBuf,
-        detail: String,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
 }
