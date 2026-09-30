@@ -1213,7 +1213,7 @@ mod tests {
         // Skips the program name and subcommand, so a flag-named
         // subcommand is not a match.
         assert!(!has_flag(
-            &vec!["dispatch-cli".into(), "--follow".into()],
+            &["dispatch-cli".into(), "--follow".into()],
             "--follow"
         ));
     }
@@ -1334,8 +1334,7 @@ mod tests {
         }
 
         handle.shutdown();
-        let out = seen.lock().unwrap().clone();
-        out
+        seen.lock().unwrap().clone()
     }
 
     fn saw(seen: &[String], needle: &str) -> bool {
