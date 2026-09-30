@@ -177,6 +177,9 @@ fn lua_string(s: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
+            c if c.is_ascii_control() => {
+                let _ = write!(out, "\\{:03}", c as u8);
+            }
             _ => out.push(c),
         }
     }
@@ -284,6 +287,14 @@ mod tests {
             assert_eq!(eval_transform("return v.raw", tag).unwrap(), tag);
         }
         assert!(!eval_predicate("return false", "1\"; __result(1) --").unwrap());
+    }
+
+    #[test]
+    fn control_bytes_including_nul_round_trip() {
+        assert_eq!(lua_string("a\0b\x7f"), "\"a\\000b\\127\"");
+        for tag in ["a\"b\\c\nd\re\0f", "\x01\t9\0", "1.0\"); os.exit() --"] {
+            assert_eq!(eval_transform("return v.raw", tag).unwrap(), tag);
+        }
     }
 
     #[test]
