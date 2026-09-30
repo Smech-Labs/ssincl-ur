@@ -2,7 +2,8 @@ mod common;
 use common::{StubIndex, mk_manifest};
 
 use autobuilder_rebuild::{
-    PackageName, RecipeName, AbiCap, affected_consumers, diff_abi,
+    PackageName, RecipeName, AbiCap, ReverseDepIndex, affected_consumers,
+    diff_abi,
 };
 
 fn libb_major_bump_diff() -> autobuilder_rebuild::AbiDiff {
@@ -91,23 +92,28 @@ fn multiple_packages_one_recipe_collapses_to_one_recipe() {
     assert!(af.recipes.contains(&RecipeName::from("A")));
 }
 
+struct OrphanIndex(StubIndex);
+
+impl ReverseDepIndex for OrphanIndex {
+    fn consumers_of(&self, cap: &AbiCap) -> Vec<PackageName> {
+        let mut out = self.0.consumers_of(cap);
+        out.push(PackageName::from("orphan/bin"));
+        out
+    }
+
+    fn recipe_of(&self, pkg: &PackageName) -> Option<RecipeName> {
+        self.0.recipe_of(pkg)
+    }
+}
+
 #[test]
-fn package_with_no_recipe_silently_dropped_from_recipe_set() {
+fn consumer_without_recipe_stays_in_packages_but_not_recipes() {
     let diff = libb_major_bump_diff();
-    let mut idx = StubIndex::new();
-    idx.insert("A", "A", &["libB.so.1"]);
-    // Manually inject a package with no matching recipe by
-    // adding a consumer entry that recipe_of will miss. We
-    // simulate this by giving the entry a recipe but searching
-    // for a different one -- in StubIndex, recipe_of is exact-
-    // match per package, so any package not in the table maps
-    // to None. To exercise that branch we add a consumer hit
-    // via consumers_of that StubIndex won't have a recipe for:
-    // not directly possible since consumers_of pulls from the
-    // same table, so this case is exercised by all_packages
-    // taking the union -- which means in practice the
-    // recipe_of None branch is dead. Confirm correct behaviour
-    // when the recipe is present.
-    let af = affected_consumers(&diff, &idx);
-    assert_eq!(af.recipes.len(), 1);
+    let mut stub = StubIndex::new();
+    stub.insert("A", "A", &["libB.so.1"]);
+    let af = affected_consumers(&diff, &OrphanIndex(stub));
+    let pkgs: Vec<&str> = af.all_packages.iter().map(|p| p.as_str()).collect();
+    assert_eq!(pkgs, vec!["A", "orphan/bin"]);
+    let recipes: Vec<&str> = af.recipes.iter().map(|r| r.as_str()).collect();
+    assert_eq!(recipes, vec!["A"]);
 }
