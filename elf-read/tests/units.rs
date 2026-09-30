@@ -188,6 +188,40 @@ fn dynamic_deps_stops_at_dt_null() {
 }
 
 #[test]
+fn dynamic_deps_d_val_above_u32_is_malformed_not_truncated() {
+    for tag in [0x1, 0xe] {
+        let bytes = build(&Fixture {
+            needed: &["libc.so.6"],
+            extra_dyn: &[(tag, 0x1_0000_0001)],
+            ..Fixture::default()
+        });
+        let err = dynamic_deps(&bytes).unwrap_err();
+        assert!(matches!(err, Error::Malformed(_)), "tag {tag}: {err}");
+        assert!(format!("{err}").contains("0x100000001"), "tag {tag}: {err}");
+    }
+}
+
+#[test]
+fn dynamic_deps_offset_past_strtab_is_malformed() {
+    for (elf64, tag, name) in [
+        (true, 0x1, "DT_NEEDED"),
+        (true, 0xe, "DT_SONAME"),
+        (false, 0x1, "DT_NEEDED"),
+        (false, 0xe, "DT_SONAME"),
+    ] {
+        let bytes = build(&Fixture {
+            elf64,
+            needed: &["libc.so.6"],
+            extra_dyn: &[(tag, 0x1000)],
+            ..Fixture::default()
+        });
+        let err = dynamic_deps(&bytes).unwrap_err();
+        assert!(matches!(err, Error::Malformed(_)), "{name}: {err}");
+        assert!(format!("{err}").contains(name), "{name}: {err}");
+    }
+}
+
+#[test]
 fn dynamic_deps_non_elf_is_not_elf_error() {
     assert!(matches!(dynamic_deps(b"#!/bin/sh\n"), Err(Error::NotElf)));
     assert!(matches!(dynamic_deps(b""), Err(Error::NotElf)));

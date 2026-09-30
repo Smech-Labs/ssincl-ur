@@ -129,16 +129,10 @@ impl Question for DynamicDeps {
             let tag: i64 = entry.d_tag(endian).into();
             match tag {
                 elf::DT_NEEDED => {
-                    let val: u64 = entry.d_val(endian).into();
-                    if let Ok(name) = strtab.get(val as u32) {
-                        out.needed.push(String::from_utf8_lossy(name).into_owned());
-                    }
+                    out.needed.push(dyn_str(strtab, "DT_NEEDED", entry.d_val(endian).into())?);
                 }
                 elf::DT_SONAME => {
-                    let val: u64 = entry.d_val(endian).into();
-                    if let Ok(name) = strtab.get(val as u32) {
-                        out.soname = Some(String::from_utf8_lossy(name).into_owned());
-                    }
+                    out.soname = Some(dyn_str(strtab, "DT_SONAME", entry.d_val(endian).into())?);
                 }
                 elf::DT_NULL => break,
                 _ => {}
@@ -146,6 +140,14 @@ impl Question for DynamicDeps {
         }
         Ok(out)
     }
+}
+
+fn dyn_str(strtab: object::read::StringTable<'_>, tag: &str, val: u64) -> Result<String, Error> {
+    u32::try_from(val)
+        .ok()
+        .and_then(|off| strtab.get(off).ok())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .ok_or_else(|| Error::Malformed(format!("{tag} string offset {val:#x} is outside .dynstr")))
 }
 
 struct BuildId;
