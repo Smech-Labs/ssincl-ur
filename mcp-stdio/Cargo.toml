@@ -9,3 +9,7 @@ description = "JSON-RPC 2.0 line-delimited stdio transport shared by the workspa
 
 [dependencies]
 serde_json.workspace = true
+
+[[test]]
+name = "serve_stdio"
+harness = false
