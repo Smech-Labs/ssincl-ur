@@ -116,6 +116,25 @@ fn name_mismatch_is_an_error() {
 }
 
 #[test]
+fn subpkg_mismatch_is_an_error() {
+    let previous = mk_manifest("libB", "1.0", &["libB.so.1"], &[]);
+    let mut candidate = mk_manifest("libB", "1.0", &["libB.so.2"], &[]);
+    candidate.package.subpkg = "lib".to_string();
+    let err = diff_abi(
+        Some(&previous),
+        &candidate,
+        RecipeName::from("libB"),
+    )
+    .unwrap_err();
+    match err {
+        Error::NameMismatch { candidate, previous } => {
+            assert_eq!(candidate, "libB/lib");
+            assert_eq!(previous, "libB/bin");
+        }
+    }
+}
+
+#[test]
 fn diff_is_deterministic() {
     let previous = mk_manifest(
         "libB",

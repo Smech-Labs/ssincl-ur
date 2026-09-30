@@ -2,10 +2,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    /// The candidate manifest's package name disagrees with the
-    /// previous build's package name. A consumer of this crate
-    /// should not be passing two manifests for different packages
-    /// to `diff_abi`.
+    /// `diff_abi` was handed manifests of two different `name/subpkg` packages.
     #[error(
         "candidate/previous manifest name mismatch: candidate={candidate}, previous={previous}"
     )]

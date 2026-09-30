@@ -29,10 +29,11 @@ pub fn diff_abi(
     recipe: RecipeName,
 ) -> Result<AbiDiff, Error> {
     if let Some(prev) = previous {
-        if prev.package.name != candidate.package.name {
+        let (c, p) = (&candidate.package, &prev.package);
+        if (&p.name, &p.subpkg) != (&c.name, &c.subpkg) {
             return Err(Error::NameMismatch {
-                candidate: candidate.package.name.clone(),
-                previous: prev.package.name.clone(),
+                candidate: format!("{}/{}", c.name, c.subpkg),
+                previous: format!("{}/{}", p.name, p.subpkg),
             });
         }
     }
