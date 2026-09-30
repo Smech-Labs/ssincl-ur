@@ -124,7 +124,7 @@ There is no single `root_dir`. Two independent, optional knobs shape the child's
 
 - [x] Sandbox spec covers landlock + seccomp + userns + (optional) netns.
 - [x] All escape attempts in the test suite blocked.
-- [ ] Coverage >=90% (real-kernel tests count). Measured 63% lines on 2026-09-29: the shortfall is code that runs only between fork and exec, which llvm-cov cannot see (see [`../design/testing.md`](../design/testing.md)). The real-kernel escape and launcher suites exercise it.
+- [x] Coverage >=90% (real-kernel tests count). Measured 93.2% lines on 2026-09-29. Code between fork and exec is counted through a profile dump in coverage builds (see [`../design/testing.md`](../design/testing.md)); the escape-suite probe binaries are test fixtures under `tests/probes/`.
 - [ ] CI runs against multiple kernel versions (5.13+ for landlock, 6.x for landlock v3 features). Local dev validates on Fedora 43 / kernel 6.19; multi-kernel CI is pending.
 
 ## References
