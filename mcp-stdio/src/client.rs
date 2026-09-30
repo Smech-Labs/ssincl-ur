@@ -361,6 +361,34 @@ mod tests {
     }
 
     #[test]
+    fn string_id_does_not_match_numeric_request_id() {
+        let mut c = paired(|req| {
+            req.id?;
+            Some(success_response(&json!("1"), json!({})))
+        });
+        assert!(matches!(c.request("ping", json!({})), Err(ClientError::Protocol { .. })));
+    }
+
+    #[test]
+    fn response_with_result_and_error_is_an_rpc_error() {
+        let mut c = paired(|req| {
+            let id = req.id?;
+            let err = json!({ "code": -1, "message": "m" });
+            Some(json!({ "jsonrpc": "2.0", "id": id, "result": {}, "error": err }).to_string())
+        });
+        match c.request("ping", json!({})).unwrap_err() {
+            ClientError::Rpc { code, message } => assert_eq!((code, message.as_str()), (-1, "m")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn blank_lines_before_response_are_skipped() {
+        let mut c = Client::new(&b"\n  \n\t\n{\"id\":1,\"result\":7}\n"[..], Vec::new());
+        assert_eq!(c.request("ping", json!({})).unwrap(), json!(7));
+    }
+
+    #[test]
     fn missing_result_is_a_protocol_error() {
         let mut c = paired(|req| {
             let id = req.id?;
@@ -497,6 +525,15 @@ mod tests {
             ClientError::Protocol { message } => assert!(message.contains("\"t\""), "{message}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn tool_call_is_error_without_content_text_is_a_protocol_error() {
+        let mut c = paired(|req| {
+            let id = req.id?;
+            Some(success_response(&id, json!({ "content": [], "isError": true })))
+        });
+        assert!(matches!(c.tool_call("t", json!({})), Err(ClientError::Protocol { .. })));
     }
 
     #[test]
