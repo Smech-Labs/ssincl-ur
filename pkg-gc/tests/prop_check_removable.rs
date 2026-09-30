@@ -20,7 +20,7 @@ fn soname(i: usize) -> String {
 }
 
 fn id(i: usize) -> PackageId {
-    PackageId::new(&format!("p{i}"), "lib")
+    PackageId::new(format!("p{i}"), "lib")
 }
 
 fn bin_path(pkg: usize, k: usize) -> String {
