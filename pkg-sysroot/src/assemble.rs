@@ -105,20 +105,7 @@ pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
     Ok(summary)
 }
 
-/// Like [`assemble`], but does NOT apply the manifest-declared
-/// directory modes at the end. The pending `(PathBuf, u32)` list
-/// is returned to the caller for application later via
-/// [`apply_dir_chmod_pass`].
-///
-/// Intended for callers (notably `dispatcher::worker_pipeline`'s
-/// two-pass sysroot assembly) that invoke `assemble_deferred_*`
-/// multiple times into the same sysroot, then apply all
-/// accumulated chmods in one final pass. Without this, pass-N's
-/// chmod locks down restrictive dirs that pass-(N+1) would
-/// otherwise need to write into -- the canonical case is
-/// stage0's `filesystem` rpm declaring `/usr/include` at 0555
-/// followed by stage-dev's `libxcrypt-devel` extracting
-/// `/usr/include/crypt.h`.
+/// Like [`assemble`], but returns the pending dir chmods so a later pass can still write into 0555 dirs.
 pub fn assemble_deferred_dir_chmod(
     req: &AssembleRequest<'_>,
 ) -> Result<(AssembleSummary, Vec<(PathBuf, u32)>), Error> {
@@ -140,25 +127,7 @@ pub fn assemble_deferred_dir_chmod(
     }
     fs::create_dir_all(req.sysroot)?;
 
-    // Fan extraction out across N threads -- the per-package work
-    // is tar.zst decompression plus many small-file writes, which
-    // are independently CPU-bound; running serially (the previous
-    // shape here) put 90+ s of wall-clock on a single core for a
-    // 200-package stage0 seed. Packages own disjoint LEAF files
-    // within one install set, so file commits never collide -- but
-    // they co-own ancestor and shard directories (two packages each
-    // declaring `/usr/share/perl5/vendor_perl/Term`, dozens sharing a
-    // `/usr/lib/.build-id/<xx>` shard), so concurrent workers DO race
-    // to create the same parent dir. pkg-payload's
-    // create_dir_all_beneath treats the losing thread's EEXIST as
-    // success (re-stat confirms a real dir); that race tolerance is
-    // load-bearing for this fan-out. `pending_chmods` is
-    // order-independent (see apply_dir_chmod_pass).
-    //
-    // First error wins; remaining workers drain their current
-    // package and exit. We don't try to cancel an in-flight
-    // extract -- partial-sysroot semantics already match the
-    // sequential behaviour documented above.
+    // Leaf files are disjoint but parent dirs are shared; pkg-payload tolerates the EEXIST race.
     let workers = worker_count();
     let next_idx = AtomicUsize::new(0);
     let results: Mutex<Vec<Extracted>> = Mutex::new(Vec::with_capacity(req.install.len()));
@@ -195,27 +164,14 @@ pub fn assemble_deferred_dir_chmod(
     let mut summary = AssembleSummary::default();
     let mut pending_chmods: Vec<(PathBuf, u32)> = Vec::new();
     let mut results = results.into_inner().unwrap();
-    // Workers push as they finish, so this arrives in scheduling order.
-    // Nothing derived from it may inherit that. `installed` reaches
-    // `dispatcher::floor_cache`, which serialises it into a floor's
-    // `meta.json`, and `worker_pipeline::collect_closure_manifests`,
-    // which turns it into the build's `closure_manifests` -- read by
-    // `abi_floor_for` (first provider of a soname sets the ABI floor)
-    // and `rust_toolchain_version` (first manifest named `rust` wins).
-    // Both are first-match, so a scheduling flip there is a different
-    // recorded build, which is exactly what reproducibility forbids.
+    // Consumers read `installed` positionally (abi_floor_for, rust_toolchain_version): sort it.
     results.sort_by(|a, b| installed_order(&a.0).cmp(&installed_order(&b.0)));
     for (pkg, size, pending) in results {
         summary.bytes_extracted += size;
         summary.installed.push(pkg);
         pending_chmods.extend(pending);
     }
-    // `pending_chmods` needs no sort of its own: it is concatenated in
-    // the loop above, so it inherits that canonical package order, and
-    // within one package `collect_directory_modes` is already a
-    // deterministic function of the manifest. That matters beyond the
-    // record -- among directories of equal depth the last chmod of a
-    // co-owned directory is the one that sticks.
+    // pending_chmods inherits the canonical order above; the last chmod of a co-owned dir sticks.
     Ok((summary, pending_chmods))
 }
 
@@ -248,10 +204,7 @@ fn extract_one(
     {
         return Err(Error::InvalidSpec(spec.to_string()));
     }
-    // Walk the priority chain: first repo that has this
-    // (name, subpkg) wins. stage-dev typically comes first so
-    // Ur Project-built packages shadow the bootstrap seed. A pin binds
-    // the resolution to one N-V-R (named-pointer selection).
+    // A pin binds the resolution to one N-V-R (named-pointer selection).
     let (resolved_repo, manifest_path) =
         resolve_manifest(stage_repos, &name, &subpkg, pins.get(&name), soft)?;
     let (manifest, manifest_sha256) = load_manifest(&manifest_path)?;
@@ -284,12 +237,7 @@ fn extract_one(
     Ok((pkg, manifest.payload.size, pending))
 }
 
-// Number of extraction worker threads. Default 4 (matches the
-// observed sweet spot for a 200-package stage0 on a desktop box:
-// enough to saturate decompression on multi-core, low enough that
-// concurrent small-file writes don't thrash a single disk). Set
-// UR_SYSROOT_EXTRACT_THREADS to override; values < 1 are
-// treated as 1.
+// Default 4: saturates decompression without thrashing one disk with small writes.
 fn worker_count() -> usize {
     parse_workers(std::env::var("UR_SYSROOT_EXTRACT_THREADS").ok().as_deref())
 }
@@ -313,15 +261,7 @@ pub fn apply_dir_chmod_pass(
     })
 }
 
-/// Resolve (name, subpkg) against the chain with **name-level** shadowing:
-/// the first repo carrying `name` owns every subpkg of it.
-///
-/// Per-subpkg first-hit would assemble one package from two repos. Two repos
-/// in a consume stack publish genuinely different builds under one N-V-R
-/// (Base and Common both ship `expect 5.45.4-8`, differing in bin, lib and
-/// debug), and their subpkg sets differ (Common ships `expect/debugsrc`, Base
-/// does not), so falling through per subpkg silently mixes N-V-Rs within a
-/// single package. Shadowing on the name makes that unrepresentable.
+/// Name-level shadowing: the first repo carrying `name` owns every subpkg of it.
 fn resolve_manifest<'a>(
     stage_repos: &'a [&'a Path],
     name: &str,
@@ -335,10 +275,7 @@ fn resolve_manifest<'a>(
         .find(|repo| repo_carries_name(&repo.join("pkgs"), name, pin))
         .copied();
 
-    // Soft fallback: the pinned N-V-R is absent from the WHOLE chain, so
-    // resolve by max-over-available instead (a canonical bootstrap dep not yet
-    // built at its registry N-V-R falls back to the prior stage). Chain-level,
-    // not per-repo, so a higher build never shadows a present named one.
+    // Soft fallback is chain-level, so a higher build never shadows a present named one.
     let (owner, effective_pin) = match owner {
         Some(repo) => (Some(repo), pin),
         None if soft && pin.is_some() => (
@@ -374,9 +311,7 @@ fn repo_carries_name(pkgs_dir: &Path, name: &str, pin: Option<&(String, u32)>) -
     let Some((pv, pr)) = pin else {
         return true;
     };
-    // Subpkg names encode to a variable number of path segments (`lang/ar`),
-    // so walk to any depth and read the N-V-R off the tail, which is always
-    // <version>/<release>/<arch>/pkg-meta.
+    // Subpkgs span a variable number of segments (`lang/ar`); read the N-V-R off the tail.
     any_pkg_meta(&name_dir, &mut |p| {
         matches!(nvr_from_tail(p), Some((v, r)) if v == *pv && r == *pr)
     })
@@ -415,35 +350,14 @@ fn release_dir(name: &std::ffi::OsStr) -> Option<u32> {
     name.to_str()?.parse().ok()
 }
 
-/// Resolve `pkgs/<n>/<subpkg>/.../pkg-meta` from a stage repo.
-///
-/// Returns the path of the (single) `pkg-meta` under
-/// `pkgs/<n>/<subpkg>/<v>/<r>/<arch>/`. When multiple manifests
-/// exist (a multi-version stage repo), the highest by
-/// (version, release, arch) wins -- i.e. the newest build present, so
-/// a superseded release left on disk (e.g. a stale rebuild at a lower
-/// release) is never picked over its successor. Version and release are
-/// compared NUMERICALLY component-by-component, not by the raw path
-/// string: a plain path sort orders them lexically, so release "9" would
-/// beat "11" and a soname change carried by a release bump (libxcrypt
-/// 4.5.2 rel 11 = so.2 vs rel 9 = so.1) would silently assemble the stale
-/// build.
-///
-/// When `pin` is `Some((version, release))` the max is taken only over
-/// the manifests at exactly that N-V-R (across archs); a repo holding no
-/// such build reports `PackageNotFound` so the caller falls through the
-/// priority chain. This is named-pointer selection: a superseded higher
-/// build lingering on disk is never chosen over the pinned one.
+/// Highest N-V-R then arch under `pkgs/<n>/<subpkg>/`, restricted to `pin` when given.
 fn find_manifest(
     pkgs_dir: &Path,
     name: &str,
     subpkg: &str,
     pin: Option<&(String, u32)>,
 ) -> Result<PathBuf, Error> {
-    // The on-disk dir mirrors the path-encoded form of the logical
-    // subpkg name (see repo_layout::encode_subpkg_path); going from
-    // a logical name to a path requires encoding first, otherwise
-    // names with `@` / other non-safe chars never find their file.
+    // Logical subpkg names map to disk through the path encoding (`@` and friends).
     let pkg_dir = pkgs_dir
         .join(name)
         .join(repo_layout::encode_subpkg_path(subpkg));
@@ -457,11 +371,7 @@ fn find_manifest(
                 .unwrap_or_else(|| pkgs_dir.to_path_buf()),
         });
     }
-    // pkgs/<n>/<subpkg>/<v>/<r>/<arch>/pkg-meta -- walk three dir levels
-    // deep, then pick the highest (version, release, arch). Version goes
-    // through the canonical rpmvercmp (pkg-resolve); a raw path sort would
-    // compare release lexically ("9" > "11") and rank a pre-release
-    // ("1.0~rc1") above its own release.
+    // Compared via rpmvercmp: a path sort would put release 9 above 11 and 1.0~rc1 above 1.0.
     let candidates: Vec<PathBuf> = walk_pkg_metas(&pkg_dir)?;
     let candidates: Vec<PathBuf> = match pin {
         Some((pv, pr)) => candidates
@@ -473,9 +383,7 @@ fn find_manifest(
             .collect(),
         None => candidates,
     };
-    // A pin matched by no on-disk build reads as "this repo does not
-    // have the package at the named N-V-R" -- PackageNotFound so the
-    // chain falls through, exactly like an absent pkg dir.
+    // A pin matched nowhere in this repo reads as absent, like a missing pkg dir.
     if pin.is_some() && candidates.is_empty() {
         return Err(Error::PackageNotFound {
             name: name.into(),
@@ -496,11 +404,7 @@ fn find_manifest(
         })
 }
 
-/// Order two `<version>/<release>/<arch>/pkg-meta` paths by N-V-R:
-/// version via the canonical rpmvercmp (pkg-resolve), then release
-/// (numeric), then arch. Routing version through `vercmp` -- not a local
-/// tuple split -- gives correct pre-release ordering (`1.0~rc1` < `1.0`)
-/// and keeps this selection identical to the resolver's.
+/// Order two `<version>/<release>/<arch>/pkg-meta` paths by N-V-R (pkg-resolve), then arch.
 fn manifest_cmp(a: &Path, b: &Path, pkg_dir: &Path) -> std::cmp::Ordering {
     let (va, ra, aa) = manifest_fields(a, pkg_dir);
     let (vb, rb, ab) = manifest_fields(b, pkg_dir);

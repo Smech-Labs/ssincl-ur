@@ -33,12 +33,7 @@
 //!   the canonical ordering below does NOT resolve. Real conflict
 //!   semantics belong in a compose-time merge, not here.
 //!
-//! What IS ordered: the `AssembleSummary` this crate returns, and the
-//! deferred-chmod list beside it. Workers finish in scheduling order;
-//! both are put back into canonical package order before returning,
-//! because consumers read them positionally -- `abi_floor_for` takes
-//! the first closure manifest providing a soname, and the floor cache
-//! records the list verbatim. See `assemble_deferred_dir_chmod`.
+//! The returned summary and deferred-chmod list are in canonical package order.
 //!
 //! Authoritative spec: `docs/components/pkg-sysroot.md`.
 
