@@ -740,6 +740,43 @@ mod tests {
     }
 
     #[test]
+    fn provenance_target_key_matches_provenance_path_minus_root() {
+        let key = provenance_target_key(SHA).unwrap();
+        assert_eq!(key, format!("provenance/00/11/{SHA}"));
+        let path = provenance_path(Path::new("/srv/repo"), SHA).unwrap();
+        let suffix = path
+            .strip_prefix(Path::new("/srv/repo"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(suffix, key);
+    }
+
+    #[test]
+    fn provenance_and_policies_target_keys_reject_malformed_sha() {
+        for bad in ["", "00", "zz", &SHA[..63], &format!("{}A", &SHA[..63]), &LETTER_SHA.to_uppercase()] {
+            assert_eq!(
+                provenance_target_key(bad),
+                Err(LayoutError::InvalidSha256(bad.to_string())),
+                "expected rejection for {bad:?}"
+            );
+            assert_eq!(
+                policies_target_key(bad),
+                Err(LayoutError::InvalidSha256(bad.to_string())),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn policies_target_key_shape() {
+        assert_eq!(
+            policies_target_key(LETTER_SHA).unwrap(),
+            format!("policies/aa/bb/{LETTER_SHA}")
+        );
+    }
+
+    #[test]
     fn provenance_path_is_a_sibling_of_data_not_under_it() {
         // Separate namespace: the record store must not land inside the
         // payload store (distinct refcount/GC).
