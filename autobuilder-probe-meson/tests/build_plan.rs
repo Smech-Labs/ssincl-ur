@@ -55,12 +55,20 @@ fn setup_passes_fhs_prefixes_buildtype_and_no_wrap_download() {
         _ => unreachable!(),
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/meson"));
-    assert_eq!(cmd.args[0], "setup");
-    assert_eq!(cmd.args[1], "/src/foo/build");
-    assert_eq!(cmd.args[2], "/src/foo");
-    assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
-    assert!(cmd.args.iter().any(|a| a == "--buildtype=debugoptimized"));
-    assert!(cmd.args.iter().any(|a| a == "--wrap-mode=nodownload"));
+    assert_eq!(
+        cmd.args,
+        vec![
+            "setup",
+            "/src/foo/build",
+            "/src/foo",
+            "--prefix=/usr",
+            "--sysconfdir=/etc",
+            "--localstatedir=/var",
+            "--libdir=lib",
+            "--buildtype=debugoptimized",
+            "--wrap-mode=nodownload",
+        ]
+    );
 }
 
 #[test]
