@@ -560,6 +560,54 @@ mod tests {
     }
 
     #[test]
+    fn every_coordinate_field_is_part_of_the_key() {
+        let tweaks: Vec<fn(&mut PackageHeader)> = vec![
+            |p| p.subpkg = "lib".into(),
+            |p| p.version = "2.0".into(),
+            |p| p.release = 2,
+            |p| p.arch = "aarch64".into(),
+        ];
+        for tweak in tweaks {
+            let a = manifest("foo", "p", vec![]);
+            let mut b = manifest("foo", "p", vec![]);
+            tweak(&mut b.package);
+            let fp = compare(&[a], &[b]);
+            assert_eq!((fp.total, fp.fail_count()), (2, 2), "{}", fp.report());
+        }
+    }
+
+    #[test]
+    fn same_name_different_subpkg_are_separate_targets() {
+        let with_subpkg = |sub: &str, sha: &str| {
+            let mut m = manifest("foo", "p", vec![regular("/a", sha)]);
+            m.package.subpkg = sub.into();
+            m
+        };
+        let s1 = vec![with_subpkg("lib", "x"), with_subpkg("bin", "x")];
+        let s2 = vec![with_subpkg("lib", "y"), with_subpkg("bin", "y")];
+        let fp = compare(&s1, &s2);
+        assert_eq!((fp.total, fp.fail_count()), (2, 2));
+        let subs: Vec<&str> = fp
+            .diverged
+            .iter()
+            .map(|d| match d {
+                Divergence::Content { coord, .. } => coord.subpkg.as_str(),
+                other => panic!("expected content divergence, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(subs, vec!["bin", "lib"]);
+    }
+
+    #[test]
+    fn diverged_is_sorted_by_coordinate() {
+        let s1 = vec![manifest("zed", "p", vec![]), manifest("mid", "a", vec![])];
+        let s2 = vec![manifest("mid", "b", vec![]), manifest("alpha", "p", vec![])];
+        let fp = compare(&s1, &s2);
+        let names: Vec<&str> = fp.diverged.iter().map(|d| d.coord().name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "mid", "zed"]);
+    }
+
+    #[test]
     fn empty_round_passes_vacuously() {
         let fp = compare(&[], &[]);
         assert!(fp.passed());
