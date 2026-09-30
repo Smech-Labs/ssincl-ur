@@ -91,24 +91,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Restore SIGPIPE to its default disposition.
-///
-/// Rust's runtime sets SIGPIPE to `SIG_IGN` before `main` runs.
-/// That means a write to a closed pipe (e.g. `dispatch-cli submit
-/// | head -1`) returns `EPIPE` from `write(2)` instead of killing
-/// the process, and `println!` / `writeln!` macros panic on the
-/// returned IO error -- producing an ugly "Broken pipe (os error
-/// 32)" stack trace where a real Unix CLI would just exit
-/// silently with status 141 (128 + SIGPIPE).
-///
-/// Resetting to `SIG_DFL` here is what `grep`, `cat`, `find`, and
-/// most other Unix tools do at startup. The first write to a
-/// closed pipe terminates us via the signal; nothing in this
-/// binary handles SIGPIPE itself.
+/// SIG_DFL so a closed pipe kills us like grep, instead of println! panicking on EPIPE.
 fn reset_sigpipe() {
-    // Safety: signal(2) with SIG_DFL is async-signal-safe and has
-    // no preconditions on prior signal state. We call it exactly
-    // once before any I/O.
+    // Safety: signal(2) with SIG_DFL has no preconditions; called once before any I/O.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
@@ -414,15 +399,7 @@ fn post_job_submit(req: &JobSubmitRequest) -> Result<(), Error> {
     Ok(())
 }
 
-/// Cancel a run by way of one of its jobs.
-///
-/// Wraps DELETE /api/v1/jobs/{id}, which the daemon interprets as
-/// "cancel the run that contains this job". Returns 204 on success;
-/// 404 if the job is unknown; 409 if the run is already finished
-/// (state machine refuses cancel from `succeeded`/`failed`/
-/// `cancelled`/`skipped`). 501 is also possible while the
-/// scheduler's cancel path is still stubbed in the daemon -- the
-/// CLI surfaces the daemon's `code` + `message` verbatim either way.
+/// DELETE /api/v1/jobs/{id} cancels the run containing the job.
 fn cancel(args: &[String]) -> Result<(), Error> {
     let id = first_positional(args).ok_or_else(|| Error::Usage("cancel requires JOB_ID".into()))?;
     let (status, resp) = call("DELETE", &format!("/api/v1/jobs/{id}"), None, true)?;
@@ -999,22 +976,10 @@ fn first_positional(args: &[String]) -> Option<String> {
             if rest.contains('=') {
                 continue;
             }
-            // Bare `--foo`. Peek at the next token: if it doesn't
-            // look like a flag itself, it's this flag's value and we
-            // should skip it. Otherwise just skip the flag alone.
-            //
-            // A handful of known boolean flags (`--follow`) take no
-            // value -- we don't try to know which. Heuristic:
-            // consume the next token only if it starts with a
-            // non-`-` character. Boolean flags followed by a
-            // positional happen to work because the positional
-            // doesn't start with `-`; the heuristic eats it. So we
-            // additionally special-case known booleans here.
             const BOOLEAN_FLAGS: &[&str] = &["follow"];
             if BOOLEAN_FLAGS.contains(&rest) {
                 continue;
             }
-            // Skip the value token too.
             let _ = it.next();
             continue;
         }
