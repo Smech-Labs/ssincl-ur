@@ -91,3 +91,34 @@ fn configure_must_be_file_not_directory() {
 fn name_is_autotools() {
     assert_eq!(probe().name(), "autotools");
 }
+
+#[test]
+fn configure_ac_must_be_file_not_directory() {
+    let t = tempfile::tempdir().unwrap();
+    fs::create_dir(t.path().join("configure.ac")).unwrap();
+    touch(t.path(), "Makefile.am");
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn makefile_am_must_be_file_not_directory() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "configure.ac");
+    fs::create_dir(t.path().join("Makefile.am")).unwrap();
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn applies_when_configure_is_symlink_to_file() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "configure.real");
+    std::os::unix::fs::symlink("configure.real", t.path().join("configure")).unwrap();
+    assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn rejects_dangling_configure_symlink() {
+    let t = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing", t.path().join("configure")).unwrap();
+    assert!(!probe().applies(t.path()));
+}
