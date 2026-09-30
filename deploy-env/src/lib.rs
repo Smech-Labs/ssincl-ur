@@ -335,11 +335,12 @@ mod tests {
             l.images(),
             l.keys(),
             l.state(),
+            l.bootstrap(),
         ] {
             assert!(durable.starts_with(l.statedir()), "{durable:?} must be durable");
             assert!(!durable.starts_with(l.cache()), "{durable:?} must not be cache");
         }
-        for regen in [l.sources(), l.work("j"), l.upstream_cache()] {
+        for regen in [l.sources(), l.work("j"), l.upstream_cache(), l.scratch_repos()] {
             assert!(regen.starts_with(l.cache()), "{regen:?} must be cache");
         }
     }
@@ -380,6 +381,29 @@ mod tests {
     fn from_root_arg_none_is_the_system() {
         assert_eq!(Layout::from_root_arg(None), Layout::system());
         assert_eq!(Layout::from_root_arg(Some("/t".into())), Layout::under("/t"));
+    }
+
+    #[test]
+    fn pkg_trust_root_lowercases_the_repo_name() {
+        assert_eq!(Layout::system().pkg_trust_root("Base"), PathBuf::from("/etc/pkg/base.root.json"));
+        assert_eq!(
+            Layout::under("/stage").pkg_trust_root("MixedCase"),
+            PathBuf::from("/stage/etc/pkg/mixedcase.root.json"),
+        );
+    }
+
+    #[test]
+    fn remaining_accessors_and_display() {
+        let sys = Layout::system();
+        let st = Layout::under("/stage");
+        assert_eq!(sys.sysconf(), PathBuf::from("/etc/dispatcher"));
+        assert_eq!(st.sysconf(), PathBuf::from("/stage/etc/dispatcher"));
+        assert_eq!(sys.bootstrap(), PathBuf::from("/var/lib/dispatcher/bootstrap"));
+        assert_eq!(sys.scratch_repos(), PathBuf::from("/var/cache/dispatcher/scratch-repos"));
+        assert_eq!(sys.prefix(), None);
+        assert_eq!(st.prefix(), Some(Path::new("/stage")));
+        assert_eq!(sys.to_string(), "system layout");
+        assert_eq!(st.to_string(), "layout under /stage");
     }
 
     #[test]
