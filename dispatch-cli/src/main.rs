@@ -161,7 +161,9 @@ Layout changes:
   layout set-registry NAME [--consumes REPOS] [--mode M]
   layout set-primary REGISTRY REPO
   layout rm-repo NAME
-  layout rm-registry NAME",
+  layout rm-registry NAME
+  layout reload-trust
+                      re-read the signing keys in the daemon's trust_key_dir",
         client = CLIENT_SOCKET.display(),
         daemon = DAEMON_SOCKET.display(),
     )
@@ -614,6 +616,13 @@ fn layout(args: &[String]) -> Result<(), Error> {
         "set-primary" => layout_set_primary(args),
         "rm-repo" => layout_delete(args, "repos"),
         "rm-registry" => layout_delete(args, "registries"),
+        "reload-trust" => {
+            let (status, resp) = call("POST", "/api/v1/layout/reload-trust", None, true)?;
+            check_status(status, &resp)?;
+            let v: serde_json::Value = serde_json::from_slice(&resp)?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+            Ok(())
+        }
         "audit" => {
             let (status, resp) = call("GET", "/api/v1/layout/audit", None, true)?;
             check_status(status, &resp)?;
@@ -623,7 +632,7 @@ fn layout(args: &[String]) -> Result<(), Error> {
         }
         other => Err(Error::Usage(format!(
             "unknown layout subcommand '{other}' (expected show|export|audit|set-repo|set-registry|\
-             add-repo|add-registry|set-primary|rm-repo|rm-registry)"
+             add-repo|add-registry|set-primary|rm-repo|rm-registry|reload-trust)"
         ))),
     }
 }
@@ -644,7 +653,7 @@ fn layout_delete(args: &[String], kind: &str) -> Result<(), Error> {
 /// `layout add-repo NAME --root PATH --trust-root PATH [--realizes REG]
 /// [--primary] [--floor REPO] [--kind seed|native] [--url URL]` -- create a
 /// draft stage repo (Admin). No signing key: it cannot publish until one is
-/// added via the config file + a reload.
+/// installed into trust_key_dir and `layout reload-trust` runs.
 fn layout_add_repo(args: &[String]) -> Result<(), Error> {
     let name = positional(args, 1).ok_or_else(|| {
         Error::Usage(
@@ -1279,6 +1288,9 @@ mod tests {
                     (200, r#"{"registries":[],"repos":[]}"#.into())
                 }
                 ("GET", "/api/v1/layout/audit") => (200, "[]".into()),
+                ("POST", "/api/v1/layout/reload-trust") => {
+                    (200, r#"{"registries":[],"repos":[]}"#.into())
+                }
                 ("DELETE", p) if p.starts_with("/api/v1/layout/") => {
                     (200, r#"{"registries":[],"repos":[]}"#.into())
                 }
@@ -1566,6 +1578,28 @@ mod tests {
     fn layout_rm_requires_a_name() {
         assert!(matches!(layout(&argv(&["rm-repo"])), Err(Error::Usage(_))));
         assert!(matches!(layout(&argv(&["rm-registry"])), Err(Error::Usage(_))));
+    }
+
+    #[test]
+    fn layout_reload_trust_posts_to_the_reload_endpoint() {
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&["reload-trust"])).unwrap();
+        });
+        assert!(saw(&seen, "POST /api/v1/layout/reload-trust"), "{seen:?}");
+    }
+
+    #[test]
+    fn layout_reload_trust_surfaces_the_conflict_without_a_key_dir() {
+        let conflict: Responder = Arc::new(|_: &str, _: &str| {
+            (409, r#"{"status":409,"code":"conflict","message":"no `trust_key_dir` is configured"}"#.into())
+        });
+        let mut err = None;
+        with_daemon(conflict, || {
+            err = Some(layout(&argv(&["reload-trust"])).unwrap_err());
+        });
+        let err = err.unwrap();
+        assert!(matches!(err, Error::Api { status: 409, .. }), "{err:?}");
+        assert!(err.to_string().contains("no `trust_key_dir` is configured"), "{err}");
     }
 
     #[test]
