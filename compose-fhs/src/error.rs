@@ -23,12 +23,12 @@ pub enum Error {
     /// pkg-install variant chain (state / resolve / store / payload /
     /// manifest-missing / blocked).
     #[error("compose-fhs: pkg-install: {0}")]
-    PkgInstall(#[source] pkg_install::Error),
+    PkgInstall(#[source] Box<pkg_install::Error>),
 }
 
 impl Error {
     pub(crate) fn from_pkg_install(e: pkg_install::Error) -> compose_core::Error {
-        Self::PkgInstall(e).into_compose_core()
+        Self::PkgInstall(Box::new(e)).into_compose_core()
     }
 
     pub(crate) fn into_compose_core(self) -> compose_core::Error {
