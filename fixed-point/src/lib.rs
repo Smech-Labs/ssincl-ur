@@ -654,6 +654,16 @@ mod tests {
     }
 
     #[test]
+    fn files_root_golden_vectors() {
+        // Recorded in signed attestations; computed independently with
+        // printf '/a\0x\n/d\0(dir)\n/l\0-> t\n' | sha256sum.
+        let m = manifest("foo", "p", vec![symlink("/l", "t"), directory("/d"), regular("/a", "x")]);
+        assert_eq!(files_root(&m), "0b6baa6b181c6d968907a2956890b36bdf999f807efffd7a2d08508b64ffcd3e");
+        let empty = manifest("foo", "p", vec![]);
+        assert_eq!(files_root(&empty), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    }
+
+    #[test]
     fn files_root_is_hex_sha256() {
         let m = manifest("foo", "p", vec![]);
         let root = files_root(&m);
