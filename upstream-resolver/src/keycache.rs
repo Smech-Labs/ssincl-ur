@@ -263,8 +263,12 @@ fn persist_key(
     if !store.cache_dir.exists() {
         std::fs::create_dir_all(store.cache_dir)?;
     }
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dest = store.cache_dir.join(format!("{fingerprint}.asc"));
-    let tmp = store.cache_dir.join(format!("{fingerprint}.asc.tmp"));
+    let tmp = store
+        .cache_dir
+        .join(format!("{fingerprint}.asc.{}.{seq}.tmp", std::process::id()));
     std::fs::write(&tmp, armored)?;
     std::fs::rename(&tmp, &dest)?;
 
@@ -280,8 +284,15 @@ fn append_bootstrap(
     package: Option<&str>,
     maintainer: Option<&str>,
 ) -> Result<(), Error> {
+    static BOOTSTRAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = BOOTSTRAP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(existing) = std::fs::read_to_string(list) {
-        if existing.lines().any(|l| l.contains(fingerprint)) {
+        let listed = existing.lines().any(|l| {
+            l.split_whitespace()
+                .next()
+                .is_some_and(|tok| tok.eq_ignore_ascii_case(fingerprint))
+        });
+        if listed {
             return Ok(());
         }
     }
@@ -536,6 +547,56 @@ mod tests {
         append_bootstrap(&list, "FPR1", Some("a"), None).unwrap();
         let body = std::fs::read_to_string(&list).unwrap();
         assert_eq!(body.matches("FPR1").count(), 1);
+    }
+
+    #[test]
+    fn append_bootstrap_dedupes_on_the_leading_token_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let list = tmp.path().join("boot.list");
+        let fpr = "AB".repeat(20);
+        let id = &fpr[24..];
+        std::fs::write(&list, format!("# retired {fpr}\n{fpr}  # a: b\n")).unwrap();
+        append_bootstrap(&list, id, Some("a"), None).unwrap();
+        append_bootstrap(&list, &fpr.to_lowercase(), Some("a"), None).unwrap();
+        let body = std::fs::read_to_string(&list).unwrap();
+        assert_eq!(body.lines().count(), 3, "{body}");
+        assert!(body.lines().last().unwrap().starts_with(id));
+
+        let list2 = tmp.path().join("boot2.list");
+        std::fs::write(&list2, format!("# retired {fpr}\n")).unwrap();
+        append_bootstrap(&list2, &fpr, None, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&list2).unwrap().lines().count(), 2);
+    }
+
+    #[test]
+    fn concurrent_persists_leave_one_file_and_one_bootstrap_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_sk, pubkey, fpr) = make_test_key();
+        let cache = tmp.path().join("cache");
+        let boot = tmp.path().join("boot.list");
+        let f = FakeFetcher::new().with_text(&format!("{OPENPGP_BY_FPR}{fpr}"), &pubkey);
+        let armored = parse_and_match(&pubkey, &fpr).unwrap().1;
+        std::thread::scope(|sc| {
+            for _ in 0..8 {
+                sc.spawn(|| {
+                    let store = KeyStore {
+                        fetcher: &f,
+                        cache_dir: &cache,
+                        bootstrap_list: &boot,
+                        cfg: &cfg(),
+                    };
+                    persist_key(&store, &fpr, &armored, Some("p"), None).unwrap();
+                });
+            }
+        });
+        let names: Vec<_> = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(format!("{fpr}.asc"))]);
+        assert_eq!(std::fs::read_to_string(cache.join(format!("{fpr}.asc"))).unwrap(), armored);
+        assert_eq!(std::fs::read_to_string(&boot).unwrap().lines().count(), 1);
     }
 
     #[test]
