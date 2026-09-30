@@ -65,13 +65,16 @@ pub fn probe_url(f: &dyn Fetcher, url: &str, cfg: &Config) -> Result<ProbeResult
         sha256 = parse_first_sha256(&body);
     }
 
-    // 2. Parent-directory `SHA256SUMS` listing.
+    // 2. Parent-directory `SHA256SUMS` (or lowercase `sha256sums`) listing.
     if let Some((parent, filename)) = split_url_filename(url) {
-        let sums_url = format!("{parent}/SHA256SUMS");
-        if let Some(body) = f.get_text(&sums_url, cfg.max_sidecar_bytes)? {
-            siblings.sha256sums_url = Some(sums_url);
-            if sha256.is_none() {
-                sha256 = lookup_in_sha256sums(&body, &filename);
+        for listing in ["SHA256SUMS", "sha256sums"] {
+            let sums_url = format!("{parent}/{listing}");
+            if let Some(body) = f.get_text(&sums_url, cfg.max_sidecar_bytes)? {
+                siblings.sha256sums_url = Some(sums_url);
+                if sha256.is_none() {
+                    sha256 = lookup_in_sha256sums(&body, &filename);
+                }
+                break;
             }
         }
     }
@@ -354,6 +357,28 @@ mod tests {
             r.siblings.sha256sums_url.as_deref(),
             Some("https://h/d/SHA256SUMS")
         );
+    }
+
+    #[test]
+    fn probe_falls_back_to_lowercase_sha256sums() {
+        let h = "e".repeat(64);
+        let f = FakeFetcher::new()
+            .with_text("https://h/d/f.tar.xz", "x")
+            .with_text("https://h/d/sha256sums", &format!("{h}  f.tar.xz"));
+        let r = probe_url(&f, "https://h/d/f.tar.xz", &cfg()).unwrap();
+        assert_eq!(r.sha256.as_deref(), Some(h.as_str()));
+        assert_eq!(
+            r.siblings.sha256sums_url.as_deref(),
+            Some("https://h/d/sha256sums")
+        );
+
+        let f = f.with_text("https://h/d/SHA256SUMS", &format!("{}  f.tar.xz", "a".repeat(64)));
+        let r = probe_url(&f, "https://h/d/f.tar.xz", &cfg()).unwrap();
+        assert_eq!(
+            r.siblings.sha256sums_url.as_deref(),
+            Some("https://h/d/SHA256SUMS")
+        );
+        assert_eq!(r.sha256, Some("a".repeat(64)));
     }
 
     #[test]
