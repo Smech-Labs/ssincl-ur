@@ -13,6 +13,8 @@
 //! resolving features via `cargo metadata`) is a separate integration built on
 //! top; see STATUS.toml for the remaining work.
 
+#![forbid(unsafe_code)]
+
 mod error;
 mod features;
 mod graph;
