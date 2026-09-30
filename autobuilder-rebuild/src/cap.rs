@@ -54,6 +54,7 @@ impl AbiCap {
     /// manifest key; any other namespace renders `<ns>:<base>@<token>`.
     pub fn wire(&self) -> String {
         match self.namespace.as_str() {
+            "soname" if self.token.is_empty() => self.base.clone(),
             "soname" => format!("{}.so.{}", self.base, self.token),
             "perlapi" => format!("{}:{}", self.namespace, self.token),
             _ => format!("{}:{}@{}", self.namespace, self.base, self.token),
@@ -126,6 +127,24 @@ mod tests {
         assert_eq!(c.base, "libhogweed");
         assert_eq!(c.token, "6");
         assert_eq!(c.wire(), "libhogweed.so.6");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn soname_wire_round_trips_every_classified_soname(
+            w in "[a-z][a-z0-9_+.-]{0,8}\\.so\\.[0-9]{1,3}(\\.[0-9]{1,3}){0,2}"
+        ) {
+            proptest::prop_assume!(is_soname(&w));
+            proptest::prop_assert_eq!(AbiCap::soname(&w).wire(), w);
+        }
+    }
+
+    #[test]
+    fn unversioned_soname_keeps_its_wire_form() {
+        let c = AbiCap::soname("libfoo.so");
+        assert_eq!(c.base, "libfoo.so");
+        assert_eq!(c.token, "");
+        assert_eq!(c.wire(), "libfoo.so");
     }
 
     #[test]
