@@ -244,6 +244,11 @@ fn extract_one(
         Some((n, s)) => (n.to_string(), s.to_string()),
         None => (spec.to_string(), "bin".to_string()),
     };
+    if !repo_layout::is_safe_path_component(&name)
+        || !subpkg.split('/').all(repo_layout::is_safe_path_component)
+    {
+        return Err(Error::InvalidSpec(spec.to_string()));
+    }
     // Walk the priority chain: first repo that has this
     // (name, subpkg) wins. stage-dev typically comes first so
     // Ur Project-built packages shadow the bootstrap seed. A pin binds
@@ -251,6 +256,13 @@ fn extract_one(
     let (resolved_repo, manifest_path) =
         resolve_manifest(stage_repos, &name, &subpkg, pins.get(&name), soft)?;
     let (manifest, manifest_sha256) = load_manifest(&manifest_path)?;
+    if manifest.package.name != name || manifest.package.subpkg != subpkg {
+        return Err(Error::ManifestMismatch {
+            path: manifest_path,
+            expected: format!("{name}/{subpkg}"),
+            found: format!("{}/{}", manifest.package.name, manifest.package.subpkg),
+        });
+    }
     let payload = repo_layout::data_path(resolved_repo, &manifest.payload.sha256)
         .map_err(|e| {
             Error::Io(std::io::Error::new(
@@ -1153,6 +1165,57 @@ mod tests {
         assert_eq!(summary.installed[0].manifest_sha256.len(), 64);
         let blob = repo_layout::data_path(&repo, &summary.installed[0].payload_sha256).unwrap();
         assert!(blob.is_file(), "payload_sha256 must address the extracted blob");
+    }
+
+    fn assemble_one(repo: &Path, sysroot: &Path, spec: &str) -> Result<AssembleSummary, Error> {
+        let install = vec![spec.to_string()];
+        let pins = std::collections::BTreeMap::new();
+        assemble(&AssembleRequest {
+            stage_repos: &[repo],
+            install: &install,
+            sysroot,
+            pins: &pins,
+            soft_pins: false,
+        })
+    }
+
+    #[test]
+    fn install_specs_that_would_leave_pkgs_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("stage");
+        seed_one_file_repo(&repo, "demo", "/usr/bin/demo", b"demo");
+        let escape = repo.join("x/bin/1.0.0/1/x86_64");
+        fs::create_dir_all(&escape).unwrap();
+        fs::copy(repo.join("pkgs/demo/bin/1.0.0/1/x86_64/pkg-meta"), escape.join("pkg-meta"))
+            .unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        for spec in ["../x/bin", "demo/../../x/bin", "/abs/bin", "", "demo/", "./bin", "demo/a//b"] {
+            let err = assemble_one(&repo, &sysroot, spec).unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidSpec(s) if s == spec),
+                "{spec:?}: got {err:?}"
+            );
+        }
+        assert!(!sysroot.join("usr/bin/demo").exists());
+    }
+
+    #[test]
+    fn a_manifest_declaring_another_package_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("stage");
+        seed_one_file_repo(&repo, "demo", "/usr/bin/demo", b"demo");
+        let other = repo.join("pkgs/other/bin/1.0.0/1/x86_64");
+        fs::create_dir_all(&other).unwrap();
+        fs::copy(repo.join("pkgs/demo/bin/1.0.0/1/x86_64/pkg-meta"), other.join("pkg-meta"))
+            .unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        let err = assemble_one(&repo, &sysroot, "other").unwrap_err();
+        assert!(
+            matches!(&err, Error::ManifestMismatch { expected, found, .. }
+                if expected == "other/bin" && found == "demo/bin"),
+            "got {err:?}"
+        );
+        assert!(!sysroot.join("usr/bin/demo").exists());
     }
 
     #[test]
