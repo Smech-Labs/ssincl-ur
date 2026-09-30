@@ -693,3 +693,97 @@ fn a_truncated_layer_fails_to_unpack() {
         "got {err}"
     );
 }
+
+#[test]
+fn unpack_never_writes_outside_the_rootfs() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("victim"), b"original").unwrap();
+    let victim_ino = std::fs::metadata(outside.join("victim")).unwrap().ino();
+
+    let layers: [(&str, Vec<u8>); 4] = [
+        (
+            "dotdot",
+            tar_of(&[("../../../../outside/victim", tar::EntryType::Regular, b"pwned", "")]),
+        ),
+        (
+            "absolute-symlink",
+            tar_of(&[
+                ("link", tar::EntryType::Symlink, b"", outside.to_str().unwrap()),
+                ("link/victim", tar::EntryType::Regular, b"pwned", ""),
+            ]),
+        ),
+        (
+            "relative-symlink",
+            tar_of(&[
+                ("link", tar::EntryType::Symlink, b"", "../../../../outside"),
+                ("link/victim", tar::EntryType::Regular, b"pwned", ""),
+            ]),
+        ),
+        (
+            "hardlink",
+            tar_of(&[("h", tar::EntryType::Link, b"", "../../../../outside/victim")]),
+        ),
+    ];
+    for (what, layer) in layers {
+        let root = tmp.path().join("case").join(what);
+        let res = unpack_layer(&root, &layer);
+        assert_eq!(
+            root.join("bundle/rootfs/../../../../outside/victim").canonicalize().unwrap(),
+            outside.join("victim").canonicalize().unwrap()
+        );
+        assert_eq!(
+            std::fs::read(outside.join("victim")).unwrap(),
+            b"original",
+            "{what}: wrote outside the rootfs ({res:?})"
+        );
+        let h = root.join("bundle/rootfs/h");
+        if let Ok(meta) = std::fs::metadata(&h) {
+            assert_ne!(meta.ino(), victim_ino, "{what}: hardlinked an outside file");
+        }
+    }
+}
+
+#[test]
+fn the_default_bundle_config_is_the_documented_runtime_spec() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let bundle = unpack_layer(tmp.path(), &tar_of(&[])).unwrap();
+    let me = std::fs::metadata("/proc/self").unwrap();
+    let expected = serde_json::json!({
+        "ociVersion": "1.0.2",
+        "process": {
+            "terminal": true,
+            "user": {"uid": 0, "gid": 0},
+            "args": ["/bin/bash"],
+            "env": ["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "TERM=xterm"],
+            "cwd": "/",
+            "noNewPrivileges": true
+        },
+        "root": {"path": "rootfs", "readonly": false},
+        "hostname": "ur-container",
+        "mounts": [
+            {"destination": "/proc", "type": "proc", "source": "proc", "options": []},
+            {"destination": "/dev", "type": "tmpfs", "source": "tmpfs",
+             "options": ["nosuid", "strictatime", "mode=755", "size=65536k"]},
+            {"destination": "/dev/pts", "type": "devpts", "source": "devpts",
+             "options": ["nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620"]},
+            {"destination": "/dev/shm", "type": "tmpfs", "source": "shm",
+             "options": ["nosuid", "noexec", "nodev", "mode=1777", "size=65536k"]},
+            {"destination": "/sys", "type": "sysfs", "source": "sysfs",
+             "options": ["nosuid", "noexec", "nodev", "ro"]},
+            {"destination": "/run", "type": "tmpfs", "source": "tmpfs",
+             "options": ["nosuid", "nodev", "mode=755", "size=65536k"]}
+        ],
+        "linux": {
+            "namespaces": [
+                {"type": "pid"}, {"type": "ipc"}, {"type": "uts"}, {"type": "mount"}, {"type": "user"}
+            ],
+            "uidMappings": [{"containerID": 0, "hostID": me.uid(), "size": 1}],
+            "gidMappings": [{"containerID": 0, "hostID": me.gid(), "size": 1}]
+        }
+    });
+    assert_eq!(read_json(&bundle.join("config.json")), expected);
+}
