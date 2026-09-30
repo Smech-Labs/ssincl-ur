@@ -26,7 +26,7 @@
 //! - `tester`    -> tester  (orthogonal; one test host's credential)
 
 use std::panic::AssertUnwindSafe;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, SystemTimeError, UNIX_EPOCH};
 
 use autobuilder_api::{Role, TOKEN_AUDIENCE, TokenClaims};
 use rusty_paseto::core::{Key, Paseto, PasetoAsymmetricPublicKey, Public, V4};
@@ -127,8 +127,10 @@ impl PasetoVerifier {
             });
         }
 
-        let now = unix_seconds_now();
-        if claims.exp <= now {
+        let now = unix_seconds_now().map_err(|e| Error::Verify {
+            reason: format!("system clock before UNIX epoch: {e}"),
+        })?;
+        if !exp_valid(claims.exp, now) {
             return Err(Error::Verify {
                 reason: format!("token expired ({} <= {})", claims.exp, now),
             });
@@ -209,11 +211,12 @@ fn well_formed_v4_public(token: &str) -> bool {
         && parts[2].len() >= MIN_V4_PUBLIC_BODY_CHARS
 }
 
-fn unix_seconds_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+fn exp_valid(exp: i64, now: i64) -> bool {
+    exp > now
+}
+
+fn unix_seconds_now() -> Result<i64, SystemTimeError> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64)
 }
 
 #[cfg(test)]
@@ -233,7 +236,7 @@ mod tests {
     }
 
     fn now() -> i64 {
-        unix_seconds_now()
+        unix_seconds_now().unwrap()
     }
 
     #[test]
@@ -626,6 +629,13 @@ mod tests {
         assert!(iat_within_skew(100, 100));
         assert!(iat_within_skew(100 + IAT_SKEW_TOLERANCE_SECS, 100));
         assert!(!iat_within_skew(100 + IAT_SKEW_TOLERANCE_SECS + 1, 100));
+    }
+
+    #[test]
+    fn exp_valid_is_strict_at_now() {
+        assert!(!exp_valid(100, 100));
+        assert!(exp_valid(101, 100));
+        assert!(!exp_valid(99, 100));
     }
 
     #[test]
