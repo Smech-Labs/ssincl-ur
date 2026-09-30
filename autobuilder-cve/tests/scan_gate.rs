@@ -859,3 +859,26 @@ fn unreadable_alias_or_line_spec_table_fails_the_scan() {
     assert!(scan(&conn, "openssl", "3.0.7", &purl("openssl", "3.0.7")).is_err());
     assert!(group_cve_details(&conn, &id).is_err());
 }
+
+#[test]
+fn verdict_history_follows_insertion_not_ulid_order() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "bash", Some("5.0"), Some("5.3"), 9.1, "x");
+    let id = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap().scan_id;
+    for (vid, why) in [("01ZZZZZZZZZZZZZZZZZZZZZZZZ", "first"), ("01AAAAAAAAAAAAAAAAAAAAAAAA", "second")] {
+        conn.execute(
+            "INSERT INTO cve_verdicts (id, group_id, status, rationale, decided_by, decided_at)
+             VALUES (?1, ?2, 'Rejected', ?3, 'alice', '2026-06-15T00:00:00.000Z')",
+            params![vid, id, why],
+        )
+        .unwrap();
+    }
+    conn.execute("UPDATE cve_groups SET status = 'Rejected'", []).unwrap();
+    let g = get_group(&conn, &id).unwrap().unwrap();
+    let order: Vec<&str> = g.verdicts.iter().map(|v| v.rationale.as_str()).collect();
+    assert_eq!(order, ["first", "second"]);
+    match promotion_gate(&conn, "bash", "5.1").unwrap_err() {
+        PromotionBlocked::Rejected { rationale, .. } => assert_eq!(rationale, "second"),
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+}

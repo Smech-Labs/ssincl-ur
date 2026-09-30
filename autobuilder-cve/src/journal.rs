@@ -522,7 +522,7 @@ fn unreadable(e: rusqlite::Error) -> PromotionBlocked {
 fn latest_rationale(conn: &Connection, id: &GroupId) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT rationale FROM cve_verdicts WHERE group_id = ?1 AND status = 'Rejected'
-         ORDER BY id DESC LIMIT 1",
+         ORDER BY rowid DESC LIMIT 1",
         params![id],
         |r| r.get(0),
     )
@@ -969,7 +969,7 @@ pub fn list_exposures(conn: &Connection, limit: usize) -> Result<Vec<Exposure>, 
 fn load_verdicts(conn: &Connection, id: &GroupId) -> Result<Vec<CveVerdict>, Error> {
     let mut stmt = conn.prepare(
         "SELECT status, rationale, decided_by, decided_at FROM cve_verdicts
-         WHERE group_id = ?1 ORDER BY id ASC",
+         WHERE group_id = ?1 ORDER BY rowid ASC",
     )?;
     let rows = stmt.query_map(params![id], |r| {
         let status_str: String = r.get(0)?;
