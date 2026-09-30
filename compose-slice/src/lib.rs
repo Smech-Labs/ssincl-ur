@@ -39,6 +39,7 @@
 //!   compose-fhs returning `Result` where its sketch did not.
 
 use std::collections::BTreeMap;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -94,7 +95,8 @@ impl SliceRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SliceManifest {
     /// Relative path -> content signature. Regular files map to
-    /// `sha256:<hex>`; symlinks to `symlink:<target>`. Ordered
+    /// `sha256:<hex>`; symlinks to `symlink:<target>` (`symlink-bytes:<hex>`
+    /// when the target is not UTF-8). Ordered
     /// (BTreeMap) so iteration and any derived hash are stable.
     pub entries: BTreeMap<PathBuf, String>,
     /// SHA-256 of the built erofs image bytes.
@@ -232,9 +234,11 @@ fn walk_entries(root: &Path) -> Result<BTreeMap<PathBuf, String>, Error> {
             if meta.file_type().is_symlink() {
                 let target = std::fs::read_link(&path).map_err(|e| Error::io(&path, e))?;
                 let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                out.insert(rel, format!("symlink:{}", target.display()));
+                out.insert(rel, symlink_sig(&target));
             } else if meta.is_dir() {
                 rec(root, &path, out)?;
+            } else if !meta.is_file() {
+                return Err(Error::io(&path, std::io::Error::other("unsupported file type")));
             } else {
                 let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
                 let rel = path.strip_prefix(root).unwrap().to_path_buf();
@@ -246,6 +250,13 @@ fn walk_entries(root: &Path) -> Result<BTreeMap<PathBuf, String>, Error> {
     let mut out = BTreeMap::new();
     rec(root, root, &mut out)?;
     Ok(out)
+}
+
+fn symlink_sig(target: &Path) -> String {
+    match target.to_str() {
+        Some(t) => format!("symlink:{t}"),
+        None => format!("symlink-bytes:{}", hex::encode(target.as_os_str().as_bytes())),
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -326,6 +337,35 @@ mod tests {
     fn spawn_err_maps_other_kinds_to_generic_io() {
         let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert!(matches!(spawn_err("mkfs.erofs", e), Error::Io { .. }));
+    }
+
+    #[test]
+    fn non_utf8_symlink_targets_keep_distinct_signatures() {
+        use std::ffi::OsStr;
+        let t = tempfile::tempdir().unwrap();
+        let s = t.path();
+        std::os::unix::fs::symlink(OsStr::from_bytes(b"t\xff"), s.join("one")).unwrap();
+        std::os::unix::fs::symlink(OsStr::from_bytes(b"t\xfe"), s.join("two")).unwrap();
+        std::os::unix::fs::symlink("plain", s.join("three")).unwrap();
+        let m = walk_entries(s).unwrap();
+        assert_eq!(m[Path::new("one")], "symlink-bytes:74ff");
+        assert_eq!(m[Path::new("two")], "symlink-bytes:74fe");
+        assert_eq!(m[Path::new("three")], "symlink:plain");
+    }
+
+    #[test]
+    fn a_fifo_in_the_staged_tree_is_rejected_not_read() {
+        let t = tempfile::tempdir().unwrap();
+        let fifo = t.path().join("pipe");
+        let st = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(st.success());
+        match walk_entries(t.path()) {
+            Err(Error::Io { path, source }) => {
+                assert_eq!(path, fifo);
+                assert!(source.to_string().contains("unsupported file type"));
+            }
+            other => panic!("expected Io on the fifo, got {other:?}"),
+        }
     }
 }
 
