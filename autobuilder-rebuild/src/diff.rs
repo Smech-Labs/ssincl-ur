@@ -41,12 +41,10 @@ pub fn diff_abi(
         previous.map(classify_provides_caps).unwrap_or_default();
     let new_provides: BTreeSet<AbiCap> = classify_provides_caps(candidate);
 
-    let mut caps_removed: Vec<AbiCap> =
+    let caps_removed: Vec<AbiCap> =
         old_provides.difference(&new_provides).cloned().collect();
-    caps_removed.sort();
-    let mut caps_added: Vec<AbiCap> =
+    let caps_added: Vec<AbiCap> =
         new_provides.difference(&old_provides).cloned().collect();
-    caps_added.sort();
 
     Ok(AbiDiff {
         recipe,

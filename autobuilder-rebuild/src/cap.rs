@@ -6,28 +6,7 @@ use pkg_format::Manifest;
 
 use crate::soname::is_soname;
 
-/// A namespaced ABI capability for drift tracking: a grouping `base` plus a
-/// discriminating `token`. Two builds are ABI-compatible for a capability iff
-/// both fields match; a same-`(namespace, base)` pair with a *different*
-/// `token` is an ABI bump (the definitive rebuild signal).
-///
-/// This generalizes [`crate::Soname`] (soname-only) to any capability
-/// namespace the drift stack understands:
-///
-/// - **soname**: `libhogweed.so.6` -> namespace `soname`, base `libhogweed`,
-///   token `6` (the version after `.so.`). base + token reconstruct the wire
-///   soname, so exact-match is unchanged.
-/// - **rustlib**: a crate library -> namespace `rustlib`, base = the crate
-///   name (`serde`), token = the rustc metadata hash. The crate name is the
-///   grouping base and the HASH is the discriminator (contrast soname, where
-///   the version is embedded in the name string). A crate rebuilt to a new
-///   hash is a same-base, different-token bump -- exactly a soname bump's
-///   shape, so the same drift scan flags an obsolete-`.rlib` consumer.
-/// - **perlapi**: the interpreter version scoping perl's `@INC` -> namespace
-///   `perlapi`, base the constant `perl`, token the version (`5.44.0`). A
-///   fixed base means every module groups against the single provider, so a
-///   perl bump flags every module still installed under the old `site_perl`
-///   tree. See docs/design/abi-rebuild.md.
+/// A namespaced ABI capability; same `(namespace, base)` with a different `token` is an ABI bump.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AbiCap {
     pub namespace: String,

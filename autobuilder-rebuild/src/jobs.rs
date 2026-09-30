@@ -42,7 +42,7 @@ pub fn rebuild_jobs(
         parent_recipe.as_str(),
         parent_version
     );
-    let mut jobs: Vec<RebuildJob> = affected
+    affected
         .recipes
         .iter()
         .map(|recipe| RebuildJob {
@@ -51,7 +51,5 @@ pub fn rebuild_jobs(
             triggered_by: parent_job.clone(),
             depth,
         })
-        .collect();
-    jobs.sort_by(|a, b| a.recipe.cmp(&b.recipe));
-    jobs
+        .collect()
 }
