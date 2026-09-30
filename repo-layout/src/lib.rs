@@ -46,21 +46,36 @@ pub fn is_safe_path_component(s: &str) -> bool {
 /// path or a panic. Callers holding a raw digest use
 /// [`data_path_for`] instead and skip the fallible spelling.
 pub fn data_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(root.join("data")
-        .join(&sha256[..2])
-        .join(&sha256[2..4])
-        .join(sha256))
+    store_path(root, "data", sha256)
 }
 
 /// Infallible [`data_path`] for callers that hold the raw 32-byte
 /// digest: the hex spelling is produced here, so it is valid by
 /// construction.
 pub fn data_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
-    let sha = hex_lower(digest);
-    data_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+    sharded_path(root, "data", &hex_lower(digest))
+}
+
+fn store_path(root: &Path, dir: &str, sha256: &str) -> Result<PathBuf, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(sharded_path(root, dir, sha256))
+}
+
+fn sharded_path(root: &Path, dir: &str, sha256: &str) -> PathBuf {
+    root.join(dir).join(&sha256[..2]).join(&sha256[2..4]).join(sha256)
+}
+
+fn store_key(dir: &str, sha256: &str) -> Result<String, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(sharded_key(dir, sha256))
+}
+
+fn sharded_key(dir: &str, sha256: &str) -> String {
+    format!("{dir}/{}/{}/{sha256}", &sha256[..2], &sha256[2..4])
 }
 
 fn hex_lower(digest: &[u8; 32]) -> String {
@@ -82,20 +97,13 @@ fn hex_lower(digest: &[u8; 32]) -> String {
 /// exactly like [`data_path`]; raw-digest callers use
 /// [`provenance_path_for`].
 pub fn provenance_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(root.join("provenance")
-        .join(&sha256[..2])
-        .join(&sha256[2..4])
-        .join(sha256))
+    store_path(root, "provenance", sha256)
 }
 
 /// Infallible [`provenance_path`] from a raw 32-byte digest: the hex
 /// spelling is produced here, so it is valid by construction.
 pub fn provenance_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
-    let sha = hex_lower(digest);
-    provenance_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+    sharded_path(root, "provenance", &hex_lower(digest))
 }
 
 /// Compute `<root>/license-refs/<sha[:2]>/<sha[2:4]>/<sha>` -- a
@@ -107,19 +115,12 @@ pub fn provenance_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
 /// payloads and not per-build records, so they keep their own namespace and
 /// GC roots. Validates the sha spelling and fails closed, like [`data_path`].
 pub fn license_ref_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(root.join("license-refs")
-        .join(&sha256[..2])
-        .join(&sha256[2..4])
-        .join(sha256))
+    store_path(root, "license-refs", sha256)
 }
 
 /// Infallible [`license_ref_path`] from a raw 32-byte digest.
 pub fn license_ref_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
-    let sha = hex_lower(digest);
-    license_ref_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+    sharded_path(root, "license-refs", &hex_lower(digest))
 }
 
 /// Compute `<root>/sources/<sha[:2]>/<sha[2:4]>/<sha>` -- a content-addressed
@@ -133,19 +134,12 @@ pub fn license_ref_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
 /// sha the recipe `[[source]]` and the signed provenance record pin. Validates
 /// the sha spelling and fails closed, exactly like [`data_path`].
 pub fn sources_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(root.join("sources")
-        .join(&sha256[..2])
-        .join(&sha256[2..4])
-        .join(sha256))
+    store_path(root, "sources", sha256)
 }
 
 /// Infallible [`sources_path`] from a raw 32-byte digest.
 pub fn sources_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
-    let sha = hex_lower(digest);
-    sources_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+    sharded_path(root, "sources", &hex_lower(digest))
 }
 
 /// Compute `<root>/recipes/<sha[:2]>/<sha[2:4]>/<sha>` -- a content-addressed
@@ -159,19 +153,12 @@ pub fn sources_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
 /// address AND integrity check. Validates the sha spelling and fails closed,
 /// exactly like [`data_path`].
 pub fn recipes_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(root.join("recipes")
-        .join(&sha256[..2])
-        .join(&sha256[2..4])
-        .join(sha256))
+    store_path(root, "recipes", sha256)
 }
 
 /// Infallible [`recipes_path`] from a raw 32-byte digest.
 pub fn recipes_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
-    let sha = hex_lower(digest);
-    recipes_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+    sharded_path(root, "recipes", &hex_lower(digest))
 }
 
 /// Compute `<root>/policies/<sha[:2]>/<sha[2:4]>/<sha>` -- the content-addressed
@@ -189,39 +176,26 @@ pub fn recipes_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
 /// default records no sha, because that text IS in version control.
 /// Validates the sha spelling and fails closed, exactly like [`data_path`].
 pub fn policies_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(root.join("policies")
-        .join(&sha256[..2])
-        .join(&sha256[2..4])
-        .join(sha256))
+    store_path(root, "policies", sha256)
 }
 
 /// Infallible [`policies_path`] from a raw 32-byte digest.
 pub fn policies_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
-    let sha = hex_lower(digest);
-    policies_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+    sharded_path(root, "policies", &hex_lower(digest))
 }
 
 /// The URL-path form for a policy blob: `policies/<sha[:2]>/<sha[2:4]>/<sha>`.
 /// Mirrors [`recipes_target_key`] so a remote client fetches the flag contract
 /// by the same content-addressed shard the local store uses.
 pub fn policies_target_key(sha256: &str) -> Result<String, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(format!("policies/{}/{}/{}", &sha256[..2], &sha256[2..4], sha256))
+    store_key("policies", sha256)
 }
 
 /// The URL-path form for a recipe bundle: `recipes/<sha[:2]>/<sha[2:4]>/<sha>`.
 /// Mirrors [`sources_target_key`] so a remote client fetches a bundle by the
 /// same content-addressed shard the local store uses.
 pub fn recipes_target_key(sha256: &str) -> Result<String, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(format!("recipes/{}/{}/{}", &sha256[..2], &sha256[2..4], sha256))
+    store_key("recipes", sha256)
 }
 
 /// The URL-path form for a provenance record blob:
@@ -231,10 +205,7 @@ pub fn recipes_target_key(sha256: &str) -> Result<String, LayoutError> {
 /// [`sources_target_key`] and [`recipes_target_key`]. The record is NOT a TUF
 /// target; trust flows through its own signature.
 pub fn provenance_target_key(sha256: &str) -> Result<String, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(format!("provenance/{}/{}/{}", &sha256[..2], &sha256[2..4], sha256))
+    store_key("provenance", sha256)
 }
 
 /// Compute `<root>/pkgs/<name>/<encoded subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
@@ -475,21 +446,12 @@ fn decode_hex_digit(b: u8) -> Option<u8> {
 /// URL. Validates like [`data_path`]; raw-digest callers use
 /// [`data_target_key_for`].
 pub fn data_target_key(sha256: &str) -> Result<String, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(format!(
-        "data/{}/{}/{}",
-        &sha256[..2],
-        &sha256[2..4],
-        sha256
-    ))
+    store_key("data", sha256)
 }
 
 /// Infallible [`data_target_key`] from a raw 32-byte digest.
 pub fn data_target_key_for(digest: &[u8; 32]) -> String {
-    let sha = hex_lower(digest);
-    data_target_key(&sha).expect("hex of a 32-byte digest is always valid")
+    sharded_key("data", &hex_lower(digest))
 }
 
 /// Compute the URL-path form of [`sources_path`]: `sources/<sha[:2]>/<sha[2:4]>/<sha>`.
@@ -497,21 +459,12 @@ pub fn data_target_key_for(digest: &[u8; 32]) -> String {
 /// blob. Validates like [`sources_path`]; raw-digest callers use
 /// [`sources_target_key_for`].
 pub fn sources_target_key(sha256: &str) -> Result<String, LayoutError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(LayoutError::InvalidSha256(sha256.to_string()));
-    }
-    Ok(format!(
-        "sources/{}/{}/{}",
-        &sha256[..2],
-        &sha256[2..4],
-        sha256
-    ))
+    store_key("sources", sha256)
 }
 
 /// Infallible [`sources_target_key`] from a raw 32-byte digest.
 pub fn sources_target_key_for(digest: &[u8; 32]) -> String {
-    let sha = hex_lower(digest);
-    sources_target_key(&sha).expect("hex of a 32-byte digest is always valid")
+    sharded_key("sources", &hex_lower(digest))
 }
 
 /// `<path>.tmp` sibling for staged writes. Bare-name appends
