@@ -553,3 +553,25 @@ fn head_reports_the_branch_the_promotion_will_move() {
     assert_eq!(head.sha.to_string(), git(&root, &["rev-parse", "HEAD"]));
     assert_eq!(repo.work_root(), root.canonicalize().unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_group_or_other_exec_bit_alone_is_not_an_exec_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    for (name, mode) in [("g.sh", 0o610), ("o.sh", 0o601)] {
+        let p = root.join("recipes/curl").join(name);
+        std::fs::write(&p, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    repo.verify_tree(&sha, &paths)
+        .expect("git records only the owner exec bit");
+}

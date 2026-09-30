@@ -509,7 +509,7 @@ fn collect(abs: &Path, rel: &Path, out: &mut Vec<FileEntry>) -> Result<(), Error
 #[cfg(unix)]
 fn is_exec(meta: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o111 != 0
+    meta.permissions().mode() & 0o100 != 0
 }
 
 #[cfg(not(unix))]
