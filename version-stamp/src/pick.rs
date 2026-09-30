@@ -13,7 +13,7 @@
 /// Shared by `build.rs` (via `include!`) and the test suite.
 pub fn pick(substituted: Option<&str>, described: Option<&str>, cargo: Option<&str>) -> String {
     let usable = |s: &Option<&str>| -> Option<String> {
-        let t = s.as_ref()?.trim();
+        let t = s.as_ref()?.trim().lines().next()?.trim();
         if t.is_empty() { None } else { Some(t.to_string()) }
     };
     if let Some(v) = usable(&substituted).filter(|v| !v.starts_with("$Format")) {

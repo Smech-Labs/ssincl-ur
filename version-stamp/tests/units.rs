@@ -37,6 +37,18 @@ fn describe_output_is_trimmed() {
 }
 
 #[test]
+fn only_the_first_line_is_kept() {
+    assert_eq!(pick(Some("v1\nv2\n"), None, None), "v1");
+    assert_eq!(pick(None, Some("\n v0.9-3-gabc \nextra"), None), "v0.9-3-gabc");
+    assert_eq!(pick(None, None, Some("0.1\r\n0.2")), "0.1");
+}
+
+#[test]
+fn format_prefix_is_only_a_placeholder_in_the_version_file() {
+    assert_eq!(pick(None, Some("$Format-ish"), Some("0.0.0")), "$Format-ish");
+}
+
+#[test]
 fn baked_version_is_not_the_placeholder() {
     assert!(!VERSION.is_empty());
     assert!(!VERSION.starts_with("$Format"));
