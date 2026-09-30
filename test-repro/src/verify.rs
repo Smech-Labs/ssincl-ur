@@ -19,8 +19,8 @@ pub const MIN_N_REBUILDS: u32 = 3;
 /// Run `plan` N times with distinct staging dirs and compare the outputs;
 /// `files_hash` is the pre-filter, per-file digests itemise drift sorted by
 /// path, and a path absent from a rebuild reports `[0u8; 32]`. Every rebuild
-/// reuses `plan.source_tree`, so a build that mutates it needs a fresh copy
-/// per rebuild from the caller.
+/// reuses `plan.source_tree` and `plan.work_dir`, so a build that mutates
+/// either needs a fresh copy per rebuild from the caller.
 pub fn verify_repro(plan: &BuildPlan, n_rebuilds: u32) -> Result<ReproReport, Error> {
     if n_rebuilds < MIN_N_REBUILDS {
         return Err(Error::InsufficientRebuilds {
