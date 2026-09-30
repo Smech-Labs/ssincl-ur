@@ -283,6 +283,7 @@ dependencies = [
 name = "autobuilder-cve"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "rusqlite",
  "serde",
  "serde_json",
