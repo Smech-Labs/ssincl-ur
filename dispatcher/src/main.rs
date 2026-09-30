@@ -684,7 +684,7 @@ fn serve(args: &[String]) -> Result<(), Error> {
     activate_probe_policy(&layout)?;
     // The daemon persists topology mutations, so hand it the topology
     // path -- /etc stays read-only to the dispatch user.
-    let daemon = Daemon::from_config(cfg, Some(layout.topology()))?;
+    let daemon = Daemon::from_config(cfg, Some(layout.topology()))?.with_sysconf_dir(layout.sysconf());
     daemon.run()
 }
 

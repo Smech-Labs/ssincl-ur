@@ -103,6 +103,10 @@ pub struct AppState {
     /// `POST /api/v1/layout/reload-trust`, and strips seeds back out before
     /// anything it persists. See [`crate::config::Config::trust_key_dir`].
     pub trust_key_dir: Option<std::path::PathBuf>,
+    /// The operator config dir holding `buildroot.toml`, re-read per
+    /// request like the worker does per job. `None` -> `/buildroot/floor`
+    /// answers "not configured".
+    pub sysconf_dir: Option<std::path::PathBuf>,
 }
 
 impl AppState {
@@ -169,6 +173,7 @@ pub fn routes(state: AppState) -> Router {
             "/api/v1/registries/{name}/refresh",
             axum::routing::post(refresh_registry),
         )
+        .route("/api/v1/buildroot/floor", get(get_build_floor))
         .route("/api/v1/audit", get(audit_tail))
         .route("/api/v1/source-diff/stat", get(source_diff_stat))
         .route("/api/v1/source-diff/file", get(source_diff_file))
@@ -1696,6 +1701,42 @@ async fn get_layout(
     let _ = require_role(&app, &headers, Role::Viewer)?;
     let topo = app.topology();
     Ok(Json(build_layout_snapshot(&topo.registries, &topo.stage_repos, app.trust_key_dir.as_deref())))
+}
+
+/// The build floor every native build starts from, plus the tools a winning
+/// probe injects on top.
+#[derive(Debug, Serialize)]
+pub struct BuildFloorView {
+    /// `[floor].base` is empty: the entire buildroot repo is the floor.
+    pub wholesale: bool,
+    pub base: Vec<crate::buildroot_config::FloorEntry>,
+    pub probe_tools: std::collections::BTreeMap<String, Vec<String>>,
+    /// What a bare floor, host_only or probe-tool name stages.
+    pub host_subpkgs: Vec<String>,
+}
+
+/// GET /api/v1/buildroot/floor -- `buildroot.toml` as the worker reads it,
+/// so a recipe author can see what never belongs in `[build_deps]`.
+/// role = Viewer.
+async fn get_build_floor(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<BuildFloorView>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let dir = app.sysconf_dir.clone().ok_or_else(|| {
+        ApiErr::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            "no operator config dir on this daemon; buildroot.toml is not readable here",
+        )
+    })?;
+    let cfg = crate::buildroot_config::BuildrootConfig::load(&dir)?;
+    Ok(Json(BuildFloorView {
+        wholesale: cfg.floor.base.is_empty(),
+        base: cfg.floor_entries(),
+        probe_tools: cfg.probe_tools,
+        host_subpkgs: crate::buildroot_config::HOST_SUBPKGS.iter().map(|s| s.to_string()).collect(),
+    }))
 }
 
 /// Validate a candidate topology, persist it to the worker-facing config

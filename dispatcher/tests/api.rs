@@ -237,6 +237,7 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: Some(tmp.path().join("etc")),
         state_dir: state_dir.clone(),
     };
     let topology = app_state.topology.clone();
@@ -305,6 +306,45 @@ async fn list_jobs_with_viewer_returns_empty() {
     assert_eq!(status, StatusCode::OK);
     let jobs: Vec<Job> = serde_json::from_slice(&body).unwrap();
     assert!(jobs.is_empty());
+}
+
+async fn get_build_floor(fx: Fixture) -> (StatusCode, serde_json::Value) {
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/buildroot/floor")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test]
+async fn build_floor_reports_the_expanded_base_and_probe_tools() {
+    let fx = build_fixture();
+    let etc = fx._tmp.path().join("etc");
+    fs::create_dir_all(&etc).unwrap();
+    fs::write(
+        etc.join("buildroot.toml"),
+        "[floor]\nbase = [\"bison\", \"glibc/dev\"]\n[probe_tools]\nmeson = [\"meson\", \"ninja\"]\n",
+    )
+    .unwrap();
+    let (status, v) = get_build_floor(fx).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["wholesale"], false);
+    assert_eq!(v["base"][0]["package"], "bison");
+    assert_eq!(v["base"][0]["subpkgs"], serde_json::json!(["bin", "data", "lib", "main"]));
+    assert_eq!(v["base"][1]["package"], "glibc");
+    assert_eq!(v["base"][1]["subpkgs"], serde_json::json!(["dev"]));
+    assert_eq!(v["probe_tools"]["meson"], serde_json::json!(["meson", "ninja"]));
+}
+
+#[tokio::test]
+async fn build_floor_without_a_buildroot_toml_is_wholesale() {
+    let (status, v) = get_build_floor(build_fixture()).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["wholesale"], true);
+    assert_eq!(v["base"], serde_json::json!([]));
 }
 
 fn seed_jobs(fx: &Fixture, n: usize) {
@@ -666,6 +706,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -778,6 +819,7 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -920,6 +962,7 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -1116,6 +1159,7 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -1211,6 +1255,7 @@ async fn patch_repo_persists_to_the_worker_facing_config_file() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -1284,6 +1329,7 @@ async fn reload_trust_installs_and_revokes_a_key_without_ever_persisting_it() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: Some(key_dir.clone()),
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -1413,6 +1459,7 @@ async fn create_registry_standalone_then_realize_it() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -1557,6 +1604,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -1667,6 +1715,7 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -1879,6 +1928,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
     let router = routes(app_state);
@@ -1969,6 +2019,7 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -2052,6 +2103,7 @@ async fn converge_status_flags_an_unrealized_registry_rather_than_erroring() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
 
@@ -2146,6 +2198,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
     let router = routes(app_state);
@@ -2262,6 +2315,7 @@ async fn converge_realizes_two_repos_independently() {
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
     let router = routes(app_state);
@@ -2651,6 +2705,7 @@ unpack_to = "."
         attestation_key_seed_hex: None,
         search_index: None,
         trust_key_dir: None,
+        sysconf_dir: None,
         state_dir,
     };
     let router = routes(app_state);

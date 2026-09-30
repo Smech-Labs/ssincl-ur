@@ -18,6 +18,11 @@ use serde::Deserialize;
 
 use crate::Error;
 
+/// What a bare floor, host_only or probe-tool name stages: the binary, its
+/// data and its runtime libs, never `dev`. `main` is the unsliceable
+/// pre-split seed blob.
+pub const HOST_SUBPKGS: &[&str] = &["bin", "data", "lib", "main"];
+
 #[derive(Debug, Default, Deserialize)]
 pub struct BuildrootConfig {
     #[serde(default)]
@@ -53,6 +58,13 @@ pub struct FloorConfig {
     pub base: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FloorEntry {
+    pub entry: String,
+    pub package: String,
+    pub subpkgs: Vec<String>,
+}
+
 impl BuildrootConfig {
     /// Load `<config_dir>/buildroot.toml`. A missing file is not an error
     /// -- it yields the empty policy, leaving the wholesale floor and
@@ -74,6 +86,22 @@ impl BuildrootConfig {
     /// (potentially expensive) detect pass entirely.
     pub fn is_empty(&self) -> bool {
         self.probe_tools.values().all(|v| v.is_empty())
+    }
+
+    /// Each `[floor].base` entry split into its package and the subpackages
+    /// it stages: [`HOST_SUBPKGS`] for a bare name, the named one otherwise.
+    pub fn floor_entries(&self) -> Vec<FloorEntry> {
+        self.floor
+            .base
+            .iter()
+            .map(|entry| {
+                let (package, subpkgs) = match entry.split_once('/') {
+                    Some((name, sub)) => (name, vec![sub.to_string()]),
+                    None => (entry.as_str(), HOST_SUBPKGS.iter().map(|s| s.to_string()).collect()),
+                };
+                FloorEntry { entry: entry.clone(), package: package.to_string(), subpkgs }
+            })
+            .collect()
     }
 
     /// Tool packages to inject for a set of winning probe names, deduped
@@ -161,6 +189,28 @@ cmake = ["cmake"]
         let cfg = BuildrootConfig::load(tmp.path()).unwrap();
         assert_eq!(cfg.floor.base, vec!["glibc", "glibc/dev", "gcc", "bash"]);
         assert_eq!(cfg.tools_for(&["cmake".to_string()]), vec!["cmake"]);
+    }
+
+    #[test]
+    fn floor_entries_expand_bare_names_to_host_subpkgs_and_keep_coordinates() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_cfg(tmp.path(), "[floor]\nbase = [\"zlib\", \"glibc/dev\"]\n");
+        let cfg = BuildrootConfig::load(tmp.path()).unwrap();
+        assert_eq!(
+            cfg.floor_entries(),
+            vec![
+                FloorEntry {
+                    entry: "zlib".into(),
+                    package: "zlib".into(),
+                    subpkgs: vec!["bin".into(), "data".into(), "lib".into(), "main".into()],
+                },
+                FloorEntry {
+                    entry: "glibc/dev".into(),
+                    package: "glibc".into(),
+                    subpkgs: vec!["dev".into()],
+                },
+            ]
+        );
     }
 
     #[test]

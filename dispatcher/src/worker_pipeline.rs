@@ -2961,7 +2961,7 @@ fn is_build_relevant_subpkg(subpkg: &str) -> bool {
 /// whole because it can't be sliced. The buildroot floor and the
 /// build-system tool injection are both pure needed-host.
 fn host_subpkg(subpkg: &str) -> bool {
-    matches!(subpkg, "bin" | "data" | "lib" | "main")
+    crate::buildroot_config::HOST_SUBPKGS.contains(&subpkg)
 }
 
 /// Expand each name into its `name/subpkg` install specs, keeping only the

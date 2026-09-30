@@ -252,6 +252,7 @@ impl Daemon {
             attestation_key_seed_hex: config.attestation_key_seed_hex.clone(),
             search_index,
             trust_key_dir: config.trust_key_dir.clone(),
+            sysconf_dir: None,
         };
 
         Ok(Daemon { config, app_state })
@@ -260,6 +261,12 @@ impl Daemon {
     /// Borrow the daemon's shared application state. Useful for tests
     /// that want to assemble the router without going through the bind
     /// path.
+    /// Where `GET /api/v1/buildroot/floor` reads `buildroot.toml` from.
+    pub fn with_sysconf_dir(mut self, dir: PathBuf) -> Self {
+        self.app_state.sysconf_dir = Some(dir);
+        self
+    }
+
     pub fn app_state(&self) -> &AppState {
         &self.app_state
     }
