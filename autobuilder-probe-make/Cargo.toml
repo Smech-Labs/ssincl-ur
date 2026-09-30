@@ -15,4 +15,5 @@ pkg-build = { path = "../pkg-build" }
 
 [dev-dependencies]
 autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
+proptest = "1"
 tempfile = { workspace = true }

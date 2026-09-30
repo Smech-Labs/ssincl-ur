@@ -397,6 +397,7 @@ version = "0.0.0"
 dependencies = [
  "autobuilder-core",
  "pkg-build",
+ "proptest",
  "tempfile",
 ]
 
