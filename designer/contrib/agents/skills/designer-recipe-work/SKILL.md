@@ -228,14 +228,17 @@ before filing. Patches apply with `strip = 1` by default.
 
 **Dependencies**
 
-- Call `build_floor` before adding a `[build_deps]` entry. Floor tools
-  (autotools, gettext, bison, flex, perl, python, cmake, meson...) and
-  the winning probe's tools are already in every build; never list
-  them. The floor stages a bare name's `bin`/`data`/`lib` only, so a
-  floor library is still named in `needed` when the source uses its
-  headers. `pkgconf` is the one tool exception: an autoreconf'd tree
-  with `PKG_CHECK_MODULES` needs `pkg.m4` from its `dev`, so it goes
-  in `host_only`. `recipe_lint` warns `deps-restates-floor` on the rest.
+- Call `build_floor` before adding a `[build_deps]` entry. The floor
+  and the winning probe's tools put the `bin`/`data`/`lib` of their
+  packages in every build: a tool you only run (autoconf, bison, perl,
+  cmake, meson...) is already there, so never list it for that. What a
+  floor package keeps in `dev`/`staticdev` is not in the floor, so name
+  the package when the build uses it: headers (zlib, openssl), static
+  libs (bison `liby.a`, flex `libfl.a`) or aclocal macros an
+  autoreconf'd tree calls (pkgconf `pkg.m4`, libtool `ltdl.m4`,
+  gettext `nls.m4`, bison `bison-i18n.m4`). `recipe_lint` warns
+  `deps-restates-floor` only when the floor already stages everything
+  the dep would add.
 - Every `[deps] extra_requires` token is a `name/subpkg` coordinate:
   `"python3/bin"`, never a bare `"python3"`. Lint rejects bare names.
 - Autodep sees ELF sonames, pkg-config, perl modules, rustlibs and
