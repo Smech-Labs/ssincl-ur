@@ -25,12 +25,8 @@ use pkg_resolve::{PackageId, RepoIndex};
 
 use crate::error::Error;
 
-/// Subpackages a bare name never takes: build-time, debug and documentation
-/// artifacts, `server`, and the interpreter classes from naming.md, all of
-/// which must be opted into explicitly.
-///
-/// Kept in step with `pkg-cli`'s copy, which is the one a descriptor-driven
-/// compose actually consults; `pkg-cli` asserts the two agree.
+/// Subpkg classes a bare name never takes; they are asked for by name. Why server and the
+/// interpreter classes are here: docs/design/naming.md.
 pub const NON_RUNTIME: &[&str] = &[
     "debug",
     "debugsrc",
@@ -48,10 +44,7 @@ pub const NON_RUNTIME: &[&str] = &[
     "lua",
 ];
 
-/// Whether a subpackage is one a bare name takes.
-///
-/// Compares the first path component, so a nested subpkg name like
-/// `debug/split` is judged by its family rather than missed.
+/// Whether a bare name takes this subpkg; a variant like `lang/de` is judged by its class.
 pub fn is_runtime(subpkg: &str) -> bool {
     !NON_RUNTIME.contains(&subpkg.split('/').next().unwrap_or(subpkg))
 }
@@ -156,6 +149,7 @@ mod tests {
     #[test]
     fn nested_subpackage_names_are_judged_by_their_family() {
         assert!(!is_runtime("debug/split"));
+        assert!(!is_runtime("lang/de"));
         assert!(is_runtime("bin/extra"));
     }
 
