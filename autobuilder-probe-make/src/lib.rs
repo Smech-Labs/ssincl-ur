@@ -59,7 +59,7 @@ fn scan_for_install(
         if raw.starts_with('\t') {
             continue;
         }
-        let line = raw.split('#').next().unwrap_or(raw).trim_end();
+        let line = strip_comment(raw).trim_end();
         if line.trim().is_empty() {
             continue;
         }
@@ -74,6 +74,12 @@ fn scan_for_install(
         let path = source_tree.join(inc);
         scan_for_install(source_tree, &path, depth + 1, seen)
     })
+}
+
+fn strip_comment(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let hash = (0..bytes.len()).find(|&i| bytes[i] == b'#' && (i == 0 || bytes[i - 1] != b'\\'));
+    hash.map_or(raw, |i| &raw[..i])
 }
 
 enum Line {

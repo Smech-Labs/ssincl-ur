@@ -238,3 +238,51 @@ fn a_missing_optional_include_fails_open() {
     let td = tree(&[("Makefile", "-include deps.d\nall:\n\t@true\n")]);
     assert!(probe().applies(td.path()));
 }
+
+#[test]
+fn scanner_edge_cases() {
+    let rows: &[(&str, bool)] = &[
+        ("install:\r\n\t@true\r\n", true),
+        ("all:\r\n\t@true\r\n", false),
+        ("install: ; @true\n", true),
+        ("ifdef PREFIX\ninstall:\n\t@true\nendif\n", true),
+        (".PHONY: all install clean\nall:\n\t@true\n", true),
+        (".PHONY: all clean\nall:\n\t@true\n", false),
+        ("all \\\n  install:\n\t@true\n", true),
+        ("a\\#b install:\n\t@true\n", true),
+        ("all: # install:\n\t@true\n", false),
+    ];
+    for (body, want) in rows {
+        let td = tree(&[("Makefile", body)]);
+        assert_eq!(probe().applies(td.path()), *want, "{body:?}");
+    }
+}
+
+#[test]
+fn a_non_utf8_makefile_fails_open() {
+    let td = TempDir::new().unwrap();
+    std::fs::write(td.path().join("Makefile"), b"all:\n\t@true\n\xff\xfe\n").unwrap();
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn an_include_naming_a_directory_fails_open() {
+    let td = tree(&[("Makefile", "include sub\nall:\n\t@true\n"), ("sub/x", "")]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn a_symlinked_makefile_is_read() {
+    let td = tree(&[("real.mk", "install:\n\t@true\n")]);
+    std::os::unix::fs::symlink("real.mk", td.path().join("Makefile")).unwrap();
+    assert!(probe().applies(td.path()));
+}
+
+// Only `Makefile` is inspected today; see FIXES F4.
+#[test]
+fn other_makefile_names_are_not_selected() {
+    for name in ["GNUmakefile", "makefile"] {
+        let td = tree(&[(name, "install:\n\t@true\n")]);
+        assert!(!probe().applies(td.path()), "{name}");
+    }
+}
