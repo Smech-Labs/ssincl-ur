@@ -146,3 +146,24 @@ fn a_foreign_marker_still_backs_off_even_with_an_install_rule() {
     ]);
     assert!(!probe().applies(td.path()));
 }
+
+#[test]
+fn a_catch_all_rule_may_satisfy_install() {
+    for body in [
+        "%:\n\t@true\n",
+        ".DEFAULT:\n\t@true\n",
+        "inst%:\n\t@true\n",
+        "%all:\n\t@true\n",
+    ] {
+        let td = tree(&[("Makefile", body)]);
+        assert!(probe().applies(td.path()), "{body:?}");
+    }
+}
+
+#[test]
+fn a_pattern_rule_that_cannot_match_install_does_not_count() {
+    for body in ["%.o: %.c\n\t@true\n", "lib%.a:\n\t@true\n", "install%x:\n\t@true\n"] {
+        let td = tree(&[("Makefile", body)]);
+        assert!(!probe().applies(td.path()), "{body:?}");
+    }
+}

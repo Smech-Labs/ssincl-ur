@@ -129,6 +129,9 @@ fn classify(line: &str) -> Line {
     if names.clone().any(|t| t == "install") {
         return Line::DeclaresInstall;
     }
+    if names.clone().any(|t| t == ".DEFAULT" || pattern_matches_install(t)) {
+        return Line::Unresolvable;
+    }
     // `.PHONY: install` with no recipe is still a target make can
     // resolve -- it just does nothing -- so it counts.
     if names.next() == Some(".PHONY")
@@ -140,6 +143,15 @@ fn classify(line: &str) -> Line {
         return Line::DeclaresInstall;
     }
     Line::Other
+}
+
+fn pattern_matches_install(target: &str) -> bool {
+    let Some((prefix, suffix)) = target.split_once('%') else {
+        return false;
+    };
+    "install".len() >= prefix.len() + suffix.len()
+        && "install".starts_with(prefix)
+        && "install".ends_with(suffix)
 }
 
 fn include_body(line: &str) -> Option<&str> {
