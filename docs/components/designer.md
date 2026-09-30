@@ -526,6 +526,9 @@ CREATE TABLE blocks (
     detail          TEXT NOT NULL,          -- full prose context
     attempts_ladder TEXT NOT NULL,          -- JSON [attempt_id, ...]
     state           TEXT NOT NULL,          -- open | resolved | withdrawn
+                                            --   withdrawn: the target moved past it
+                                            --   (see design/block-resolution.md
+                                            --   "Queue hygiene")
     created_at      TEXT NOT NULL,
     resolved_at     TEXT,
     resolved_by     TEXT,

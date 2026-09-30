@@ -43,6 +43,23 @@ router keyed on `kind`.
 to a workspace component is maintainer work; the agent loop only
 surfaces it.
 
+## Queue hygiene
+
+A block is live only while it is what holds its target: the target is
+`blocked` and its `blocked_on` names that block. Only `open_block` puts a
+target into `blocked`, and it points `blocked_on` at the block it just
+opened, so everything else is a block the target has already moved past:
+a later attempt passed, the target was re-filed, retried, promoted or
+abandoned, or a newer failure superseded it.
+
+Such a block carries no question any more. Once per runner tick designer
+withdraws every open target-level block that is not its target's current
+`blocked_on` (`state = withdrawn`, `resolved_by = designer`, the
+resolution naming the target's state or the superseding block). The
+open-block set is then exactly the targets that are stuck, which is what
+any picker -- a human reading `#/designer` or the supervisor below --
+should see. Closure-level blocks (no `target_id`) are not touched.
+
 ## The supervisor loop
 
 A long-lived supervisor owns cadence and picking. It lives in
