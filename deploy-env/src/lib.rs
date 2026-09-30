@@ -46,13 +46,7 @@ pub const PKGDATADIR: &str = "/usr/share/dispatcher";
 /// dropped so the journal and build logs carry operational errors only.
 pub const PERF_LOG_VAR: &str = "UR_PERF_LOG";
 
-/// Append a timing/performance line to the file named by `UR_PERF_LOG`.
-///
-/// Unset (default) -> the line is dropped: timing never reaches stderr/the
-/// journal, leaving it for actual errors. Set to a path -> the line is
-/// appended, prefixed with UNIX-epoch milliseconds for correlation. `line`
-/// has no trailing newline. Any I/O failure is swallowed -- perf logging is
-/// best-effort and must never perturb a daemon or a build.
+/// Append `<unix-ms> <line>` to `$UR_PERF_LOG` if set; best-effort, errors swallowed.
 pub fn perf_log(line: &str) {
     let Some(path) = std::env::var_os(PERF_LOG_VAR) else {
         return;
