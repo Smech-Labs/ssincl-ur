@@ -179,6 +179,7 @@ pub fn unpack(bytes: &[u8], dest: &Path) -> io::Result<()> {
             )
         })?;
         let out = dest.join(&rel);
+        refuse_symlinked_ancestor(dest, &rel)?;
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -207,7 +208,7 @@ pub fn unpack(bytes: &[u8], dest: &Path) -> io::Result<()> {
         }
         let mut buf = Vec::new();
         entry.read_to_end(&mut buf)?;
-        std::fs::write(&out, &buf)?;
+        std::fs::File::create_new(&out)?.write_all(&buf)?;
         // Only the exec bit is carried; create() writes exactly 0644 or
         // 0755, so this cannot widen a mode beyond what it bundled.
         if entry.header().mode()? & 0o111 != 0 {
@@ -218,17 +219,45 @@ pub fn unpack(bytes: &[u8], dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Writing through an earlier entry's symlink is how a chain of contained links escapes `dest`.
+fn refuse_symlinked_ancestor(dest: &Path, rel: &Path) -> io::Result<()> {
+    let Some(parent) = rel.parent() else {
+        return Ok(());
+    };
+    let mut cur = dest.to_path_buf();
+    for comp in parent.components() {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("bundle entry passes through a symlink: {}", rel.display()),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// Whether `target`, read from a symlink at `rel` inside the bundle,
 /// resolves to a path still inside the bundle root. An absolute target, or
-/// one whose `..` components climb past the root, does not.
+/// one whose `..` components climb past the root, does not. A `..` after a
+/// normal component may pop a symlink the kernel would follow, so it is refused.
 fn link_stays_inside(rel: &Path, target: &Path) -> bool {
     let mut stack: Vec<Component<'_>> = rel.parent().map(|p| p.components().collect()).unwrap_or_default();
+    let mut descended = false;
     for comp in target.components() {
         match comp {
-            Component::Normal(_) => stack.push(comp),
+            Component::Normal(_) => {
+                descended = true;
+                stack.push(comp);
+            }
             Component::CurDir => {}
             Component::ParentDir => {
-                if stack.pop().is_none() {
+                if descended || stack.pop().is_none() {
                     return false;
                 }
             }
@@ -523,12 +552,88 @@ mod tests {
         );
     }
 
+    enum E<'a> {
+        File(&'a str, &'a [u8]),
+        Link(&'a str, &'a str),
+    }
+
+    // Raw header bytes, so no tar-crate path validation stands between a
+    // hostile entry and unpack().
+    fn raw_tar(entries: &[E<'_>]) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        for e in entries {
+            let mut h = tar::Header::new_gnu();
+            let (name, data, ty, link): (&str, &[u8], _, &str) = match e {
+                E::File(n, d) => (n, d, tar::EntryType::Regular, ""),
+                E::Link(n, t) => (n, b"", tar::EntryType::Symlink, t),
+            };
+            h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            h.as_old_mut().linkname[..link.len()].copy_from_slice(link.as_bytes());
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_entry_type(ty);
+            h.set_cksum();
+            b.append(&h, data).unwrap();
+        }
+        b.into_inner().unwrap()
+    }
+
+    // Unpacks into <root>/dest and returns the result plus every name that
+    // appeared in <root> besides dest.
+    fn unpack_hostile(entries: &[E<'_>]) -> (io::Result<()>, Vec<String>) {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("dest");
+        let r = unpack(&raw_tar(entries), &dest);
+        let mut stray: Vec<String> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "dest")
+            .collect();
+        stray.sort();
+        (r, stray)
+    }
+
+    #[test]
+    fn a_symlink_chain_cannot_write_outside_dest() {
+        let chains: [&[E<'_>]; 3] = [
+            &[E::Link("a/up", ".."), E::Link("b", "a/up/.."), E::File("b/evil", b"x")],
+            &[E::Link("l1", "."), E::Link("l2", "l1/.."), E::File("l2/evil", b"x")],
+            &[E::Link("d1", "."), E::Link("d1/d2", ".."), E::File("d1/d2/pwned", b"x")],
+        ];
+        for chain in chains {
+            let (r, stray) = unpack_hostile(chain);
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert!(stray.is_empty(), "wrote outside dest: {stray:?}");
+        }
+    }
+
+    #[test]
+    fn an_entry_under_an_earlier_symlink_is_refused() {
+        let (r, stray) = unpack_hostile(&[E::Link("s", "."), E::File("s/x", b"x")]);
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(stray.is_empty());
+    }
+
+    #[test]
+    fn a_duplicate_entry_does_not_write_through_a_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("dest");
+        let bytes = raw_tar(&[
+            E::File("recipe.toml", b"orig"),
+            E::Link("x", "recipe.toml"),
+            E::File("x", b"overwrite"),
+        ]);
+        assert_eq!(unpack(&bytes, &dest).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(dest.join("recipe.toml")).unwrap(), b"orig");
+    }
+
     #[test]
     fn link_stays_inside_rejects_escapes() {
         assert!(link_stays_inside(Path::new("source/link"), Path::new("Makefile")));
         assert!(link_stays_inside(Path::new("source/a/link"), Path::new("../Makefile")));
         assert!(!link_stays_inside(Path::new("source/link"), Path::new("../../etc/passwd")));
         assert!(!link_stays_inside(Path::new("source/link"), Path::new("/etc/passwd")));
+        assert!(!link_stays_inside(Path::new("source/a/link"), Path::new("b/../x")));
     }
 
     #[test]
