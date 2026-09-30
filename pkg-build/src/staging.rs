@@ -667,6 +667,75 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_file_surfaces_as_staging_walk_error() {
+        let d = td();
+        let f = d.path().join("secret");
+        write_file(&f, b"x");
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o000)).unwrap();
+        if File::open(&f).is_ok() {
+            return;
+        }
+        match walk_staging(d.path(), None) {
+            Err(Error::StagingWalk { path, source }) => {
+                assert_eq!(path, f);
+                assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+            }
+            other => panic!("expected StagingWalk on unreadable file, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dangling_symlink_is_captured_not_followed() {
+        let d = td();
+        symlink("does-not-exist", d.path().join("dangling")).unwrap();
+        let entries = walk_staging(d.path(), None).unwrap();
+        match entries.as_slice() {
+            [FileEntry::Symlink(s)] => {
+                assert_eq!(s.path, "/dangling");
+                assert_eq!(s.target, "does-not-exist");
+            }
+            other => panic!("expected one Symlink, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_utf8_symlink_target_rejected_as_non_utf8_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let d = td();
+        symlink(OsStr::from_bytes(b"t-\xFF"), d.path().join("l")).unwrap();
+        match walk_staging(d.path(), None) {
+            Err(Error::NonUtf8Path(p)) => assert_eq!(p.as_os_str().as_bytes(), b"t-\xFF"),
+            other => panic!("expected NonUtf8Path, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_staging_root_surfaces_as_staging_walk_error() {
+        let d = td();
+        let gone = d.path().join("gone");
+        match walk_staging(&gone, None) {
+            Err(Error::StagingWalk { path, source }) => {
+                assert_eq!(path, gone);
+                assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("expected StagingWalk, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn install_path_for_rejects_entry_outside_root() {
+        match install_path_for(Path::new("/stage"), Path::new("/elsewhere/f")) {
+            Err(Error::StagingEscapedRoot { root, entry }) => {
+                assert_eq!(root, Path::new("/stage"));
+                assert_eq!(entry, Path::new("/elsewhere/f"));
+            }
+            other => panic!("expected StagingEscapedRoot, got {other:?}"),
+        }
+        assert_eq!(install_path_for(Path::new("/stage"), Path::new("/stage/a/b")).unwrap(), "/a/b");
+    }
+
+    #[test]
     fn hash_buffer_is_64_kib() {
         // Pins the buffer size against `* -> +` mutants on the
         // `64 * 1024` constant. The buffer is internal; pinning the
