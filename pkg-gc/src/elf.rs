@@ -32,10 +32,7 @@ pub fn read_deps(path: &Path) -> Result<Option<ElfDeps>, ElfError> {
             });
         }
     };
-    // Check only the 4-byte ELF magic first. Most files in an install
-    // tree are non-ELF (scripts, fonts, firmware, data blobs) and must
-    // not be slurped whole just to be rejected -- that is an unbounded
-    // memory/IO cost per scan.
+    // magic first: most install-tree files are not ELF and must not be slurped
     let is_elf = elf_read::is_elf_file(&mut f).map_err(|e| ElfError::Io {
         path: path.to_path_buf(),
         source: e,
@@ -43,9 +40,7 @@ pub fn read_deps(path: &Path) -> Result<Option<ElfDeps>, ElfError> {
     if !is_elf {
         return Ok(None);
     }
-    // Confirmed ELF: read the rest for parsing. is_elf_file left the
-    // cursor at offset 4, so seeding the buffer with the magic and
-    // appending continues the file -- no seek, no re-read.
+    // is_elf_file left the cursor at offset 4, so the seeded magic continues the file
     let mut buf = b"\x7fELF".to_vec();
     f.read_to_end(&mut buf).map_err(|e| ElfError::Io {
         path: path.to_path_buf(),

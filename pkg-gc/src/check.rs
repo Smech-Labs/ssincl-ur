@@ -92,12 +92,6 @@ impl Scanner {
         state: &State,
         candidates: &BTreeSet<PackageId>,
     ) -> BTreeMap<PackageId, RemoveBlocker> {
-        // Scan every retained package's binaries for DT_NEEDED exactly
-        // once, rather than re-reading every installed file for every
-        // candidate (was O(K*N*F) full ELF reads). The cascade set is
-        // constant across the candidate loop, so the index is too:
-        // packages being removed in this set never count as blockers, so
-        // skip them at build time.
         let binary_scan = self.collect_binary_needs(state, candidates);
         let mut module_scan = LazyScan::default();
         let mut proc_scan = LazyScan::default();
