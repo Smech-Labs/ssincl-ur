@@ -56,10 +56,11 @@ fn build_phase_runs_mvn_package_offline_batch_skip_tests() {
         _ => unreachable!(),
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/mvn"));
-    assert_eq!(cmd.args[0], "package");
-    assert!(cmd.args.iter().any(|a| a == "--offline"));
-    assert!(cmd.args.iter().any(|a| a == "--batch-mode"));
-    assert!(cmd.args.iter().any(|a| a == "-DskipTests"));
+    assert_eq!(
+        cmd.args,
+        ["package", "--offline", "--batch-mode", "--no-transfer-progress", "-DskipTests"]
+    );
+    assert_eq!(cmd.cwd, None);
 }
 
 #[test]
@@ -70,9 +71,19 @@ fn install_phase_runs_mvn_install_offline_batch_skip_tests() {
         _ => unreachable!(),
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/mvn"));
-    assert_eq!(cmd.args[0], "install");
-    assert!(cmd.args.iter().any(|a| a == "--offline"));
-    assert!(cmd.args.iter().any(|a| a == "-DskipTests"));
+    assert_eq!(
+        cmd.args,
+        ["install", "--offline", "--batch-mode", "--no-transfer-progress", "-DskipTests"]
+    );
+    assert_eq!(cmd.cwd, None);
+}
+
+#[test]
+fn plan_source_tree_follows_the_argument() {
+    for tree in ["/src/foo", "/elsewhere/bar"] {
+        let p = probe().build_plan(&PathBuf::from(tree), &env());
+        assert_eq!(p.source_tree, PathBuf::from(tree));
+    }
 }
 
 #[test]
