@@ -272,14 +272,7 @@ impl Runner {
     /// swallowed -- they don't block the main loop.
     pub fn run_once(&self) -> Result<Step, Error> {
         let _ = self.poll_replay_verdicts();
-        // Heal WaitingOnTarget holds whose awaited peer already reached Proposed
-        // (the resolve event fired before the hold was opened); cheap no-op when
-        // clear. See Journal::resolve_satisfied_peer_holds.
-        if let Ok(n) = self.journal.resolve_satisfied_peer_holds() {
-            if n > 0 {
-                eprintln!("designer peer-hold re-scan: resolved waiters for {n} published peer(s)");
-            }
-        }
+        self.sweep_blocks();
         let Some((closure_id, target)) = self.pick_next_target()? else {
             return Ok(Step::Idle);
         };
@@ -545,6 +538,25 @@ impl Runner {
         Ok(())
     }
 
+    /// Once-per-tick block housekeeping, cheap no-ops when clear. Heals
+    /// WaitingOnTarget holds whose awaited peer already reached Proposed
+    /// (the resolve event fired before the hold was opened), then withdraws
+    /// blocks their target has moved past. Deliberately not looped on its
+    /// own return value -- a target that re-holds on a still-unbacked peer
+    /// is left for the next tick, never spun.
+    fn sweep_blocks(&self) {
+        if let Ok(n) = self.journal.resolve_satisfied_peer_holds() {
+            if n > 0 {
+                eprintln!("designer peer-hold re-scan: resolved waiters for {n} published peer(s)");
+            }
+        }
+        if let Ok(n) = self.journal.withdraw_stale_blocks() {
+            if n > 0 {
+                eprintln!("designer block sweep: withdrew {n} block(s) their target moved past");
+            }
+        }
+    }
+
     /// Fold a finalized `Step` into the running summary.
     fn tally(&self, summary: &mut RunSummary, step: &Step) {
         match step {
@@ -592,17 +604,7 @@ impl Runner {
             // without acting on a signal that fired while we were
             // already busy.
             let _ = crate::wake::take_wake();
-            // Once-per-tick backstop for the peer-hold create-after-publish
-            // race: heal any WaitingOnTarget hold whose awaited peer already
-            // reached Proposed, so the drain below picks the freshly-pending
-            // targets. Deliberately NOT looped on its own return value -- a
-            // target that re-holds on a still-unbacked peer is left for the
-            // next tick, never spun.
-            if let Ok(n) = self.journal.resolve_satisfied_peer_holds() {
-                if n > 0 {
-                    eprintln!("designer peer-hold re-scan: resolved waiters for {n} published peer(s)");
-                }
-            }
+            self.sweep_blocks();
             let local = self.run_until_idle_seeded(seed.take().unwrap_or_default())?;
             summary.iterations += local.iterations;
             summary.proposed += local.proposed;

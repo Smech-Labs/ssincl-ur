@@ -1272,6 +1272,32 @@ impl Journal {
         Ok(peers.len())
     }
 
+    /// Withdraw every open target-level block that no longer holds its
+    /// target: the target is not `blocked`, or its `blocked_on` names a
+    /// newer block. Only `open_block` sets `blocked`, so these are blocks
+    /// the target moved past -- a later pass, a re-file, a retry, a
+    /// promotion, an abandon. Leaving them open buried the live failures
+    /// (docs/design/block-resolution.md "Queue hygiene"). Returns the
+    /// number withdrawn.
+    pub fn withdraw_stale_blocks(&self) -> Result<usize, Error> {
+        let n = self.conn.execute(
+            "UPDATE blocks SET state = 'withdrawn', resolved_at = ?1, \
+                               resolved_by = 'designer', \
+                               resolution = 'withdrawn: ' || COALESCE( \
+                                   (SELECT CASE WHEN t.state = 'blocked' \
+                                                THEN 'superseded by block ' || t.blocked_on \
+                                                ELSE 'target ' || t.state END \
+                                    FROM targets t WHERE t.id = blocks.target_id), \
+                                   'target missing') \
+             WHERE state = 'open' AND target_id IS NOT NULL \
+               AND NOT EXISTS (SELECT 1 FROM targets t \
+                               WHERE t.id = blocks.target_id \
+                                 AND t.state = 'blocked' AND t.blocked_on = blocks.id)",
+            params![now_rfc3339()],
+        )?;
+        Ok(n)
+    }
+
     /// True if adding a `WaitingOnTarget` block whose parent is
     /// `from` and whose `waiting_for_target_id` is `to` would
     /// create a cycle in the wait-graph. Walks the chain from `to`
@@ -3931,6 +3957,55 @@ mod tests {
     }
 
     // ---- blocks ----
+
+    fn failure(t: Option<&TargetId>, c: Option<&ClosureId>) -> NewBlock {
+        NewBlock {
+            target_id: t.cloned(),
+            closure_id: c.cloned(),
+            kind: BlockKind::NovelFailure,
+            summary: "s".into(),
+            detail: "d".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        }
+    }
+
+    #[test]
+    fn withdraw_stale_blocks_keeps_only_the_block_holding_each_target() {
+        let j = open();
+        let c = seed_closure(&j);
+        let live = seed_target(&j, &c, "live");
+        let live_b = j.open_block(&failure(Some(&live), None)).unwrap();
+
+        let stacked = seed_target(&j, &c, "stacked");
+        let old = j.open_block(&failure(Some(&stacked), None)).unwrap();
+        let new = j.open_block(&failure(Some(&stacked), None)).unwrap();
+
+        let moved = seed_target(&j, &c, "moved");
+        let passed = j.open_block(&failure(Some(&moved), None)).unwrap();
+        j.reopen_target(&moved, "/r", "test").unwrap();
+
+        let closure_level = j.open_block(&failure(None, Some(&c))).unwrap();
+        let answered = seed_target(&j, &c, "answered");
+        let resolved = j.open_block(&failure(Some(&answered), None)).unwrap();
+        j.resolve_block(&resolved, "op", "retry").unwrap();
+
+        assert_eq!(j.withdraw_stale_blocks().unwrap(), 2);
+        let get = |b: &BlockId| j.get_block(b).unwrap().unwrap();
+        assert_eq!(get(&live_b).state, BlockState::Open);
+        assert_eq!(get(&new).state, BlockState::Open);
+        assert_eq!(get(&closure_level).state, BlockState::Open);
+        assert_eq!(get(&resolved).state, BlockState::Resolved);
+        let o = get(&old);
+        assert_eq!(o.state, BlockState::Withdrawn);
+        assert_eq!(o.resolved_by.as_deref(), Some("designer"));
+        assert_eq!(
+            o.resolution.as_deref(),
+            Some(format!("withdrawn: superseded by block {}", new.as_str()).as_str())
+        );
+        assert_eq!(get(&passed).resolution.as_deref(), Some("withdrawn: target pending"));
+        assert_eq!(j.withdraw_stale_blocks().unwrap(), 0);
+    }
 
     #[test]
     fn open_block_on_target_transitions_target_to_blocked() {
