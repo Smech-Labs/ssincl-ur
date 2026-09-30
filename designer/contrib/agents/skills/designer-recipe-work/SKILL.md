@@ -63,6 +63,22 @@ Reference docs ship with the package:
 Read `recipes.md` before writing your first recipe, and whenever the
 formatter or lint disagrees with you.
 
+The build floor -- what every build stages before its own
+`[build_deps]` -- comes from the designer tool `build_floor`, read live
+from the dispatcher:
+
+```
+build_floor                    the floor your scratch builds see
+build_floor repo=<stage repo>  the floor of a closure in another registry
+```
+
+`base` lists each floor entry and the subpackages it stages,
+`chain_subpkgs` what the floor chain actually ships for that package,
+and `probe_tools` what each winning probe adds. A name whose
+`chain_subpkgs` are all already staged adds nothing as a build dep.
+`/usr/share/factory/etc/dispatcher/buildroot.toml` is only the shipped
+default; the live floor can differ, so ask the tool.
+
 ## Triage: finding what is broken
 
 **Do not start with `block_list` or `closure_list`.** Both return the
@@ -131,7 +147,10 @@ original block and your closure.
 
    It returns `clean`, a `diff`, the formatter's `canonical` text and
    semantic `diagnostics`. Take `canonical` as the section order, then
-   fix every error diagnostic. Warnings are advice.
+   fix every error diagnostic. Warnings are advice. The one to act on
+   anyway is `deps-restates-floor`: drop that dep. An info
+   `floor-unavailable` means the floor could not be read and that check
+   did not run; say so in your report.
 
 5. **File it** (the staging dir is read on your side and sent as
    content):

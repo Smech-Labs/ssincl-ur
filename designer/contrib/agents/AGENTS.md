@@ -31,7 +31,8 @@ it, so there is nothing to work around:
 You have no access to `/var/lib/dispatcher`, `/var/log/dispatcher` or
 `/etc/dispatcher`, and you must not use `sudo` to get it. Everything
 you need is reachable through the tools and through
-`http://localhost:8081/local/*`.
+`http://localhost:8081/local/*`. The build floor in `/etc/dispatcher`
+comes from the `build_floor` tool.
 
 Write ASCII only: `--` not a dash, `->` not an arrow, straight quotes.
 
