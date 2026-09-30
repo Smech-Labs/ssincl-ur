@@ -21,4 +21,5 @@ thiserror = { workspace = true }
 uds-http = { path = "../uds-http" }
 
 [dev-dependencies]
+proptest = "1"
 tempfile = { workspace = true }

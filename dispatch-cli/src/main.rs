@@ -1739,6 +1739,55 @@ mod tests {
         assert_eq!(positional(&argv(&["--socket", "/s"]), 0), None);
     }
 
+    fn argv_token() -> impl proptest::strategy::Strategy<Value = String> {
+        proptest::prop_oneof![
+            proptest::sample::select(vec!["--follow", "--help", "-h", "help", "--registry", "--primary", ""])
+                .prop_map(String::from),
+            "--[a-z]{0,4}(=[a-z-]{0,4})?",
+            "[a-z-]{0,6}",
+            proptest::string::string_regex(".{0,6}").unwrap(),
+        ]
+    }
+
+    use proptest::strategy::Strategy as _;
+
+    proptest::proptest! {
+        #[test]
+        fn argv_walk_accounts_for_every_token(rest in proptest::collection::vec(argv_token(), 0..10)) {
+            let mut a = vec!["dispatch-cli".to_string(), "submit".to_string()];
+            a.extend(rest);
+            let toks = &a[2..];
+            let mut i = 0;
+            for w in walk(&a) {
+                match w {
+                    Arg::Positional(p) => {
+                        proptest::prop_assert!(!p.starts_with("--"));
+                        proptest::prop_assert_eq!(toks[i].as_str(), p);
+                        i += 1;
+                    }
+                    Arg::Flag { name, value: None } => {
+                        proptest::prop_assert_eq!(toks[i].as_str(), name);
+                        i += 1;
+                    }
+                    Arg::Flag { name, value: Some(v) } => {
+                        if toks[i] == format!("{name}={v}") {
+                            i += 1;
+                        } else {
+                            proptest::prop_assert_eq!(toks[i].as_str(), name);
+                            proptest::prop_assert_eq!(toks[i + 1].as_str(), v);
+                            proptest::prop_assert!(!v.starts_with("--"));
+                            i += 2;
+                        }
+                    }
+                }
+            }
+            proptest::prop_assert_eq!(i, toks.len());
+            let _ = wants_help(&a);
+            let _ = parse_flag(&a, "--registry");
+            let _ = first_positional(&a);
+        }
+    }
+
     #[test]
     fn resolve_token_reads_dispatch_token_env() {
         let _g = env_lock();
