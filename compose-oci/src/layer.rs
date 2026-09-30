@@ -279,4 +279,99 @@ mod tests {
         ));
         assert!(matches!(got[Path::new("usr/link")], Staged::Symlink { .. }));
     }
+
+    fn set_mode(p: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn read_back(layer: &Path) -> BTreeMap<String, (EntryType, u32, Option<String>)> {
+        let mut archive = tar::Archive::new(std::fs::File::open(layer).unwrap());
+        archive
+            .entries()
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let h = e.header();
+                let link = e
+                    .link_name()
+                    .unwrap()
+                    .map(|l| l.to_string_lossy().into_owned());
+                (
+                    e.path().unwrap().to_string_lossy().into_owned(),
+                    (h.entry_type(), h.mode().unwrap(), link),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn write_layer_carries_special_modes_and_symlink_targets_and_skips_fifos() {
+        let d = tempfile::tempdir().unwrap();
+        let st = d.path().join("stage");
+        std::fs::create_dir_all(st.join("usr/bin")).unwrap();
+        std::fs::write(st.join("usr/bin/su"), b"x").unwrap();
+        set_mode(&st.join("usr/bin/su"), 0o4755);
+        std::fs::create_dir(st.join("tmp")).unwrap();
+        set_mode(&st.join("tmp"), 0o1777);
+        std::os::unix::fs::symlink("/usr/bin/su", st.join("abs")).unwrap();
+        let long = format!("usr/{}/target", "d".repeat(120));
+        std::os::unix::fs::symlink(&long, st.join("long")).unwrap();
+        let fifo = std::process::Command::new("mkfifo")
+            .arg(st.join("fifo"))
+            .status()
+            .is_ok_and(|s| s.success());
+
+        let out = d.path().join("layer.tar");
+        let blob = write_layer(&st, &out).unwrap();
+        assert_eq!(blob, digest_of_file(&out).unwrap());
+
+        let got = read_back(&out);
+        assert_eq!(got["usr/bin/su"].0, EntryType::Regular);
+        assert_eq!(got["usr/bin/su"].1, 0o4755);
+        assert_eq!(got["tmp/"].0, EntryType::Directory);
+        assert_eq!(got["tmp/"].1, 0o1777);
+        assert_eq!(got["abs"].0, EntryType::Symlink);
+        assert_eq!(got["abs"].2.as_deref(), Some("/usr/bin/su"));
+        assert_eq!(got["long"].2.as_deref(), Some(long.as_str()));
+        if fifo {
+            assert!(st.join("fifo").exists());
+        }
+        assert!(!got.contains_key("fifo"), "a fifo reached the layer");
+    }
+
+    #[test]
+    fn write_layer_refuses_a_non_utf8_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = tempfile::tempdir().unwrap();
+        let st = d.path().join("stage");
+        std::fs::create_dir(&st).unwrap();
+        std::fs::write(st.join(std::ffi::OsStr::from_bytes(b"bad\xff")), b"x").unwrap();
+        let err = write_layer(&st, &d.path().join("layer.tar")).unwrap_err();
+        assert!(matches!(err, Error::NonUtf8Path { .. }), "got {err}");
+    }
+
+    #[test]
+    fn write_layer_errors_on_a_missing_staging_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let missing = d.path().join("nope");
+        let err = write_layer(&missing, &d.path().join("layer.tar")).unwrap_err();
+        assert!(matches!(err, Error::Io { ref path, .. } if *path == missing), "got {err}");
+    }
+
+    #[test]
+    fn write_layer_errors_on_an_unreadable_file() {
+        let d = tempfile::tempdir().unwrap();
+        let st = d.path().join("stage");
+        std::fs::create_dir(&st).unwrap();
+        let secret = st.join("secret");
+        std::fs::write(&secret, b"x").unwrap();
+        set_mode(&secret, 0o000);
+        if std::fs::File::open(&secret).is_ok() {
+            eprintln!("skip: running with CAP_DAC_OVERRIDE");
+            return;
+        }
+        let err = write_layer(&st, &d.path().join("layer.tar")).unwrap_err();
+        assert!(matches!(err, Error::Io { ref path, .. } if *path == secret), "got {err}");
+    }
 }
