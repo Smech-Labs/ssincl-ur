@@ -77,21 +77,23 @@ pub fn load(
     for (path, sha) in raw
         .stage_repos
         .iter()
-        .map(|sr| (sr.tuf_root_path.clone(), sr.tuf_root_sha256.clone()))
+        .map(|sr| (&sr.tuf_root_path, &sr.tuf_root_sha256))
         .chain(
             raw.release_repos
                 .iter()
-                .map(|rr| (rr.tuf_root_path.clone(), rr.tuf_root_sha256.clone())),
+                .map(|rr| (&rr.tuf_root_path, &rr.tuf_root_sha256)),
         )
     {
-        match trust_root_shas.insert(path.clone(), sha.clone()) {
-            None => {}
+        match trust_root_shas.get(path) {
+            None => {
+                trust_root_shas.insert(path.clone(), sha.clone());
+            }
             Some(prev) if prev == sha => {}
             Some(prev) => {
                 return Err(Error::DuplicateTrustRootPath {
                     path: PathBuf::from(path),
-                    sha_a: prev,
-                    sha_b: sha,
+                    sha_a: prev.clone(),
+                    sha_b: sha.clone(),
                 });
             }
         }
@@ -170,9 +172,7 @@ fn load_trust_root(
         }
         Err(e) => return Err(Error::Io(e)),
     };
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let actual_sha = hex::encode(hasher.finalize());
+    let actual_sha = hex::encode(Sha256::digest(&bytes));
     if actual_sha != expected_sha.to_ascii_lowercase() {
         return Err(Error::TrustRootHashMismatch {
             path: declared_path.into(),

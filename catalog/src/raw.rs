@@ -268,16 +268,13 @@ pub(crate) fn convert(
     for ir in raw.image_registries {
         let name = RegistryName::new(&ir.name);
         let consumes = RepoSnapshotRef::new(&ir.consumes);
-        if !ir.consumes.contains('@') {
-            return Err(Error::DanglingConsumes {
+        let referenced = consumes
+            .snapshot_id()
+            .and(consumes.repo_name())
+            .ok_or_else(|| Error::DanglingConsumes {
                 registry: name.clone(),
-                target: consumes,
-            });
-        }
-        let referenced = consumes.repo_name().ok_or_else(|| Error::DanglingConsumes {
-            registry: name.clone(),
-            target: consumes.clone(),
-        })?;
+                target: consumes.clone(),
+            })?;
         let referenced_name = RepoName::new(referenced);
         if !stage_repos.contains_key(&referenced_name)
             && !release_repos.contains_key(&referenced_name)
