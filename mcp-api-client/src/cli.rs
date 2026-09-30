@@ -12,12 +12,12 @@ use std::process::ExitCode;
 use crate::{ApiClient, Surface};
 
 #[derive(Debug)]
-pub struct Flags {
-    pub socket: PathBuf,
-    pub token_file: Option<PathBuf>,
+struct Flags {
+    socket: PathBuf,
+    token_file: Option<PathBuf>,
 }
 
-pub fn parse_flags<I: Iterator<Item = String>>(
+fn parse_flags<I: Iterator<Item = String>>(
     mut args: I,
     default_socket: &str,
 ) -> Result<Flags, String> {

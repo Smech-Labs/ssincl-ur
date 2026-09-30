@@ -140,6 +140,7 @@ fn connect_fails_closed_on_every_non_200() {
 fn connect_to_a_missing_socket_is_an_error() {
     let dir = temp_dir("nosock");
     let e = ApiClient::connect(&dir.join("gone.sock"), "tok".into(), "/p").err().unwrap();
+    assert!(e.starts_with("api at "), "{e}");
     assert!(e.contains("gone.sock"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -81,7 +81,7 @@ impl ApiClient {
         };
         let resp = client
             .send("GET", probe, None)
-            .map_err(|e| format!("{} at {}: {e}", "api", socket.display()))?;
+            .map_err(|e| format!("api at {}: {e}", socket.display()))?;
         match resp.status {
             200 => Ok(client),
             401 => Err(format!(
@@ -148,7 +148,7 @@ pub fn serve_stdio(client: &ApiClient, s: &Surface) -> std::io::Result<()> {
     mcp_stdio::serve_stdio(|req| handle_request(client, s, req))
 }
 
-pub fn handle_request(client: &ApiClient, s: &Surface, req: Request) -> Option<String> {
+fn handle_request(client: &ApiClient, s: &Surface, req: Request) -> Option<String> {
     let id = req.id?;
     let outcome = match req.method.as_str() {
         "initialize" => Ok(initialize_result(s)),
@@ -164,7 +164,7 @@ pub fn handle_request(client: &ApiClient, s: &Surface, req: Request) -> Option<S
     })
 }
 
-pub fn initialize_result(s: &Surface) -> Value {
+fn initialize_result(s: &Surface) -> Value {
     json!({
         "protocolVersion": s.protocol_version,
         "capabilities": { "tools": {} },
