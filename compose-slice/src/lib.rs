@@ -38,7 +38,7 @@
 //!   fail, so the fallible shape is honest. Same precedent as
 //!   compose-fhs returning `Result` where its sketch did not.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -76,7 +76,7 @@ pub enum SliceMode {
 /// (directories are structural and may legitimately coexist across
 /// slices, so they are not part of the ownership set).
 pub struct SliceRef {
-    owned: std::collections::BTreeSet<PathBuf>,
+    owned: BTreeSet<PathBuf>,
 }
 
 impl SliceRef {
@@ -186,17 +186,14 @@ impl<'r, 's> Composer for SliceComposer<'r, 's> {
     }
 
     fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {
-        let entries = walk_entries(&self.staging_dir).map_err(Error::into_compose_core)?;
-
         if let SliceMode::Additive { base } = &self.mode {
-            if let Some(p) = entries.keys().find(|p| base.owned.contains(*p)) {
+            let paths = walk_paths(&self.staging_dir).map_err(Error::into_compose_core)?;
+            if let Some(p) = paths.iter().find(|p| base.owned.contains(*p)) {
                 return Err(Error::AdditiveConflict(p.clone()).into_compose_core());
             }
         }
 
-        let manifest =
-            build_erofs(&self.staging_dir, &self.output).map_err(Error::into_compose_core)?;
-        debug_assert_eq!(manifest.entries, entries);
+        run_mkfs(&self.staging_dir, &self.output).map_err(Error::into_compose_core)?;
 
         Ok(CompositionOutput {
             artifact: self.output,
@@ -207,48 +204,70 @@ impl<'r, 's> Composer for SliceComposer<'r, 's> {
 
 impl<'r, 's> SliceComposer<'r, 's> {
     fn prebake(&self) -> Result<TriggerResults, Error> {
-        let entries = walk_entries(&self.staging_dir)?;
         // Logical install paths ("/usr/lib/..."), not staged paths --
         // trigger rules match on the FHS path; triggers-runner roots
         // execution at staging_dir in Prebake mode.
-        let changed: Vec<PathBuf> = entries
-            .keys()
+        let changed: Vec<PathBuf> = walk_paths(&self.staging_dir)?
+            .iter()
             .map(|rel| Path::new("/").join(rel))
             .collect();
         Ok(compose_core::run_prebake_triggers(&self.staging_dir, &changed))
     }
 }
 
-/// Walk `root` and return the ownership map: every regular file and
-/// symlink under `root`, keyed by its path relative to `root`, mapped
-/// to a content signature (`sha256:<hex>` / `symlink:<target>`).
-/// Directories are structural and excluded from the ownership set.
-/// Deterministic: a BTreeMap keyed by relative path.
-fn walk_entries(root: &Path) -> Result<BTreeMap<PathBuf, String>, Error> {
-    fn rec(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, String>) -> Result<(), Error> {
+fn walk(
+    root: &Path,
+    visit: &mut dyn FnMut(PathBuf, &Path, &std::fs::Metadata) -> Result<(), Error>,
+) -> Result<(), Error> {
+    fn rec(
+        root: &Path,
+        dir: &Path,
+        visit: &mut dyn FnMut(PathBuf, &Path, &std::fs::Metadata) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let rd = std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?;
         for ent in rd {
             let ent = ent.map_err(|e| Error::io(dir, e))?;
             let path = ent.path();
             let meta = std::fs::symlink_metadata(&path).map_err(|e| Error::io(&path, e))?;
-            if meta.file_type().is_symlink() {
-                let target = std::fs::read_link(&path).map_err(|e| Error::io(&path, e))?;
+            if meta.is_dir() {
+                rec(root, &path, visit)?;
+            } else if meta.is_file() || meta.file_type().is_symlink() {
                 let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                out.insert(rel, symlink_sig(&target));
-            } else if meta.is_dir() {
-                rec(root, &path, out)?;
-            } else if !meta.is_file() {
-                return Err(Error::io(&path, std::io::Error::other("unsupported file type")));
+                visit(rel, &path, &meta)?;
             } else {
-                let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                out.insert(rel, format!("sha256:{}", sha256_hex(&bytes)));
+                return Err(Error::io(&path, std::io::Error::other("unsupported file type")));
             }
         }
         Ok(())
     }
+    rec(root, root, visit)
+}
+
+/// Owned (file and symlink) paths under `root`, relative to it.
+/// Directories are structural and excluded from the ownership set.
+fn walk_paths(root: &Path) -> Result<BTreeSet<PathBuf>, Error> {
+    let mut out = BTreeSet::new();
+    walk(root, &mut |rel, _, _| {
+        out.insert(rel);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// The ownership map: each path from [`walk_paths`] mapped to its
+/// content signature (`sha256:<hex>` / `symlink:<target>`).
+fn walk_entries(root: &Path) -> Result<BTreeMap<PathBuf, String>, Error> {
     let mut out = BTreeMap::new();
-    rec(root, root, &mut out)?;
+    walk(root, &mut |rel, path, meta| {
+        let sig = if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(path).map_err(|e| Error::io(path, e))?;
+            symlink_sig(&target)
+        } else {
+            format!("sha256:{}", sha256_file(path)?.0)
+        };
+        out.insert(rel, sig);
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -259,10 +278,11 @@ fn symlink_sig(target: &Path) -> String {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+fn sha256_file(path: &Path) -> Result<(String, u64), Error> {
+    let mut f = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
     let mut h = Sha256::new();
-    h.update(bytes);
-    hex::encode(h.finalize())
+    let n = std::io::copy(&mut f, &mut h).map_err(|e| Error::io(path, e))?;
+    Ok((hex::encode(h.finalize()), n))
 }
 
 /// Build a deterministic erofs image of `staging_dir` at `output` and
@@ -275,7 +295,16 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// deterministically itself; no compression is requested.
 pub fn build_erofs(staging_dir: &Path, output: &Path) -> Result<SliceManifest, Error> {
     let entries = walk_entries(staging_dir)?;
+    run_mkfs(staging_dir, output)?;
+    let (erofs_sha256, erofs_size) = sha256_file(output)?;
+    Ok(SliceManifest {
+        entries,
+        erofs_sha256,
+        erofs_size,
+    })
+}
 
+fn run_mkfs(staging_dir: &Path, output: &Path) -> Result<(), Error> {
     which_mkfs()?;
     // Overwrite any stale image so a partial previous run cannot leak
     // into the new one.
@@ -298,13 +327,7 @@ pub fn build_erofs(staging_dir: &Path, output: &Path) -> Result<SliceManifest, E
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         });
     }
-
-    let image = std::fs::read(output).map_err(|e| Error::io(output, e))?;
-    Ok(SliceManifest {
-        entries,
-        erofs_sha256: sha256_hex(&image),
-        erofs_size: image.len() as u64,
-    })
+    Ok(())
 }
 
 fn which_mkfs() -> Result<(), Error> {
@@ -351,6 +374,28 @@ mod tests {
         assert_eq!(m[Path::new("one")], "symlink-bytes:74ff");
         assert_eq!(m[Path::new("two")], "symlink-bytes:74fe");
         assert_eq!(m[Path::new("three")], "symlink:plain");
+    }
+
+    #[test]
+    fn streaming_hash_of_a_large_file_matches_its_bytes() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("big");
+        let bytes: Vec<u8> = (0..(1u32 << 20) + 17).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&p, &bytes).unwrap();
+        let (hex_sum, n) = sha256_file(&p).unwrap();
+        assert_eq!(hex_sum, hex::encode(Sha256::digest(&bytes)));
+        assert_eq!(n, bytes.len() as u64);
+    }
+
+    #[test]
+    fn walk_paths_matches_the_keys_of_walk_entries() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("usr/bin")).unwrap();
+        std::fs::write(t.path().join("usr/bin/a"), b"a").unwrap();
+        std::os::unix::fs::symlink("a", t.path().join("usr/bin/l")).unwrap();
+        let keys: BTreeSet<PathBuf> = walk_entries(t.path()).unwrap().into_keys().collect();
+        assert_eq!(walk_paths(t.path()).unwrap(), keys);
+        assert_eq!(keys.len(), 2);
     }
 
     #[test]
