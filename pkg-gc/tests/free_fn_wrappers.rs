@@ -9,6 +9,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::{manifest, regular};
+use pkg_gc::RemoveBlocker;
 use pkg_state::{PackageId, State};
 use tempfile::tempdir;
 
@@ -47,7 +48,10 @@ fn check_removable_free_fn_blocks_a_self_mapped_library() {
     // The test process maps `lib`, so removing the package that owns it must
     // surface a blocker -- the free wrapper cannot return Ok(()).
     let result = pkg_gc::check_removable(&state, &PackageId::new("holder", "lib"));
-    assert!(result.is_err(), "a self-mapped library must block removal");
+    assert!(
+        matches!(&result, Err(RemoveBlocker::RunningProcessHolds { mapped_path, .. }) if *mapped_path == lib),
+        "a self-mapped library must block removal, got {result:?}"
+    );
 }
 
 #[test]
@@ -67,8 +71,9 @@ fn needs_restart_free_fn_flags_a_self_mapped_library() {
     // The staged add touches a path the test process maps, so at least one
     // process needs restart -- the free wrapper cannot return an empty vec.
     let restart = pkg_gc::needs_restart(&txn);
+    let me = std::process::id() as i32;
     assert!(
-        !restart.is_empty(),
-        "a self-mapped staged path must need restart"
+        restart.iter().any(|r| r.pid == me && r.stale_mappings.contains(&lib)),
+        "a self-mapped staged path must need restart, got {restart:?}"
     );
 }
