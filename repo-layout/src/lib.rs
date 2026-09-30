@@ -530,16 +530,13 @@ pub fn tmp_path(path: &Path) -> PathBuf {
 /// Atomic write of `bytes` to `path`:
 ///
 /// 1. Ensure `path.parent()` exists (`create_dir_all`).
-/// 2. Write to `<path>.tmp.<pid>`, `fsync` the file.
+/// 2. Write to a fresh `<path>.tmp.<pid>.<n>` (`O_EXCL`), `fsync` it.
 /// 3. `rename(2)` the tmp file onto `path`. The rename is the
 ///    visibility commit point; readers either see the prior
 ///    bytes or the new bytes, never half-written state.
 ///
-/// The PID suffix matters in two scenarios: an operator running
-/// a maintenance tool against the same directory as a daemon
-/// publish, or two processes that happen to share the same
-/// target path. Single-process callers get the same safety for
-/// free; the cost is a slightly less predictable tmp filename.
+/// The pid and per-call counter keep concurrent writers to the same
+/// `path`, in one process or several, off each other's tmp file.
 ///
 /// On any failure mid-write, the tmp file is removed and the
 /// original `path` is left untouched.
@@ -564,11 +561,13 @@ pub fn atomic_write_streamed(
         )
     })?;
     std::fs::create_dir_all(parent)?;
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".tmp.{}", std::process::id()));
+    tmp.push(format!(".tmp.{}.{seq}", std::process::id()));
     let tmp = PathBuf::from(tmp);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let write_result = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
         write(&mut f)?;
         f.sync_all()?;
         drop(f);
@@ -1287,15 +1286,31 @@ mod tests {
         let target = tmp.path().join("nested/deep/file");
         atomic_write(&target, b"payload").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"payload");
-        // No tmp sibling lingers (neither the bare-suffix nor the
-        // pid-suffixed form atomic_write uses internally).
-        assert!(!tmp_path(&target).exists());
-        let pid_tmp = {
-            let mut s = target.as_os_str().to_owned();
-            s.push(format!(".tmp.{}", std::process::id()));
-            PathBuf::from(s)
-        };
-        assert!(!pid_tmp.exists());
+        let names: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["file"]);
+    }
+
+    #[test]
+    fn atomic_write_concurrent_same_destination_leaves_one_whole_payload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("shared");
+        let payloads: Vec<Vec<u8>> = (0..8u8).map(|i| vec![i; 256 * 1024]).collect();
+        std::thread::scope(|scope| {
+            for p in &payloads {
+                let target = &target;
+                scope.spawn(move || {
+                    for _ in 0..4 {
+                        atomic_write(target, p).unwrap();
+                    }
+                });
+            }
+        });
+        let got = std::fs::read(&target).unwrap();
+        assert!(payloads.contains(&got), "interleaved or truncated payload");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]
