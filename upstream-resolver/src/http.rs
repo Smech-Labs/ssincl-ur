@@ -149,6 +149,25 @@ fn guarded(
     }
 }
 
+const MAX_BODY_BYTES: u64 = 1 << 20;
+
+fn read_body(reader: impl std::io::Read) -> Result<String, HttpResponse> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    reader
+        .take(MAX_BODY_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| HttpResponse::err(400, format!("could not read request body: {e}")))?;
+    if buf.len() as u64 > MAX_BODY_BYTES {
+        return Err(HttpResponse::err(
+            413,
+            format!("request body exceeds {MAX_BODY_BYTES} bytes"),
+        ));
+    }
+    String::from_utf8(buf)
+        .map_err(|e| HttpResponse::err(400, format!("request body is not valid UTF-8: {e}")))
+}
+
 /// Serve the HTTP API on a Unix socket until the process is killed.
 /// The accept loop, worker pool, and per-request panic isolation live
 /// in the shared uds-http harness.
@@ -161,10 +180,10 @@ pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::i
             .iter()
             .find(|h| h.field.equiv("Authorization"))
             .map(|h| h.value.as_str().to_string());
-        let mut body = String::new();
-        let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
-
-        let resp = handle_request(&state, &method, &url, auth.as_deref(), &body);
+        let resp = match read_body(request.as_reader()) {
+            Ok(body) => handle_request(&state, &method, &url, auth.as_deref(), &body),
+            Err(resp) => resp,
+        };
         uds_http::HttpResponse::json(resp.status, resp.body.to_string())
     })
     .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -185,6 +204,20 @@ mod tests {
             cfg: Config::default(),
             verifier: verifier(),
         }
+    }
+
+    #[test]
+    fn read_body_caps_size_and_rejects_bad_utf8() {
+        let ok = read_body(std::io::Cursor::new(b"{}".to_vec())).ok().unwrap();
+        assert_eq!(ok, "{}");
+        let at_cap = vec![b' '; MAX_BODY_BYTES as usize];
+        assert!(read_body(std::io::Cursor::new(at_cap)).is_ok());
+        let big = vec![b' '; 2 << 20];
+        let e = read_body(std::io::Cursor::new(big)).err().unwrap();
+        assert_eq!(e.status, 413);
+        let e = read_body(std::io::Cursor::new(vec![0xff, 0xfe])).err().unwrap();
+        assert_eq!(e.status, 400);
+        assert!(e.body["error"].as_str().unwrap().contains("UTF-8"));
     }
 
     #[test]
