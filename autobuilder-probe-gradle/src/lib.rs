@@ -22,8 +22,6 @@ const GRADLE_MARKERS: &[&str] = &[
     "settings.gradle.kts",
 ];
 
-const BUILD_FILES: &[&str] = &["build.gradle", "build.gradle.kts"];
-
 // `installDist` comes from the `application` plugin, or from
 // `distribution` which `application` auto-applies. A plain java /
 // java-library project has neither, and the build phase will not catch
@@ -102,7 +100,7 @@ fn declares_application_plugin(text: &str) -> bool {
 }
 
 fn build_files_declare_application(dir: &Path) -> bool {
-    BUILD_FILES.iter().any(|f| {
+    GRADLE_MARKERS[..2].iter().any(|f| {
         fs::read_to_string(dir.join(f)).is_ok_and(|text| declares_application_plugin(&text))
     })
 }
