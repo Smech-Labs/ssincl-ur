@@ -180,6 +180,63 @@ impl Db {
 mod tests {
     use super::*;
 
+    fn rec<'a>(consumer: &'a str, target_id: &'a str) -> SeedRecord<'a> {
+        SeedRecord {
+            consumer,
+            provider: "nettle",
+            provider_nvr: "4.0-2",
+            soname: "libhogweed.so.6",
+            closure: "abi-rebuilds-base",
+            target_id,
+            release_bumped_to: Some(10),
+        }
+    }
+
+    #[test]
+    fn open_creates_missing_parents_and_persists_across_reopen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a/b/state.db");
+        Db::open(&path).unwrap().record(&rec("gnutls", "01AAA")).unwrap();
+        let db = Db::open(&path).unwrap();
+        assert!(db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds-base").unwrap());
+        assert_eq!(db.latest_seed("gnutls", "abi-rebuilds-base").unwrap().unwrap().0, "01AAA");
+    }
+
+    #[test]
+    fn open_under_a_file_parent_fails_on_the_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("plain");
+        std::fs::write(&file, "x").unwrap();
+        let e = Db::open(&file.join("state.db")).err().unwrap();
+        assert!(e.starts_with("create ") && e.contains("plain"), "{e}");
+    }
+
+    #[test]
+    fn open_of_a_directory_path_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = Db::open(tmp.path()).err().unwrap();
+        assert!(e.contains(&tmp.path().display().to_string()), "{e}");
+    }
+
+    #[test]
+    fn open_of_a_non_database_file_fails_on_the_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.db");
+        std::fs::write(&path, vec![b'x'; 4096]).unwrap();
+        let e = Db::open(&path).err().unwrap();
+        assert!(e.starts_with("inspect schema:"), "{e}");
+    }
+
+    #[test]
+    fn latest_seed_skips_piggybacked_rows_without_a_target() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(db.latest_seed("gnutls", "abi-rebuilds-base").unwrap(), None);
+        db.record(&SeedRecord { provider_nvr: "4.0-3", ..rec("gnutls", "") }).unwrap();
+        assert_eq!(db.latest_seed("gnutls", "abi-rebuilds-base").unwrap(), None);
+        db.record(&rec("gnutls", "01AAA")).unwrap();
+        assert_eq!(db.latest_seed("gnutls", "abi-rebuilds-base").unwrap().unwrap().0, "01AAA");
+    }
+
     #[test]
     fn record_then_dedups_on_signature() {
         let db = Db::open_in_memory().unwrap();
