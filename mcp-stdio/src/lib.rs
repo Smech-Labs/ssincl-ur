@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 
 use serde_json::{Value, json};
 
@@ -40,27 +40,73 @@ pub fn error_response(id: Option<&Value>, code: i64, message: &str) -> String {
     .to_string()
 }
 
+pub(crate) const MAX_LINE: u64 = 16 << 20;
+
+pub(crate) enum Line {
+    Eof,
+    TooLong,
+    Data,
+}
+
+/// Read the next non-blank line into `buf`, trimmed. A line longer
+/// than [`MAX_LINE`] is discarded up to its newline.
+pub(crate) fn read_json_line<R: BufRead>(
+    input: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Line> {
+    loop {
+        buf.clear();
+        let n = (&mut *input).take(MAX_LINE + 1).read_until(b'\n', buf)?;
+        if n == 0 {
+            return Ok(Line::Eof);
+        }
+        if buf.last() != Some(&b'\n') && n as u64 > MAX_LINE {
+            skip_line(input)?;
+            return Ok(Line::TooLong);
+        }
+        let end = buf.len() - buf.iter().rev().take_while(|b| b.is_ascii_whitespace()).count();
+        buf.truncate(end);
+        let start = buf.iter().take_while(|b| b.is_ascii_whitespace()).count();
+        buf.drain(..start);
+        if !buf.is_empty() {
+            return Ok(Line::Data);
+        }
+    }
+}
+
+fn skip_line<R: BufRead>(input: &mut R) -> std::io::Result<()> {
+    loop {
+        let avail = input.fill_buf()?;
+        if avail.is_empty() {
+            return Ok(());
+        }
+        if let Some(i) = avail.iter().position(|&b| b == b'\n') {
+            input.consume(i + 1);
+            return Ok(());
+        }
+        let len = avail.len();
+        input.consume(len);
+    }
+}
+
 /// Read lines from `input`, parse each as a [`Request`], hand it to
 /// `handle`, write the returned response line (if any) to `output`.
-/// Malformed JSON becomes a [`PARSE_ERROR`] envelope with null id;
-/// the loop does not exit on bad input. Blank lines are skipped.
-/// Returns `Ok(())` at EOF.
+/// Malformed JSON, invalid UTF-8 and lines over 16 MiB become a
+/// [`PARSE_ERROR`] envelope with null id; the loop does not exit on
+/// bad input. Blank lines are skipped. Returns `Ok(())` at EOF.
 pub fn serve<R: BufRead, W: Write>(
     mut input: R,
     mut output: W,
     mut handle: impl FnMut(Request) -> Option<String>,
 ) -> std::io::Result<()> {
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
-        line.clear();
-        if input.read_line(&mut line)? == 0 {
-            return Ok(());
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let resp = match serde_json::from_str::<Value>(trimmed) {
+        let parsed = match read_json_line(&mut input, &mut line)? {
+            Line::Eof => return Ok(()),
+            Line::TooLong => Err(format!("line exceeds {MAX_LINE} bytes")),
+            Line::Data => serde_json::from_slice::<Value>(&line).map_err(|e| e.to_string()),
+        };
+        let resp = match parsed {
             Ok(v) => handle(Request {
                 method: v
                     .get("method")
@@ -206,6 +252,62 @@ mod tests {
         let v: Value = serde_json::from_str(lines[2]).unwrap();
         assert_eq!(v["id"], 2);
         assert_eq!(v["result"]["echo"], "ping");
+    }
+
+    #[test]
+    fn invalid_utf8_line_is_a_parse_error_and_loop_continues() {
+        let mut out = Vec::new();
+        let input = b"\xff\xfe\n{\"id\":3,\"method\":\"ping\"}\n";
+        serve(&input[..], &mut out, echo_id).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let v: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(v["id"], Value::Null);
+        assert_eq!(v["error"]["code"], PARSE_ERROR);
+        let v: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(v["id"], 3);
+    }
+
+    #[test]
+    fn overlong_line_is_a_parse_error_and_skipped_to_newline() {
+        let mut input = vec![b'a'; MAX_LINE as usize + 2];
+        input.extend_from_slice(b"bbb\n{\"id\":4,\"method\":\"ping\"}\n");
+        let mut out = Vec::new();
+        serve(&input[..], &mut out, echo_id).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let v: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(v["error"]["code"], PARSE_ERROR);
+        assert!(v["error"]["message"].as_str().unwrap().contains("exceeds"));
+        let v: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(v["id"], 4);
+    }
+
+    #[test]
+    fn line_of_exactly_max_len_is_read_whole() {
+        let mut input = b"{\"id\":5,\"method\":\"".to_vec();
+        let pad = MAX_LINE as usize - input.len() - 2;
+        input.extend(std::iter::repeat_n(b'm', pad));
+        input.extend_from_slice(b"\"}\n");
+        let mut seen = 0;
+        let mut out = Vec::new();
+        serve(&input[..], &mut out, |req| {
+            seen = req.method.len();
+            None
+        })
+        .unwrap();
+        assert!(out.is_empty());
+        assert_eq!(seen, pad);
+    }
+
+    #[test]
+    fn overlong_final_line_without_newline_ends_at_eof() {
+        let input = vec![b'a'; MAX_LINE as usize + 5];
+        let mut out = Vec::new();
+        serve(&input[..], &mut out, |_| panic!("handler must not run")).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
     }
 
     #[test]

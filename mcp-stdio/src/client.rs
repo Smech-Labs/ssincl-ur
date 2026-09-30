@@ -100,42 +100,41 @@ impl<R: BufRead, W: Write> Client<R, W> {
             "method": method,
             "params": params,
         }))?;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if self.reader.read_line(&mut line)? == 0 {
-                return Err(ClientError::Eof);
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let v: Value = serde_json::from_str(trimmed).map_err(|source| ClientError::Parse {
-                line: trimmed.to_string(),
-                source,
-            })?;
-            if v.get("id") != Some(&json!(id)) {
+        let mut line = Vec::new();
+        match crate::read_json_line(&mut self.reader, &mut line)? {
+            crate::Line::Eof => return Err(ClientError::Eof),
+            crate::Line::TooLong => {
                 return Err(ClientError::Protocol {
-                    message: format!(
-                        "response id {:?} does not match request id {id}",
-                        v.get("id")
-                    ),
+                    message: format!("response line exceeds {} bytes", crate::MAX_LINE),
                 });
             }
-            if let Some(err) = v.get("error") {
-                return Err(ClientError::Rpc {
-                    code: err.get("code").and_then(Value::as_i64).unwrap_or(0),
-                    message: err
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                });
-            }
-            return v.get("result").cloned().ok_or(ClientError::Protocol {
-                message: "response carries neither result nor error".to_string(),
+            crate::Line::Data => {}
+        }
+        let v: Value = serde_json::from_slice(&line).map_err(|source| ClientError::Parse {
+            line: String::from_utf8_lossy(&line).into_owned(),
+            source,
+        })?;
+        if v.get("id") != Some(&json!(id)) {
+            return Err(ClientError::Protocol {
+                message: format!(
+                    "response id {:?} does not match request id {id}",
+                    v.get("id")
+                ),
             });
         }
+        if let Some(err) = v.get("error") {
+            return Err(ClientError::Rpc {
+                code: err.get("code").and_then(Value::as_i64).unwrap_or(0),
+                message: err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+        v.get("result").cloned().ok_or(ClientError::Protocol {
+            message: "response carries neither result nor error".to_string(),
+        })
     }
 
     /// Perform the MCP initialize handshake: an `initialize` request
@@ -349,6 +348,25 @@ mod tests {
         let mut c = Client::new(&b"}}garbage\n"[..], Vec::new());
         match c.request("ping", json!({})).unwrap_err() {
             ClientError::Parse { line, .. } => assert_eq!(line, "}}garbage"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_response_line_is_a_parse_error() {
+        let mut c = Client::new(&b"\xff\xfe\n"[..], Vec::new());
+        match c.request("ping", json!({})).unwrap_err() {
+            ClientError::Parse { line, .. } => assert_eq!(line, "\u{fffd}\u{fffd}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn overlong_response_line_is_a_protocol_error() {
+        let input = vec![b'a'; crate::MAX_LINE as usize + 2];
+        let mut c = Client::new(&input[..], Vec::new());
+        match c.request("ping", json!({})).unwrap_err() {
+            ClientError::Protocol { message } => assert!(message.contains("exceeds"), "{message}"),
             other => panic!("{other:?}"),
         }
     }
