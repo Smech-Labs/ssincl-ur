@@ -94,6 +94,20 @@ impl StubIndex {
         ));
         self
     }
+
+    pub fn insert_caps(
+        &mut self,
+        pkg: &str,
+        recipe: &str,
+        requires: &[AbiCap],
+    ) -> &mut Self {
+        self.packages.push((
+            PackageName::from(pkg),
+            RecipeName::from(recipe),
+            requires.to_vec(),
+        ));
+        self
+    }
 }
 
 impl ReverseDepIndex for StubIndex {
