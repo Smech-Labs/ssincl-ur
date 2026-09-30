@@ -52,10 +52,16 @@ opened, so everything else is a block the target has already moved past:
 a later attempt passed, the target was re-filed, retried, promoted or
 abandoned, or a newer failure superseded it.
 
+Nor does a block in a closure that went terminal: abandoning or
+completing a closure leaves its targets where they were, so a blocked
+member of an abandoned closure stays `blocked` for good.
+
 Such a block carries no question any more. Once per runner tick designer
 withdraws every open target-level block that is not its target's current
-`blocked_on` (`state = withdrawn`, `resolved_by = designer`, the
-resolution naming the target's state or the superseding block). The
+`blocked_on`, or whose closure is `abandoned` or `completed`
+(`state = withdrawn`, `resolved_by = designer`, the resolution naming the
+closure state, the target's state or the superseding block). A paused
+closure keeps its blocks. The
 open-block set is then exactly the targets that are stuck, which is what
 any picker -- a human reading `#/designer` or the supervisor below --
 should see. Closure-level blocks (no `target_id`) are not touched.
