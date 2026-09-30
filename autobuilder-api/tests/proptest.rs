@@ -3,7 +3,7 @@
 //! out (Job, Run, JobEvent, LogEvent) plus the DTOs they nest.
 
 use autobuilder_api::{
-    ArtifactRef, BuildMode, Job, JobEvent, JobFailureKind, JobKind, JobState, LogEvent, LogStream, Run,
+    ArtifactRef, BuildMode, CheckCounts, Job, JobEvent, JobFailureKind, JobKind, JobState, LogEvent, LogStream, Run,
     RunSummary, Scope, Trigger,
 };
 use proptest::prelude::*;
@@ -77,6 +77,23 @@ fn arb_artifact() -> impl Strategy<Value = ArtifactRef> {
         })
 }
 
+fn arb_check_counts() -> impl Strategy<Value = CheckCounts> {
+    (
+        (any::<u32>(), any::<u32>(), any::<u32>(), any::<u32>(), any::<u32>()),
+        any::<String>(),
+        proptest::collection::btree_map(any::<String>(), any::<i64>(), 0..4),
+    )
+        .prop_map(|((passed, failed, skipped, errored, xfailed), status, extra)| CheckCounts {
+            passed,
+            failed,
+            skipped,
+            errored,
+            xfailed,
+            status,
+            extra,
+        })
+}
+
 fn arb_job() -> impl Strategy<Value = Job> {
     let ident =
         (any::<String>(), any::<String>(), any::<String>(), arb_job_kind(), arb_job_state());
@@ -91,12 +108,13 @@ fn arb_job() -> impl Strategy<Value = Job> {
         proptest::option::of(arb_failure_kind()),
         any::<String>(),
         any::<u64>(),
+        proptest::option::of(arb_check_counts()),
     );
     (ident, timing, tail).prop_map(
         |(
             (id, run_id, recipe, kind, state),
             (started_at, finished_at, duration_s, artifacts),
-            (log_path, failure_kind, version, release),
+            (log_path, failure_kind, version, release, check),
         )| Job {
             id: id.into(),
             run_id: run_id.into(),
@@ -111,7 +129,7 @@ fn arb_job() -> impl Strategy<Value = Job> {
             failure_kind,
             version,
             release,
-            check: None,
+            check,
         },
     )
 }
