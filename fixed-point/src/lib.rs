@@ -769,4 +769,32 @@ mod tests {
             assert_eq!(by_compare.matched == 1, delta(&first, &witness).is_empty());
         }
     }
+
+    fn arb_manifest() -> impl proptest::strategy::Strategy<Value = Manifest> {
+        use proptest::prelude::*;
+        let entry = (0..3usize, 0..4usize, 0..2usize).prop_map(|(p, kind, v)| {
+            let path = ["/a", "/b", "/c"][p];
+            let val = ["x", "y"][v];
+            match kind {
+                0 | 1 => regular(path, val),
+                2 => symlink(path, val),
+                _ => directory(path),
+            }
+        });
+        (0..2usize, proptest::collection::vec(entry, 0..4))
+            .prop_map(|(pay, files)| manifest("a", ["p", "q"][pay], files))
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn fingerprint_agrees_with_compare_on_generated_pairs(
+            first in arb_manifest(),
+            witness in arb_manifest(),
+        ) {
+            let by_compare = compare(std::slice::from_ref(&first), std::slice::from_ref(&witness));
+            let by_fingerprint = Fingerprint::of(&first) == Fingerprint::of(&witness);
+            proptest::prop_assert_eq!(by_compare.matched == 1, by_fingerprint);
+            proptest::prop_assert_eq!(by_fingerprint, delta(&first, &witness).is_empty());
+        }
+    }
 }
