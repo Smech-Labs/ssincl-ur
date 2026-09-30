@@ -2320,3 +2320,64 @@ mod tests {
         assert_eq!(get("PKG_CONFIG_SYSROOT_DIR"), None);
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+    use tempfile::TempDir;
+
+    fn manifest_text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            ".{0,200}",
+            (
+                "[a-z][a-z0-9_-]{0,12}",
+                "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}([-+][a-z0-9.-]{0,8})?",
+                prop::collection::vec("\\[\\[bin\\]\\]\nname = \"[a-z]{1,6}\"\n|\\[lib\\]\n|build = \"build.rs\"\n|.{0,30}\n", 0..4),
+            )
+                .prop_map(|(n, v, extra)| format!(
+                    "[package]\nname = \"{n}\"\nversion = \"{v}\"\n{}",
+                    extra.concat()
+                )),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn arbitrary_manifests_and_layouts_never_panic(
+            text in manifest_text(),
+            files in prop::collection::vec(
+                "src/(lib\\.rs|main\\.rs|bin/[a-z]{1,4}(\\.rs|/main\\.rs|/x|\\.txt))|build\\.rs",
+                0..5,
+            ),
+            crate_type in prop::option::of(prop_oneof![
+                Just(RustCrateType::Lib),
+                Just(RustCrateType::Bin),
+                Just(RustCrateType::Cdylib),
+            ]),
+        ) {
+            let td = TempDir::new().unwrap();
+            fs::write(td.path().join("Cargo.toml"), &text).unwrap();
+            for f in &files {
+                let p = td.path().join(f);
+                if let Some(parent) = p.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&p, "fn main() {}\n");
+            }
+            let staging = TempDir::new().unwrap();
+            let env = BuildEnv {
+                arch: "x86_64".to_string(),
+                staging: staging.path().to_path_buf(),
+                rust_crate_type: crate_type,
+                ..Default::default()
+            };
+            let _ = RustcrateProbe.applies(td.path());
+            let plan = RustcrateProbe.build_plan(td.path(), &env);
+            prop_assert!(plan.phases.iter().any(|p| matches!(p, Phase::Build(_))));
+            let _ = RustcrateProbe.check_command(td.path(), &env);
+        }
+    }
+}

@@ -15,4 +15,5 @@ autobuilder-crate = { path = "../autobuilder-crate" }
 pkg-build = { path = "../pkg-build" }
 
 [dev-dependencies]
+proptest = "1"
 tempfile = { workspace = true }
