@@ -202,19 +202,8 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
                 .map_err(Error::from_pkg_install)?
         };
 
-        // Nothing observes an offline tree until finalize returns, so one
-        // sync after promotion is as durable as a flush per extracted file.
-        let opts = pkg_install::ApplyOptions {
-            skip_triggers: !self.is_online(),
-            sync: if self.is_online() {
-                pkg_install::SyncPolicy::PerFile
-            } else {
-                pkg_install::SyncPolicy::Once
-            },
-            ..Default::default()
-        };
         let tx = engine
-            .apply_with(plan, opts)
+            .apply_with(plan, apply_options_for(&self.target_root))
             .map_err(Error::from_pkg_install)?;
 
         Ok(CompositionOutput {
@@ -223,6 +212,21 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
                 results: tx.triggers_run,
             },
         })
+    }
+}
+
+// Nothing observes an offline tree until finalize returns, so one sync after
+// promotion is as durable as a flush per extracted file.
+pub(crate) fn apply_options_for(target_root: &Path) -> pkg_install::ApplyOptions {
+    let online = target_root == Path::new("/");
+    pkg_install::ApplyOptions {
+        skip_triggers: !online,
+        sync: if online {
+            pkg_install::SyncPolicy::PerFile
+        } else {
+            pkg_install::SyncPolicy::Once
+        },
+        ..Default::default()
     }
 }
 
@@ -264,6 +268,22 @@ mod tests {
             chosen,
             PathBuf::from("/tmp/some-buildroot/.compose-fhs-no-proc-scan-sentinel")
         );
+    }
+
+    #[test]
+    fn online_apply_options_run_triggers_and_sync_per_file() {
+        let opts = apply_options_for(Path::new("/"));
+        assert!(!opts.skip_triggers);
+        assert_eq!(opts.sync, pkg_install::SyncPolicy::PerFile);
+        assert!(!opts.force);
+    }
+
+    #[test]
+    fn buildroot_apply_options_skip_triggers_and_sync_once() {
+        let opts = apply_options_for(Path::new("/tmp/some-buildroot"));
+        assert!(opts.skip_triggers);
+        assert_eq!(opts.sync, pkg_install::SyncPolicy::Once);
+        assert!(!opts.force);
     }
 
     #[test]
