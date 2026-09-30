@@ -13,3 +13,4 @@ serde_json = "1"
 uds-http = { path = "../uds-http" }
 
 [dev-dependencies]
+proptest = "1"

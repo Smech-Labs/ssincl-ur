@@ -355,6 +355,54 @@ mod tests {
         assert_eq!(query(&json!({ "limit": {} }), &["limit"]), "");
     }
 
+    fn dec(s: &str) -> Vec<u8> {
+        let b = s.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' {
+                out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn only_unreserved(e: &str) -> bool {
+        e.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~%".contains(&b))
+    }
+
+    #[test]
+    fn enc_escapes_every_delimiter_and_each_utf8_byte() {
+        assert_eq!(enc(""), "");
+        assert_eq!(enc("%2F"), "%252F");
+        assert_eq!(enc("\r\n"), "%0D%0A");
+        assert_eq!(enc("\0"), "%00");
+        assert_eq!(enc("?#&=/+ "), "%3F%23%26%3D%2F%2B%20");
+        assert_eq!(enc("\u{e9}"), "%C3%A9");
+        assert_eq!(enc("a-Z_0.9~"), "a-Z_0.9~");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn enc_output_is_unreserved_and_round_trips(s in ".*") {
+            let e = enc(&s);
+            proptest::prop_assert!(only_unreserved(&e), "{}", e);
+            proptest::prop_assert_eq!(dec(&e), s.as_bytes());
+        }
+
+        #[test]
+        fn query_values_are_encoded(v in ".+") {
+            let q = query(&json!({ "k": v }), &["k"]);
+            let rest = q.strip_prefix("?k=").unwrap();
+            proptest::prop_assert!(only_unreserved(rest), "{}", q);
+            proptest::prop_assert_eq!(dec(rest), v.as_bytes());
+        }
+    }
+
     #[test]
     fn a_missing_required_argument_is_reported_by_name() {
         match req(&json!({}), "id") {

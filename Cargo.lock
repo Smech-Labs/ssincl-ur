@@ -2399,6 +2399,7 @@ name = "mcp-api-client"
 version = "0.0.0"
 dependencies = [
  "mcp-stdio",
+ "proptest",
  "serde_json",
  "uds-http",
 ]
