@@ -298,10 +298,12 @@ fn collect_files(
         std::fs::read_dir(dir)?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
     children.sort();
     for child in children {
-        let name = child.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        if name.is_empty() {
-            continue;
-        }
+        let Some(name) = child.file_name().and_then(|n| n.to_str()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: file name is not UTF-8", child.display()),
+            ));
+        };
         let arc = format!("{prefix}/{name}");
         let meta = std::fs::symlink_metadata(&child)?;
         if keep_metadata && meta.file_type().is_symlink() {
@@ -322,6 +324,11 @@ fn collect_files(
                     src: child.clone(),
                     exec: keep_metadata && is_executable(&child),
                 },
+            ));
+        } else if keep_metadata {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: not a file, directory or symlink", child.display()),
             ));
         }
     }
@@ -581,6 +588,29 @@ mod tests {
             add(d.path());
             assert_eq!(create(d.path()).unwrap_err().kind(), io::ErrorKind::InvalidInput);
         }
+    }
+
+    #[test]
+    fn a_non_utf8_name_is_an_error_not_a_silent_skip() {
+        use std::os::unix::ffi::OsStrExt;
+        for dir in ["source", "patches"] {
+            let d = tempfile::tempdir().unwrap();
+            with_intree(d.path(), "all:\n");
+            std::fs::create_dir_all(d.path().join(dir)).unwrap();
+            let name = std::ffi::OsStr::from_bytes(b"bad\xff");
+            std::fs::write(d.path().join(dir).join(name), b"x").unwrap();
+            assert_eq!(create(d.path()).unwrap_err().kind(), io::ErrorKind::InvalidData, "{dir}");
+        }
+    }
+
+    #[test]
+    fn a_fifo_in_an_intree_source_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        with_intree(d.path(), "all:\n");
+        let fifo = d.path().join("source/pipe");
+        let st = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(st.success());
+        assert_eq!(create(d.path()).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
