@@ -329,7 +329,7 @@ impl Reconciler {
                 }
             }
             let cap_wire = d.cap.wire();
-            db.record(&SeedRecord {
+            if let Err(e) = db.record(&SeedRecord {
                 consumer: &d.recipe,
                 provider,
                 provider_nvr,
@@ -337,7 +337,9 @@ impl Reconciler {
                 closure: &layer.closure,
                 target_id: receipt.as_ref().map(|r| r.target_id.as_str()).unwrap_or(""),
                 release_bumped_to: receipt.as_ref().and_then(|r| r.release_bumped_to),
-            })?;
+            }) {
+                summary.notes.push(format!("seeded {} but could not record it: {e}", d.recipe));
+            }
         }
         Ok(summary)
     }
@@ -983,6 +985,38 @@ mod tests {
         assert!(e.contains("journal locked"), "{e}");
         assert!(seeder.redos.borrow().is_empty());
         assert!(!db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds").unwrap());
+    }
+
+    #[test]
+    fn a_record_failure_after_a_redo_is_noted_and_the_pass_continues() {
+        let (_dirs, recon) = perl_fixture();
+        let yapp = recon.layers[1].registry_root.join("recipes/perl-Yapp-Two");
+        std::fs::create_dir_all(&yapp).unwrap();
+        std::fs::write(
+            yapp.join("recipe.toml"),
+            "[recipe]\nname = \"perl-Yapp-Two\"\nversion = \"1.0\"\nrelease = 1\n",
+        )
+        .unwrap();
+        let reg = recon.layers[1].registry_root.join("registry.toml");
+        let text = std::fs::read_to_string(&reg).unwrap();
+        std::fs::write(&reg, format!("{text}[[recipe]]\npath = \"recipes/perl-Yapp-Two\"\n")).unwrap();
+        let src = recon.layers[1].repo.join("pkgs/perl-Parse-Yapp/data/1.21/2/noarch/pkg-meta");
+        let meta = std::fs::read_to_string(&src).unwrap();
+        let meta = meta.replace("perl-Parse-Yapp", "perl-Yapp-Two").replace("1.21", "1.0");
+        let meta = meta.replace("release = 2", "release = 1");
+        let dst = recon.layers[1].repo.join("pkgs/perl-Yapp-Two/data/1.0/1/noarch");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("pkg-meta"), meta).unwrap();
+
+        let db = Db::open_in_memory().unwrap();
+        db.fail_writes();
+        let seeder = StubSeeder::new();
+        let s = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!(s.stale, 2, "{:?}", s.notes);
+        assert_eq!(s.seeded, 2, "the second consumer is still seeded");
+        assert_eq!(*seeder.redos.borrow(), vec!["perl-Parse-Yapp", "perl-Yapp-Two"]);
+        let unrecorded = s.notes.iter().filter(|n| n.contains("could not record")).count();
+        assert_eq!(unrecorded, 2, "{:?}", s.notes);
     }
 
     #[test]

@@ -148,6 +148,11 @@ impl Db {
             .unwrap();
     }
 
+    #[cfg(test)]
+    pub fn fail_writes(&self) {
+        self.conn.execute_batch("PRAGMA query_only = ON").unwrap();
+    }
+
     /// Record a seeded rebuild. Idempotent on the (consumer, provider,
     /// provider-nvr, closure) key -- a duplicate signature is ignored.
     pub fn record(&self, rec: &SeedRecord<'_>) -> Result<(), String> {
