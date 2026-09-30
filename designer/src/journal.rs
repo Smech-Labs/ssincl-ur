@@ -1273,26 +1273,32 @@ impl Journal {
     }
 
     /// Withdraw every open target-level block that no longer holds its
-    /// target: the target is not `blocked`, or its `blocked_on` names a
-    /// newer block. Only `open_block` sets `blocked`, so these are blocks
-    /// the target moved past -- a later pass, a re-file, a retry, a
-    /// promotion, an abandon. Leaving them open buried the live failures
-    /// (docs/design/block-resolution.md "Queue hygiene"). Returns the
-    /// number withdrawn.
+    /// target: the target is not `blocked`, its `blocked_on` names a
+    /// newer block, or its closure is abandoned or completed. Only
+    /// `open_block` sets `blocked`, so these are blocks the target moved
+    /// past -- a later pass, a re-file, a retry, a promotion, an abandon
+    /// -- or that nobody will work because the closure is gone. Leaving
+    /// them open buried the live failures (docs/design/block-resolution.md
+    /// "Queue hygiene"). Returns the number withdrawn.
     pub fn withdraw_stale_blocks(&self) -> Result<usize, Error> {
         let n = self.conn.execute(
             "UPDATE blocks SET state = 'withdrawn', resolved_at = ?1, \
                                resolved_by = 'designer', \
                                resolution = 'withdrawn: ' || COALESCE( \
-                                   (SELECT CASE WHEN t.state = 'blocked' \
-                                                THEN 'superseded by block ' || t.blocked_on \
-                                                ELSE 'target ' || t.state END \
-                                    FROM targets t WHERE t.id = blocks.target_id), \
+                                   (SELECT CASE \
+                                        WHEN c.state IN ('abandoned', 'completed') \
+                                            THEN 'closure ' || c.state \
+                                        WHEN t.state = 'blocked' \
+                                            THEN 'superseded by block ' || t.blocked_on \
+                                        ELSE 'target ' || t.state END \
+                                    FROM targets t JOIN closures c ON c.id = t.closure_id \
+                                    WHERE t.id = blocks.target_id), \
                                    'target missing') \
              WHERE state = 'open' AND target_id IS NOT NULL \
-               AND NOT EXISTS (SELECT 1 FROM targets t \
+               AND NOT EXISTS (SELECT 1 FROM targets t JOIN closures c ON c.id = t.closure_id \
                                WHERE t.id = blocks.target_id \
-                                 AND t.state = 'blocked' AND t.blocked_on = blocks.id)",
+                                 AND t.state = 'blocked' AND t.blocked_on = blocks.id \
+                                 AND c.state NOT IN ('abandoned', 'completed'))",
             params![now_rfc3339()],
         )?;
         Ok(n)
@@ -4005,6 +4011,23 @@ mod tests {
         );
         assert_eq!(get(&passed).resolution.as_deref(), Some("withdrawn: target pending"));
         assert_eq!(j.withdraw_stale_blocks().unwrap(), 0);
+    }
+
+    #[test]
+    fn withdraw_stale_blocks_clears_terminal_closures_and_spares_paused_ones() {
+        let j = open();
+        let gone = seed_closure(&j);
+        let t = seed_target(&j, &gone, "t");
+        let b = j.open_block(&failure(Some(&t), None)).unwrap();
+        j.set_closure_state("gnome", ClosureState::Paused, &[ClosureState::Active], None)
+            .unwrap();
+        assert_eq!(j.withdraw_stale_blocks().unwrap(), 0, "paused keeps its blocks");
+        j.set_closure_state("gnome", ClosureState::Abandoned, &[ClosureState::Paused], None)
+            .unwrap();
+        assert_eq!(j.withdraw_stale_blocks().unwrap(), 1);
+        let got = j.get_block(&b).unwrap().unwrap();
+        assert_eq!(got.state, BlockState::Withdrawn);
+        assert_eq!(got.resolution.as_deref(), Some("withdrawn: closure abandoned"));
     }
 
     #[test]
