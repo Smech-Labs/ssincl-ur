@@ -103,10 +103,11 @@ impl Repo {
 
     /// A registry-root-relative path, as a repository-root-relative one.
     fn repo_rel(&self, rel: &Path) -> Result<PathBuf, Error> {
-        if rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
+        if rel.as_os_str().is_empty()
+            || rel.is_absolute()
+            || rel.components().any(|c| {
+                matches!(c, Component::ParentDir | Component::RootDir | Component::CurDir)
+            })
         {
             return Err(Error::PathEscapes(rel.to_path_buf()));
         }
@@ -117,6 +118,14 @@ impl Repo {
         rels.iter()
             .map(|r| Ok(path_str(&self.repo_rel(r)?)))
             .collect()
+    }
+
+    /// An empty pathspec means the whole tree to git, never "nothing".
+    fn member_rels(&self, rels: &[&Path]) -> Result<Vec<String>, Error> {
+        if rels.is_empty() {
+            return Err(Error::NoPaths);
+        }
+        self.repo_rels(rels)
     }
 
     pub fn head(&self) -> Result<Head, Error> {
@@ -175,7 +184,7 @@ impl Repo {
             "--untracked-files=all".to_string(),
             "--".to_string(),
         ];
-        args.extend(self.repo_rels(paths)?);
+        args.extend(self.member_rels(paths)?);
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let run = self.git.run(&argv, &[], None)?;
 
@@ -210,7 +219,7 @@ impl Repo {
         let (an, ae) = author.sanitized("author")?;
         let (cn, ce) = committer.sanitized("committer")?;
         let message = msg.render()?;
-        let paths = self.repo_rels(add)?;
+        let paths = self.member_rels(add)?;
 
         let index = ScratchIndex::new(&self.git_dir)?;
         let env = [index.env()];
@@ -287,7 +296,7 @@ impl Repo {
     /// staged, so it cannot discard their work.
     fn sync_index(&self, sha: &Sha, paths: &[&Path]) -> Result<(), Error> {
         let mut args = vec!["reset".to_string(), "-q".to_string(), sha.as_str().to_string(), "--".to_string()];
-        args.extend(self.repo_rels(paths)?);
+        args.extend(self.member_rels(paths)?);
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         self.git.run(&argv, &[], None)?;
         Ok(())
@@ -300,6 +309,7 @@ impl Repo {
     /// cannot restore untracked content a promotion overwrote, so
     /// file-level undo belongs to the caller's own rollback record.
     pub fn undo_ref(&self, from: &Sha, back_to: &Head, paths: &[&Path]) -> Result<(), Error> {
+        self.member_rels(paths)?;
         let run = self.git.try_run(
             &["update-ref", &back_to.ref_name(), back_to.sha.as_str(), from.as_str()],
             &[],
@@ -360,6 +370,7 @@ impl Repo {
     /// a file, a mode that did not survive. Whatever the cause, the
     /// promotion is refused before its journal transaction commits.
     pub fn verify_tree(&self, sha: &Sha, rels: &[&Path]) -> Result<(), Error> {
+        self.member_rels(rels)?;
         let on_disk = self.snapshot(rels)?;
         let mut args = vec![
             "ls-tree".to_string(),

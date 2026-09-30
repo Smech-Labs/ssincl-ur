@@ -612,3 +612,26 @@ fn a_stale_branch_lock_is_reported_as_git_says_not_as_a_moved_branch() {
     assert!(err.to_string().contains("main.lock"), "{err}");
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), head.sha.to_string());
 }
+
+#[test]
+fn an_empty_or_dot_path_list_never_stands_for_the_whole_tree() {
+    let (_tmp, root) = fixture();
+    add_unrelated_wip(&root);
+    let staged_before = git(&root, &["diff", "--cached", "--name-only"]);
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let head = repo.head().unwrap();
+
+    assert!(repo.preflight(&[], &[]).is_err());
+    for paths in [&[][..], &[Path::new(".")][..], &[Path::new("")][..]] {
+        let err = repo
+            .commit(paths, &msg("everything"), &approver(), &service(), &when(), &head)
+            .unwrap_err();
+        assert!(
+            matches!(err, registry_git::Error::NoPaths | registry_git::Error::PathEscapes(_)),
+            "{err}"
+        );
+    }
+    assert!(repo.undo_ref(&head.sha, &head, &[]).is_err());
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), head.sha.to_string());
+    assert_eq!(git(&root, &["diff", "--cached", "--name-only"]), staged_before);
+}

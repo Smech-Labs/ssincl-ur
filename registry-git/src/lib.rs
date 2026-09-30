@@ -206,6 +206,9 @@ pub enum Error {
     #[error("timestamp {0:?} is not usable as a git date")]
     BadTimestamp(String),
 
+    #[error("no paths given; an empty pathspec would cover the whole repository")]
+    NoPaths,
+
     #[error("path {0} is not inside the registry root")]
     PathEscapes(PathBuf),
 }
