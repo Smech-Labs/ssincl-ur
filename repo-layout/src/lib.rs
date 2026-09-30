@@ -1115,6 +1115,50 @@ mod tests {
         assert_eq!(decode_subpkg_path("a\\x5cb").unwrap(), "a\\b");
     }
 
+    fn all_strings(alphabet: &[char], max_len: usize) -> Vec<String> {
+        let mut out = vec![String::new()];
+        let mut frontier = vec![String::new()];
+        for _ in 0..max_len {
+            frontier = frontier
+                .iter()
+                .flat_map(|s| alphabet.iter().map(move |c| format!("{s}{c}")))
+                .collect();
+            out.extend(frontier.iter().cloned());
+        }
+        out
+    }
+
+    #[test]
+    fn decode_accepts_only_canonical_encodings_exhaustively() {
+        let alphabet = ['a', '.', '/', '\\', 'x', '2', 'e', '0', '@'];
+        for s in all_strings(&alphabet, 5) {
+            if let Ok(n) = decode_subpkg_path(&s) {
+                assert_eq!(encode_subpkg_path(&n), s, "non-canonical accept {s:?}");
+                assert!(
+                    n.split('/').all(|c| !c.is_empty() && c != "." && c != ".."),
+                    "unsafe component accepted from {s:?}"
+                );
+            }
+            let _ = parse_pkgs_target_key(&s);
+            let _ = parse_pkgs_target_key(&format!("pkgs/n/{s}/1/1/x86_64/pkg-meta"));
+        }
+    }
+
+    #[test]
+    fn encode_decode_round_trip_exhaustively() {
+        let alphabet = ['a', '.', '@', '/', ' ', '\\', '\u{e9}', '\0'];
+        for n in all_strings(&alphabet, 4) {
+            let decoded = decode_subpkg_path(&encode_subpkg_path(&n));
+            let safe = n.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+                && !n.contains('\0');
+            if safe {
+                assert_eq!(decoded.as_deref(), Ok(n.as_str()), "round trip of {n:?}");
+            } else {
+                assert!(decoded.is_err(), "unsafe name {n:?} round-tripped");
+            }
+        }
+    }
+
     #[test]
     fn parse_pkgs_target_key_rejects_empty_subpkg() {
         assert!(parse_pkgs_target_key("pkgs/a//1/1/x86_64/pkg-meta").is_none());
