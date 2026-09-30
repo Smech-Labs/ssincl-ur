@@ -49,6 +49,10 @@ fn scan_for_install(
     if !seen.insert(makefile.to_path_buf()) {
         return false;
     }
+    // An include of /dev/zero or a FIFO would never finish reading.
+    if !makefile.is_file() {
+        return true;
+    }
     let Ok(text) = fs::read_to_string(makefile) else {
         return true;
     };

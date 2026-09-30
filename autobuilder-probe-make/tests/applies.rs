@@ -286,3 +286,9 @@ fn other_makefile_names_are_not_selected() {
         assert!(!probe().applies(td.path()), "{name}");
     }
 }
+
+#[test]
+fn an_include_of_a_device_fails_open_without_reading_it() {
+    let td = tree(&[("Makefile", "include /dev/zero\nall:\n\t@true\n")]);
+    assert!(probe().applies(td.path()));
+}
