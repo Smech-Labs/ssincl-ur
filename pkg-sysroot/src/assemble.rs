@@ -1179,6 +1179,67 @@ mod tests {
         })
     }
 
+    fn demo_meta(repo: &Path) -> PathBuf {
+        repo.join("pkgs/demo/bin/1.0.0/1/x86_64/pkg-meta")
+    }
+
+    fn demo_blob(repo: &Path) -> PathBuf {
+        let (m, _) = load_manifest(&demo_meta(repo)).unwrap();
+        repo_layout::data_path(repo, &m.payload.sha256).unwrap()
+    }
+
+    #[test]
+    fn a_missing_payload_blob_is_payload_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("stage");
+        seed_one_file_repo(&repo, "demo", "/usr/bin/demo", b"demo");
+        let blob = demo_blob(&repo);
+        fs::remove_file(&blob).unwrap();
+        let err = assemble_one(&repo, &tmp.path().join("sysroot"), "demo").unwrap_err();
+        assert!(matches!(&err, Error::PayloadMissing { path } if *path == blob), "got {err:?}");
+    }
+
+    #[test]
+    fn a_tampered_payload_blob_is_an_extract_error_and_commits_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("stage");
+        seed_one_file_repo(&repo, "demo", "/usr/bin/demo", b"demo");
+        let blob = demo_blob(&repo);
+        let mut bytes = fs::read(&blob).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xff;
+        fs::write(&blob, &bytes).unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        let err = assemble_one(&repo, &sysroot, "demo").unwrap_err();
+        assert!(
+            matches!(&err, Error::Extract(f) if f.name == "demo" && f.sysroot == sysroot),
+            "got {err:?}"
+        );
+        assert!(!sysroot.join("usr/bin/demo").exists());
+    }
+
+    #[test]
+    fn a_garbage_pkg_meta_is_a_parse_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("stage");
+        seed_one_file_repo(&repo, "demo", "/usr/bin/demo", b"demo");
+        fs::write(demo_meta(&repo), b"not [ toml").unwrap();
+        let err = assemble_one(&repo, &tmp.path().join("sysroot"), "demo").unwrap_err();
+        assert!(matches!(&err, Error::Parse { path, .. } if *path == demo_meta(&repo)), "got {err:?}");
+    }
+
+    #[test]
+    fn a_non_hex_payload_sha_is_refused_by_the_manifest_parser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("stage");
+        seed_one_file_repo(&repo, "demo", "/usr/bin/demo", b"demo");
+        let (m, _) = load_manifest(&demo_meta(&repo)).unwrap();
+        let text = fs::read_to_string(demo_meta(&repo)).unwrap();
+        fs::write(demo_meta(&repo), text.replace(&m.payload.sha256, &"zz".repeat(32))).unwrap();
+        let err = assemble_one(&repo, &tmp.path().join("sysroot"), "demo").unwrap_err();
+        assert!(matches!(err, Error::Parse { .. }), "got {err:?}");
+    }
+
     #[test]
     fn install_specs_that_would_leave_pkgs_are_refused() {
         let tmp = tempfile::tempdir().unwrap();
