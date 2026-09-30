@@ -110,13 +110,15 @@ pub fn key_lookup(
     maintainer: Option<&str>,
     persist: bool,
 ) -> Result<KeyResult, Error> {
-    let cache_path = store.cache_dir.join(format!("{fingerprint}.asc"));
-    if cache_path.is_file() {
+    if let Some(cache_path) = find_cached(store.cache_dir, fingerprint) {
         let armored = std::fs::read_to_string(&cache_path)?;
+        let full = parse_and_match(&armored, fingerprint)
+            .map(|(full, _, _)| full)
+            .unwrap_or_else(|| fingerprint.to_string());
         return Ok(KeyResult {
             found: true,
             source: "cache".into(),
-            fingerprint: fingerprint.to_string(),
+            fingerprint: full,
             minimized: true,
             persisted: false,
             armored: Some(armored),
@@ -138,11 +140,11 @@ pub fn key_lookup(
         // parse_and_match packet-minimizes (export-minimal) regardless of
         // source, so even keyserver.ubuntu.com's SKS-style dumps (hundreds
         // of third-party certs) come back as a clean primary + self-sigs.
-        let Some((armored, minimized)) = parse_and_match(&body, fingerprint) else {
+        let Some((full, armored, minimized)) = parse_and_match(&body, fingerprint) else {
             continue;
         };
         let persisted = if persist {
-            persist_key(store, fingerprint, &armored, package, maintainer)?;
+            persist_key(store, &full, &armored, package, maintainer)?;
             true
         } else {
             false
@@ -150,7 +152,7 @@ pub fn key_lookup(
         return Ok(KeyResult {
             found: true,
             source: source.into(),
-            fingerprint: fingerprint.to_string(),
+            fingerprint: full,
             minimized,
             persisted,
             armored: Some(armored),
@@ -167,13 +169,27 @@ pub fn key_lookup(
     })
 }
 
-/// Parse an armored key block, return the matching key's minimized,
-/// re-armored form plus whether minimization succeeded. Matches when
-/// the requested fingerprint equals or is a suffix of a key's full
-/// fingerprint (so a 16-hex key id works). Falls back to a full
-/// re-armor (`minimized=false`) only if the minimized form fails to
-/// serialize.
-fn parse_and_match(body: &str, fingerprint: &str) -> Option<(String, bool)> {
+/// A cached `<FPR>.asc` for `fingerprint`: the exact name, else (for a
+/// short key id) a cached full fingerprint ending in it.
+fn find_cached(cache_dir: &Path, fingerprint: &str) -> Option<std::path::PathBuf> {
+    let exact = cache_dir.join(format!("{fingerprint}.asc"));
+    if exact.is_file() {
+        return Some(exact);
+    }
+    std::fs::read_dir(cache_dir).ok()?.flatten().map(|e| e.path()).find(|p| {
+        p.extension().is_some_and(|x| x == "asc")
+            && p.is_file()
+            && p.file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.len() > fingerprint.len() && s.ends_with(fingerprint))
+    })
+}
+
+/// Parse an armored key block, return the matching key's full uppercase
+/// fingerprint, its minimized re-armored form, and whether minimization
+/// succeeded. Matches when the requested fingerprint equals or is a
+/// suffix of a key's full fingerprint (so a 16-hex key id works).
+fn parse_and_match(body: &str, fingerprint: &str) -> Option<(String, String, bool)> {
     use pgp::composed::{ArmorOptions, Deserializable, SignedPublicKey};
     use pgp::types::PublicKeyTrait;
 
@@ -182,12 +198,12 @@ fn parse_and_match(body: &str, fingerprint: &str) -> Option<(String, bool)> {
         let full = hex::encode(key.primary_key.fingerprint().as_bytes()).to_uppercase();
         if full == fingerprint || full.ends_with(fingerprint) {
             if let Ok(s) = minimize_key(key.clone()).to_armored_string(ArmorOptions::default()) {
-                return Some((s, true));
+                return Some((full, s, true));
             }
             return key
                 .to_armored_string(ArmorOptions::default())
                 .ok()
-                .map(|s| (s, false));
+                .map(|s| (full, s, false));
         }
     }
     None
@@ -380,6 +396,37 @@ mod tests {
         let r = key_lookup(&store, short, None, None, false).unwrap();
         assert!(r.found, "16-hex key id must match the full fingerprint by suffix");
         assert!(r.armored.is_some());
+    }
+
+    #[test]
+    fn key_lookup_by_key_id_returns_and_persists_the_full_fingerprint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_sk, pubkey, fpr) = make_test_key();
+        let short = &fpr[fpr.len() - 16..];
+        let cache = tmp.path().join("cache");
+        let boot = tmp.path().join("boot.list");
+        let f = FakeFetcher::new().with_text(&format!("{OPENPGP_BY_FPR}{short}"), &pubkey);
+        let store = KeyStore {
+            fetcher: &f,
+            cache_dir: &cache,
+            bootstrap_list: &boot,
+            cfg: &cfg(),
+        };
+        let r = key_lookup(&store, short, Some("tar"), None, true).unwrap();
+        assert_eq!(r.fingerprint, fpr);
+        assert!(cache.join(format!("{fpr}.asc")).is_file());
+        assert!(!cache.join(format!("{short}.asc")).exists());
+        let listed = std::fs::read_to_string(&boot).unwrap();
+        assert!(listed.starts_with(&format!("{fpr}  #")), "{listed}");
+
+        let again = key_lookup(&store, &fpr, Some("tar"), None, true).unwrap();
+        assert_eq!(again.source, "cache");
+        assert_eq!(again.fingerprint, fpr);
+        let by_id = key_lookup(&store, short, Some("tar"), None, true).unwrap();
+        assert_eq!(by_id.source, "cache");
+        assert_eq!(by_id.fingerprint, fpr);
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+        assert_eq!(std::fs::read_to_string(&boot).unwrap().lines().count(), 1);
     }
 
     #[test]
