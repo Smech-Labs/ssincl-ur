@@ -55,7 +55,7 @@ pub fn spec_matches(spec: &str, facts: &TargetFacts) -> bool {
         Some(inner) => {
             let toks = tokenize(inner);
             let mut pos = 0;
-            let v = eval(&toks, &mut pos, facts);
+            let v = eval(&toks, &mut pos, facts, 0);
             // A well-formed cfg consumes all tokens; trailing junk -> no match.
             v && pos == toks.len()
         }
@@ -71,6 +71,7 @@ enum Tok {
     Eq,
     Ident(String),
     Str(String),
+    Bad,
 }
 
 fn tokenize(s: &str) -> Vec<Tok> {
@@ -97,13 +98,15 @@ fn tokenize(s: &str) -> Vec<Tok> {
             '"' => {
                 chars.next();
                 let mut s = String::new();
+                let mut closed = false;
                 for c in chars.by_ref() {
                     if c == '"' {
+                        closed = true;
                         break;
                     }
                     s.push(c);
                 }
-                out.push(Tok::Str(s));
+                out.push(if closed { Tok::Str(s) } else { Tok::Bad });
             }
             c if c.is_whitespace() => {
                 chars.next();
@@ -119,8 +122,7 @@ fn tokenize(s: &str) -> Vec<Tok> {
                     }
                 }
                 if id.is_empty() {
-                    // An unexpected char; drop it so a malformed spec just fails
-                    // to match rather than looping.
+                    out.push(Tok::Bad);
                     chars.next();
                 } else {
                     out.push(Tok::Ident(id));
@@ -131,10 +133,15 @@ fn tokenize(s: &str) -> Vec<Tok> {
     out
 }
 
+const MAX_DEPTH: usize = 64;
+
 /// Evaluate one cfg expression starting at `*pos`, advancing past it.
-fn eval(toks: &[Tok], pos: &mut usize, facts: &TargetFacts) -> bool {
+fn eval(toks: &[Tok], pos: &mut usize, facts: &TargetFacts, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return abort(toks, pos);
+    }
     let Some(Tok::Ident(name)) = toks.get(*pos) else {
-        return false;
+        return abort(toks, pos);
     };
     let name = name.clone();
     *pos += 1;
@@ -160,7 +167,7 @@ fn eval(toks: &[Tok], pos: &mut usize, facts: &TargetFacts) -> bool {
                         *pos += 1;
                     }
                     _ => {
-                        let v = eval(toks, pos, facts);
+                        let v = eval(toks, pos, facts, depth + 1);
                         match combine {
                             Combine::All => acc = acc && v,
                             Combine::Any => acc = acc || v,
@@ -191,6 +198,13 @@ fn eval(toks: &[Tok], pos: &mut usize, facts: &TargetFacts) -> bool {
         // bare ident (`unix`, `rustix_use_libc`, ...)
         _ => facts.ident(&name),
     }
+}
+
+// Jump past the end so every enclosing list stops and spec_matches sees
+// unconsumed input.
+fn abort(toks: &[Tok], pos: &mut usize) -> bool {
+    *pos = toks.len() + 1;
+    false
 }
 
 enum Combine {
@@ -272,5 +286,44 @@ mod tests {
         // The "use libc OR not-asm-capable" branch is false on x86_64.
         let spec = r#"cfg(all(any(target_os = "android", target_os = "linux"), any(rustix_use_libc, miri, not(all(target_os = "linux", any(target_endian = "little", target_arch = "s390x"), any(all(target_arch = "x86_64", target_pointer_width = "64")))))))"#;
         assert!(!spec_matches(spec, &x86()));
+    }
+
+    #[test]
+    fn malformed_list_members_terminate_false() {
+        assert!(!spec_matches(r#"cfg(all(unix, "x"))"#, &x86()));
+        assert!(!spec_matches(r#"cfg(any(a = = "b"))"#, &x86()));
+        assert!(!spec_matches("cfg(all(=))", &x86()));
+        assert!(!spec_matches("cfg(not(=))", &x86()));
+        assert!(!spec_matches(r#"cfg(any(unix, "x"))"#, &x86()));
+    }
+
+    #[test]
+    fn hostile_inputs_terminate_false() {
+        for spec in [
+            r#"cfg(target_os = "linux)"#,
+            "cfg(!unix)",
+            "cfg(unix & windows)",
+            "cfg()",
+            "cfg(all(unix)",
+            "cfg(all(unix)))",
+            "cfg())(",
+            "cfg(\u{e9}t\u{e9})",
+            "cfg(\u{1f600})",
+            "cfg(,,,)",
+            "cfg(=)",
+        ] {
+            assert!(!spec_matches(spec, &x86()), "{spec}");
+        }
+    }
+
+    #[test]
+    fn deep_nesting_is_capped() {
+        let ok = format!("cfg({}unix{})", "all(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH));
+        assert!(spec_matches(&ok, &x86()));
+        let over = format!("cfg({}unix{})", "all(".repeat(MAX_DEPTH + 1), ")".repeat(MAX_DEPTH + 1));
+        assert!(!spec_matches(&over, &x86()));
+        let n = 100_000;
+        let deep = format!("cfg({}unix{})", "any(".repeat(n), ")".repeat(n));
+        assert!(!spec_matches(&deep, &x86()));
     }
 }
