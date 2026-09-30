@@ -42,12 +42,12 @@ fn open_returns_composer_with_passed_through_fields() {
 }
 
 #[test]
-fn write_image_is_unimplemented_in_scaffold() {
+fn a_writable_disk_image_needs_a_pinned_size() {
     let t = tempfile::tempdir().unwrap();
     let repo = RepoIndex::new();
     let out = t.path().join("disk.img");
     let r = compose_disk::write_image(&out, open(spec(), t.path(), &repo, &NoStore));
-    assert!(matches!(r, Err(Error::Unimplemented(_))));
+    assert!(matches!(&r, Err(Error::Unimplemented(w)) if w.contains("Smallest")), "{r:?}");
 }
 
 /// The steps of an assembly clear fixed names in their work directory, so it

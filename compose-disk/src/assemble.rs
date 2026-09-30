@@ -516,6 +516,62 @@ mod tests {
         assert!(!installed);
     }
 
+    fn entry(boot: &Path, name: &str, body: &str) -> PathBuf {
+        let dir = boot.join("loader/entries");
+        std::fs::create_dir_all(&dir).expect("entries");
+        std::fs::write(dir.join(name), body).expect("entry");
+        dir.join(name)
+    }
+
+    #[test]
+    fn attach_initrd_amends_only_entries_without_one_beside_their_kernel() {
+        let s = Scratch::new("attach");
+        let boot = s.0.join("boot");
+        let init = s.0.join("initramfs.img");
+        std::fs::write(&init, b"cpio").expect("initramfs");
+        let a = entry(&boot, "tok-7.1.conf", "title a\nlinux /tok/7.1/linux\noptions ro");
+        let b = entry(&boot, "tok-7.2.conf", "title b\nlinux /tok/7.2/linux\n");
+        let has = "title c\nlinux /tok/7.0/linux\ninitrd /tok/7.0/initrd\n";
+        let c = entry(&boot, "tok-7.0.conf", has);
+        let none = entry(&boot, "nolinux.conf", "title d\n");
+        entry(&boot, "readme.txt", "linux /x\n");
+
+        assert_eq!(attach_initrd(&boot, &init).expect("attach"), 2);
+
+        let read = |p: &Path| std::fs::read_to_string(p).expect("read");
+        let amended = "title a\nlinux /tok/7.1/linux\noptions ro\ninitrd    /tok/7.1/initrd\n";
+        assert_eq!(read(&a), amended);
+        assert_eq!(read(&b), "title b\nlinux /tok/7.2/linux\ninitrd    /tok/7.2/initrd\n");
+        assert_eq!(read(&c), has);
+        assert_eq!(read(&none), "title d\n");
+        assert_eq!(std::fs::read(boot.join("tok/7.1/initrd")).expect("copied"), b"cpio");
+        assert!(boot.join("tok/7.2/initrd").is_file());
+        assert!(!boot.join("tok/7.0/initrd").exists());
+        assert_eq!(attach_initrd(&boot, &init).expect("again"), 0, "idempotent");
+    }
+
+    #[test]
+    fn attach_initrd_with_no_entries_amends_nothing() {
+        let s = Scratch::new("attachnone");
+        assert_eq!(attach_initrd(&s.0.join("boot"), &s.0.join("x")).expect("attach"), 0);
+    }
+
+    #[test]
+    fn stash_boot_moves_the_tree_aside_and_leaves_an_empty_boot() {
+        let s = Scratch::new("stash");
+        let (staging, work) = (s.0.join("staging"), s.0.join("work"));
+        std::fs::create_dir_all(staging.join("boot/EFI")).expect("mkdir");
+        std::fs::write(staging.join("boot/EFI/k"), b"k").expect("write");
+        std::fs::create_dir_all(work.join("boot-stash/stale")).expect("stale");
+
+        let stash = stash_boot(&staging, &work).expect("stash");
+
+        assert_eq!(stash, work.join("boot-stash"));
+        assert_eq!(std::fs::read(stash.join("EFI/k")).expect("moved"), b"k");
+        assert!(!stash.join("stale").exists());
+        assert_eq!(std::fs::read_dir(staging.join("boot")).expect("boot").count(), 0);
+    }
+
     /// A tree with no /boot is not an error: not every staged tree has one.
     #[test]
     fn a_staging_tree_without_boot_copies_nothing() {
