@@ -11,6 +11,8 @@ use pkg_build::{
 };
 use pkg_format::FileEntry;
 
+mod common;
+
 fn userns_available() -> bool {
     StdCommand::new("/usr/bin/unshare")
         .args(["--user", "--map-root-user", "/bin/true"])
@@ -137,40 +139,6 @@ fn strip_with_debugsrc_ships_a_debug_file_whose_debuglink_crc_matches() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
-/// A pivot sysroot holding only `bins` and their libraries.
-fn bare_sysroot(root: &Path, bins: &[&str]) -> bool {
-    for sub in ["usr/bin", "usr/lib", "usr/lib64", "etc"] {
-        std::fs::create_dir_all(root.join(sub)).unwrap();
-    }
-    let mut libs = Vec::new();
-    for bin in bins {
-        let Ok(out) = StdCommand::new("/usr/bin/ldd").arg(bin).output() else { return false };
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            for tok in line.split_whitespace() {
-                if tok.starts_with('/') {
-                    libs.push(PathBuf::from(tok));
-                }
-            }
-        }
-        let name = Path::new(bin).file_name().unwrap();
-        if std::fs::copy(bin, root.join("usr/bin").join(name)).is_err() {
-            return false;
-        }
-    }
-    if libs.is_empty() {
-        return false;
-    }
-    for lib in libs {
-        let Some(name) = lib.file_name() else { continue };
-        for sub in ["usr/lib", "usr/lib64"] {
-            if std::fs::copy(&lib, root.join(sub).join(name)).is_err() {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 fn missing_tool_run(
     tools: &[&str],
     strip: StripPolicy,
@@ -185,7 +153,7 @@ fn missing_tool_run(
     let sysroot = dir.path().join("sysroot");
     let mut bins = vec!["/usr/bin/cp"];
     bins.extend_from_slice(tools);
-    if !bare_sysroot(&sysroot, &bins) {
+    if !common::bare_sysroot(&sysroot, &bins) {
         eprintln!("skipping: could not assemble a minimal sysroot");
         return None;
     }

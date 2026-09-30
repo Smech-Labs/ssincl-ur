@@ -9,6 +9,8 @@ use std::process::Command as StdCommand;
 
 use pkg_build::{BuildPlan, CheckPlan, Command, NetMode, Phase, SeccompDenyAction, run, run_check};
 
+mod common;
+
 fn userns_available() -> bool {
     StdCommand::new("/usr/bin/unshare")
         .args(["--user", "--map-root-user", "/bin/true"])
@@ -1322,4 +1324,59 @@ fn run_check_captures_suite_stdout() {
         stdout.contains("# PASS: 7"),
         "expected suite stdout captured, got: {stdout:?}"
     );
+}
+
+// The component doc's sysroot-isolation check: a host-only binary must be unreachable once
+// plan.sysroot is set, while the sysroot's own copy of the same tool runs.
+#[test]
+fn sysroot_hides_host_usr_from_the_build() {
+    skip_unless_userns!();
+    if !require_bins(&["/usr/bin/ldd", "/usr/bin/cp", "/usr/bin/true"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let sysroot = dir.path().join("sysroot");
+    if !common::bare_sysroot(&sysroot, &["/usr/bin/cp"]) {
+        eprintln!("skipping: could not assemble a cp-only sysroot");
+        return;
+    }
+    let plan = |phase: Phase| {
+        let work = dir.path().join(format!("work-{}", next_work_id()));
+        let staging = work.join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let p = BuildPlan {
+            source_tree: PathBuf::from("/build"),
+            phases: vec![phase],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "1".into())],
+            net: NetMode::None,
+            sysroot: Some(sysroot.clone()),
+            work_dir: Some(work),
+        };
+        (p, staging)
+    };
+
+    let (p, staging) = plan(Phase::Build(
+        Command::new("/usr/bin/cp").arg("/usr/bin/cp").arg("/build/seen-cp"),
+    ));
+    run(p, &staging).expect("the sysroot's own cp must be reachable");
+
+    let (p, staging) = plan(Phase::Build(
+        Command::new("/usr/bin/cp").arg("/usr/bin/true").arg("/build/seen-true"),
+    ));
+    match run(p, &staging) {
+        Err(pkg_build::Error::PhaseFailed { phase: "build", .. }) => {}
+        other => panic!("host-only /usr/bin/true was readable through the sysroot: {other:?}"),
+    }
+
+    let (p, staging) = plan(Phase::Build(Command::new("/usr/bin/true")));
+    match run(p, &staging) {
+        Err(pkg_build::Error::SandboxLaunch(_)) => {}
+        other => panic!("host-only /usr/bin/true was executable through the sysroot: {other:?}"),
+    }
+}
+
+fn next_work_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
 }
