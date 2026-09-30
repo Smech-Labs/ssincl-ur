@@ -757,3 +757,32 @@ fn a_non_utf8_mapping_does_not_hide_a_holder() {
         }
     );
 }
+
+#[test]
+fn fails_closed_when_a_retained_regular_file_is_a_directory_on_disk() {
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    write_proc_modules(proc_dir.path(), &[]);
+    let mut state = State::open(pkg_root.path()).unwrap();
+    place_file(
+        rootfs.path(),
+        "/usr/lib/libfoo.so.1",
+        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+    );
+    install(
+        &mut state,
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib/libfoo.so.1")]),
+    );
+    std::fs::create_dir_all(rootfs.path().join("usr/bin/bar")).unwrap();
+    install(&mut state, manifest("bar", "bin", "1.0", vec![regular("/usr/bin/bar")]));
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let err = scanner
+        .check_removable(&state, &PackageId::new("foo", "lib"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, RemoveBlocker::ScanUnavailable { what } if what.contains("/usr/bin/bar")),
+        "expected ScanUnavailable naming the directory, got {err:?}"
+    );
+}

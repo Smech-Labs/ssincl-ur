@@ -46,12 +46,10 @@ pub fn read_deps(path: &Path) -> Result<Option<ElfDeps>, ElfError> {
         path: path.to_path_buf(),
         source: e,
     })?;
-    match elf_read::dynamic_deps(&buf) {
-        Ok(deps) => Ok(Some(deps)),
-        Err(elf_read::Error::NotElf) => Ok(None),
-        Err(elf_read::Error::Malformed(message)) => Err(ElfError::Malformed {
-            path: path.to_path_buf(),
-            message,
-        }),
-    }
+    let message = match elf_read::dynamic_deps(&buf) {
+        Ok(deps) => return Ok(Some(deps)),
+        Err(elf_read::Error::Malformed(message)) => message,
+        Err(e) => e.to_string(),
+    };
+    Err(ElfError::Malformed { path: path.to_path_buf(), message })
 }

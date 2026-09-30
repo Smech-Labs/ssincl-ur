@@ -164,3 +164,10 @@ fn truncated_elf_errors() {
     let s = format!("{err:?}");
     assert!(s.contains("Malformed") || s.contains("Io"), "got {s}");
 }
+
+#[test]
+fn directory_path_errors_as_io() {
+    let dir = tempdir().unwrap();
+    let result = pkg_gc::elf::read_deps(dir.path());
+    assert!(matches!(result, Err(pkg_gc::elf::ElfError::Io { .. })), "got {result:?}");
+}
