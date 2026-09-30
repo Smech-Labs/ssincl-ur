@@ -5,8 +5,8 @@
 //! otherwise have routed to `data` or `lib`.
 
 use autobuilder_classify::{
-    arch_neutral_from_overrides, default_arch_neutral, default_classifier, from_overrides,
-    ArchNeutral, ClassifyOverrides, EntryKind, Pattern, Rule, Target,
+    arch_neutral_from_overrides, arch_specific_from_overrides, default_arch_neutral,
+    default_classifier, from_overrides, ArchNeutral, ClassifyOverrides, EntryKind, Pattern, Rule, Target,
 };
 use pkg_format::{DirectoryEntry, FileEntry, RegularFile, SymlinkEntry};
 
@@ -205,4 +205,33 @@ fn locale_target_without_capture_uses_the_bare_prefix() {
     };
     let out = from_overrides(&default_classifier(), &overrides).classify(&[reg("/opt/locale/x")]);
     assert_eq!(out.keys().collect::<Vec<_>>(), vec!["lang"]);
+}
+
+#[test]
+fn arch_specific_compiles_the_override_globs() {
+    let overrides = ClassifyOverrides {
+        arch_specific: vec![Pattern::compile("/usr/lib/kernel/*/vmlinuz")],
+        ..Default::default()
+    };
+    let spec = arch_specific_from_overrides(&overrides);
+    assert!(spec.matches("/usr/lib/kernel/6.9.0/vmlinuz"));
+    assert!(!spec.matches("/usr/lib/kernel/6.9.0/config"));
+}
+
+#[test]
+fn arch_specific_matches_nothing_without_overrides() {
+    let spec = arch_specific_from_overrides(&ClassifyOverrides::default());
+    assert!(!spec.matches("/usr/lib/kernel/6.9.0/vmlinuz"));
+    assert!(!spec.matches("/usr/lib/firmware/x.bin"));
+}
+
+#[test]
+fn arch_specific_globs_do_not_leak_into_arch_neutral() {
+    let overrides = ClassifyOverrides {
+        arch_specific: vec![Pattern::compile("/boot/**")],
+        ..Default::default()
+    };
+    let neutral = arch_neutral_from_overrides(&default_arch_neutral(), &overrides);
+    assert_eq!(neutral, default_arch_neutral());
+    assert!(!neutral.matches("/boot/vmlinuz"));
 }
