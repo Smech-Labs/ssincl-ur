@@ -119,7 +119,7 @@ fn tools_list_result() -> Value {
             },
             {
                 "name": "key_lookup",
-                "description": "Resolve an OpenPGP fingerprint (or 16-hex key id) to an armored public key: local cache first, then keys.openpgp.org (minimized by policy), then keyserver.ubuntu.com. With persist=true, writes the key into data/upstream-keys-cache/<FPR>.asc and appends data/upstream-keys-bootstrap.list. Pass the armored block to seed_attach_upstream's 'pubkey'. Still sanity-check the fingerprint against an independent source before trusting it.",
+                "description": "Resolve an OpenPGP fingerprint (or 16-hex key id) to an armored public key: local cache first, then keys.openpgp.org, then keyserver.ubuntu.com. Every source is packet-minimized (export-minimal: third-party certifications dropped); minimized=false only if serializing the minimized form failed, and such a key is never persisted. With persist=true, writes the key into data/upstream-keys-cache/<FPR>.asc and appends data/upstream-keys-bootstrap.list. Pass the armored block to seed_attach_upstream's 'pubkey'. Still sanity-check the fingerprint against an independent source before trusting it.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -189,6 +189,14 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, crate::core::TOOL_NAMES);
+    }
+
+    #[test]
+    fn key_lookup_description_states_packet_minimization() {
+        let tools = tools_list_result();
+        let desc = tools["tools"][3]["description"].as_str().unwrap();
+        assert!(!desc.contains("minimized by policy"), "{desc}");
+        assert!(desc.contains("packet-minimized"), "{desc}");
     }
 
     #[test]

@@ -3,9 +3,10 @@
 //! `sig_inspect` reads the issuer key id from a detached `.sig` (the
 //! deterministic replacement for the agent's `gpg --list-packets`).
 //! `key_lookup` resolves a fingerprint to an armored public key:
-//! local cache first, then keys.openpgp.org (which serves minimized
-//! keys by policy), then keyserver.ubuntu.com, persisting the result
-//! into the per-clone cache + append-only bootstrap list on request.
+//! local cache first, then keys.openpgp.org, then keyserver.ubuntu.com.
+//! Every source is packet-minimized (export-minimal); a minimized key is
+//! persisted into the per-clone cache + append-only bootstrap list on
+//! request.
 
 use std::path::Path;
 
@@ -69,9 +70,8 @@ pub struct KeyResult {
     /// "cache" | "keys.openpgp.org" | "keyserver.ubuntu.com" | "none"
     pub source: String,
     pub fingerprint: String,
-    /// True when the source guarantees a minimized key (cache or
-    /// keys.openpgp.org); false for the ubuntu fallback (best-effort
-    /// re-armor only, third-party certs may remain).
+    /// All sources are packet-minimized; false only if serializing the
+    /// minimized form failed (such a key is never persisted).
     pub minimized: bool,
     pub persisted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,7 +143,7 @@ pub fn key_lookup(
         let Some((full, armored, minimized)) = parse_and_match(&body, fingerprint) else {
             continue;
         };
-        let persisted = if persist {
+        let persisted = if persist && minimized {
             persist_key(store, &full, &armored, package, maintainer)?;
             true
         } else {
