@@ -167,3 +167,21 @@ fn a_pattern_rule_that_cannot_match_install_does_not_count() {
         assert!(!probe().applies(td.path()), "{body:?}");
     }
 }
+
+#[test]
+fn an_include_separated_by_a_tab_is_followed() {
+    let td = tree(&[
+        ("Makefile", "include\tinstall.mk\n\nall:\n\t@true\n"),
+        ("install.mk", "install:\n\t@true\n"),
+    ]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn a_word_merely_prefixed_include_is_not_an_include() {
+    let td = tree(&[
+        ("Makefile", "includes: rules.mk\n\t@true\n"),
+        ("rules.mk", "install:\n\t@true\n"),
+    ]);
+    assert!(!probe().applies(td.path()));
+}

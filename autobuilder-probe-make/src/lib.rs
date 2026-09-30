@@ -155,12 +155,8 @@ fn pattern_matches_install(target: &str) -> bool {
 }
 
 fn include_body(line: &str) -> Option<&str> {
-    for kw in ["include ", "-include ", "sinclude "] {
-        if let Some(rest) = line.strip_prefix(kw) {
-            return Some(rest.trim());
-        }
-    }
-    None
+    let word = line.split_whitespace().next()?;
+    matches!(word, "include" | "-include" | "sinclude").then(|| line[word.len()..].trim())
 }
 
 impl Probe for MakeProbe {
