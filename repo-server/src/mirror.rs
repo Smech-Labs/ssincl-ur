@@ -508,7 +508,7 @@ impl Mirror {
         // source instead cannot balance an incremental push: most of the tree
         // is already there, and the part that is not decides everything.
         let step = Instant::now();
-        let plan = self.rsync(
+        let plan = self.rsync_listing(
             "content (plan)",
             &[&["-n", "-a", "-r", "--itemize-changes", CHMOD], EXCLUDES].concat(),
             &[&src, &dst],
@@ -668,7 +668,7 @@ impl Mirror {
         let list = chain.staging.join("content.list");
         let body: String = chain.content.iter().map(|p| format!("{p}\n")).collect();
         std::fs::write(&list, body).map_err(io(&list))?;
-        let content = self.rsync(
+        let content = self.rsync_listing(
             "verify content",
             &[
                 "-n",
@@ -734,7 +734,7 @@ impl Mirror {
         .collect();
         args.extend(chain.write_once.iter().map(|n| format!("--exclude=/metadata/{n}")));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let listing = self.rsync(
+        let listing = self.rsync_listing(
             "list deletions",
             &args,
             &[&format!("{}/", self.src.display()), &self.dst_dir("")],
@@ -816,10 +816,28 @@ impl Mirror {
     /// write-once transfer, a rename, a delete of what is already gone -- so
     /// a second attempt either finishes the work or reports the same problem.
     fn rsync(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
+        self.rsync_via(step, self.rsh.as_deref(), args, paths)
+    }
+
+    /// A whole-tree dry run: incremental recursion stalls a round trip per
+    /// directory, and only ssh compresses the file list (1m50s -> 17s on Common).
+    fn rsync_listing(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
+        let rsh = compressed_rsh(self.rsh.as_deref(), std::env::var("RSYNC_RSH").ok().as_deref());
+        let args = [&["--no-inc-recursive"], args].concat();
+        self.rsync_via(step, Some(&rsh), &args, paths)
+    }
+
+    fn rsync_via(
+        &self,
+        step: &'static str,
+        rsh: Option<&str>,
+        args: &[&str],
+        paths: &[&str],
+    ) -> Result<String, MirrorError> {
         let mut attempt = 0;
         retrying(RSYNC_ATTEMPTS, RSYNC_BACKOFF, || {
             attempt += 1;
-            let out = self.rsync_once(step, args, paths);
+            let out = rsync_once(step, rsh, args, paths);
             if let Err(e) = &out {
                 if attempt < RSYNC_ATTEMPTS {
                     self.say(
@@ -831,31 +849,43 @@ impl Mirror {
             out
         })
     }
+}
 
-    fn rsync_once(
-        &self,
-        step: &'static str,
-        args: &[&str],
-        paths: &[&str],
-    ) -> Result<String, MirrorError> {
-        let mut cmd = Command::new("rsync");
-        if let Some(rsh) = &self.rsh {
-            cmd.arg("-e").arg(rsh);
-        }
-        cmd.args(args).args(paths);
-        let out = cmd.output().map_err(|source| MirrorError::Io {
-            path: PathBuf::from("rsync"),
-            source,
-        })?;
-        if !out.status.success() {
-            return Err(MirrorError::Rsync {
-                step,
-                status: out.status.to_string(),
-                code: out.status.code(),
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            });
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+fn rsync_once(
+    step: &'static str,
+    rsh: Option<&str>,
+    args: &[&str],
+    paths: &[&str],
+) -> Result<String, MirrorError> {
+    let mut cmd = Command::new("rsync");
+    if let Some(rsh) = rsh {
+        cmd.arg("-e").arg(rsh);
+    }
+    cmd.args(args).args(paths);
+    let out = cmd.output().map_err(|source| MirrorError::Io {
+        path: PathBuf::from("rsync"),
+        source,
+    })?;
+    if !out.status.success() {
+        return Err(MirrorError::Rsync {
+            step,
+            status: out.status.to_string(),
+            code: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `rsh` with ssh compression on, when the remote shell is ssh. Falls back to
+/// what rsync itself would use: `RSYNC_RSH`, then plain ssh.
+fn compressed_rsh(rsh: Option<&str>, env: Option<&str>) -> String {
+    let rsh = rsh.or(env).unwrap_or("ssh");
+    let prog = rsh.split_whitespace().next().unwrap_or("");
+    if Path::new(prog).file_name().is_some_and(|n| n == "ssh") {
+        format!("{rsh} -o Compression=yes")
+    } else {
+        rsh.to_string()
     }
 }
 
@@ -1324,6 +1354,18 @@ mod tests {
             code: Some(code),
             stderr: "kex_exchange_identification: Connection reset by peer".into(),
         }
+    }
+
+    #[test]
+    fn listings_compress_only_an_ssh_remote_shell() {
+        let ssh = "ssh -o BatchMode=yes -i /k";
+        assert_eq!(compressed_rsh(Some(ssh), None), format!("{ssh} -o Compression=yes"));
+        assert_eq!(
+            compressed_rsh(Some("/usr/bin/ssh"), Some("rsh")),
+            "/usr/bin/ssh -o Compression=yes"
+        );
+        assert_eq!(compressed_rsh(None, Some("rsh -l x")), "rsh -l x");
+        assert_eq!(compressed_rsh(None, None), "ssh -o Compression=yes");
     }
 
     // A push runs for hours over hundreds of connections; one refused by a
