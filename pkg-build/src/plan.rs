@@ -146,26 +146,43 @@ impl BuildPlan {
                 }
             }
         }
-        let mut seen = BTreeSet::new();
-        for (i, (k, v)) in self.env.iter().enumerate() {
-            if k.is_empty() {
-                return Err(Error::EnvKeyEmpty { index: i });
-            }
-            if k.contains('=') || k.contains('\0') {
-                return Err(Error::EnvKeyInvalid { key: k.clone() });
-            }
-            if v.contains('\0') {
-                return Err(Error::EnvValueInvalid { key: k.clone() });
-            }
-            if !seen.insert(k.clone()) {
-                return Err(Error::EnvDuplicate { key: k.clone() });
-            }
-            if is_reserved_env_key(k) {
-                return Err(Error::EnvOverridesReserved { key: k.clone() });
-            }
-        }
-        Ok(())
+        validate_env(&self.env)
     }
+}
+
+impl CheckPlan {
+    /// Same env and program rules as [`BuildPlan::validate`], for the lone check command.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.command.program.as_os_str().is_empty() {
+            return Err(Error::EmptyProgram {
+                phase_index: 0,
+                phase_name: "check",
+            });
+        }
+        validate_env(&self.env)
+    }
+}
+
+fn validate_env(env: &[(String, String)]) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
+    for (i, (k, v)) in env.iter().enumerate() {
+        if k.is_empty() {
+            return Err(Error::EnvKeyEmpty { index: i });
+        }
+        if k.contains('=') || k.contains('\0') {
+            return Err(Error::EnvKeyInvalid { key: k.clone() });
+        }
+        if v.contains('\0') {
+            return Err(Error::EnvValueInvalid { key: k.clone() });
+        }
+        if !seen.insert(k.clone()) {
+            return Err(Error::EnvDuplicate { key: k.clone() });
+        }
+        if is_reserved_env_key(k) {
+            return Err(Error::EnvOverridesReserved { key: k.clone() });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -327,6 +344,57 @@ mod tests {
             ("AR_FLAGS".into(), "cr".into()),
         ];
         p.validate().unwrap();
+    }
+
+    fn minimal_check_plan() -> CheckPlan {
+        CheckPlan {
+            source_tree: PathBuf::from("/build"),
+            command: cmd("/usr/bin/make"),
+            env: Vec::new(),
+            net: NetMode::None,
+            sysroot: None,
+            work_dir: None,
+            hostname: None,
+            scratch_base: None,
+        }
+    }
+
+    #[test]
+    fn check_plan_env_rules_match_build_plan() {
+        let cases: Vec<Vec<(String, String)>> = vec![
+            vec![("PATH".into(), "/x".into())],
+            vec![("LANG".into(), "de_DE".into())],
+            vec![("DESTDIR".into(), "/s".into())],
+            vec![("A".into(), "1".into()), ("A".into(), "2".into())],
+            vec![("A".into(), "v\0w".into())],
+            vec![("".into(), "v".into())],
+            vec![("A=B".into(), "v".into())],
+        ];
+        for env in cases {
+            let mut b = minimal_plan();
+            b.env = env.clone();
+            let mut c = minimal_check_plan();
+            c.env = env.clone();
+            let (be, ce) = (b.validate().unwrap_err(), c.validate().unwrap_err());
+            assert_eq!(format!("{be:?}"), format!("{ce:?}"), "env {env:?}");
+        }
+    }
+
+    #[test]
+    fn check_plan_empty_program_rejected() {
+        let mut c = minimal_check_plan();
+        c.command = cmd("");
+        assert!(matches!(
+            c.validate(),
+            Err(Error::EmptyProgram { phase_index: 0, phase_name: "check" })
+        ));
+    }
+
+    #[test]
+    fn minimal_check_plan_validates() {
+        let mut c = minimal_check_plan();
+        c.env = vec![("SOURCE_DATE_EPOCH".into(), "1".into())];
+        c.validate().unwrap();
     }
 
     #[test]

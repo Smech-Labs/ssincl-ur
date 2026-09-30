@@ -261,13 +261,14 @@ pub fn run_with_strip_cb(
 /// result without blocking the build (see
 /// `docs/design/package-testing.md`). The check inherits the same sandbox
 /// posture as a `Phase::Check`: a private loopback and nothing beyond it,
-/// operator (not root) uid, no write to staging. The only `Err` is a
-/// sandbox-launch failure -- the suite never started.
+/// operator (not root) uid, no write to staging. The only `Err`s are a
+/// [`CheckPlan::validate`] rejection and a sandbox-launch failure.
 pub fn run_check(
     plan: &CheckPlan,
     timeout: Option<Duration>,
     seccomp: SeccompDenyAction,
 ) -> Result<CheckRun, Error> {
+    plan.validate()?;
     let timeout = timeout.unwrap_or(PHASE_TIMEOUT);
     let combined = merge_env(&canonical_base_env(), &plan.env);
 

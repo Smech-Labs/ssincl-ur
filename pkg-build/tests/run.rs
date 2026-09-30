@@ -1239,6 +1239,16 @@ fn check_plan(source_tree: PathBuf, command: Command) -> CheckPlan {
 }
 
 #[test]
+fn run_check_rejects_reserved_env_before_launch() {
+    let mut plan = check_plan(PathBuf::from("/build"), Command::new("/usr/bin/true"));
+    plan.env.push(("PATH".into(), "/x".into()));
+    match run_check(&plan, None, SeccompDenyAction::Fatal) {
+        Err(pkg_build::Error::EnvOverridesReserved { key }) => assert_eq!(key, "PATH"),
+        other => panic!("expected EnvOverridesReserved, got {other:?}"),
+    }
+}
+
+#[test]
 fn run_check_passing_suite_reports_success() {
     skip_unless_userns!();
     let (_keep, source_tree, _staging) = fresh_tree();
