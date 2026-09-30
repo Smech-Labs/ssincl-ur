@@ -185,3 +185,56 @@ fn a_word_merely_prefixed_include_is_not_an_include() {
     ]);
     assert!(!probe().applies(td.path()));
 }
+
+fn include_chain(depth: usize) -> TempDir {
+    let mut files = Vec::new();
+    let names: Vec<String> = (0..depth).map(|i| format!("f{i}.mk")).collect();
+    files.push(("Makefile".to_string(), format!("include {}\nall:\n\t@true\n", names[0])));
+    for (i, name) in names.iter().enumerate() {
+        let body = match names.get(i + 1) {
+            Some(next) => format!("include {next}\n"),
+            None => "clean:\n\t@true\n".to_string(),
+        };
+        files.push((name.clone(), body));
+    }
+    let refs: Vec<(&str, &str)> = files.iter().map(|(n, b)| (n.as_str(), b.as_str())).collect();
+    tree(&refs)
+}
+
+#[test]
+fn an_include_chain_at_the_depth_limit_is_read_to_the_end() {
+    assert!(!probe().applies(include_chain(4).path()));
+}
+
+#[test]
+fn an_include_chain_past_the_depth_limit_fails_open() {
+    assert!(probe().applies(include_chain(5).path()));
+}
+
+#[test]
+fn optional_include_forms_are_followed() {
+    for kw in ["-include", "sinclude"] {
+        let td = tree(&[
+            ("Makefile", &format!("{kw} extra.mk\nall:\n\t@true\n")),
+            ("extra.mk", "install:\n\t@true\n"),
+        ]);
+        assert!(probe().applies(td.path()), "{kw}");
+    }
+}
+
+#[test]
+fn every_file_of_a_multi_file_include_is_followed() {
+    let td = tree(&[
+        ("Makefile", "include a.mk b.mk\nall:\n\t@true\n"),
+        ("a.mk", "clean:\n\t@true\n"),
+        ("b.mk", "install:\n\t@true\n"),
+    ]);
+    assert!(probe().applies(td.path()));
+}
+
+// Pins today's fail-open answer; make itself would ignore the missing file.
+#[test]
+fn a_missing_optional_include_fails_open() {
+    let td = tree(&[("Makefile", "-include deps.d\nall:\n\t@true\n")]);
+    assert!(probe().applies(td.path()));
+}
