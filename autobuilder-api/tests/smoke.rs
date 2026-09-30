@@ -801,3 +801,54 @@ fn composition_summary_name_matches_dir_defaults_true() {
     .unwrap();
     assert!(!explicit.name_matches_dir);
 }
+
+#[test]
+fn token_claims_reject_malformed_payloads() {
+    let base = serde_json::json!({
+        "sub": "alice",
+        "role": "admin",
+        "scope": {"registries": ["*"], "stage_repos": ["*"]},
+        "iat": 1,
+        "exp": 2,
+        "aud": TOKEN_AUDIENCE,
+    });
+    serde_json::from_value::<TokenClaims>(base.clone()).expect("baseline parses");
+
+    let with = |key: &str, v: serde_json::Value| {
+        let mut o = base.clone();
+        o[key] = v;
+        o
+    };
+    let without = |key: &str| {
+        let mut o = base.clone();
+        o.as_object_mut().unwrap().remove(key);
+        o
+    };
+    let bad = [
+        with("role", serde_json::json!("root")),
+        with("role", serde_json::json!("Admin")),
+        with("role", serde_json::json!("")),
+        with("role", serde_json::json!(null)),
+        with("exp", serde_json::json!("2")),
+        with("exp", serde_json::json!(u64::MAX)),
+        with("iat", serde_json::json!(1e20)),
+        with("exp", serde_json::json!(1.5)),
+        with("scope", serde_json::json!({"registries": ["*"]})),
+        with("scope", serde_json::json!("*")),
+        without("scope"),
+        without("aud"),
+        without("sub"),
+        without("role"),
+        without("exp"),
+    ];
+    for v in bad {
+        assert!(serde_json::from_value::<TokenClaims>(v.clone()).is_err(), "accepted: {v}");
+    }
+}
+
+#[test]
+fn role_rejects_unknown_and_miscased_labels() {
+    for s in ["\"root\"", "\"Admin\"", "\"ADMIN\"", "\"\"", "0"] {
+        assert!(serde_json::from_str::<Role>(s).is_err(), "accepted role {s}");
+    }
+}

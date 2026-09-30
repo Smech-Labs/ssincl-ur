@@ -246,3 +246,55 @@ proptest! {
         prop_assert!(s.matches_registry(&pattern));
     }
 }
+
+fn arb_json_key() -> impl Strategy<Value = String> {
+    prop_oneof![
+        proptest::sample::select(vec![
+            "sub", "role", "scope", "registries", "stage_repos", "iat", "exp", "aud", "name",
+            "email", "id", "run_id", "recipe", "kind", "state", "artifacts", "check", "extra",
+            "trigger", "mode", "registry", "stage_repo", "summary", "type", "ts", "from", "to",
+            "artifact", "stream", "line",
+        ])
+        .prop_map(str::to_string),
+        "[a-z_]{0,12}",
+    ]
+}
+
+fn arb_json() -> impl Strategy<Value = serde_json::Value> {
+    let leaf = prop_oneof![
+        Just(serde_json::Value::Null),
+        any::<bool>().prop_map(serde_json::Value::from),
+        any::<i64>().prop_map(serde_json::Value::from),
+        any::<u64>().prop_map(serde_json::Value::from),
+        any::<f64>().prop_map(serde_json::Value::from),
+        any::<String>().prop_map(serde_json::Value::from),
+        "[a-z_]{0,12}".prop_map(serde_json::Value::from),
+    ];
+    leaf.prop_recursive(4, 32, 6, |inner| {
+        prop_oneof![
+            proptest::collection::vec(inner.clone(), 0..6).prop_map(serde_json::Value::Array),
+            proptest::collection::btree_map(arb_json_key(), inner, 0..8)
+                .prop_map(|m| serde_json::Value::Object(m.into_iter().collect())),
+        ]
+    })
+}
+
+fn decode_all(bytes: &[u8]) {
+    let _ = serde_json::from_slice::<autobuilder_api::TokenClaims>(bytes);
+    let _ = serde_json::from_slice::<Job>(bytes);
+    let _ = serde_json::from_slice::<Run>(bytes);
+    let _ = serde_json::from_slice::<JobEvent>(bytes);
+    let _ = serde_json::from_slice::<LogEvent>(bytes);
+}
+
+proptest! {
+    #[test]
+    fn decoding_arbitrary_bytes_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
+        decode_all(&bytes);
+    }
+
+    #[test]
+    fn decoding_arbitrary_json_never_panics(v in arb_json()) {
+        decode_all(&serde_json::to_vec(&v).unwrap());
+    }
+}
