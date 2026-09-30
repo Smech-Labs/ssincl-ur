@@ -116,6 +116,19 @@ fn parse_defaults_and_rejections() {
     // not TOML / missing [set]
     assert!(matches!(parse_set_toml("not = toml = bad"), Err(Error::Toml(_))));
     assert!(matches!(parse_set_toml("[other]\n"), Err(Error::Toml(_))));
+    // a misspelled key would otherwise publish an empty or undescribed set
+    assert!(matches!(
+        parse_set_toml("[set]\nname = \"dev\"\nmember = [\"gcc\"]\n"),
+        Err(Error::Toml(_))
+    ));
+    assert!(matches!(
+        parse_set_toml("[set]\nname = \"dev\"\ndescripton = \"d\"\n"),
+        Err(Error::Toml(_))
+    ));
+    assert!(matches!(
+        parse_set_toml("[set]\nname = \"dev\"\n[sets]\nname = \"x\"\n"),
+        Err(Error::Toml(_))
+    ));
 }
 
 #[test]

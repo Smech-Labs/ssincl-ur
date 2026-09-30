@@ -16,11 +16,13 @@ pub struct SetDef {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SetToml {
     set: SetSection,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SetSection {
     name: String,
     #[serde(default)]
