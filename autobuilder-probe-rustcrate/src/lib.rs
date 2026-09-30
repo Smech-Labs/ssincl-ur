@@ -66,8 +66,7 @@ fn bin_crate_root_rel(host_src: &Path, bin_name: &str) -> String {
     "src/main.rs".to_string()
 }
 
-/// Mirrors the cargo probe's binary detection: a tree producing a binary is
-/// the cargo probe's (or WS3's), not ours.
+/// Mirrors the cargo probe's binary detection.
 fn produces_binary(source_tree: &Path, text: &str) -> bool {
     if source_tree.join("src/main.rs").is_file() {
         return true;
@@ -78,6 +77,16 @@ fn produces_binary(source_tree: &Path, text: &str) -> bool {
         }
     }
     text.lines().any(|l| l.trim_start().starts_with("[[bin]]"))
+}
+
+/// Whether the tree builds as a bin: a recipe's `[rust] crate_type` wins over
+/// auto-detection, so a lib+bin package (zopfli) can publish its lib half.
+fn is_bin(env: &BuildEnv, host_src: &Path, text: &str) -> bool {
+    match env.rust_crate_type {
+        Some(RustCrateType::Bin) => true,
+        Some(RustCrateType::Lib) | Some(RustCrateType::Cdylib) => false,
+        None => produces_binary(host_src, text),
+    }
 }
 
 /// A plan that fails loudly in the build phase -- used when `applies()` passed
@@ -645,12 +654,7 @@ impl Probe for RustcrateProbe {
         // package (e.g. `rust-zopfli`, so `zip` can link zopfli-as-a-library).
         // `[rust] crate_type` lets a recipe force either side; absent, the
         // auto-detection below is unchanged.
-        let is_bin = match env.rust_crate_type {
-            Some(RustCrateType::Bin) => true,
-            Some(RustCrateType::Lib) | Some(RustCrateType::Cdylib) => false,
-            None => produces_binary(host_src, &text),
-        };
-        if is_bin {
+        if is_bin(env, host_src, &text) {
             return self.bin_build_plan(
                 source_tree,
                 env,
@@ -839,7 +843,7 @@ impl Probe for RustcrateProbe {
         // A bin crate has no `rustc --test` lib target here (its tests live in
         // integration files needing the built binary + fixtures); skip the
         // check rather than fail it. Library crates get the harness below.
-        if produces_binary(host_src, &text) {
+        if is_bin(env, host_src, &text) {
             return None;
         }
         let ws = find_workspace_package(host_src);
@@ -1589,6 +1593,64 @@ mod tests {
         );
         write(&bin.path().join("src/main.rs"), "fn main() {}\n");
         fails_with(bin.path(), "plan bin crate");
+    }
+
+    #[test]
+    fn check_command_compiles_and_runs_a_plain_lib_harness() {
+        let td = lib_crate("");
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            arch: "x86_64".to_string(),
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        let cmd = RustcrateProbe
+            .check_command(td.path(), &env)
+            .expect("a lib crate gets a check");
+        assert_eq!(cmd.program, Path::new("/bin/sh"));
+        let script = cmd.args.last().unwrap();
+        let testbin = td.path().join("rustcrate-check-testbin").display().to_string();
+        assert!(script.starts_with("'/usr/bin/rustc' "), "{script}");
+        assert!(script.contains("'--test'"), "{script}");
+        assert!(script.contains(&format!("-o '{testbin}'")), "{script}");
+        assert!(script.contains("&& LD_LIBRARY_PATH="), "{script}");
+        assert!(script.ends_with(&format!("'{testbin}'")), "{script}");
+        assert!(!script.contains("cfg.args"), "{script}");
+        assert!(!script.contains("build_script_build"), "{script}");
+    }
+
+    #[test]
+    fn check_command_follows_the_recipe_crate_type() {
+        let staging = TempDir::new().unwrap();
+        let env_for = |t: Option<RustCrateType>| BuildEnv {
+            staging: staging.path().to_path_buf(),
+            rust_crate_type: t,
+            ..Default::default()
+        };
+        let has_test = |src: &Path, t: Option<RustCrateType>| {
+            RustcrateProbe
+                .check_command(src, &env_for(t))
+                .map(|c| c.args.last().unwrap().contains("'--test'"))
+        };
+
+        let lib_and_bin = lib_crate("");
+        write(&lib_and_bin.path().join("src/main.rs"), "fn main() {}\n");
+        assert_eq!(has_test(lib_and_bin.path(), None), None);
+        assert_eq!(has_test(lib_and_bin.path(), Some(RustCrateType::Lib)), Some(true));
+        assert_eq!(has_test(lib_and_bin.path(), Some(RustCrateType::Cdylib)), Some(true));
+
+        let lib_only = lib_crate("");
+        assert_eq!(has_test(lib_only.path(), None), Some(true));
+        assert_eq!(has_test(lib_only.path(), Some(RustCrateType::Bin)), None);
+
+        let bin_only = TempDir::new().unwrap();
+        write(
+            &bin_only.path().join("Cargo.toml"),
+            "[package]\nname = \"tool\"\nversion = \"1.0.0\"\n",
+        );
+        write(&bin_only.path().join("src/main.rs"), "fn main() {}\n");
+        assert_eq!(has_test(bin_only.path(), None), None);
+        assert_eq!(has_test(bin_only.path(), Some(RustCrateType::Bin)), None);
     }
 
     #[test]
