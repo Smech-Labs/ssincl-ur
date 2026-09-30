@@ -9,19 +9,8 @@ include!("src/pick.rs");
 fn main() {
     println!("cargo:rerun-if-changed=src/version.txt");
     println!("cargo:rerun-if-changed=src/pick.rs");
-    // Without these a checkout build would keep reporting the version it was
-    // first compiled at, which is worse than reporting nothing. `HEAD` alone
-    // is not enough: committing on a branch leaves it at `ref: refs/heads/x`
-    // byte for byte. The reflog is appended on every commit, checkout, reset
-    // and merge, so it is the trigger that actually fires; the other two
-    // cover a repo with no reflog.
-    //
-    // `refs/tags` is the case the reflog misses, and the one that matters
-    // most here: `git tag` does not move HEAD, so it appends nothing. Tagging
-    // 0.0.47 on an already-built tree left every binary stamped
-    // `0.0.46-1-g90f8ab01` because cargo saw no watched input change and
-    // skipped this script. Cargo watches the directory's mtime, which git
-    // bumps when it renames a new loose ref into place.
+    // HEAD is unchanged by a commit on a branch, so the reflog is the trigger;
+    // `git tag` moves no HEAD, so only the refs/tags directory mtime catches it.
     if let Some((git_dir, common_dir)) = git_dirs() {
         for p in [
             git_dir.join("logs/HEAD"),
