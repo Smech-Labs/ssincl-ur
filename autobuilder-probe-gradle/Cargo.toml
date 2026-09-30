@@ -16,4 +16,5 @@ pkg-sandbox = { path = "../pkg-sandbox" }
 
 [dev-dependencies]
 autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
+proptest = "1"
 tempfile = { workspace = true }

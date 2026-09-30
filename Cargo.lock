@@ -386,6 +386,7 @@ dependencies = [
  "autobuilder-core",
  "pkg-build",
  "pkg-sandbox",
+ "proptest",
  "tempfile",
 ]
 
