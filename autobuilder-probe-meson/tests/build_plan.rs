@@ -39,6 +39,15 @@ fn plan_propagates_source_date_epoch() {
 }
 
 #[test]
+fn plan_pins_pythonhashseed() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    assert!(p
+        .env
+        .iter()
+        .any(|(k, v)| k == "PYTHONHASHSEED" && v == "0"));
+}
+
+#[test]
 fn setup_passes_fhs_prefixes_buildtype_and_no_wrap_download() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let cmd = match &p.phases[0] {
