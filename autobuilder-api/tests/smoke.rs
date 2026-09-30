@@ -709,3 +709,34 @@ fn legacy_layer_fields_are_ignored_on_deserialize() {
     assert_eq!(summary.recipes_ok, 1);
     assert!(!serde_json::to_string(&summary).unwrap().contains("layer"));
 }
+
+fn claims_with(name: Option<&str>, email: Option<&str>) -> TokenClaims {
+    TokenClaims {
+        sub: "alice".into(),
+        role: Role::Curator,
+        scope: Scope::unrestricted(),
+        iat: 0,
+        exp: 1,
+        aud: TOKEN_AUDIENCE.into(),
+        name: name.map(str::to_string),
+        email: email.map(str::to_string),
+    }
+}
+
+#[test]
+fn token_claims_identity_requires_both_non_blank() {
+    assert_eq!(
+        claims_with(Some("Alice"), Some("a@example.org")).identity(),
+        Some(("Alice", "a@example.org"))
+    );
+    assert_eq!(
+        claims_with(Some("  Alice B \t"), Some(" a@example.org\n")).identity(),
+        Some(("Alice B", "a@example.org"))
+    );
+    assert_eq!(claims_with(None, Some("a@example.org")).identity(), None);
+    assert_eq!(claims_with(Some("Alice"), None).identity(), None);
+    assert_eq!(claims_with(None, None).identity(), None);
+    assert_eq!(claims_with(Some(" \t "), Some("a@example.org")).identity(), None);
+    assert_eq!(claims_with(Some("Alice"), Some("")).identity(), None);
+    assert_eq!(claims_with(Some(""), Some("  ")).identity(), None);
+}
