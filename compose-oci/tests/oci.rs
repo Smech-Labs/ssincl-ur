@@ -787,3 +787,18 @@ fn the_default_bundle_config_is_the_documented_runtime_spec() {
     });
     assert_eq!(read_json(&bundle.join("config.json")), expected);
 }
+
+#[test]
+fn recomposing_into_an_existing_layout_leaves_no_stale_blobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (layout, _) = compose_fixture(tmp.path());
+    let stale = layout.join("blobs/sha256").join("f".repeat(64));
+    std::fs::write(&stale, b"a previous closure's layer").unwrap();
+    std::fs::write(layout.join(".layer.tar.tmp"), b"crashed mid-write").unwrap();
+
+    let (again, _) = compose_fixture(tmp.path());
+    assert_eq!(again, layout);
+    assert!(!stale.exists());
+    assert_eq!(std::fs::read_dir(layout.join("blobs/sha256")).unwrap().count(), 3);
+    assert!(!layout.join(".layer.tar.tmp").exists());
+}

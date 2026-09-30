@@ -229,6 +229,12 @@ impl OciComposer<'_, '_> {
             });
         }
         std::fs::create_dir_all(&self.output).map_err(|e| Error::io(&self.output, e))?;
+        // A previous compose's blobs would otherwise survive as orphans.
+        let blobs = self.output.join("blobs");
+        match std::fs::remove_dir_all(&blobs) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Error::io(&blobs, e)),
+            _ => {}
+        }
 
         // Written beside the layout, then renamed into blobs/sha256/ under
         // its own digest: the layer cannot be named until it is hashed, and
