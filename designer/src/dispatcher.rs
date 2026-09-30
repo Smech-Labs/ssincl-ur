@@ -24,6 +24,30 @@ use serde::Deserialize;
 use crate::config::TokenSource;
 use crate::error::Error;
 
+/// What every build stages before its own `[build_deps]`: the curated
+/// `[floor].base`, and the tools a winning probe adds on top.
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
+pub struct BuildFloor {
+    pub buildroot_repo: Option<String>,
+    pub wholesale: bool,
+    pub base: Vec<FloorEntry>,
+    /// Per floor package, every subpackage the floor chain carries for it.
+    #[serde(default)]
+    pub chain_subpkgs: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub probe_tools: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub host_subpkgs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct FloorEntry {
+    pub entry: String,
+    pub package: String,
+    /// The subpackages this entry stages into every build.
+    pub subpkgs: Vec<String>,
+}
+
 /// Identifies the dispatcher daemon designer is talking to. Cheap
 /// to clone; methods take `&self`.
 #[derive(Debug, Clone)]
@@ -141,6 +165,20 @@ impl DispatcherClient {
     /// graph no longer carries.
     pub fn layout(&self) -> Result<crate::decision::TopologyView, Error> {
         let (status, bytes) = self.get("/api/v1/layout")?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// The dispatcher's build floor (`GET /api/v1/buildroot/floor`) as a
+    /// build publishing to `repo` sees it; `None` asks for the scratch floor.
+    pub fn build_floor(&self, repo: Option<&str>) -> Result<BuildFloor, Error> {
+        let url = match repo {
+            Some(r) => format!("/api/v1/buildroot/floor?repo={}", url_encode(r)),
+            None => "/api/v1/buildroot/floor".to_string(),
+        };
+        let (status, bytes) = self.get(&url)?;
         if !(200..300).contains(&status) {
             return Err(self.api_error(status, &bytes));
         }
@@ -640,6 +678,20 @@ mod tests {
         let req = rx.recv().unwrap();
         let s = std::str::from_utf8(&req).unwrap();
         assert!(s.starts_with("GET /api/v1/source-diff/file?old=aa&new=bb&path=src%2Fa.c HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn build_floor_names_the_repo_and_parses_the_view() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let body = r#"{"buildroot_repo":"Base","wholesale":false,"base":[{"entry":"bison","package":"bison","subpkgs":["bin","data","lib","main"]}],"chain_subpkgs":{"bison":["bin"]},"probe_tools":{},"host_subpkgs":["bin","data","lib","main"]}"#;
+        let rx = stub(socket.clone(), vec![ok_with(body)]);
+        let floor = DispatcherClient::new(&socket, "tok").build_floor(Some("stage-dev")).unwrap();
+        assert_eq!(floor.base[0].package, "bison");
+        assert_eq!(floor.chain_subpkgs["bison"], vec!["bin"]);
+        let req = rx.recv().unwrap();
+        let s = std::str::from_utf8(&req).unwrap();
+        assert!(s.starts_with("GET /api/v1/buildroot/floor?repo=stage-dev HTTP/1.1\r\n"), "{s}");
     }
 
     #[test]

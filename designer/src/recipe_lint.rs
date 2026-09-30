@@ -33,6 +33,11 @@
 //!                                   packages must carry the prefix;
 //!                                   binary tools are exempt, and the
 //!                                   build enforces the exact rule)
+//!   L15 deps-restates-floor    WARN  -- a [build_deps] entry stages
+//!                                   nothing the build floor does not
+//!                                   already stage (needs the live floor,
+//!                                   so it runs from [`check_floor`], not
+//!                                   [`lint_recipe_dir`])
 //!
 //! L9 was born at info severity during the 2026-06 metadata seeding
 //! transition and graduated to a warning once the wave landed. It is
@@ -400,6 +405,68 @@ fn check_license(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
             ),
         ));
     }
+}
+
+/// L15: a `needed` / `host_only` entry the build floor already covers. A
+/// bare name stages every build-relevant subpackage the floor chain carries
+/// for it, so it is redundant only when the floor stages all of those: a
+/// floor tool (bison, autoconf) always, a floor library (zlib, openssl)
+/// only once its `dev` is in the floor too. A `name/subpkg` entry is
+/// redundant when the floor stages that exact coordinate. The recipe's own
+/// name is skipped: a self-bootstrapping `host_only` is not a restatement.
+/// A wholesale floor, or a package the chain does not carry, yields nothing.
+pub fn check_floor(toml_text: &str, floor: &crate::dispatcher::BuildFloor) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    if floor.wholesale {
+        return out;
+    }
+    let Ok(doc) = toml::from_str::<toml::Value>(toml_text) else {
+        return out;
+    };
+    let Some(deps) = doc.get("build_deps") else {
+        return out;
+    };
+    let own = doc.get("recipe").and_then(|r| str_field(r, "name"));
+    let mut staged: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for e in &floor.base {
+        staged
+            .entry(e.package.as_str())
+            .or_default()
+            .extend(e.subpkgs.iter().map(String::as_str));
+    }
+    for field in ["needed", "host_only"] {
+        let Some(arr) = deps.get(field).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for tok in arr.iter().filter_map(|t| t.as_str()) {
+            let (name, sub) = match tok.split_once('/') {
+                Some((n, s)) => (n, Some(s)),
+                None => (tok, None),
+            };
+            if Some(name) == own {
+                continue;
+            }
+            let Some(have) = staged.get(name) else { continue };
+            let redundant = match sub {
+                Some(sub) => have.contains(&sub),
+                None => floor
+                    .chain_subpkgs
+                    .get(name)
+                    .is_some_and(|ships| ships.iter().all(|s| have.contains(&s.as_str()))),
+            };
+            if redundant {
+                out.push(Diagnostic::warn(
+                    "deps-restates-floor",
+                    format!(
+                        "[build_deps].{field} `{tok}` is already in the build floor, which \
+                         stages {name}/{{{}}} into every build; drop it",
+                        have.join(",")
+                    ),
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// L13: `[deps].extra_requires` / `extra_conflicts` tokens lower to
@@ -934,5 +1001,70 @@ mod tests {
     fn display_format_is_stable() {
         let d = Diagnostic::error("patch-missing", "x".to_string());
         assert_eq!(d.to_string(), "error: [patch-missing] x");
+    }
+
+    fn floor() -> crate::dispatcher::BuildFloor {
+        let host = || vec!["bin".to_string(), "data".into(), "lib".into(), "main".into()];
+        let entry = |e: &str, p: &str, subs: Vec<String>| crate::dispatcher::FloorEntry {
+            entry: e.into(),
+            package: p.into(),
+            subpkgs: subs,
+        };
+        crate::dispatcher::BuildFloor {
+            base: vec![
+                entry("bison", "bison", host()),
+                entry("zlib", "zlib", host()),
+                entry("glibc", "glibc", host()),
+                entry("glibc/dev", "glibc", vec!["dev".into()]),
+                entry("m4", "m4", host()),
+            ],
+            chain_subpkgs: [
+                ("bison", vec!["bin", "data"]),
+                ("zlib", vec!["dev", "lib"]),
+                ("glibc", vec!["bin", "dev", "lib"]),
+                ("m4", vec!["bin"]),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.into_iter().map(String::from).collect()))
+            .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn floor_codes(deps: &str) -> Vec<String> {
+        let text = format!("{HEADER}\n[build_deps]\n{deps}");
+        check_floor(&text, &floor()).iter().map(|d| format!("{}", d)).collect()
+    }
+
+    #[test]
+    fn floor_tools_and_fully_staged_libraries_are_restatements() {
+        let got = floor_codes("needed = [\"glibc\"]\nhost_only = [\"bison\", \"glibc/dev\"]\n");
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(got[0].contains("needed `glibc`"), "{got:?}");
+        assert!(got[1].contains("host_only `bison`"), "{got:?}");
+        assert!(got[2].contains("host_only `glibc/dev`"), "{got:?}");
+        assert!(got.iter().all(|d| d.starts_with("warn: [deps-restates-floor]")), "{got:?}");
+    }
+
+    #[test]
+    fn a_floor_library_named_for_its_headers_is_not_a_restatement() {
+        assert!(floor_codes("needed = [\"zlib\", \"zlib/dev\", \"openssl\"]\n").is_empty());
+    }
+
+    #[test]
+    fn the_recipes_own_name_and_a_wholesale_floor_are_exempt() {
+        // HEADER names the recipe m4.
+        assert!(floor_codes("host_only = [\"m4\"]\n").is_empty());
+        let wholesale = crate::dispatcher::BuildFloor { wholesale: true, ..floor() };
+        let text = format!("{HEADER}\n[build_deps]\nhost_only = [\"bison\"]\n");
+        assert!(check_floor(&text, &wholesale).is_empty());
+    }
+
+    #[test]
+    fn a_package_the_floor_chain_does_not_carry_is_skipped() {
+        let mut f = floor();
+        f.chain_subpkgs.remove("bison");
+        let text = format!("{HEADER}\n[build_deps]\nhost_only = [\"bison\"]\n");
+        assert!(check_floor(&text, &f).is_empty());
     }
 }

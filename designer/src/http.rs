@@ -88,6 +88,9 @@ pub struct ApiState {
     /// (or a fetch that returns `None`) preserves the pre-floor-chain
     /// behaviour. See `docs/design/topology-store.md`.
     pub topology_fetch: Option<TopologyFetch>,
+    /// Live fetcher for the dispatcher's build floor, behind `build-floor`
+    /// and the lint's floor check. `None` skips both.
+    pub floor_fetch: Option<crate::mcp::FloorFetch>,
     /// The stage-repo walks behind the promotion-gate preview, held across
     /// requests. Every review surface that draws an approve button fetches
     /// `proposal-gates` before it renders, so without this each page paid for
@@ -268,6 +271,9 @@ impl ApiState {
         }
         if let Some(f) = &self.topology_fetch {
             ctx = ctx.with_topology_fetch(f.clone());
+        }
+        if let Some(f) = &self.floor_fetch {
+            ctx = ctx.with_floor_fetch(f.clone());
         }
         ctx
     }
@@ -477,6 +483,9 @@ pub fn handle_request(
                     json!({ "baseline": q("baseline"), "current": q("current") }),
                     |ctx, a| crate::mcp::tool_closure_test_diff(ctx.journal, a),
                 );
+            }
+            ["designer", "v1", "build-floor"] => {
+                return viewer(json!({ "repo": q("repo") }), crate::mcp::tool_build_floor);
             }
             ["designer", "v1", "source-diff"] => {
                 return viewer(
@@ -2089,6 +2098,20 @@ fn recipes_lint(state: &ApiState, body: &Value) -> HttpResponse {
         }
         Err(e) => return HttpResponse::err(500, e.to_string()),
     }
+    if let Some(fetch) = &state.floor_fetch {
+        match fetch(None) {
+            Ok(floor) => {
+                for d in crate::recipe_lint::check_floor(&toml, &floor) {
+                    diagnostics.push(diagnostic_json(d.severity.as_str(), d.code, &d.message));
+                }
+            }
+            Err(e) => diagnostics.push(diagnostic_json(
+                "info",
+                "floor-unavailable",
+                &format!("build floor not checked: {e}"),
+            )),
+        }
+    }
 
     let lint_clean = !diagnostics
         .iter()
@@ -2901,6 +2924,7 @@ mod tests {
             stage_repo: None,
             data_dirs: None,
             topology_fetch: None,
+            floor_fetch: None,
             registry_refresh: None,
             registry_cache: Mutex::default(),
         }
@@ -3176,6 +3200,7 @@ mod tests {
             stage_repo: None,
             data_dirs: Some(dirs),
             topology_fetch: None,
+            floor_fetch: None,
             registry_refresh: None,
             registry_cache: Mutex::default(),
         }
@@ -4267,6 +4292,7 @@ mod tests {
             stage_repo: None,
             data_dirs: Some(dirs),
             topology_fetch: None,
+            floor_fetch: None,
             registry_refresh: None,
             registry_cache: Mutex::default(),
         }
@@ -5275,6 +5301,56 @@ mod tests {
     /// to return diagnostics alone, so a caller lost the format half
     /// entirely and every recipe looked format-clean. Accepting the
     /// request is not the same as answering it.
+    fn floor_state() -> ApiState {
+        let mut st = state_with(Some("dev"));
+        st.floor_fetch = Some(std::sync::Arc::new(|repo: Option<&str>| {
+            Ok(crate::dispatcher::BuildFloor {
+                buildroot_repo: repo.map(str::to_string),
+                base: vec![crate::dispatcher::FloorEntry {
+                    entry: "bison".into(),
+                    package: "bison".into(),
+                    subpkgs: vec!["bin".into(), "data".into(), "lib".into()],
+                }],
+                chain_subpkgs: [("bison".to_string(), vec!["bin".to_string()])].into_iter().collect(),
+                ..Default::default()
+            })
+        }));
+        st
+    }
+
+    #[test]
+    fn build_floor_passes_the_repo_through_to_the_fetcher() {
+        let st = floor_state();
+        let r = get(&st, "/designer/v1/build-floor?repo=Common-dev", Role::Viewer);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["buildroot_repo"], "Common-dev");
+        assert_eq!(r.body["base"][0]["package"], "bison");
+        let r = get(&state_with(Some("dev")), "/designer/v1/build-floor", Role::Viewer);
+        assert_ne!(r.status, 200, "no fetcher means no floor: {:?}", r.body);
+    }
+
+    #[test]
+    fn recipe_lint_flags_a_restated_floor_tool() {
+        let st = floor_state();
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let toml = "[recipe]\nname = \"x\"\n\n[build_deps]\nhost_only = [\"bison\"]\n";
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/recipes/lint",
+            Some(&format!("Bearer {tok}")),
+            &json!({ "toml": toml }).to_string(),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let codes: Vec<&str> = r.body["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["code"].as_str().unwrap())
+            .collect();
+        assert!(codes.contains(&"deps-restates-floor"), "{codes:?}");
+    }
+
     #[test]
     fn recipe_lint_returns_the_whole_documented_result() {
         let st = state_with(Some("dev"));

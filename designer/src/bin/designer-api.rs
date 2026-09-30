@@ -186,6 +186,20 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }) as designer::http::TopologyFetch)
     });
 
+    // Same per-call token re-read as the topology fetcher; a repo of `None`
+    // resolves the floor designer's own scratch builds see.
+    let floor_fetch: Option<designer::mcp::FloorFetch> = config.as_ref().map(|c| {
+        let socket = c.dispatcher_socket.clone();
+        let source = c.dispatcher_token.clone();
+        let default_repo = c.scratch_stage_repo.clone();
+        Arc::new(move |repo: Option<&str>| {
+            let token = designer::dispatcher::resolve_token(&source).map_err(|e| e.to_string())?;
+            designer::dispatcher::DispatcherClient::new(&socket, &token)
+                .build_floor(Some(repo.unwrap_or(&default_repo)))
+                .map_err(|e| e.to_string())
+        }) as designer::mcp::FloorFetch
+    });
+
     let registry_refresh: Option<designer::http::RegistryRefresh> =
         match (config.clone(), topology_fetch.clone()) {
             (Some(cfg), Some(fetch)) => Some(Arc::new(move || {
@@ -213,6 +227,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         stage_repo,
         data_dirs: Some(dirs.clone()),
         topology_fetch,
+        floor_fetch,
         registry_refresh,
         registry_cache: Mutex::default(),
         committer: {

@@ -234,6 +234,7 @@ pub(crate) fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
             "{V1}/source-diff{}",
             query(a, &["proposal_id", "target_id", "path"])
         )),
+        "build_floor" => get(format!("{V1}/build-floor{}", query(a, &["repo"]))),
         "journal_query" => post(format!("{V1}/journal/query"), a),
 
         // -- decisions --------------------------------------------

@@ -43,6 +43,12 @@ pub const SERVER_VERSION: &str = version_stamp::VERSION;
 /// chain through this instead. Shared across the worker pool.
 pub type TopologyFetch = Arc<dyn Fn() -> Option<crate::decision::TopologyView> + Send + Sync>;
 
+/// A live build-floor fetcher: the dispatcher's floor as a build publishing
+/// to the named stage repo sees it, `None` meaning designer's own scratch
+/// stage repo. Held by designer-api for the same reason as [`TopologyFetch`].
+pub type FloorFetch =
+    Arc<dyn Fn(Option<&str>) -> Result<crate::dispatcher::BuildFloor, String> + Send + Sync>;
+
 pub struct DispatcherCtx {
     pub client: crate::dispatcher::DispatcherClient,
     pub stage_repo: String,
@@ -65,6 +71,7 @@ pub struct Context<'a> {
     /// every tool reaching for the topology over HTTP silently got
     /// `None` and fell back to the consume graph.
     pub topology_fetch: Option<TopologyFetch>,
+    pub floor_fetch: Option<FloorFetch>,
     /// Root of the canonical recipe registry. Read-only over MCP:
     /// `redo` clones a canonical recipe into a fresh candidate and
     /// `proposal_inspect` names the registry for its diff. The MCP
@@ -104,6 +111,7 @@ impl<'a> Context<'a> {
             data_dirs: None,
             dispatcher: None,
             topology_fetch: None,
+            floor_fetch: None,
             canonical_recipes_root: None,
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
@@ -121,6 +129,7 @@ impl<'a> Context<'a> {
             data_dirs: None,
             dispatcher: None,
             topology_fetch: None,
+            floor_fetch: None,
             canonical_recipes_root: None,
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
@@ -179,6 +188,11 @@ impl<'a> Context<'a> {
     /// invoked.
     pub fn with_topology_fetch(mut self, f: TopologyFetch) -> Self {
         self.topology_fetch = Some(f);
+        self
+    }
+
+    pub fn with_floor_fetch(mut self, f: FloorFetch) -> Self {
+        self.floor_fetch = Some(f);
         self
     }
 
@@ -830,6 +844,18 @@ pub(crate) fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "build_floor",
+                "description":
+                    "What every build already stages before its own [build_deps]: the dispatcher's curated [floor].base and the tools each winning probe adds ([probe_tools]). Check a dep here before adding it. Rules: a floor TOOL (autoconf, automake, libtool, gettext, bison, flex, m4, perl, python, cmake, meson, ninja, pkgconf...) never goes in [build_deps] needed or host_only. A bare floor entry stages only host subpackages (bin/data/lib), never dev, so a floor LIBRARY (zlib, openssl, ncurses, expat...) is still named in `needed` when the source compiles against its headers -- it is noise only when `chain_subpkgs` shows nothing the floor does not already stage. Probe tools arrive with the winning probe and are not restated either. Known exception: an autoreconf'd tree using PKG_CHECK_MODULES needs pkg.m4, which only pkgconf's dev stages, so list `pkgconf` in host_only there. Returns { buildroot_repo, wholesale, base: [{entry, package, subpkgs}], chain_subpkgs: {package: [subpkg]}, probe_tools: {probe: [package]}, host_subpkgs }. 'repo' is the stage repo a build publishes to (a non-default registry's closure); omitted means designer's scratch stage repo. recipe_lint runs the same check (deps-restates-floor).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "repo": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "recipe_lint",
                 "description":
                     "Check a recipe.toml against the canonical F1-F6 format (docs/design/recipes.md): section + key order, single-space '=', one-per-line [*_deps], comments preserved. Provide exactly one of 'text' (inline recipe.toml) or 'path' (a recipe.toml file, or a recipe dir whose recipe.toml is read). Read-only: returns { source, clean, diff, canonical } and never writes. When 'path' is given, also runs the semantic + cross-file lint and adds { diagnostics: [{severity, code, message}], lint_clean } -- missing/orphan patch blobs, version/url drift, TODO placeholders, upstream-key.asc hygiene, missing homepage/description, description content (errors gate, warnings advise). [recipe].description and summary are END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message, never in description. Cross-file checks need a directory, so 'text' input returns format fields only. Mirrors `designer lint`.",
@@ -895,6 +921,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "attempt_replay" => tool_attempt_replay(ctx, &args),
         "journal_query" => tool_journal_query(journal, &args),
         "recipe_lint" => tool_recipe_lint(&args),
+        "build_floor" => tool_build_floor(ctx, &args),
         other => {
             return Err((METHOD_NOT_FOUND, format!("unknown tool: {other:?}")));
         }
@@ -1623,6 +1650,21 @@ pub(crate) fn tool_proposal_inspect(ctx: &Context<'_>, args: &Value) -> Result<V
         })),
         "diff": diff,
     }))
+}
+
+pub(crate) fn tool_build_floor(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let repo = args.get("repo").and_then(Value::as_str);
+    let floor = match (&ctx.dispatcher, &ctx.floor_fetch) {
+        (Some(d), _) => d
+            .client
+            .build_floor(Some(repo.unwrap_or(&d.stage_repo)))
+            .map_err(|e| e.to_string())?,
+        (None, Some(fetch)) => fetch(repo)?,
+        (None, None) => {
+            return Err("no dispatcher configured; the build floor is unavailable".to_string());
+        }
+    };
+    serde_json::to_value(floor).map_err(|e| e.to_string())
 }
 
 pub(crate) fn tool_source_diff(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
@@ -3702,6 +3744,7 @@ mod tests {
                 "seed_attach_upstream",
                 "attempt_replay",
                 "journal_query",
+                "build_floor",
                 "recipe_lint",
             ]
         );
