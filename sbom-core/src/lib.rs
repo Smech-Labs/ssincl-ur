@@ -38,9 +38,6 @@ use sha2::{Digest, Sha256};
 mod cyclonedx;
 mod spdx;
 
-pub use cyclonedx::render as cyclonedx_json;
-pub use spdx::render as spdx_json;
-
 /// Which serializer to render with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Format {
@@ -68,8 +65,8 @@ impl Format {
 
     pub fn render(self, doc: &Document) -> String {
         match self {
-            Format::Spdx => spdx_json(doc),
-            Format::CycloneDx => cyclonedx_json(doc),
+            Format::Spdx => spdx::render(doc),
+            Format::CycloneDx => cyclonedx::render(doc),
         }
     }
 }
@@ -163,11 +160,11 @@ pub struct Component {
 impl Component {
     /// `name/subpkg` -- the identity every other `pkg` surface prints, and
     /// what a human recognizes in a component list.
-    pub fn token(&self) -> String {
+    pub(crate) fn token(&self) -> String {
         format!("{}/{}", self.name, self.subpkg)
     }
 
-    pub fn vr(&self) -> String {
+    pub(crate) fn vr(&self) -> String {
         format!("{}-{}", self.version, self.release)
     }
 
@@ -178,7 +175,7 @@ impl Component {
     /// subpackages. The `subpkg` qualifier is what makes it *unique*: six
     /// subpackages of one build share an N-V-R and are six distinct
     /// artifacts with six distinct payload digests.
-    pub fn purl(&self) -> String {
+    pub(crate) fn purl(&self) -> String {
         format!(
             "pkg:rpm/ur/{}@{}?arch={}&subpkg={}",
             purl_escape(&self.name),
@@ -271,7 +268,7 @@ impl Document {
     /// composes of the same closure describe the same thing and should say so
     /// with the same identifier. A random UUID here -- which both formats
     /// invite -- would make every run a different document.
-    pub fn content_hash(&self) -> String {
+    pub(crate) fn content_hash(&self) -> String {
         let mut h = Sha256::new();
         h.update(self.subject.kind().as_bytes());
         h.update([0]);
@@ -291,7 +288,7 @@ impl Document {
     /// SPDX requires each one to be declared in the document, so this is not
     /// cosmetic: a document naming a `LicenseRef-` it never defines does not
     /// validate.
-    pub fn license_refs(&self) -> BTreeSet<String> {
+    pub(crate) fn license_refs(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         for c in &self.components {
             for tok in c.license.split(|ch: char| ch.is_ascii_whitespace() || ch == '(' || ch == ')')
