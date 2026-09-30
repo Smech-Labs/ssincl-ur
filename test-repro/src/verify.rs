@@ -100,7 +100,7 @@ fn collect_mismatches(outputs: &[BuildOutput]) -> Vec<Mismatch> {
 #[cfg(test)]
 mod tests {
     use pkg_build::{BuildOutput, EnvHash, NetMode};
-    use pkg_format::{FileEntry, RegularFile};
+    use pkg_format::{FileEntry, RegularFile, SymlinkEntry};
 
     use super::*;
 
@@ -192,6 +192,55 @@ mod tests {
         assert_eq!(m[0].path, PathBuf::from("/usr/bin/foo"));
         assert_eq!(m[0].hash_a, [0u8; 32], "absent in rebuild 0 -> zero sentinel");
         assert_ne!(m[0].hash_b, [0u8; 32]);
+    }
+
+    #[test]
+    fn collect_mismatches_absent_in_later_rebuild_uses_zero_sentinel() {
+        let foo = reg("/usr/bin/foo", "aa");
+        let outs = vec![
+            output_with(vec![foo.clone()]),
+            output_with(vec![foo.clone()]),
+            output_with(vec![]),
+        ];
+        let m = collect_mismatches(&outs);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].hash_a, entry_digest(&foo));
+        assert_eq!(m[0].hash_b, [0u8; 32], "absent in rebuild 2 -> zero sentinel");
+    }
+
+    #[test]
+    fn collect_mismatches_variant_change_is_drift() {
+        let file = reg("/usr/lib/libfoo.so", "aa");
+        let link = FileEntry::Symlink(SymlinkEntry {
+            path: "/usr/lib/libfoo.so".into(),
+            target: "libfoo.so.1".into(),
+            uid: 0,
+            gid: 0,
+        });
+        let outs = vec![
+            output_with(vec![file.clone()]),
+            output_with(vec![link.clone()]),
+            output_with(vec![file.clone()]),
+        ];
+        let m = collect_mismatches(&outs);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].hash_a, entry_digest(&file));
+        assert_eq!(m[0].hash_b, entry_digest(&link));
+    }
+
+    #[test]
+    fn collect_mismatches_reports_the_drifting_rebuild_digest() {
+        let good = reg("/usr/bin/foo", "aa");
+        let bad = reg("/usr/bin/foo", "bb");
+        let outs = vec![
+            output_with(vec![good.clone()]),
+            output_with(vec![good.clone()]),
+            output_with(vec![bad.clone()]),
+        ];
+        let m = collect_mismatches(&outs);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].hash_a, entry_digest(&good));
+        assert_eq!(m[0].hash_b, entry_digest(&bad));
     }
 
     #[test]
