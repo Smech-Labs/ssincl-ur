@@ -104,7 +104,7 @@ static tree with no push. The units are packaging, not pkg-cli code.
 
 ## Accepting a license at install time
 
-`[license]` in pkg.toml is a report-time and install-time policy with no
-interaction. Prompting before accepting a license, and the acceptance record
-that remembers the answer, need a terminal and a decision record; they land
-with the install-time gate rather than with `pkg license`.
+`[license]` in pkg.toml is evaluated only after the fact, by `pkg license
+--check`. Prompting before accepting a license, and the acceptance record that
+remembers the answer, need a terminal and a decision record; they land with an
+install-time gate rather than with the report.
