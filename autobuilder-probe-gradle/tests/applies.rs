@@ -99,10 +99,39 @@ fn applies_via_a_single_line_plugins_block() {
 #[test]
 fn applies_when_a_subproject_is_the_application() {
     let t = tempfile::tempdir().unwrap();
-    touch(t.path(), "settings.gradle");
+    write(t.path(), "settings.gradle", "include 'core', 'app'\n");
     fs::create_dir(t.path().join("app")).unwrap();
     write(&t.path().join("app"), "build.gradle", GROOVY_APP);
     assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn applies_when_a_kts_settings_includes_the_application_subproject() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "settings.gradle.kts", "include(\":app\")\n");
+    fs::create_dir(t.path().join("app")).unwrap();
+    write(&t.path().join("app"), "build.gradle", GROOVY_APP);
+    assert!(probe().applies(t.path()));
+}
+
+// Root `gradle installDist` never sees a project that settings does not include.
+#[test]
+fn declines_an_application_subproject_that_settings_does_not_include() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "settings.gradle", "rootProject.name = 'lib'\n// include 'examples'\n");
+    write(t.path(), "build.gradle", GROOVY_LIB);
+    fs::create_dir(t.path().join("examples")).unwrap();
+    write(&t.path().join("examples"), "build.gradle", GROOVY_APP);
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn declines_an_application_subproject_with_no_settings_file() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "build.gradle", GROOVY_LIB);
+    fs::create_dir(t.path().join("examples")).unwrap();
+    write(&t.path().join("examples"), "build.gradle", GROOVY_APP);
+    assert!(!probe().applies(t.path()));
 }
 
 #[test]

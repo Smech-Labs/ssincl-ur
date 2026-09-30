@@ -112,10 +112,29 @@ fn build_files_declare_application(dir: &Path) -> bool {
 // multi-project build whose root is a bare aggregator still works.
 // Bounded to one level: deeper nesting is rare, and walking an arbitrary
 // source tree to answer a detection question is not worth the cost.
+fn settings_text(source_tree: &Path) -> String {
+    let text: String = ["settings.gradle", "settings.gradle.kts"]
+        .iter()
+        .filter_map(|f| fs::read_to_string(source_tree.join(f)).ok())
+        .collect();
+    strip_block_comments(&text)
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn settings_include(settings: &str, name: &str) -> bool {
+    ['\'', '"'].iter().any(|q| {
+        settings.contains(&format!("{q}{name}{q}")) || settings.contains(&format!("{q}:{name}{q}"))
+    })
+}
+
 fn subproject_declares_application(source_tree: &Path) -> bool {
     let Ok(entries) = fs::read_dir(source_tree) else {
         return false;
     };
+    let settings = settings_text(source_tree);
     entries.flatten().any(|e| {
         let name = e.file_name();
         let name = name.to_string_lossy();
@@ -124,7 +143,9 @@ fn subproject_declares_application(source_tree: &Path) -> bool {
         if name.starts_with('.') || name == "buildSrc" || name == "gradle" {
             return false;
         }
-        e.path().is_dir() && build_files_declare_application(&e.path())
+        e.path().is_dir()
+            && settings_include(&settings, &name)
+            && build_files_declare_application(&e.path())
     })
 }
 
