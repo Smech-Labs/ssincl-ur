@@ -16,26 +16,11 @@ pub const DEFAULT_N_REBUILDS: u32 = 3;
 /// `Error::InsufficientRebuilds` before doing any work.
 pub const MIN_N_REBUILDS: u32 = 3;
 
-/// Run `plan` N times in fresh sandboxes with distinct staging
-/// directories and byte-compare the resulting trees.
-///
-/// Returns `Ok(ReproReport { deterministic: true, .. })` when every
-/// rebuild's `BuildOutput::files_hash` is identical (fast pre-filter),
-/// or `Ok(ReproReport { deterministic: false, mismatches })` with
-/// per-file SHA-256 differences when drift is observed. Returns `Err`
-/// when N is below the floor, when scratch-directory setup fails, or
-/// when any of the N rebuilds errors out.
-///
-/// The same `plan.source_tree` is used for every rebuild; only the
-/// staging directory varies. Plans whose build is destructive on its
-/// source tree must run each rebuild against a fresh copy, which is
-/// outside this function's contract.
-///
-/// Mismatch ordering is deterministic (alphabetical by path). When a
-/// path is present in some rebuilds but absent in others, the absent
-/// side surfaces as `[0u8; 32]`; this sentinel is documented and is
-/// statistically distinguishable from a real SHA-256 (collision
-/// probability 2^-256).
+/// Run `plan` N times with distinct staging dirs and compare the outputs;
+/// `files_hash` is the pre-filter, per-file digests itemise drift sorted by
+/// path, and a path absent from a rebuild reports `[0u8; 32]`. Every rebuild
+/// reuses `plan.source_tree`, so a build that mutates it needs a fresh copy
+/// per rebuild from the caller.
 pub fn verify_repro(plan: &BuildPlan, n_rebuilds: u32) -> Result<ReproReport, Error> {
     if n_rebuilds < MIN_N_REBUILDS {
         return Err(Error::InsufficientRebuilds {

@@ -118,14 +118,7 @@ mod tests {
         assert_ne!(entry_digest(&a), entry_digest(&b));
     }
 
-    // Aggregate-vs-per-entry guard: entry_digest now consumes pkg-build's
-    // exported entry_digest_bytes, so there is no second encoding to drift.
-    // What this KAT pins instead is the relationship between the per-entry
-    // digest and the aggregate canary: for a single entry, files_hash sorts
-    // a 1-element list (no-op) and hashes exactly that entry's encoding with
-    // no extra framing, so files_hash([e]) == entry_digest(e). If pkg-build
-    // ever adds aggregate-level framing (count prefix, separators), this
-    // fails and the Mismatch hash semantics must be revisited.
+    // files_hash of one entry equals its entry_digest only while pkg-build adds no aggregate framing.
     fn aggregate_of_one(entry: &FileEntry) -> [u8; 32] {
         BuildOutput {
             staging: PathBuf::new(),
