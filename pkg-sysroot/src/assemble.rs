@@ -397,9 +397,15 @@ fn nvr_from_tail(pkg_meta: &Path) -> Option<(String, u32)> {
     let mut it = pkg_meta.iter().rev();
     it.next()?; // pkg-meta
     it.next()?; // arch
-    let release = it.next()?.to_str()?.parse().ok()?;
+    let release = release_dir(it.next()?)?;
     let version = it.next()?.to_str()?.to_string();
     Some((version, release))
+}
+
+/// The one parser for a `<release>` directory name, so pin ownership and
+/// max-selection never disagree on which directories are builds.
+fn release_dir(name: &std::ffi::OsStr) -> Option<u32> {
+    name.to_str()?.parse().ok()
 }
 
 /// Resolve `pkgs/<n>/<subpkg>/.../pkg-meta` from a stage repo.
@@ -504,7 +510,10 @@ fn manifest_fields(meta: &Path, pkg_dir: &Path) -> (String, u64, String) {
         .collect();
     // comps == [version, release, arch, "pkg-meta"]
     let version = comps.first().cloned().unwrap_or_default();
-    let release = comps.get(1).map(|r| pkg_resolve::parse_release(r)).unwrap_or(0);
+    let release = comps
+        .get(1)
+        .and_then(|r| release_dir(r.as_ref()))
+        .map_or(0, u64::from);
     let arch = comps.get(2).cloned().unwrap_or_default();
     (version, release, arch)
 }
@@ -521,7 +530,7 @@ fn walk_pkg_metas(root: &Path) -> Result<Vec<PathBuf>, Error> {
         }
         for r in fs::read_dir(v.path())? {
             let r = r?;
-            if !r.file_type()?.is_dir() {
+            if !r.file_type()?.is_dir() || release_dir(&r.file_name()).is_none() {
                 continue;
             }
             for a in fs::read_dir(r.path())? {
@@ -791,6 +800,42 @@ mod tests {
         let pin = ("3.5.6".to_string(), 11u32);
         let got = find_manifest(&pkgs, "openssl", "lib", Some(&pin)).unwrap();
         assert_eq!(got, pkgs.join("openssl/lib/3.5.6/11/x86_64/pkg-meta"));
+    }
+
+    #[test]
+    fn non_numeric_release_dir_is_skipped_by_selection_and_ownership_alike() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let pkgs = repo.join("pkgs");
+        for (ver, rel) in [("1.0", "1"), ("2.0", "abc")] {
+            let d = pkgs.join("x/bin").join(ver).join(rel).join("x86_64");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("pkg-meta"), b"x").unwrap();
+        }
+        fs::write(pkgs.join("x/README"), b"stray").unwrap();
+        fs::write(pkgs.join("x/bin/README"), b"stray").unwrap();
+        fs::write(pkgs.join("x/bin/1.0/README"), b"stray").unwrap();
+        fs::write(pkgs.join("x/bin/1.0/1/README"), b"stray").unwrap();
+        fs::create_dir_all(pkgs.join("x/bin/1.0/1/noarch")).unwrap();
+
+        let got = find_manifest(&pkgs, "x", "bin", None).unwrap();
+        assert_eq!(got, pkgs.join("x/bin/1.0/1/x86_64/pkg-meta"));
+        assert!(repo_carries_name(&pkgs, "x", Some(&("1.0".to_string(), 1))));
+        assert!(!repo_carries_name(&pkgs, "x", Some(&("2.0".to_string(), 0))));
+        let pin = ("2.0".to_string(), 0u32);
+        assert!(matches!(
+            find_manifest(&pkgs, "x", "bin", Some(&pin)),
+            Err(Error::PackageNotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn find_manifest_reports_an_unreadable_package_dir_as_read_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkgs = tmp.path().join("pkgs");
+        fs::create_dir_all(&pkgs).unwrap();
+        let err = walk_pkg_metas(&pkgs.join("absent")).unwrap_err();
+        assert!(matches!(err, Error::Read { .. }), "got {err:?}");
     }
 
     #[test]
