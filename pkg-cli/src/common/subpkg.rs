@@ -26,56 +26,7 @@ pub fn installed_ids(state: &pkg_state::State) -> BTreeSet<PackageId> {
         .collect()
 }
 
-/// Subpkg classes a bare name never expands to: build-derived output (debug
-/// symbols, sources, docs, translations), development content (headers, static
-/// archives), and listening daemons.
-///
-/// `server` is here because a daemon is the one content class whose mere
-/// presence changes what the machine is. Installing samba for `smbclient`, or
-/// openssh for `ssh`, should not also land smbd or sshd -- and until this list
-/// grew the entry, splitting them out (samba, krb5, openssh, nfs-utils all do)
-/// bought nothing: the bare name took the `server` subpkg straight back. Ask
-/// for `<name>/server` by name, or add `server` to `[install] include_subpkgs`
-/// to opt a machine back in wholesale.
-///
-/// The four interpreter classes are here for the same reason, and
-/// `naming.md` ("Interpreter-requiring scripts in an otherwise-compiled
-/// package") already states the contract they were split to get: "whoever
-/// wants the script installs `<name>/python` and accepts python3 with it".
-/// That only holds if a bare name declines them -- otherwise the split is
-/// the `server` story over again, and it was: gnome-shell, mutter and
-/// power-profiles-daemon each split one script out, and a bare name took it
-/// straight back, so a GNOME image carried all of CPython (98 MB compressed,
-/// measured on live-usb 2026-09-21) for three helper scripts totalling 74 KB.
-///
-/// `bash` buys nothing while bash provides `/usr/bin/sh`, and no package
-/// currently ships a `bash` subpkg. It is listed because the table in
-/// naming.md lists it, and a minimal composition that satisfies `sh` from a
-/// lighter shell is the case it exists for.
-const NON_RUNTIME: &[&str] = &[
-    "debug",
-    "debugsrc",
-    "source",
-    "man",
-    "doc",
-    "info",
-    "lang",
-    "dev",
-    "staticdev",
-    "server",
-    "python",
-    "perl",
-    "bash",
-    "lua",
-];
-
-/// A subpkg may carry a variant suffix (`lang/af`, `lang/de`), so the class
-/// is the part before the first slash -- matching on the whole string let
-/// every per-locale `lang/<locale>` subpkg through as runtime content.
-pub fn is_runtime(subpkg: &str) -> bool {
-    let class = subpkg.split('/').next().unwrap_or(subpkg);
-    !NON_RUNTIME.contains(&class)
-}
+pub use compose_disk::is_runtime;
 
 /// Split `name` or `name/subpkg`. A subpkg keeps any variant suffix, so
 /// `coreutils/lang/af` splits into `coreutils` and `lang/af`.
@@ -304,18 +255,6 @@ mod tests {
         assert!(!is_runtime("python/tests"));
         // Naming it is how you ask for it.
         assert_eq!(subpkgs(&split_only("mutter", "python")), ["python"]);
-    }
-
-    /// Two crates carry this list and only one of them is consulted by a
-    /// descriptor-driven compose, so drift would be silent and would show up
-    /// as an image whose size depends on which code path selected it.
-    #[test]
-    fn the_two_non_runtime_lists_agree() {
-        let mut ours = NON_RUNTIME.to_vec();
-        let mut theirs = compose_disk::NON_RUNTIME.to_vec();
-        ours.sort_unstable();
-        theirs.sort_unstable();
-        assert_eq!(ours, theirs, "pkg-cli and compose-disk NON_RUNTIME differ");
     }
 
     fn split_only(name: &str, sub: &str) -> Vec<PackageId> {

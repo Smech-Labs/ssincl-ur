@@ -320,7 +320,7 @@ mod tests {
 
     /// `lib` rather than `perl` as the gained subpkg: an interpreter class is
     /// not runtime content, so a bare root declines it and it would test the
-    /// opposite of what this is about. See subpkg.rs NON_RUNTIME.
+    /// opposite of what this is about. See compose_disk::NON_RUNTIME.
     #[test]
     fn wanted_missing_adds_runtime_content_a_bare_root_gained_plus_the_config() {
         let chain = chain_of(
