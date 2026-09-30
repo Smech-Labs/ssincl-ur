@@ -170,3 +170,70 @@ fn empty_closure_extracts_nothing() {
     extract_closure(&Closure::default(), &RepoIndex::new(), &FailStore, Path::new("/staging"))
         .expect("an empty closure is a no-op");
 }
+
+#[test]
+fn a_failing_second_package_leaves_the_first_extracted() {
+    let (a, a_bytes) = dir_and_link_manifest("a", "1.0");
+    let mut b = sample_manifest("b", "1.0");
+    b.payload.sha256 = "22".repeat(32);
+    let closure = Closure {
+        install: vec![Selected::from_manifest(&a), Selected::from_manifest(&b)],
+        ..Closure::default()
+    };
+    let store = MapStore(vec![
+        (a.payload.sha256.clone(), a_bytes),
+        (b.payload.sha256.clone(), b"not zstd".to_vec()),
+    ]);
+    let mut repo = RepoIndex::new();
+    repo.insert(a);
+    repo.insert(b);
+    let d = tempfile::tempdir().unwrap();
+
+    let err = extract_closure(&closure, &repo, &store, d.path()).expect_err("b is corrupt");
+    assert!(matches!(err, Error::PayloadExtract(_)), "got: {err}");
+    assert_eq!(std::fs::read_link(d.path().join("usr/share/a/link")).unwrap(), Path::new("1.0"));
+}
+
+#[test]
+fn a_traversal_path_is_payload_extract_and_writes_nothing_outside_staging() {
+    let (mut m, bytes) = dir_and_link_manifest("a", "1.0");
+    m.files = vec![FileEntry::Symlink(SymlinkEntry {
+        path: "/../escape".into(),
+        target: "1.0".into(),
+        uid: 0,
+        gid: 0,
+    })];
+    let closure = Closure {
+        install: vec![Selected::from_manifest(&m)],
+        ..Closure::default()
+    };
+    let mut repo = RepoIndex::new();
+    repo.insert(m);
+    let d = tempfile::tempdir().unwrap();
+    let staging = d.path().join("staging");
+    std::fs::create_dir(&staging).unwrap();
+
+    let err = extract_closure(&closure, &repo, &OneStore(bytes), &staging).expect_err("traversal");
+    assert!(
+        matches!(err, Error::PayloadExtract(pkg_payload::Error::PathTraversal(_))),
+        "got: {err:?}"
+    );
+    let outside: Vec<_> =
+        std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(outside, vec!["staging"]);
+}
+
+#[test]
+fn extract_does_not_check_signatures() {
+    let (mut m, bytes) = dir_and_link_manifest("a", "1.0");
+    m.signature.value = "not hex".into();
+    let closure = Closure {
+        install: vec![Selected::from_manifest(&m)],
+        ..Closure::default()
+    };
+    let mut repo = RepoIndex::new();
+    repo.insert(m);
+    let d = tempfile::tempdir().unwrap();
+    extract_closure(&closure, &repo, &OneStore(bytes), d.path())
+        .expect("signature checking is compose's job, not extract's");
+}
