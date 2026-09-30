@@ -1,6 +1,8 @@
 //! One model, two serializers: package facts projected into SPDX and CycloneDX.
 //! docs/design/sbom.md specifies determinism and the deliberate gaps.
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256};
