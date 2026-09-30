@@ -1,0 +1,210 @@
+# Ur Project classification-rule seed corpus.
+#
+# These are the six worked-example rules from
+# docs/design/classification-rules.md. A fresh designer journal
+# starts empty; `designer seed-classification-corpus <data-dir>`
+# loads this file and inserts each entry as a candidate rule
+# (skipping slugs that already exist). Promote individual rules
+# to curated via the MCP `rule_promote` tool once you've eyeballed
+# them; the runner only fires curated rules.
+#
+# Schema notes:
+# - `condition` and `mutation` are JSON-encoded strings (the
+#   journal stores them as opaque text; the matcher / emitter
+#   parse them at firing time). Authored inline so this file is
+#   readable and diffable.
+# - `kind` is always "classification" here -- the corpus is
+#   meant to feed the human review loop. Operators graduate a
+#   trusted rule to a mutation rule via `rule_graduate`.
+# - `confidence` inside `emit_suggestion` follows
+#   SuggestionConfidence: "high" / "medium" / "low".
+
+[[rules]]
+slug = "link-error-lreadline"
+description = "linker error mentioning -lreadline implies the readline recipe"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_link",
+  "log_scope": "link",
+  "match_kind": "literal",
+  "pattern": "-lreadline"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "readline",
+    "confidence": "high",
+    "detail": "linker failed with -lreadline; readline package required"
+  }
+}
+'''
+
+[[rules]]
+slug = "link-error-generic-l"
+description = "any -lFOO linker error proposes FOO as a candidate package"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_link",
+  "log_scope": "link",
+  "match_kind": "regex",
+  "pattern": "cannot find -l(?P<lib>[a-zA-Z0-9_+\\-.]+)"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "${lib}",
+    "confidence": "medium",
+    "detail": "linker can't resolve -l${lib}"
+  }
+}
+'''
+
+[[rules]]
+slug = "configure-pkg-check-modules-missing"
+description = "PKG_CHECK_MODULES failure names the pkg-config module"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_configure",
+  "log_scope": "configure",
+  "match_kind": "regex",
+  "pattern": "No package '(?P<mod>[^']+)' found"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "${mod}",
+    "confidence": "medium",
+    "detail": "configure: pkg-config module ${mod} missing"
+  }
+}
+'''
+
+[[rules]]
+slug = "missing-build-tool-meson"
+description = "configure complained that meson is not installed"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_configure",
+  "log_scope": "configure",
+  "match_kind": "regex",
+  "pattern": "(?i)meson(:| not found| not installed| is required)"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "meson",
+    "confidence": "high",
+    "detail": "configure phase needs meson; recipe should declare it"
+  }
+}
+'''
+
+[[rules]]
+slug = "configure-header-not-found"
+description = "configure could not find a given header (low confidence: header name != package name)"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_configure",
+  "log_scope": "configure",
+  "match_kind": "regex",
+  "pattern": "checking for (?P<hdr>[a-zA-Z0-9_./+\\-]+\\.h(?:pp)?)\\.\\.\\. no"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "${hdr}",
+    "confidence": "low",
+    "detail": "configure: missing header ${hdr}; the operator renames to the providing package"
+  }
+}
+'''
+
+[[rules]]
+slug = "configure-ac-prog-yacc-missing"
+description = "AC_PROG_YACC found no yacc; bison/byacc/yacc missing"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_configure",
+  "log_scope": "configure",
+  "match_kind": "literal",
+  "pattern": "checking for yacc... no"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "bison",
+    "confidence": "medium",
+    "detail": "AC_PROG_YACC found no yacc -- recipe should pull in bison"
+  }
+}
+'''
+
+[[rules]]
+slug = "repro-retry-serial"
+description = "Reproducibility gate failed (build-1 != build-2). The most common cause is parallel make racing; retry with [build] serial = true. A second FailRepro means the non-determinism isn't parallel-make's fault and surfaces for operator review."
+kind = "mutation"
+condition = '''
+{
+  "verdict": "fail_repro"
+}
+'''
+mutation = '''
+{
+  "set_overrides_build_serial": true
+}
+'''
+
+[[rules]]
+slug = "configure-libname-not-found"
+description = "configure surfaces lib<NAME> not found / missing / required -- the AC_CHECK_LIB shape and most custom variants. Strips the 'lib' prefix and proposes <NAME> as the package."
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_configure",
+  "log_scope": "configure",
+  "match_kind": "regex",
+  "pattern": "lib(?P<lib>[a-zA-Z0-9_+\\-.]+) (?:not found|missing|not installed|is required)"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "${lib}",
+    "confidence": "medium",
+    "detail": "configure: lib${lib} not found; suggests the ${lib} package (rename if the library and package names differ)"
+  }
+}
+'''
+
+[[rules]]
+slug = "repro-ar-nondeterministic"
+description = "Reproducibility gate failed and the build log shows a static archive created with 'ar' whose flag cluster lacks the 'D' (deterministic) modifier. GNU ar without 'D' embeds mtime/uid/gid into member headers, so two builds differ. This is the bzip2-class failure: the fix is a source/Makefile patch, not a recipe-field mutation, so the rule emits a patch hint for human review rather than acting autonomously. The flag regex deliberately excludes an uppercase 'D' so an already-deterministic 'ar Dcr ...' invocation does not match."
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_repro",
+  "log_scope": "build",
+  "match_kind": "regex",
+  "pattern": "(?P<ar>\\b[\\w-]*ar) (?P<flags>[a-zA-CE-Z]*c[a-zA-CE-Z]*) "
+}
+'''
+mutation = '''
+{
+  "emit_patch_hint": {
+    "summary": "repro gate failed; '${ar}' creates an archive with flags '${flags}' lacking the deterministic 'D' modifier",
+    "detail": "The build is non-reproducible and the build log shows a static archive created via '${ar} ${flags} ...'. GNU ar without the 'D' modifier writes the current mtime, uid, and gid into each .a member header, so two builds of the same source differ byte-for-byte. Fix at the source: patch the Makefile (or the project's ARFLAGS) so ar is invoked with the deterministic modifier -- e.g. flags '${flags}' -> 'D${flags}', or set ARFLAGS=Dcr. Drop the patch under patches/ and add a `[[patch]]` entry to recipe.toml, then resolve this block with Retry. If the archive flags already include an uppercase 'D', the non-determinism is elsewhere (embedded timestamps, build paths, __DATE__/__TIME__) -- abandon this hint and inspect the repro diff directly."
+  }
+}
+'''
