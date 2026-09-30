@@ -304,3 +304,23 @@ fn diamond_graph_expands_and_checks_in_linear_time() {
     assert!(merged.check_cycles().is_ok());
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
 }
+
+#[test]
+fn malformed_members_from_json_fail_expand_and_check_cycles() {
+    let one = |member: &str| {
+        let json = serde_json::json!({ "sets": { "s": { "members": [member] } } });
+        MergedSets::union_chain(&[SetsJson::from_json(&json.to_string()).unwrap()])
+    };
+    let m = one("");
+    assert!(matches!(m.expand("s"), Err(Error::EmptyMember { .. })));
+    assert!(matches!(m.check_cycles(), Err(Error::EmptyMember { .. })));
+    let m = one("+a@repo");
+    assert!(matches!(m.expand("s"), Err(Error::RepoQualifiedRef(_))));
+    assert!(matches!(m.check_cycles(), Err(Error::RepoQualifiedRef(_))));
+    let m = one("vim=9");
+    assert!(matches!(m.expand("s"), Err(Error::VersionedMember { .. })));
+    assert!(matches!(m.check_cycles(), Err(Error::VersionedMember { .. })));
+    let m = one("/x");
+    assert!(matches!(m.expand("s"), Err(Error::EmptyCoordinate { .. })));
+    assert!(matches!(m.check_cycles(), Err(Error::EmptyCoordinate { .. })));
+}
