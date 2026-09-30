@@ -93,8 +93,8 @@ impl Scanner {
         candidates: &BTreeSet<PackageId>,
     ) -> BTreeMap<PackageId, RemoveBlocker> {
         let binary_scan = self.collect_binary_needs(state, candidates);
-        let mut module_scan = LazyScan::default();
-        let mut proc_scan = LazyScan::default();
+        let mut module_scan = None;
+        let mut proc_scan = None;
         let mut out = BTreeMap::new();
         for id in candidates {
             let Some(manifest) = state.get(id) else { continue };
@@ -178,7 +178,7 @@ impl Scanner {
         if modules.is_empty() {
             return None;
         }
-        let loaded = match scan.get_or_run(|| self.loaded_modules()) {
+        let loaded = match scan.get_or_insert_with(|| self.loaded_modules()) {
             Ok(l) => l,
             Err(blocker) => return Some(blocker.clone()),
         };
@@ -217,7 +217,7 @@ impl Scanner {
         if candidate_paths.is_empty() {
             return None;
         }
-        let entries = match scan.get_or_run(|| self.walk_proc()) {
+        let entries = match scan.get_or_insert_with(|| self.walk_proc()) {
             Ok(e) => e,
             Err(blocker) => return Some(blocker.clone()),
         };
@@ -238,22 +238,7 @@ impl Scanner {
 /// A live-kernel-state read shared across one `check_removable_set`. Taken
 /// at most once, and only if some candidate gets as far as needing it -- a
 /// set settled entirely by DT_NEEDED evidence never touches /proc at all.
-struct LazyScan<T>(Option<Result<T, RemoveBlocker>>);
-
-impl<T> Default for LazyScan<T> {
-    fn default() -> Self {
-        Self(None)
-    }
-}
-
-impl<T> LazyScan<T> {
-    fn get_or_run(
-        &mut self,
-        take: impl FnOnce() -> Result<T, RemoveBlocker>,
-    ) -> &Result<T, RemoveBlocker> {
-        self.0.get_or_insert_with(take)
-    }
-}
+type LazyScan<T> = Option<Result<T, RemoveBlocker>>;
 
 /// One retained-package binary and the sonames it DT_NEEDs. Collected
 /// once per `check_removable_set` so the candidate loop does not re-read
