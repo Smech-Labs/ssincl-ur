@@ -2903,6 +2903,7 @@ dependencies = [
  "elf-read",
  "pkg-format",
  "pkg-state",
+ "proptest",
  "tempfile",
  "thiserror 2.0.18",
 ]

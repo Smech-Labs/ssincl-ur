@@ -16,6 +16,7 @@ elf-read = { path = "../elf-read" }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+proptest = "1"
 tempfile = { workspace = true }
 # Shared ELF synthesizers for the dynamic-section / liveness tests.
 elf-read = { path = "../elf-read", features = ["fixtures"] }
