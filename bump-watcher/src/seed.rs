@@ -1,16 +1,6 @@
-//! Designer handoff: seed release-bumped rebuilds via designer-mcp.
-//!
-//! Each call spawns the configured designer-mcp server, speaks MCP over its
-//! stdio (`mcp_stdio::Client`) under a deadline, and exits -- stateless across calls,
-//! mirroring upstream-watcher's handoff. The server clones the canonical
-//! recipe synchronously during the `redo` call.
-//!
-//! Note: a seeded rebuild does not carry an `abi-rebuild-of` tag; the release
-//! bump is what forces the rebuild, and the provenance linkage the promote
-//! gate keys on is only set by designer's in-process cascade. It does carry
-//! its attribution (origin=abi plus the capability vector), so the promotion
-//! proposal names the ABI move that caused it instead of claiming to be a
-//! hand-written operator recipe.
+//! Designer handoff: one spawned designer-mcp per call, under a deadline.
+//! A seed carries origin=abi and its capability vector, never the
+//! `abi-rebuild-of` tag, which only designer's own cascade sets.
 
 use std::io::BufReader;
 use std::process::{Child, Command, Stdio};

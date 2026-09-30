@@ -201,18 +201,11 @@ impl LayerSource {
     }
 }
 
-/// Resolve `watch` config. `explicit_config` overrides the default location
-/// (`/etc/dispatcher/bump-watcher.toml`); a missing file uses built-in
-/// defaults. `designer_mcp_bin` is the fallback designer-mcp binary (the
-/// sibling of the running executable) used when the config does not name one.
-pub fn resolve(
-    layout: &Layout,
-    explicit_config: Option<&Path>,
-    designer_mcp_bin: &str,
-) -> Result<Resolved, String> {
-    let path = explicit_config
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| layout.config_file("bump-watcher.toml"));
+/// Resolve `watch` config from the layout's `bump-watcher.toml`; a missing
+/// file uses built-in defaults. `designer_mcp_bin` is the fallback
+/// designer-mcp binary used when the config does not name one.
+pub fn resolve(layout: &Layout, designer_mcp_bin: &str) -> Result<Resolved, String> {
+    let path = layout.config_file("bump-watcher.toml");
     let file: FileConfig = match std::fs::read_to_string(&path) {
         Ok(text) => toml::from_str(&text)
             .map_err(|e| format!("parse {}: {e}", path.display()))?,
@@ -307,7 +300,7 @@ mod tests {
             ],
         );
         let layout = Layout::under(root.path());
-        let r = resolve(&layout, None, "designer-mcp").unwrap();
+        let r = resolve(&layout, "designer-mcp").unwrap();
         // Bootstrap registry skipped; release ones discovered in order.
         let names: Vec<_> = layers_of(&r).iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["base", "common"]);
@@ -324,7 +317,7 @@ mod tests {
     fn no_layers_and_no_dispatch_config_errors_loud() {
         let root = tempfile::tempdir().unwrap();
         let layout = Layout::under(root.path());
-        let r = resolve(&layout, None, "designer-mcp").unwrap();
+        let r = resolve(&layout, "designer-mcp").unwrap();
         let e = r.layers.discover().unwrap_err();
         assert!(e.contains("topology.toml"), "{e}");
     }
@@ -337,7 +330,7 @@ mod tests {
         let text = std::fs::read_to_string(&topology).unwrap();
         std::fs::write(&topology, format!("{text}watch_bump = false\n")).unwrap();
         let layout = Layout::under(root.path());
-        let d = resolve(&layout, None, "designer-mcp").unwrap().layers.discover().unwrap();
+        let d = resolve(&layout, "designer-mcp").unwrap().layers.discover().unwrap();
         assert!(d.layers.is_empty());
         assert_eq!(d.skipped.len(), 1);
         assert!(d.skipped[0].contains("\"opensource\""), "{:?}", d.skipped);
@@ -349,7 +342,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write_dispatch(root.path(), &[("base", "release", "bs", "Base")]);
         let layout = Layout::under(root.path());
-        let r = resolve(&layout, None, "designer-mcp").unwrap();
+        let r = resolve(&layout, "designer-mcp").unwrap();
         assert_eq!(layers_of(&r).len(), 1);
         write_dispatch(
             root.path(),
@@ -378,7 +371,7 @@ mod tests {
         );
         std::fs::write(&cfg, text).unwrap();
         let layout = Layout::under(root.path());
-        let r = resolve(&layout, None, "designer-mcp").unwrap();
+        let r = resolve(&layout, "designer-mcp").unwrap();
         let names: Vec<_> = layers_of(&r).iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["base"]);
     }
@@ -401,7 +394,7 @@ mod tests {
         )
         .unwrap();
         let layout = Layout::under(root.path());
-        let r = resolve(&layout, None, "designer-mcp").unwrap();
+        let r = resolve(&layout, "designer-mcp").unwrap();
         let names: Vec<_> = layers_of(&r).iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["base"], "watch_bump=false registry must be skipped");
     }
@@ -423,10 +416,11 @@ mod tests {
             ),
         )
         .unwrap();
-        let bw = root.path().join("bw.toml");
-        std::fs::write(&bw, format!("dispatch_config = \"{}\"\n", alt.display())).unwrap();
         let layout = Layout::under(root.path());
-        let r = resolve(&layout, Some(&bw), "designer-mcp").unwrap();
+        let bw = layout.config_file("bump-watcher.toml");
+        std::fs::create_dir_all(bw.parent().unwrap()).unwrap();
+        std::fs::write(&bw, format!("dispatch_config = \"{}\"\n", alt.display())).unwrap();
+        let r = resolve(&layout, "designer-mcp").unwrap();
         let names: Vec<_> = layers_of(&r).iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["common"]);
     }
@@ -434,7 +428,9 @@ mod tests {
     #[test]
     fn explicit_config_overrides_layers_and_globals() {
         let root = tempfile::tempdir().unwrap();
-        let cfg = root.path().join("bw.toml");
+        let layout = Layout::under(root.path());
+        let cfg = layout.config_file("bump-watcher.toml");
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
         std::fs::write(
             &cfg,
             "closure_prefix = \"abi\"\ninterval_secs = 120\nfloor = \"Buildroot-1.5\"\n\
@@ -443,8 +439,7 @@ mod tests {
              [[layer]]\nregistry = \"common\"\nrepo = \"Common\"\nclosure = \"custom\"\n",
         )
         .unwrap();
-        let layout = Layout::under(root.path());
-        let r = resolve(&layout, Some(&cfg), "fallback").unwrap();
+        let r = resolve(&layout, "fallback").unwrap();
         assert_eq!(r.interval, Duration::from_secs(120));
         assert_eq!(r.floor, Some(Layout::under(root.path()).repos().join("Buildroot-1.5")));
         assert_eq!(r.designer_command[0], "/opt/designer-mcp");

@@ -56,13 +56,7 @@ impl Seeder for Designer {
 /// is stuck. Shorter than a large build, so a slow one is not flagged.
 const STUCK_AFTER_SECS: i64 = 6 * 3600;
 
-/// A note for a seeded rebuild that can no longer land: its target is
-/// blocked or abandoned while the drift it was filed for persists. The dedup
-/// record keeps the pass from re-seeding it, which is right for an abandon
-/// (an operator repaired it elsewhere) and for a block (a second redo would
-/// land on the same blocked target) -- but without this the drift went quiet:
-/// gdm and gnome-control-center sat blocked in common-bumps for a day and a
-/// half behind "2 skipped" while pkg upgrade failed on every GNOME install.
+/// Dedup never re-seeds a blocked or abandoned seed, so without this note its drift goes quiet.
 fn stuck_note(
     seeder: &dyn Seeder,
     db: &Db,
@@ -133,31 +127,8 @@ pub struct Reconciler {
     pub floor: Option<PathBuf>,
 }
 
-/// Whether drift in this capability's namespace is repaired by seeding a
-/// release-bumped rebuild of the stranded consumer.
-///
-/// `soname:` yes -- a bumped soname is a runtime mislink hazard, the consumer
-/// set is bounded (the packages linking that one library), and rebuilding the
-/// consumer IS the complete repair.
-///
-/// `rustlib:` no. Detection is shared, repair is not
-/// (docs/design/abi-rebuild.md, "Rust: detect, do not auto-seed"). A rustlib
-/// hash is computed over transitive dep hashes, so one bump ripples to every
-/// transitive dependent (measured over Common: median 19, worst 107 of 233,
-/// graph depth 20). Seeding cannot converge in one pass -- each rebuild
-/// changes that consumer's own hash and re-flags its dependents next pass --
-/// and the correct unit of repair is a re-plan of the whole lock closure in
-/// topo order, not a per-edge rebuild. Nor is it urgent: `rustlib:` is
-/// build-provenance only (`pkg_resolve::is_build_provenance_ns`), so a stale
-/// hash blocks a future build, never a running system.
-///
-/// `perlapi:` yes, and every reason rustlib is excluded inverts. The provider
-/// is always the interpreter, so the graph is depth 1 -- modules do depend on
-/// each other, but never through `perlapi:`. Rebuilding a module changes no
-/// other module's token, so one pass repairs the whole set and leaves no
-/// internally-inconsistent intermediate state. And rebuilding the consumer
-/// against the new perl is the complete fix; there is no lock closure to
-/// re-plan.
+/// `rustlib:` only reports: its hashes ripple transitively, so the repair is a lock
+/// re-plan, not per-edge seeds (docs/design/abi-rebuild.md, "Rust: detect, do not auto-seed").
 fn seeds_rebuild(cap: &crate::AbiCap) -> bool {
     matches!(cap.namespace.as_str(), "soname" | "perlapi")
 }
@@ -193,8 +164,8 @@ fn report_only_notes(drift: &[&Drift]) -> Vec<String> {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Summary {
     pub winners: usize,
-    /// Rebuild-due drift in a seeding namespace (`soname:`) -- what this pass
-    /// acts on.
+    /// Rebuild-due drift in a seeding namespace (`soname:`, `perlapi:`) -- what
+    /// this pass acts on.
     pub stale: usize,
     /// Rebuild-due drift in a report-only namespace (`rustlib:`) -- detected
     /// and surfaced in `notes`, never seeded. See [`seeds_rebuild`].
@@ -249,7 +220,7 @@ impl Reconciler {
         // a seeding namespace is ours to repair; the rest is reported.
         let (stale, report_only): (Vec<_>, Vec<_>) = drift
             .iter()
-            .filter(|d| d.kind == DriftKind::Stale && d.bumped_provider.is_some())
+            .filter(|d| d.kind == DriftKind::Stale)
             .partition(|d| seeds_rebuild(&d.cap));
 
         let mut notes = notes;
@@ -273,8 +244,10 @@ impl Reconciler {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         for d in &stale {
-            let provider = d.bumped_provider.as_deref().unwrap_or("");
-            let provider_nvr = d.provider_nvr.as_deref().unwrap_or("");
+            let (Some(provider), Some(provider_nvr)) = (d.bumped_provider.as_deref(), d.provider_nvr.as_deref())
+            else {
+                continue;
+            };
             // Resolve the owning layer first: its closure is part of the
             // dedup key, so a consumer that moved registries (base ->
             // common) re-seeds into the new registry's closure instead of

@@ -164,7 +164,7 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
     }
 
     let layout = Layout::from_root_arg(root);
-    let resolved = match config::resolve(&layout, None, &default_designer_mcp_bin()) {
+    let resolved = match config::resolve(&layout, &default_designer_mcp_bin()) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("bump-watcher watch: {e}");

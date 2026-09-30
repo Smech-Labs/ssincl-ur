@@ -1,18 +1,6 @@
-//! ABI-drift reconciler for a stage repo's promoted winner set.
-//!
-//! Scans every recipe's winning N-V-R and reports any that require a
-//! shared-library soname no current repo winner provides -- the signature
-//! of a dependency whose soname was bumped (and whose old provider was
-//! evicted from the winner set), leaving the consumer stale and due for a
-//! release-bumped rebuild.
-//!
-//! Level-triggered by design: drift is re-derived from repo state on every
-//! scan, so it is caught regardless of how or when the bump landed
-//! (upstream-watcher, operator, converger). This complements the
-//! edge-triggered in-process cascade in designer
-//! (`runner.rs::cascade_abi_rebuilds`), which fires only on the single
-//! build that transitions a soname and can miss a promotion whose consumer
-//! rebuild never ran to completion. See docs/design/abi-rebuild.md.
+//! Level-triggered ABI-drift reconciler: finds winners requiring a capability
+//! no winner provides any more, which designer's edge-triggered cascade can
+//! miss. See docs/design/abi-rebuild.md.
 
 #![forbid(unsafe_code)]
 

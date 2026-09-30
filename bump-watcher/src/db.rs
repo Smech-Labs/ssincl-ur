@@ -1,13 +1,5 @@
-//! Dedup state: which (consumer, provider, provider-nvr, closure) drifts we
-//! have already seeded a rebuild for. Keeps the reconcile loop from re-seeding
-//! (and re-release-bumping) the same stale consumer every scan. A consumer
-//! is seeded again only when the provider bumps to a new N-V-R (a fresh
-//! signature) -- or, once it is rebuilt, the drift clears and never recurs.
-//!
-//! The closure is part of the key so a consumer that moves registries
-//! (base -> common) re-seeds into the new registry's closure: its owning
-//! closure changes (`abi-rebuilds-base` -> `abi-rebuilds-common`), a fresh
-//! key, rather than being suppressed by the pre-move record.
+//! Seed dedup keyed on (consumer, provider, provider-nvr, closure), so a
+//! consumer that moved registries re-seeds into its new closure.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -39,6 +31,7 @@ impl Db {
         Self::init(conn)
     }
 
+    #[cfg(test)]
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
         Self::init(conn)
