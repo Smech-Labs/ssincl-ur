@@ -192,7 +192,8 @@ pub fn detect_with_store(source_tree: &Path, store: &Store) -> Result<LicenseRep
 }
 
 /// `allow` is the pristine (pre-build) set of source-relative paths; candidates outside it are
-/// build output and skipped. `None` scans every candidate.
+/// build output and skipped. `None` scans every candidate. Fails closed: an unreadable directory or
+/// candidate aborts with `Error::Io`; symlinks are not followed and non-UTF-8 files are skipped.
 pub fn detect_with_store_filtered(
     source_tree: &Path,
     store: &Store,

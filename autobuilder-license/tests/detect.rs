@@ -347,3 +347,51 @@ fn single_file_source_tree_is_still_a_candidate() {
 
     assert_eq!(report.aggregate.as_str(), "MIT");
 }
+
+#[test]
+fn symlinked_license_is_skipped_and_its_target_found_under_its_own_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "LICENSES/MIT.txt", &read_template("MIT"));
+    std::os::unix::fs::symlink("LICENSES/MIT.txt", tmp.path().join("LICENSE")).unwrap();
+
+    let report = detect(tmp.path()).unwrap();
+
+    let keys: Vec<&str> = report.per_file.keys().map(|p| p.to_str().unwrap()).collect();
+    assert_eq!(keys, vec!["LICENSES/MIT.txt"]);
+}
+
+#[test]
+fn dangling_license_symlink_is_skipped_without_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("does-not-exist", tmp.path().join("LICENSE")).unwrap();
+
+    let report = detect(tmp.path()).unwrap();
+
+    assert_eq!(report.aggregate.as_str(), "NOASSERTION");
+    assert!(report.low_confidence.is_empty());
+}
+
+#[test]
+fn unreadable_subdirectory_fails_the_scan_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    if nix_getuid_is_root() {
+        eprintln!("skip: running as root would bypass the unreadable-directory check");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "LICENSE", &read_template("MIT"));
+    write(tmp.path(), "sub/COPYING", &read_template("Zlib"));
+    let sub = tmp.path().join("sub");
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = detect(tmp.path());
+    let _ = fs::set_permissions(&sub, fs::Permissions::from_mode(0o700));
+
+    match result {
+        Err(autobuilder_license::Error::Io { path, source }) => {
+            assert_eq!(path, sub);
+            assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        other => panic!("expected Error::Io for the unreadable subdir, got {other:?}"),
+    }
+}
