@@ -814,3 +814,68 @@ fn scan_reports_a_malformed_build_id_note_distinctly() {
     assert!(outcome.warnings[0].message.contains("build-id unreadable"), "{:?}", outcome.warnings);
     assert!(!outcome.warnings[0].message.contains("no build-id"));
 }
+
+/// Writes `list` as the source list, then makes the directory holding it
+/// read-only so the scratch list cannot be removed.
+struct LockingDebugEditor {
+    list: &'static [u8],
+}
+
+impl DebugEditor for LockingDebugEditor {
+    fn rewrite_and_list(
+        &self,
+        _elf: &Path,
+        _base_dir: &str,
+        _dest_dir: &str,
+        list_out: &Path,
+    ) -> Result<(), pkg_strip::Error> {
+        fs::write(list_out, self.list).unwrap();
+        let dir = list_out.parent().unwrap();
+        fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+        Ok(())
+    }
+}
+
+fn debugsrc_with_locking_editor(
+    list: &'static [u8],
+) -> Option<Result<pkg_strip::DebugsrcOutcome, pkg_strip::Error>> {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    touch_binary(staging.path(), "/usr/bin/foo");
+    fs::write(build.path().join("a.c"), b"int a;\n").unwrap();
+    let cfg = DebugsrcConfig {
+        name: "p".into(),
+        version: "1".into(),
+        base_dir: "/build".into(),
+        source_root: build.path().to_path_buf(),
+    };
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None, build_id_error: None }];
+    let res = generate_debugsrc(staging.path(), &binaries, &LockingDebugEditor { list }, &cfg);
+    let bin_dir = staging.path().join("usr/bin");
+    let locked = bin_dir.join("foo.srclist").exists();
+    fs::set_permissions(&bin_dir, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // With CAP_DAC_OVERRIDE the lock does not hold and there is nothing to test.
+    locked.then_some(res)
+}
+
+#[test]
+fn generate_debugsrc_errors_when_the_scratch_list_cannot_be_removed() {
+    let Some(res) = debugsrc_with_locking_editor(b"a.c\0") else { return };
+    match res.unwrap_err() {
+        pkg_strip::Error::Io { path, source } => {
+            assert!(path.ends_with("foo.srclist"));
+            assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn generate_debugsrc_reports_the_list_read_error_before_the_cleanup_error() {
+    let Some(res) = debugsrc_with_locking_editor(b"\xff\xfe\0") else { return };
+    let err = res.unwrap_err();
+    assert!(
+        !matches!(&err, pkg_strip::Error::Io { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied),
+        "{err}"
+    );
+}

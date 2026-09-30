@@ -485,8 +485,15 @@ pub fn generate_debugsrc(
         // Removed whether or not the list parses: the scratch file sits in
         // the staging tree, and a leftover would ship.
         let rels = read_source_list(&list_abs);
-        let _ = fs::remove_file(&list_abs);
+        let removed = match fs::remove_file(&list_abs) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Io {
+                path: list_abs.clone(),
+                source: e,
+            }),
+            _ => Ok(()),
+        };
         let rels = rels?;
+        removed?;
 
         for rel in rels {
             // debugedit's -l lists directory entries (trailing slash) next to
