@@ -271,14 +271,15 @@ pub fn detect_with_store_filtered(
         if !entry.file_type().is_file() {
             continue;
         }
-        if !is_license_candidate(entry.path()) {
-            continue;
-        }
         let rel = entry
             .path()
             .strip_prefix(source_tree)
             .unwrap_or(entry.path())
             .to_path_buf();
+        let candidate = if rel.as_os_str().is_empty() { entry.path() } else { &rel };
+        if !is_license_candidate(candidate) {
+            continue;
+        }
         if let Some(allow) = allow {
             if !allow.contains(&rel) {
                 continue;

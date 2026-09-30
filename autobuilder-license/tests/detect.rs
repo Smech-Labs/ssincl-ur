@@ -322,3 +322,28 @@ fn per_file_iteration_order_is_byte_stable() {
         "per_file must iterate in lexicographic order (BTreeMap contract)"
     );
 }
+
+#[test]
+fn source_tree_under_a_licenses_dir_does_not_make_every_file_a_candidate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = tmp.path().join("licenses").join("foo-1.0");
+    write(&tree, "main.c", "int main(void) { return 0; }\n");
+    write(&tree, "src/vendored.c", &read_template("Zlib"));
+    write(&tree, "licenses/MIT.txt", &read_template("MIT"));
+
+    let report = detect(&tree).unwrap();
+
+    let keys: Vec<&str> = report.per_file.keys().map(|p| p.to_str().unwrap()).collect();
+    assert_eq!(keys, vec!["licenses/MIT.txt"]);
+    assert!(report.low_confidence.is_empty(), "{:?}", report.low_confidence);
+}
+
+#[test]
+fn single_file_source_tree_is_still_a_candidate() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "LICENSE", &read_template("MIT"));
+
+    let report = detect(&tmp.path().join("LICENSE")).unwrap();
+
+    assert_eq!(report.aggregate.as_str(), "MIT");
+}
