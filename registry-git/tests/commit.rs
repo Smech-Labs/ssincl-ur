@@ -687,3 +687,26 @@ fn a_dash_leading_sha_is_refused_before_it_reaches_git_as_an_option() {
     assert!(matches!(err, registry_git::Error::BadSha(_)), "{err}");
     assert!(!root.join("pwned").exists());
 }
+
+#[test]
+fn verify_reads_back_more_blobs_than_a_pipe_holds_without_deadlocking() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/big")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    let body = "x".repeat(300);
+    for i in 0..1500 {
+        write(&root, &format!("recipes/big/files/file-with-a-longish-name-{i:05}.txt"), &body);
+    }
+    let sha = repo
+        .commit(&paths, &msg("big: 1-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(repo.verify_tree(&sha, &paths).map_err(|e| e.to_string()));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(60))
+        .expect("cat-file --batch deadlocked on a full pipe")
+        .unwrap();
+}

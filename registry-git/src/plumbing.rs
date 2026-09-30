@@ -106,16 +106,23 @@ impl Git {
             .stderr(Stdio::piped());
 
         let mut child = cmd.spawn().map_err(Error::GitMissing)?;
-        if let Some(bytes) = stdin {
-            use std::io::Write;
-            child
-                .stdin
-                .as_mut()
-                .expect("stdin piped")
-                .write_all(bytes)
-                .map_err(Error::io("write git stdin", &self.cwd))?;
+        let pipe = child.stdin.take();
+        // Fed from a thread: git blocks on a full stdout while we would block on a full stdin.
+        let (out, wrote) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || match (pipe, stdin) {
+                (Some(mut pipe), Some(bytes)) => {
+                    use std::io::Write;
+                    pipe.write_all(bytes)
+                }
+                _ => Ok(()),
+            });
+            let out = child.wait_with_output();
+            (out, writer.join().expect("git stdin writer panicked"))
+        });
+        let out = out.map_err(Error::GitMissing)?;
+        if out.status.success() {
+            wrote.map_err(Error::io("write git stdin", &self.cwd))?;
         }
-        let out = child.wait_with_output().map_err(Error::GitMissing)?;
         Ok(Run {
             ok: out.status.success(),
             status: out.status.to_string(),
