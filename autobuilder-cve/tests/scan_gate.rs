@@ -882,3 +882,60 @@ fn verdict_history_follows_insertion_not_ulid_order() {
         other => panic!("expected Rejected, got {other:?}"),
     }
 }
+
+#[test]
+fn decide_failing_mid_write_leaves_no_orphan_verdict() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "bash", Some("5.0"), Some("5.3"), 9.1, "x");
+    let id = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap().scan_id;
+    conn.execute_batch(
+        "CREATE TRIGGER no_waive BEFORE UPDATE OF status ON cve_groups
+         WHEN NEW.status = 'Waived' BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+    )
+    .unwrap();
+    assert!(decide(&conn, &id, CveStatus::Waived, "not built", "alice").is_err());
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM cve_verdicts", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(get_group(&conn, &id).unwrap().unwrap().status, CveStatus::NeedsReview);
+}
+
+#[test]
+fn rejected_survives_concurrent_scans_and_decides() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.sqlite");
+    let conn = open_or_init(&path).unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "bash", Some("5.0"), Some("5.3"), 9.1, "x");
+    let id = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap().scan_id;
+    drop(conn);
+
+    let open = || {
+        let c = open_or_init(&path).unwrap();
+        c.busy_timeout(std::time::Duration::from_secs(30)).unwrap();
+        c
+    };
+    std::thread::scope(|s| {
+        let scanner = open();
+        s.spawn(move || {
+            for _ in 0..200 {
+                scan(&scanner, "bash", "5.1", &purl("bash", "5.1")).unwrap();
+            }
+        });
+        let waiver = open();
+        let wid = id.clone();
+        s.spawn(move || {
+            for _ in 0..100 {
+                let _ = decide(&waiver, &wid, CveStatus::Waived, "not built", "bob");
+            }
+        });
+        let rejecter = open();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        decide(&rejecter, &id, CveStatus::Rejected, "no mitigation", "alice").unwrap();
+    });
+
+    let conn = open();
+    let g = get_group(&conn, &id).unwrap().unwrap();
+    assert_eq!(g.status, CveStatus::Rejected);
+    assert_eq!(g.verdicts.last().unwrap().status, CveStatus::Rejected);
+    let after_reject = g.verdicts.iter().skip_while(|v| v.status != CveStatus::Rejected).count();
+    assert_eq!(after_reject, 1, "no verdict may follow Rejected");
+}

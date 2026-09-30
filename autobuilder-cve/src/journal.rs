@@ -10,7 +10,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use ulid::Ulid;
 
 use crate::error::Error;
@@ -256,6 +258,27 @@ fn parse_json_array(s: &str) -> Result<Vec<String>, Error> {
 /// return it. `source_name`/`version` are the upstream identifiers;
 /// `purl` is the package URL recorded for downstream consumers.
 pub fn scan(
+    conn: &Connection,
+    source_name: &str,
+    version: &str,
+    purl: &str,
+) -> Result<CveScanResult, Error> {
+    write_txn(conn, || scan_locked(conn, source_name, version, purl))
+}
+
+// Read-modify-write under one write lock, so a concurrent decide(Rejected)
+// cannot land between the status read and the write that overwrites it.
+fn write_txn<T>(conn: &Connection, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    if !conn.is_autocommit() {
+        return f();
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let out = f()?;
+    tx.commit()?;
+    Ok(out)
+}
+
+fn scan_locked(
     conn: &Connection,
     source_name: &str,
     version: &str,
@@ -533,6 +556,16 @@ fn latest_rationale(conn: &Connection, id: &GroupId) -> rusqlite::Result<Option<
 /// `status` must be a decision (`AcceptedRisk`, `Waived`, `Rejected`);
 /// `rationale` must be non-empty. A `Rejected` group cannot be re-decided.
 pub fn decide(
+    conn: &Connection,
+    group_id: &GroupId,
+    status: CveStatus,
+    rationale: &str,
+    decided_by: &str,
+) -> Result<CveGroup, Error> {
+    write_txn(conn, || decide_locked(conn, group_id, status, rationale, decided_by))
+}
+
+fn decide_locked(
     conn: &Connection,
     group_id: &GroupId,
     status: CveStatus,
