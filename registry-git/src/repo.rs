@@ -578,15 +578,14 @@ fn parse_status_z(bytes: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     let mut fields = bytes.split(|b| *b == 0).filter(|f| !f.is_empty());
     while let Some(field) = fields.next() {
-        let text = String::from_utf8_lossy(field).to_string();
-        if text.len() < 4 {
+        if field.len() < 4 {
             continue;
         }
-        let (status, path) = text.split_at(3);
-        if status.starts_with('R') || status.starts_with('C') {
+        let (status, path) = field.split_at(3);
+        if matches!(status[0], b'R' | b'C') {
             let _ = fields.next();
         }
-        out.push(path.to_string());
+        out.push(String::from_utf8_lossy(path).to_string());
     }
     out
 }
@@ -632,6 +631,14 @@ mod tests {
         assert_eq!(got["bin/run"].0, "100755");
         assert_eq!(got["link"].0, "120000");
         assert_eq!(got["link"].1, "def456");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn git_output_parsers_never_panic(raw in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512)) {
+            let _ = parse_status_z(&raw);
+            let _ = parse_ls_tree_z(&raw);
+        }
     }
 
     #[test]

@@ -13,4 +13,5 @@ description = "Commit a recipe promotion into a registry's git tree. Builds the 
 thiserror = { workspace = true }
 
 [dev-dependencies]
+proptest = "1"
 tempfile = { workspace = true }

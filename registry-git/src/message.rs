@@ -226,6 +226,35 @@ mod tests {
         assert!(parse_trailers("subject\n").is_empty());
     }
 
+    proptest::proptest! {
+        #[test]
+        fn rendered_trailers_parse_back_exactly(
+            subject in "[ -~]*[!-~][ -~]*",
+            body in proptest::collection::vec("[ -~\t\n\u{e9}]{0,30}", 0..4),
+            trailers in proptest::collection::vec(
+                ("[A-Za-z][A-Za-z0-9-]{0,12}", "[ -~\t\n\r\u{2014}]{0,30}[!-~][ -~\n]{0,10}"),
+                1..6,
+            ),
+        ) {
+            let mut m = Message::new(subject);
+            for line in &body {
+                m = m.body_line(line.clone());
+            }
+            for (k, v) in &trailers {
+                m = m.trailer(k.clone(), v.clone());
+            }
+            let rendered = m.render().unwrap();
+            let want: Vec<(String, String)> =
+                trailers.iter().map(|(k, v)| (k.clone(), fold(v))).collect();
+            proptest::prop_assert_eq!(parse_trailers(&rendered), want);
+        }
+
+        #[test]
+        fn parse_trailers_never_panics(s in "\\PC*") {
+            let _ = parse_trailers(&s);
+        }
+    }
+
     #[test]
     fn a_trailerless_message_round_trips_its_body() {
         let m = Message::new("s").body_line("line one").body_line("line two");
