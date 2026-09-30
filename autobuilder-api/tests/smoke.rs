@@ -4,7 +4,7 @@
 //! and a few invariants from the spec are checked at the type level.
 
 use autobuilder_api::{
-    API_V1, API_VERSION, ApiError, ArtifactRef, BuildMode, CheckCounts, ERR_BAD_REQUEST, ERR_CONFLICT,
+    API_V1, API_VERSION, ApiError, ArtifactRef, BuildMode, CheckCounts, CompositionSummary, ERR_BAD_REQUEST, ERR_CONFLICT,
     ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_NOT_IMPLEMENTED, ERR_SOURCE_NOT_CACHED,
     ERR_UNAUTHORIZED, Error, Job, JobEvent, JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest,
     LogEvent, LogStream, RecipeDetail, RecipeFile, RecipeName, RecipeSummary, RegistryName,
@@ -778,4 +778,26 @@ fn scope_glob_adversarial_patterns() {
     assert!(!exact.matches_registry("*"));
     assert!(!exact.matches_registry("native*"));
     assert!(!exact.matches_registry("nativ"));
+}
+
+#[test]
+fn job_kind_as_str_matches_serde_form() {
+    for (kind, label) in [(JobKind::Build, "build"), (JobKind::Compose, "compose")] {
+        assert_eq!(kind.as_str(), label);
+        assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{label}\""));
+    }
+}
+
+#[test]
+fn composition_summary_name_matches_dir_defaults_true() {
+    let absent: CompositionSummary = serde_json::from_str(
+        r#"{"name":"c","type":"disk","composition_sha256":"00"}"#,
+    )
+    .unwrap();
+    assert!(absent.name_matches_dir);
+    let explicit: CompositionSummary = serde_json::from_str(
+        r#"{"name":"c","type":"disk","composition_sha256":"00","name_matches_dir":false}"#,
+    )
+    .unwrap();
+    assert!(!explicit.name_matches_dir);
 }
