@@ -98,6 +98,10 @@ fn connect(socket: &std::path::Path, file: Option<&PathBuf>, name: &str, probe: 
     ApiClient::connect(socket, cli::read_token(&path)?, probe)
 }
 
+fn ask(o: &Opts, prompt: &str, batch: usize) -> Result<(String, Vec<opinion::Answer>), String> {
+    opinion::parse_reply(&opinion::ask_claude(&o.claude, o.model.as_deref(), prompt)?, batch)
+}
+
 fn run(o: &Opts) -> Result<(), String> {
     let designer = connect(
         &o.designer_socket,
@@ -159,15 +163,7 @@ fn run(o: &Opts) -> Result<(), String> {
             println!("{prompt}");
             continue;
         }
-        let reply = match opinion::ask_claude(&o.claude, o.model.as_deref(), &prompt) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("license-opinion: batch of {}: {e}", batch.len());
-                failed += batch.len();
-                continue;
-            }
-        };
-        let (model, answers) = match opinion::parse_reply(&reply, batch.len()) {
+        let (model, mut answers) = match ask(o, &prompt, batch.len()) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("license-opinion: batch of {}: {e}", batch.len());
@@ -175,6 +171,29 @@ fn run(o: &Opts) -> Result<(), String> {
                 continue;
             }
         };
+        let refused: Vec<(usize, String)> = answers
+            .iter()
+            .filter_map(|a| Some((a.item, opinion::spdx_refusal(a.spdx.as_deref()?)?)))
+            .collect();
+        answers.retain(|a| !refused.iter().any(|(i, _)| *i == a.item));
+        if !refused.is_empty() {
+            let items: Vec<Item> = refused.iter().map(|(i, _)| batch[*i].clone()).collect();
+            let notes: Vec<String> = refused.iter().map(|(_, r)| r.clone()).collect();
+            match ask(o, &opinion::retry_prompt(&items, &notes), items.len()) {
+                Ok((_, retried)) => {
+                    for mut a in retried {
+                        match a.spdx.as_deref().and_then(opinion::spdx_refusal) {
+                            Some(r) => eprintln!("license-opinion: {}: refused twice: {r}", batch[refused[a.item].0].labels[0]),
+                            None => {
+                                a.item = refused[a.item].0;
+                                answers.push(a);
+                            }
+                        }
+                    }
+                }
+                Err(e) => eprintln!("license-opinion: retry of {}: {e}", items.len()),
+            }
+        }
         failed += batch.len() - answers.len();
         for a in answers {
             let it = &batch[a.item];

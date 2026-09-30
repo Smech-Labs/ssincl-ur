@@ -128,8 +128,9 @@ grants for the file it came from.
 - Keep the version clause exactly as written: \"or (at your option) \
   any later version\" is -or-later; a bare version is -only.
 - Never drop a rider: an exception or additional permission is \
-  `<license> WITH <exception-id>`. If the rider has no SPDX exception \
-  id, say so in the rationale and lower your confidence.
+  `<license> WITH <exception-id>`, using an id from the exception list \
+  below; never invent a license id for one. If the rider has no SPDX \
+  exception id, say so in the rationale and lower your confidence.
 - Alternatives the text offers are OR; licenses that all apply are AND.
 - If the snippet grants no license -- a pointer to another file, a bare \
   copyright line, prose about licensing, changelog or documentation \
@@ -141,6 +142,41 @@ grants for the file it came from.
 - rationale: one or two sentences quoting the words that decide it.
 
 Answer every item, once, by its number.";
+
+/// [`SYSTEM_PROMPT`] plus the SPDX exception ids: without the list the
+/// reader books a rider it does not recognize as a made-up license
+/// (iPXE's UBDL-exception came back as `OR UBDL-1.0`).
+pub fn system_prompt() -> String {
+    let ids: Vec<&str> = spdx::identifiers::EXCEPTIONS
+        .iter()
+        .filter(|e| e.flags & spdx::flags::IS_DEPRECATED == 0)
+        .map(|e| e.name)
+        .collect();
+    format!("{SYSTEM_PROMPT}\n\nSPDX exception ids: {}", ids.join(", "))
+}
+
+/// Why license-api would refuse `spdx`, in one line naming the bad
+/// term, or None when it parses.
+pub fn spdx_refusal(spdx: &str) -> Option<String> {
+    let e = spdx::Expression::parse_mode(spdx, spdx::ParseMode::LAX).err()?;
+    let term = spdx.get(e.span.clone()).unwrap_or(spdx);
+    Some(format!("`{term}` in `{spdx}`: {}", e.reason))
+}
+
+/// The prompt re-asking the items whose answers were refused, each
+/// with the refusal it earned, numbered from 1 like [`batch_prompt`].
+pub fn retry_prompt(items: &[Item], refusals: &[String]) -> String {
+    let mut p = String::from(
+        "Your earlier answers to these items are not valid SPDX and were refused. \
+         Answer them again using only ids from the SPDX license and exception lists.\n\n",
+    );
+    for (n, r) in refusals.iter().enumerate() {
+        p.push_str(&format!("item {} was refused: {r}\n", n + 1));
+    }
+    p.push('\n');
+    p.push_str(&batch_prompt(items));
+    p
+}
 
 /// The JSON schema `claude -p --json-schema` validates the reply against.
 pub fn reply_schema() -> String {
@@ -236,7 +272,7 @@ pub fn ask_claude(claude: &str, model: Option<&str>, prompt: &str) -> Result<Val
     let mut cmd = Command::new(claude);
     cmd.current_dir(std::env::temp_dir())
         .args(["-p", "--output-format", "json", "--tools", "", "--no-session-persistence"])
-        .args(["--strict-mcp-config", "--system-prompt", SYSTEM_PROMPT])
+        .args(["--strict-mcp-config", "--system-prompt", &system_prompt()])
         .args(["--json-schema", &reply_schema()]);
     if let Some(m) = model {
         cmd.args(["--model", m]);
@@ -351,5 +387,26 @@ mod tests {
         assert_eq!(answers[1].confidence, 1.0);
         assert!(parse_reply(&json!({ "is_error": true, "result": "x" }), 2).is_err());
         assert!(parse_reply(&json!({ "is_error": false }), 2).is_err());
+    }
+
+    #[test]
+    fn the_reader_is_told_the_exception_ids() {
+        let p = system_prompt();
+        assert!(p.starts_with(SYSTEM_PROMPT));
+        assert!(p.contains("UBDL-exception, "), "{p}");
+        assert!(p.contains("LLVM-exception"));
+        assert!(!p.contains("Nokia-Qt-exception-1.1"), "deprecated ids stay out");
+    }
+
+    #[test]
+    fn a_made_up_id_is_refused_with_its_term_and_retried() {
+        assert_eq!(spdx_refusal("GPL-2.0-or-later WITH UBDL-exception"), None);
+        let r = spdx_refusal("GPL-2.0-or-later OR UBDL-1.0").unwrap();
+        assert!(r.starts_with("`UBDL-1.0` in `GPL-2.0-or-later OR UBDL-1.0`: "), "{r}");
+        assert!(spdx_refusal("UBDL-exception").is_some(), "a bare exception is not a license");
+        let items = collect_items(&scan(), &mut HashSet::new());
+        let p = retry_prompt(&items[1..], &[r.clone()]);
+        assert!(p.contains(&format!("item 1 was refused: {r}\n")), "{p}");
+        assert!(p.contains("=== item 1 ===\nfiles: 1 (p/w.c)\n"), "{p}");
     }
 }
