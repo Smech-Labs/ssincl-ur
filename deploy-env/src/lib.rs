@@ -10,7 +10,10 @@
 //! is daemon-owned and regenerable; `/run/dispatcher` holds sockets and dies
 //! at reboot.
 //!
-//! Pure path arithmetic: no I/O, no environment, no validation, std-only.
+//! Except [`perf_log`], the crate is pure path arithmetic: no I/O, no environment,
+//! no validation, std-only.
+
+#![forbid(unsafe_code)]
 
 use std::fmt;
 use std::path::{Path, PathBuf};
