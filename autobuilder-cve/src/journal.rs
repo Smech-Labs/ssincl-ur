@@ -112,7 +112,7 @@ fn query_matches(
     version: &str,
 ) -> Result<Vec<MatchRow>, Error> {
     // Match the source name and every curated alias it may be filed under.
-    let names = pkg_names_for(conn, source_name);
+    let names = pkg_names_for(conn, source_name)?;
     let placeholders = (1..=names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
     let sql = format!(
         "SELECT osv_id, cve_aliases, introduced, fixed, cvss_score, summary, ecosystem
@@ -131,7 +131,7 @@ fn query_matches(
     })?;
 
     // The source's line projection (default major.minor unless curated).
-    let line_src = resolve_line(conn, source_name);
+    let line_src = resolve_line(conn, source_name)?;
     // Preserve first-seen order of osv_ids for stable output.
     let mut order: Vec<String> = Vec::new();
     let mut by_id: std::collections::HashMap<String, RecordAccum> = std::collections::HashMap::new();
@@ -657,11 +657,8 @@ pub fn list_line_specs(conn: &Connection) -> Result<Vec<LineSpec>, Error> {
 
 /// The effective line snippet for a source: its configured projection or
 /// [`DEFAULT_LINE`]. The one resolver the scan path uses.
-fn resolve_line(conn: &Connection, source_name: &str) -> String {
-    line_spec_for(conn, source_name)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| DEFAULT_LINE.to_string())
+fn resolve_line(conn: &Connection, source_name: &str) -> Result<String, Error> {
+    Ok(line_spec_for(conn, source_name)?.unwrap_or_else(|| DEFAULT_LINE.to_string()))
 }
 
 /// The extra OSV pkg_names a source's CVEs may appear under (distro
@@ -676,12 +673,10 @@ pub fn aliases_for(conn: &Connection, source_name: &str) -> Result<Vec<String>, 
 /// Every pkg_name a scan of `source_name` should match: the source itself
 /// plus its curated aliases. Threaded into the match query so a CVE filed
 /// under a distro alias (openssl3, libcurl) is not missed.
-fn pkg_names_for(conn: &Connection, source_name: &str) -> Vec<String> {
+fn pkg_names_for(conn: &Connection, source_name: &str) -> Result<Vec<String>, Error> {
     let mut names = vec![source_name.to_string()];
-    if let Ok(aliases) = aliases_for(conn, source_name) {
-        names.extend(aliases);
-    }
-    names
+    names.extend(aliases_for(conn, source_name)?);
+    Ok(names)
 }
 
 /// Add (or refresh) an OSV pkg_name alias for a source. The alias must be
@@ -867,10 +862,10 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
         Some(g) => g,
         None => return Ok(Vec::new()),
     };
-    let line_src = resolve_line(conn, &group.source_name);
+    let line_src = resolve_line(conn, &group.source_name)?;
     // The record for a group's osv_id may be filed under an alias pkg_name,
     // so match the source and its aliases -- same set scan() matched on.
-    let pkg_names = pkg_names_for(conn, &group.source_name);
+    let pkg_names = pkg_names_for(conn, &group.source_name)?;
     let name_ph = (2..2 + pkg_names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
     let detail_sql = format!(
         "SELECT cve_aliases, severity, cvss_score, introduced, fixed, summary, \"references\", ecosystem

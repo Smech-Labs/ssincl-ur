@@ -843,3 +843,19 @@ fn alias_crud_and_validation() {
     assert_eq!(autobuilder_cve::aliases_for(&conn, "curl").unwrap(), vec!["libcurl"]);
     assert!(!autobuilder_cve::remove_alias(&conn, "curl", "curl3").unwrap());
 }
+
+#[test]
+fn unreadable_alias_or_line_spec_table_fails_the_scan() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "openssl3", Some("3.0.0"), Some("3.0.8"), 7.5, "x");
+    conn.execute_batch("DROP TABLE cve_pkg_aliases;").unwrap();
+    assert!(scan(&conn, "openssl", "3.0.7", &purl("openssl", "3.0.7")).is_err());
+    assert!(promotion_gate(&conn, "openssl", "3.0.7").is_err());
+
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "openssl", Some("3.0.0"), Some("3.0.8"), 7.5, "x");
+    let id = scan(&conn, "openssl", "3.0.7", &purl("openssl", "3.0.7")).unwrap().scan_id;
+    conn.execute_batch("DROP TABLE cve_line_specs;").unwrap();
+    assert!(scan(&conn, "openssl", "3.0.7", &purl("openssl", "3.0.7")).is_err());
+    assert!(group_cve_details(&conn, &id).is_err());
+}
