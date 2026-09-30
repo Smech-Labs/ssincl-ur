@@ -2324,6 +2324,7 @@ dependencies = [
  "deploy-env",
  "dispatch-token",
  "ed25519-dalek",
+ "flate2",
  "hex",
  "mcp-api-client",
  "mcp-stdio",
@@ -2331,11 +2332,13 @@ dependencies = [
  "serde",
  "serde_json",
  "spdx",
+ "tar",
  "tempfile",
  "thiserror 2.0.18",
  "toml",
  "uds-http",
  "ulid",
+ "ureq",
  "version-stamp",
 ]
 

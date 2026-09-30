@@ -64,6 +64,12 @@ ulid = { workspace = true }
 # not need url-safe variants. default-features disabled to keep
 # the dep minimal.
 base64 = { version = "0.22", default-features = false, features = ["std"] }
+# `license-api seed-reference`: fetch + unpack the SPDX license-list-data
+# tarball on a node with no checkout to run `make license-corpus` from.
+# Same pins as designer.
+ureq = { workspace = true }
+tar = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

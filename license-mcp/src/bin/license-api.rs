@@ -15,13 +15,54 @@ use license_mcp::Journal;
 use license_mcp::http::{ApiState, serve_unix};
 
 fn main() -> ExitCode {
-    uds_http::cli::api_main(
-        "license-api",
-        version_stamp::VERSION,
-        USAGE,
-        std::env::args().skip(1),
-        serve,
-    )
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("seed-reference") {
+        args.next();
+        return seed_reference(args);
+    }
+    uds_http::cli::api_main("license-api", version_stamp::VERSION, USAGE, args, serve)
+}
+
+fn seed_reference<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
+    let mut if_empty = false;
+    let mut root = None;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--if-empty" => if_empty = true,
+            "--root" if root.is_none() => match args.next() {
+                Some(v) => root = Some(std::path::PathBuf::from(v)),
+                None => return usage_error("--root needs a path"),
+            },
+            other => return usage_error(&format!("unexpected argument {other:?}")),
+        }
+    }
+    let dir = deploy_env::Layout::from_root_arg(root).component("license").join("reference");
+    if if_empty && license_mcp::reference::is_seeded(&dir) {
+        println!("license-api seed-reference: {} already seeded -- left untouched", dir.display());
+        return ExitCode::SUCCESS;
+    }
+    eprintln!("license-api seed-reference: fetching {}", license_mcp::reference::SPDX_TARBALL_URL);
+    match license_mcp::reference::seed(&dir, license_mcp::reference::SPDX_TARBALL_URL) {
+        Ok(n) => {
+            println!(
+                "license-api seed-reference: {} SPDX + {} custom text(s) in {}; restart \
+                 license-api to load them",
+                n.spdx,
+                n.custom,
+                dir.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("license-api seed-reference: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn usage_error(msg: &str) -> ExitCode {
+    eprintln!("license-api seed-reference: {msg}\n\n{USAGE}");
+    ExitCode::from(2)
 }
 
 fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
@@ -68,7 +109,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     }
 
     // Tier-2 store: the bundled corpus, extended with every official
-    // SPDX reference text the operator seeded via `make license-corpus`
+    // SPDX reference text seeded by `license-api seed-reference`
     // (<data-dir>/reference/<id>.txt). With the full list loaded, a
     // verbatim license body (bzip2-1.0.6, GFDL-1.3, FSFAP, ...) matches
     // at scan time instead of landing in the review queue.
@@ -113,6 +154,11 @@ usage:
         PASETO verification key is /var/lib/dispatcher/keys/auth.pub.hex.
         Paths are fixed by the deployment layout; see
         docs/design/deployment-layout.md.
+    license-api seed-reference [--if-empty]
+        Fetch the latest SPDX license-list-data texts, plus the bundled
+        LicenseRef-* texts, into /var/lib/dispatcher/license/reference/.
+        Re-run to refresh; --if-empty skips a directory already seeded.
+        Restart license-api afterwards to load them.
     license-api version
 
 Endpoints (RBAC-gated; actor = token sub):

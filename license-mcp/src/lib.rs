@@ -25,6 +25,7 @@ pub mod mcp_client;
 mod model;
 pub mod opinion;
 pub mod notice;
+pub mod reference;
 mod rows;
 pub mod scan;
 mod spdx_tag;

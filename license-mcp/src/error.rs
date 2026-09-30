@@ -96,4 +96,10 @@ pub enum Error {
 
     #[error("translation from_string {from_string:?} not found")]
     TranslationNotFound { from_string: String },
+
+    #[error("fetch {url}: {reason}")]
+    Fetch { url: String, reason: String },
+
+    #[error("{url}: no */text/*.txt license texts in the tarball")]
+    ReferenceTarballEmpty { url: String },
 }
