@@ -10,8 +10,6 @@ description = "Shared ELF preamble for the Ur Project: magic check, EI_CLASS dis
 [lib]
 
 [features]
-# Test-only ELF synthesizers (elf-read::fixtures). Off by default; never
-# compiled into production. Dependents enable it as a dev-dependency feature.
 fixtures = []
 
 [dependencies]

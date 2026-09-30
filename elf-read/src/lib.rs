@@ -23,10 +23,7 @@ pub fn is_elf(prefix: &[u8]) -> bool {
     prefix.len() >= 4 && prefix[..4] == *MAGIC
 }
 
-/// Check the 4-byte magic by reading exactly 4 bytes from `f`. Never reads
-/// more; a file shorter than 4 bytes is simply not ELF. On `Ok(true)` the
-/// cursor sits at offset 4, so a caller can `read_to_end` into a buffer
-/// seeded with the magic and parse the whole file without a seek.
+/// Reads exactly 4 bytes; on `Ok(true)` the cursor is left at offset 4.
 pub fn is_elf_file(f: &mut File) -> io::Result<bool> {
     let mut magic = [0u8; 4];
     match f.read_exact(&mut magic) {
@@ -83,9 +80,6 @@ pub struct DebugLink {
 
 /// The `.gnu_debuglink` of an ELF image. `Ok(None)` for an ELF that carries
 /// no such section; non-ELF data is `Error::NotElf`.
-///
-/// The section is a NUL-terminated name padded to a 4-byte boundary followed
-/// by the CRC in the image's own byte order.
 pub fn gnu_debuglink(data: &[u8]) -> Result<Option<DebugLink>, Error> {
     dispatch(data, GnuDebugLink)
 }
