@@ -259,3 +259,73 @@ file = "missing.patch"
     assert!(matches!(err, Error::PatchFailed { .. }));
 }
 
+
+fn assert_failed_and_pristine(source: &Path, parsed_series: &Path, files: &[(&str, &str)]) {
+    let parsed = parse_series(parsed_series).unwrap();
+    let err = apply_stage(&parsed, PatchStage::Build, source).unwrap_err();
+    assert!(matches!(err, Error::PatchFailed { .. }), "got {err:?}");
+    for (name, body) in files {
+        assert_eq!(fs::read_to_string(source.join(name)).unwrap(), *body, "{name}");
+    }
+}
+
+#[test]
+fn multi_file_patch_failing_on_second_file_leaves_tree_pristine() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    fs::write(source.join("b.txt"), "b\n").unwrap();
+    write(
+        dir.path().join("0001.patch"),
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+A\n\
+         --- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-nomatch\n+B\n",
+    );
+    let series = write_series(dir.path(), "[[patch]]\nfile = \"0001.patch\"\n");
+    assert_failed_and_pristine(&source, &series, &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+}
+
+#[test]
+fn multi_hunk_patch_failing_on_later_hunk_leaves_tree_pristine() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir(&source).unwrap();
+    let body: String = (1..=20).map(|i| format!("line{i}\n")).collect();
+    fs::write(source.join("f.txt"), &body).unwrap();
+    write(
+        dir.path().join("0001.patch"),
+        "--- a/f.txt\n+++ b/f.txt\n\
+         @@ -1,3 +1,3 @@\n-line1\n+LINE1\n line2\n line3\n\
+         @@ -18,3 +18,3 @@\n line18\n-nomatch\n+LINE19\n line20\n",
+    );
+    let series = write_series(dir.path(), "[[patch]]\nfile = \"0001.patch\"\n");
+    assert_failed_and_pristine(&source, &series, &[("f.txt", &body)]);
+}
+
+#[test]
+fn failure_after_applied_patch_restores_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    fs::write(source.join("b.txt"), "b\n").unwrap();
+    fs::write(source.join("c.txt"), "c\n").unwrap();
+    write(
+        dir.path().join("0001.patch"),
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+A\n",
+    );
+    write(
+        dir.path().join("0002.patch"),
+        "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-b\n+B\n\
+         --- a/c.txt\n+++ b/c.txt\n@@ -1 +1 @@\n-nomatch\n+C\n",
+    );
+    let series = write_series(
+        dir.path(),
+        "[[patch]]\nfile = \"0001.patch\"\n\n[[patch]]\nfile = \"0002.patch\"\n",
+    );
+    assert_failed_and_pristine(
+        &source,
+        &series,
+        &[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")],
+    );
+}

@@ -15,12 +15,14 @@ pub fn apply_stage(
         .collect();
     let mut applied: Vec<&PatchEntry> = Vec::new();
     for entry in &to_apply {
-        match run_patch(entry, source_tree, false) {
+        let result = run_patch(entry, source_tree, false, true)
+            .and_then(|()| run_patch(entry, source_tree, false, false));
+        match result {
             Ok(()) => applied.push(entry),
             Err(e) => {
                 let mut rollback_failures: Vec<Error> = Vec::new();
                 for back in applied.iter().rev() {
-                    if let Err(rb) = run_patch(back, source_tree, true) {
+                    if let Err(rb) = run_patch(back, source_tree, true, false) {
                         rollback_failures.push(rb);
                     }
                 }
@@ -37,7 +39,12 @@ pub fn apply_stage(
     Ok(())
 }
 
-fn run_patch(entry: &PatchEntry, source_tree: &Path, reverse: bool) -> Result<(), Error> {
+fn run_patch(
+    entry: &PatchEntry,
+    source_tree: &Path,
+    reverse: bool,
+    dry_run: bool,
+) -> Result<(), Error> {
     let mut cmd = Command::new("patch");
     cmd.arg(format!("-p{}", entry.strip))
         .arg("--directory")
@@ -49,6 +56,9 @@ fn run_patch(entry: &PatchEntry, source_tree: &Path, reverse: bool) -> Result<()
         .arg("--reject-file=-");
     if reverse {
         cmd.arg("--reverse");
+    }
+    if dry_run {
+        cmd.arg("--dry-run");
     }
     let output = cmd.output().map_err(Error::Spawn)?;
     if !output.status.success() {
