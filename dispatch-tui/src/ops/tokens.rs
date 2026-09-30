@@ -24,7 +24,7 @@ pub const ROLES: [(Role, &str, &str); 7] = [
     (
         Role::Curator,
         "curator",
-        "approvals only: proposals, suggestions, blocks",
+        "approvals only: proposals, blocks",
     ),
     (
         Role::Submitter,
