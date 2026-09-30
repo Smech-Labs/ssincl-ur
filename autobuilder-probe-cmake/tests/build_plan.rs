@@ -186,3 +186,42 @@ fn build_phase_parallel_by_default_serial_forces_single_job() {
         .expect("-j must be present");
     assert_eq!(cmd.args[j + 1], "1");
 }
+
+fn env_value<'a>(p: &'a pkg_build::BuildPlan, key: &str) -> Option<&'a str> {
+    p.env
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn plan_injects_hardening_and_baseline_floor() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    for key in ["CFLAGS", "CXXFLAGS"] {
+        let v = env_value(&p, key).unwrap_or_else(|| panic!("{key} missing"));
+        assert!(v.contains("-fstack-protector-strong"), "{key}={v}");
+        assert!(v.contains("-march=x86-64-v2"), "{key}={v}");
+    }
+    let ld = env_value(&p, "LDFLAGS").expect("LDFLAGS missing");
+    assert!(ld.contains("-Wl,-z,now"), "LDFLAGS={ld}");
+}
+
+#[test]
+fn hardening_opt_out_keeps_the_isa_baseline() {
+    let mut e = env();
+    e.hardening = false;
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    for key in ["CFLAGS", "CXXFLAGS"] {
+        let v = env_value(&p, key).unwrap_or_else(|| panic!("{key} missing"));
+        assert!(!v.contains("-fstack-protector-strong"), "{key}={v}");
+        assert!(v.contains("-march=x86-64-v2"), "{key}={v}");
+    }
+}
+
+#[test]
+fn plan_carries_extra_env() {
+    let mut e = env();
+    e.extra_env = vec![("DEMO_KNOB".into(), "on".into())];
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    assert_eq!(env_value(&p, "DEMO_KNOB"), Some("on"));
+}
