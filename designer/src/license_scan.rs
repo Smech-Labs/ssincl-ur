@@ -227,8 +227,7 @@ pub fn backfill_canonical_gaps(
                     Some(_) => BackfillOutcome::Covered,
                     None => match client {
                         None => {
-                            let prior =
-                                journal.list_license_scans_for(name).unwrap_or_default();
+                            let prior = journal.list_license_scans_for(name)?;
                             let why = if prior.is_empty() {
                                 "never scanned"
                             } else {
@@ -276,9 +275,7 @@ pub fn backfill_pending_candidates(
     client: &LicenseScanClient,
     work_dir: &Path,
 ) -> Result<Vec<BackfillReport>, Error> {
-    let pending = journal
-        .list_proposals_by_state(ProposalState::Pending)
-        .unwrap_or_default();
+    let pending = journal.list_proposals_by_state(ProposalState::Pending)?;
     let mut reports = Vec::new();
     for p in &pending {
         let att = match journal.get_attempt(&p.winning_attempt_id)? {
@@ -429,12 +426,10 @@ impl LicenseScanClient {
         let result = (|| {
             let mut batch: Vec<(String, Vec<u8>)> = Vec::new();
             let mut batch_bytes = 0usize;
-            let mut total = 0usize;
             {
                 let mut sink = |label: String, bytes: Vec<u8>| -> Result<(), Error> {
                     batch_bytes += bytes.len();
                     batch.push((label, bytes));
-                    total += 1;
                     if batch.len() >= CHUNK_FILES_BUDGET || batch_bytes >= CHUNK_BYTES_BUDGET {
                         self.chunk(&session_id, &batch)?;
                         batch.clear();
@@ -528,7 +523,6 @@ impl LicenseScanClient {
                         .map(|a| a.len())
                 })
                 .unwrap_or(0);
-            let _ = total;
             let submitted = finished
                 .pointer("/stats/submitted")
                 .and_then(|v| v.as_u64())
@@ -913,6 +907,28 @@ mod tests {
         );
         // No recipe.toml on disk for `absent`.
         assert!(matches!(reports[2].outcome, BackfillOutcome::Gap { .. }));
+    }
+
+    #[test]
+    fn backfill_journal_errors_propagate_instead_of_reading_as_clean() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let root = tmp.path().join("canon");
+        write_canonical_recipe(&root, "zlib", 1);
+        j.conn()
+            .execute(
+                "INSERT INTO license_scans (id, recipe_name, source_sha256s, scan_id, \
+                 aggregate, unknown_unresolved, attached_by, attached_at, status) \
+                 VALUES ('x', 'zlib', 'old', 's', 'MIT', 0, 't', 't', 'bogus')",
+                [],
+            )
+            .unwrap();
+        let names = vec!["zlib".to_string()];
+        assert!(backfill_canonical_gaps(&j, &root, &names, None, &tmp.path().join("work")).is_err());
+
+        j.conn().execute_batch("DROP TABLE promotions; DROP TABLE proposals;").unwrap();
+        let client = LicenseScanClient::new(tmp.path().join("none.sock"), "tok");
+        assert!(backfill_pending_candidates(&j, &client, &tmp.path().join("work")).is_err());
     }
 
     #[test]
