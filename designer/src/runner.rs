@@ -185,6 +185,16 @@ pub struct RunSummary {
     pub held_on_peer: u32,
 }
 
+impl std::ops::AddAssign for RunSummary {
+    fn add_assign(&mut self, o: Self) {
+        self.iterations += o.iterations;
+        self.proposed += o.proposed;
+        self.failed += o.failed;
+        self.need_recipe_path += o.need_recipe_path;
+        self.held_on_peer += o.held_on_peer;
+    }
+}
+
 /// Polling cadence + optional per-build wait budget. Driven
 /// from `Config` but overridable in tests.
 ///
@@ -643,10 +653,7 @@ impl Runner {
             self.refresh_topology();
             self.sweep_blocks();
             let local = self.run_until_idle_seeded(seed.take().unwrap_or_default())?;
-            summary.iterations += local.iterations;
-            summary.proposed += local.proposed;
-            summary.failed += local.failed;
-            summary.need_recipe_path += local.need_recipe_path;
+            summary += local;
             if crate::wake::should_exit() {
                 return Ok(summary);
             }
@@ -4970,6 +4977,30 @@ recipe_path = "{}"
         assert_eq!(job_state_to_verdict(JobState::Failed), AttemptVerdict::FailCompile);
         assert_eq!(job_state_to_verdict(JobState::Cancelled), AttemptVerdict::Error);
         assert_eq!(job_state_to_verdict(JobState::Skipped), AttemptVerdict::FailClassify);
+    }
+
+    #[test]
+    fn run_summary_add_assign_sums_every_counter() {
+        let one = RunSummary {
+            iterations: 1,
+            proposed: 2,
+            failed: 3,
+            need_recipe_path: 4,
+            held_on_peer: 5,
+        };
+        let mut total = RunSummary::default();
+        total += RunSummary { ..one };
+        total += RunSummary { ..one };
+        assert_eq!(
+            total,
+            RunSummary {
+                iterations: 2,
+                proposed: 4,
+                failed: 6,
+                need_recipe_path: 8,
+                held_on_peer: 10,
+            }
+        );
     }
 
     #[test]
