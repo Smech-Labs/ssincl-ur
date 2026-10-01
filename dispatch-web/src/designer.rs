@@ -914,37 +914,25 @@ fn current_source_sha_set(recipe_path: &str) -> Option<String> {
     Some(shas.join(","))
 }
 
-/// The canonical recipe registry root from the designer `config.toml`
-/// sitting next to the journal. `None` when that file or the key is
-/// absent.
-/// The canonical recipe root for `registry`, else the single-registry
-/// fallback.
-///
-/// `canonical_recipes_root` is the pre-multi-registry key and is unset on any
-/// instance that has moved to `[[registries]]` -- which is every instance with
-/// more than one registry. Reading only that key therefore resolved to `None`,
-/// and every consumer treats `None` as "no canonical recipe", so a target with
-/// a perfectly good canonical rendered as a brand-new package with no baseline
-/// to diff against.
-///
-/// A registry name is required to answer correctly once there is more than one
-/// root, and required *twice over* once streams exist: two streams fork the
-/// same registry, so `common` and a later stream's `common` are different
-/// trees whose recipes share every name. Resolving without the registry would
-/// silently diff a candidate against the other product line's canonical.
+/// The canonical recipe root for `registry` from the designer `config.toml`
+/// beside the journal. The legacy single-registry key answers only when no
+/// registry is named or no `[[registries]]` exist, so an unknown name never
+/// diffs against another stream's tree.
 fn canonical_recipes_root(journal_path: &Path, registry: Option<&str>) -> Option<PathBuf> {
     let config_path = journal_path.parent()?.join("config.toml");
     let text = std::fs::read_to_string(config_path).ok()?;
     let doc: toml::Value = text.parse().ok()?;
     if let Some(name) = registry
         && let Some(entries) = doc.get("registries").and_then(|r| r.as_array())
+        && !entries.is_empty()
     {
         let hit = entries.iter().find(|e| {
             e.get("name").and_then(|n| n.as_str()) == Some(name)
         });
-        if let Some(root) = hit.and_then(|e| e.get("root")).and_then(|r| r.as_str()) {
-            return Some(PathBuf::from(root));
-        }
+        return hit
+            .and_then(|e| e.get("root"))
+            .and_then(|r| r.as_str())
+            .map(PathBuf::from);
     }
     Some(PathBuf::from(doc.get("canonical_recipes_root")?.as_str()?))
 }
@@ -2375,6 +2363,23 @@ root = "/srv/recipes/khufu-common"
         .unwrap();
         let journal = d.path().join("journal.sqlite");
         assert_eq!(canonical_recipes_root(&journal, Some("nope")), None);
+    }
+
+    #[test]
+    fn canonical_root_does_not_fall_back_to_the_legacy_key_for_an_unknown_registry() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("config.toml"),
+            "canonical_recipes_root = \"/srv/recipes/legacy\"\n\
+             [[registries]]\nname = \"base\"\nroot = \"/srv/recipes/base\"\n",
+        )
+        .unwrap();
+        let journal = d.path().join("journal.sqlite");
+        assert_eq!(canonical_recipes_root(&journal, Some("nope")), None);
+        assert_eq!(
+            canonical_recipes_root(&journal, None),
+            Some(PathBuf::from("/srv/recipes/legacy"))
+        );
     }
 
     /// The single-registry key still answers when it is the only thing set.
