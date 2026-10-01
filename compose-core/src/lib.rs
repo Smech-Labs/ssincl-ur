@@ -34,7 +34,7 @@ pub use extract::extract_closure;
 pub use pipeline::compose;
 pub use process::{exit_code, spawn_missing};
 pub use state::{STATE_DIR, record_installed, record_roots};
-pub use triggers::run_prebake_triggers;
+pub use triggers::{PREBAKE_SOURCE_DATE_EPOCH, run_prebake_triggers, run_prebake_triggers_at};
 
 pub use pkg_resolve::{Closure, RepoIndex, Selected};
 pub use pkg_state::Roots;

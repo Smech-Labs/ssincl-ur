@@ -38,6 +38,9 @@ pub fn compose<C: Composer>(
 pub fn extract_closure(closure: &Closure, repo: &RepoIndex,
                        store: &dyn PayloadStore, staging_dir: &Path) -> Result<(), Error>;
 pub fn run_prebake_triggers(staging_dir: &Path, changed: &[PathBuf]) -> TriggerResults;
+pub const PREBAKE_SOURCE_DATE_EPOCH: u64 = 1_767_225_600;  // 2026-01-01T00:00:00Z
+pub fn run_prebake_triggers_at(staging_dir: &Path, changed: &[PathBuf],
+                               source_date_epoch: u64) -> TriggerResults;  // panics below 86400
 pub const STATE_DIR: &str = "var/lib/pkg";
 pub fn record_installed(staging: &Path, closure: &Closure, repo: &RepoIndex) -> Result<(), Error>;
 pub fn record_roots(staging: &Path, roots: &Roots) -> Result<(), Error>;
@@ -110,6 +113,7 @@ compose-oci and compose-disk call them; compose-fhs does not, because
 - The installed set is always the `install` list plus the new side of each `upgrade`; `extract_closure` and `record_installed` use the same set, so the recorded database and the extracted files cannot disagree.
 - Online vs prebaked trigger timing is the backend's responsibility, but `compose-core` tells it which; `mode` is passed to `run_triggers` verbatim.
 - `apply_drops` handles sysusers.d, tmpfiles.d, systemd-preset, factory in a backend-defined way.
+- Prebake triggers see `SOURCE_DATE_EPOCH`, chosen here so every offline backend agrees: `run_prebake_triggers` passes `PREBAKE_SOURCE_DATE_EPOCH`, a fixed past date, and `run_prebake_triggers_at` lets a backend pass its own. Without it `systemd-sysusers` dates every `/etc/shadow` last-change field with the compose day. It is a real date, not the `1` a backend pins mtimes to: below one day sysusers writes last-change 0, which shadow reads as "password must be changed at next login". A constant rather than a value derived from the closure, because package epochs are hashed from the N-V-R (`docs/design/build.md`) and carry no date worth inheriting.
 - Deterministic output per backend for the same closure is a trait contract on implementors; `compose()` adds no timestamps, PRNG or environment reads, but compose-core does not test it.
 
 ## Test requirements
