@@ -434,6 +434,8 @@ impl Journal {
         resolved_by: &str,
         reason: &str,
     ) -> Result<Target, Error> {
+        let now = now_rfc3339();
+        let tx = self.write_tx()?;
         let target = self.get_target(id)?.ok_or_else(|| Error::ConfigInvalid {
             field: "target.id",
             reason: format!("target {} not found", id.as_str()),
@@ -451,13 +453,13 @@ impl Journal {
                 ),
             });
         }
+        if target.state == TargetState::Accepted {
+            refuse_mid_promotion(&tx, id, "abandoning")?;
+        }
         if let Some(block_id) = target.blocked_on.clone() {
-            // abandon_target_for_block already handles the
-            // block-state and target-state updates atomically.
-            self.abandon_target_for_block(&block_id, resolved_by, reason)?;
+            self.abandon_target_for_block_in(&tx, &block_id, resolved_by, reason, &now)?;
         } else {
-            let now = now_rfc3339();
-            self.conn.execute(
+            tx.execute(
                 "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
                 params![TargetState::Abandoned.as_str(), &now, id],
             )?;
@@ -467,8 +469,6 @@ impl Journal {
         // surfaces reach it through a target that no longer wants deciding.
         // Same reap, one level down -- and this is the level the closure
         // abandon's own refusal points operators at as a clean exit.
-        let now = now_rfc3339();
-        let tx = self.write_tx()?;
         withdraw_pending_proposals(
             &tx,
             "id = ?4",
@@ -493,6 +493,8 @@ impl Journal {
         id: &TargetId,
         resolved_by: &str,
     ) -> Result<Target, Error> {
+        let now = now_rfc3339();
+        let tx = self.write_tx()?;
         let target = self.get_target(id)?.ok_or_else(|| Error::ConfigInvalid {
             field: "target.id",
             reason: format!("target {} not found", id.as_str()),
@@ -510,17 +512,19 @@ impl Journal {
                 ),
             });
         }
+        if target.state == TargetState::Accepted {
+            refuse_mid_promotion(&tx, id, "retrying")?;
+        }
         if let Some(block_id) = target.blocked_on.clone() {
-            self.resolve_block(&block_id, resolved_by, "retry")?;
+            self.resolve_block_in(&tx, &block_id, resolved_by, "retry", &now)?;
         } else {
-            let now = now_rfc3339();
             // Pending, not Building: the runner's pick_next_target
             // only sees Pending targets, and the runner is what
             // advances Pending -> Building on entry to a new
             // attempt. Setting Building here would leave the
             // target stranded (no in-flight attempt + invisible
             // to the loop).
-            self.conn.execute(
+            tx.execute(
                 "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
                  WHERE id = ?3",
                 params![TargetState::Pending.as_str(), &now, id],
@@ -532,18 +536,19 @@ impl Journal {
         // to put the member back in review, and retrying instead of
         // re-deciding it would leave that row approvable, re-staging the
         // build being rebuilt.
-        self.conn.execute(
+        tx.execute(
             "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
                                   decision_note = ?4 \
              WHERE target_id = ?5 AND state = 'pending'",
             params![
                 ProposalState::Withdrawn.as_str(),
-                &now_rfc3339(),
+                &now,
                 "system:retry",
                 "superseded by retry",
                 id
             ],
         )?;
+        tx.commit()?;
         self.get_target(id)?.ok_or_else(|| {
             Error::NotImplemented("target disappeared between update and read")
         })
@@ -644,21 +649,7 @@ impl Journal {
         // check below cannot see that, because such a target is still
         // `accepted`. Inside the transaction for the same reason the
         // state check is.
-        let committing: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM promotions WHERE target_id = ?1 AND state = 'committing'",
-            params![id],
-            |r| r.get(0),
-        )?;
-        if committing > 0 {
-            return Err(Error::ConfigInvalid {
-                field: "promotions.state",
-                reason: format!(
-                    "target {} is mid-promotion (a commit may already exist); \
-                     let it finish or resolve it on restart before reverting",
-                    id.as_str(),
-                ),
-            });
-        }
+        refuse_mid_promotion(tx, id, "reverting")?;
         // The state check shares this transaction with the state write:
         // checking outside it would leave a window in which a
         // concurrent flush promotes the member behind the guard.
@@ -2284,39 +2275,22 @@ impl Journal {
         resolved_by: &str,
         resolution: &str,
     ) -> Result<Block, Error> {
-        let now = now_rfc3339();
         let tx = self.write_tx()?;
-        let updated = tx.execute(
-            "UPDATE blocks SET state = 'resolved', resolved_at = ?1, resolved_by = ?2, \
-                               resolution = ?3 \
-             WHERE id = ?4 AND state = 'open'",
-            params![&now, resolved_by, resolution, id],
-        )?;
-        if updated == 0 {
-            return Err(Error::ConfigInvalid {
-                field: "block.id",
-                reason: "block not found or already resolved".into(),
-            });
-        }
-        // If the block was attached to a target, transition that
-        // target back to Pending. The runner's pick_next_target
-        // only sees Pending; setting Building here would strand
-        // the target (no in-flight attempt + invisible to the
-        // loop). The runner advances Pending -> Building on
-        // entry to a new attempt -- that's the right place for
-        // Building to originate.
-        let block = self.get_block(id)?.ok_or_else(|| {
-            Error::NotImplemented("block disappeared between update and read")
-        })?;
-        if let Some(tid) = &block.target_id {
-            tx.execute(
-                "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
-                 WHERE id = ?3",
-                params![TargetState::Pending.as_str(), &now, tid],
-            )?;
-        }
+        let block = self.resolve_block_in(&tx, id, resolved_by, resolution, &now_rfc3339())?;
         tx.commit()?;
         Ok(block)
+    }
+
+    fn resolve_block_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: &BlockId,
+        resolved_by: &str,
+        resolution: &str,
+        now: &str,
+    ) -> Result<Block, Error> {
+        // Pending, not Building: the runner's pick_next_target only sees Pending.
+        self.close_block_in(tx, id, resolved_by, resolution, TargetState::Pending, now)
     }
 
     /// `block_resolve(Abandon, ...)`: mark the block resolved AND
@@ -2327,13 +2301,38 @@ impl Journal {
         resolved_by: &str,
         reason: &str,
     ) -> Result<Block, Error> {
-        let now = now_rfc3339();
         let tx = self.write_tx()?;
+        let block =
+            self.abandon_target_for_block_in(&tx, block_id, resolved_by, reason, &now_rfc3339())?;
+        tx.commit()?;
+        Ok(block)
+    }
+
+    fn abandon_target_for_block_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        block_id: &BlockId,
+        resolved_by: &str,
+        reason: &str,
+        now: &str,
+    ) -> Result<Block, Error> {
+        self.close_block_in(tx, block_id, resolved_by, reason, TargetState::Abandoned, now)
+    }
+
+    fn close_block_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: &BlockId,
+        resolved_by: &str,
+        resolution: &str,
+        target_state: TargetState,
+        now: &str,
+    ) -> Result<Block, Error> {
         let updated = tx.execute(
             "UPDATE blocks SET state = 'resolved', resolved_at = ?1, resolved_by = ?2, \
                                resolution = ?3 \
              WHERE id = ?4 AND state = 'open'",
-            params![&now, resolved_by, reason, block_id],
+            params![now, resolved_by, resolution, id],
         )?;
         if updated == 0 {
             return Err(Error::ConfigInvalid {
@@ -2341,17 +2340,16 @@ impl Journal {
                 reason: "block not found or already resolved".into(),
             });
         }
-        let block = self.get_block(block_id)?.ok_or_else(|| {
+        let block = self.get_block(id)?.ok_or_else(|| {
             Error::NotImplemented("block disappeared between update and read")
         })?;
         if let Some(tid) = &block.target_id {
             tx.execute(
                 "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
                  WHERE id = ?3",
-                params![TargetState::Abandoned.as_str(), &now, tid],
+                params![target_state.as_str(), now, tid],
             )?;
         }
-        tx.commit()?;
         Ok(block)
     }
 
@@ -2720,6 +2718,31 @@ fn transition_closure(
             &format!("parent closure {name} {}", next.as_str()),
             now,
         )?;
+    }
+    Ok(())
+}
+
+/// A `committing` promotion row means a commit may already exist, which
+/// the `accepted` state check cannot see.
+fn refuse_mid_promotion(
+    tx: &rusqlite::Transaction<'_>,
+    id: &TargetId,
+    verb: &str,
+) -> Result<(), Error> {
+    let committing: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM promotions WHERE target_id = ?1 AND state = 'committing'",
+        params![id],
+        |r| r.get(0),
+    )?;
+    if committing > 0 {
+        return Err(Error::ConfigInvalid {
+            field: "promotions.state",
+            reason: format!(
+                "target {} is mid-promotion (a commit may already exist); \
+                 let it finish or resolve it on restart before {verb}",
+                id.as_str(),
+            ),
+        });
     }
     Ok(())
 }
@@ -4364,6 +4387,40 @@ mod tests {
             after.decision_note.as_deref(),
             Some("parent closure gnome completed")
         );
+    }
+
+    #[test]
+    fn retry_and_abandon_refuse_an_accepted_target_mid_promotion() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (t, p) = seed_accepted(&j, &c, "gnome-shell");
+        j.begin_promotions(&[(t.clone(), p.clone())], "common", "abc123").unwrap();
+
+        let err = j.retry_target(&t, "sofar").unwrap_err();
+        assert!(err.to_string().contains("mid-promotion"), "{err}");
+        let err = j.abandon_target(&t, "sofar", "nope").unwrap_err();
+        assert!(err.to_string().contains("mid-promotion"), "{err}");
+        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Accepted);
+        assert_eq!(j.get_proposal(&p).unwrap().unwrap().state, ProposalState::Approved);
+    }
+
+    #[test]
+    fn a_failed_proposal_withdrawal_leaves_the_target_state_unchanged() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (t, p) = seed_proposed_target(&j, &c, "attr");
+        let before = j.get_target(&t).unwrap().unwrap().state;
+        j.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER boom BEFORE UPDATE ON proposals \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END",
+            )
+            .unwrap();
+
+        assert!(j.abandon_target(&t, "auke", "dead").is_err());
+        assert!(j.retry_target(&t, "auke").is_err());
+        assert_eq!(j.get_target(&t).unwrap().unwrap().state, before);
+        assert_eq!(j.get_proposal(&p).unwrap().unwrap().state, ProposalState::Pending);
     }
 
     #[test]
