@@ -221,7 +221,7 @@ available:
 | Case | Redirect |
 |---|---|
 | root, live (`--root=/`) | none needed -- the compat symlinks make p11-kit's compiled defaults resolve to our anchors |
-| root, `--root DIR` | private mount namespace binding each staged source dir over its host counterpart |
+| root, `--root DIR` | refused -- binding the staged dirs over the host's let the compat symlinks resolve to the host's anchors |
 | non-root, `--root DIR` | transient `$XDG_CONFIG_HOME/pkcs11/modules/p11-kit-trust.module` with an explicit `paths=` |
 | non-root, live | refused -- the live store cannot be built unprivileged |
 
@@ -355,17 +355,13 @@ in this doc:
 
 ## Open
 
-- **Compat symlinks escape a `--root` bind (root + `--root` only).** In
-  that one case `ca-trust` bind-mounts the staged source dirs over their
-  host counterparts. The staged `anchors` symlink then resolves relative to
-  the bind target, i.e. to the *host* `/usr/share/ca-certs/trusted`, not
-  the staged tree's -- so a compose run against a staged tree would extract
-  the build host's anchors. The other three redirect cases are unaffected:
-  live root reads real host paths, and the unprivileged `--root` case names
-  the staged dirs in `paths=` so the relative symlinks stay inside the
-  staged tree. Fix belongs in `ca-trust` (bind the anchor content dirs too,
-  or resolve the symlinks before binding); it is that repo's call, filed
-  here so the compose path is not assumed correct.
+- ~~Compat symlinks escape a `--root` bind (root + `--root` only).~~
+  Closed 2026-10-01 by refusing root with `--root` (ca-trust 318072a). The
+  bind made the staged `anchors` symlink resolve to the host's
+  `/usr/share/ca-certs/trusted`. Compose was never affected: since
+  2026-07-31 prebake and `pkg install --root` run the trigger with the
+  staged tree presented as `/`, so ca-trust takes the root-live row and the
+  links resolve inside the tree.
 
 Otherwise design settled; remaining work is the cross-component follow-ups
 above (recipes via the designer, the triggers.md ruleset RFC, and the
