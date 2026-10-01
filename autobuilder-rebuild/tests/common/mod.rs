@@ -111,20 +111,13 @@ impl StubIndex {
 }
 
 impl ReverseDepIndex for StubIndex {
-    fn consumers_of(&self, cap: &AbiCap) -> Vec<PackageName> {
-        let mut out: BTreeSet<PackageName> = BTreeSet::new();
-        for (pkg, _recipe, requires) in &self.packages {
+    fn consumers_of(&self, cap: &AbiCap) -> Vec<(PackageName, RecipeName)> {
+        let mut out: BTreeSet<(PackageName, RecipeName)> = BTreeSet::new();
+        for (pkg, recipe, requires) in &self.packages {
             if requires.contains(cap) {
-                out.insert(pkg.clone());
+                out.insert((pkg.clone(), recipe.clone()));
             }
         }
         out.into_iter().collect()
-    }
-
-    fn recipe_of(&self, pkg: &PackageName) -> Option<RecipeName> {
-        self.packages
-            .iter()
-            .find(|(p, _, _)| p == pkg)
-            .map(|(_, r, _)| r.clone())
     }
 }

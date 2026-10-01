@@ -2,7 +2,7 @@ mod common;
 use common::{StubIndex, mk_manifest};
 
 use autobuilder_rebuild::{
-    PackageName, RecipeName, AbiCap, ReverseDepIndex, affected_consumers,
+    PackageName, RecipeName, AbiCap, affected_consumers,
     diff_abi,
 };
 
@@ -90,30 +90,4 @@ fn multiple_packages_one_recipe_collapses_to_one_recipe() {
     assert_eq!(af.all_packages.len(), 2);
     assert_eq!(af.recipes.len(), 1);
     assert!(af.recipes.contains(&RecipeName::from("A")));
-}
-
-struct OrphanIndex(StubIndex);
-
-impl ReverseDepIndex for OrphanIndex {
-    fn consumers_of(&self, cap: &AbiCap) -> Vec<PackageName> {
-        let mut out = self.0.consumers_of(cap);
-        out.push(PackageName::from("orphan/bin"));
-        out
-    }
-
-    fn recipe_of(&self, pkg: &PackageName) -> Option<RecipeName> {
-        self.0.recipe_of(pkg)
-    }
-}
-
-#[test]
-fn consumer_without_recipe_stays_in_packages_but_not_recipes() {
-    let diff = libb_major_bump_diff();
-    let mut stub = StubIndex::new();
-    stub.insert("A", "A", &["libB.so.1"]);
-    let af = affected_consumers(&diff, &OrphanIndex(stub));
-    let pkgs: Vec<&str> = af.all_packages.iter().map(|p| p.as_str()).collect();
-    assert_eq!(pkgs, vec!["A", "orphan/bin"]);
-    let recipes: Vec<&str> = af.recipes.iter().map(|r| r.as_str()).collect();
-    assert_eq!(recipes, vec!["A"]);
 }

@@ -13,15 +13,12 @@ use crate::types::{PackageName, RecipeName};
 /// stage repo's `pkgs/` tree.
 pub trait ReverseDepIndex {
     /// Packages whose `Deps::requires` contained `cap` (matched by full
-    /// capability identity -- namespace, base, and token). Order is
+    /// capability identity -- namespace, base, and token), each with the
+    /// recipe that produced it. Paired so a consumer can never lose its
+    /// rebuild job to a failed recipe lookup. Order is
     /// implementation-defined; this crate sorts after collection to keep
     /// its own outputs deterministic.
-    fn consumers_of(&self, cap: &AbiCap) -> Vec<PackageName>;
-
-    /// The recipe that produced `pkg`, or None if the package
-    /// is not registered in the index. Used to map per-package
-    /// hits up to per-recipe rebuild jobs.
-    fn recipe_of(&self, pkg: &PackageName) -> Option<RecipeName>;
+    fn consumers_of(&self, cap: &AbiCap) -> Vec<(PackageName, RecipeName)>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,22 +45,18 @@ pub fn affected_consumers(
 ) -> AffectedConsumers {
     let mut by_cap: BTreeMap<AbiCap, Vec<PackageName>> = BTreeMap::new();
     let mut all_packages: BTreeSet<PackageName> = BTreeSet::new();
+    let mut recipes: BTreeSet<RecipeName> = BTreeSet::new();
 
     for cap in &diff.caps_removed {
-        let mut consumers = index.consumers_of(cap);
+        let mut consumers = Vec::new();
+        for (pkg, recipe) in index.consumers_of(cap) {
+            all_packages.insert(pkg.clone());
+            recipes.insert(recipe);
+            consumers.push(pkg);
+        }
         consumers.sort();
         consumers.dedup();
-        for c in &consumers {
-            all_packages.insert(c.clone());
-        }
         by_cap.insert(cap.clone(), consumers);
-    }
-
-    let mut recipes: BTreeSet<RecipeName> = BTreeSet::new();
-    for pkg in &all_packages {
-        if let Some(recipe) = index.recipe_of(pkg) {
-            recipes.insert(recipe);
-        }
     }
 
     AffectedConsumers {

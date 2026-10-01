@@ -53,20 +53,13 @@ impl StageRepoIndex {
 }
 
 impl ReverseDepIndex for StageRepoIndex {
-    fn consumers_of(&self, cap: &AbiCap) -> Vec<PackageName> {
+    fn consumers_of(&self, cap: &AbiCap) -> Vec<(PackageName, RecipeName)> {
+        // pkgs/<recipe> dir name == package.name, so the recipe is the key.
         self.requires
             .iter()
             .filter(|(_, caps)| caps.contains(cap))
-            .map(|(recipe, _)| PackageName::from(recipe.as_str()))
+            .map(|(recipe, _)| (PackageName::from(recipe.as_str()), RecipeName::from(recipe.as_str())))
             .collect()
-    }
-
-    fn recipe_of(&self, pkg: &PackageName) -> Option<RecipeName> {
-        // pkgs/<recipe> dir name == package.name, so the identity map is
-        // correct for every package the index knows.
-        self.requires
-            .contains_key(pkg.as_str())
-            .then(|| RecipeName::from(pkg.as_str()))
     }
 }
 
@@ -1386,7 +1379,7 @@ mod tests {
         let mut got: Vec<String> = idx
             .consumers_of(&AbiCap::soname("libcrypt.so.1"))
             .iter()
-            .map(|p| p.as_str().to_string())
+            .map(|(p, _)| p.as_str().to_string())
             .collect();
         got.sort();
         assert_eq!(got, vec!["perl".to_string(), "shadow".to_string()]);
@@ -1394,7 +1387,7 @@ mod tests {
         let two: Vec<String> = idx
             .consumers_of(&AbiCap::soname("libcrypt.so.2"))
             .iter()
-            .map(|p| p.as_str().to_string())
+            .map(|(p, _)| p.as_str().to_string())
             .collect();
         assert_eq!(two, vec!["newthing".to_string()]);
     }
@@ -1426,7 +1419,7 @@ mod tests {
         let consumers: Vec<String> = idx
             .consumers_of(&AbiCap::rustlib("sha2", "hashA"))
             .iter()
-            .map(|p| p.as_str().to_string())
+            .map(|(p, _)| p.as_str().to_string())
             .collect();
         assert_eq!(consumers, vec!["myapp"]);
         assert!(idx.consumers_of(&AbiCap::rustlib("sha2", "hashB")).is_empty());
@@ -1447,17 +1440,6 @@ mod tests {
         .unwrap();
         assert!(autobuilder_rebuild::is_abi_break(&diff));
         assert_eq!(diff.caps_removed, vec![AbiCap::rustlib("sha2", "hashA")]);
-    }
-
-    #[test]
-    fn recipe_of_is_identity_for_known_packages() {
-        let tmp = fixture();
-        let idx = StageRepoIndex::load(tmp.path());
-        assert_eq!(
-            idx.recipe_of(&PackageName::from("perl")),
-            Some(RecipeName::from("perl"))
-        );
-        assert_eq!(idx.recipe_of(&PackageName::from("nope")), None);
     }
 
     #[test]
@@ -1953,14 +1935,14 @@ mod tests {
         assert_eq!(
             idx.consumers_of(&AbiCap::soname("libcrypt.so.1"))
                 .iter()
-                .map(|p| p.as_str().to_string())
+                .map(|(p, _)| p.as_str().to_string())
                 .collect::<Vec<_>>(),
             vec!["thing".to_string()]
         );
         assert_eq!(
             idx.consumers_of(&AbiCap::soname("libssl.so.3"))
                 .iter()
-                .map(|p| p.as_str().to_string())
+                .map(|(p, _)| p.as_str().to_string())
                 .collect::<Vec<_>>(),
             vec!["thing".to_string()]
         );
@@ -2113,7 +2095,7 @@ mod tests {
         assert_eq!(
             idx.consumers_of(&AbiCap::soname("libcrypt.so.1"))
                 .iter()
-                .map(|p| p.as_str().to_string())
+                .map(|(p, _)| p.as_str().to_string())
                 .collect::<Vec<_>>(),
             vec!["app".to_string()]
         );
