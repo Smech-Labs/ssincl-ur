@@ -609,3 +609,16 @@ fn a_nested_unpinned_manifest_is_read_under_all() {
     assert_eq!(report.repos[0].counts.manifests, 1, "{}", pin.0);
     assert_eq!(report.repos[0].counts.pinned, 0);
 }
+
+#[test]
+fn a_manifest_that_differs_from_its_pin_is_a_finding() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let (key, _) = repo.publish("zstd", b"zstd binary", repo.seed);
+    repo.roll(vec![(key, b"what was signed".to_vec())]);
+
+    let d = details(&repo.verify(Options::quick()));
+    assert_eq!(d.len(), 2, "{d:?}");
+    assert!(d.iter().any(|x| x.contains("targets.json pins 15")), "{d:?}");
+    assert!(d.iter().any(|x| x.contains(", targets.json pins ") && x.contains("sha256")), "{d:?}");
+}
