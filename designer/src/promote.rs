@@ -1605,12 +1605,17 @@ pub fn source_sha_set(recipe_toml: &Path) -> Result<String, Error> {
 /// a stable key. Used by the `source_diff` MCP tool to pair an old
 /// (canonical) tarball against a new (candidate) one.
 pub fn remote_sources(recipe_toml: &Path) -> Result<Vec<(String, String)>, Error> {
+    Ok(sources_with_url(recipe_toml)?.into_iter().map(|(name, _, sha)| (name, sha)).collect())
+}
+
+/// Every `[[source]]` carrying a sha256 as `(name, url, sha256)`; `url` is None for a `path =` source.
+pub(crate) fn sources_with_url(recipe_toml: &Path) -> Result<Vec<(String, Option<String>, String)>, Error> {
     let text = fs::read_to_string(recipe_toml).map_err(io_err("read recipe.toml", recipe_toml))?;
     let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
         field: "recipe.toml",
         reason: format!("parse {}: {e}", recipe_toml.display()),
     })?;
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut out = Vec::new();
     if let Some(sources) = doc.get("source").and_then(|s| s.as_array()) {
         for (i, src) in sources.iter().enumerate() {
             if let Some(sha) = src.get("sha256").and_then(|v| v.as_str()) {
@@ -1619,7 +1624,8 @@ pub fn remote_sources(recipe_toml: &Path) -> Result<Vec<(String, String)>, Error
                     .and_then(|v| v.as_str())
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("source{i}"));
-                out.push((name, sha.to_string()));
+                let url = src.get("url").and_then(|v| v.as_str()).map(str::to_string);
+                out.push((name, url, sha.to_string()));
             }
         }
     }

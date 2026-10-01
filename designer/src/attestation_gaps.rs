@@ -40,37 +40,6 @@ pub struct GapReport {
     pub outcome: GapOutcome,
 }
 
-/// A recipe's remote sources as `(name, url, sha256)`. Mirrors
-/// `promote::remote_sources` but keeps the `url` (needed to re-fetch for
-/// a re-verify). In-tree `path =` sources are skipped -- they carry no
-/// upstream signature.
-fn remote_sources_with_url(recipe_toml: &Path) -> Result<Vec<(String, String, String)>, Error> {
-    let text = std::fs::read_to_string(recipe_toml).map_err(|e| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("read {}: {e}", recipe_toml.display()),
-    })?;
-    let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("parse {}: {e}", recipe_toml.display()),
-    })?;
-    let mut out = Vec::new();
-    if let Some(sources) = doc.get("source").and_then(|s| s.as_array()) {
-        for (i, src) in sources.iter().enumerate() {
-            let url = src.get("url").and_then(|v| v.as_str());
-            let sha = src.get("sha256").and_then(|v| v.as_str());
-            if let (Some(url), Some(sha)) = (url, sha) {
-                let name = src
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("source{i}"));
-                out.push((name, url.to_string(), sha.to_string()));
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// Scan `names` under `registry_root` for keyed recipes whose remote
 /// sources lack a journal attestation for their current sha256. Recipes
 /// without an `upstream-key.asc` are skipped entirely (nothing to attest,
@@ -99,8 +68,8 @@ pub fn scan_attestation_gaps(
             // nothing to attest.
             continue;
         }
-        let sources = match remote_sources_with_url(&recipe_toml) {
-            Ok(s) => s,
+        let sources = match crate::promote::sources_with_url(&recipe_toml) {
+            Ok(s) => s.into_iter().filter_map(|(name, url, sha)| Some((name, url?, sha))),
             Err(e) => {
                 reports.push(GapReport {
                     name: name.clone(),
@@ -309,5 +278,28 @@ mod tests {
         assert_eq!(reports.len(), 1);
         assert!(matches!(reports[0].outcome, GapOutcome::BackfillFailed { .. }), "{reports:?}");
         assert!(journal.attestation_by_sha256(&sha).unwrap().is_none());
+    }
+
+    #[test]
+    fn promote_and_gap_sweep_read_the_same_source_list() {
+        let tmp = tempdir().unwrap();
+        let recipe = tmp.path().join("recipe.toml");
+        write(
+            &recipe,
+            "[recipe]\nname = \"x\"\n\n[[source]]\nname = \"main\"\nurl = \"https://e.org/a\"\n\
+             sha256 = \"aa\"\n\n[[source]]\nurl = \"https://e.org/b\"\nsha256 = \"bb\"\n\n\
+             [[source]]\nname = \"nosha\"\nurl = \"https://e.org/c\"\n",
+        );
+        let full = crate::promote::sources_with_url(&recipe).unwrap();
+        let pairs = crate::promote::remote_sources(&recipe).unwrap();
+        assert_eq!(
+            full,
+            vec![
+                ("main".to_string(), Some("https://e.org/a".to_string()), "aa".to_string()),
+                ("source1".to_string(), Some("https://e.org/b".to_string()), "bb".to_string()),
+            ]
+        );
+        let projected: Vec<(String, String)> = full.into_iter().map(|(n, _, s)| (n, s)).collect();
+        assert_eq!(pairs, projected);
     }
 }
