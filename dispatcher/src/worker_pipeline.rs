@@ -22,9 +22,8 @@
 //!
 //! With `worker_run_pipeline = true`, the worker invokes
 //! [`autobuilder_core::pipeline::run`] with the
-//! [`default_probes`] set (all 11 build-system probes:
-//! autotools, cmake, meson, cargo, go, setuptools, pep517, npm,
-//! yarn, maven, gradle). The pipeline runs the whole fetch +
+//! [`default_probes`] set (the canonical probe set from
+//! `autobuilder_probes`). The pipeline runs the whole fetch +
 //! unpack + patches + dispatch + build + classify + license +
 //! manifest emit + signing chain internally; the runner converts
 //! each emitted (manifest, payload) pair into a `PublishItem` and
