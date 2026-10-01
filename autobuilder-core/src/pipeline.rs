@@ -99,12 +99,8 @@ pub struct RunConfig {
     /// returns it as-is. Otherwise identity is taken from the
     /// recipe's own `[recipe]` block, which is required.
     pub identity_hint: Option<PackageIdentity>,
-    /// Manifests of the build closure -- the packages assembled into
-    /// `sysroot`. Carried for closure-aware emit passes; the dispatcher
-    /// populates it from the assembled sysroot. (The former directory-
-    /// ownership prune/derive consumed it; that pass is retired in favour
-    /// of the soname autodep -- see `docs/design/autobuilder.md`
-    /// "Directory co-ownership and runtime requires".) Not consumed today.
+    /// Build-closure manifests: feed the FHS skeleton prune and its usrmerge
+    /// symlinks, the rust toolchain version and the soname abi floors.
     pub closure_manifests: Vec<pkg_format::Manifest>,
     /// Whether the build strips ELF and emits a separate debug tree.
     /// Sysroot-assembled production builds pass `StripPolicy::SeparateRequired`
