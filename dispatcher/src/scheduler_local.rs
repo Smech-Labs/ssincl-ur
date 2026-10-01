@@ -278,20 +278,6 @@ impl LocalScheduler {
             }
         })?;
 
-        // Validate the stage repo is configured. The worker also
-        // checks, but again -- fail fast.
-        if !self
-            .state
-            .list_runs(&stage_repo)
-            .ok()
-            .map(|_| true)
-            .unwrap_or(true)
-        {
-            // list_runs returns Ok on unknown stage repo names today;
-            // the worker is the real enforcement point. This branch
-            // is defensive.
-        }
-
         let run_id = mint_run_id();
         let run = Run {
             id: run_id.clone(),
