@@ -144,17 +144,26 @@ fn lint_flags_a_restated_floor_tool_from_the_dispatcher() {
     fs::create_dir_all(&run).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(run.join("api.sock")).unwrap();
     let body = r#"{"buildroot_repo":"Buildroot-6.4","wholesale":false,"base":[{"entry":"autoconf","package":"autoconf","subpkgs":["bin","data","lib","main"]},{"entry":"zlib","package":"zlib","subpkgs":["bin","data","lib","main"]}],"chain_subpkgs":{"autoconf":["bin","data"],"zlib":["dev","lib"]},"probe_tools":{},"host_subpkgs":["bin","data","lib","main"]}"#;
+    // The default registry's primary repo is the floor lint asks about.
+    let layout = r#"{"registries":[{"name":"dev","local_path":"/r/dev"}],"repos":[{"name":"Dev","root":"/r/Dev","realizes":"dev","primary":true}]}"#;
     let server = std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 4096];
-        let n = conn.read(&mut buf).unwrap();
-        let req = String::from_utf8_lossy(&buf[..n]).into_owned();
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        conn.write_all(resp.as_bytes()).unwrap();
-        req
+        let mut floor_req = String::new();
+        for _ in 0..2 {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let answer = if req.starts_with("GET /api/v1/layout ") { layout } else { body };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+            conn.write_all(resp.as_bytes()).unwrap();
+            if !req.starts_with("GET /api/v1/layout ") {
+                floor_req = req;
+            }
+        }
+        floor_req
     });
 
     let t = tempfile::tempdir().unwrap();

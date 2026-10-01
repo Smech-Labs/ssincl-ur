@@ -28,7 +28,7 @@ pub struct Closure {
     /// clears it via `revive_closure`, so a reaped closure comes back.
     pub reaped_at: Option<String>,
     /// Canonical registry this closure's promotions land in, resolved
-    /// against the `[[registry]]` map in designer config at promote /
+    /// against the dispatcher topology's registries at promote /
     /// landing / reconcile time. `None` means "use the instance
     /// default registry" -- the only value pre-multi-registry rows
     /// carry, and the default for single-registry deployments.

@@ -5,7 +5,6 @@
 //! Verification + authorization come from the shared dispatch-token
 //! crate; the actor on every decision is the verified token `sub`.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
@@ -74,37 +73,23 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // The dispatcher topology is the authority on which registries exist;
-    // the config alone is the fallback when it cannot be reached at startup.
-    let registry_set = config
-        .as_ref()
-        .map(|c| {
-            let topology = designer::dispatcher::resolve_token(&c.dispatcher_token)
-                .ok()
-                .and_then(|t| {
-                    designer::dispatcher::DispatcherClient::new(&c.dispatcher_socket, &t).layout().ok()
-                });
-            c.registry_set_with(topology.as_ref())
-        })
-        .unwrap_or_default();
-    // Drives the token-scope check and review-diff baseline; approve routing uses the full set.
-    let registry = registry_set.default_name().map(|s| s.to_string());
-    let canonical_recipes_root = registry_set.root_for(None).map(|p| p.to_path_buf());
-    let stage_repo = config.as_ref().map(|c| c.scratch_stage_repo.clone());
-    // Without a baseline root every review diff reads as all-new.
-    let scratch_stage_repo_root = config
-        .as_ref()
-        .and_then(|c| c.scratch_stage_repo_root.clone())
-        .map(PathBuf::from)
-        .or_else(|| {
-            let name = stage_repo.as_deref().unwrap_or("stage-dev");
-            dirs.root.parent().map(|d| d.join("repos").join(name))
-        });
+    // The topology is the only registry authority; unreachable leaves this empty and approve refuses.
+    let registry_view = designer::http::RegistryView::new(
+        config
+            .as_ref()
+            .map(|c| {
+                let topology = designer::dispatcher::resolve_token(&c.dispatcher_token)
+                    .ok()
+                    .and_then(|t| {
+                        designer::dispatcher::DispatcherClient::new(&c.dispatcher_socket, &t)
+                            .layout()
+                            .ok()
+                    });
+                c.registry_set_with(topology.as_ref())
+            })
+            .unwrap_or_default(),
+    );
     let scratch_root = Some(layout.scratch_repos()).filter(|p| p.is_dir());
-    // Each registry's stage repo sits beside the default one, so a common proposal diffs against its own.
-    let sibling_dir = scratch_stage_repo_root.as_deref().and_then(|p| p.parent()).map(PathBuf::from);
-    let stage_repo_roots =
-        designer::http::RegistryView::new(registry_set.clone(), sibling_dir.as_deref()).stage_repo_roots;
 
     // Resolved at the edge: resolving inside the gate let library tests write the real data root.
     let malware_journal_dir = designer::malware_scan::resolve_journal_dir_at_edge(
@@ -169,16 +154,22 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }) as designer::http::TopologyFetch)
     });
 
-    // Same per-call token re-read as the topology fetcher; a repo of `None`
-    // resolves the floor designer's own scratch builds see.
+    // `None` is the floor an unscoped scratch build sees: the default registry's publish repo.
     let floor_fetch: Option<designer::mcp::FloorFetch> = config.as_ref().map(|c| {
-        let socket = c.dispatcher_socket.clone();
-        let source = c.dispatcher_token.clone();
-        let default_repo = c.scratch_stage_repo.clone();
+        let cfg = c.clone();
         Arc::new(move |repo: Option<&str>| {
-            let token = designer::dispatcher::resolve_token(&source).map_err(|e| e.to_string())?;
-            designer::dispatcher::DispatcherClient::new(&socket, &token)
-                .build_floor(Some(repo.unwrap_or(&default_repo)))
+            let token =
+                designer::dispatcher::resolve_token(&cfg.dispatcher_token).map_err(|e| e.to_string())?;
+            let client = designer::dispatcher::DispatcherClient::new(&cfg.dispatcher_socket, &token);
+            let default_repo = match repo {
+                Some(_) => None,
+                None => client
+                    .layout()
+                    .ok()
+                    .and_then(|v| cfg.registry_set_with(Some(&v)).stage_repo_for(None).map(str::to_string)),
+            };
+            client
+                .build_floor(repo.or(default_repo.as_deref()))
                 .map_err(|e| e.to_string())
         }) as designer::mcp::FloorFetch
     });
@@ -187,10 +178,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         match (config.clone(), topology_fetch.clone()) {
             (Some(cfg), Some(fetch)) => Some(Arc::new(move || {
                 let view = fetch()?;
-                Some(designer::http::RegistryView::new(
-                    cfg.registry_set_with(Some(&view)),
-                    sibling_dir.as_deref(),
-                ))
+                Some(designer::http::RegistryView::new(cfg.registry_set_with(Some(&view))))
             })),
             _ => None,
         };
@@ -200,17 +188,12 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         malware_journal_dir,
         journal: Mutex::new(journal),
         verifier,
-        registry: registry.clone(),
         pid_path: Some(dirs.pid_path.clone()),
-        canonical_recipes_root,
-        registry_set,
-        scratch_stage_repo_root,
-        stage_repo_roots,
         scratch_root,
-        stage_repo,
         data_dirs: Some(dirs.clone()),
         topology_fetch,
         floor_fetch,
+        registry_view: registry_view.clone(),
         registry_refresh,
         registry_cache: Mutex::default(),
         committer: {
@@ -228,8 +211,9 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         socket.display().to_string()
     };
     eprintln!(
-        "designer-api serve: listening on {via} (registry {})",
-        registry.as_deref().unwrap_or("<none/scratch-only>")
+        "designer-api serve: listening on {via} (registries [{}], default {})",
+        registry_view.registry_set.roots().map(|(n, _)| n).collect::<Vec<_>>().join(", "),
+        registry_view.registry.as_deref().unwrap_or("<none>")
     );
     if let Err(e) = serve_unix(&socket, state) {
         eprintln!("designer-api serve: {e}");

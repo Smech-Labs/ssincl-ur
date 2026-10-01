@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn registry_set_routes_reconcile_per_closure() {
-        use crate::config::{Config, RegistryRoot};
+        use crate::config::TestRegistry;
         use crate::model::ClosureState;
         let tmp = tempdir().unwrap();
         let j = open_journal(tmp.path());
@@ -592,22 +592,19 @@ mod tests {
         let cand_stg = write_recipe(&tmp.path().join("cand/stg/foo"), "foo", "2.0", 1);
         seed_target_at(&j, &c_stg, "foo", TargetState::Proposed, cand_stg.to_str().unwrap());
 
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = None;
-        cfg.canonical_registry_name = None;
-        cfg.registries = vec![
-            RegistryRoot {
+        let registries = vec![
+            TestRegistry {
                 name: "dev".into(),
                 root: dev_root.to_str().unwrap().into(),
                 ..Default::default()
             },
-            RegistryRoot {
+            TestRegistry {
                 name: "staging".into(),
                 root: staging_root.to_str().unwrap().into(),
                 ..Default::default()
             },
         ];
-        let set = cfg.registry_set();
+        let set = crate::config::test_set(&registries, None);
 
         let outcome = reconcile_registry_set(&j, &set).unwrap();
         // Both auto-abandon as superseded, each against its own registry's

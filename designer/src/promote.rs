@@ -2714,20 +2714,17 @@ mod tests {
 
     #[test]
     fn resolve_registry_routes_per_closure() {
-        use crate::config::{Config, RegistryRoot};
+        use crate::config::TestRegistry;
         let j = Journal::open_in_memory().unwrap();
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = None;
-        cfg.canonical_registry_name = None;
-        cfg.registries = vec![
-            RegistryRoot { name: "dev".into(), root: "/r/dev".into(), ..Default::default() },
-            RegistryRoot {
+        let registries = vec![
+            TestRegistry { name: "dev".into(), root: "/r/dev".into(), ..Default::default() },
+            TestRegistry {
                 name: "staging".into(),
                 root: "/r/staging".into(),
                 ..Default::default()
             },
         ];
-        let set = cfg.registry_set();
+        let set = crate::config::test_set(&registries, None);
 
         // No explicit closure registry -> the default (first entry).
         let p_default = seed_proposal_in_registry(&j, "a", Path::new("/c/a"), None);

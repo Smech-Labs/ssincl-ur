@@ -53,7 +53,7 @@ pub mod source_scan;
 pub mod wake;
 
 pub use closure::{ClosureHeader, ClosureSeed, ClosureSpec, load_to_journal};
-pub use config::{Config, ExploreBudget, RegistryRoot, RegistrySet, TokenSource};
+pub use config::{Config, ExploreBudget, RegistrySet, TokenSource};
 pub use dispatcher::{DispatcherClient, is_terminal};
 pub use promote::{PromoteOutcome, promote_proposal, resolve_registry_for_proposal};
 pub use proposal_diff::{AttemptDiff, DiffRoots, build_attempt_diff, build_proposal_diff};

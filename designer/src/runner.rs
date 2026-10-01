@@ -227,6 +227,23 @@ pub struct Runner {
     pub dirs: DataDirs,
     pub config: Config,
     pub params: LoopParams,
+    pub topology: TopologyCache,
+}
+
+/// The last topology fetched, answered when a fetch fails: an empty set
+/// mid-tick would write a pin map with no base pointers.
+#[derive(Default)]
+pub struct TopologyCache {
+    last: std::sync::Mutex<Option<crate::decision::TopologyView>>,
+    registries: std::sync::Mutex<Option<Vec<(String, PathBuf)>>>,
+}
+
+impl TopologyCache {
+    /// A cache already holding `view`, answered while the dispatcher is
+    /// unreachable.
+    pub fn seeded(view: crate::decision::TopologyView) -> Self {
+        Self { last: std::sync::Mutex::new(Some(view)), ..Self::default() }
+    }
 }
 
 impl Runner {
@@ -246,19 +263,38 @@ impl Runner {
         let socket_path = PathBuf::from(&config.dispatcher_socket);
         let dispatcher =
             DispatcherClient::from_token_source(socket_path, &config.dispatcher_token)?;
-        // Bring target rows back in sync with the canonical
-        // registry.toml before the loop starts dispatching. See
-        // `crate::reconcile` for what this catches and why it's
-        // safe to run on every Runner::open.
-        let registry_set = config.registry_set_with(dispatcher.layout().ok().as_ref());
-        crate::reconcile::reconcile_and_log(&journal, &registry_set, "designer run");
-        Ok(Self {
+        let runner = Self {
             journal,
             dispatcher,
             dirs,
             config,
             params: LoopParams::default(),
-        })
+            topology: TopologyCache::default(),
+        };
+        runner.refresh_topology();
+        Ok(runner)
+    }
+
+    /// Fetch the topology and re-run the reconcile sweep when its registry
+    /// list changed, so a topology edit is followed without a restart.
+    pub fn refresh_topology(&self) {
+        let Ok(view) = self.dispatcher.layout() else {
+            return;
+        };
+        let set = self.config.registry_set_with(Some(&view));
+        let now: Vec<(String, PathBuf)> =
+            set.roots().map(|(n, p)| (n.to_string(), p.to_path_buf())).collect();
+        *self.topology.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(view);
+        let mut seen = self.topology.registries.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.as_ref() == Some(&now) {
+            return;
+        }
+        if seen.is_some() {
+            let names: Vec<&str> = now.iter().map(|(n, _)| n.as_str()).collect();
+            eprintln!("designer run: topology registries now [{}]", names.join(", "));
+        }
+        crate::reconcile::reconcile_and_log(&self.journal, &set, "designer run");
+        *seen = Some(now);
     }
 
     /// Process one pending target, if there is one. Returns
@@ -604,6 +640,7 @@ impl Runner {
             // without acting on a signal that fired while we were
             // already busy.
             let _ = crate::wake::take_wake();
+            self.refresh_topology();
             self.sweep_blocks();
             let local = self.run_until_idle_seeded(seed.take().unwrap_or_default())?;
             summary.iterations += local.iterations;
@@ -688,7 +725,7 @@ impl Runner {
             // tarball exists) or an upstream one like `libxcrypt`.
             // Resolve against the registry before declaring it needs
             // an upstream URL; only block when the name is unknown.
-            None => match self.registry_recipe_dir(&target.name) {
+            None => match self.registry_recipe_dir(target) {
                 Some(dir) => {
                     let attached = dir.to_string_lossy().into_owned();
                     self.journal.set_target_recipe_path(&target.id, &attached)?;
@@ -824,31 +861,19 @@ impl Runner {
         self.write_closure_pins_with_topology(target, store, topology.as_ref())
     }
 
-    /// Best-effort dispatcher topology, for every registry-stack resolver
-    /// (closure pins, the peer-hold gate, the store reconcile).
-    ///
-    /// Deliberately ungated. This used to bail unless designer's own config
-    /// declared a `stage_repo` for the registry, which inverted the authority:
-    /// the dispatcher's layout *is* the registry -> stage-repo binding, and a
-    /// deployment with no `[[registries]]` block still has a real floor chain.
-    /// Skipping the fetch left `closure_stage_roots` empty, so no promoted
-    /// member ever read as landed and the peer-hold gate waited forever on
-    /// artifacts that had already shipped. An unreachable dispatcher is the
-    /// only `None`, degrading the stack to the config mirror.
+    /// The dispatcher topology, for every registry-stack resolver (closure
+    /// pins, the peer-hold gate, the store reconcile, the publish target).
+    /// Fetched fresh; an unreachable dispatcher answers the last snapshot.
     fn topology_for(&self) -> Option<crate::decision::TopologyView> {
-        self.dispatcher.layout().ok()
+        let mut last = self.topology.last.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(view) = self.dispatcher.layout() {
+            *last = Some(view);
+        }
+        last.clone()
     }
 
     fn registry_set(&self) -> crate::config::RegistrySet {
         self.config.registry_set_with(self.topology_for().as_ref())
-    }
-
-    /// The single-registry `canonical_recipes_root`, followed to wherever the
-    /// live default registry now lives. Unset stays unset, so a
-    /// `[[registries]]` deployment keeps skipping these paths as before.
-    fn legacy_canonical_root(&self) -> Option<PathBuf> {
-        self.config.canonical_recipes_root.as_ref()?;
-        self.registry_set().root_for(None).map(Path::to_path_buf)
     }
 
     fn write_closure_pins_with_topology(
@@ -889,13 +914,8 @@ impl Runner {
         // overlay (Common over Base for a common closure), not the single global
         // root -- else a promoted common member is never seen as landed and
         // shadows base forever.
-        let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
-        let stage_roots = crate::decision::closure_stage_roots(
-            &set,
-            closure.registry.as_deref(),
-            scratch,
-            topology,
-        );
+        let stage_roots =
+            crate::decision::closure_stage_roots(&set, closure.registry.as_deref(), topology);
         for t in self.journal.all_targets_in_closure(&closure.id)? {
             // One definition of the desired set, shared with
             // reconcile_store: the pin map and the store must never
@@ -946,7 +966,6 @@ impl Runner {
         let Some(store) = self.closure_store_for(target)? else {
             return Ok(None);
         };
-        let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
         let closure_registry = self
             .journal
             .get_closure(&target.closure_id)?
@@ -960,7 +979,6 @@ impl Runner {
         let stage_roots = crate::decision::closure_stage_roots(
             &set,
             closure_registry.as_deref(),
-            scratch,
             topology.as_ref(),
         );
         let mut dep_names = crate::closure::read_build_deps_needed(recipe_path);
@@ -1120,21 +1138,23 @@ impl Runner {
         )
     }
 
-    /// The scratch publish stage repo for `target`'s closure: its
-    /// registry's declared `stage_repo`, else the global
-    /// `scratch_stage_repo`. Publishing to the registry's own stage repo
-    /// is what lets the dispatcher recover the build's registry (from
-    /// the publish target) and layer the consumed-registry overlays.
+    /// The primary repo of `target`'s registry; a registry without one, or
+    /// gone from the topology, is refused rather than published elsewhere.
     fn scratch_stage_repo_for(&self, target: &Target) -> Result<String, Error> {
         let registry = self
             .journal
             .get_closure(&target.closure_id)?
             .and_then(|c| c.registry);
-        Ok(self
-            .registry_set()
-            .stage_repo_for(registry.as_deref())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.config.scratch_stage_repo.clone()))
+        let set = self.registry_set();
+        if let Some(repo) = set.stage_repo_for(registry.as_deref()) {
+            return Ok(repo.to_string());
+        }
+        let reason = match (registry.as_deref(), set.name_for(registry.as_deref())) {
+            (_, Some(name)) => format!("registry {name:?} has no primary repo in the dispatcher topology"),
+            (Some(name), None) => format!("registry {name:?} is not in the dispatcher topology"),
+            (None, None) => "the closure names no registry and the topology offers no default".into(),
+        };
+        Err(Error::ConfigInvalid { field: "registry", reason })
     }
 
     /// Collect the pin-time signature attestations for a recipe's
@@ -1560,15 +1580,10 @@ impl Runner {
         let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
             return Ok(());
         };
-        let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
         let topology = self.topology_for();
         let set = self.config.registry_set_with(topology.as_ref());
-        let roots = crate::decision::closure_stage_roots(
-            &set,
-            closure.registry.as_deref(),
-            scratch,
-            topology.as_ref(),
-        );
+        let roots =
+            crate::decision::closure_stage_roots(&set, closure.registry.as_deref(), topology.as_ref());
         let out =
             crate::reap::reconcile_store(&self.dirs, &self.journal, &closure.name, &roots)?;
         if out.builds_reaped > 0 || out.blobs_reaped > 0 {
@@ -1604,9 +1619,8 @@ impl Runner {
         let topology = self.topology_for();
         let registry_set = self.config.registry_set_with(topology.as_ref());
         let registry = closure.registry.as_deref();
-        let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
         let stage_roots =
-            crate::decision::closure_stage_roots(&registry_set, registry, scratch, topology.as_ref());
+            crate::decision::closure_stage_roots(&registry_set, registry, topology.as_ref());
         let Some(own_root) = stage_roots.first() else {
             return Ok(());
         };
@@ -1664,7 +1678,6 @@ impl Runner {
         consumer_roots.extend(crate::decision::closure_upper_roots(
             &registry_set,
             registry,
-            scratch,
             topology.as_ref(),
         ));
         let index = crate::abi_index::StageRepoIndex::load_all(&consumer_roots);
@@ -1810,14 +1823,19 @@ impl Runner {
         Ok(finalized)
     }
 
-    /// Probe the canonical recipe registry for a recipe named
-    /// `name`. Returns the absolute recipe-directory path when
-    /// `<canonical_recipes_root>/recipes/<name>/recipe.toml` exists.
+    /// Probe the target's closure registry for a recipe of the same
+    /// name. Returns the absolute recipe-directory path when
+    /// `<registry root>/recipes/<name>/recipe.toml` exists.
     /// `submit_scratch` requires an absolute, daemon-readable dir, so
-    /// the path is canonicalized. `None` when the registry root is
-    /// unconfigured or the recipe is absent.
-    fn registry_recipe_dir(&self, name: &str) -> Option<PathBuf> {
-        let dir = self.legacy_canonical_root()?.join("recipes").join(name);
+    /// the path is canonicalized. `None` when the registry is unknown
+    /// or the recipe is absent.
+    fn registry_recipe_dir(&self, target: &Target) -> Option<PathBuf> {
+        let registry = self.journal.get_closure(&target.closure_id).ok()??.registry;
+        let dir = self
+            .registry_set()
+            .recipe_root_for(registry.as_deref())?
+            .join("recipes")
+            .join(&target.name);
         if dir.join("recipe.toml").is_file() {
             std::fs::canonicalize(&dir).ok()
         } else {
@@ -2177,10 +2195,47 @@ mod tests {
         buf
     }
 
-    /// An empty topology: no repos, so every registry-stack resolver falls
-    /// back to the config mirror -- the shape these tests already assert.
-    const LAYOUT_EMPTY: &[u8] =
-        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 14\r\n\r\n{\"repos\":[]}\n\n";
+    /// One registry, `dev`, published into its primary repo `stage-dev`:
+    /// the topology every scripted dispatcher answers unless a test names
+    /// the roots. Unnamed roots point nowhere, so nothing is read from them.
+    fn dev_layout(canon: Option<&Path>, stage: Option<&Path>) -> serde_json::Value {
+        let canon = canon.unwrap_or(Path::new("/nonexistent/recipes/dev"));
+        let stage = stage.unwrap_or(Path::new("/nonexistent/repos/stage-dev"));
+        serde_json::json!({
+            "registries": [{"name": "dev", "local_path": canon}],
+            "repos": [{"name": "stage-dev", "root": stage, "realizes": "dev", "primary": true}],
+        })
+    }
+
+    /// `layout` as the snapshot a runner would have fetched, for tests with
+    /// no scripted dispatcher.
+    fn seeded(layout: serde_json::Value) -> TopologyCache {
+        TopologyCache::seeded(serde_json::from_value(layout).unwrap())
+    }
+
+    static STUB_LAYOUTS: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Make the scripted dispatcher on `socket` answer `layout`.
+    fn stub_layout(socket: &Path, layout: serde_json::Value) {
+        let mut all = STUB_LAYOUTS.lock().unwrap();
+        all.retain(|(p, _)| p != socket);
+        all.push((socket.to_path_buf(), layout.to_string()));
+    }
+
+    fn layout_response(socket: &Path) -> Vec<u8> {
+        let body = STUB_LAYOUTS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(p, _)| p == socket)
+            .map(|(_, b)| b.clone())
+            .unwrap_or_else(|| dev_layout(None, None).to_string());
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
 
     fn stub(socket: PathBuf, responses: Vec<&'static [u8]>) -> Receiver<Vec<u8>> {
         let (tx, rx) = sync_channel::<Vec<u8>>(responses.len().max(1));
@@ -2198,7 +2253,7 @@ mod tests {
                     let (mut conn, _) = listener.accept().unwrap();
                     let req = read_request(&mut conn);
                     if req.starts_with(b"GET /api/v1/layout ") {
-                        conn.write_all(LAYOUT_EMPTY).unwrap();
+                        conn.write_all(&layout_response(&socket)).unwrap();
                         conn.flush().unwrap();
                         continue;
                     }
@@ -2235,19 +2290,15 @@ mod tests {
             dirs,
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
-                scratch_stage_repo: "stage-dev".into(),
-                canonical_recipes_root: None,
-                canonical_registry_name: None,
                 license_api_socket: None,
                 malware_journal_dir: None,
-                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
             },
+            topology: Default::default(),
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
                 per_build_budget: Some(Duration::from_secs(5)),
@@ -2384,11 +2435,7 @@ recipe_path = "/abs/libxcrypt"
 
     #[test]
     fn cascade_reads_the_closure_registrys_own_stage_repo() {
-        // The accountsservice incident: a [[registries]] deployment with no
-        // canonical_recipes_root, the global scratch root naming Base, and the
-        // provider plus its consumer both in Common. The cascade bailed on the
-        // missing legacy root, and reading Base would have found no previous
-        // build anyway, so the soname drop looked like an addition.
+        // The accountsservice incident: reading Base, a Common soname drop looked like an addition.
         let tmp = tempdir().unwrap();
         let spec = ClosureSpec::parse_str(LIBXCRYPT_SPEC).unwrap();
         let spec_path = write_spec(tmp.path(), "s", LIBXCRYPT_SPEC);
@@ -2404,21 +2451,17 @@ recipe_path = "/abs/libxcrypt"
         std::fs::create_dir_all(base_canon.join("recipes")).unwrap();
         write_canon_recipe(&common_canon, "perl");
 
-        let registry = |name: &str, canon: &Path, repo: &str, stage: &Path| crate::config::RegistryRoot {
-            name: name.into(),
-            root: canon.to_string_lossy().into(),
-            stage_repo: Some(repo.into()),
-            stage_repo_root: Some(stage.to_string_lossy().into()),
-            git: None,
-        };
-        runner.config.scratch_stage_repo_root = Some(base_stage.to_string_lossy().into());
-        runner.config.canonical_recipes_root = None;
-        runner.config.canonical_registry_name = None;
         runner.config.default_registry = Some("base".into());
-        runner.config.registries = vec![
-            registry("base", &base_canon, "Base", &base_stage),
-            registry("common", &common_canon, "Common", &common_stage),
-        ];
+        runner.topology = seeded(serde_json::json!({
+            "registries": [
+                {"name": "base", "local_path": base_canon},
+                {"name": "common", "local_path": common_canon},
+            ],
+            "repos": [
+                {"name": "Base", "root": base_stage, "realizes": "base", "primary": true},
+                {"name": "Common", "root": common_stage, "realizes": "common", "primary": true},
+            ],
+        }));
         runner.journal.set_closure_registry_if_unset("stage1-core", "common").unwrap();
 
         let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
@@ -2462,13 +2505,12 @@ recipe_path = "/abs/libxcrypt"
         write_cascade_pkgmeta(&stage, "shadow", "bin", "4.17", 2, &["libcrypt.so.1"], &[]);
         // A recipe linking so.2 already is NOT a consumer of the drop.
         write_cascade_pkgmeta(&stage, "newish", "bin", "1.0", 1, &["libcrypt.so.2"], &[]);
-        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
 
         // Canonical recipe registry with the consumer recipes.
         let canon = tmp.path().join("canon");
         write_canon_recipe(&canon, "perl");
         write_canon_recipe(&canon, "shadow");
-        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+        runner.topology = seeded(dev_layout(Some(&canon), Some(&stage)));
 
         // The closure's libxcrypt build just published so.2 into the store.
         let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
@@ -2577,11 +2619,10 @@ recipe_path = "/abs/rust-serde"
             rustlib_req("serde", "hashA"),
             Default::default(),
         );
-        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
 
         let canon = tmp.path().join("canon");
         write_canon_recipe(&canon, "ripgrep");
-        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+        runner.topology = seeded(dev_layout(Some(&canon), Some(&stage)));
 
         let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
         let store = runner.dirs.closure_store("stage1-core");
@@ -2664,12 +2705,11 @@ recipe_path = "/abs/rust-serde"
             rustlib_req("xcrypt", "hashA"),
             Default::default(),
         );
-        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
 
         let canon = tmp.path().join("canon");
         write_canon_recipe(&canon, "shadow");
         write_canon_recipe(&canon, "ripgrep");
-        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+        runner.topology = seeded(dev_layout(Some(&canon), Some(&stage)));
 
         let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
         let store = runner.dirs.closure_store("stage1-core");
@@ -2773,13 +2813,12 @@ recipe_path = "/abs/rust-serde"
         .unwrap();
         write_recipe(&canon.join("recipes/openssl"), "openssl", "3.5.6", 14);
         write_recipe(&canon.join("recipes/zlib"), "zlib", "1.3.0", 5);
-        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
 
         // Canonical stage repo holds the landed openssl 4.0.1 (so the promoted
         // member is recognised as present-in-canonical and evicted to base).
         let stage = tmp.path().join("stage");
         write_cascade_pkgmeta(&stage, "openssl", "lib", "4.0.1", 1, &[], &[]);
-        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
+        runner.topology = seeded(dev_layout(Some(&canon), Some(&stage)));
 
         let closure = runner.journal.closure_by_name("bumps").unwrap().unwrap();
         let ossl = runner
@@ -2863,7 +2902,7 @@ recipe_path = "/abs/rust-serde"
         )
         .unwrap();
         write_recipe(&canon.join("recipes/gcr"), "gcr", "4.3.1", 2);
-        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+        runner.topology = seeded(dev_layout(Some(&canon), None));
 
         let closure = runner.journal.closure_by_name("bumps").unwrap().unwrap();
         let gcr = runner
@@ -2969,12 +3008,11 @@ recipe_path = "/abs/rust-serde"
         )
         .unwrap();
         write_recipe(&canon.join("recipes/rust-sha2"), "rust-sha2", "0.10.9", 7);
-        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
 
         // Canonical stage repo holds 0.10.9-7 (ahead of the promoted -4), NOT -4.
         let stage = tmp.path().join("stage");
         write_cascade_pkgmeta(&stage, "rust-sha2", "rustlib", "0.10.9", 7, &[], &[]);
-        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
+        runner.topology = seeded(dev_layout(Some(&canon), Some(&stage)));
 
         let closure = runner.journal.closure_by_name("abi").unwrap().unwrap();
         let sha2 = runner
@@ -3092,7 +3130,7 @@ recipe_path = "/abs/rust-serde"
             .unwrap();
         let stage = tmp.path().join("stage");
         write_cascade_pkgmeta(&stage, "liba", "lib", "1.0", 2, &[], &[]);
-        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
+        runner.topology = seeded(dev_layout(None, Some(&stage)));
 
         let held = runner.hold_on_unbacked_peer(&b, &cand_b).unwrap();
         assert!(
@@ -3207,47 +3245,20 @@ recipe_path = "/abs/rust-serde"
         .unwrap();
         write_recipe(&common_canon.join("recipes/openssl"), "openssl", "4.0.1", 1);
 
-        runner.config.canonical_recipes_root = None;
-        runner.config.canonical_registry_name = None;
-        runner.config.registries = vec![
-            crate::config::RegistryRoot {
-                name: "common".into(),
-                root: common_canon.to_string_lossy().into(),
-                stage_repo: Some("Common".into()),
-                git: None,
-                ..Default::default()
-            },
-            crate::config::RegistryRoot {
-                name: "base".into(),
-                root: base_canon.to_string_lossy().into(),
-                stage_repo: Some("Base".into()),
-                git: None,
-                ..Default::default()
-            },
-        ];
-
-        // Common floors on Base -- the overlay the pin walk folds in.
-        let topology = crate::decision::TopologyView {
-            repos: vec![
-                crate::decision::TopologyRepo {
-                    name: "Common".into(),
-                    root: "/data/repo/Common".into(),
-                    buildroot_repo: Some("Base".into()),
-                    realizes: None,
-                    primary: false,
-                    watch: crate::decision::TopologyWatch::default(),
-                },
-                crate::decision::TopologyRepo {
-                    name: "Base".into(),
-                    root: "/data/repo/Base".into(),
-                    buildroot_repo: None,
-                    realizes: None,
-                    primary: false,
-                    watch: crate::decision::TopologyWatch::default(),
-                },
+        // Common floors on Base; each registry maps back to its recipes through its primary repo.
+        runner.config.default_registry = Some("common".into());
+        let topology: crate::decision::TopologyView = serde_json::from_value(serde_json::json!({
+            "registries": [
+                {"name": "common", "local_path": common_canon},
+                {"name": "base", "local_path": base_canon},
             ],
-            registries: Vec::new(),
-        };
+            "repos": [
+                {"name": "Common", "root": "/data/repo/Common", "realizes": "common",
+                 "primary": true, "buildroot_repo": "Base"},
+                {"name": "Base", "root": "/data/repo/Base", "realizes": "base", "primary": true},
+            ],
+        }))
+        .unwrap();
 
         let closure = runner.journal.closure_by_name("common-bld").unwrap().unwrap();
         let clang = runner
@@ -3294,21 +3305,62 @@ recipe_path = "/abs/rust-serde"
         let clang =
             runner.journal.target_by_name_in_closure(&closure.id, "clang").unwrap().unwrap();
 
-        // No registries configured -> the global scratch_stage_repo.
-        runner.config.scratch_stage_repo = "GlobalRepo".into();
-        assert_eq!(runner.scratch_stage_repo_for(&clang).unwrap(), "GlobalRepo");
+        // The default registry publishes into its primary repo.
+        runner.topology = seeded(dev_layout(None, None));
+        assert_eq!(runner.scratch_stage_repo_for(&clang).unwrap(), "stage-dev");
 
-        // Default registry declares its own stage repo -> used instead.
-        runner.config.canonical_recipes_root = None;
-        runner.config.canonical_registry_name = None;
-        runner.config.registries = vec![crate::config::RegistryRoot {
-            name: "common".into(),
-            root: "/r/common".into(),
-            stage_repo: Some("Common".into()),
-            git: None,
-            ..Default::default()
-        }];
-        assert_eq!(runner.scratch_stage_repo_for(&clang).unwrap(), "Common");
+        // A registry with no primary repo is refused, never routed to another's repo.
+        runner.topology = seeded(serde_json::json!({
+            "registries": [{"name": "buildroot", "local_path": "/r/buildroot"}],
+            "repos": [{"name": "Buildroot-6.4", "root": "/r/Buildroot-6.4", "primary": true}],
+        }));
+        let err = runner.scratch_stage_repo_for(&clang).unwrap_err().to_string();
+        assert!(err.contains("no primary repo"), "{err}");
+
+        // A closure naming a registry the topology has dropped is refused.
+        runner.journal.set_closure_registry_if_unset("c", "gone").unwrap();
+        runner.topology = seeded(dev_layout(None, None));
+        let err = runner.scratch_stage_repo_for(&clang).unwrap_err().to_string();
+        assert!(err.contains("\"gone\" is not in the dispatcher topology"), "{err}");
+    }
+
+    /// A registry added or deleted in the topology editor reaches the
+    /// runner on its next refresh, with no restart and no config edit; an
+    /// unreachable dispatcher keeps the last snapshot rather than emptying it.
+    #[test]
+    fn refresh_follows_topology_edits_and_survives_an_outage() {
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(SPEC_WITH_PATH).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", SPEC_WITH_PATH);
+        let socket = tmp.path().join("d.sock");
+        stub_layout(&socket, dev_layout(None, None));
+        let _ = stub(socket.clone(), vec![ok_with("{}")]);
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let names = |r: &Runner| -> Vec<String> {
+            r.registry_set().roots().map(|(n, _)| n.to_string()).collect()
+        };
+
+        runner.refresh_topology();
+        assert_eq!(names(&runner), ["dev"]);
+
+        stub_layout(
+            &socket,
+            serde_json::json!({
+                "registries": [{"name": "extras", "local_path": "/nonexistent/recipes/extras"}],
+                "repos": [{"name": "Extras", "root": "/nonexistent/repos/Extras",
+                           "realizes": "extras", "primary": true}],
+            }),
+        );
+        runner.refresh_topology();
+        assert_eq!(names(&runner), ["extras"]);
+        assert_eq!(
+            runner.topology.registries.lock().unwrap().as_ref().map(|v| v[0].0.clone()),
+            Some("extras".to_string())
+        );
+
+        std::fs::remove_file(&socket).unwrap();
+        runner.refresh_topology();
+        assert_eq!(names(&runner), ["extras"], "an outage keeps the last snapshot");
     }
 
     /// Build a closure with `openssl` and a `python` that build-deps it.
@@ -3564,10 +3616,9 @@ recipe_path = "/abs/rust-serde"
         // Previous and candidate both provide so.2 -> no drop, no cascade.
         write_cascade_pkgmeta(&stage, "libxcrypt", "lib", "4.5.2", 9, &[], &["libcrypt.so.2"]);
         write_cascade_pkgmeta(&stage, "perl", "bin", "5.40.4", 9, &["libcrypt.so.2"], &[]);
-        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
         let canon = tmp.path().join("canon");
         write_canon_recipe(&canon, "perl");
-        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+        runner.topology = seeded(dev_layout(Some(&canon), Some(&stage)));
 
         let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
         let store = runner.dirs.closure_store("stage1-core");
@@ -3629,7 +3680,7 @@ recipe_path = "/abs/rust-serde"
         let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
         let canon = tmp.path().join("canon");
         write_canon_recipe(&canon, "m4");
-        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+        runner.topology = seeded(dev_layout(Some(&canon), None));
         let mut target = m4_target(&runner);
         let attribution = crate::model::Attribution::of(crate::model::Origin::UpstreamWatcher);
         runner
@@ -3766,19 +3817,15 @@ recipe_path = "/abs/rust-serde"
             dirs,
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
-                scratch_stage_repo: "x".into(),
-                scratch_stage_repo_root: None,
-                canonical_recipes_root: None,
-                canonical_registry_name: None,
                 license_api_socket: None,
                 malware_journal_dir: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
             },
+            topology: Default::default(),
             params: LoopParams::default(),
         };
         assert_eq!(runner.run_once().unwrap(), Step::Idle);
@@ -4436,6 +4483,7 @@ recipe_path = "/abs/rust-serde"
         let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITHOUT_PATH);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
         let socket = tmp.path().join("d.sock");
+        stub_layout(&socket, dev_layout(Some(&registry), None));
         let _ = stub(
             socket.clone(),
             vec![
@@ -4444,8 +4492,7 @@ recipe_path = "/abs/rust-serde"
                 ok_with(&sample_job_single("succeeded")),
             ],
         );
-        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        runner.config.canonical_recipes_root = Some(registry.to_string_lossy().into());
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
 
         let step = runner.run_once().unwrap();
         let target_id = match step {
@@ -4526,19 +4573,15 @@ recipe_path = "/abs/b"
             dirs,
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
-                scratch_stage_repo: "stage-dev".into(),
-                canonical_recipes_root: None,
-                canonical_registry_name: None,
                 license_api_socket: None,
                 malware_journal_dir: None,
-                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
             },
+            topology: Default::default(),
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
                 per_build_budget: Some(Duration::from_secs(5)),
@@ -4575,19 +4618,15 @@ recipe_path = "/abs/b"
             dirs,
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
-                scratch_stage_repo: "stage-dev".into(),
-                canonical_recipes_root: None,
-                canonical_registry_name: None,
                 license_api_socket: None,
                 malware_journal_dir: None,
-                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
             },
+            topology: Default::default(),
             params: LoopParams::default(),
         };
         assert_eq!(runner.run_once().unwrap(), Step::Idle);
@@ -4742,19 +4781,15 @@ recipe_path = "{}"
             dirs,
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
-                scratch_stage_repo: "stage-dev".into(),
-                canonical_recipes_root: None,
-                canonical_registry_name: None,
                 license_api_socket: None,
                 malware_journal_dir: None,
-                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
             },
+            topology: Default::default(),
             params: LoopParams::default(),
         };
 
@@ -4802,19 +4837,15 @@ recipe_path = "{}"
             dirs,
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
-                scratch_stage_repo: "stage-dev".into(),
-                canonical_recipes_root: None,
-                canonical_registry_name: None,
                 license_api_socket: None,
                 malware_journal_dir: None,
-                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
             },
+            topology: Default::default(),
             params: LoopParams::default(),
         };
         let finalized = runner.poll_replay_verdicts().unwrap();
@@ -4838,19 +4869,15 @@ recipe_path = "{}"
             dirs,
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
-                scratch_stage_repo: "stage-dev".into(),
-                canonical_recipes_root: None,
-                canonical_registry_name: None,
                 license_api_socket: None,
                 malware_journal_dir: None,
-                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
             },
+            topology: Default::default(),
             params: LoopParams::default(),
         };
         assert_eq!(runner.poll_replay_verdicts().unwrap(), 0);
@@ -4934,19 +4961,15 @@ recipe_path = "{}"
             dirs,
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
-                scratch_stage_repo: "stage-dev".into(),
-                canonical_recipes_root: None,
-                canonical_registry_name: None,
                 license_api_socket: None,
                 malware_journal_dir: None,
-                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
             },
+            topology: Default::default(),
             params: LoopParams::default(),
         };
         let summary = runner
@@ -4976,19 +4999,15 @@ recipe_path = "{}"
             dirs,
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
-                scratch_stage_repo: "stage-dev".into(),
-                canonical_recipes_root: None,
-                canonical_registry_name: None,
                 license_api_socket: None,
                 malware_journal_dir: None,
-                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
-                registries: Vec::new(),
                 default_registry: None,
                 git: crate::config::GitConfig::default(),
             },
+            topology: Default::default(),
             params: LoopParams::default(),
         };
         // Fire the exit flag from a side thread after a short
@@ -5148,7 +5167,7 @@ recipe_path = "{}"
                         // Explicit, ahead of the submit catch-all: a layout probe
                         // falling through to it would count as a job submission
                         // and inflate the in-flight gauge these tests assert on.
-                        LAYOUT_EMPTY
+                        Box::leak(layout_response(&socket).into_boxed_slice())
                     } else {
                         let idx = st.submitted;
                         st.submitted += 1;

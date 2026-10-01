@@ -2,7 +2,12 @@
 //!
 //! Kept TOML-only (no env-var overrides) so reproducibility is
 //! always traceable to a file on disk.
+//!
+//! Registries and repos are not configured here. The dispatcher topology
+//! (`GET /api/v1/layout`) is the only authority on which exist and where
+//! they live; see [`Config::registry_set_with`].
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -15,16 +20,6 @@ pub struct Config {
     /// builds through this endpoint; the URL is per-clone because
     /// dispatcher's socket lives in `/run/dispatcher/`.
     pub dispatcher_socket: String,
-
-    /// Default stage repo to publish scratch builds against.
-    /// Promotion later moves outputs to whatever the registry
-    /// configures.
-    pub scratch_stage_repo: String,
-
-    /// On-disk root of `scratch_stage_repo`. designer-api reads
-    /// scratch-published `pkg-meta` from it for proposal diffs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scratch_stage_repo_root: Option<String>,
 
     /// Authorization token used when calling the dispatcher API.
     /// Either an inline PASETO token or a path to a file containing
@@ -40,37 +35,6 @@ pub struct Config {
     /// Per-attempt budget knobs by failure class. See
     /// `docs/components/designer.md` for the meaning of each.
     pub explore_budget: ExploreBudget,
-
-    /// Root of the canonical recipe registry the TUI / MCP
-    /// approve flow promotes winning candidates into. Must contain
-    /// a `registry.toml` and a `recipes/` subdirectory; the
-    /// promotion helper writes a recipe directory at
-    /// `<root>/recipes/<target.name>` and appends a registry
-    /// entry if it isn't already listed. Relative paths resolve
-    /// against the caller's cwd, matching the other paths above.
-    /// Also read at every startup by `reconcile_and_log` to
-    /// advance any target the canonical tree already lists from
-    /// `proposed` to `promoted`.
-    /// When unset, the TUI and the MCP `proposal_decide` tool
-    /// both refuse to approve -- approve is all-or-nothing.
-    /// Reject / withdraw work either way.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub canonical_recipes_root: Option<String>,
-
-    /// Registry name the post-promotion *landing dispatch* targets.
-    /// After a proposal is approved, designer asks the dispatcher
-    /// for a registry build (not a scratch build) of the promoted
-    /// recipe so its signed binary lands in the stage repo and any
-    /// downstream consumer can find it via `autobuilder-deps`.
-    ///
-    /// When unset, defaults to the basename of
-    /// `canonical_recipes_root` -- so the typical layout
-    /// `/var/lib/dispatcher/recipes/dev` resolves to the dispatcher's `dev`
-    /// registry without an explicit config bump.
-    /// When `canonical_recipes_root` is also unset, the field
-    /// stays None and the landing dispatch is skipped.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub canonical_registry_name: Option<String>,
 
     /// license-api's Unix socket (license-mcp's scan-session
     /// surface). When set, the runner refuses to dispatch the
@@ -91,67 +55,27 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub malware_journal_dir: Option<String>,
 
-    /// Multi-registry map. Each entry names a canonical recipe
-    /// registry and its on-disk root (same shape a single
-    /// `canonical_recipes_root` points at: a dir holding
-    /// `registry.toml` + `recipes/`). A closure's `registry` column
-    /// selects among these by name; an unset closure registry uses
-    /// `default_registry`. When this list is empty, the legacy
-    /// `canonical_recipes_root`/`canonical_registry_name` pair is
-    /// synthesized into a single-entry set, so existing
-    /// single-registry deployments are unchanged. Setting both this
-    /// list and `canonical_recipes_root` is rejected as ambiguous.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub registries: Vec<RegistryRoot>,
-
-    /// Registry name a closure with no explicit `registry` promotes
-    /// into. Only meaningful alongside `registries`; defaults to the
-    /// first `registries` entry when unset. Must name one of them.
+    /// Preferred registry for a closure with no explicit `registry`.
+    /// A preference, not a definition: a name the topology no longer
+    /// lists is skipped, never routed to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_registry: Option<String>,
 
     /// Whether an accepted promotion also becomes a git commit, and who
-    /// commits it. Defaults to off, which is designer's pre-existing
-    /// behaviour byte for byte.
+    /// commits it.
     #[serde(default)]
     pub git: GitConfig,
 }
 
-/// One entry in the [`Config::registries`] map: a registry name and
-/// the on-disk canonical root it promotes into. Floor layering between
-/// registries is no longer modelled here -- the designer folds a closure's
-/// floor chain in from the dispatcher topology, not a designer-local consume
-/// graph.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RegistryRoot {
-    pub name: String,
-    pub root: String,
-    /// Stage repo scratch/closure builds in this registry publish to
-    /// (the dispatcher `[[stage_repos]].name`). When set, a build for a
-    /// closure in this registry uses it instead of the global
-    /// `scratch_stage_repo`, so the dispatcher can recover the build's
-    /// registry from its publish target and layer the consumed overlays.
-    /// Falls back to the global when unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage_repo: Option<String>,
-    /// On-disk root of [`Self::stage_repo`], for the review diff's baseline.
-    ///
-    /// Without it the root is guessed as a sibling of the default stage repo
-    /// -- `<scratch_stage_repo_root>/../<stage_repo>` -- which holds only
-    /// while a repo's directory leaf equals its dispatcher name. It stops
-    /// holding the moment repos are grouped: a repo named `Sandcastle-Common`
-    /// living at `repos/Sandcastle/Common` guesses
-    /// `repos/Sandcastle/Sandcastle-Common`, finds nothing, and every diff in
-    /// that registry renders as a brand-new package with every file added.
-    ///
-    /// Unset keeps the sibling guess, which is correct for a flat layout.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage_repo_root: Option<String>,
-    /// Commit mode for this registry alone. Unset means the instance
-    /// `[git] mode`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git: Option<GitMode>,
-}
+/// Keys that once defined registries here: still parsed so an old config
+/// starts, never read, so a deleted registry cannot live on in this file.
+pub const RETIRED_KEYS: &[&str] = &[
+    "scratch_stage_repo",
+    "scratch_stage_repo_root",
+    "canonical_recipes_root",
+    "canonical_registry_name",
+    "registries",
+];
 
 /// Whether a promotion into a registry also becomes a git commit.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -184,6 +108,10 @@ pub struct GitConfig {
     pub committer_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub committer_email: Option<String>,
+    /// Per-registry mode overrides, by registry name. A name the
+    /// topology does not list is inert.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub registries: BTreeMap<String, GitMode>,
 }
 
 impl GitConfig {
@@ -197,34 +125,35 @@ impl GitConfig {
             self.committer_email.as_deref().unwrap_or(Self::DEFAULT_COMMITTER.1),
         )
     }
+
+    fn mode_for(&self, registry: &str) -> GitMode {
+        self.registries.get(registry).copied().unwrap_or(self.mode)
+    }
 }
 
-/// Resolved name -> canonical-root map plus the default registry,
-/// built from a [`Config`] via [`Config::registry_set`]. Downstream
-/// (promote / landing / reconcile) holds this rather than a single
-/// `canonical_recipes_root`, and resolves a closure's `registry`
-/// column (or `None` -> default) to the root to write into.
+/// The live registries: name -> canonical recipe root, the default, and
+/// each registry's publish repo, all from the dispatcher topology via
+/// [`Config::registry_set_with`]. Downstream (promote / landing /
+/// reconcile / runner) holds this and resolves a closure's `registry`
+/// column (or `None` -> default) through it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegistrySet {
     entries: Vec<(String, PathBuf)>,
     default: Option<String>,
-    /// Per-registry scratch publish stage repo (name -> stage repo), for
-    /// the registries that declare one. Empty means every registry falls
-    /// back to the global `scratch_stage_repo`.
+    /// Registry name -> the stage repo its builds publish into (its
+    /// primary realizing repo). A registry with no primary repo is absent.
     stage_repos: Vec<(String, String)>,
-    /// Per-registry on-disk stage repo root, for the registries that state
-    /// one. A registry absent here falls back to the sibling guess; see
-    /// [`RegistryRoot::stage_repo_root`].
+    /// Registry name -> on-disk root of that stage repo.
     stage_repo_roots: Vec<(String, String)>,
     /// Per-registry commit mode, already folded with the instance
     /// default. A name missing here is [`GitMode::Off`], which is also
-    /// what an unconfigured set answers.
+    /// what an empty set answers.
     git_modes: Vec<(String, GitMode)>,
 }
 
 impl RegistrySet {
-    /// Build a single-registry set -- the common case, and handy in
-    /// tests. The one entry is also the default.
+    /// Build a single-registry set -- handy in tests. The one entry is
+    /// also the default.
     pub fn single(name: impl Into<String>, root: impl Into<PathBuf>) -> Self {
         let name = name.into();
         Self {
@@ -236,9 +165,31 @@ impl RegistrySet {
         }
     }
 
-    /// The scratch publish stage repo a closure in `closure_registry`
-    /// (`None` -> default) should use, if its registry declares one.
-    /// `None` means fall back to the global `scratch_stage_repo`.
+    /// Add a registry, for tests that need more than [`Self::single`].
+    pub fn with_registry(mut self, name: &str, root: impl Into<PathBuf>) -> Self {
+        self.entries.retain(|(n, _)| n != name);
+        self.entries.push((name.to_string(), root.into()));
+        self
+    }
+
+    /// Bind `registry` to the stage repo `repo` at `root`, as the
+    /// topology's primary realizer would.
+    pub fn with_stage_repo(mut self, registry: &str, repo: &str, root: impl Into<PathBuf>) -> Self {
+        self.stage_repos.retain(|(n, _)| n != registry);
+        self.stage_repo_roots.retain(|(n, _)| n != registry);
+        self.stage_repos.push((registry.to_string(), repo.to_string()));
+        self.stage_repo_roots
+            .push((registry.to_string(), root.into().display().to_string()));
+        self
+    }
+
+    pub fn with_default(mut self, name: Option<&str>) -> Self {
+        self.default = name.map(str::to_string);
+        self
+    }
+
+    /// The stage repo a closure in `closure_registry` (`None` -> default)
+    /// publishes into. `None` when the registry has no primary repo.
     pub fn stage_repo_for(&self, closure_registry: Option<&str>) -> Option<&str> {
         let name = self.name_for(closure_registry)?;
         self.stage_repos
@@ -247,14 +198,20 @@ impl RegistrySet {
             .map(|(_, s)| s.as_str())
     }
 
-    /// The explicit on-disk stage repo root this registry states, if any.
-    /// `None` leaves the caller to guess it as a sibling of the default,
-    /// which is only correct while a repo's directory leaf equals its name.
+    /// The on-disk root of the stage repo `registry` publishes into.
     pub fn stage_repo_root_for(&self, registry: &str) -> Option<&str> {
         self.stage_repo_roots
             .iter()
             .find(|(n, _)| n == registry)
             .map(|(_, p)| p.as_str())
+    }
+
+    /// The default registry's stage repo root: the baseline a review
+    /// diff falls back to when it cannot resolve a closure's registry.
+    pub fn default_stage_root(&self) -> Option<&Path> {
+        self.default_name()
+            .and_then(|n| self.stage_repo_root_for(n))
+            .map(Path::new)
     }
 
     /// Whether promotions into this closure's registry also commit.
@@ -273,8 +230,7 @@ impl RegistrySet {
             .unwrap_or_default()
     }
 
-    /// Build a set that commits, for tests and for the single-registry
-    /// path that has no `[[registry]]` entry to carry the mode.
+    /// Build a set that commits, for tests.
     pub fn with_git_mode(mut self, name: &str, mode: GitMode) -> Self {
         self.git_modes.retain(|(n, _)| n != name);
         self.git_modes.push((name.to_string(), mode));
@@ -302,13 +258,11 @@ impl RegistrySet {
     }
 
     /// The canonical recipe root of the registry that publishes to the given
-    /// dispatcher stage repo, matched by its declared `stage_repo`. The
-    /// closure-pin resolver uses this to map a floor-chain repo name back to a
-    /// local recipe root: on the publisher a floor layer (`Base`) is a designer
-    /// registry declaring `stage_repo = "Base"`, so its canonical N-V-Rs are
-    /// readable; on a floors-only consumer the synced floor repos match no local
-    /// registry, so the pin map stays target-only. `None` when no registry
-    /// declares that stage repo.
+    /// dispatcher stage repo. The closure-pin resolver uses this to map a
+    /// floor-chain repo name back to a local recipe root: on the publisher a
+    /// floor layer (`Base`) is the repo a registry primarily realizes, so its
+    /// canonical N-V-Rs are readable; on a floors-only consumer the synced
+    /// floor repos match no local registry, so the pin map stays target-only.
     pub fn recipe_root_by_stage_repo(&self, stage_repo: &str) -> Option<&Path> {
         let name = self
             .stage_repos
@@ -344,7 +298,7 @@ impl RegistrySet {
     /// The canonical recipe root of the closure's own target registry (the
     /// default when `None`). The closure-pin resolver uses this as the
     /// target-registry root; floor layers are folded in separately from the
-    /// dispatcher topology, not from a designer-local consume graph.
+    /// dispatcher topology.
     pub fn recipe_root_for(&self, closure_registry: Option<&str>) -> Option<&Path> {
         self.name_for(closure_registry).and_then(|n| self.root_by_name(n))
     }
@@ -369,150 +323,38 @@ impl Default for ExploreBudget {
 }
 
 impl Config {
-    /// The registry name post-promotion landing dispatches target.
-    /// Returns the explicit `canonical_registry_name` when set;
-    /// otherwise falls back to the basename of
-    /// `canonical_recipes_root` (e.g. `/var/lib/dispatcher/recipes/dev` -> `dev`).
-    /// Returns `None` when neither is available, in which case
-    /// the landing dispatch is skipped at the call site.
-    pub fn effective_canonical_registry_name(&self) -> Option<String> {
-        if let Some(ref explicit) = self.canonical_registry_name {
-            if !explicit.is_empty() {
-                return Some(explicit.clone());
-            }
-        }
-        let root = self.canonical_recipes_root.as_deref()?;
-        std::path::Path::new(root)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_string())
-    }
-
-    /// Resolve the configured registries into a [`RegistrySet`].
-    /// When `registries` is non-empty it is used verbatim, with the
-    /// default taken from `default_registry` (falling back to the
-    /// first entry). When `registries` is empty, the legacy single
-    /// `canonical_recipes_root` (named via
-    /// `effective_canonical_registry_name`) is synthesized into a
-    /// one-entry set -- so single-registry deployments resolve
-    /// exactly as before. Returns an empty set when neither is
-    /// configured (promotion / landing then refuse at the call site,
-    /// same as the old unset-root contract).
-    pub fn registry_set(&self) -> RegistrySet {
-        if !self.registries.is_empty() {
-            let entries: Vec<(String, PathBuf)> = self
-                .registries
-                .iter()
-                .map(|r| (r.name.clone(), PathBuf::from(&r.root)))
-                .collect();
-            let default = self
-                .default_registry
-                .clone()
-                .or_else(|| entries.first().map(|(n, _)| n.clone()));
-            let stage_repos = self
-                .registries
-                .iter()
-                .filter_map(|r| r.stage_repo.clone().map(|s| (r.name.clone(), s)))
-                .collect();
-            let stage_repo_roots = self
-                .registries
-                .iter()
-                .filter_map(|r| r.stage_repo_root.clone().map(|p| (r.name.clone(), p)))
-                .collect();
-            let git_modes = self
-                .registries
-                .iter()
-                .map(|r| (r.name.clone(), r.git.unwrap_or(self.git.mode)))
-                .collect();
-            return RegistrySet {
-                entries,
-                default,
-                stage_repos,
-                stage_repo_roots,
-                git_modes,
-            };
-        }
-        match (
-            self.effective_canonical_registry_name(),
-            self.canonical_recipes_root.as_deref(),
-        ) {
-            (Some(name), Some(root)) => RegistrySet {
-                entries: vec![(name.clone(), PathBuf::from(root))],
-                git_modes: vec![(name.clone(), self.git.mode)],
-                default: Some(name),
-                stage_repos: Vec::new(),
-                stage_repo_roots: Vec::new(),
-            },
-            _ => RegistrySet::default(),
-        }
-    }
-
-    /// The live registry set: the dispatcher topology's registries, with
-    /// the per-registry knobs and the default preference taken from this
-    /// config. `None`, or a topology listing no registries (a dispatcher
-    /// too old to report them), falls back to [`Self::registry_set`].
-    ///
-    /// Each registry publishes into its primary realizing repo, so a
-    /// registry created in the topology editor needs no config entry.
-    ///
-    /// A default that names a registry the topology no longer lists is
-    /// skipped rather than honoured: routing unscoped closures into a
-    /// deleted registry is the failure this exists to prevent. With no
-    /// surviving preference and more than one registry there is no
-    /// default, so an unscoped closure is refused.
+    /// The live registry set, from the dispatcher topology alone; `None` is
+    /// empty. The default is a still-listed `default_registry`, else the
+    /// only registry; with several and no preference an unscoped closure
+    /// is refused.
     pub fn registry_set_with(&self, topology: Option<&crate::decision::TopologyView>) -> RegistrySet {
-        let fallback = self.registry_set();
-        let Some(view) = topology.filter(|v| !v.registries.is_empty()) else {
-            return fallback;
+        let Some(view) = topology else {
+            return RegistrySet::default();
         };
-        let live = |n: &str| view.registries.iter().any(|r| r.name == n);
         let entries: Vec<(String, PathBuf)> =
             view.registries.iter().map(|r| (r.name.clone(), r.local_path.clone())).collect();
-        let default = [self.default_registry.clone(), self.effective_canonical_registry_name()]
-            .into_iter()
-            .flatten()
-            .find(|n| live(n))
+        let default = self
+            .default_registry
+            .clone()
+            .filter(|d| entries.iter().any(|(n, _)| n == d))
             .or_else(|| match entries.as_slice() {
                 [(only, _)] => Some(only.clone()),
                 _ => None,
             });
-        // A registry's primary realizing repo is where its builds publish; the
-        // config's `stage_repo` / `stage_repo_root` are the offline mirror.
-        let primary = |n: &str| crate::decision::primary_repo_for_registry(view, n);
-        let stage_repos = entries
+        let primaries: Vec<(&str, &crate::decision::TopologyRepo)> = entries
             .iter()
             .filter_map(|(n, _)| {
-                let repo = primary(n).map(|r| r.name.clone()).or_else(|| {
-                    fallback.stage_repos.iter().find(|(c, _)| c == n).map(|(_, s)| s.clone())
-                })?;
-                Some((n.clone(), repo))
-            })
-            .collect();
-        let stage_repo_roots = entries
-            .iter()
-            .filter_map(|(n, _)| {
-                let root = primary(n).map(|r| r.root.display().to_string()).or_else(|| {
-                    fallback.stage_repo_roots.iter().find(|(c, _)| c == n).map(|(_, p)| p.clone())
-                })?;
-                Some((n.clone(), root))
+                crate::decision::primary_repo_for_registry(view, n).map(|r| (n.as_str(), r))
             })
             .collect();
         RegistrySet {
             default,
-            stage_repos,
-            stage_repo_roots,
-            git_modes: entries
+            stage_repos: primaries.iter().map(|(n, r)| (n.to_string(), r.name.clone())).collect(),
+            stage_repo_roots: primaries
                 .iter()
-                .map(|(n, _)| {
-                    let mode = fallback
-                        .git_modes
-                        .iter()
-                        .find(|(c, _)| c == n)
-                        .map(|(_, m)| *m)
-                        .unwrap_or(self.git.mode);
-                    (n.clone(), mode)
-                })
+                .map(|(n, r)| (n.to_string(), r.root.display().to_string()))
                 .collect(),
+            git_modes: entries.iter().map(|(n, _)| (n.clone(), self.git.mode_for(n))).collect(),
             entries,
         }
     }
@@ -529,11 +371,6 @@ impl Config {
     pub fn default_for_layout(l: &deploy_env::Layout) -> Self {
         Self {
             dispatcher_socket: l.socket("api").display().to_string(),
-            scratch_stage_repo: "Dev".to_string(),
-            scratch_stage_repo_root: None,
-            canonical_recipes_root: Some(l.recipes().join("dev").display().to_string()),
-            canonical_registry_name: None,
-            registries: Vec::new(),
             default_registry: None,
             git: GitConfig::default(),
             license_api_socket: Some(l.client_socket("license-api").display().to_string()),
@@ -547,6 +384,7 @@ impl Config {
     }
 
     /// Read the config from `path`, parse as TOML, validate ranges.
+    /// A retired registry/repo key is reported on stderr and ignored.
     pub fn read(path: &Path) -> Result<Self, Error> {
         let bytes = std::fs::read(path)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
@@ -558,7 +396,24 @@ impl Config {
             source,
         })?;
         cfg.validate()?;
+        let retired = Self::retired_keys_in(text);
+        if !retired.is_empty() {
+            eprintln!(
+                "designer: {} sets {}; ignored -- registries and repos come from the \
+                 dispatcher topology",
+                path.display(),
+                retired.join(", ")
+            );
+        }
         Ok(cfg)
+    }
+
+    /// Which of [`RETIRED_KEYS`] a config text still sets.
+    pub fn retired_keys_in(text: &str) -> Vec<&'static str> {
+        let Ok(table) = text.parse::<toml::Table>() else {
+            return Vec::new();
+        };
+        RETIRED_KEYS.iter().copied().filter(|k| table.contains_key(*k)).collect()
     }
 
     /// Serialize to TOML. Used by `designer init` to write the
@@ -568,11 +423,6 @@ impl Config {
         toml::to_string_pretty(self).expect("Config has only string keys and no float or byte fields")
     }
 
-    /// Initial config text written by `designer init`. Same
-    /// values `default_for_init` produces, but hand-formatted
-    /// with comments that explain the non-obvious knobs to a
-    /// first-time operator. Parity with `default_for_init` is
-    /// locked in by a unit test.
     /// The commented starter config `designer init` writes.
     ///
     /// Built from the same [`deploy_env::Layout`] as
@@ -593,15 +443,6 @@ impl Config {
                 &l.client_socket("license-api").display().to_string(),
             )
             .replace(
-                "@RECIPES_DEV@",
-                &l.recipes().join("dev").display().to_string(),
-            )
-            .replace(
-                "@RECIPES_STAGING@",
-                &l.recipes().join("staging").display().to_string(),
-            )
-            .replace("@REPO_DEV@", &l.repos().join("Dev").display().to_string())
-            .replace(
                 "@DESIGNER_TOKEN@",
                 &l.key_file("designer.token").display().to_string(),
             )
@@ -616,6 +457,11 @@ impl Config {
 # Editable per-deployment knobs for designer + designer-mcp.
 # Re-read on every `designer run` / `designer-mcp serve` start;
 # changing a value here does not require recompilation.
+#
+# Registries and stage repos are NOT configured here. Designer asks
+# the dispatcher (GET /api/v1/layout) for them while it runs, so a
+# registry or repo added or deleted in the topology editor takes
+# effect without touching this file or restarting designer.
 
 # --- dispatcher integration ---------------------------------
 #
@@ -625,50 +471,11 @@ impl Config {
 # a dispatcher somewhere else (a staged tree under `--root`, say).
 dispatcher_socket = "@API_SOCKET@"
 
-# Stage repo name (declared in the dispatcher's dispatch.toml)
-# that designer publishes scratch builds against. The
-# operator-driven promotion path later copies winning artifacts
-# from this stage repo into the registry.
-scratch_stage_repo = "Dev"
-
-# Optional on-disk root of `scratch_stage_repo`. designer-api
-# reads scratch-published pkg-meta from it for proposal diffs.
-# Typical value: same dispatcher tree, e.g. @REPO_DEV@
-# scratch_stage_repo_root = "@REPO_DEV@"
-
-# Root of the canonical recipe registry the TUI / MCP approve
-# flow promotes winning candidates into, and the registry the
-# startup reconcile pass reads to advance already-installed
-# recipes' target rows. The directory must contain a
-# `registry.toml` and a `recipes/` subdirectory; promotion writes
-# `<root>/recipes/<target.name>/` and appends a `[[recipe]]` entry
-# to `<root>/registry.toml` if missing. Comment this out (or set
-# it empty) and both the TUI's approve action and the MCP
-# `proposal_decide` tool with decision="approve" refuse to run --
-# approve is all-or-nothing (the previous bare-fallback silently
-# desynced the journal from reality). Reject / withdraw work
-# either way. No `git` calls; staging / committing the canonical
-# tree remains the operator's job. The default below is the
-# registry root in the deployment layout.
-canonical_recipes_root = "@RECIPES_DEV@"
-
-# Multi-registry (optional). To promote into more than one canonical
-# registry from a single designer instance, DROP `canonical_recipes_root`
-# above and list the registries here instead -- each names a registry
-# and its on-disk root (a dir with `registry.toml` + `recipes/`). A
-# closure's `registry` (set at `closure_create`) selects among them;
-# targets inherit their closure's registry, so there is no per-seed
-# registry knob. `default_registry` is what a closure with no explicit
-# registry promotes into; it defaults to the first entry. Setting both
-# `canonical_recipes_root` and `[[registry]]` is rejected as ambiguous.
-#
-#   [[registry]]
-#   name = "dev"
-#   root = "@RECIPES_DEV@"
-#   [[registry]]
-#   name = "staging"
-#   root = "@RECIPES_STAGING@"
-#   default_registry = "dev"
+# Registry a closure created without one is filed into. Optional:
+# with a single registry in the topology that one is the default;
+# with several and no (live) preference here, closure_create must
+# name a registry.
+# default_registry = "base"
 
 # license-api's Unix socket (license-mcp's scan-session surface).
 # When set, the runner refuses to dispatch the FIRST build of any
@@ -728,10 +535,14 @@ default = 20
 #   required commit, and refuse the promotion when there is no
 #            repository to commit into
 #
-# Per-registry override: `git = "required"` on a [[registry]]
-# entry. Note that a promotion refuses while the registry's
-# working tree is dirty at the paths it would write, including
-# registry.toml -- it cannot tell your edits from its own.
+# Per-registry override, by registry name:
+#
+#   [git.registries]
+#   common = "required"
+#
+# Note that a promotion refuses while the registry's working tree
+# is dirty at the paths it would write, including registry.toml --
+# it cannot tell your edits from its own.
 [git]
 mode = "auto"
 # committer_name  = "Ur Project designer"
@@ -742,12 +553,6 @@ mode = "auto"
         if self.dispatcher_socket.is_empty() {
             return Err(Error::ConfigInvalid {
                 field: "dispatcher_socket",
-                reason: "must not be empty".into(),
-            });
-        }
-        if self.scratch_stage_repo.is_empty() {
-            return Err(Error::ConfigInvalid {
-                field: "scratch_stage_repo",
                 reason: "must not be empty".into(),
             });
         }
@@ -763,103 +568,69 @@ mode = "auto"
                 reason: "must be >= 1".into(),
             });
         }
-        if !self.registries.is_empty() {
-            if self.canonical_recipes_root.is_some() {
-                return Err(Error::ConfigInvalid {
-                    field: "registries",
-                    reason: "ambiguous: set either [[registry]] entries or the legacy \
-                             canonical_recipes_root, not both"
-                        .into(),
-                });
-            }
-            let mut seen = std::collections::HashSet::new();
-            for r in &self.registries {
-                if r.name.is_empty() {
-                    return Err(Error::ConfigInvalid {
-                        field: "registries.name",
-                        reason: "must not be empty".into(),
-                    });
-                }
-                if r.root.is_empty() {
-                    return Err(Error::ConfigInvalid {
-                        field: "registries.root",
-                        reason: format!("registry {:?} has an empty root", r.name),
-                    });
-                }
-                if !seen.insert(r.name.as_str()) {
-                    return Err(Error::ConfigInvalid {
-                        field: "registries.name",
-                        reason: format!("duplicate registry name {:?}", r.name),
-                    });
-                }
-            }
-            if let Some(ref d) = self.default_registry {
-                if !self.registries.iter().any(|r| &r.name == d) {
-                    return Err(Error::ConfigInvalid {
-                        field: "default_registry",
-                        reason: format!("{d:?} names no [[registry]] entry"),
-                    });
-                }
-            }
-        } else if self.default_registry.is_some() {
+        if self.default_registry.as_deref() == Some("") {
             return Err(Error::ConfigInvalid {
                 field: "default_registry",
-                reason: "set only alongside [[registry]] entries".into(),
+                reason: "must not be empty; omit it instead".into(),
             });
         }
         Ok(())
     }
 }
 
+/// A registry as a test fixture declares it, for building a
+/// [`RegistrySet`] without a topology snapshot.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TestRegistry {
+    pub name: String,
+    pub root: String,
+    pub stage_repo: Option<String>,
+    pub stage_repo_root: Option<String>,
+    pub git: Option<GitMode>,
+}
+
+/// The set `regs` describes, defaulting to `default` or else the first
+/// entry; commit modes fall back to `Auto`.
+#[cfg(test)]
+pub(crate) fn test_set(regs: &[TestRegistry], default: Option<&str>) -> RegistrySet {
+    RegistrySet {
+        entries: regs.iter().map(|r| (r.name.clone(), PathBuf::from(&r.root))).collect(),
+        default: default
+            .map(str::to_string)
+            .or_else(|| regs.first().map(|r| r.name.clone())),
+        stage_repos: regs
+            .iter()
+            .filter_map(|r| Some((r.name.clone(), r.stage_repo.clone()?)))
+            .collect(),
+        stage_repo_roots: regs
+            .iter()
+            .filter_map(|r| Some((r.name.clone(), r.stage_repo_root.clone()?)))
+            .collect(),
+        git_modes: regs
+            .iter()
+            .map(|r| (r.name.clone(), r.git.unwrap_or_default()))
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-
-    /// A repo's directory leaf stops equalling its dispatcher name once repos
-    /// are grouped: `Sandcastle-Common` lives at `repos/Sandcastle/Common`.
-    /// The sibling guess then lands on `repos/Sandcastle/Sandcastle-Common`,
-    /// which does not exist, and a missing baseline reads downstream as "new
-    /// package" -- every file in every diff shown as added.
-    #[test]
-    fn an_explicit_stage_repo_root_survives_a_grouped_layout() {
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = None;
-        cfg.canonical_registry_name = None;
-        cfg.registries = vec![RegistryRoot {
-            name: "common".into(),
-            root: "/srv/recipes/common".into(),
-            stage_repo: Some("Sandcastle-Common".into()),
-            stage_repo_root: Some("/var/lib/dispatcher/repos/Sandcastle/Common".into()),
-            ..Default::default()
-        }];
-        let set = cfg.registry_set();
-        assert_eq!(
-            set.stage_repo_root_for("common"),
-            Some("/var/lib/dispatcher/repos/Sandcastle/Common")
-        );
-        // The name is still the dispatcher's, which is what the publish target
-        // and the recipe-root lookup match on.
-        assert_eq!(set.stage_repo_for(Some("common")), Some("Sandcastle-Common"));
-    }
-
-    /// A flat layout states no root and keeps the sibling guess, which is
-    /// correct there. Answering `None` is what selects that fallback.
-    #[test]
-    fn a_registry_without_an_explicit_root_falls_back_to_the_guess() {
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = None;
-        cfg.canonical_registry_name = None;
-        cfg.registries = vec![RegistryRoot {
-            name: "common".into(),
-            root: "/srv/recipes/common".into(),
-            stage_repo: Some("Common".into()),
-            ..Default::default()
-        }];
-        let set = cfg.registry_set();
-        assert_eq!(set.stage_repo_root_for("common"), None);
-        assert_eq!(set.stage_repo_for(Some("common")), Some("Common"));
-    }
     use super::*;
     use tempfile::tempdir;
+
+    fn topology(names: &[(&str, &str)]) -> crate::decision::TopologyView {
+        crate::decision::TopologyView {
+            repos: Vec::new(),
+            registries: names
+                .iter()
+                .map(|(n, p)| crate::decision::TopologyRegistry {
+                    name: n.to_string(),
+                    local_path: PathBuf::from(p),
+                })
+                .collect(),
+        }
+    }
 
     #[test]
     fn default_init_passes_validate() {
@@ -894,6 +665,13 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_default_registry_is_rejected() {
+        let mut cfg = Config::default_for_init();
+        cfg.default_registry = Some(String::new());
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
     fn init_template_parses_to_default_values() {
         // Designer init writes Config::init_template() verbatim,
         // not the toml::to_string_pretty round-trip. This test
@@ -904,228 +682,121 @@ mod tests {
         let parsed: Config = toml::from_str(&Config::init_template()).unwrap();
         assert_eq!(parsed, Config::default_for_init());
         parsed.validate().unwrap();
+        assert!(Config::retired_keys_in(&Config::init_template()).is_empty());
+    }
+
+    /// The deployed config predates the topology: it still lists its
+    /// registries and stage repos. It must keep starting, and none of it
+    /// may reach the registry set.
+    #[test]
+    fn a_config_still_listing_registries_parses_and_none_of_it_is_used() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        let text = r#"
+dispatcher_socket = "/run/dispatcher/api.sock"
+scratch_stage_repo = "Sandcastle-Base"
+scratch_stage_repo_root = "/r/repos/Base"
+canonical_recipes_root = "/r/recipes/dev"
+license_api_socket = "/run/license-api/license-api.sock"
+max_parallel_targets = 4
+
+[dispatcher_token]
+kind = "file"
+path = "/var/lib/dispatcher/keys/designer.token"
+
+[explore_budget]
+default = 20
+
+[git]
+mode = "auto"
+
+[[registries]]
+name = "gone"
+root = "/r/recipes/gone"
+stage_repo = "Gone"
+"#;
+        std::fs::write(&path, text).unwrap();
+        let cfg = Config::read(&path).unwrap();
+        assert_eq!(cfg, Config::default_for_init());
+        assert_eq!(
+            Config::retired_keys_in(text),
+            ["scratch_stage_repo", "scratch_stage_repo_root", "canonical_recipes_root", "registries"]
+        );
+        let set = cfg.registry_set_with(Some(&topology(&[("base", "/r/recipes/base")])));
+        assert!(!set.contains("gone"));
+        assert_eq!(set.stage_repo_for(None), None);
     }
 
     #[test]
-    fn legacy_canonical_root_synthesizes_single_registry() {
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = Some("data/recipes/dev".into());
-        cfg.canonical_registry_name = None;
-        let set = cfg.registry_set();
-        assert_eq!(set.default_name(), Some("dev"));
-        assert_eq!(set.root_for(None), Some(Path::new("data/recipes/dev")));
-        assert_eq!(set.root_for(Some("dev")), Some(Path::new("data/recipes/dev")));
-        assert_eq!(set.root_for(Some("nope")), None);
-        assert_eq!(set.name_for(None), Some("dev"));
-    }
-
-    #[test]
-    fn empty_config_yields_empty_registry_set() {
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = None;
-        cfg.canonical_registry_name = None;
-        let set = cfg.registry_set();
+    fn no_topology_is_an_empty_set() {
+        let cfg = Config::default_for_init();
+        let set = cfg.registry_set_with(None);
         assert!(set.is_empty());
         assert_eq!(set.root_for(None), None);
-    }
-
-    fn two_registry_config() -> Config {
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = None;
-        cfg.canonical_registry_name = None;
-        cfg.registries = vec![
-            RegistryRoot {
-                name: "dev".into(),
-                root: "data/recipes/dev".into(),
-                ..Default::default()
-            },
-            RegistryRoot {
-                name: "staging".into(),
-                root: "data/recipes/staging".into(),
-                ..Default::default()
-            },
-        ];
-        cfg
+        assert!(cfg.registry_set_with(Some(&topology(&[]))).is_empty());
     }
 
     #[test]
-    fn explicit_registries_resolve_and_default_to_first() {
-        let cfg = two_registry_config();
-        cfg.validate().unwrap();
-        let set = cfg.registry_set();
-        assert_eq!(set.default_name(), Some("dev"));
-        assert_eq!(set.root_for(None), Some(Path::new("data/recipes/dev")));
-        assert_eq!(set.root_for(Some("staging")), Some(Path::new("data/recipes/staging")));
-        assert_eq!(set.name_for(Some("staging")), Some("staging"));
-        assert_eq!(set.name_for(Some("ghost")), None);
-        assert_eq!(set.roots().count(), 2);
-    }
-
-    #[test]
-    fn recipe_root_by_stage_repo_maps_the_publishing_registry() {
-        // The closure-pin resolver maps a floor-chain repo name back to the
-        // registry that publishes to it (by declared stage_repo) to read its
-        // canonical recipe roots.
-        let mut cfg = two_registry_config();
-        cfg.registries[0].stage_repo = Some("Dev".into()); // "dev" -> Dev
-        cfg.registries[1].stage_repo = Some("Staging".into()); // "staging" -> Staging
-        let set = cfg.registry_set();
-        assert_eq!(set.recipe_root_by_stage_repo("Dev"), Some(Path::new("data/recipes/dev")));
-        assert_eq!(
-            set.recipe_root_by_stage_repo("Staging"),
-            Some(Path::new("data/recipes/staging"))
-        );
-        // A stage repo no local registry publishes to (a synced federated floor
-        // on a consumer) -> None, so those pins fall through to the build.
-        assert_eq!(set.recipe_root_by_stage_repo("Base"), None);
-    }
-
-    #[test]
-    fn stage_repo_for_uses_declared_else_none() {
-        let mut cfg = two_registry_config();
-        cfg.registries[1].stage_repo = Some("Staging".into()); // "staging"
-        let set = cfg.registry_set();
-        assert_eq!(set.stage_repo_for(Some("staging")), Some("Staging"));
-        // "dev" declares none -> None (caller falls back to the global).
-        assert_eq!(set.stage_repo_for(Some("dev")), None);
-        // default (dev) also None; unknown None.
-        assert_eq!(set.stage_repo_for(None), None);
-        assert_eq!(set.stage_repo_for(Some("ghost")), None);
-    }
-
-    #[test]
-    fn default_registry_override_picks_named_entry() {
-        let mut cfg = two_registry_config();
-        cfg.default_registry = Some("staging".into());
-        cfg.validate().unwrap();
-        let set = cfg.registry_set();
-        assert_eq!(set.default_name(), Some("staging"));
-        assert_eq!(set.root_for(None), Some(Path::new("data/recipes/staging")));
-    }
-
-    #[test]
-    fn registries_plus_legacy_root_rejected() {
-        let mut cfg = two_registry_config();
-        cfg.canonical_recipes_root = Some("data/recipes/dev".into());
-        let msg = format!("{}", cfg.validate().unwrap_err());
-        assert!(msg.contains("ambiguous"), "{msg}");
-    }
-
-    #[test]
-    fn duplicate_registry_name_rejected() {
-        let mut cfg = two_registry_config();
-        cfg.registries[1].name = "dev".into();
-        assert!(cfg.validate().is_err());
-    }
-
-    #[test]
-    fn empty_registry_root_rejected() {
-        let mut cfg = two_registry_config();
-        cfg.registries[0].root = String::new();
-        assert!(cfg.validate().is_err());
-    }
-
-    #[test]
-    fn unknown_default_registry_rejected() {
-        let mut cfg = two_registry_config();
-        cfg.default_registry = Some("nope".into());
-        assert!(cfg.validate().is_err());
-    }
-
-    fn topology(names: &[(&str, &str)]) -> crate::decision::TopologyView {
-        crate::decision::TopologyView {
-            repos: Vec::new(),
-            registries: names
-                .iter()
-                .map(|(n, p)| crate::decision::TopologyRegistry {
-                    name: n.to_string(),
-                    local_path: PathBuf::from(p),
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn a_deleted_legacy_default_moves_to_the_only_live_registry() {
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = Some("/r/recipes/dev".into());
+    fn the_only_registry_is_the_default() {
+        let cfg = Config::default_for_init();
         let set = cfg.registry_set_with(Some(&topology(&[("extras", "/r/recipes/extras")])));
-        assert!(!set.contains("dev"));
         assert_eq!(set.default_name(), Some("extras"));
         assert_eq!(set.root_for(None), Some(Path::new("/r/recipes/extras")));
     }
 
     #[test]
-    fn no_surviving_preference_among_several_means_no_default() {
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = Some("/r/recipes/dev".into());
+    fn several_registries_and_no_preference_means_no_default() {
+        let cfg = Config::default_for_init();
         let set = cfg.registry_set_with(Some(&topology(&[("a", "/r/a"), ("b", "/r/b")])));
         assert_eq!(set.default_name(), None);
         assert_eq!(set.root_for(None), None);
         assert_eq!(set.root_for(Some("b")), Some(Path::new("/r/b")));
+        assert_eq!(set.name_for(Some("ghost")), None);
+        assert_eq!(set.roots().count(), 2);
     }
 
     #[test]
-    fn a_live_preference_wins_and_the_topology_path_wins_over_the_config() {
-        let mut cfg = two_registry_config();
-        cfg.default_registry = Some("staging".into());
-        cfg.registries[1].stage_repo = Some("Staging".into());
-        cfg.git.mode = GitMode::Required;
-        cfg.registries[1].git = Some(GitMode::Off);
-        let set = cfg.registry_set_with(Some(&topology(&[
-            ("dev", "/live/dev"),
-            ("staging", "/live/staging"),
-            ("new", "/live/new"),
-        ])));
-        assert_eq!(set.default_name(), Some("staging"));
-        assert_eq!(set.root_for(None), Some(Path::new("/live/staging")));
-        assert_eq!(set.stage_repo_for(None), Some("Staging"));
-        assert_eq!(set.git_mode_for(Some("staging")), GitMode::Off);
-        assert_eq!(set.git_mode_for(Some("new")), GitMode::Required, "instance default");
+    fn a_live_preference_is_the_default_and_a_deleted_one_is_skipped() {
+        let mut cfg = Config::default_for_init();
+        cfg.default_registry = Some("b".into());
+        let view = topology(&[("a", "/r/a"), ("b", "/r/b")]);
+        assert_eq!(cfg.registry_set_with(Some(&view)).default_name(), Some("b"));
+
+        cfg.default_registry = Some("deleted".into());
+        assert_eq!(cfg.registry_set_with(Some(&view)).default_name(), None);
+        let one = topology(&[("a", "/r/a")]);
+        assert_eq!(cfg.registry_set_with(Some(&one)).default_name(), Some("a"));
     }
 
     #[test]
-    fn a_registry_publishes_into_its_primary_repo_not_the_scratch_default() {
+    fn a_registry_publishes_into_its_primary_repo() {
         let cfg = Config::default_for_init();
-        let mut view = topology(&[("foo", "/r/recipes/foo")]);
+        let mut view = topology(&[("foo", "/r/recipes/foo"), ("bar", "/r/recipes/bar")]);
         view.repos = serde_json::from_str(
             r#"[{"name":"FooMirror","root":"/r/repos/FooMirror","realizes":"foo"},
                 {"name":"Foo","root":"/r/repos/Foo","realizes":"foo","primary":true}]"#,
         )
         .unwrap();
         let set = cfg.registry_set_with(Some(&view));
-        assert_eq!(set.stage_repo_for(None), Some("Foo"));
+        assert_eq!(set.stage_repo_for(Some("foo")), Some("Foo"));
         assert_eq!(set.stage_repo_root_for("foo"), Some("/r/repos/Foo"));
+        assert_eq!(set.recipe_root_by_stage_repo("Foo"), Some(Path::new("/r/recipes/foo")));
+        assert_eq!(set.recipe_root_by_stage_repo("FooMirror"), None);
+        assert_eq!(set.stage_repo_for(Some("bar")), None, "no primary repo");
     }
 
     #[test]
-    fn the_primary_repo_wins_over_a_stale_configured_stage_repo() {
-        let mut cfg = two_registry_config();
-        cfg.registries[0].stage_repo = Some("Dev".into());
-        cfg.registries[0].stage_repo_root = Some("/old/Dev".into());
-        let mut view = topology(&[("dev", "/live/dev"), ("staging", "/live/staging")]);
+    fn the_default_stage_root_is_the_default_registrys_primary_repo() {
+        let mut cfg = Config::default_for_init();
+        cfg.default_registry = Some("foo".into());
+        let mut view = topology(&[("foo", "/r/recipes/foo"), ("bar", "/r/recipes/bar")]);
         view.repos = serde_json::from_str(
-            r#"[{"name":"Dev2","root":"/r/repos/Dev2","realizes":"dev","primary":true}]"#,
+            r#"[{"name":"Foo","root":"/r/repos/Foo","realizes":"foo","primary":true}]"#,
         )
         .unwrap();
         let set = cfg.registry_set_with(Some(&view));
-        assert_eq!(set.stage_repo_for(Some("dev")), Some("Dev2"));
-        assert_eq!(set.stage_repo_root_for("dev"), Some("/r/repos/Dev2"));
-        assert_eq!(set.stage_repo_for(Some("staging")), None, "no primary, no config entry");
-    }
-
-    #[test]
-    fn no_topology_or_no_registries_in_it_falls_back_to_the_config() {
-        let cfg = two_registry_config();
-        assert_eq!(cfg.registry_set_with(None), cfg.registry_set());
-        assert_eq!(cfg.registry_set_with(Some(&topology(&[]))), cfg.registry_set());
-    }
-
-    #[test]
-    fn default_registry_without_entries_rejected() {
-        let mut cfg = Config::default_for_init();
-        cfg.default_registry = Some("dev".into());
-        assert!(cfg.validate().is_err());
+        assert_eq!(set.default_stage_root(), Some(Path::new("/r/repos/Foo")));
+        assert_eq!(set.stage_repo_for(None), Some("Foo"));
     }
 
     #[test]
@@ -1140,10 +811,6 @@ mod tests {
         assert_eq!(
             cfg.license_api_socket.as_deref(),
             Some(l.client_socket("license-api").display().to_string().as_str()),
-        );
-        assert_eq!(
-            cfg.canonical_recipes_root.as_deref(),
-            Some(l.recipes().join("dev").display().to_string().as_str()),
         );
         match &cfg.dispatcher_token {
             TokenSource::File { path } => {
@@ -1182,13 +849,14 @@ mod tests {
 
     #[test]
     fn git_mode_defaults_to_auto_and_off_is_an_explicit_opt_out() {
+        let view = topology(&[("dev", "/r/dev")]);
         let cfg = Config::default_for_init();
         assert_eq!(cfg.git.mode, GitMode::Auto);
-        assert_eq!(cfg.registry_set().git_mode_for(None), GitMode::Auto);
+        assert_eq!(cfg.registry_set_with(Some(&view)).git_mode_for(None), GitMode::Auto);
 
         let mut off = Config::default_for_init();
         off.git.mode = GitMode::Off;
-        assert_eq!(off.registry_set().git_mode_for(None), GitMode::Off);
+        assert_eq!(off.registry_set_with(Some(&view)).git_mode_for(None), GitMode::Off);
     }
 
     #[test]
@@ -1198,6 +866,7 @@ mod tests {
             mode: GitMode::Required,
             committer_name: Some("Ur Project designer".into()),
             committer_email: Some("designer@ur-build.lan".into()),
+            registries: BTreeMap::from([("common".to_string(), GitMode::Off)]),
         };
         let back: Config = toml::from_str(&cfg.to_toml()).unwrap();
         assert_eq!(back.git, cfg.git);
@@ -1207,22 +876,13 @@ mod tests {
     #[test]
     fn a_registry_overrides_the_instance_mode_and_the_others_inherit_it() {
         let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = None;
         cfg.git.mode = GitMode::Auto;
-        cfg.registries = vec![
-            RegistryRoot {
-                name: "common".into(),
-                root: "/r/common".into(),
-                git: Some(GitMode::Required),
-                ..Default::default()
-            },
-            RegistryRoot {
-                name: "buildroot".into(),
-                root: "/r/buildroot".into(),
-                ..Default::default()
-            },
-        ];
-        let set = cfg.registry_set();
+        cfg.git.registries.insert("common".into(), GitMode::Required);
+        cfg.default_registry = Some("common".into());
+        let set = cfg.registry_set_with(Some(&topology(&[
+            ("common", "/r/common"),
+            ("buildroot", "/r/buildroot"),
+        ])));
         assert_eq!(set.git_mode_for(Some("common")), GitMode::Required);
         assert_eq!(set.git_mode_for(Some("buildroot")), GitMode::Auto);
         assert_eq!(set.git_mode_for(None), GitMode::Required, "the default registry");
@@ -1233,43 +893,6 @@ mod tests {
     fn the_committer_falls_back_to_the_service_identity() {
         let g = GitConfig::default();
         assert_eq!(g.committer(), GitConfig::DEFAULT_COMMITTER);
-    }
-
-    #[test]
-    fn effective_registry_uses_explicit_value_when_set() {
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = Some("data/recipes/dev".into());
-        cfg.canonical_registry_name = Some("staging".into());
-        assert_eq!(cfg.effective_canonical_registry_name().as_deref(), Some("staging"));
-    }
-
-    #[test]
-    fn effective_registry_falls_back_to_recipes_root_basename() {
-        // Typical layout: data/recipes/dev -> "dev". Lets operators
-        // skip the explicit canonical_registry_name knob for the
-        // common case.
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = Some("data/recipes/dev".into());
-        cfg.canonical_registry_name = None;
-        assert_eq!(cfg.effective_canonical_registry_name().as_deref(), Some("dev"));
-    }
-
-    #[test]
-    fn effective_registry_returns_none_when_neither_configured() {
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = None;
-        cfg.canonical_registry_name = None;
-        assert!(cfg.effective_canonical_registry_name().is_none());
-    }
-
-    #[test]
-    fn effective_registry_treats_empty_explicit_as_unset() {
-        // An explicit empty string is a config typo; fall back to
-        // the basename rather than dispatching against "".
-        let mut cfg = Config::default_for_init();
-        cfg.canonical_recipes_root = Some("data/recipes/dev".into());
-        cfg.canonical_registry_name = Some(String::new());
-        assert_eq!(cfg.effective_canonical_registry_name().as_deref(), Some("dev"));
     }
 
     #[test]

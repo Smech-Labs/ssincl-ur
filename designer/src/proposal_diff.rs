@@ -2,9 +2,9 @@
 //! its winning attempt) and the *target repo's current version of the
 //! same package it updates*.
 //!
-//! Designer owns the canonical recipe tree (`canonical_recipes_root`)
-//! and reads published `pkg-meta` from the stage repo
-//! (`scratch_stage_repo_root`), so it can answer, for any attempt:
+//! Designer owns the canonical recipe trees and reads published
+//! `pkg-meta` from each registry's stage repo, both located through the
+//! dispatcher topology, so it can answer, for any attempt:
 //!
 //! - **provenance** -- which closure, what authored it (`seed` /
 //!   `manual`), the full root-to-leaf mutation chain;
@@ -37,7 +37,7 @@ use crate::journal::Journal;
 pub struct DiffRoots<'a> {
     pub canonical_root: Option<&'a Path>,
     /// Stage repo holding the *currently-published* (baseline) builds,
-    /// keyed by NVR -- `Config::scratch_stage_repo_root`.
+    /// keyed by NVR -- the registry's primary repo in the topology.
     pub stage_root: Option<&'a Path>,
     /// Dispatcher per-job scratch publish root (`<...>/repo/scratch`).
     /// The *new* (not-yet-promoted) build lives at

@@ -98,7 +98,7 @@ usage:
                                                       with [recipe].release stamped so the
                                                       rebuild lands a distinct N-V-R: one past
                                                       the recipe's release in the canonical
-                                                      registry (canonical_recipes_root) if it is
+                                                      default registry (from the topology) if it is
                                                       already there, else 1 (a new package). The
                                                       source tree is never modified. Each recipe
                                                       becomes a Pending target. The closure is
@@ -112,8 +112,8 @@ usage:
     designer create <closure> [--registry REPO] [--active] [--note TEXT]
                                                       allocate a new, empty closure. --registry
                                                       names the canonical registry every target
-                                                      promotes and lands into (must match a
-                                                      [[registry]] entry in config.toml); omit
+                                                      promotes and lands into (must be a
+                                                      registry in the dispatcher topology); omit
                                                       to use the default. Starts paused so every
                                                       target can be filed (add-seed / redo /
                                                       candidate_submit) before the runner claims
@@ -252,8 +252,8 @@ usage:
                                                       spot (config.toml license_api_socket +
                                                       dispatcher_token), recording auto /
                                                       needs_review verdicts -- the backfill
-                                                      sweep. PATH defaults to config.toml's
-                                                      canonical_recipes_root. Exits non-zero
+                                                      sweep. PATH defaults to the topology's
+                                                      default registry. Exits non-zero
                                                       while gaps remain, so the backfill
                                                       loop terminates cleanly. With
                                                       --scan also scans the sources of every
@@ -281,7 +281,7 @@ usage:
                                                       each gap's source is re-fetched and
                                                       re-verified against upstream-key.asc and
                                                       the fact is recorded. PATH defaults to
-                                                      config.toml's canonical_recipes_root.
+                                                      the topology's default registry.
                                                       Exits non-zero while gaps remain (or a
                                                       backfill fails). See
                                                       docs/design/upstream-signature-attestation.md.
@@ -362,10 +362,10 @@ fn fetch_floor() -> Result<designer::dispatcher::BuildFloor, String> {
         let dirs = DataDirs::at(designer::cli::data_dir(layout()));
         let cfg = Config::read(&dirs.config_path)
             .map_err(|e| format!("read {}: {e}", dirs.config_path.display()))?;
-        DispatcherClient::from_token_source(&cfg.dispatcher_socket, &cfg.dispatcher_token)
-            .map_err(|e| e.to_string())?
-            .build_floor(Some(&cfg.scratch_stage_repo))
-            .map_err(|e| e.to_string())
+        let client = DispatcherClient::from_token_source(&cfg.dispatcher_socket, &cfg.dispatcher_token)
+            .map_err(|e| e.to_string())?;
+        let set = cfg.registry_set_with(client.layout().ok().as_ref());
+        client.build_floor(set.stage_repo_for(None)).map_err(|e| e.to_string())
     };
     let via_api = || -> Result<designer::dispatcher::BuildFloor, String> {
         let token_file = mcp_api_client::cli::default_token_file("designer-token")
@@ -383,10 +383,17 @@ fn fetch_floor() -> Result<designer::dispatcher::BuildFloor, String> {
     direct().or_else(|d| via_api().map_err(|a| format!("{d}; via designer-api: {a}")))
 }
 
-/// The registry set as the dispatcher topology has it, degrading to the
-/// config alone when the dispatcher is unreachable.
+/// The registry set as the dispatcher topology has it; empty when the
+/// dispatcher is unreachable.
 fn live_registry_set(cfg: &Config) -> RegistrySet {
     cfg.registry_set_with(fetch_topology(cfg).as_ref())
+}
+
+/// The live default registry's canonical root, for the one-shot commands
+/// that act on "the" registry when none is named.
+fn default_registry_root(dirs: &DataDirs) -> Option<PathBuf> {
+    let cfg = Config::read(&dirs.config_path).ok()?;
+    live_registry_set(&cfg).root_for(None).map(Path::to_path_buf)
 }
 
 /// Leading non-flag tokens, capped at `max` -- the positionals that
@@ -583,8 +590,8 @@ fn split_root_closure(
 /// `designer create [<data-root>] <closure> [--registry REPO]
 /// [--active] [--note TEXT]`. Allocate a new, empty closure -- the CLI
 /// twin of the `closure_create` MCP tool. `--registry` names the
-/// canonical registry every target promotes and lands into (must match
-/// a `[[registry]]` in config.toml); omit to use the default. Starts
+/// canonical registry every target promotes and lands into (must be a
+/// registry in the dispatcher topology); omit to use the default. Starts
 /// paused so targets can be filed before the runner claims any; pass
 /// `--active` to start building immediately. Refuses if the name exists.
 fn create<I: Iterator<Item = String>>(args: I) -> ExitCode {
@@ -1084,20 +1091,12 @@ fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // The canonical registry sets each imported recipe's release: one
-    // past a promoted entry, or 1 for a new package. With no
-    // canonical_recipes_root configured there is nothing to compare
-    // against, so every recipe gets release 1 -- warn, since that can
-    // collide with an already-built artifact.
-    let canonical_root = Config::read(&dirs.config_path)
-        .ok()
-        .and_then(|c| c.canonical_recipes_root.clone())
-        .map(PathBuf::from);
+    // Without a canonical registry every recipe gets release 1, which can collide with a built N-V-R.
+    let canonical_root = default_registry_root(&dirs);
     if canonical_root.is_none() {
         eprintln!(
-            "designer import-registry: no canonical_recipes_root in {}; every recipe \
-             gets release 1 (no registry to bump past)",
-            dirs.config_path.display()
+            "designer import-registry: the dispatcher topology offers no default registry; \
+             every recipe gets release 1 (no registry to bump past)"
         );
     }
     match closure::import_registry_tree(
@@ -1738,17 +1737,12 @@ fn attestation_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let registry_root = match registry_arg {
         Some(p) => std::path::PathBuf::from(p),
         None => {
-            let from_cfg = Config::read(&dirs.config_path)
-                .ok()
-                .and_then(|c| c.canonical_recipes_root.clone())
-                .map(std::path::PathBuf::from);
-            match from_cfg {
+            match default_registry_root(&dirs) {
                 Some(p) => p,
                 None => {
                     eprintln!(
-                        "designer attestation-gaps: no canonical_recipes_root in {} and no \
-                         --registry given; pass --registry <canonical-root>",
-                        dirs.config_path.display()
+                        "designer attestation-gaps: the dispatcher topology offers no default \
+                         registry and no --registry was given; pass --registry <canonical-root>"
                     );
                     return ExitCode::from(2);
                 }
@@ -2093,18 +2087,7 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    // Subjects for the registry phase. Skipped entirely under
-    // --candidates-only, which is why resolution lives inside the
-    // branch: demanding a canonical_recipes_root to sweep candidates
-    // that do not live under one would be gratuitous.
-    // Registry roots to sweep. Every declared registry by default: the
-    // question this command answers is whether the criterion can be
-    // armed, and the gate is not per-registry. Sweeping only the
-    // default would report full coverage while a whole registry sat
-    // unscanned -- and on a multi-registry deployment
-    // canonical_recipes_root is unset entirely, so the old single-root
-    // resolution simply failed. `registry_set` synthesizes a one-entry
-    // set from the legacy key, so single-registry hosts are unchanged.
+    // Every live registry: sweeping only the default reports full coverage over an unscanned registry.
     let roots: Vec<(String, PathBuf)> = if candidates_only {
         Vec::new()
     } else if let Some(p) = &registry_arg {
@@ -2121,9 +2104,8 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
             .collect();
         if roots.is_empty() {
             eprintln!(
-                "designer malware-gaps: no [[registries]] and no canonical_recipes_root \
-                 in {}, and no --registry given",
-                dirs.config_path.display()
+                "designer malware-gaps: the dispatcher topology lists no registries and \
+                 no --registry was given"
             );
             return ExitCode::from(2);
         }
@@ -2312,17 +2294,12 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let registry_root = match registry_arg {
         Some(p) => std::path::PathBuf::from(p),
         None => {
-            let from_cfg = Config::read(&dirs.config_path)
-                .ok()
-                .and_then(|c| c.canonical_recipes_root.clone())
-                .map(std::path::PathBuf::from);
-            match from_cfg {
+            match default_registry_root(&dirs) {
                 Some(p) => p,
                 None => {
                     eprintln!(
-                        "designer license-gaps: no canonical_recipes_root in {} and no \
-                         --registry given; pass --registry <canonical-root>",
-                        dirs.config_path.display()
+                        "designer license-gaps: the dispatcher topology offers no default \
+                         registry and no --registry was given; pass --registry <canonical-root>"
                     );
                     return ExitCode::from(2);
                 }

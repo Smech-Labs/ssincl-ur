@@ -75,16 +75,15 @@ pub struct Context<'a> {
     /// `proposal_inspect` names the registry for its diff. The MCP
     /// surface never *writes* here -- promotion (approve) is human-
     /// only and lives on the dispatch-web -> designer-api path.
-    /// Mirrors `Config::canonical_recipes_root`. In a multi-registry
-    /// instance this carries the *default* registry's root, used by
-    /// the read-only `redo` / diff tools as their canonical baseline.
+    /// The live *default* registry's root, used by the read-only
+    /// `redo` / diff tools as their canonical baseline.
     pub canonical_recipes_root: Option<PathBuf>,
     /// Resolved registry map. Only the human-gated approve verb (over
     /// the designer-api/HTTP path) routes per-closure with it; the MCP
     /// surface never promotes, but `decision_ctx` still forwards it so
     /// the shared decision core has a uniform contract.
     pub registry_set: crate::config::RegistrySet,
-    /// On-disk stage repo root (`Config::scratch_stage_repo_root`).
+    /// The default registry's stage repo root, from the topology.
     /// Lets `attempt_inspect` / `proposal_inspect` attach the binary
     /// (pkg-meta + contents) half of the review diff. `None` keeps the
     /// recipe diff working and omits the binary half.
@@ -95,8 +94,7 @@ pub struct Context<'a> {
     /// Per-registry on-disk stage repo roots (registry name -> root), so
     /// a proposal's inspect diff reads its baseline pkg-meta from the
     /// registry it lands in (repo/Common for a common closure), not the
-    /// default (`scratch_stage_repo_root`). Empty for a single-registry
-    /// instance -- the baseline then always uses `scratch_stage_repo_root`.
+    /// default (`scratch_stage_repo_root`).
     pub stage_repo_roots: Vec<(String, PathBuf)>,
 }
 
@@ -218,9 +216,7 @@ impl<'a> Context<'a> {
             data_dirs: self.data_dirs.as_ref(),
             registry_set: self.registry_set.clone(),
             // MCP rejects Approve (promotion is human-only over HTTP), so the
-            // soname-abi gate never runs here; no stage repo needed. Same
-            // reasoning for the malware gate.
-            scratch_stage_repo_root: None,
+            // soname-abi and malware gates never run here.
             topology: None,
             malware_journal_dir: None,
             // Same reason again: no approve here, so nothing commits,
@@ -1942,8 +1938,7 @@ pub(crate) fn target_abandon_as(
             let roots = crate::decision::closure_stage_roots(
                 &ctx.registry_set,
                 closure.registry.as_deref(),
-                ctx.scratch_stage_repo_root.as_deref(),
-                None,
+                ctx.topology().as_ref(),
             );
             let _ = crate::reap::reconcile_store(dirs, ctx.journal, &closure.name, &roots);
         }
@@ -3835,16 +3830,15 @@ mod tests {
     fn diff_roots_resolve_baseline_from_per_closure_stage_repo() {
         use std::path::Path;
         let j = fresh();
-        let mut cfg = crate::config::Config::default_for_init();
-        cfg.registries = vec![
-            crate::config::RegistryRoot {
+        let registries = vec![
+            crate::config::TestRegistry {
                 name: "base".into(),
                 root: "/data/recipes/base".into(),
                 stage_repo: Some("Base".into()),
                 git: None,
                 ..Default::default()
             },
-            crate::config::RegistryRoot {
+            crate::config::TestRegistry {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
@@ -3855,7 +3849,7 @@ mod tests {
         let ctx = Context::read_only(&j)
             .with_canonical_root("/data/recipes/base")
             .with_stage_root("/data/repo/Base")
-            .with_registry_set(cfg.registry_set())
+            .with_registry_set(crate::config::test_set(&registries, None))
             .with_stage_repo_roots(vec![
                 ("base".into(), std::path::PathBuf::from("/data/repo/Base")),
                 ("common".into(), std::path::PathBuf::from("/data/repo/Common")),
