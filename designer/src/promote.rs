@@ -3143,6 +3143,48 @@ mod tests {
     }
 
     #[test]
+    fn a_journal_advance_that_fails_after_the_commit_takes_the_commit_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_git_canonical_root(tmp.path());
+        let before = run_git(&canon, &["rev-parse", "HEAD"]);
+        let registry_before = fs::read(canon.join("registry.toml")).unwrap();
+        let cand = write_candidate(tmp.path(), "curl");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _, _) = seed_journal(&j, "curl", &cand);
+        j.conn()
+            .execute_batch(
+                "CREATE TRIGGER no_promote BEFORE UPDATE ON targets \
+                 WHEN NEW.state = 'promoted' BEGIN SELECT RAISE(ABORT, 'no promote'); END;",
+            )
+            .unwrap();
+        let fx = GitFixture::new();
+
+        let err = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Auto)),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("no promote"), "{err}");
+        assert!(err.to_string().contains("the proposal is pending again"), "{err}");
+        assert_eq!(run_git(&canon, &["rev-parse", "HEAD"]), before);
+        assert_eq!(run_git(&canon, &["status", "--porcelain"]), "");
+        assert_eq!(fs::read(canon.join("registry.toml")).unwrap(), registry_before);
+        assert!(!canon.join("recipes/curl").exists());
+        let leftovers = fs::read_dir(&canon)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".flush-rollback-"))
+            .count();
+        assert_eq!(leftovers, 0);
+        assert!(j.committing_promotions().unwrap().is_empty());
+        assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Proposed);
+    }
+
+    #[test]
     fn a_commit_that_never_lands_aborts_its_intent_rows_and_the_approval() {
         let tmp = tempfile::tempdir().unwrap();
         let canon = setup_git_canonical_root(tmp.path());
