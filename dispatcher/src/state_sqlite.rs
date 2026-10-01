@@ -416,8 +416,8 @@ impl SqliteStateStore {
 
     /// Builds of one composition, newest first, optionally capped.
     ///
-    /// `published_at` is RFC3339 with a fixed offset, so a lexical sort is a
-    /// chronological one; `build_id` breaks ties into a total order.
+    /// Sorted by `julianday`, not lexically: RFC3339 trims trailing fraction
+    /// zeros, so `05Z` sorts after `05.5Z` as text. `build_id` breaks ties.
     fn composition_build_rows(
         &self,
         composition: &str,
@@ -428,7 +428,7 @@ impl SqliteStateStore {
             "SELECT build_id, composition, run_id, descriptor_sha256, closure_fingerprint,
                     published_at, artifact_sha256
              FROM composition_builds WHERE composition = ?1
-             ORDER BY published_at DESC, build_id DESC",
+             ORDER BY julianday(published_at) DESC, build_id DESC",
         )?;
         let rows = stmt.query_map(params![composition], |row| {
             Ok(crate::state::CompositionBuild {
@@ -1182,7 +1182,7 @@ impl StateStore for SqliteStateStore {
     fn list_runs(&self, stage_repo: &StageRepoName) -> Result<Vec<Run>, Error> {
         let conn = self.lock_conn()?;
         let mut stmt =
-            conn.prepare("SELECT * FROM runs WHERE stage_repo = ?1 ORDER BY started_at DESC")?;
+            conn.prepare("SELECT * FROM runs WHERE stage_repo = ?1 ORDER BY julianday(started_at) DESC, id DESC")?;
         let rows = stmt.query_map(params![stage_repo.as_str()], row_to_run)?;
         let mut out = Vec::new();
         for r in rows {
@@ -1193,7 +1193,7 @@ impl StateStore for SqliteStateStore {
 
     fn list_all_runs(&self) -> Result<Vec<Run>, Error> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare("SELECT * FROM runs ORDER BY started_at DESC")?;
+        let mut stmt = conn.prepare("SELECT * FROM runs ORDER BY julianday(started_at) DESC, id DESC")?;
         let rows = stmt.query_map([], row_to_run)?;
         let mut out = Vec::new();
         for r in rows {

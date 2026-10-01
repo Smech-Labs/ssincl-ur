@@ -548,6 +548,29 @@ fn list_runs_filters_by_stage_repo_and_orders_by_started_at_desc() {
 }
 
 #[test]
+fn runs_and_composition_builds_in_one_second_sort_by_time_not_text() {
+    let store = open_in_mem();
+    for (id, ts) in [("R-whole", "2026-05-16T00:00:05Z"), ("R-half", "2026-05-16T00:00:05.5Z")] {
+        let mut r = sample_run(id);
+        r.started_at = ts.into();
+        r.stage_repo = StageRepoName::from("native");
+        store.create_run(&r).unwrap();
+    }
+    let ids = |runs: Vec<Run>| runs.into_iter().map(|r| r.id.as_str().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(store.list_runs(&StageRepoName::from("native")).unwrap()), ["R-half", "R-whole"]);
+    assert_eq!(ids(store.list_all_runs().unwrap()), ["R-half", "R-whole"]);
+
+    store
+        .record_composition_build(&build("j-whole", "container-base", "d1", "f1", "2026-09-06T01:00:05Z"))
+        .unwrap();
+    store
+        .record_composition_build(&build("j-half", "container-base", "d1", "f2", "2026-09-06T01:00:05.25Z"))
+        .unwrap();
+    let latest = store.latest_composition_build("container-base").unwrap().unwrap();
+    assert_eq!(latest.build_id, "j-half");
+}
+
+#[test]
 fn append_event_round_trips_every_variant() {
     let store = open_in_mem();
     let run = sample_run("R1");
