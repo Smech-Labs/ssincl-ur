@@ -1986,7 +1986,7 @@ impl Runner {
             target.name,
             if sha_set.is_empty() { "<empty>" } else { &sha_set },
         );
-        let version = self.recipe_version(&recipe_toml).unwrap_or_default();
+        let version = crate::malware_scan::recipe_version(&recipe_toml).unwrap_or_default();
         // The dispatcher's source cache sits beside designer's data dir;
         // every tarball it has built is already there, so the gate reads
         // rather than re-downloads. The digest is re-verified either way.
@@ -2045,16 +2045,6 @@ impl Runner {
             target_id: target.id.clone(),
             block_id,
         })
-    }
-
-    /// `[recipe].version` from a recipe.toml, for stamping the scan row.
-    fn recipe_version(&self, recipe_toml: &Path) -> Option<String> {
-        let text = std::fs::read_to_string(recipe_toml).ok()?;
-        let doc: toml::Value = toml::from_str(&text).ok()?;
-        doc.get("recipe")?
-            .get("version")?
-            .as_str()
-            .map(str::to_string)
     }
 }
 

@@ -2509,7 +2509,7 @@ pub(crate) fn seed_attach_upstream_as(
     .map_err(|e| format!("fetch+write: {e}"))?;
 
     let recipe_path_str = outcome.candidate_dir.display().to_string();
-    let now = crate::journal::now_rfc3339_public();
+    let now = crate::journal::now_rfc3339();
     ctx.journal
         .conn()
         .execute(

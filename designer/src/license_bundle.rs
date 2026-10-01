@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::journal::{Journal, now_rfc3339_public};
+use crate::journal::{Journal, now_rfc3339};
 use crate::model::LicenseScanStatus;
 use crate::rows::{ImportLicenseScan, LicenseImportApplied};
 
@@ -152,7 +152,7 @@ pub fn build_license_bundle(
         meta: BundleMeta {
             format: FORMAT_TAG.to_string(),
             version: FORMAT_VERSION,
-            exported_at: now_rfc3339_public(),
+            exported_at: now_rfc3339(),
         },
         license_scans: entries,
     })

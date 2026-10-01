@@ -1797,16 +1797,7 @@ fn refuse_without_malware_scan(
     if !recipe_toml.is_file() {
         return Ok(());
     }
-    let version = std::fs::read_to_string(&recipe_toml)
-        .ok()
-        .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
-        .and_then(|d| {
-            d.get("recipe")?
-                .get("version")?
-                .as_str()
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
+    let version = crate::malware_scan::recipe_version(&recipe_toml).unwrap_or_default();
 
     let blocked = crate::malware_scan::promotion_gate(journal_dir, name, &version)?;
     let Err(blocked) = blocked else {
