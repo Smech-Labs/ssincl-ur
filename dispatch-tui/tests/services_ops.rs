@@ -7,7 +7,7 @@
 
 use dispatch_tui::ops::services::{self, Home, State, Verb};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const SHOW: &str = "\
 Id=dispatcher.service
@@ -385,10 +385,30 @@ fn a_unit_at_rest_shows_the_installed_build() {
 #[test]
 fn a_binary_that_ignores_the_flag_times_out() {
     let d = tempfile::tempdir().unwrap();
-    let u = with_exec(&script(d.path(), "fake", "sleep 30"), 0);
+    let u = with_exec(&script(d.path(), "fake", "exec sleep 30"), 0);
     let t = std::time::Instant::now();
     assert_eq!(services::build_of(&u).installed, None);
-    assert!(t.elapsed() < std::time::Duration::from_secs(10));
+    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+}
+
+fn on_path(name: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("no {name} on PATH"))
+}
+
+/// Another test thread forking while the copy's write fd is open makes exec ETXTBSY.
+fn spawn_retrying(cmd: &mut std::process::Command) -> std::process::Child {
+    for _ in 0..50 {
+        match cmd.spawn() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            r => return r.unwrap(),
+        }
+    }
+    panic!("exec stayed ETXTBSY")
 }
 
 /// The deploy case: the file a process started from is gone, and the
@@ -397,8 +417,8 @@ fn a_binary_that_ignores_the_flag_times_out() {
 fn a_deleted_image_is_reported_replaced() {
     let d = tempfile::tempdir().unwrap();
     let copy = d.path().join("sleeper");
-    std::fs::copy("/bin/sleep", &copy).unwrap();
-    let mut child = std::process::Command::new(&copy).arg("30").spawn().unwrap();
+    std::fs::copy(on_path("sleep"), &copy).unwrap();
+    let mut child = spawn_retrying(std::process::Command::new(&copy).arg("30"));
     std::fs::remove_file(&copy).unwrap();
     let b = services::build_of(&with_exec(&copy.display().to_string(), child.id()));
     child.kill().unwrap();
