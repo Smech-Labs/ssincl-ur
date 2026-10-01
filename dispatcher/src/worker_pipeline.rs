@@ -54,13 +54,6 @@ fn resolve_cve_journal(explicit_cve_dir: Option<PathBuf>) -> Option<PathBuf> {
     journal.exists().then_some(journal)
 }
 
-/// Run the v0 demo build pipeline for one job. Returns Ok on
-/// successful publish; any failure (job not found, registry
-/// missing, recipe missing, publish refusal) surfaces as an
-/// [`Error`].
-///
-/// The function takes a layout so tests can exercise it against a
-/// re-rooted tree without spawning a subprocess.
 /// The compose half of the worker: resolve, compose, publish, record.
 ///
 /// Records the published build in `composition_builds` before returning, so
@@ -139,6 +132,8 @@ fn run_compose(
     Ok(())
 }
 
+/// Run the build worker for one job and publish its artefacts. Takes a
+/// layout so tests can run it against a re-rooted tree in-process.
 pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     let cfg = load_config(&args.layout)?;
     let buildroot_cfg =
@@ -1111,23 +1106,6 @@ fn publish_outcome_to_count(
     }
 }
 
-/// Reproducibility gate: assert that two pipeline runs produced
-/// byte-identical canonical manifests and identical payload bytes,
-/// in the same order. Returns `Error::ReproGate` with a precise
-/// message on divergence -- the message names the diverging
-/// manifest/payload (by index and, where available, package name)
-/// so an operator can drill in fast.
-///
-/// Equality semantics:
-///
-/// - Manifest comparison is over [`pkg_format::canonical_bytes`] of
-///   each manifest (the wire form, including the signature -- Ed25519
-///   is deterministic, so identical inputs + signing key produce
-///   identical signatures).
-/// - Payload comparison is over the raw bytes; payload paths under
-///   the work_root are expected to differ by their parent dir (the
-///   pipeline writes into per-run staging trees) and are not part of
-///   the gate.
 /// Fleet-wide strip switch for every build this worker dispatches. Fed to
 /// the sysroot assembly (which provisions the eu-strip toolchain the pass
 /// needs) and, via `effective_strip`, to each `RunConfig.strip`:
@@ -1144,27 +1122,8 @@ const WORKER_STRIP_POLICY: autobuilder_core::StripPolicy =
 /// group on overrun (pkg-sandbox), so this bounds slot occupancy.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-/// Resolve the buildroot stage repo name for a build. Scratch/closure
-/// designer attempts floor on `default_buildroot` (the config's
-/// `scratch_buildroot_repo`). A registry build floors on the *target
-/// repo's* `buildroot_repo` -- which is why the legs of one registry can
-/// floor differently: `Buildroot-2.1` on `Buildroot-1.5`, `Buildroot-2.2`
-/// on `Buildroot-2.1`. A bootstrap round's later legs are exactly targets
-/// whose `buildroot_repo` names the prior round.
-///
-/// The floor lives on the repo alone; there is no registry-level default to
-/// inherit. Validation requires a floor of any repo that realizes a
-/// registry, so a registry build always finds one and the fallback here is
-/// unreachable in practice -- it is kept only so a target that realizes
-/// nothing cannot panic.
-///
-/// Scratch and closure-designer attempts are NOT a special case. They used
-/// to ignore the target repo and floor on the scratch scalar, which
-/// defaulted to `stage0` -- a name a federated consumer node never has. The
-/// lookup then missed and the sysroot was silently skipped, so every
-/// designer build ran against the host toolchain instead of signed floor
-/// bytes. A scratch build targets a real stage repo like any other build,
-/// so it floors on whatever that repo floors on.
+/// The buildroot for a build: the target repo's `buildroot_repo`, scratch
+/// builds included, so the floor follows the repo rather than a scalar.
 fn resolve_buildroot(target_repo_buildroot: Option<&str>, default_buildroot: &str) -> String {
     target_repo_buildroot
         .map(str::to_string)
@@ -1193,22 +1152,8 @@ fn with_strip_toolchain(
     deps
 }
 
-/// The subset of the dev pass's staged manifests that may seed the
-/// inherited-pkgconfig harvest.
-///
-/// The dev pass installs `with_strip_toolchain(genuine_deps, strip)`, so its
-/// `installed` set covers the recipe's own `[build_deps]` closure AND the
-/// injected strip toolchain. `inherited_pkgconfig_reqs` requires that only the
-/// recipe's own deps reach it: elfutils/dev carries `pkgconfig:liblzma`, so
-/// letting the injected copy through harvests liblzma as if the recipe had
-/// named elfutils, and any build whose deps do not otherwise stage
-/// `liblzma.pc` fails the `-sys` resolve outright. That wedged every base
-/// build from the moment elfutils 0.196-1 -- the first release whose autodep
-/// picked up that require -- reached the floor; builds before it passed
-/// because 0.195-11 and earlier declare no pkgconfig requires at all.
-///
-/// A recipe that genuinely names elfutils keeps it, which is the documented
-/// way to ask for liblzma's `.pc` chain.
+/// The dev pass's staged manifests minus an injected (undeclared) strip
+/// toolchain, whose pkgconfig requires must not reach the -sys harvest.
 fn dev_pass_declared(
     staged: &[pkg_format::Manifest],
     genuine_deps: &[String],
@@ -1291,27 +1236,6 @@ fn effective_strip(
     }
 }
 
-/// Decide whether this build needs a pre-assembled sysroot and, if
-/// so, populate one under `<job_work>/sysroot` from the configured
-/// parent stage repos.
-///
-/// `buildroot_name` is the stage repo installed wholesale as the build
-/// floor (pass 1); `overlay_name` is the stage repo whose native
-/// rebuilds shadow the buildroot for this recipe's declared
-/// cross-recipe deps (pass 2). For the live `dev` registry these are
-/// `stage0` (the Fedora-derived seed) and `stage-dev` (its own
-/// outputs) -- the historical hardwiring. A bootstrap round drives the
-/// same machinery with `stage0`/`bootstrap-stage1` for the stage1 leg
-/// and `bootstrap-stage1`/`bootstrap-stage2` for the stage2 leg, so
-/// stage2 builds against stage1's complete output as its floor.
-///
-/// If `buildroot_name` is not among `stage_repos`, return `None` and
-/// the build runs against the host's toolchain (the only route
-/// available pre-stage0, and the route stage0 seed recipes take).
-///
-/// Both reproducibility runs share the same sysroot directory --
-/// content extracted from a stage repo's signed manifests is itself
-/// reproducible, and re-extracting per-run would only add noise.
 /// Overlay repos for a build's sysroot, highest precedence first: the
 /// per-closure store (only when populated -- the first closure member
 /// builds against an empty/absent store, and pkg_sysroot errors on a
@@ -1362,6 +1286,11 @@ fn fetch_on_demand(
     Ok(())
 }
 
+/// Assemble `<job_work>/sysroot`: `buildroot_name` is the floor, and
+/// `overlay_name`'s rebuilds shadow it for the declared cross-recipe deps.
+/// An unconfigured buildroot is refused with [`Error::ConfigInvalid`]
+/// rather than falling through to the host toolchain. Both repro runs
+/// share the one sysroot.
 fn assemble_sysroot_if_needed(
     job_work: &Path,
     cache_root: &Path,
@@ -2111,14 +2040,6 @@ fn append_row_if_id_absent(path: &Path, id: u32, row: &str) -> Result<(), Error>
         })
 }
 
-/// Detect the recipe's winning probe and map it to the build-system
-/// tool packages the buildroot should provision. Returns empty (and does
-/// no work) when buildroot.toml maps no probes -- the default, so this
-/// adds zero cost until floor curation is configured. Detection reuses
-/// autobuilder-core's exact selection path, so the tool injected here
-/// matches the probe the build then runs. Fetch/unpack happen into a
-/// throwaway `<job>/detect` tree, removed afterward; a detection failure
-/// is non-fatal (the wholesale floor still carries the tool today).
 /// Detect the winning probe(s) for `tree` and the build-system tool
 /// packages they require in the floor. Returns `(winners, tools)`: the
 /// winning probe name(s) (for the buildroot-attestation record's
@@ -2878,22 +2799,8 @@ fn render_chain(chain: &[&Path]) -> String {
         .join(", ")
 }
 
-/// Whether a subpackage belongs in a *build* sysroot. A compiler or
-/// linker reads none of these, so they are pure runtime/human payload
-/// that only bloats the floor:
-///   - debug/debugsrc -- DWARF + its source, /usr/lib/debug + /usr/src/debug
-///   - source         -- a package's own source tree (e.g. the kernel's
-///                        /usr/src/linux, tens of thousands of files);
-///                        the non-debug analog of debugsrc. Dependents
-///                        build against headers (dev), never source.
-///   - mod            -- kernel modules under /usr/lib/modules (runtime)
-///   - man/info/doc   -- human pages
-///   - lang/<L>       -- locale .mo translations
-/// A Rust dep's DWARF alone can dwarf its linkable content, and the
-/// kernel source tree dominates per-build extraction time by file count.
-/// Applied to both the wholesale buildroot enumeration and the
-/// cross-recipe overlay so neither pass installs them. Enumeration
-/// (`subpackages_of`) stays faithful; this is the policy layer.
+/// Whether a subpackage belongs in a build sysroot: debug, source,
+/// kernel modules, docs and locales are never read by a compiler or linker.
 pub(crate) fn is_build_relevant_subpkg(subpkg: &str) -> bool {
     !matches!(
         subpkg,
@@ -2901,28 +2808,6 @@ pub(crate) fn is_build_relevant_subpkg(subpkg: &str) -> bool {
     ) && !subpkg.starts_with("lang/")
 }
 
-/// List every subpackage under `<stage_repo>/pkgs/<name>/`, as the
-/// slash-joined subpkg paths the publisher writes (`main`, `doc`,
-/// `lang/fr`, ...). Subpackage names can contain slashes (the
-/// classifier emits `lang/<code>`, so the on-disk layout nests a
-/// `lang/` namespace dir over per-language leaves); a leaf is a dir
-/// that itself holds the `<v>/<r>/<arch>/pkg-meta` layout. Listing
-/// only the immediate children would yield the bare `lang` namespace
-/// dir, which has no pkg-meta -- pkg-sysroot then can't resolve it and
-/// the cross-recipe sysroot pass fails. Returns an empty Vec if the
-/// name dir is absent (the caller may be probing for cross-recipe deps
-/// that haven't been built yet, a closure-walk artifact, not an error).
-///
-/// Only subpackages present at the recipe's single newest
-/// (version, release) build are returned; leftover dirs from older
-/// builds are skipped with a warning (see the coherence comment in
-/// the body).
-/// Build the install list for the cross-recipe sysroot pass: the
-/// subpackages of each needed dep, taken from the first repo in the
-/// priority chain that carries that dep (closure store, then stage-dev,
-/// then the buildroot). A dep that lives in only one repo is still
-/// pulled -- `subpackages_of` returns empty for a name a repo doesn't
-/// carry, so probing down the chain per name is safe.
 /// Subpackages that belong in a "needed-host" install -- a tool the build
 /// EXECUTES (gcc, cmake, gzip), not one it compiles against. Its runnable
 /// bits only: the binary, its arch-independent data, and the runtime
@@ -2935,23 +2820,9 @@ fn host_subpkg(subpkg: &str) -> bool {
     crate::buildroot_config::HOST_SUBPKGS.contains(&subpkg)
 }
 
-/// Expand each name into its `name/subpkg` install specs, keeping only the
-/// subpackages `keep` admits, deduped. `keep` encodes the dependency kind:
-/// [`is_build_relevant_subpkg`] for needed-build (compile-against, includes
-/// `dev`), [`host_subpkg`] for needed-host (run-only, excludes `dev`).
-///
-/// Enumeration is per NAME from its OWNING repo -- the first chain member
-/// carrying that name at its pin -- never unioned across the chain. This is
-/// the same rule `pkg_sysroot::assemble` resolves each spec by (owner chosen
-/// on the name, a subpkg the owner lacks is a hard miss, not a reason to drop
-/// to a lower repo) and the same rule [`build_pinned_candidate_index`] indexes
-/// by. Unioning instead let a lower repo contribute a subpkg the owner does
-/// not publish, which assembly then could not satisfy: Common and stage-dev
-/// both carrying libusb 1.0.30-1 -- the latter built `--disable-static`, so no
-/// `staticdev` -- made every consumer of libusb die in the cross-recipe pass
-/// with `package libusb (subpkg staticdev) not found in stage repo
-/// /data/repo/stage-dev`, but only once stage-dev had rebuilt libusb, so it
-/// hit on intra-stage build order.
+/// Expand each name into its `name/subpkg` specs that `keep` admits, taken
+/// from the name's owning repo only (first chain member carrying it at its
+/// pin), matching how `pkg_sysroot::assemble` resolves each spec.
 fn install_specs_filtered(
     names: &[String],
     repos: &[&Path],
@@ -3250,9 +3121,10 @@ fn warn_once(line: String) -> bool {
     fresh
 }
 
-/// `pin` names the exact `(version, release)` to enumerate subpackages
-/// at (named-pointer selection); `None` keeps the legacy newest-build
-/// behaviour.
+/// List every subpackage leaf under `<stage_repo>/pkgs/<name>/` as the
+/// slash-joined paths the publisher writes (`main`, `lang/fr`), descending
+/// namespace dirs. Only leaves present at the newest (or `pin`ned)
+/// (version, release) are returned; an absent name is empty, not an error.
 pub(crate) fn subpackages_of(
     stage_repo: &Path,
     name: &str,
@@ -3543,7 +3415,9 @@ fn check_counts_from(cr: &autobuilder_core::CheckResult) -> autobuilder_api::Che
     }
 }
 
-/// - Warning lists are not compared. Warnings are advisory.
+/// Reproducibility gate: both runs' canonical manifests (signature
+/// included; Ed25519 is deterministic) and payload bytes must match in
+/// order. Payload paths and warnings are not compared.
 fn assert_reproducible(
     first: &autobuilder_core::BuildResult,
     second: &autobuilder_core::BuildResult,
@@ -3555,7 +3429,7 @@ fn assert_reproducible(
 }
 
 /// The probe set the runner hands to
-/// [`autobuilder_core::pipeline::run`] when `worker_run_pipeline` is
+/// `autobuilder_core::pipeline::run` when `worker_run_pipeline` is
 /// enabled. Delegates to the shared [`autobuilder_probes::default_probes`]
 /// so the worker and the `pkg build` verifier detect with the identical
 /// set (re-exported here for existing callers).
