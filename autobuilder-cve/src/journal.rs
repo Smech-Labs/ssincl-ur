@@ -85,14 +85,17 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-struct MatchRow {
-    osv_id: String,
-    cve_aliases: Vec<String>,
+/// One OSV record matching a (source, version), as [`matches`] reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CveMatch {
+    pub osv_id: String,
+    pub cve_aliases: Vec<String>,
     /// The fix relevant to our version: the `fixed` of a range we fall in.
-    fixed: Option<String>,
-    cvss: f32,
-    summary: Option<String>,
-    applicability: Applicability,
+    pub fixed: Option<String>,
+    /// Highest CVSS base score across the record's rows; 0 when none.
+    pub cvss: f32,
+    pub summary: Option<String>,
+    pub applicability: Applicability,
 }
 
 /// One OSV record's rows for a package, accumulated across its ranges.
@@ -118,11 +121,15 @@ struct RecordAccum {
 /// distro records for that same CVE are dropped -- their `introduced=0`
 /// would otherwise re-introduce the very false match the authoritative
 /// range excludes.
-fn query_matches(
+///
+/// Read-only; [`scan`] runs this and then records the group. cve-watcher
+/// calls it directly so post-promotion detection matches exactly as the
+/// build-time scan does.
+pub fn matches(
     conn: &Connection,
     source_name: &str,
     version: &str,
-) -> Result<Vec<MatchRow>, Error> {
+) -> Result<Vec<CveMatch>, Error> {
     // Match the source name and every curated alias it may be filed under.
     let names = pkg_names_for(conn, source_name)?;
     let placeholders = (1..=names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
@@ -189,7 +196,7 @@ fn query_matches(
             continue;
         }
         let (applicability, _branch_fix) = applicability(version, &acc.ranges, &line_src);
-        out.push(MatchRow {
+        out.push(CveMatch {
             osv_id,
             cve_aliases: acc.cve_aliases,
             fixed: acc.matched_fixed,
@@ -301,7 +308,7 @@ fn scan_locked(
         .as_ref()
         .is_some_and(|e| CveStatus::parse(&e.2) == Some(CveStatus::Rejected));
 
-    let matches = query_matches(conn, source_name, version)?;
+    let matches = self::matches(conn, source_name, version)?;
 
     if matches.is_empty() {
         let status = if was_rejected { CveStatus::Rejected } else { CveStatus::Clean };
@@ -1025,7 +1032,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn query_matches_is_sorted_by_osv_id() {
+    fn matches_is_sorted_by_osv_id() {
         let conn = open_in_memory().unwrap();
         for id in ["OSV-C", "OSV-A", "OSV-B"] {
             conn.execute(
@@ -1037,7 +1044,7 @@ mod tests {
             .unwrap();
         }
         let ids: Vec<String> =
-            query_matches(&conn, "bash", "5.1").unwrap().into_iter().map(|m| m.osv_id).collect();
+            matches(&conn, "bash", "5.1").unwrap().into_iter().map(|m| m.osv_id).collect();
         assert_eq!(ids, ["OSV-A", "OSV-B", "OSV-C"]);
     }
 }
