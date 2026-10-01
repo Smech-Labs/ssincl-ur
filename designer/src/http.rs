@@ -5395,6 +5395,62 @@ mod tests {
     }
 
     #[test]
+    fn block_resolve_parses_each_instruction_and_attributes_the_token_sub() {
+        use crate::model::BlockKind;
+        use crate::rows::NewBlock;
+        let st = state_with(Some("dev"));
+        let t = seed_proposed_member(&st, "bumps", "foo");
+        let block = || {
+            st.journal()
+                .open_block(&NewBlock {
+                    target_id: Some(t.clone()),
+                    closure_id: None,
+                    kind: BlockKind::DepCycle,
+                    summary: "s".into(),
+                    detail: "d".into(),
+                    attempts_ladder: "[]".into(),
+                    waiting_for_target_id: None,
+                })
+                .unwrap()
+        };
+        let resolve = |b: &BlockId, role: Role, body: Value| {
+            post_as(&st, &format!("/designer/v1/blocks/{b}/resolve"), role, "cur", &body)
+        };
+
+        let b = block();
+        assert_eq!(
+            handle_request(&st, "POST", &format!("/designer/v1/blocks/{b}/resolve"), None, "{}").status,
+            401
+        );
+        assert_eq!(resolve(&b, Role::Viewer, json!({ "instruction": "retry" })).status, 403);
+        for bad in [
+            json!({}),
+            json!({ "instruction": "bogus" }),
+            json!({ "instruction": "try_mutation" }),
+            json!({ "instruction": "abandon" }),
+        ] {
+            let r = resolve(&b, Role::Curator, bad.clone());
+            assert_eq!(r.status, 400, "{bad}: {:?}", r.body);
+        }
+        let r = resolve(&b, Role::Curator, json!({ "instruction": "retry", "actor": "spoofed" }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["resolution"], "retry");
+        assert_eq!(r.body["resolved_by"], "cur");
+        assert_eq!(r.body["target_snapshot"]["id"], json!(t.as_str()));
+
+        let b = block();
+        let r = resolve(&b, Role::Curator, json!({ "instruction": "try_mutation", "mutation": "m1" }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["resolution"], "try_mutation: m1");
+
+        let b = block();
+        let r = resolve(&b, Role::Curator, json!({ "instruction": "abandon", "reason": "dead" }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["resolved_by"], "cur");
+        assert_eq!(r.body["target_snapshot"]["state"], "abandoned");
+    }
+
+    #[test]
     fn candidate_save_into_an_unowned_closure_is_refused() {
         let st = state_with(Some("dev"));
         seed_proposed_member(&st, "bumps", "foo");
