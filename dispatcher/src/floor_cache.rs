@@ -98,6 +98,7 @@ pub fn ensure_floor(
 
     // Fast path: a prior job already published this floor.
     if meta_path.is_file() && tree.is_dir() {
+        mark_used(&entry);
         return load_floor(tree, &meta_path);
     }
 
@@ -110,6 +111,7 @@ pub fn ensure_floor(
 
     // Built while we waited on the lock?
     if meta_path.is_file() && tree.is_dir() {
+        mark_used(&entry);
         return load_floor(tree, &meta_path);
     }
 
@@ -287,9 +289,18 @@ fn collect_pkg_metas(base: &Path, out: &mut Vec<(String, u64, i64, i64)>) -> Res
     Ok(())
 }
 
+/// Bump the template dir's mtime so [`prune_stale`] ages it by last use,
+/// not by build time.
+fn mark_used(entry: &Path) {
+    if let Ok(f) = File::open(entry) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+}
+
 /// Retention window (seconds) for stale floor templates. Override via
 /// `UR_FLOOR_RETENTION_S`; defaults to 12h, far longer than any
-/// clone, so an in-use template is never a reap candidate.
+/// clone, so a template handed out since the last window is never a reap
+/// candidate.
 fn retention_secs() -> u64 {
     std::env::var("UR_FLOOR_RETENTION_S")
         .ok()
@@ -297,10 +308,10 @@ fn retention_secs() -> u64 {
         .unwrap_or(12 * 3600)
 }
 
-/// Best-effort removal of floor templates other than `keep` that are
-/// older than `retention` seconds. A clone reads a template in seconds
-/// to minutes, far inside the window, so an in-use template is never
-/// reaped.
+/// Best-effort removal of floor templates other than `keep` not handed
+/// out for `retention` seconds. Every hand-out bumps the dir mtime and a
+/// clone finishes in minutes, far inside the window, so an in-use
+/// template is never reaped.
 fn prune_stale(floor_root: &Path, keep: &str, retention: u64) {
     let now = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
         Ok(d) => d.as_secs(),
@@ -719,7 +730,16 @@ mod tests {
         )
         .unwrap();
 
+        let epoch = rustix::fs::Timestamps {
+            last_access: rustix::fs::Timespec { tv_sec: 1, tv_nsec: 0 },
+            last_modification: rustix::fs::Timespec { tv_sec: 1, tv_nsec: 0 },
+        };
+        rustix::fs::utimensat(rustix::fs::CWD, &entry, &epoch, rustix::fs::AtFlags::empty())
+            .unwrap();
+
         let floor = ensure_floor(&cache, &[&buildroot], &install, &|| Ok(())).unwrap();
+        prune_stale(&cache.join("floor"), "other-key", 12 * 3600);
+        assert!(entry.is_dir(), "a template handed out just now must survive a prune");
         assert_eq!(floor.tree, entry.join("tree"));
         assert_eq!(floor.bytes, 4242);
         assert_eq!(floor.pending, vec![(PathBuf::from("usr/include"), 0o555)]);
