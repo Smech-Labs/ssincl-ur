@@ -1597,6 +1597,45 @@ impl Journal {
         Ok(())
     }
 
+    /// Attach a fetched upstream recipe to a recipe-less target in one
+    /// transaction: repoint it, record the pin attestation, resolve its open
+    /// block. Refuses when another attach got there first.
+    pub fn attach_upstream_recipe(
+        &self,
+        id: &TargetId,
+        recipe_path: &str,
+        upstream: &str,
+        attestation: Option<&SourceAttestationRow>,
+        resolved_by: &str,
+        resolution: &str,
+    ) -> Result<Option<BlockId>, Error> {
+        let now = now_rfc3339();
+        let tx = self.write_tx()?;
+        let updated = tx.execute(
+            "UPDATE targets SET recipe_path = ?1, upstream = ?2, updated_at = ?3 \
+             WHERE id = ?4 AND recipe_path IS NULL",
+            params![recipe_path, upstream, &now, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "target.recipe_path",
+                reason: format!("target {} is missing or already has a recipe_path", id.as_str()),
+            });
+        }
+        if let Some(a) = attestation {
+            self.record_source_attestation(a)?;
+        }
+        let open_block = match self.get_target(id)?.and_then(|t| t.blocked_on) {
+            Some(bid) => self.get_block(&bid)?.filter(|b| b.state == BlockState::Open),
+            None => None,
+        };
+        if let Some(b) = &open_block {
+            self.resolve_block_in(&tx, &b.id, resolved_by, resolution, &now)?;
+        }
+        tx.commit()?;
+        Ok(open_block.map(|b| b.id))
+    }
+
     /// The attestation recorded for a source pin, if any. Keyed by the
     /// bytes so the later manifest-propagation step can look it up by a
     /// recipe's `[[source]].sha256`.

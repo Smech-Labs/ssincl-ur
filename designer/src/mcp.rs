@@ -2517,48 +2517,29 @@ pub(crate) fn seed_attach_upstream_as(
     .map_err(|e| format!("fetch+write: {e}"))?;
 
     let recipe_path_str = outcome.candidate_dir.display().to_string();
-    let now = crate::journal::now_rfc3339();
-    ctx.journal
-        .conn()
-        .execute(
-            "UPDATE targets SET recipe_path = ?1, upstream = ?2, updated_at = ?3 WHERE id = ?4",
-            rusqlite::params![&recipe_path_str, &upstream_url, &now, &target_id],
+    // The build path never re-checks the pin-time signature; the journal is the durable record.
+    let attestation = outcome.attestation.as_ref().map(|att| crate::rows::SourceAttestationRow {
+        sha256: att.sha256.clone(),
+        source_name: att.source_name.clone(),
+        verified_by: att.verified_by.clone(),
+        key_fpr: att.key_fpr.clone(),
+        sig_created: att.sig_created.clone(),
+        target_id: Some(target_id_str.clone()),
+    });
+    let resolved_block_id = ctx
+        .journal
+        .attach_upstream_recipe(
+            &target_id,
+            &recipe_path_str,
+            &upstream_url,
+            attestation.as_ref(),
+            decided_by,
+            "upstream URL attached via seed_attach_upstream",
         )
-        .map_err(|e| format!("update target: {e}"))?;
-
-    // Record the pin-time signature attestation (GPG mode only). The
-    // build path never re-checks it; the journal is the durable record.
-    if let Some(att) = &outcome.attestation {
-        ctx.journal
-            .record_source_attestation(&crate::rows::SourceAttestationRow {
-                sha256: att.sha256.clone(),
-                source_name: att.source_name.clone(),
-                verified_by: att.verified_by.clone(),
-                key_fpr: att.key_fpr.clone(),
-                sig_created: att.sig_created.clone(),
-                target_id: Some(target_id_str.clone()),
-            })
-            .map_err(|e| format!("record attestation: {e}"))?;
-    }
-
-    // Resolve any open block on this target -- typically the
-    // UpstreamUrlMissing one opened by surface_missing_recipe_path.
-    // resolve_block returns the target to Building.
-    let mut resolved_block_id: Option<crate::id::BlockId> = None;
-    if let Some(bid) = target.blocked_on.as_ref() {
-        if let Ok(Some(block)) = ctx.journal.get_block(bid) {
-            if matches!(block.state, crate::model::BlockState::Open) {
-                ctx.journal
-                    .resolve_block(
-                        bid,
-                        decided_by,
-                        "upstream URL attached via seed_attach_upstream",
-                    )
-                    .map_err(|e| format!("resolve_block: {e}"))?;
-                resolved_block_id = Some(bid.clone());
-            }
-        }
-    }
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(&outcome.candidate_dir);
+            format!("attach: {e}")
+        })?;
 
     let woken = wake_designer_if_configured(ctx);
     Ok(json!({
@@ -5012,6 +4993,60 @@ mod tests {
         let block = j.get_block(&block_id).unwrap().unwrap();
         assert_eq!(block.state, crate::model::BlockState::Resolved);
         assert_eq!(block.resolved_by.as_deref(), Some("auke"));
+    }
+
+    #[test]
+    fn seed_attach_upstream_rolls_back_when_the_block_cannot_be_resolved() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let (tarball_url, _) = synthetic_tarball(tmp.path(), "tar-1.35");
+        let (target_id, block_id) = seed_target_blocked_on_upstream(&j, "tar");
+        j.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER boom BEFORE UPDATE ON blocks \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END",
+            )
+            .unwrap();
+
+        let ctx = ctx_with_data_dirs(&j, dirs.clone());
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    target_id.as_str(),
+            "upstream_url": tarball_url,
+            "decided_by":   "auke",
+            "license_hint": "GPL-3.0-or-later",
+            "verify":       "none",
+        }));
+        assert!(tool_text(&v).contains("boom"), "{v}");
+        assert!(j.get_target(&target_id).unwrap().unwrap().recipe_path.is_none());
+        assert_eq!(
+            j.get_block(&block_id).unwrap().unwrap().state,
+            crate::model::BlockState::Open
+        );
+        let left = std::fs::read_dir(dirs.candidates.join("tar")).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(left, 0);
+
+        j.conn().execute_batch("DROP TRIGGER temp.boom").unwrap();
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    target_id.as_str(),
+            "upstream_url": tarball_url,
+            "decided_by":   "auke",
+            "license_hint": "GPL-3.0-or-later",
+            "verify":       "none",
+        }));
+        assert_eq!(v["result"]["isError"], false, "{v}");
+    }
+
+    #[test]
+    fn a_second_attach_does_not_overwrite_the_first() {
+        let j = fresh();
+        let (target_id, _) = seed_target_blocked_on_upstream(&j, "tar");
+        j.attach_upstream_recipe(&target_id, "/first", "u1", None, "a", "r").unwrap();
+        assert!(j.attach_upstream_recipe(&target_id, "/second", "u2", None, "b", "r").is_err());
+        let t = j.get_target(&target_id).unwrap().unwrap();
+        assert_eq!(t.recipe_path.as_deref(), Some("/first"));
+        assert_eq!(t.upstream, "u1");
     }
 
     #[test]
