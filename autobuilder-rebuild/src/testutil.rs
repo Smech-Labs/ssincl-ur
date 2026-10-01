@@ -39,16 +39,3 @@ pub(crate) fn manifest(
         },
     }
 }
-
-pub(crate) fn soname_manifest(provides: &[&str], requires: &[&str]) -> Manifest {
-    manifest(
-        provides
-            .iter()
-            .map(|s| (Capability::soname(*s), ProvideAttrs::default()))
-            .collect(),
-        requires
-            .iter()
-            .map(|s| (Capability::soname(*s), String::new()))
-            .collect(),
-    )
-}

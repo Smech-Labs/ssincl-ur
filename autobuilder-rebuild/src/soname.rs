@@ -1,13 +1,3 @@
-use pkg_format::Manifest;
-
-str_newtype! {
-    /// A shared-library soname as it appears in `Deps::provides` /
-    /// `Deps::requires` keys. The wire form is just a string
-    /// (`"libfoo.so.1"`); this newtype prevents accidental mixing
-    /// with package names or arbitrary dep keys.
-    Soname,
-}
-
 /// Classifier: is this dep-key shaped like an ELF soname?
 ///
 /// Matches strings of the form `<base>.so.<digits>(.<digits>)*`,
@@ -24,7 +14,7 @@ str_newtype! {
 /// stays focused on the conventional ELF case. Extensions (e.g.
 /// Mach-O `lib...dylib`, Windows `.dll`) would land as separate
 /// classifiers if the Ur Project ever needed them; not in MVP scope.
-pub fn is_soname(key: &str) -> bool {
+pub(crate) fn is_soname(key: &str) -> bool {
     if key.is_empty() || key.contains('/') {
         return false;
     }
@@ -44,58 +34,9 @@ pub fn is_soname(key: &str) -> bool {
     parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Output is sorted for determinism.
-pub fn classify_provides(m: &Manifest) -> Vec<Soname> {
-    let mut out: Vec<Soname> = m
-        .deps
-        .provides
-        .keys()
-        .filter(|k| k.namespace.as_str() == "soname" && is_soname(&k.name))
-        .map(|k| Soname(k.name.clone()))
-        .collect();
-    out.sort();
-    out
-}
-
-/// Output is sorted for determinism.
-pub fn classify_requires(m: &Manifest) -> Vec<Soname> {
-    let mut out: Vec<Soname> = m
-        .deps
-        .requires
-        .keys()
-        .filter(|k| k.namespace.as_str() == "soname" && is_soname(&k.name))
-        .map(|k| Soname(k.name.clone()))
-        .collect();
-    out.sort();
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::soname_manifest;
-
-    #[test]
-    fn classify_provides_extracts_sonames_sorted() {
-        let m = soname_manifest(&["libB.so.2", "libA.so.1", "glibc/bin"], &[]);
-        let got = classify_provides(&m);
-        let names: Vec<&str> = got.iter().map(|s| s.as_str()).collect();
-        assert_eq!(names, vec!["libA.so.1", "libB.so.2"]);
-    }
-
-    #[test]
-    fn classify_requires_extracts_sonames_sorted() {
-        let m = soname_manifest(&[], &["libZ.so.1", "libA.so.5", "glibc/bin"]);
-        let got = classify_requires(&m);
-        let names: Vec<&str> = got.iter().map(|s| s.as_str()).collect();
-        assert_eq!(names, vec!["libA.so.5", "libZ.so.1"]);
-    }
-
-    #[test]
-    fn soname_accessor_returns_original_string() {
-        let s = Soname::from("libfoo.so.7");
-        assert_eq!(s.as_str(), "libfoo.so.7");
-    }
 
     #[test]
     fn classifier_accepts_canonical_sonames() {

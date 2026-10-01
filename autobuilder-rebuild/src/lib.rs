@@ -63,5 +63,4 @@ pub use filter::{AbiSymbolsFilter, FilterCtx, NoopFilter};
 pub use index::{AffectedConsumers, ReverseDepIndex, affected_consumers};
 pub use jobs::{JobId, RebuildJob, rebuild_jobs};
 pub use propagate::propagate;
-pub use soname::{Soname, classify_provides, classify_requires};
 pub use types::{PackageName, RecipeName};
