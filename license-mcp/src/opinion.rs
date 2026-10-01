@@ -411,7 +411,7 @@ mod tests {
         assert!(r.starts_with("`UBDL-1.0` in `GPL-2.0-or-later OR UBDL-1.0`: "), "{r}");
         assert!(spdx_refusal("UBDL-exception").is_some(), "a bare exception is not a license");
         let items = collect_items(&scan(), &mut HashSet::new());
-        let p = retry_prompt(&items[1..], &[r.clone()]);
+        let p = retry_prompt(&items[1..], std::slice::from_ref(&r));
         assert!(p.contains(&format!("item 1 was refused: {r}\n")), "{p}");
         assert!(p.contains("=== item 1 ===\nfiles: 1 (p/w.c)\n"), "{p}");
     }

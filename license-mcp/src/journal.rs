@@ -212,7 +212,7 @@ impl Journal {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(raw.and_then(|s| PatternStatus::from_str(&s)))
+        Ok(raw.and_then(|s| PatternStatus::parse(&s)))
     }
 
     /// List patterns in a given status, ordered by `created_at`
@@ -1434,7 +1434,7 @@ pub(crate) fn now_rfc3339(conn: &Connection) -> Result<String, Error> {
 
 fn row_to_pattern(row: &rusqlite::Row<'_>) -> rusqlite::Result<Pattern> {
     let status_str: String = row.get(3)?;
-    let status = PatternStatus::from_str(&status_str).ok_or_else(|| {
+    let status = PatternStatus::parse(&status_str).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
             3,
             rusqlite::types::Type::Text,
@@ -1521,7 +1521,7 @@ fn row_to_translation(row: &rusqlite::Row<'_>) -> rusqlite::Result<TranslationEn
 fn row_to_pattern_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<PatternEvent> {
     let from_status_str: Option<String> = row.get(3)?;
     let from_status = match from_status_str {
-        Some(s) => Some(PatternStatus::from_str(&s).ok_or_else(|| {
+        Some(s) => Some(PatternStatus::parse(&s).ok_or_else(|| {
             rusqlite::Error::FromSqlConversionFailure(
                 3,
                 rusqlite::types::Type::Text,
@@ -1534,7 +1534,7 @@ fn row_to_pattern_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<PatternEven
         None => None,
     };
     let to_status_str: String = row.get(4)?;
-    let to_status = PatternStatus::from_str(&to_status_str).ok_or_else(|| {
+    let to_status = PatternStatus::parse(&to_status_str).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
             4,
             rusqlite::types::Type::Text,
@@ -1559,7 +1559,8 @@ fn row_to_pattern_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<PatternEven
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store_match::{HIGH_CONFIDENCE, StoreMatchOutcome, match_store};
+    use crate::store_match::{HIGH_CONFIDENCE, StoreMatchOutcome};
+    use autobuilder_license::match_text;
 
     fn fresh() -> Journal {
         Journal::open_in_memory().unwrap()
@@ -2008,7 +2009,7 @@ See the accompanying LICENSE file for the full text.
         // the inserted pattern's id. Cross-check via the
         // by_template_name map that pattern_id maps back to
         // ("MIT", id).
-        match match_store(SAMPLE_HEADER.as_bytes(), &snapshot.store) {
+        match match_text(&snapshot.store, SAMPLE_HEADER.as_bytes()) {
             StoreMatchOutcome::Found {
                 spdx: template_name,
                 score,

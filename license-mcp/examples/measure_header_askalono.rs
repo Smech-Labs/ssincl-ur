@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !probe.is_empty() {
         for f in probe {
             let bytes = std::fs::read(&f)?;
-            println!("{f}: {:?}", license_mcp::match_store(&bytes, &store));
+            println!("{f}: {:?}", autobuilder_license::match_text(&store, &bytes));
             if let Some(p) = autobuilder_license::PreparedText::from_bytes(&bytes) {
                 println!("   top: {:?}", autobuilder_license::rank_prepared(&store, &p, 3));
             }
@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             total += files;
             n += 1;
             let t = std::time::Instant::now();
-            let outcome = license_mcp::match_store(snippet.as_bytes(), &store);
+            let outcome = autobuilder_license::match_text(&store, snippet.as_bytes());
             spent += t.elapsed();
             match outcome {
                 StoreMatchOutcome::Found { spdx, score } => {

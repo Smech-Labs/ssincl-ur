@@ -656,7 +656,7 @@ fn tool_unknown_group_list(journal: &Journal, args: &Value) -> Result<Value, Str
 fn tool_pattern_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     let status_str = opt_arg_string(args, "status");
     let patterns: Vec<Pattern> = if let Some(s) = status_str.as_deref() {
-        let status = PatternStatus::from_str(s).ok_or_else(|| {
+        let status = PatternStatus::parse(s).ok_or_else(|| {
             format!("unknown status {s:?}; expected one of: candidate, proposed, curated, retired")
         })?;
         journal

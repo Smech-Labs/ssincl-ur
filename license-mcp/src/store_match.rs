@@ -28,21 +28,10 @@ pub use autobuilder_license::{
     Store as TemplateStore, builtin_store, ranking_store,
 };
 
-/// Match `bytes` (a single file's contents) against `store` and classify
-/// the score. Tier-2 and tier-3 share this; the caller picks the store.
-///
-/// Thin wrapper over [`autobuilder_license::match_text`] with license-mcp's
-/// historical `(bytes, store)` argument order. Returns
-/// [`StoreMatchOutcome::None`] when the store is empty, the bytes are not
-/// valid UTF-8, or the best score is below [`LOW_CONFIDENCE`].
-pub fn match_store(bytes: &[u8], store: &TemplateStore) -> StoreMatchOutcome {
-    autobuilder_license::match_text(store, bytes)
-}
-
-/// Like [`match_store`] but over a [`PreparedText`] tokenized once for
-/// the whole per-file ladder, so tiers 2 and 3 (and the containment
-/// scan) reuse a single tokenization instead of re-tokenizing the same
-/// bytes per tier. Verdict-identical to [`match_store`].
+/// Match a file against `store` and classify the score, over a
+/// [`PreparedText`] tokenized once for the whole per-file ladder, so
+/// tiers 2 and 3 (and the containment scan) share one tokenization.
+/// Tier-2 and tier-3 share this; the caller picks the store.
 pub fn match_store_prepared(prepared: &PreparedText, store: &TemplateStore) -> StoreMatchOutcome {
     autobuilder_license::match_prepared(store, prepared)
 }
@@ -50,6 +39,7 @@ pub fn match_store_prepared(prepared: &PreparedText, store: &TemplateStore) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use autobuilder_license::match_text;
 
     /// The real MIT SPDX template, embedded inline as a controlled
     /// single-template fixture.
@@ -119,9 +109,9 @@ keep both pieces. If it works, you owe pizza. That is the deal.
     fn empty_store_returns_none_regardless_of_input() {
         let store = TemplateStore::empty();
         assert!(store.is_empty());
-        assert_eq!(match_store(b"", &store), StoreMatchOutcome::None);
+        assert_eq!(match_text(&store, b""), StoreMatchOutcome::None);
         assert_eq!(
-            match_store(MIT_REAL_INSTANCE.as_bytes(), &store),
+            match_text(&store, MIT_REAL_INSTANCE.as_bytes()),
             StoreMatchOutcome::None
         );
     }
@@ -149,7 +139,7 @@ keep both pieces. If it works, you owe pizza. That is the deal.
     #[test]
     fn real_mit_instance_matches_template_at_high_confidence() {
         let store = mit_only_store();
-        match match_store(MIT_REAL_INSTANCE.as_bytes(), &store) {
+        match match_text(&store, MIT_REAL_INSTANCE.as_bytes()) {
             StoreMatchOutcome::Found { spdx, score } => {
                 assert_eq!(spdx, "MIT");
                 assert!(
@@ -164,7 +154,7 @@ keep both pieces. If it works, you owe pizza. That is the deal.
     #[test]
     fn identical_input_and_template_scores_at_or_near_one() {
         let store = mit_only_store();
-        match match_store(MIT_TEMPLATE.as_bytes(), &store) {
+        match match_text(&store, MIT_TEMPLATE.as_bytes()) {
             StoreMatchOutcome::Found { spdx, score } => {
                 assert_eq!(spdx, "MIT");
                 assert!(score >= 0.99, "self-match scored {score}");
@@ -176,7 +166,7 @@ keep both pieces. If it works, you owe pizza. That is the deal.
     #[test]
     fn unrelated_prose_does_not_match_mit_template() {
         let store = mit_only_store();
-        match match_store(SYNTHETIC_PROSE.as_bytes(), &store) {
+        match match_text(&store, SYNTHETIC_PROSE.as_bytes()) {
             StoreMatchOutcome::None => {}
             other => panic!("synthetic prose unexpectedly matched: {other:?}"),
         }
@@ -186,17 +176,17 @@ keep both pieces. If it works, you owe pizza. That is the deal.
     fn random_short_text_does_not_match() {
         let store = mit_only_store();
         assert_eq!(
-            match_store(b"int main(void) { return 0; }", &store),
+            match_text(&store, b"int main(void) { return 0; }"),
             StoreMatchOutcome::None
         );
-        assert_eq!(match_store(b"hello, world", &store), StoreMatchOutcome::None);
+        assert_eq!(match_text(&store, b"hello, world"), StoreMatchOutcome::None);
     }
 
     #[test]
     fn empty_and_whitespace_input_returns_none() {
         let store = mit_only_store();
-        assert_eq!(match_store(b"", &store), StoreMatchOutcome::None);
-        assert_eq!(match_store(b"   \n\t\n  \n", &store), StoreMatchOutcome::None);
+        assert_eq!(match_text(&store, b""), StoreMatchOutcome::None);
+        assert_eq!(match_text(&store, b"   \n\t\n  \n"), StoreMatchOutcome::None);
     }
 
     #[test]
@@ -206,7 +196,7 @@ keep both pieces. If it works, you owe pizza. That is the deal.
         let mid = bytes.len() / 2;
         bytes[mid] = 0xff;
         bytes.insert(mid, 0xfe);
-        assert_eq!(match_store(&bytes, &store), StoreMatchOutcome::None);
+        assert_eq!(match_text(&store, &bytes), StoreMatchOutcome::None);
     }
 
     #[test]
@@ -214,7 +204,7 @@ keep both pieces. If it works, you owe pizza. That is the deal.
         let mut store = TemplateStore::empty();
         store.add("MIT", MIT_TEMPLATE);
         store.add("Synthetic", SYNTHETIC_PROSE);
-        match match_store(MIT_REAL_INSTANCE.as_bytes(), &store) {
+        match match_text(&store, MIT_REAL_INSTANCE.as_bytes()) {
             StoreMatchOutcome::Found { spdx, .. } => assert_eq!(spdx, "MIT"),
             other => panic!("expected Found(MIT), got {other:?}"),
         }
@@ -239,21 +229,12 @@ keep both pieces. If it works, you owe pizza. That is the deal.
     #[test]
     fn builtin_store_matches_a_real_world_mit_file() {
         let store = builtin_store();
-        match match_store(MIT_REAL_INSTANCE.as_bytes(), &store) {
+        match match_text(&store, MIT_REAL_INSTANCE.as_bytes()) {
             StoreMatchOutcome::Found { spdx, score } => {
                 assert_eq!(spdx, "MIT");
                 assert!(score >= HIGH_CONFIDENCE, "score {score} below high-confidence");
             }
             other => panic!("expected high-confidence MIT, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn adapter_flips_argument_order_of_match_text() {
-        let store = builtin_store();
-        assert_eq!(
-            match_store(MIT_REAL_INSTANCE.as_bytes(), &store),
-            autobuilder_license::match_text(&store, MIT_REAL_INSTANCE.as_bytes())
-        );
     }
 }

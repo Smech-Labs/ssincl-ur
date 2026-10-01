@@ -1205,7 +1205,7 @@ fn corpus_stats(state: &ApiState) -> HttpResponse {
 }
 
 fn patterns_list(state: &ApiState, status: Option<&str>) -> HttpResponse {
-    let status = match status.map(|s| (s, PatternStatus::from_str(s))) {
+    let status = match status.map(|s| (s, PatternStatus::parse(s))) {
         None => None,
         Some((_, Some(st))) => Some(st),
         Some((s, None)) => {
