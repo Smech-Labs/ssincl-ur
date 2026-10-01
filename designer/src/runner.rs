@@ -1388,27 +1388,13 @@ impl Runner {
                 eprintln!("designer: failed to record build_metric for {}: {e}", target.name);
             }
         }
+        // A decision may have landed on this target while the build was
+        // in flight (approve promotes it, abandon kills it). A finishing
+        // build must not clobber it back to Proposed, Blocked or Pending.
+        if self.decided_while_building(&target)? {
+            return Ok(Step::Idle);
+        }
         if verdict == AttemptVerdict::Pass {
-            // A decision may have landed on this target while the build
-            // was in flight: an approve promotes it (promote.rs), an
-            // abandon kills it. Re-read state before filing -- a build
-            // that finishes just after an operator approves must NOT
-            // clobber the now-terminal target back to Proposed, which
-            // is what made the converger re-file the same N-V-R forever.
-            if let Some(t) = self.journal.get_target(&target.id)? {
-                if matches!(
-                    t.state,
-                    TargetState::Promoted | TargetState::Abandoned | TargetState::Accepted
-                ) {
-                    eprintln!(
-                        "designer: build of {} finished after the target reached {}; \
-                         leaving it terminal (no proposal filed)",
-                        target.name,
-                        t.state.as_str(),
-                    );
-                    return Ok(Step::Idle);
-                }
-            }
             // Dedup: an identical rebuild (same recipe path AND same
             // content digest) must not stack a second pending proposal
             // on the first. The target is already Proposed; hand the
@@ -1540,6 +1526,27 @@ impl Runner {
         }
     }
 
+    /// True when the target reached Promoted, Abandoned or Accepted while
+    /// its build was in flight; logs that the result is left unfiled.
+    fn decided_while_building(&self, target: &Target) -> Result<bool, Error> {
+        let Some(t) = self.journal.get_target(&target.id)? else {
+            return Ok(false);
+        };
+        if !matches!(
+            t.state,
+            TargetState::Promoted | TargetState::Abandoned | TargetState::Accepted
+        ) {
+            return Ok(false);
+        }
+        eprintln!(
+            "designer: build of {} finished after the target reached {}; \
+             leaving it terminal (nothing filed)",
+            target.name,
+            t.state.as_str(),
+        );
+        Ok(true)
+    }
+
     /// Mark the attempt errored and open a NovelFailure block when
     /// the dispatcher itself fails (submit, list, or wait) before a
     /// terminal verdict -- so the operator can investigate without
@@ -1556,6 +1563,9 @@ impl Runner {
             Some(&format!("{e}")),
             None,
         );
+        if self.decided_while_building(target)? {
+            return Ok(Step::Idle);
+        }
         let block_id = self.journal.open_block(&NewBlock {
             target_id: Some(target.id.clone()),
             closure_id: None,
@@ -4065,6 +4075,33 @@ recipe_path = "/abs/rust-serde"
                 .is_empty(),
             "no moot proposal filed for a promoted target"
         );
+    }
+
+    #[test]
+    fn failed_or_errored_build_of_an_abandoned_target_files_nothing() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![]);
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
+        runner
+            .journal
+            .advance_target_state(&target.id, TargetState::Abandoned)
+            .unwrap();
+        let (inflight, mut outcome) =
+            passing_inflight(&runner, &target, "/abs/path/to/m4-recipe", "01RUN0000000000000000000B");
+        outcome.verdict = AttemptVerdict::FailCompile;
+        let attempt_id = inflight.attempt_id.clone();
+        assert_eq!(runner.finalize_attempt(inflight, outcome).unwrap(), Step::Idle);
+        let step = runner
+            .record_dispatch_error(&target, &attempt_id, Error::NotImplemented("gone"))
+            .unwrap();
+        assert_eq!(step, Step::Idle);
+        let after = runner.journal.get_target(&target.id).unwrap().unwrap();
+        assert_eq!(after.state, TargetState::Abandoned);
+        assert!(runner.journal.list_blocks_by_state(crate::model::BlockState::Open).unwrap().is_empty());
     }
 
     #[test]
