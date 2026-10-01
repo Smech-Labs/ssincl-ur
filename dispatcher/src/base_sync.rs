@@ -66,6 +66,13 @@ fn is_skip_class(key: &str) -> bool {
     subpkg_class(key).is_some_and(|c| SKIP_SUBPKG_CLASSES.contains(&c))
 }
 
+/// A signed key is still peer-chosen: it is joined onto the view root, so
+/// only plain relative components may reach the filesystem.
+fn is_plain_key(key: &str) -> bool {
+    !key.contains('\0')
+        && Path::new(key).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 /// Self-describing marker written at each view's root after a successful
 /// sync+validate: what upstream this federated base came from, at which
 /// signed version, when. Its presence+matching `timestamp_version` is what
@@ -270,6 +277,11 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
         });
     }
     for key in &keys {
+        if !is_plain_key(key) {
+            return Err(Error::BaseSync {
+                message: format!("{}: refusing target key {key:?}: not a plain relative path", s.name),
+            });
+        }
         // A build base only needs build-relevant subpackages. Skip the
         // debuginfo/doc/translation classes entirely -- neither the
         // pkg-meta nor its (often multi-GB) payload is mirrored, so
@@ -620,6 +632,20 @@ mod tests {
         }
         // A key with no class segment is not skipped (nothing to match).
         assert!(!is_skip_class("pkgs/foo"));
+    }
+
+    #[test]
+    fn is_plain_key_refuses_traversal_and_absolute_keys() {
+        for bad in [
+            "pkgs/../x/pkg-meta",
+            "pkgs/../../../home/x/pkg-meta",
+            "/pkgs/foo/pkg-meta",
+            "pkgs/foo\0/pkg-meta",
+        ] {
+            assert!(!is_plain_key(bad), "{bad}");
+        }
+        assert!(is_plain_key("pkgs/m4/bin/1.0/1/x86_64/pkg-meta"));
+        assert!(is_plain_key("pkgs/gettext/lang/en\\x40boldquot/1.0/1/noarch/pkg-meta"));
     }
 
     #[test]
