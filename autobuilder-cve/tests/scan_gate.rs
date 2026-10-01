@@ -1015,7 +1015,7 @@ fn upgrading_a_v1_journal_keeps_groups_and_backfills_counts() {
 }
 
 #[test]
-fn a_journal_from_a_newer_binary_opens_without_migrating() {
+fn a_journal_from_a_newer_binary_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal.sqlite");
     drop(open_or_init(&path).unwrap());
@@ -1026,9 +1026,12 @@ fn a_journal_from_a_newer_binary_opens_without_migrating() {
             [],
         )
         .unwrap();
-    let conn = open_or_init(&path).unwrap();
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(n, 7);
+    match open_or_init(&path) {
+        Err(autobuilder_cve::Error::SchemaTooNew { found: 999, supported, .. }) => {
+            assert_eq!(supported, autobuilder_cve::SCHEMA_VERSION);
+        }
+        other => panic!("expected SchemaTooNew, got {:?}", other.map(|_| ())),
+    }
 }
 
 #[test]

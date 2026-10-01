@@ -69,6 +69,9 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
         .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |r| {
             r.get(0)
         })?;
+    if applied > SCHEMA_VERSION {
+        return Err(Error::SchemaTooNew { what: "CVE journal", found: applied, supported: SCHEMA_VERSION });
+    }
     for (ver, sql) in MIGRATIONS {
         if *ver > applied {
             tx.execute_batch(sql)?;
