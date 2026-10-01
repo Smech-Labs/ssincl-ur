@@ -477,7 +477,8 @@ pub fn recipe_body_hash(recipe_dir: &Path) -> Result<String, Error> {
             hasher.update(b"\0patch\0");
             hasher.update(name.as_bytes());
             hasher.update(b"\0");
-            hasher.update(fs::read(&f).unwrap_or_default());
+            let blob = fs::read(&f).map_err(|source| Error::Read { path: f.clone(), source })?;
+            hasher.update(blob);
         }
     }
     Ok(format!("{:x}", hasher.finalize()))
@@ -1530,6 +1531,22 @@ needed = [
         std::fs::write(a.path().join("patches/0001-x.patch"), "different\n").unwrap();
         let edited = recipe_body_hash(a.path()).unwrap();
         assert_ne!(with_patch, edited);
+    }
+
+    #[test]
+    fn body_hash_surfaces_an_unreadable_patch() {
+        use std::os::unix::fs::PermissionsExt;
+        let a = tempdir().unwrap();
+        std::fs::write(a.path().join("recipe.toml"), RHASH).unwrap();
+        std::fs::create_dir(a.path().join("patches")).unwrap();
+        let patch = a.path().join("patches/0001-x.patch");
+        std::fs::write(&patch, "hunk\n").unwrap();
+        std::fs::set_permissions(&patch, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&patch).is_ok() {
+            return;
+        }
+        let err = recipe_body_hash(a.path()).unwrap_err();
+        assert!(matches!(err, Error::Read { ref path, .. } if path == &patch), "{err:?}");
     }
 
     #[test]
