@@ -50,6 +50,10 @@ impl Watch {
     pub fn any(&self) -> bool {
         self.upstream || self.cve || self.bump || self.malware
     }
+
+    pub fn all(&self) -> bool {
+        self.upstream && self.cve && self.bump && self.malware
+    }
 }
 
 /// One in-flight job, joined to the stage repo its run targets. The daemon

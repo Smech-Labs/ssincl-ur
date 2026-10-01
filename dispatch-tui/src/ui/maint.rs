@@ -139,7 +139,7 @@ impl Maint {
             Key::Char('x') => self.stage(Action::Delete),
             Key::Char('c') => self.stage(Action::Cancel),
             Key::Char('w') => {
-                let on = self.rows.get(self.cursor).is_some_and(|r| r.watch.any());
+                let on = self.rows.get(self.cursor).is_some_and(|r| r.watch.all());
                 self.stage(if on { Action::Quiesce } else { Action::Resume });
             }
             _ => {}

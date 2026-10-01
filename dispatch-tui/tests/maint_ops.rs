@@ -397,3 +397,36 @@ mod health {
         }
     }
 }
+
+fn watched(name: &str, flags: [bool; 4]) -> String {
+    repo(name, None, false, None).replace(
+        r#""watch":{"upstream":false,"cve":false,"bump":false,"malware":false}"#,
+        &format!(
+            r#""watch":{{"upstream":{},"cve":{},"bump":{},"malware":{}}}"#,
+            flags[0], flags[1], flags[2], flags[3]
+        ),
+    )
+}
+
+#[test]
+fn a_partially_watched_repo_can_be_resumed_and_quiesced() {
+    let all = states(&[watched("A", [true, false, false, false])], &[]);
+    for (action, on) in [(Action::Resume, true), (Action::Quiesce, false)] {
+        let p = maint::plan(&all, "A", action).unwrap();
+        let patch = p.patch.expect("a watch patch");
+        assert_eq!(
+            [patch.watch_upstream, patch.watch_cve, patch.watch_bump, patch.watch_malware],
+            [Some(on); 4]
+        );
+    }
+}
+
+#[test]
+fn resuming_a_fully_watched_repo_is_refused() {
+    let all = states(&[watched("A", [true; 4])], &[]);
+    let e = maint::plan(&all, "A", Action::Resume).unwrap_err();
+    assert!(e.to_string().contains("already on"), "{e}");
+    assert!(maint::plan(&all, "A", Action::Quiesce).is_ok());
+    let quiet = states(&[watched("A", [false; 4])], &[]);
+    assert!(maint::plan(&quiet, "A", Action::Resume).is_ok());
+}

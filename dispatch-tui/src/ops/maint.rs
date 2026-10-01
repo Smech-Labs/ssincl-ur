@@ -395,7 +395,7 @@ pub fn plan(all: &[RepoState], repo: &str, action: Action) -> Result<Plan, Error
         }
         Action::Quiesce | Action::Resume => {
             let on = action == Action::Resume;
-            if t.watch.any() == on && (on || !t.watch.any()) {
+            if (on && t.watch.all()) || (!on && !t.watch.any()) {
                 return Err(Error::refused(format!(
                     "{repo}'s watch flags are already {}.",
                     if on { "on" } else { "off" }
