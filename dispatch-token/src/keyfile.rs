@@ -56,6 +56,14 @@ fn first_existing(dir: &Path, names: &[&str]) -> Result<Option<String>, String> 
                 if t.is_empty() {
                     return Err(format!("{} is empty", path.display()));
                 }
+                // Loud, so an accidentally deleted primary never quietly trusts a dev key.
+                if *name != names[0] {
+                    eprintln!(
+                        "warning: {} not found; using legacy key {}",
+                        dir.join(names[0]).display(),
+                        path.display()
+                    );
+                }
                 return Ok(Some(t.to_string()));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

@@ -174,7 +174,7 @@ fn serve_with_a_malformed_verification_key_refuses_to_start() {
     let tmp = tempfile::tempdir().unwrap();
     let layout = deploy_env::Layout::under(tmp.path());
     std::fs::create_dir_all(layout.keys()).unwrap();
-    std::fs::write(layout.key_file("auth-dev.pub.hex"), "not-hex").unwrap();
+    std::fs::write(layout.key_file("auth.pub.hex"), "not-hex").unwrap();
     let (code, err) = serve_under(tmp.path());
     assert_eq!(code, Some(1), "{err}");
     assert!(err.starts_with("upstream-resolver-api serve: "), "{err}");
