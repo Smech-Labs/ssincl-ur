@@ -130,8 +130,12 @@ impl SourceDiffCache {
         // Defensive: post-new() the dir should not exist, but a prior
         // failed materialize could have left a half-unpacked tree.
         let _ = std::fs::remove_dir_all(&dir);
-        autobuilder_core::unpack(&old_tar, &pair.old)?;
-        autobuilder_core::unpack(&new_tar, &pair.new)?;
+        let unpacked = autobuilder_core::unpack(&old_tar, &pair.old)
+            .and_then(|_| autobuilder_core::unpack(&new_tar, &pair.new));
+        if let Err(e) = unpacked {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e.into());
+        }
         lru.order.push(key);
         self.evict(lru);
         Ok(pair)
@@ -286,7 +290,9 @@ fn line_delta(old: &[u8], new: &[u8]) -> (u64, u64, bool) {
     let (Some(ot), Some(nt)) = (as_text(old), as_text(new)) else {
         return (0, 0, true);
     };
-    let diff = TextDiff::from_lines(ot, nt);
+    let diff = TextDiff::configure()
+        .timeout(FILE_DIFF_TIMEOUT)
+        .diff_lines(ot, nt);
     let mut added = 0;
     let mut removed = 0;
     for change in diff.iter_all_changes() {
@@ -452,7 +458,10 @@ fn detect_renames(
                 continue;
             }
             let Some(at) = at else { continue };
-            let ratio = TextDiff::from_lines(rt, at.as_str()).ratio();
+            let ratio = TextDiff::configure()
+                .timeout(FILE_DIFF_TIMEOUT)
+                .diff_lines(rt, at.as_str())
+                .ratio();
             if ratio >= RENAME_THRESHOLD && best.is_none_or(|(_, br)| ratio > br) {
                 best = Some((i, ratio));
             }
@@ -887,6 +896,29 @@ mod tests {
         assert!(!binary);
         assert_eq!(removed, 1, "b deleted");
         assert_eq!(added, 2, "X and d added");
+    }
+
+    #[test]
+    fn a_failed_unpack_leaves_no_scratch_tree() {
+        let (_t, cache, cr) = setup();
+        let old = seed(&cr, &[("pkg-1.0/a.txt", b"x\n")]);
+        let bad = "e".repeat(64);
+        let p = autobuilder_core::cache_path(&cr, &bad).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"not a tarball").unwrap();
+        assert!(cache.stat(&old, &bad).is_err());
+        assert!(!cache.root.join(format!("{old}.{bad}")).exists());
+    }
+
+    #[test]
+    fn line_delta_of_a_wholesale_rewrite_is_bounded_by_the_deadline() {
+        let old: String = (0..30_000).map(|i| format!("old{i}\n")).collect();
+        let new: String = (0..30_000).map(|i| format!("new{i}\n")).collect();
+        let start = std::time::Instant::now();
+        let (added, removed, binary) = line_delta(old.as_bytes(), new.as_bytes());
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+        assert!(!binary);
+        assert_eq!((added, removed), (30_000, 30_000));
     }
 
     #[test]
