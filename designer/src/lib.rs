@@ -1,22 +1,9 @@
 //! designer -- autonomous recipe-crafting agent for the Ur Project.
-//!
-//! See `docs/components/designer.md` for the architecture. This
-//! crate is in the **scaffolded** phase: the public types and the
-//! journal CRUD surface are pinned; the design loop, MCP server, and
-//! dispatcher integration are still stubs.
-//!
-//! Two binaries:
-//!
-//! - `designer` -- the long-lived agent.
-//! - `designer-mcp` -- the read-mostly MCP server.
+//! Architecture: `docs/components/designer.md`; binaries `designer`, `designer-api`, `designer-mcp`.
 
-// `deny(unsafe_code)` rather than `forbid`, so the `wake` module
-// can scope a narrow `#![allow(unsafe_code)]` around its libc::
-// signal/kill calls. Every other module remains unsafe-free.
+// deny, not forbid: `wake` scopes a narrow allow around its libc signal calls.
 #![deny(unsafe_code)]
-// mcp.rs's tools/list literal is a single serde_json::json!{}
-// over the full tool surface; with seed_attach_upstream added
-// it crosses serde_json's default 128-frame expansion budget.
+// The tools/list json!{} literal exceeds serde_json's default 128-frame expansion budget.
 #![recursion_limit = "256"]
 
 pub mod abi_index;
