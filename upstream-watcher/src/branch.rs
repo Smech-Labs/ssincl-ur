@@ -186,10 +186,10 @@ fn is_genuine_cross(cs: Series, os: Series, summary: &[SeriesStat]) -> bool {
 /// predicate over the `v` table (see `version_line::Track`) -- the same
 /// form the operator would paste into `assign --track`.
 fn suggest_track(cs: Series, os: Series) -> Option<String> {
-    if cs.minor % 2 != os.minor % 2 {
-        Some(format!("return v.minor % 2 == {}", cs.minor % 2))
-    } else if os.major > cs.major {
+    if os.major > cs.major {
         Some(format!("return v.major == {}", cs.major))
+    } else if cs.minor % 2 != os.minor % 2 {
+        Some(format!("return v.minor % 2 == {}", cs.minor % 2))
     } else {
         None
     }
@@ -224,6 +224,11 @@ mod tests {
         assert_eq!(
             suggest_track(Series { major: 2, minor: 0 }, Series { major: 3, minor: 0 }).as_deref(),
             Some("return v.major == 2")
+        );
+        // Differing parity across a major jump still pins the major.
+        assert_eq!(
+            suggest_track(Series { major: 3, minor: 5 }, Series { major: 4, minor: 0 }).as_deref(),
+            Some("return v.major == 3")
         );
     }
 
