@@ -779,6 +779,29 @@ fn parse_e2fsprogs(text: &str) -> Option<CheckResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    const PROBES: &[&str] = &["autotools", "make", "cmake", "meson", "cargo", "other"];
+
+    proptest! {
+        #[test]
+        fn parsers_never_panic_on_arbitrary_text(out in proptest::collection::vec(any::<u8>(), 0..400), text in ".{0,400}", ok in any::<bool>(), timed_out in any::<bool>()) {
+            for probe in PROBES.iter().chain(crate::check_detect::RUNNERS) {
+                let _ = parse_counts(probe, &text);
+                let _ = classify(probe, &out, text.as_bytes(), ok, timed_out);
+            }
+        }
+
+        #[test]
+        fn summary_lines_with_huge_counts_never_panic(n in any::<u32>(), m in any::<u32>(), label in prop::sample::select(vec![
+            "# PASS:", "# FAIL:", "Ok:", "Fail:", "# of expected passes", "[  PASSED  ]", "Tests=", "Failed:",
+        ])) {
+            let text = format!("{label} {n}\n{label} {m}\ntest result: ok. {n} passed; {m} failed;\n");
+            for probe in PROBES {
+                let _ = parse_counts(probe, &text);
+            }
+        }
+    }
 
     #[test]
     fn summed_counts_saturate_instead_of_overflowing() {

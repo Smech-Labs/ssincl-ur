@@ -250,6 +250,7 @@ dependencies = [
  "pkg-payload",
  "pkg-sandbox",
  "pkg-sign",
+ "proptest",
  "repo-layout",
  "rusqlite",
  "schemars",

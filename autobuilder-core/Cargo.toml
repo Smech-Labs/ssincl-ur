@@ -47,6 +47,7 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+proptest = "1"
 # Seed osv_vuln rows in the cve_scan integration test.
 rusqlite = { workspace = true }
 # Shared ELF synthesizers for the soname-autodep tests.
