@@ -4915,3 +4915,45 @@ async fn patch_registry_needs_admin_in_scope_and_a_known_registry() {
     assert_eq!(patch_registry_as(narrow, "test").await, StatusCode::FORBIDDEN);
     assert_eq!(patch_registry_as(mint_token(Role::Admin), "ghost").await, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn layout_batch_applies_a_patch_registry_op() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Admin);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/layout/batch")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"ops":[{"op":"patch-registry","name":"test","patch":{"default_mode":"bootstrap"}}]}"#,
+        ))
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    assert_eq!(fx.topology.read().unwrap().registries[0].default_mode, BuildMode::Bootstrap);
+}
+
+#[tokio::test]
+async fn a_federated_mirror_cannot_be_patched_into_a_realizer_or_primary() {
+    for patch in [r#"{"realizes":"test"}"#, r#"{"primary":true}"#] {
+        let fx = build_fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut mirror = api_stage_repo("Mirror", tmp.path().join("mirror"), "test", false);
+        mirror.url = Some("http://peer.example/Mirror/".into());
+        mirror.realizes = None;
+        fx.topology.write().unwrap().stage_repos.push(mirror);
+        let (name, value) = auth_header(Role::Admin);
+        let req = Request::builder()
+            .method("PATCH")
+            .uri("/api/v1/layout/repos/Mirror")
+            .header(name, value)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(patch))
+            .unwrap();
+        let (status, body) = send(fx.router, req).await;
+        let text = String::from_utf8_lossy(&body);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{patch}: {text}");
+        assert!(text.contains("floors-only"), "{patch}: {text}");
+    }
+}
