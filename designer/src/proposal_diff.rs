@@ -469,6 +469,13 @@ fn build_recipe_diff(candidate_dir: &Path, canonical_dir: Option<&Path>) -> Reci
                         new_text: None,
                         note: None,
                     },
+                    _ if same_bytes(op, np) => RecipeFileDiff {
+                        name: name.clone(),
+                        status: "unchanged",
+                        unidiff: None,
+                        new_text: None,
+                        note: None,
+                    },
                     _ => RecipeFileDiff {
                         name: name.clone(),
                         status: "modified",
@@ -1000,6 +1007,10 @@ fn read_text(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok()
 }
 
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
+}
+
 // Myers diff is O(N*D); a pkg-meta whose text embeds a huge file
 // manifest (the kernel's is ~400k lines) spins a core for minutes.
 // build_proposal_diff holds the journal mutex across this, so one
@@ -1427,6 +1438,25 @@ mod tests {
         // Unchanged file is still listed (status unchanged) -- the SPA
         // filters it; the data layer just reports it.
         assert_eq!(f("patches/keep.asc").status, "unchanged");
+    }
+
+    #[test]
+    fn recipe_diff_compares_binary_files_by_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cand, canon) = (tmp.path().join("cand"), tmp.path().join("canon"));
+        for dir in [&cand, &canon] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("same.bin"), [0xff, 0xfe, 0x00]).unwrap();
+        }
+        std::fs::write(cand.join("diff.bin"), [0xff, 0x01]).unwrap();
+        std::fs::write(canon.join("diff.bin"), [0xff, 0x02]).unwrap();
+
+        let d = build_recipe_diff(&cand, Some(&canon));
+        let f = |name: &str| d.files.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(f("same.bin").status, "unchanged");
+        assert!(f("same.bin").note.is_none());
+        assert_eq!(f("diff.bin").status, "modified");
+        assert_eq!(f("diff.bin").note.as_deref(), Some("binary file"));
     }
 
     #[test]
