@@ -266,14 +266,14 @@ fn parse_automake(text: &str) -> Option<CheckResult> {
             None => continue,
         };
         match label.trim() {
-            "PASS" => r.passed += n,
-            "FAIL" => r.failed += n,
-            "SKIP" => r.skipped += n,
-            "XFAIL" => r.xfailed += n,
-            "ERROR" => r.errored += n,
+            "PASS" => r.passed = r.passed.saturating_add(n),
+            "FAIL" => r.failed = r.failed.saturating_add(n),
+            "SKIP" => r.skipped = r.skipped.saturating_add(n),
+            "XFAIL" => r.xfailed = r.xfailed.saturating_add(n),
+            "ERROR" => r.errored = r.errored.saturating_add(n),
             "XPASS" => {
                 xpass += n as i64;
-                r.failed += n;
+                r.failed = r.failed.saturating_add(n);
             }
             _ => continue,
         }
@@ -310,11 +310,11 @@ fn parse_cargo(text: &str) -> Option<CheckResult> {
                 None => continue,
             };
             if field.ends_with("passed") {
-                r.passed += n;
+                r.passed = r.passed.saturating_add(n);
             } else if field.ends_with("failed") {
-                r.failed += n;
+                r.failed = r.failed.saturating_add(n);
             } else if field.ends_with("ignored") {
-                r.skipped += n;
+                r.skipped = r.skipped.saturating_add(n);
             } else if field.ends_with("measured") {
                 measured += n as i64;
             } else if field.ends_with("filtered out") {
@@ -396,14 +396,14 @@ fn parse_meson(text: &str) -> Option<CheckResult> {
             None => continue,
         };
         match label.trim() {
-            "Ok" => r.passed += n,
-            "Fail" => r.failed += n,
-            "Skipped" => r.skipped += n,
-            "Expected Fail" => r.xfailed += n,
-            "Timeout" => r.errored += n,
+            "Ok" => r.passed = r.passed.saturating_add(n),
+            "Fail" => r.failed = r.failed.saturating_add(n),
+            "Skipped" => r.skipped = r.skipped.saturating_add(n),
+            "Expected Fail" => r.xfailed = r.xfailed.saturating_add(n),
+            "Timeout" => r.errored = r.errored.saturating_add(n),
             "Unexpected Pass" => {
                 upass += n as i64;
-                r.failed += n;
+                r.failed = r.failed.saturating_add(n);
             }
             _ => continue,
         }
@@ -432,7 +432,7 @@ fn parse_tap(text: &str) -> Option<CheckResult> {
     for line in text.lines() {
         let l = line.trim_start();
         if l.starts_with("Bail out!") {
-            r.errored += 1;
+            r.errored = r.errored.saturating_add(1);
             seen = true;
             continue;
         }
@@ -458,18 +458,18 @@ fn parse_tap(text: &str) -> Option<CheckResult> {
             String::new()
         };
         if directive.starts_with("skip") {
-            r.skipped += 1;
+            r.skipped = r.skipped.saturating_add(1);
         } else if directive.starts_with("todo") {
             if is_not_ok {
-                r.xfailed += 1;
+                r.xfailed = r.xfailed.saturating_add(1);
             } else {
                 todo_pass += 1;
-                r.failed += 1;
+                r.failed = r.failed.saturating_add(1);
             }
         } else if is_not_ok {
-            r.failed += 1;
+            r.failed = r.failed.saturating_add(1);
         } else {
-            r.passed += 1;
+            r.passed = r.passed.saturating_add(1);
         }
     }
     if !seen {
@@ -498,12 +498,12 @@ fn parse_prove(text: &str) -> Option<CheckResult> {
         }
         if let Some(idx) = l.find("Failed:") {
             if let Some(n) = first_u32(&l[idx + "Failed:".len()..]) {
-                failed += n;
+                failed = failed.saturating_add(n);
             }
         }
         if let Some(idx) = l.find("Skip:") {
             if let Some(n) = first_u32(&l[idx + "Skip:".len()..]) {
-                skipped += n;
+                skipped = skipped.saturating_add(n);
             }
         }
     }
@@ -570,9 +570,9 @@ fn parse_autotest(text: &str) -> Option<CheckResult> {
         } else if l.contains("failed unexpectedly") {
             failed_total = first_u32(l).unwrap_or(0);
         } else if l.contains("were skipped") || l.contains("was skipped") {
-            skipped += first_u32(l).unwrap_or(0);
+            skipped = skipped.saturating_add(first_u32(l).unwrap_or(0));
         } else if l.contains("were unsupported") || l.contains("was unsupported") {
-            skipped += first_u32(l).unwrap_or(0);
+            skipped = skipped.saturating_add(first_u32(l).unwrap_or(0));
         }
     }
     // Require an anchor count (success or failure path) to claim Autotest.
@@ -617,14 +617,14 @@ fn parse_automake_serial(text: &str) -> Option<CheckResult> {
             continue;
         };
         match label {
-            "PASS" => r.passed += 1,
-            "FAIL" => r.failed += 1,
-            "SKIP" => r.skipped += 1,
-            "XFAIL" => r.xfailed += 1,
-            "ERROR" => r.errored += 1,
+            "PASS" => r.passed = r.passed.saturating_add(1),
+            "FAIL" => r.failed = r.failed.saturating_add(1),
+            "SKIP" => r.skipped = r.skipped.saturating_add(1),
+            "XFAIL" => r.xfailed = r.xfailed.saturating_add(1),
+            "ERROR" => r.errored = r.errored.saturating_add(1),
             "XPASS" => {
                 xpass += 1;
-                r.failed += 1;
+                r.failed = r.failed.saturating_add(1);
             }
             _ => continue,
         }
@@ -654,14 +654,14 @@ fn parse_gtest(text: &str) -> Option<CheckResult> {
     for line in text.lines() {
         let l = line.trim_start();
         if let Some(rest) = l.strip_prefix("[  PASSED  ]") {
-            passed += first_u32(rest).unwrap_or(0);
+            passed = passed.saturating_add(first_u32(rest).unwrap_or(0));
             seen = true;
         } else if let Some(rest) = l.strip_prefix("[  FAILED  ]") {
             if let Some(n) = leading_u32(rest) {
-                failed += n;
+                failed = failed.saturating_add(n);
             }
         } else if let Some(rest) = l.strip_prefix("[ SKIPPED ]") {
-            skipped += first_u32(rest).unwrap_or(0);
+            skipped = skipped.saturating_add(first_u32(rest).unwrap_or(0));
         } else if let Some(rest) = l.strip_prefix("[==========]") {
             if rest.contains("ran") {
                 seen = true;
@@ -698,18 +698,18 @@ fn parse_dejagnu(text: &str) -> Option<CheckResult> {
             None => continue,
         };
         if rest.starts_with("expected passes") {
-            r.passed += n;
+            r.passed = r.passed.saturating_add(n);
         } else if rest.starts_with("unexpected failures") {
-            r.failed += n;
+            r.failed = r.failed.saturating_add(n);
         } else if rest.starts_with("expected failures") {
-            r.xfailed += n;
+            r.xfailed = r.xfailed.saturating_add(n);
         } else if rest.starts_with("unexpected successes") {
             xpass += n as i64;
-            r.failed += n;
+            r.failed = r.failed.saturating_add(n);
         } else if rest.starts_with("unresolved testcases") {
-            r.errored += n;
+            r.errored = r.errored.saturating_add(n);
         } else if rest.starts_with("unsupported tests") || rest.starts_with("untested testcases") {
-            r.skipped += n;
+            r.skipped = r.skipped.saturating_add(n);
         } else {
             continue;
         }
@@ -766,7 +766,8 @@ fn parse_e2fsprogs(text: &str) -> Option<CheckResult> {
             let l = l.trim_end();
             l.ends_with(": skipped") || l.contains(": skipped (")
         })
-        .count() as u32;
+        .count();
+    let skipped = u32::try_from(skipped).unwrap_or(u32::MAX);
     Some(CheckResult {
         passed,
         failed,
@@ -778,6 +779,22 @@ fn parse_e2fsprogs(text: &str) -> Option<CheckResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summed_counts_saturate_instead_of_overflowing() {
+        let m = u32::MAX;
+        let cases = [
+            ("autotools", format!("# PASS: {m}\n# PASS: {m}\n# FAIL: {m}\n# FAIL: 1\n")),
+            ("meson", format!("Ok: {m}\nOk: {m}\nFail: {m}\nFail: 2\n")),
+            ("autotools", format!("# of expected passes {m}\n# of expected passes {m}\n# of unexpected failures {m}\n# of unexpected failures 3\n")),
+            ("cargo", format!("test result: ok. {m} passed; {m} failed;\ntest result: ok. {m} passed; 4 failed;\n")),
+            ("cmake", format!("[==========] 1 ran.\n[  PASSED  ] {m} tests.\n[  PASSED  ] {m} tests.\n[  FAILED  ] {m} tests\n[  FAILED  ] 5 tests\n")),
+        ];
+        for (probe, text) in cases {
+            let r = parse_counts(probe, &text).unwrap_or_else(|| panic!("{probe}: {text}"));
+            assert_eq!((r.passed, r.failed), (m, m), "{probe}: {text}");
+        }
+    }
 
     #[test]
     fn automake_sums_summary_box() {
