@@ -5,7 +5,7 @@
 //! and a confirm dialog do not justify pulling one in. Revisit when the log
 //! view lands and needs real scrollback.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::mem::MaybeUninit;
 
 pub const CLEAR: &str = "\x1b[2J\x1b[H";
@@ -73,36 +73,131 @@ pub enum Key {
     Esc,
 }
 
-/// One keypress. Arrow keys arrive as a three-byte CSI sequence; an
-/// unrecognised sequence is swallowed rather than delivered as its
-/// component characters, so a stray escape cannot answer a confirm dialog.
-pub fn read_key() -> std::io::Result<Option<Key>> {
-    let mut stdin = std::io::stdin();
-    let mut b = [0u8; 1];
-    if stdin.read(&mut b)? == 0 {
-        return Ok(None);
-    }
-    Ok(Some(match b[0] {
-        b'\r' | b'\n' => Key::Enter,
-        0x1b => {
-            let mut seq = [0u8; 2];
-            if stdin.read(&mut seq[..1])? == 0 {
-                return Ok(Some(Key::Esc));
+/// Bytes read from fd 0 and not yet decoded. Owned here rather than by
+/// `std::io::stdin()`, whose hidden buffer poll(2) cannot see.
+static INPUT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+/// How long a lone ESC waits for the rest of a sequence before it is a key.
+const ESC_WAIT_MS: i32 = 50;
+
+/// Decode one key from the front of `buf`: `None` when more bytes are
+/// needed, else the key (or `None` for a swallowed sequence) and the bytes
+/// it used. An unrecognised escape sequence is swallowed whole so a stray
+/// one cannot answer a confirm dialog.
+pub fn decode(buf: &[u8]) -> Option<(Option<Key>, usize)> {
+    let first = *buf.first()?;
+    match first {
+        b'\r' | b'\n' => Some((Some(Key::Enter), 1)),
+        0x1b => match buf.get(1)? {
+            b'[' => {
+                let mut i = 2;
+                while let Some(&b) = buf.get(i) {
+                    match b {
+                        0x20..=0x3f => i += 1,
+                        0x40..=0x7e => {
+                            let key = match (i, b) {
+                                (2, b'A') => Some(Key::Up),
+                                (2, b'B') => Some(Key::Down),
+                                _ => None,
+                            };
+                            return Some((key, i + 1));
+                        }
+                        _ => return Some((None, i)),
+                    }
+                }
+                None
             }
-            if seq[0] != b'[' {
-                return Ok(Some(Key::Esc));
+            b'O' => match buf.get(2)? {
+                b'A' => Some((Some(Key::Up), 3)),
+                b'B' => Some((Some(Key::Down), 3)),
+                _ => Some((None, 3)),
+            },
+            _ => Some((Some(Key::Esc), 1)),
+        },
+        c if c < 0x80 => Some((Some(Key::Char(c as char)), 1)),
+        c => {
+            let len = match c {
+                0xc2..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0..=0xf4 => 4,
+                _ => return Some((None, 1)),
+            };
+            if buf.len() < len {
+                return None;
             }
-            if stdin.read(&mut seq[1..])? == 0 {
-                return Ok(Some(Key::Esc));
-            }
-            match seq[1] {
-                b'A' => Key::Up,
-                b'B' => Key::Down,
-                _ => return Ok(None),
+            match std::str::from_utf8(&buf[..len]).ok().and_then(|s| s.chars().next()) {
+                Some(ch) => Some((Some(Key::Char(ch)), len)),
+                None => Some((None, 1)),
             }
         }
-        c => Key::Char(c as char),
-    }))
+    }
+}
+
+/// Wait up to `timeout_ms` (-1 forever) for fd 0, then read what is there.
+/// `Ok(false)` on a timeout or an interrupting signal such as a resize.
+fn read_input(buf: &mut Vec<u8>, timeout_ms: i32) -> std::io::Result<bool> {
+    let mut fds = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let n = unsafe { libc::poll(&mut fds, 1, timeout_ms) };
+    if n < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(e);
+    }
+    if n == 0 {
+        return Ok(false);
+    }
+    let mut chunk = [0u8; 256];
+    let got = unsafe { libc::read(libc::STDIN_FILENO, chunk.as_mut_ptr().cast(), chunk.len()) };
+    if got < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(e);
+    }
+    if got == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "the terminal closed",
+        ));
+    }
+    buf.extend_from_slice(&chunk[..got as usize]);
+    Ok(true)
+}
+
+fn next_key(timeout_ms: i32) -> std::io::Result<Option<Key>> {
+    let mut buf = INPUT.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some((key, used)) = decode(&buf) {
+            buf.drain(..used);
+            return Ok(key);
+        }
+        if buf.is_empty() {
+            if !read_input(&mut buf, timeout_ms)? {
+                return Ok(None);
+            }
+            continue;
+        }
+        if !read_input(&mut buf, ESC_WAIT_MS)? {
+            if buf[0] == 0x1b {
+                buf.drain(..1);
+                return Ok(Some(Key::Esc));
+            }
+            buf.clear();
+            return Ok(None);
+        }
+    }
+}
+
+/// One keypress, blocking. `None` for a swallowed sequence or a signal.
+pub fn read_key() -> std::io::Result<Option<Key>> {
+    next_key(-1)
 }
 
 /// Terminal size, defaulting to something sane when stdout is not a tty.
@@ -125,24 +220,7 @@ pub fn size() -> (u16, u16) {
 /// draw loop has to keep servicing it, so input has to be pollable or the
 /// console freezes for the length of the sweep with no way out.
 pub fn wait_key(timeout_ms: i32) -> std::io::Result<Option<Key>> {
-    let mut fds = libc::pollfd {
-        fd: libc::STDIN_FILENO,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let n = unsafe { libc::poll(&mut fds, 1, timeout_ms) };
-    if n < 0 {
-        let e = std::io::Error::last_os_error();
-        // A resized window interrupts poll; that is not a failure.
-        if e.kind() == std::io::ErrorKind::Interrupted {
-            return Ok(None);
-        }
-        return Err(e);
-    }
-    if n == 0 {
-        return Ok(None);
-    }
-    read_key()
+    next_key(timeout_ms)
 }
 
 /// [`crate::style::fill`], ending the line.
@@ -158,4 +236,49 @@ pub fn section(title: &str, cols: usize, style: &str) -> String {
 /// [`crate::style::line`], ending the line.
 pub fn line(inner: &str, cols: usize) -> String {
     format!("{}\r\n", crate::style::line(inner, cols))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode, Key};
+
+    fn keys(mut b: &[u8]) -> Vec<Option<Key>> {
+        let mut out = Vec::new();
+        while let Some((k, n)) = decode(b) {
+            out.push(k);
+            b = &b[n..];
+        }
+        assert!(b.is_empty() || b[0] == 0x1b || b[0] >= 0x80, "stuck on {b:?}");
+        out
+    }
+
+    #[test]
+    fn arrows_and_plain_keys_decode() {
+        assert_eq!(keys(b"\x1b[A"), [Some(Key::Up)]);
+        assert_eq!(keys(b"\x1bOB"), [Some(Key::Down)]);
+        assert_eq!(keys(b"\r"), [Some(Key::Enter)]);
+        assert_eq!(keys(b"yn"), [Some(Key::Char('y')), Some(Key::Char('n'))]);
+    }
+
+    #[test]
+    fn a_lone_esc_waits_for_more_rather_than_eating_the_next_key() {
+        assert_eq!(decode(b"\x1b"), None);
+        assert_eq!(keys(b"\x1bn"), [Some(Key::Esc), Some(Key::Char('n'))]);
+    }
+
+    #[test]
+    fn an_unknown_csi_sequence_leaks_no_characters() {
+        assert_eq!(keys(b"\x1b[3~"), [None]);
+        assert_eq!(keys(b"\x1b[1;5A"), [None]);
+        assert_eq!(keys(b"\x1b[1;5Ay"), [None, Some(Key::Char('y'))]);
+        assert_eq!(decode(b"\x1b[1;5"), None);
+    }
+
+    #[test]
+    fn utf8_input_is_one_character() {
+        assert_eq!(keys("\u{e9}".as_bytes()), [Some(Key::Char('\u{e9}'))]);
+        assert_eq!(decode(&[0xc3]), None);
+        assert_eq!(keys(&[0xff, b'a']), [None, Some(Key::Char('a'))]);
+        assert_eq!(keys(&[0xc3, b'a']), [None, Some(Key::Char('a'))]);
+    }
 }
