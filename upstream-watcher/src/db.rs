@@ -66,6 +66,8 @@ impl WatchState {
         }
     }
 
+    /// Display only: an unknown value reads as Watched here, but polling
+    /// and overwrites select on the exact stored string in SQL.
     fn parse(s: &str) -> WatchState {
         match s {
             "unwatchable" => WatchState::Unwatchable,
@@ -755,6 +757,20 @@ mod tests {
             None,
             "2026-06-17T00:00:00.000Z",
         )
+    }
+
+    /// A hand-edited typo must not start polling or let auto-inference
+    /// overwrite the row; the SQL filters on the exact strings decide.
+    #[test]
+    fn an_unknown_state_or_source_is_neither_polled_nor_overwritten() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&discovered("foo")).unwrap();
+        db.conn
+            .execute("UPDATE upstreams SET state = 'disable', source = 'manul' WHERE name = 'foo'", [])
+            .unwrap();
+        assert!(db.list_watched().unwrap().is_empty());
+        db.set_backend_auto("foo", "anitya", Some("foo"), None).unwrap();
+        assert_eq!(db.get("foo").unwrap().unwrap().backend, "github");
     }
 
     #[test]
