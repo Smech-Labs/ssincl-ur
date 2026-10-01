@@ -16,15 +16,11 @@
 //!    pointing at the canonical path itself, not at a candidate
 //!    dir), but nothing advances the target.
 //!
-//! Both cases collapse into a single rule: if the canonical tree
-//! lists a recipe whose `[recipe]` version+release equal the
-//! Proposed target's candidate recipe, advance it to `Promoted`.
-//! The name match alone is not proof -- a `redo` target carries a
-//! release-bumped candidate against a recipe the registry already
-//! lists, and promoting it here strands a pending, approvable
-//! proposal behind a terminally-Promoted target (retry/abandon
-//! refuse, closure counts lie). NVR equality is the same "same
-//! recipe" contract the runner's duplicate-proposal dedup uses.
+//! The reconcile never promotes: only a direct human approval may.
+//! A Proposed target whose candidate N-V-R already ships in the
+//! canonical tree is auto-abandoned as superseded, one whose candidate
+//! was reaped is abandoned, and one whose N-V-R differs (a `redo`
+//! awaiting approval) or cannot be read is left Proposed.
 //! We deliberately leave the other pre-terminal states (`Pending`,
 //! `Building`, `Blocked`) alone -- those signal in-flight or
 //! queued work that the runner owns; treating them as candidates
@@ -213,12 +209,6 @@ pub fn reconcile_registry_set(
     Ok(outcome)
 }
 
-/// Walk one registry's `registry.toml` and advance the `Proposed`
-/// targets whose candidate matches canonical. When `only_registry` is
-/// set, targets are first filtered to those whose closure resolves to
-/// it (so the multi-registry sweep doesn't advance a target against
-/// the wrong registry's tree). `None` keeps the single-root behaviour
-/// -- every same-named proposed target is a candidate.
 /// What to do with one `Proposed` target during the registry walk. The
 /// reconcile NEVER promotes -- only a direct human approval may set a
 /// target `promoted` -- so the only automated actions are abandon or
@@ -233,6 +223,12 @@ enum Verdict {
     Leave(String),
 }
 
+/// Walk one registry's `registry.toml` and settle each `Proposed`
+/// target of a listed recipe by its [`Verdict`]. When `only_registry` is
+/// set, targets are first filtered to those whose closure resolves to
+/// it (so the multi-registry sweep doesn't judge a target against the
+/// wrong registry's tree). `None` keeps the single-root behaviour --
+/// every same-named proposed target is a candidate.
 fn advance_proposed_against_registry(
     journal: &Journal,
     canonical_root: &Path,
