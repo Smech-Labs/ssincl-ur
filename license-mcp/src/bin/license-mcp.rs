@@ -52,8 +52,8 @@ usage:
         --socket      license-api's unix socket
                       (default /run/license-api/license-api.sock)
         --token-file  file holding one PASETO token
-                      (default $XDG_CONFIG_HOME/ur/license-token,
-                      else ~/.config/ur/license-token)
+                      (default $XDG_CONFIG_HOME/dispatch/license-token,
+                      else ~/.config/dispatch/license-token)
     license-mcp version
 
 An unreachable socket, a missing or empty token file, or a token the

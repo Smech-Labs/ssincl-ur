@@ -311,7 +311,7 @@ usage:
                                                       modifying anything. Also warns on
                                                       [build_deps] that restate the build floor
                                                       (from the dispatcher, else designer-api
-                                                      with ~/.config/ur/designer-token).
+                                                      with ~/.config/dispatch/designer-token).
     designer run [--once | --watch [--poll SECONDS]]
                                                       run the design loop until idle (default),
                                                       one step (--once), or stay resident and

@@ -44,7 +44,7 @@ Check first; do only what is missing.
 ```
 id                                          # is designer-client listed?
 test -S /run/designer-api/designer-api.sock && echo socket ok
-test -s ~/.config/ur/designer-token && echo token ok
+test -s ~/.config/dispatch/designer-token && echo token ok
 ls /usr/share/dispatcher/agents/            # this kit
 ```
 
@@ -55,10 +55,10 @@ they report back:
 
 ```
 sudo usermod -aG designer-client <account>     # then log out and back in
-mkdir -p ~/.config/ur                          # run as <account>
+mkdir -p ~/.config/dispatch                    # run as <account>
 sudo -u dispatch dispatch token-mint --role submitter --sub <account> \
-  > ~/.config/ur/designer-token                # run as <account>
-chmod 600 ~/.config/ur/designer-token
+  > ~/.config/dispatch/designer-token          # run as <account>
+chmod 600 ~/.config/dispatch/designer-token
 ```
 
 `designer-api.socket` is enabled by the package preset; if the socket

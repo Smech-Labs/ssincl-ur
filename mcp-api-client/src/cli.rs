@@ -40,20 +40,29 @@ fn parse_flags<I: Iterator<Item = String>>(
     Ok(Flags { socket, token_file })
 }
 
-/// `$XDG_CONFIG_HOME/ur/<name>` else `~/.config/ur/<name>` (an empty
-/// variable counts as unset), falling back to a pre-rename `urlinux/` token.
+/// `$XDG_CONFIG_HOME/dispatch/<name>` else `~/.config/dispatch/<name>` (an
+/// empty variable counts as unset): the tokens are dispatch's, so they live
+/// under its name. A token still under the old `ur/` or `urlinux/` dir is
+/// used with a warning naming where it belongs.
 pub fn default_token_file(name: &str) -> Option<PathBuf> {
     let non_empty = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
     let config = non_empty("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| non_empty("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    let current = config.join("ur").join(name);
+    let current = config.join("dispatch").join(name);
     if current.exists() {
         return Some(current);
     }
-    let legacy = config.join("urlinux").join(name);
-    if legacy.exists() {
-        return Some(legacy);
+    for old in ["ur", "urlinux"] {
+        let legacy = config.join(old).join(name);
+        if legacy.exists() {
+            eprintln!(
+                "warning: using token {}; move it to {}",
+                legacy.display(),
+                current.display()
+            );
+            return Some(legacy);
+        }
     }
     Some(current)
 }
@@ -278,32 +287,26 @@ mod tests {
     }
 
     #[test]
-    fn token_path_prefers_ur_and_falls_back_to_the_pre_rename_dir() {
+    fn token_path_prefers_dispatch_and_falls_back_to_the_old_dirs() {
         let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("mcp-cfg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("urlinux")).unwrap();
-        std::fs::write(root.join("urlinux/designer-token"), "old\n").unwrap();
         unsafe { std::env::set_var("XDG_CONFIG_HOME", &root) };
 
-        // Only the pre-rename directory has it.
-        assert_eq!(
-            default_token_file("designer-token"),
-            Some(root.join("urlinux/designer-token"))
-        );
+        // Oldest first: each newer directory wins over the ones before it.
+        for dir in ["urlinux", "ur", "dispatch"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("designer-token"), "t\n").unwrap();
+            assert_eq!(
+                default_token_file("designer-token"),
+                Some(root.join(dir).join("designer-token"))
+            );
+        }
 
-        // Once the new one has it, the new one wins.
-        std::fs::create_dir_all(root.join("ur")).unwrap();
-        std::fs::write(root.join("ur/designer-token"), "new\n").unwrap();
-        assert_eq!(
-            default_token_file("designer-token"),
-            Some(root.join("ur/designer-token"))
-        );
-
-        // Neither has it: report the new path so the error says where to write it.
+        // Nowhere: report the new path so the error says where to write it.
         assert_eq!(
             default_token_file("cve-token"),
-            Some(root.join("ur/cve-token"))
+            Some(root.join("dispatch/cve-token"))
         );
 
         unsafe { std::env::remove_var("XDG_CONFIG_HOME") };

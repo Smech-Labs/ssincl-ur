@@ -255,7 +255,7 @@ usage:
         --timeout    seconds before a claude call is killed (default 300)
         --dry-run    print the prompts; ask and file nothing
         tokens default to license-token / designer-token under
-        $XDG_CONFIG_HOME/ur (or ~/.config/ur, or the legacy urlinux/)
+        $XDG_CONFIG_HOME/dispatch (or ~/.config/dispatch)
     license-opinion version";
 
 #[cfg(test)]

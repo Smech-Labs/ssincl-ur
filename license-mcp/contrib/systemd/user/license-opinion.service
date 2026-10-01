@@ -10,8 +10,8 @@ Description=Ur Project license-opinion (advisory LLM opinions on the license rev
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/license-opinion run --max 60 \
-    --token-file %h/.config/ur/license-opinion-token \
-    --designer-token-file %h/.config/ur/license-opinion-designer-token
+    --token-file %h/.config/dispatch/license-opinion-token \
+    --designer-token-file %h/.config/dispatch/license-opinion-designer-token
 # claude lives in the user's own bin dir in the common install.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
 Nice=10
