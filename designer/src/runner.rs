@@ -16,15 +16,13 @@ use crate::layout::DataDirs;
 
 /// Result of a single scratch dispatch. Carries everything the
 /// runner needs to write the attempt's terminal state into the
-/// journal: classifier verdict, the dispatcher's run id (for the
-/// rationale string + audit trail), an excerpt suitable for the
+/// journal: classifier verdict, an excerpt suitable for the
 /// `attempts.error_excerpt` column on failure, the published
 /// artefact list (manifest-scan reads these), and the absolute
 /// path to the worker subprocess's combined stdout+stderr log.
 #[derive(Debug, Clone)]
 struct DispatchOutcome {
     verdict: AttemptVerdict,
-    run_id: String,
     error_excerpt: Option<String>,
     artifacts: Vec<ArtifactRef>,
     log_path: Option<String>,
@@ -98,7 +96,6 @@ struct InFlight {
     attempt_id: AttemptId,
     budget_class: String,
     recipe_path: PathBuf,
-    run_id: String,
     job_id: JobId,
 }
 
@@ -538,7 +535,6 @@ impl Runner {
                 .clone()
                 .unwrap_or_else(|| "default".to_string()),
             recipe_path: PathBuf::from(&attempt.recipe_path),
-            run_id: run_id.to_string(),
             job_id: job.id,
         }))
     }
@@ -799,7 +795,6 @@ impl Runner {
                     attempt_id,
                     budget_class,
                     recipe_path,
-                    run_id,
                     job_id,
                 })))
             }
@@ -1201,7 +1196,7 @@ impl Runner {
             self.params.poll_interval,
             self.params.per_build_budget,
         )?;
-        Ok(self.outcome_from_job(f, job))
+        Ok(Self::outcome_from_job(job))
     }
 
     /// Non-blocking check on an in-flight build. `None` while still
@@ -1209,14 +1204,14 @@ impl Runner {
     fn poll_inflight(&self, f: &InFlight) -> Result<Option<DispatchOutcome>, Error> {
         let job = self.dispatcher.get_job(&f.job_id)?;
         if is_terminal(job.state) {
-            Ok(Some(self.outcome_from_job(f, job)))
+            Ok(Some(Self::outcome_from_job(job)))
         } else {
             Ok(None)
         }
     }
 
     /// Build the classifier `DispatchOutcome` from a terminal job.
-    fn outcome_from_job(&self, f: &InFlight, job: Job) -> DispatchOutcome {
+    fn outcome_from_job(job: Job) -> DispatchOutcome {
         let verdict = job_to_verdict(&job);
         let error_excerpt = if verdict == AttemptVerdict::Pass {
             None
@@ -1237,7 +1232,6 @@ impl Runner {
             .unwrap_or_else(|| "x86_64".to_string());
         DispatchOutcome {
             verdict,
-            run_id: f.run_id.clone(),
             error_excerpt,
             check: job.check,
             version: job.version,
@@ -1313,7 +1307,7 @@ impl Runner {
 
     /// Record one finished build's terminal verdict and route the
     /// target onward: Pass -> promotion proposal + manifest scan;
-    /// failure -> budget guard, curated-rule application, else a
+    /// failure -> BudgetExhausted once the budget is spent, else a
     /// NovelFailure block.
     fn finalize_attempt(&self, f: InFlight, outcome: DispatchOutcome) -> Result<Step, Error> {
         let InFlight {
@@ -1326,7 +1320,6 @@ impl Runner {
         } = f;
         let DispatchOutcome {
             verdict,
-            run_id: run_id_str,
             error_excerpt,
             artifacts,
             log_path,
@@ -1335,11 +1328,6 @@ impl Runner {
             release,
             arch,
         } = outcome;
-        self.journal.attempt_set_dispatch(
-            &attempt_id,
-            &run_id_str,
-            Some(job_id.as_str()),
-        )?;
         self.journal.attempt_finish(
             &attempt_id,
             verdict,
@@ -4010,12 +3998,10 @@ recipe_path = "/abs/rust-serde"
             attempt_id,
             budget_class: "default".into(),
             recipe_path: PathBuf::from(recipe_path),
-            run_id: run_id.to_string(),
             job_id: autobuilder_api::JobId::from(run_id),
         };
         let outcome = DispatchOutcome {
             verdict: AttemptVerdict::Pass,
-            run_id: run_id.to_string(),
             error_excerpt: None,
             artifacts: Vec::new(),
             log_path: None,
