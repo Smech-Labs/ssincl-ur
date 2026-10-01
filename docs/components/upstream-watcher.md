@@ -62,7 +62,7 @@ fetcher pattern); the concrete client speaks MCP to designer-mcp.
 - Idempotent: polling twice for the same version doesn't submit two candidates. Two layers: the watcher's last-seen state, and the designer's own same-NVR dedup.
 - Read-only on the recipe tree: the watcher reads `recipe.toml` to plan a bump; the bumped text goes to the designer as candidate content. Nothing under the canonical tree is ever written by the watcher.
 - Rate-limited: respects upstream API rate limits (especially GitHub).
-- Failures are observable (logged + reported); polling continues despite transient failures.
+- Failures are observable (logged + reported); polling continues despite transient failures. A designer-mcp handoff that has not answered within 10 minutes is killed and fails like any other handoff error, so a wedged designer cannot park the pass.
 - The on-demand `bump` (cve-watcher's `--to-version` path) uses the recipe's curated row for backend, pack/unpack and api_base, inferring one from the source url only when none exists. Track precedence: `--track`, then the row's curated track, then a pin on the current major (`--allow-major` drops only the pin).
 - A row's track filters before ranking where the backend exposes history: an `FtpIndex` row proposes the newest release the track keeps, so an off-track newer series never hides an on-track update. Single-latest backends (GitHub, Anitya, crates.io, MetaCPAN) see only their newest and report `OffTrack` when the track rejects it.
 

@@ -42,6 +42,19 @@ pub fn serve<R: BufRead, W: Write>(
 
 /// Convenience: serve(stdin.lock(), stdout.lock(), handle).
 pub fn serve_stdio(handle: impl FnMut(Request) -> Option<String>) -> std::io::Result<()>;
+
+/// Client side: a spawned server over its stdio. Drop closes stdin and
+/// reaps the child, killing it if it has not exited 10s after EOF.
+/// `spawn_with_deadline` also kills a server still running `deadline`
+/// after spawn, so a wedged one fails the pending request (EOF) instead
+/// of blocking it; `timed_out()` says which happened.
+pub struct SpawnedClient;
+impl SpawnedClient {
+    pub fn spawn(cmd: &mut Command) -> std::io::Result<Self>;
+    pub fn spawn_with_deadline(cmd: &mut Command, deadline: Duration) -> std::io::Result<Self>;
+    pub fn client(&mut self) -> &mut Client<..>;
+    pub fn timed_out(&self) -> bool;
+}
 ```
 
 ## Consumers
