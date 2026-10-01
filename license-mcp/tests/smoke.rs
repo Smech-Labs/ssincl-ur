@@ -216,3 +216,108 @@ fn binary_serve_round_trips_a_tool_call_against_the_api() {
     assert!(stdout.contains("tokens"), "stdout = {stdout}");
     let _ = server.join();
 }
+
+/// A stub license-api that answers each request by its path and
+/// records the request lines, until the test drops the listener.
+fn routing_stub(socket: std::path::PathBuf) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::unix::net::UnixListener;
+    let listener = UnixListener::bind(&socket).expect("bind stub socket");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).ok();
+            let mut len = 0usize;
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body).ok();
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            log.lock().unwrap().push(path.clone());
+            let payload = match path.as_str() {
+                "/license/v1/scan/begin" => r#"{"session_id":"S1"}"#,
+                "/license/v1/scan/finish" => r#"{"scan_id":"X1","aggregate":{"spdx":"MIT"}}"#,
+                _ => "{}",
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                payload.len()
+            );
+            stream.write_all(head.as_bytes()).ok();
+            stream.write_all(payload.as_bytes()).ok();
+        }
+    });
+    seen
+}
+
+#[test]
+fn binary_serve_speaks_json_rpc_and_survives_bad_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("stub.sock");
+    let token = tmp.path().join("tok");
+    std::fs::write(&token, "v4.public.stub\n").unwrap();
+    let seen = routing_stub(socket.clone());
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_license-mcp"))
+        .args(["serve", "--socket", socket.to_str().unwrap(), "--token-file", token.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn license-mcp serve");
+    let huge = format!(r#"{{"jsonrpc":"2.0","id":9,"method":"ping","params":{{"pad":"{}"}}}}"#, "x".repeat(1 << 20));
+    let lines = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.to_string(),
+        "this is not json".to_string(),
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":5}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":4,"method":"no/such"}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"scan","arguments":{"submissions":[{"label":"a.c","bytes_base64":"eA=="}]}}}"#.to_string(),
+        huge,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"nonesuch","arguments":{}}}"#.to_string(),
+    ];
+    let mut stdin = child.stdin.take().unwrap();
+    for l in &lines {
+        writeln!(stdin, "{l}").unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "exit {:?}; stderr = {stderr}", output.status.code());
+
+    let replies: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("every reply line is JSON"))
+        .collect();
+    assert_eq!(replies.len(), 8, "{replies:?}");
+    let by_id = |id: i64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply {id}"));
+    assert_eq!(by_id(1)["result"]["serverInfo"]["name"], "license-mcp");
+    let tools = by_id(2)["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "scan"));
+    assert!(replies.iter().any(|r| r["id"].is_null() && r["error"]["code"] == -32700));
+    assert_eq!(by_id(3)["error"]["code"], -32602);
+    assert_eq!(by_id(4)["error"]["code"], -32601);
+    assert_eq!(by_id(5)["result"]["isError"], false, "{}", by_id(5));
+    let text = by_id(5)["result"]["content"][0]["text"].as_str().unwrap();
+    let scanned: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(scanned["scan_id"], "X1");
+    assert!(by_id(9)["result"].is_object());
+    assert_eq!(by_id(6)["error"]["code"], -32601);
+
+    let paths = seen.lock().unwrap().clone();
+    let scan: Vec<&str> = paths.iter().map(String::as_str).filter(|p| p.contains("/scan/")).collect();
+    assert_eq!(scan, ["/license/v1/scan/begin", "/license/v1/scan/chunk", "/license/v1/scan/finish"]);
+}
