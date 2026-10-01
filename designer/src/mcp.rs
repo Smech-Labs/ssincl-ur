@@ -119,19 +119,7 @@ impl<'a> Context<'a> {
     /// Full context with a pidfile path; decide-class handlers use
     /// this to wake designer.
     pub fn with_pidfile(journal: &'a Journal, pid_path: impl Into<PathBuf>) -> Self {
-        Self {
-            journal,
-            pid_path: Some(pid_path.into()),
-            data_dirs: None,
-            dispatcher: None,
-            topology_fetch: None,
-            floor_fetch: None,
-            canonical_recipes_root: None,
-            registry_set: crate::config::RegistrySet::default(),
-            scratch_stage_repo_root: None,
-            scratch_root: None,
-            stage_repo_roots: Vec::new(),
-        }
+        Self { pid_path: Some(pid_path.into()), ..Self::read_only(journal) }
     }
 
     /// Attach a canonical recipe registry root so read-only tools
@@ -178,10 +166,6 @@ impl<'a> Context<'a> {
         self
     }
 
-    /// Attach a DispatcherClient + stage repo so re-dispatch-class
-    /// tools can submit new builds. `None` is the default; missing
-    /// dispatcher surfaces as a tool error when the tool is
-    /// invoked.
     pub fn with_topology_fetch(mut self, f: TopologyFetch) -> Self {
         self.topology_fetch = Some(f);
         self
@@ -192,6 +176,10 @@ impl<'a> Context<'a> {
         self
     }
 
+    /// Attach a DispatcherClient + stage repo so re-dispatch-class
+    /// tools can submit new builds. `None` is the default; missing
+    /// dispatcher surfaces as a tool error when the tool is
+    /// invoked.
     pub fn with_dispatcher(mut self, d: DispatcherCtx) -> Self {
         self.dispatcher = Some(d);
         self
