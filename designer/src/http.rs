@@ -368,11 +368,7 @@ pub fn handle_request(
             });
         }
         if let ["designer", "v1", "proposal-gates"] = segs.as_slice() {
-            let closure = path.split_once('?').map(|(_, q)| q).and_then(|q| {
-                q.split('&')
-                    .find_map(|kv| kv.strip_prefix("closure="))
-                    .map(|v| v.to_string())
-            });
+            let closure = query_param(path, "closure");
             return guarded(state, auth_header, Role::Viewer, |_c, st| {
                 proposal_gates(st, closure.as_deref())
             });
@@ -383,14 +379,7 @@ pub fn handle_request(
             });
         }
         if let ["designer", "v1", "license-scans"] = segs.as_slice() {
-            let status_filter = path
-                .split_once('?')
-                .map(|(_, q)| q)
-                .and_then(|q| {
-                    q.split('&')
-                        .find_map(|kv| kv.strip_prefix("status="))
-                        .map(|v| v.to_string())
-                });
+            let status_filter = query_param(path, "status");
             return guarded(state, auth_header, Role::Viewer, |_c, st| {
                 license_scans_list(st, status_filter.as_deref())
             });
