@@ -129,7 +129,11 @@ pub fn load_view(
     let mut bases = Vec::new();
     if let Some(root) = upstream_root {
         for dir in subdirs_sorted(root) {
-            bases.push(load_base(&dir, &cfg));
+            let name = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            bases.push(load_base(&dir, name, &cfg));
         }
     }
     // A base can be fully configured and have no view at all -- most obviously
@@ -140,7 +144,13 @@ pub fn load_view(
     // the one base that needs attention. Fold in every configured federated
     // repo the disk walk did not already produce.
     for s in cfg.stage_repos.iter().filter(|s| s.url.is_some()) {
-        if bases.iter().any(|b| b.name == s.name) {
+        let dir = Path::new(&s.root);
+        let root_synced = !s.root.is_empty() && dir.join(".federation-meta").is_file();
+        if let Some(b) = bases.iter_mut().find(|b| b.name == s.name) {
+            // A leftover legacy view must not hide the configured mirror's sync.
+            if root_synced && !b.synced {
+                *b = load_base(dir, s.name.clone(), &cfg);
+            }
             continue;
         }
         // A federated view is repo-shaped and lives at the repo's own
@@ -149,9 +159,8 @@ pub fn load_view(
         // layout and finds nothing on a current deployment, so a fully
         // synced base read as "configured, never synced" while 10 GB of
         // verified mirror sat on disk. Read the view where it actually is.
-        let dir = Path::new(&s.root);
-        if !s.root.is_empty() && dir.join(".federation-meta").is_file() {
-            bases.push(load_base(dir, &cfg));
+        if root_synced {
+            bases.push(load_base(dir, s.name.clone(), &cfg));
         } else {
             bases.push(unsynced_base(s, &cfg));
         }
@@ -222,11 +231,7 @@ fn is_scratch_floor(cfg: &Topology, name: &str) -> bool {
     }
 }
 
-fn load_base(dir: &Path, cfg: &Topology) -> FederationBaseView {
-    let name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+fn load_base(dir: &Path, name: String, cfg: &Topology) -> FederationBaseView {
     let meta = std::fs::read(dir.join(".federation-meta"))
         .ok()
         .and_then(|b| serde_json::from_slice::<FederationMeta>(&b).ok());
@@ -413,6 +418,35 @@ mod tests {
         assert_eq!(view.bases.len(), 1);
         assert!(!view.bases[0].synced);
         assert!(view.bases[0].default_buildroot);
+    }
+
+    #[test]
+    fn a_stale_legacy_view_does_not_shadow_the_synced_mirror() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("upstream");
+        std::fs::create_dir_all(up.join("Base/pkgs")).unwrap();
+        let mirror = tmp.path().join("repos/Sandcastle/Base");
+        std::fs::create_dir_all(mirror.join("pkgs")).unwrap();
+        std::fs::write(
+            mirror.join(".federation-meta"),
+            br#"{"url":"http://peer/Base/","timestamp_version":7}"#,
+        )
+        .unwrap();
+        let cfg_path = tmp.path().join("topology.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "[[stage_repos]]\nname = \"Base\"\nroot = \"{}\"\nurl = \"http://peer/Base/\"\n",
+                mirror.display()
+            ),
+        )
+        .unwrap();
+        let view = load_view(Some(&up), None, Some(&cfg_path));
+        assert_eq!(view.bases.len(), 1, "{:?}", view.bases);
+        let b = &view.bases[0];
+        assert_eq!(b.name, "Base");
+        assert!(b.synced, "blocked = {}", b.blocked);
+        assert_eq!(b.timestamp_version, 7);
     }
 
     /// With the anchor present the reason has to move on, or it would just be
