@@ -504,6 +504,7 @@ pub fn build_of(unit: &Unit) -> Build {
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn ask_version(exe: &Path, name: &str) -> Option<String> {
+    use std::io::Read;
     let mut child = Command::new(exe)
         .arg("--version")
         .stdin(std::process::Stdio::null())
@@ -511,10 +512,20 @@ fn ask_version(exe: &Path, name: &str) -> Option<String> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
+    // Drained while the child runs: one that fills the pipe before exiting
+    // would otherwise block until the timeout. Capped, then dropped, so a
+    // flood ends in EPIPE rather than memory.
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.take(VERSION_OUTPUT_CAP).read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
     let deadline = Instant::now() + VERSION_TIMEOUT;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10))
             }
@@ -524,13 +535,17 @@ fn ask_version(exe: &Path, name: &str) -> Option<String> {
                 return None;
             }
         }
-    }
-    let out = child.wait_with_output().ok()?;
-    if !out.status.success() {
+    };
+    if !status.success() {
         return None;
     }
-    parse_version(&String::from_utf8_lossy(&out.stdout), name)
+    let out = rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()?;
+    parse_version(&String::from_utf8_lossy(&out), name)
 }
+
+const VERSION_OUTPUT_CAP: u64 = 1 << 20;
 
 /// `dispatch 0.0.44-13-ge0850e87` to `0.0.44-13-ge0850e87`, and nothing
 /// for anything else. A binary without the flag prints usage or an
