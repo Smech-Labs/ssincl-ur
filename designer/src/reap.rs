@@ -543,10 +543,15 @@ fn remove_under(root: &Path, path: &str, freed: &mut u64) -> std::io::Result<boo
 /// as-is (no canonicalization): designer always stores these paths as
 /// `root.join(...).display()`, so a prefix check is exact, and the
 /// guard's purpose is to refuse a malformed path that points elsewhere
-/// rather than to resolve symlinks.
+/// rather than to resolve symlinks. A `..` would climb back out past
+/// the prefix, so a path carrying one is never under anything.
 fn is_under(root: &Path, path: &str) -> bool {
     let p = Path::new(path);
-    p != root && p.starts_with(root)
+    p != root
+        && p.starts_with(root)
+        && !p
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
 }
 
 /// Recursive byte size of a file or directory tree. Best-effort: any
@@ -783,6 +788,33 @@ mod tests {
         assert!(!is_under(root, "/data/designer/candidates"));
         assert!(!is_under(root, "/etc/passwd"));
         assert!(!is_under(root, "/data/designer/logs/x.log"));
+        assert!(!is_under(root, "/data/designer/candidates/x/../../../../etc"));
+        assert!(!is_under(root, "/data/designer/candidates/x/.."));
+    }
+
+    #[test]
+    fn reap_leaves_a_dotdot_path_outside_the_data_root_alone() {
+        let fx = fixture();
+        seed_with_artifacts(&fx, "stage1", 10);
+        terminal(&fx, "stage1");
+        let victim = fx.dirs.candidates.parent().unwrap().join("victim");
+        fs::create_dir_all(&victim).unwrap();
+        fs::write(victim.join("keep"), b"x").unwrap();
+        let cid = fx.journal.closure_by_name("stage1").unwrap().unwrap().id;
+        let t = fx.journal.all_targets_in_closure(&cid).unwrap().remove(0);
+        fx.journal
+            .insert_attempt(&NewAttempt {
+                target_id: t.id,
+                parent_id: None,
+                recipe_path: fx.dirs.candidates.join("stage1/../../victim").display().to_string(),
+                mutation: "seed".into(),
+                budget_class: None,
+            })
+            .unwrap();
+
+        let out = reap_closure(&fx.dirs, &fx.journal, "stage1").unwrap();
+        assert_eq!(out.candidate_dirs_removed, 1);
+        assert!(victim.join("keep").exists());
     }
 
     fn sha64(prefix: &str) -> String {
