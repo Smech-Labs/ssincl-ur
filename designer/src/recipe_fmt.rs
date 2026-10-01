@@ -138,7 +138,10 @@ pub fn set_recipe_meta(
         // Author the triple-quoted repr directly so the candidate
         // reads like a hand-written recipe; toml_edit preserves the
         // parsed repr through the format pass.
-        let raw = format!("\"\"\"\n{}\n\"\"\"", s.trim_end_matches('\n'));
+        let raw = format!(
+            "\"\"\"\n{}\n\"\"\"",
+            s.trim_end_matches('\n').replace('\\', "\\\\")
+        );
         let val = raw.parse::<Value>().map_err(|e| Error::ConfigInvalid {
             field: "summary",
             reason: format!("not representable as a TOML string: {e}"),
@@ -713,6 +716,20 @@ host_only = []
             assert!(
                 set_recipe_meta(src, None, None, Some(bad)).is_err(),
                 "summary {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn set_recipe_meta_keeps_backslashes_in_a_summary_literal() {
+        let src = "[recipe]\nname = \"m4\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n";
+        for summary in ["use \\n to break lines", "ends in a backslash \\", "C:\\dir"] {
+            let out = set_recipe_meta(src, None, None, Some(summary)).unwrap();
+            let doc: toml::Value = toml::from_str(&out).unwrap();
+            assert_eq!(
+                doc["recipe"]["summary"].as_str().unwrap().trim_end_matches('\n'),
+                summary,
+                "{out}"
             );
         }
     }
