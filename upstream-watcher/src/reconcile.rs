@@ -1318,6 +1318,7 @@ mod tests {
         let row = db.get("isl").unwrap().unwrap();
         let err = watch_entry(&row, &defaults()).unwrap_err();
         assert!(matches!(err, Error::WatchFile { .. }), "{err:?}");
+        assert!(err.to_string().contains("is unreadable"), "{err}");
     }
 
     fn index_row(dir: &Path, extra: Option<&str>) -> UpstreamRow {
@@ -1408,5 +1409,16 @@ mod tests {
         let row = db.get("libXau").unwrap().unwrap();
         let err = watch_entry(&row, &defaults()).unwrap_err();
         assert!(err.to_string().contains("not found in source filename"), "{err}");
+    }
+
+    #[test]
+    fn watch_entry_reports_a_source_less_index_recipe() {
+        let dir = tempdir().unwrap();
+        plant(dir.path(), "libXau", "[recipe]\nname=\"libXau\"\nversion=\"1.0.11\"\nrelease=1\n");
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&index_row(&dir.path().join("libXau"), None)).unwrap();
+        let row = db.get("libXau").unwrap().unwrap();
+        let err = watch_entry(&row, &defaults()).unwrap_err();
+        assert!(err.to_string().contains("none can be derived"), "{err}");
     }
 }
