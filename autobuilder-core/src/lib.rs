@@ -58,4 +58,4 @@ pub use repro_delta::repro_delta;
 pub use result::{BuildResult, CheckPlanned, UsedLicenseRef, Warning};
 pub use sources::{Source, SourceOrigin, SourcesToml, intree_content_digest};
 pub use tree::{LuaScript, UpstreamTree};
-pub use unpack::{ArchiveFormat, detect_format, unpack};
+pub use unpack::unpack;

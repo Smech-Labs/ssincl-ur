@@ -8,7 +8,7 @@ use crate::error::Error;
 /// Archive compression / container shape, detected from the file's
 /// magic bytes (not the URL or extension -- upstream filenames lie).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArchiveFormat {
+pub(crate) enum ArchiveFormat {
     TarGzip,
     TarXz,
     TarBzip2,
@@ -16,21 +16,9 @@ pub enum ArchiveFormat {
     Zip,
 }
 
-impl ArchiveFormat {
-    pub fn name(self) -> &'static str {
-        match self {
-            ArchiveFormat::TarGzip => "tar.gz",
-            ArchiveFormat::TarXz => "tar.xz",
-            ArchiveFormat::TarBzip2 => "tar.bz2",
-            ArchiveFormat::TarZstd => "tar.zst",
-            ArchiveFormat::Zip => "zip",
-        }
-    }
-}
-
 /// Identify an archive by reading its first few bytes. The magic
 /// numbers are stable across container versions.
-pub fn detect_format(path: &Path) -> Result<ArchiveFormat, Error> {
+pub(crate) fn detect_format(path: &Path) -> Result<ArchiveFormat, Error> {
     let mut head = [0u8; 8];
     let mut f = fs::File::open(path).map_err(|source| Error::Read {
         path: path.to_path_buf(),
@@ -597,15 +585,6 @@ mod tests {
             detect_format_bytes(&[0x50, 0x4b, 0x05, 0x06]),
             Some(ArchiveFormat::Zip)
         );
-    }
-
-    #[test]
-    fn format_names_are_stable() {
-        assert_eq!(ArchiveFormat::TarGzip.name(), "tar.gz");
-        assert_eq!(ArchiveFormat::TarXz.name(), "tar.xz");
-        assert_eq!(ArchiveFormat::TarBzip2.name(), "tar.bz2");
-        assert_eq!(ArchiveFormat::TarZstd.name(), "tar.zst");
-        assert_eq!(ArchiveFormat::Zip.name(), "zip");
     }
 
     #[test]
