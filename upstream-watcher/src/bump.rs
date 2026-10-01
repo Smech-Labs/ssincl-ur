@@ -192,6 +192,9 @@ fn plan_inner(
         path: path.to_path_buf(),
         source,
     })?;
+    if doc.recipe.version.is_empty() {
+        return Err(bump_err(path, "recipe version is empty"));
+    }
     let new_version = normalize(observed_raw);
     if new_version.is_empty() {
         return Err(bump_err(path, "observed version is empty"));
@@ -680,6 +683,9 @@ fn substitute_all(input: &str, pairs: &[(&str, &str)]) -> String {
     let mut rest = input;
     'outer: while !rest.is_empty() {
         for (pat, rep) in pairs {
+            if pat.is_empty() {
+                continue;
+            }
             if let Some(tail) = rest.strip_prefix(pat) {
                 out.push_str(rep);
                 rest = tail;
@@ -1274,6 +1280,14 @@ needed = [
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn an_empty_version_or_packed_form_terminates() {
+        let text = "[recipe]\nname = \"x\"\nversion = \"\"\nrelease = 1\n\n[[source]]\nurl = \"https://h/x-1.0.tar.gz\"\nsha256 = \"0\"\n";
+        let err = plan(text, Path::new("r"), "2.0").unwrap_err();
+        assert!(matches!(err, Error::Bump { ref message, .. } if message.contains("version is empty")), "{err:?}");
+        assert_eq!(substitute_all("abc", &[("", "z"), ("b", "B")]), "aBc");
     }
 
     #[test]
