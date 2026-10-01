@@ -74,6 +74,39 @@ fn a_pins_composition_writes_the_closure_as_a_pins_file() {
     assert!(tmp.path().join("baremetal.pins.toml.licenses.json").is_file());
 }
 
+/// A pins build is a published artifact: the same closure composed twice is
+/// the same bytes. Unset, `SOURCE_DATE_EPOCH` means the epoch, never the clock.
+#[test]
+fn the_same_closure_composes_to_the_same_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (desc, _, key) = fixture(tmp.path(), false);
+    let path = tmp.path().join("baremetal.pins.toml");
+    let compose_with = |epoch: Option<&str>| {
+        let mut cmd = Command::new(pkg_bin());
+        cmd.arg("--repos-dir")
+            .arg(support::empty_repos_dir())
+            .arg("--config")
+            .arg(support::empty_config())
+            .args(["--repo", tmp.path().join("repo").to_str().unwrap(), "compose"])
+            .arg(format!("--composition={}", desc.display()))
+            .args(["--trust-key", key.as_str()]);
+        match epoch {
+            Some(e) => cmd.env("SOURCE_DATE_EPOCH", e),
+            None => cmd.env_remove("SOURCE_DATE_EPOCH"),
+        };
+        let out = cmd.output().expect("spawn pkg");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        std::fs::read_to_string(&path).unwrap()
+    };
+
+    let first = compose_with(None);
+    assert_eq!(first, compose_with(None));
+    assert!(first.contains("generated = \"1970-01-01T00:00:00Z\""), "{first}");
+
+    let pinned = compose_with(Some("1790000000"));
+    assert!(pinned.contains("generated = \"2026-09-21T14:13:20Z\""), "{pinned}");
+}
+
 #[test]
 fn a_manifest_no_trusted_key_signed_is_refused_and_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();

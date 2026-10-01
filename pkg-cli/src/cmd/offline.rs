@@ -49,8 +49,12 @@ pub fn export_pins(ctx: &Ctx, args: OfflineExportPinsArgs) -> Result<(), Error> 
         .filter(|h| !h.is_empty())
         .unwrap_or_else(crate::common::offline_pins::hostname);
 
-    let pins =
-        PinsFile::from_installed(hostname.clone(), chain_names(ctx), state.list().map(|(_, m)| m));
+    let pins = PinsFile::from_installed(
+        hostname.clone(),
+        chain_names(ctx),
+        crate::common::offline_pins::exported_epoch(),
+        state.list().map(|(_, m)| m),
+    );
     if pins.installed.is_empty() {
         return Err(Error::Offline(format!(
             "{} holds no installed packages; there is nothing to export",

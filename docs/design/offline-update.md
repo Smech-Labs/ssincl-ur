@@ -90,7 +90,12 @@ C configures is C's business, and the resulting bundle is still internally
 consistent.
 
 `generated` is informational and never compared. Nothing in this flow gates on a
-clock; an air-gapped machine's clock is exactly the thing not to trust.
+clock; an air-gapped machine's clock is exactly the thing not to trust. An
+export stamps it from `SOURCE_DATE_EPOCH` when that is set and from the wall
+clock otherwise, so byte-identical re-exports need the variable pinned. A
+composed pins file (images.md, "`pins`") is a build artifact and never reads
+the clock: `SOURCE_DATE_EPOCH` when set, the epoch otherwise, as for the SBOM
+beside it.
 
 `trust_keys` is the distinct set of keys that signed what the system runs -- one
 per repo in practice. It is advisory here for a reason given under "Trust"

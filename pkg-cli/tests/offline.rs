@@ -489,6 +489,30 @@ fn export_pins_json_reports_counts() {
     assert_eq!(v["subpkgs"], 2);
 }
 
+/// An export under `SOURCE_DATE_EPOCH` is stamped with it rather than the
+/// clock, so re-exporting an unchanged system reproduces the file.
+#[test]
+fn export_pins_honours_source_date_epoch() {
+    let env = Env::new();
+    env.install(&env.pkg("libfoo", "bin", "1.0.0", 1, b"bin"));
+    let export = || {
+        let out = Command::new(pkg_bin())
+            .arg("--repos-dir")
+            .arg(support::empty_repos_dir())
+            .args(["--state-root", env.state.to_str().unwrap(), "offline", "export-pins"])
+            .args(["--hostname", "airgap-1", "--output", env.media.to_str().unwrap()])
+            .env("SOURCE_DATE_EPOCH", "1790000000")
+            .output()
+            .expect("spawn pkg");
+        ok(&out);
+        std::fs::read(env.pins_path()).unwrap()
+    };
+    let first = export();
+    assert_eq!(first, export());
+    let text = String::from_utf8(first).unwrap();
+    assert!(text.contains("generated = \"2026-09-21T14:13:20Z\""), "{text}");
+}
+
 /// A pins file names its own host; the bundle is stamped from it rather than
 /// from whatever the connected host happens to be called.
 #[test]

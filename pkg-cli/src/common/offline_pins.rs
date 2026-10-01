@@ -34,7 +34,8 @@ pub struct PinsFile {
     /// Never compared, never trusted, never a reason to refuse a bundle.
     pub hostname: String,
     /// Informational. Nothing in this flow gates on a clock -- an air-gapped
-    /// machine's clock is the thing not to trust.
+    /// machine's clock is the thing not to trust. See [`composed_epoch`] and
+    /// [`exported_epoch`] for where the value comes from.
     pub generated: String,
     pub arch: String,
     /// The chain the exporting system follows, highest precedence first.
@@ -76,7 +77,12 @@ impl PinsFile {
     /// `arch` folds to the distinct set the state actually holds. A system is
     /// normally one arch plus `noarch`, but the field is advisory and reporting
     /// what is there beats picking a winner.
-    pub fn from_installed<'a, I>(hostname: String, repos: Vec<String>, installed: I) -> Self
+    pub fn from_installed<'a, I>(
+        hostname: String,
+        repos: Vec<String>,
+        generated: i64,
+        installed: I,
+    ) -> Self
     where
         I: IntoIterator<Item = &'a pkg_format::Manifest>,
     {
@@ -99,7 +105,7 @@ impl PinsFile {
         Self {
             schema: SCHEMA,
             hostname,
-            generated: now_utc(),
+            generated: sbom_core::rfc3339(generated),
             arch: arches.into_iter().collect::<Vec<_>>().join(","),
             repos,
             trust_keys: keys.into_iter().map(str::to_string).collect(),
@@ -266,13 +272,23 @@ pub fn sanitize(raw: &str) -> String {
     mapped.trim_matches(|c| c == '.' || c == '-').to_string()
 }
 
-/// Wall-clock time as RFC3339 UTC. Informational only; a clock that refuses to
-/// format is not a reason to fail an export.
-pub fn now_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    sbom_core::rfc3339(secs)
+/// `generated` for a composed pins file: a published build artifact, so it
+/// has to reproduce. No manifest carries a build time, so there is nothing in
+/// the input to derive one from, and an unset `SOURCE_DATE_EPOCH` means the
+/// epoch, as it does for the SBOM sidecars beside it.
+pub fn composed_epoch() -> i64 {
+    sbom_core::source_date_epoch().unwrap_or(0)
+}
+
+/// `generated` for `pkg offline export-pins`: when the operator took the
+/// inventory, unless `SOURCE_DATE_EPOCH` pins it. A clock that refuses to
+/// read is not a reason to fail an export.
+pub fn exported_epoch() -> i64 {
+    sbom_core::source_date_epoch().unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    })
 }
 
 #[cfg(test)]
@@ -438,7 +454,8 @@ release = 3
         let lib = manifest("coreutils", "lib", "x86_64");
         let bin = manifest("coreutils", "bin", "x86_64");
         let doc = manifest("coreutils", "doc", "noarch");
-        let f = PinsFile::from_installed("h".into(), vec!["Base".into()], [&lib, &bin, &doc, &lib]);
+        let f =
+            PinsFile::from_installed("h".into(), vec!["Base".into()], 0, [&lib, &bin, &doc, &lib]);
         let ids: Vec<(&str, &str)> = f
             .installed
             .iter()
@@ -450,7 +467,23 @@ release = 3
         );
         assert_eq!(f.arch, "noarch,x86_64");
         assert_eq!(f.schema, SCHEMA);
+        assert_eq!(f.generated, "1970-01-01T00:00:00Z");
         // and it survives its own serializer
         PinsFile::parse(&f.to_toml().unwrap()).unwrap();
+    }
+
+    /// The same state handed over twice is the same bytes: the stamp is the
+    /// caller's epoch, never a clock read here.
+    #[test]
+    fn from_installed_is_a_function_of_its_input() {
+        let bin = manifest("coreutils", "bin", "x86_64");
+        let build = || {
+            PinsFile::from_installed("h".into(), vec!["Base".into()], 1_790_000_000, [&bin])
+                .to_toml()
+                .unwrap()
+        };
+        let a = build();
+        assert_eq!(a, build());
+        assert!(a.contains("generated = \"2026-09-21T14:13:20Z\""), "{a}");
     }
 }

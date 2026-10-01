@@ -186,7 +186,7 @@ fn pins(
     inputs: &ComposeInputs,
     reports: &ArtifactReports,
 ) -> Result<(), Error> {
-    use crate::common::offline_pins::{sanitize, PinsFile};
+    use crate::common::offline_pins::{composed_epoch, sanitize, PinsFile};
     let Some(Prepared { trusted, sbom, .. }) = prepare(ctx, inputs, &output)? else {
         return Ok(());
     };
@@ -196,7 +196,7 @@ fn pins(
     let manifests: Vec<pkg_format::Manifest> = sbom.iter().map(|(_, m)| m.clone()).collect();
     super::offline::verify_manifests(&manifests, &trusted)?;
     let repos = ctx.configured.iter().map(|r| r.name.clone()).collect();
-    let pins = PinsFile::from_installed(sanitize(name), repos, &manifests);
+    let pins = PinsFile::from_installed(sanitize(name), repos, composed_epoch(), &manifests);
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|source| Error::Io {
             path: parent.to_path_buf(),

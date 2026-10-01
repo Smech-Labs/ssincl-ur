@@ -256,7 +256,9 @@ No backend table and no knobs. A `pins` composition composes nothing:
 its artifact is the resolved closure written as a pins file, the same
 format `pkg offline export-pins` writes from an installed system
 ([`offline-update.md`](offline-update.md)), one entry per
-`(name, subpkg)` with its payload digest.
+`(name, subpkg)` with its payload digest. It reproduces like any other
+artifact: `hostname` is the composition name and `generated` is
+`SOURCE_DATE_EPOCH`, or the epoch when unset, never the wall clock.
 
 It exists for hosts that test a repository state rather than an image.
 A bare-metal machine is not reinstalled per build: it updates in place
