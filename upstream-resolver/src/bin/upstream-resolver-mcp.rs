@@ -67,16 +67,13 @@ const USAGE: &str = "\
 upstream-resolver-mcp -- MCP tool-provider for resolving missing upstream URLs
 
 usage:
-    upstream-resolver-mcp serve [<data-dir>]  start the JSON-RPC 2.0 MCP server on stdio
+    upstream-resolver-mcp serve [--root DIR]  start the JSON-RPC 2.0 MCP server on stdio
     upstream-resolver-mcp version
 
-An omitted <data-dir> resolves from $UR_DATA_ROOT or
-~/.config/ur/deploy.env (the file the systemd units read).
-
-<data-dir> is the workspace `data/` directory: the key cache lives at
-<data-dir>/upstream-keys-cache/ and the bootstrap list at
-<data-dir>/upstream-keys-bootstrap.list. Optional tunables in
-<data-dir>/upstream-resolver.toml.
+Paths come from the deployment layout, re-rooted under --root DIR when
+given: the key cache is /var/lib/dispatcher/upstream-keys-cache/, the
+bootstrap list /var/lib/dispatcher/upstream-keys-bootstrap.list, and
+optional tunables /etc/dispatcher/upstream-resolver.toml.
 
 Tools advertised:
     suggest_urls  mirror-convention candidate URLs
