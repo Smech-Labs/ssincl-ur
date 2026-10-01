@@ -391,13 +391,19 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         }
     }
 
-    let curation_verifier = load_curation_verifier(data_dir, auth_verify_key_override.as_deref());
-    match &curation_verifier {
-        Some(_) => eprintln!("dispatch-web: upstream curation writes ENABLED (Curator-gated)"),
-        None => {
-            eprintln!("dispatch-web: upstream curation writes disabled (no auth verify key)")
-        }
-    }
+    let curation_verifier =
+        match load_curation_verifier(&layout.keys(), auth_verify_key_override.as_deref())? {
+            Curation::Enabled(v, source) => {
+                eprintln!(
+                    "dispatch-web: upstream curation writes ENABLED (Curator-gated, key from {source})"
+                );
+                Some(v)
+            }
+            Curation::Disabled(why) => {
+                eprintln!("dispatch-web: upstream curation writes disabled: {why}");
+                None
+            }
+        };
 
     let server = Server::with_token(config, resolved.viewer_token)
         .with_designer_api(Some(resolved.designer_api_socket.clone()))
@@ -429,26 +435,33 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
     Ok(())
 }
 
-/// Build the token verifier that gates upstream curation writes, from
-/// `--auth-verify-key-file` or the conventional `<data>/keys/auth.pub.hex`
-/// (then `auth-dev.pub.hex`). `None` -> curation writes stay disabled.
-fn load_curation_verifier(data_dir: &Path, override_file: Option<&Path>) -> Option<PasetoVerifier> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(f) = override_file {
-        candidates.push(f.to_path_buf());
-    }
-    let keys = data_dir.join("keys");
-    candidates.push(keys.join("auth.pub.hex"));
-    candidates.push(keys.join("auth-dev.pub.hex"));
-    let hex = candidates
-        .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()))?;
-    match PasetoVerifier::from_hex_key(&hex) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            eprintln!("dispatch-web: curation auth key invalid: {e}");
-            None
+enum Curation {
+    Enabled(PasetoVerifier, String),
+    Disabled(String),
+}
+
+/// Token verifier that gates upstream curation writes. An explicit
+/// `--auth-verify-key-file` must load or startup fails; otherwise the key
+/// resolves from `keys_dir` like every other review service.
+fn load_curation_verifier(keys_dir: &Path, override_file: Option<&Path>) -> Result<Curation, UsageError> {
+    let (hex, source) = match override_file {
+        Some(f) => {
+            let raw = std::fs::read_to_string(f).map_err(|e| {
+                UsageError::Other(format!("--auth-verify-key-file {}: {e}", f.display()))
+            })?;
+            (raw.trim().to_string(), f.display().to_string())
         }
+        None => match dispatch_token::keyfile::resolve_verify_key(keys_dir) {
+            Ok(hex) => (hex, keys_dir.display().to_string()),
+            Err(e) => return Ok(Curation::Disabled(e)),
+        },
+    };
+    match PasetoVerifier::from_hex_key(&hex) {
+        Ok(v) => Ok(Curation::Enabled(v, source)),
+        Err(e) if override_file.is_some() => {
+            Err(UsageError::Other(format!("--auth-verify-key-file {source}: {e}")))
+        }
+        Err(e) => Ok(Curation::Disabled(format!("key under {source}: {e}"))),
     }
 }
 
@@ -489,7 +502,11 @@ fn serve_explicit(args: &[String]) -> Result<(), UsageError> {
         Some(p) => load_config(p)?,
         None => match load_config(Path::new("/etc/dispatch/web.toml")) {
             Ok(c) => c,
-            Err(Error::ConfigRead { .. }) => Config::default(),
+            Err(Error::ConfigRead { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Config::default()
+            }
             Err(e) => return Err(e.into()),
         },
     };
@@ -532,6 +549,72 @@ fn parse_flag(args: &[String], flag: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEY: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+
+    fn enabled_from(c: Result<Curation, UsageError>) -> Option<String> {
+        match c {
+            Ok(Curation::Enabled(_, source)) => Some(source),
+            Ok(Curation::Disabled(_)) => None,
+            Err(_) => panic!("unexpected usage error"),
+        }
+    }
+
+    #[test]
+    fn a_missing_override_key_is_a_startup_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.pub.hex"), KEY).unwrap();
+        let missing = tmp.path().join("nope.hex");
+        assert!(load_curation_verifier(tmp.path(), Some(&missing)).is_err());
+    }
+
+    #[test]
+    fn a_garbage_override_key_is_a_startup_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.pub.hex"), KEY).unwrap();
+        let bad = tmp.path().join("bad.hex");
+        std::fs::write(&bad, "not hex").unwrap();
+        assert!(load_curation_verifier(tmp.path(), Some(&bad)).is_err());
+    }
+
+    #[test]
+    fn the_override_key_wins_over_the_keys_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.pub.hex"), "garbage").unwrap();
+        let good = tmp.path().join("good.hex");
+        std::fs::write(&good, KEY).unwrap();
+        let got = enabled_from(load_curation_verifier(tmp.path(), Some(&good)));
+        assert_eq!(got.as_deref(), Some(good.to_str().unwrap()));
+    }
+
+    #[test]
+    fn the_keys_dir_auth_pub_hex_enables_curation() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.pub.hex"), format!("{KEY}\n")).unwrap();
+        let got = enabled_from(load_curation_verifier(tmp.path(), None));
+        assert_eq!(got.as_deref(), Some(tmp.path().to_str().unwrap()));
+    }
+
+    #[test]
+    fn no_key_disables_curation() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(enabled_from(load_curation_verifier(tmp.path(), None)).is_none());
+    }
+
+    #[test]
+    fn an_empty_auth_pub_hex_does_not_fall_through_to_the_dev_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.pub.hex"), "\n").unwrap();
+        std::fs::write(tmp.path().join("auth-dev.pub.hex"), KEY).unwrap();
+        assert!(enabled_from(load_curation_verifier(tmp.path(), None)).is_none());
+    }
+
+    #[test]
+    fn an_invalid_keys_dir_key_disables_curation() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth.pub.hex"), "abcd").unwrap();
+        assert!(enabled_from(load_curation_verifier(tmp.path(), None)).is_none());
+    }
 
     #[test]
     fn explicit_mode_flag_detects_config_and_socket() {
