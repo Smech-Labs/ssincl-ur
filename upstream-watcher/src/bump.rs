@@ -321,56 +321,40 @@ pub fn apply(
     if new_sha256.len() != 64 || !new_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bump_err(path, "new sha256 is not 64 hex characters"));
     }
-    let mut out: Vec<String> = Vec::new();
-    let mut section = Section::Other;
-    let mut sources_seen = 0usize;
-    let mut multiline: Option<&'static str> = None;
     let mut wrote = Rewrites::default();
-    for line in recipe_text.lines() {
-        if let Some(delim) = multiline {
-            if line.matches(delim).count() % 2 == 1 {
-                multiline = None;
+    let joined = walk_recipe(recipe_text, |section, key, line| {
+        Ok(match (section, key) {
+            (Section::Recipe, "version") => {
+                wrote.version = true;
+                Some(
+                    replace_string_value(line, &plan.new_version)
+                        .ok_or_else(|| bump_err(path, "could not rewrite [recipe] version"))?,
+                )
             }
-            out.push(line.to_string());
-            continue;
-        }
-        let trimmed = line.trim_start();
-        let mut emitted = line.to_string();
-        if trimmed.starts_with('[') {
-            section = header_section(trimmed, &mut sources_seen);
-        } else if let Some(key) = key_of(line) {
-            match (section, key) {
-                (Section::Recipe, "version") => {
-                    emitted = replace_string_value(line, &plan.new_version)
-                        .ok_or_else(|| bump_err(path, "could not rewrite [recipe] version"))?;
-                    wrote.version = true;
-                }
-                (Section::Recipe, "release") => {
-                    emitted = replace_int_value(line, 1)
-                        .ok_or_else(|| bump_err(path, "could not rewrite [recipe] release"))?;
-                    wrote.release = true;
-                }
-                (Section::Source(n), "url") if n == plan.source_ordinal => {
-                    emitted = replace_string_value(line, &plan.new_url)
-                        .ok_or_else(|| bump_err(path, "could not rewrite primary source url"))?;
-                    wrote.url = true;
-                }
-                (Section::Source(n), "sha256") if n == plan.source_ordinal => {
-                    emitted = replace_string_value(line, new_sha256)
-                        .ok_or_else(|| bump_err(path, "could not rewrite primary source sha256"))?;
-                    wrote.sha256 = true;
-                }
-                _ => {}
+            (Section::Recipe, "release") => {
+                wrote.release = true;
+                Some(
+                    replace_int_value(line, 1)
+                        .ok_or_else(|| bump_err(path, "could not rewrite [recipe] release"))?,
+                )
             }
-        }
-        for delim in ["\"\"\"", "'''"] {
-            if line.matches(delim).count() % 2 == 1 {
-                multiline = Some(delim);
-                break;
+            (Section::Source(n), "url") if n == plan.source_ordinal => {
+                wrote.url = true;
+                Some(
+                    replace_string_value(line, &plan.new_url)
+                        .ok_or_else(|| bump_err(path, "could not rewrite primary source url"))?,
+                )
             }
-        }
-        out.push(emitted);
-    }
+            (Section::Source(n), "sha256") if n == plan.source_ordinal => {
+                wrote.sha256 = true;
+                Some(
+                    replace_string_value(line, new_sha256)
+                        .ok_or_else(|| bump_err(path, "could not rewrite primary source sha256"))?,
+                )
+            }
+            _ => None,
+        })
+    })?;
     for (hit, what) in [
         (wrote.version, "[recipe] version"),
         (wrote.release, "[recipe] release"),
@@ -381,7 +365,7 @@ pub fn apply(
             return Err(bump_err(path, format!("no {what} line found")));
         }
     }
-    let mut text = out.join("\n");
+    let mut text = joined;
     if recipe_text.ends_with('\n') {
         text.push('\n');
     }
@@ -495,42 +479,20 @@ pub fn set_release(recipe_dir: &Path, release: u32) -> Result<(), Error> {
         path: path.clone(),
         source,
     })?;
-    let mut out: Vec<String> = Vec::new();
-    let mut section = Section::Other;
-    let mut sources_seen = 0usize;
-    let mut multiline: Option<&'static str> = None;
     let mut wrote = false;
-    for line in text.lines() {
-        if let Some(delim) = multiline {
-            if line.matches(delim).count() % 2 == 1 {
-                multiline = None;
-            }
-            out.push(line.to_string());
-            continue;
+    let mut result = walk_recipe(&text, |section, key, line| {
+        if section == Section::Recipe && key == "release" {
+            wrote = true;
+            return Ok(Some(
+                replace_int_value(line, release)
+                    .ok_or_else(|| bump_err(&path, "could not rewrite [recipe] release"))?,
+            ));
         }
-        let trimmed = line.trim_start();
-        let mut emitted = line.to_string();
-        if trimmed.starts_with('[') {
-            section = header_section(trimmed, &mut sources_seen);
-        } else if let Some(key) = key_of(line) {
-            if section == Section::Recipe && key == "release" {
-                emitted = replace_int_value(line, release)
-                    .ok_or_else(|| bump_err(&path, "could not rewrite [recipe] release"))?;
-                wrote = true;
-            }
-        }
-        for delim in ["\"\"\"", "'''"] {
-            if line.matches(delim).count() % 2 == 1 {
-                multiline = Some(delim);
-                break;
-            }
-        }
-        out.push(emitted);
-    }
+        Ok(None)
+    })?;
     if !wrote {
         return Err(bump_err(&path, "no [recipe] release line found"));
     }
-    let mut result = out.join("\n");
     if text.ends_with('\n') {
         result.push('\n');
     }
@@ -545,11 +507,31 @@ pub fn set_release(recipe_dir: &Path, release: u32) -> Result<(), Error> {
 /// `summary = """..."""` block is never touched.
 fn normalize_recipe_body(recipe_text: &str) -> String {
     const BLANK: &str = "<bump>";
+    let blank = |section, key: &str, line: &str| -> Result<Option<String>, Error> {
+        Ok(match (section, key) {
+            (Section::Recipe, "version") => replace_string_value(line, BLANK),
+            (Section::Recipe, "release") => replace_int_value(line, 0),
+            (Section::Source(_), "url") => replace_string_value(line, BLANK),
+            (Section::Source(_), "sha256") => replace_string_value(line, BLANK),
+            _ => None,
+        })
+    };
+    walk_recipe(recipe_text, blank).expect("the blanking visitor never errors")
+}
+
+/// The shared recipe.toml line walk: tracks the section and skips lines
+/// inside multiline strings, calling `visit(section, key, line)` on every
+/// `key = value` line. `Some(text)` replaces the line. Lines are joined
+/// with `\n`, no trailing newline.
+fn walk_recipe(
+    text: &str,
+    mut visit: impl FnMut(Section, &str, &str) -> Result<Option<String>, Error>,
+) -> Result<String, Error> {
     let mut out: Vec<String> = Vec::new();
     let mut section = Section::Other;
     let mut sources_seen = 0usize;
     let mut multiline: Option<&'static str> = None;
-    for line in recipe_text.lines() {
+    for line in text.lines() {
         if let Some(delim) = multiline {
             if line.matches(delim).count() % 2 == 1 {
                 multiline = None;
@@ -562,15 +544,8 @@ fn normalize_recipe_body(recipe_text: &str) -> String {
         if trimmed.starts_with('[') {
             section = header_section(trimmed, &mut sources_seen);
         } else if let Some(key) = key_of(line) {
-            let blanked = match (section, key) {
-                (Section::Recipe, "version") => replace_string_value(line, BLANK),
-                (Section::Recipe, "release") => replace_int_value(line, 0),
-                (Section::Source(_), "url") => replace_string_value(line, BLANK),
-                (Section::Source(_), "sha256") => replace_string_value(line, BLANK),
-                _ => None,
-            };
-            if let Some(b) = blanked {
-                emitted = b;
+            if let Some(replaced) = visit(section, key, line)? {
+                emitted = replaced;
             }
         }
         for delim in ["\"\"\"", "'''"] {
@@ -581,7 +556,7 @@ fn normalize_recipe_body(recipe_text: &str) -> String {
         }
         out.push(emitted);
     }
-    out.join("\n")
+    Ok(out.join("\n"))
 }
 
 /// Derive the new url segment-wise.
@@ -1531,6 +1506,23 @@ needed = [
         std::fs::write(a.path().join("patches/0001-x.patch"), "different\n").unwrap();
         let edited = recipe_body_hash(a.path()).unwrap();
         assert_ne!(with_patch, edited);
+    }
+
+    #[test]
+    fn a_double_quote_triple_inside_a_literal_block_stays_inert_on_every_walk() {
+        let text = "[recipe]\nname = \"x\"\nsummary = '''\nhas \"\"\" inside\nversion = \"9.9\"\nrelease = 99\n'''\nversion = \"1.0\"\nrelease = 3\n\n[[source]]\nurl = \"https://h/x-1.0.tar.gz\"\nsha256 = \"0\"\n";
+        let p = plan(text, Path::new("r"), "1.1").unwrap().unwrap();
+        let out = apply(text, Path::new("r"), &p, SHA_NEW).unwrap();
+        assert!(out.contains("version = \"9.9\"\nrelease = 99\n"), "{out}");
+        assert!(out.contains("version = \"1.1\"\nrelease = 1\n"), "{out}");
+        let norm = normalize_recipe_body(text);
+        assert!(norm.contains("version = \"9.9\"\nrelease = 99\n"), "{norm}");
+        assert!(norm.contains("version = \"<bump>\"\nrelease = 0\n"), "{norm}");
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("recipe.toml"), text).unwrap();
+        set_release(dir.path(), 7).unwrap();
+        let out = std::fs::read_to_string(dir.path().join("recipe.toml")).unwrap();
+        assert!(out.contains("release = 99\n") && out.contains("version = \"1.0\"\nrelease = 7\n"), "{out}");
     }
 
     #[test]
