@@ -1,8 +1,4 @@
-//! Domain types persisted in the journal.
-//!
-//! Today: just [`PatternStatus`], the lifecycle enum for the
-//! `patterns` table. More types land here as the corpus grows
-//! more state (scan rows, unknowns rows, blacklist rows, etc.).
+//! [`PatternStatus`], the lifecycle enum of the `patterns` table.
 
 use std::fmt;
 
