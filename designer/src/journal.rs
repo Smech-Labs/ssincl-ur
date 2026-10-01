@@ -272,26 +272,11 @@ impl Journal {
     }
 
     /// Abandon a closure, refusing while it still holds staged
-    /// (`Accepted`) members unless `force`.
-    ///
-    /// `Accepted` in a stage-mode or plan closure means reviewed,
-    /// gated, built and journal-recorded but *not* in canonical -- it
-    /// is waiting on `flush_closure`, the only path that writes the
-    /// batch. A bare abandon neither flushes nor reopens, so the work
-    /// becomes unreachable through the normal review surfaces with
-    /// nothing on disk to show it was ever decided. That is how
-    /// `flagger` 0.1.0 vanished on 2026-08-07: accepted at 22:27:06,
-    /// closure abandoned "completed work" at 22:27:13, never landed.
-    ///
-    /// The three clean exits are a flush (land them), a per-target
-    /// `revert_acceptance` (take the decision back, keeping the target
-    /// rebuildable), or a per-target `abandon_target` (withdraw them --
-    /// an abandoned member does not hold its plan). `force` records
-    /// that the operator chose none of them and is discarding the
-    /// staged set knowingly.
-    ///
-    /// The staged check shares one transaction with the state write so
-    /// a concurrent accept cannot slip a member in behind it.
+    /// (`Accepted`) members unless `force`: a bare abandon would strand
+    /// reviewed work that never reached canonical. The clean exits are a
+    /// flush, `revert_acceptance` or `abandon_target` per member; see
+    /// docs/design/staged-promotion.md. The staged check shares the
+    /// state write's transaction so a concurrent accept cannot slip in.
     pub fn abandon_closure(
         &self,
         name: &str,
@@ -841,16 +826,11 @@ impl Journal {
     }
 
     /// Re-open a target for a fresh build cycle against a new recipe
-    /// (a release/version bump). Repoints `recipe_path`, clears any
-    /// open block, resets the attempt budget, and returns the target
-    /// to `Pending` so the runner picks it up. Unlike `retry_target`,
-    /// this is permitted from the terminal `Promoted` state: it
-    /// supersedes the promoted build with the new N-V-R in place.
-    /// Same-N-V-R abuse is caught downstream by the stage repo's
-    /// path-immutability check at publish, so no gate is enforced
-    /// here -- a re-open is an explicit operator action.
-    /// Return a target to `Pending` against `recipe_path`, withdrawing
-    /// any pending proposal.
+    /// (a release/version bump): repoint `recipe_path`, clear any open
+    /// block, reset the attempt budget, withdraw any pending proposal
+    /// and return the target to `Pending`. Unlike `retry_target`, this
+    /// is permitted from `Promoted`; same-N-V-R abuse is caught by the
+    /// stage repo's path-immutability check at publish.
     ///
     /// `edited_by` is who caused it: an operator who saved over the
     /// candidate, or `system:reopen` for a re-iteration nobody asked
@@ -969,16 +949,6 @@ impl Journal {
             .map_err(Into::into)
     }
 
-    /// Transition a target's state. Returns the new row.
-    ///
-    /// When `next == Proposed`, the journal also auto-resolves any
-    /// `WaitingOnTarget` blocks pointing at this target -- their
-    /// parent targets transition back to `Building` and re-enter
-    /// the design loop. This is what closes the dep-discovery loop:
-    /// X paused on Y resumes the moment Y has a successful attempt.
-    /// Attach a `recipe_path` to a target that had none, without
-    /// changing its state. Used when the runner resolves a bare
-    /// build-dep seed against an existing canonical recipe.
     /// Mark `id` as a member of a planned set. Set once, by the planner
     /// that filed it; a re-plan that re-files the same target overwrites
     /// with the new plan's id, so the target belongs to the plan that last
@@ -996,6 +966,9 @@ impl Journal {
             .ok_or_else(|| Error::JournalInconsistent("target disappeared between update and read"))
     }
 
+    /// Attach a `recipe_path` to a target that had none, without
+    /// changing its state. Used when the runner resolves a bare
+    /// build-dep seed against an existing canonical recipe.
     pub fn set_target_recipe_path(
         &self,
         id: &TargetId,
@@ -1168,6 +1141,13 @@ impl Journal {
         rows.next().transpose().map_err(Into::into)
     }
 
+    /// Transition a target's state. Returns the new row.
+    ///
+    /// When `next == Proposed`, the journal also auto-resolves any
+    /// `WaitingOnTarget` blocks pointing at this target -- their
+    /// parent targets transition back to `Pending` and re-enter
+    /// the design loop: X paused on Y resumes the moment Y has a
+    /// successful attempt.
     pub fn advance_target_state(
         &self,
         id: &TargetId,
@@ -1194,7 +1174,7 @@ impl Journal {
     /// For every open `WaitingOnTarget` block whose
     /// `waiting_for_target_id` is `target_id`: resolve it (with a
     /// canonical resolution string) and return its parent target to
-    /// `Building`. Called by `advance_target_state` when a target
+    /// `Pending`. Called by `advance_target_state` when a target
     /// becomes `Proposed`.
     fn auto_resolve_waiters_for(
         &self,
@@ -2717,16 +2697,7 @@ fn transition_closure(
         });
     }
     if matches!(next, ClosureState::Abandoned | ClosureState::Completed) {
-        // Its still-pending promotion proposals are stranded: no surface
-        // can reach them once the closure is terminal, nothing will ever
-        // decide them, and they are not even promotable -- reaping the
-        // closure's candidate dirs is what the winning attempt's
-        // recipe_path pointed at. Left alone they accumulate without bound;
-        // on 2026-08-13 the live journal held 233 of them against 19 live
-        // ones, and every one was swept by the proposal-gates preview.
-        //
-        // Withdrawn, not rejected: nobody judged this candidate, its closure
-        // went away underneath it.
+        // A terminal closure strands its pending proposals; withdrawn, not rejected, as nobody judged them.
         withdraw_pending_proposals(
             tx,
             "closure_id = (SELECT id FROM closures WHERE name = ?4)",
