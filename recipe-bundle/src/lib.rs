@@ -70,11 +70,13 @@ pub fn create(dir: &Path) -> io::Result<Vec<u8>> {
         }
     }
     let patches = dir.join(PATCHES_DIR);
+    refuse_symlinked_root(&patches)?;
     if patches.is_dir() {
         collect_files(&patches, PATCHES_DIR, false, &mut entries)?;
     }
     for rel in intree_source_paths(&recipe_toml)? {
         let abs = dir.join(&rel);
+        refuse_symlinked_root(&abs)?;
         if !abs.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -336,6 +338,14 @@ fn collect_files(
 }
 
 // Recipe files are bundled flat, so a followed link could loop or read outside the tree.
+/// A symlinked `patches/` or source root would bundle whatever it points at.
+fn refuse_symlinked_root(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(recipe_symlink(path)),
+        _ => Ok(()),
+    }
+}
+
 fn recipe_symlink(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -588,6 +598,23 @@ mod tests {
             add(d.path());
             assert_eq!(create(d.path()).unwrap_err().kind(), io::ErrorKind::InvalidInput);
         }
+    }
+
+    #[test]
+    fn a_symlinked_patches_dir_or_source_root_is_an_error() {
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "secret", b"s");
+        let d = tempfile::tempdir().unwrap();
+        with_intree(d.path(), "all:\n");
+        std::fs::remove_dir_all(d.path().join("source")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.path().join("source")).unwrap();
+        assert_eq!(create(d.path()).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+
+        let d = tempfile::tempdir().unwrap();
+        sample(d.path());
+        std::fs::remove_dir_all(d.path().join("patches")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.path().join("patches")).unwrap();
+        assert_eq!(create(d.path()).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
