@@ -16,6 +16,7 @@ mod designer;
 mod diskfree;
 mod error;
 mod federation;
+mod host_guard;
 mod images;
 mod mint;
 mod package_tests;

@@ -28,7 +28,7 @@ pub struct Config {
     /// `Authorization: Bearer <token>` on every proxied request that
     /// lacks an explicit Authorization header. This is the v0
     /// trust-bridge: the browser carries no credentials, dispatch-web
-    /// (loopback-only) holds the read token. See
+    /// holds the read token. See
     /// docs/components/dispatch-web.md.
     #[serde(default)]
     pub viewer_token_path: Option<PathBuf>,
@@ -57,6 +57,11 @@ pub struct Config {
     /// there with the caller's own token -- the fourth ingest
     /// criterion's review surface. `None` leaves the route unmounted.
     pub malware_api_socket: Option<PathBuf>,
+
+    /// Extra `Host` names accepted beside localhost, this machine's
+    /// hostname and IP literals; anything else is refused (DNS rebinding).
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
 }
 
 impl Default for Config {
@@ -70,6 +75,7 @@ impl Default for Config {
             license_api_socket: None,
             cve_api_socket: None,
             malware_api_socket: None,
+            allowed_hosts: Vec::new(),
         }
     }
 }

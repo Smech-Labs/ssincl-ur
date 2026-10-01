@@ -369,7 +369,11 @@ impl Server {
             cve_target,
             malware_target,
             self.locals,
-        );
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(crate::host_guard::HostAllowlist::new(&config.allowed_hosts)),
+            crate::host_guard::check,
+        ));
 
         let listener = tokio::net::TcpListener::bind(config.listen)
             .await

@@ -3,10 +3,10 @@
 //! Subcommands:
 //!
 //! - `serve [--root DIR] [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]
-//!   [--scratch-root PATH] [--auth-verify-key-file PATH]`
+//!   [--scratch-root PATH] [--auth-verify-key-file PATH] [--allow-host NAME]...`
 //!   Layout path: socket, viewer token and every local root come from the
 //!   deployment layout, re-rooted under `--root` when given.
-//! - `serve [--config PATH] [--listen ADDR] [--socket PATH]`
+//! - `serve [--config PATH] [--listen ADDR] [--socket PATH] [--allow-host NAME]...`
 //!   Explicit-config path: TOML config with optional flag overrides.
 //! - `check-config PATH`
 //! - `version`
@@ -78,8 +78,8 @@ fn usage(exe: &str) -> String {
         "usage: {exe} <subcommand>\n\
          subcommands:\n  \
            serve [--root DIR] [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]\n    \
-                 [--scratch-root PATH] [--auth-verify-key-file PATH]\n  \
-           serve [--config PATH] [--listen ADDR] [--socket PATH]\n  \
+                 [--scratch-root PATH] [--auth-verify-key-file PATH] [--allow-host NAME]...\n  \
+           serve [--config PATH] [--listen ADDR] [--socket PATH] [--allow-host NAME]...\n  \
            check-config PATH\n  \
            version\n\
          without --config or --socket, paths come from the deployment layout\n\
@@ -128,6 +128,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
     let data_dir = layout.statedir();
     let data_dir = data_dir.as_path();
     let mut listen_override: Option<String> = None;
+    let mut allow_hosts: Vec<String> = Vec::new();
     let mut designer_dir_override: Option<PathBuf> = None;
     let mut stage_repo_override: Option<PathBuf> = None;
     let mut scratch_root_override: Option<PathBuf> = None;
@@ -139,6 +140,13 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
                 auth_verify_key_override = Some(PathBuf::from(it.next().ok_or_else(|| {
                     UsageError::Missing("--auth-verify-key-file requires a value".into())
                 })?));
+            }
+            "--allow-host" => {
+                allow_hosts.push(
+                    it.next()
+                        .ok_or_else(|| UsageError::Missing("--allow-host requires a value".into()))?
+                        .clone(),
+                );
             }
             "--listen" => {
                 listen_override = Some(
@@ -170,7 +178,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
             a if a.starts_with("--root=") => {}
             other => {
                 return Err(UsageError::Unknown(format!(
-                    "unknown serve flag '{other}' (accepts --listen, --designer-dir, --stage-repo, --scratch-root, --auth-verify-key-file)"
+                    "unknown serve flag '{other}' (accepts --listen, --allow-host, --designer-dir, --stage-repo, --scratch-root, --auth-verify-key-file)"
                 )));
             }
         }
@@ -183,6 +191,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
             .parse()
             .map_err(|e| UsageError::Other(format!("invalid --listen '{addr}': {e}")))?;
     }
+    config.allowed_hosts.extend(allow_hosts);
 
     match &resolved.token_source {
         TokenSource::File(p) => {
@@ -467,6 +476,7 @@ fn load_curation_verifier(keys_dir: &Path, override_file: Option<&Path>) -> Resu
 fn serve_explicit(args: &[String]) -> Result<(), UsageError> {
     let mut config_path: Option<PathBuf> = None;
     let mut listen_override: Option<String> = None;
+    let mut allow_hosts: Vec<String> = Vec::new();
     let mut socket_override: Option<PathBuf> = None;
 
     let mut it = args.iter();
@@ -476,6 +486,13 @@ fn serve_explicit(args: &[String]) -> Result<(), UsageError> {
                 config_path = Some(PathBuf::from(it.next().ok_or_else(|| {
                     UsageError::Missing("--config requires a value".into())
                 })?));
+            }
+            "--allow-host" => {
+                allow_hosts.push(
+                    it.next()
+                        .ok_or_else(|| UsageError::Missing("--allow-host requires a value".into()))?
+                        .clone(),
+                );
             }
             "--listen" => {
                 listen_override = Some(
@@ -515,6 +532,7 @@ fn serve_explicit(args: &[String]) -> Result<(), UsageError> {
             .parse()
             .map_err(|e| UsageError::Other(format!("invalid --listen '{addr}': {e}")))?;
     }
+    config.allowed_hosts.extend(allow_hosts);
     if let Some(sock) = socket_override {
         config.socket_path = sock;
     }

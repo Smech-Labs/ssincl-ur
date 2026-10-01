@@ -1279,3 +1279,30 @@ fn serve_data_dir_local_image_build_rejects_traversal() {
     assert_eq!(a.expect("traversal in composition"), 400);
     assert_eq!(b.expect("traversal in build"), 400);
 }
+
+fn status_with_host(addr: &str, host: &str) -> u16 {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    let req = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    s.write_all(req.as_bytes()).unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).unwrap();
+    let text = String::from_utf8_lossy(&buf);
+    text.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap()
+}
+
+#[test]
+fn serve_refuses_a_foreign_host_header_unless_allowed() {
+    let mut cmd = Command::new(bin());
+    cmd.args([
+        "serve", "--listen", "127.0.0.1:0", "--socket", "/tmp/unused.sock",
+        "--allow-host", "dash.example",
+    ]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+    let statuses = wait_for_get(&listen, "/", Duration::from_secs(5)).map(|_| {
+        ["attacker.example:8081", "dash.example", listen.as_str()].map(|h| status_with_host(&listen, h))
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(statuses.expect("GET /"), [421, 200, 200]);
+}
