@@ -262,19 +262,26 @@ impl Drop for SpawnedClient {
         // Drop the client first so the child sees stdin EOF and
         // exits; only then reap it.
         self.client = None;
-        // Stop the watchdog before reaping, so it never kills a reused pid.
+        // The watchdog stays armed through the grace: a deadline shorter than
+        // it still cuts a server that answered but will not exit. Its kill
+        // is a no-op once the child is reaped, so no pid can be reused.
+        let start = Instant::now();
+        let lock = || self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            // Bound first: a guard held across the sleep would block the watchdog.
+            let running = matches!(lock().try_wait(), Ok(None));
+            if !running || start.elapsed() >= EXIT_GRACE {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         if let Some((tx, handle)) = self.watchdog.take() {
             drop(tx);
             let _ = handle.join();
         }
-        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
-        let start = Instant::now();
-        while let Ok(None) = child.try_wait() {
-            if start.elapsed() >= EXIT_GRACE {
-                let _ = child.kill();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+        let mut child = lock();
+        if let Ok(None) = child.try_wait() {
+            let _ = child.kill();
         }
         let _ = child.wait();
     }
