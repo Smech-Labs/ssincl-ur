@@ -417,6 +417,7 @@ fn job_failure_kind_serializes_lowercase() {
         (JobFailureKind::Repro, "\"repro\""),
         (JobFailureKind::Sandbox, "\"sandbox\""),
         (JobFailureKind::Interrupted, "\"interrupted\""),
+        (JobFailureKind::PostPublish, "\"post_publish\""),
         (JobFailureKind::Other, "\"other\""),
     ];
     for (kind, expected) in cases {

@@ -571,7 +571,7 @@ components:
     JobFailureKind:
       type: string
       description: Sub-classification of a Failed job; absent on non-failed jobs.
-      enum: [compile, repro, sandbox, interrupted, other]
+      enum: [compile, repro, sandbox, interrupted, post_publish, other]
 
     BuildMode:
       type: string

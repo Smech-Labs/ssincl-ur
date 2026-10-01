@@ -154,6 +154,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
             JobFailureKind::Repro,
             JobFailureKind::Sandbox,
             JobFailureKind::Interrupted,
+            JobFailureKind::PostPublish,
             JobFailureKind::Other,
         ])),
     );

@@ -110,6 +110,11 @@ pub enum JobFailureKind {
     /// than the restart cap allows; reconciliation gave up and moved
     /// it to `Failed` instead of resuming again.
     Interrupted,
+    /// The packages published, then a later write (sources, provenance)
+    /// failed. They are live; a retry republishes the same bytes and
+    /// completes the job without a release bump.
+    #[serde(rename = "post_publish")]
+    PostPublish,
     Other,
 }
 
