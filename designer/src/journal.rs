@@ -2952,12 +2952,26 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
         if *version <= current {
             continue;
         }
-        conn.execute_batch(sql)?;
-        conn.execute(
+        // designer run and designer-api migrate at start; the loser re-reads and skips.
+        let tx = rusqlite::Transaction::new_unchecked(
+            conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let applied: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+            [],
+            |row| row.get(0),
+        )?;
+        if *version <= applied {
+            continue;
+        }
+        tx.execute_batch(sql)?;
+        tx.execute(
             "INSERT OR REPLACE INTO schema_version (version, applied_at) \
              VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
             rusqlite::params![version],
         )?;
+        tx.commit()?;
     }
     Ok(())
 }
@@ -2999,6 +3013,30 @@ mod tests {
 
     fn open() -> Journal {
         Journal::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn concurrent_opens_of_a_fresh_journal_all_migrate_cleanly() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("journal.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(MIGRATIONS[0].1)
+            .unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    Journal::open_or_init(&path).map(|j| j.schema_version().unwrap())
+                })
+            })
+            .collect();
+        for h in handles {
+            assert_eq!(h.join().unwrap().unwrap(), Some(SCHEMA_VERSION));
+        }
     }
 
     fn seed_closure(j: &Journal) -> ClosureId {
