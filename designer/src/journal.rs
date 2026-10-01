@@ -2362,11 +2362,12 @@ impl Journal {
         let id = LicenseScanId::new();
         let now = now_rfc3339();
         let inserted = self.conn.execute(
-            "INSERT OR IGNORE INTO license_scans \
+            "INSERT INTO license_scans \
                 (id, recipe_name, source_sha256s, scan_id, aggregate, \
                  unknown_unresolved, attached_by, attached_at, note, \
                  status, review_reason, license_hint) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+             ON CONFLICT(recipe_name, source_sha256s) DO NOTHING",
             params![
                 &id,
                 &new.recipe_name,
@@ -2513,7 +2514,7 @@ impl Journal {
             old.aggregate,
             old.review_reason.as_deref().unwrap_or("unspecified"),
         );
-        self.conn.execute(
+        let updated = self.conn.execute(
             "UPDATE license_scans \
              SET scan_id = ?2, aggregate = ?3, unknown_unresolved = ?4, \
                  attached_by = ?5, attached_at = ?6, status = ?7, \
@@ -2532,9 +2533,19 @@ impl Journal {
                 &new.license_hint,
             ],
         )?;
-        Ok(self
-            .get_license_scan(id)?
-            .expect("row checked above must exist"))
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "license_scans",
+                reason: format!(
+                    "license scan {} left needs_review before it could be superseded",
+                    id.as_str()
+                ),
+            });
+        }
+        self.get_license_scan(id)?.ok_or_else(|| Error::ConfigInvalid {
+            field: "license_scans",
+            reason: format!("license scan {:?} not found", id.as_str()),
+        })
     }
 
     /// Curator decision on a `needs_review` scan: record the final
@@ -2634,7 +2645,7 @@ impl Journal {
                         e.attached_by,
                         local.review_reason.as_deref().unwrap_or("unspecified"),
                     );
-                    self.conn.execute(
+                    let updated = self.conn.execute(
                         "UPDATE license_scans \
                          SET scan_id = ?2, aggregate = ?3, unknown_unresolved = ?4, \
                              attached_by = ?5, attached_at = ?6, status = ?7, \
@@ -2655,7 +2666,11 @@ impl Journal {
                             &note,
                         ],
                     )?;
-                    Ok(LicenseImportApplied::Superseded)
+                    Ok(if updated == 0 {
+                        LicenseImportApplied::Skipped
+                    } else {
+                        LicenseImportApplied::Superseded
+                    })
                 } else {
                     Ok(LicenseImportApplied::Skipped)
                 }
@@ -5381,6 +5396,48 @@ mod tests {
         // Same (recipe, sha-set) key still resolves to the one row.
         let by_key = j.license_scan_for("zlib", "ddd").unwrap().unwrap();
         assert_eq!(by_key.id, updated.id);
+    }
+
+    #[test]
+    fn a_row_leaving_needs_review_underneath_is_not_reported_superseded() {
+        let j = open();
+        let id = j.insert_license_scan(&needs_review_scan("zlib", "ddd")).unwrap();
+        j.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER held BEFORE UPDATE ON license_scans \
+                 BEGIN SELECT RAISE(IGNORE); END",
+            )
+            .unwrap();
+        let err = j
+            .supersede_license_scan(&id, &crate::rows::SupersedeLicenseScan {
+                scan_id: "01NEWSCAN0000000000000000".into(),
+                aggregate: "Zlib".into(),
+                unknown_unresolved: 0,
+                attached_by: "license-gaps --rescan".into(),
+                status: LicenseScanStatus::Auto,
+                review_reason: None,
+                license_hint: None,
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("left needs_review"), "{err}");
+
+        let applied = j
+            .import_license_scan(&ImportLicenseScan {
+                recipe_name: "zlib".into(),
+                source_sha256s: "ddd".into(),
+                scan_id: "01REMOTE".into(),
+                aggregate: "Zlib".into(),
+                unknown_unresolved: 0,
+                attached_by: "remote".into(),
+                attached_at: "t".into(),
+                note: None,
+                status: LicenseScanStatus::Auto,
+                review_reason: None,
+                resolved_by: None,
+                resolved_at: None,
+            })
+            .unwrap();
+        assert_eq!(applied, LicenseImportApplied::Skipped);
     }
 
     #[test]
