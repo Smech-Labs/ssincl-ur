@@ -394,7 +394,7 @@ fn a_missing_unreadable_or_malformed_seed_is_refused_with_its_path() {
     if unsafe { libc::geteuid() } != 0 {
         let locked = f.dir.path().join("locked.seed");
         std::fs::write(&locked, "ab".repeat(32)).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let why = plan(&locked);
         assert!(why.contains("not readable by this process"), "{why}");
     }
