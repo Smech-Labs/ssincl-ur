@@ -850,3 +850,77 @@ fn executor_skips_run_record_for_scratch_run() {
         "scratch run must not write a run record"
     );
 }
+
+struct BrokenHarness {
+    fail_spawn: bool,
+}
+
+impl WorkerHarness for BrokenHarness {
+    fn spawn(&self, job_id: &JobId) -> Result<WorkerHandle, Error> {
+        if self.fail_spawn {
+            return Err(Error::State {
+                message: "spawn refused".into(),
+            });
+        }
+        Ok(WorkerHandle {
+            job_id: job_id.clone(),
+            pid: 0,
+        })
+    }
+    fn wait(&self, _handle: WorkerHandle) -> Result<WorkerExit, Error> {
+        Err(Error::State {
+            message: "wait refused".into(),
+        })
+    }
+    fn cancel(&self, _job_id: &JobId) -> Result<bool, Error> {
+        Ok(false)
+    }
+}
+
+fn assert_harness_error_fails_job_and_finishes_run(fail_spawn: bool) {
+    let fx = build_fixture();
+    let run_id = dispatch(&fx, BuildMode::Release);
+    let stage_root = fx.state_dir.parent().unwrap().join("repo").join("test-stage");
+    let sink: Arc<dyn StageRepoPublisher> = Arc::new(FilesystemPublisher::new(std::iter::once((
+        "test-stage".to_string(),
+        stage_root.clone(),
+    ))));
+    let exec = make_exec(
+        fx.state.clone() as Arc<dyn StateStore>,
+        Arc::new(BrokenHarness { fail_spawn }),
+    )
+    .with_run_record_sink(sink);
+    exec.execute_run(&run_id).expect("a harness error still finishes the run");
+
+    let run = fx.state.get_run(&run_id).unwrap().unwrap();
+    assert!(run.finished_at.is_some());
+    assert_eq!(run.summary.recipes_fail, 1);
+    assert_eq!(run.summary.recipes_skip, 3);
+    assert!(stage_root.join("runs").join(run_id.as_str()).join("manifest.toml").is_file());
+
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id),
+            ..Default::default()
+        })
+        .unwrap();
+    for job in &jobs {
+        if job.recipe.as_str() == "m4" {
+            assert_eq!(job.state, JobState::Failed);
+            assert_eq!(job.failure_kind, Some(autobuilder_api::JobFailureKind::Other));
+        } else {
+            assert_eq!(job.state, JobState::Skipped, "{}", job.recipe.as_str());
+        }
+    }
+}
+
+#[test]
+fn spawn_error_fails_the_job_and_finishes_the_run() {
+    assert_harness_error_fails_job_and_finishes_run(true);
+}
+
+#[test]
+fn wait_error_fails_the_job_and_finishes_the_run() {
+    assert_harness_error_fails_job_and_finishes_run(false);
+}

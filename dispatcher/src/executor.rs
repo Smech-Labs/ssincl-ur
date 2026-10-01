@@ -20,7 +20,7 @@
 
 use std::sync::{Arc, Condvar, Mutex};
 
-use autobuilder_api::{BuildMode, JobEvent, JobId, JobState, RunId};
+use autobuilder_api::{BuildMode, JobEvent, JobFailureKind, JobId, JobState, RunId};
 
 use std::path::PathBuf;
 
@@ -192,7 +192,7 @@ impl RunExecutor {
 
         for job in &jobs {
             if aborted {
-                if self.transition(&job.id, JobState::Pending, JobState::Skipped)? {
+                if self.transition_logged(&job.id, JobState::Pending, JobState::Skipped) {
                     summary.recipes_skip += 1;
                 }
                 continue;
@@ -210,12 +210,27 @@ impl RunExecutor {
             // {id} between dispatch and execute). Skip silently;
             // counters were already updated by the cancellation
             // path.
-            if !self.transition(&job.id, JobState::Pending, JobState::Running)? {
+            if !self.transition_logged(&job.id, JobState::Pending, JobState::Running) {
                 continue;
             }
 
-            let handle = self.harness.spawn(&job.id)?;
-            let exit = self.harness.wait(handle)?;
+            let mut harness_failed = false;
+            let waited = match self.harness.spawn(&job.id) {
+                Ok(handle) => self.harness.wait(handle),
+                Err(e) => Err(e),
+            };
+            let exit = match waited {
+                Ok(exit) => exit,
+                Err(e) => {
+                    eprintln!(
+                        "converge: worker harness error for recipe {} job {}: {e}",
+                        job.recipe.as_str(),
+                        job.id.as_str()
+                    );
+                    harness_failed = true;
+                    WorkerExit::Failed { exit_code: -1 }
+                }
+            };
 
             let new_state = match &exit {
                 WorkerExit::Ok => JobState::Succeeded,
@@ -242,7 +257,12 @@ impl RunExecutor {
                     }
                 }
             };
-            self.transition(&job.id, JobState::Running, new_state)?;
+            self.transition_logged(&job.id, JobState::Running, new_state);
+            if harness_failed {
+                if let Err(e) = self.state.set_job_failure_kind(&job.id, JobFailureKind::Other) {
+                    eprintln!("converge: set failure_kind for job {}: {e}", job.id.as_str());
+                }
+            }
 
             if matches!(new_state, JobState::Succeeded) && !scratch_run {
                 if let Some(root) = &self.gc_work_root {
@@ -341,6 +361,14 @@ impl RunExecutor {
                 run_id.as_str()
             );
         }
+    }
+
+    /// A store error is logged and read as not applied so the run still finishes.
+    fn transition_logged(&self, id: &JobId, from: JobState, to: JobState) -> bool {
+        self.transition(id, from, to).unwrap_or_else(|e| {
+            eprintln!("converge: job {} {from:?} -> {to:?} failed: {e}", id.as_str());
+            false
+        })
     }
 
     /// Returns true if the transition was applied (state changed),
