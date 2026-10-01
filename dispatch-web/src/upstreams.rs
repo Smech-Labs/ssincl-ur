@@ -47,7 +47,8 @@ pub struct DisableBody {
 }
 
 /// Body of `POST /local/upstreams/{name}/assign`. Exactly one of
-/// github/anitya/index selects the backend.
+/// github/anitya/index selects the backend. An omitted `track` resets the
+/// row to follow-latest, as the watcher's own set_backend does.
 #[derive(Debug, Deserialize)]
 pub struct AssignBody {
     pub github: Option<String>,
@@ -76,6 +77,7 @@ pub fn disable_upstream(db_path: &Path, name: &str, reason: &str) -> Result<bool
 /// (marks the row `manual`). Validates the body to exactly one backend;
 /// an index needs a pattern. `Ok(false)` when no such row (-> 404).
 pub fn assign_upstream(db_path: &Path, name: &str, body: &AssignBody) -> Result<bool, String> {
+    let track = validate_track(body.track.as_deref())?;
     let conn = open_rw(db_path)?;
     let (backend, param, extra) = match (&body.github, &body.anitya, &body.index) {
         (Some(repo), None, None) => ("github", repo.clone(), None),
@@ -105,7 +107,7 @@ pub fn assign_upstream(db_path: &Path, name: &str, body: &AssignBody) -> Result<
             "UPDATE upstreams SET backend = ?2, backend_param = ?3, backend_extra = ?4, \
              track = ?5, state = 'watched', source = 'manual', disable_reason = NULL \
              WHERE name = ?1",
-            params![name, backend, param, extra, body.track],
+            params![name, backend, param, extra, track],
         )
         .map_err(|e| e.to_string())?;
     Ok(n > 0)
@@ -141,21 +143,26 @@ pub struct TrackBody {
 /// storing -- the watcher runs this per poll, and a broken snippet there
 /// is a wedged row rather than an error anyone sees.
 pub fn set_track(db_path: &Path, name: &str, track: Option<&str>) -> Result<bool, String> {
-    if let Some(src) = track {
-        let src = src.trim();
-        if src.is_empty() {
-            return Err("track predicate is empty; send null to clear it".into());
-        }
-        version_line::validate(src).map_err(|e| format!("track predicate {src:?}: {e}"))?;
-    }
+    let track = validate_track(track)?;
     let conn = open_rw(db_path)?;
     let n = conn
         .execute(
             "UPDATE upstreams SET track = ?2 WHERE name = ?1",
-            params![name, track.map(str::trim)],
+            params![name, track],
         )
         .map_err(|e| e.to_string())?;
     Ok(n > 0)
+}
+
+/// Trimmed predicate, refused when empty or when the Lua does not parse.
+fn validate_track(track: Option<&str>) -> Result<Option<&str>, String> {
+    let Some(src) = track else { return Ok(None) };
+    let src = src.trim();
+    if src.is_empty() {
+        return Err("track predicate is empty; send null to clear it".into());
+    }
+    version_line::validate(src).map_err(|e| format!("track predicate {src:?}: {e}"))?;
+    Ok(Some(src))
 }
 
 /// Curator request: re-emit `name`'s in-flight bump candidate. Sets the
@@ -687,6 +694,31 @@ mod tests {
         assert!(set_track(&path, "librsvg", Some("   ")).is_err());
         let track = col(&conn, "librsvg", "track");
         assert_eq!(track, None, "a rejected predicate is not stored");
+    }
+
+    #[test]
+    fn assign_refuses_a_predicate_that_does_not_parse() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = db(d.path());
+        watched_index(&conn, "librsvg", None);
+        let path = db_file(d.path());
+        assert!(assign_upstream(&path, "librsvg", &index_body(Some("return ("), None)).is_err());
+        assert!(assign_upstream(&path, "librsvg", &index_body(Some("  "), None)).is_err());
+        assert_eq!(col(&conn, "librsvg", "track"), None, "a rejected predicate is not stored");
+        assert_eq!(col(&conn, "librsvg", "backend_param").as_deref(), Some("u"));
+    }
+
+    #[test]
+    fn assign_stores_a_trimmed_predicate_and_resets_an_omitted_one() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = db(d.path());
+        watched_index(&conn, "librsvg", None);
+        let path = db_file(d.path());
+        let body = index_body(Some("  return true \n"), None);
+        assert_eq!(assign_upstream(&path, "librsvg", &body), Ok(true));
+        assert_eq!(col(&conn, "librsvg", "track").as_deref(), Some("return true"));
+        assert_eq!(assign_upstream(&path, "librsvg", &index_body(None, None)), Ok(true));
+        assert_eq!(col(&conn, "librsvg", "track"), None);
     }
 
     #[test]
