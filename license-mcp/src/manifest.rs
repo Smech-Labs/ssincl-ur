@@ -83,4 +83,32 @@ mod tests {
             assert_eq!(detect_manifest_license(label, t), None, "{label}: {:?}", String::from_utf8_lossy(t));
         }
     }
+
+    #[test]
+    fn malformed_and_hostile_manifests_fall_through() {
+        let mut big = b"[package]\nlicense = \"".to_vec();
+        big.extend(std::iter::repeat_n(b"MIT OR ".as_slice(), 200_000).flatten());
+        big.extend_from_slice(b"\"\n");
+        for (label, t) in [
+            ("p/package.json", &br#"{"license":["MIT"]}"#[..]),
+            ("p/package.json", &br#"{"license":{"type":"MIT"}}"#[..]),
+            ("p/package.json", &br#"{"license":7}"#[..]),
+            ("p/package.json", &br#"{"license":""}"#[..]),
+            ("p/package.json", &br#"{"license":"MIT""#[..]),
+            ("p/package.json", &b"{\"license\":\"MIT\xff\"}"[..]),
+            ("p/Cargo.toml", &b"[package]\nlicense = [\"MIT\"]\n"[..]),
+            ("p/Cargo.toml", &b"[package]\nlicense = 1\n"[..]),
+            ("p/Cargo.toml", &b"[package]\nlicense = \"\"\n"[..]),
+            ("p/Cargo.toml", &b"[package]\nlicense = \"MIT OR\"\n"[..]),
+            ("p/Cargo.toml", &b"[package]\nlicense = \"MIT trailing garbage\"\n"[..]),
+            ("p/Cargo.toml", &b"[package]\nlicense = \"MIT\"\n\xff"[..]),
+            ("p/pyproject.toml", &b"[project\nlicense = \"MIT\"\n"[..]),
+            ("p/setup.cfg", &b"[metadata]\nlicense = MIT\n"[..]),
+            ("p/Cargo.toml", &big[..]),
+        ] {
+            assert_eq!(detect_manifest_license(label, t), None, "{label}: {:?}", String::from_utf8_lossy(&t[..t.len().min(80)]));
+        }
+        let ok = b"[package]\nlicense = \"MIT OR Apache-2.0\"\n";
+        assert_eq!(detect_manifest_license("p/Cargo.toml", ok).as_deref(), Some("MIT OR Apache-2.0"));
+    }
 }
