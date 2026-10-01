@@ -279,6 +279,14 @@ pub enum Error {
         path: String,
     },
 
+    #[error("overrides.lua ({script}): {path:?} claimed by both emit_package({first:?}) and emit_package({second:?})")]
+    LuaClassifyDuplicateClaim {
+        script: String,
+        path: String,
+        first: String,
+        second: String,
+    },
+
     #[error("overrides.lua ({script}): emit_package({name:?}) is not a valid subpackage name: {reason}")]
     LuaClassifyBadName {
         script: String,

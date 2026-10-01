@@ -79,6 +79,8 @@ struct ClassifyHost {
     /// keeps running and this is surfaced once, after the fact.
     unknown_path: Option<(String, String)>, // (package name, path)
     bad_name: Option<(String, &'static str)>,
+    claimed_by: BTreeMap<String, String>,
+    duplicate_claim: Option<(String, String, String)>, // (path, first name, second name)
 }
 
 // Mirrors pkg_format's check_subpkg plus the [A-Za-z0-9._+-] component charset; the name becomes a host payload path.
@@ -126,6 +128,14 @@ impl pkg_lua::HostApi for ClassifyHost {
             let path_str = p.to_string_lossy();
             match self.all_files.iter().find(|f| f.path() == path_str.as_ref()) {
                 Some(entry) => {
+                    let first = self
+                        .claimed_by
+                        .entry(path_str.to_string())
+                        .or_insert_with(|| name.to_string());
+                    if first != name && self.duplicate_claim.is_none() {
+                        self.duplicate_claim =
+                            Some((path_str.to_string(), first.clone(), name.to_string()));
+                    }
                     self.packages
                         .entry(name.to_string())
                         .or_default()
@@ -227,6 +237,14 @@ pub fn run_lua_classify(
             script: script.name.clone(),
             name,
             reason,
+        });
+    }
+    if let Some((path, first, second)) = host.duplicate_claim {
+        return Err(Error::LuaClassifyDuplicateClaim {
+            script: script.name.clone(),
+            path,
+            first,
+            second,
         });
     }
     if let Some((name, path)) = host.unknown_path {
@@ -407,6 +425,22 @@ mod tests {
                 Err(Error::LuaClassifyBadName { .. }) => {}
                 other => panic!("{lua_name}: expected LuaClassifyBadName, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn a_path_claimed_by_two_packages_is_a_hard_error() {
+        let files = vec![regular("/usr/lib/libx.so.1")];
+        let src = r#"
+            emit_package("b/lib", {"/usr/lib/libx.so.1"})
+            emit_package("a/lib", {"/usr/lib/libx.so.1"})
+        "#;
+        match run_lua_classify(&script(src), &files, &[]) {
+            Err(Error::LuaClassifyDuplicateClaim { path, first, second, .. }) => {
+                assert_eq!(path, "/usr/lib/libx.so.1");
+                assert_eq!((first.as_str(), second.as_str()), ("b/lib", "a/lib"));
+            }
+            other => panic!("expected LuaClassifyDuplicateClaim, got {other:?}"),
         }
     }
 
