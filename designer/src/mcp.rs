@@ -6058,6 +6058,64 @@ mod tests {
         assert!(t.contains("needs exactly one changed source; 2 changed (main, extra)"), "{t}");
     }
 
+    fn arb_json_leaf() -> impl proptest::strategy::Strategy<Value = Value> {
+        use proptest::prelude::*;
+        prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::from),
+            any::<i64>().prop_map(Value::from),
+            any::<u64>().prop_map(Value::from),
+            (-1e12f64..1e12).prop_map(Value::from),
+            "\\PC{0,16}".prop_map(Value::from),
+            "[0-9A-Z]{26}".prop_map(Value::from),
+            proptest::collection::vec("\\PC{0,8}".prop_map(Value::from), 0..3).prop_map(Value::from),
+        ]
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(192))]
+
+        #[test]
+        fn every_tool_answers_arbitrary_arguments_without_panicking(
+            tool in proptest::sample::select(
+                tools_list_result()["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t["name"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            ),
+            picks in proptest::collection::vec((proptest::bool::ANY, arb_json_leaf()), 0..12),
+        ) {
+            let list = tools_list_result();
+            let schema = list["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == tool.as_str())
+                .unwrap()["inputSchema"]["properties"]
+                .clone();
+            let mut args = serde_json::Map::new();
+            let keys: Vec<String> = schema.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+            for (key, (present, value)) in keys.iter().zip(picks) {
+                if present {
+                    args.insert(key.clone(), value);
+                }
+            }
+            let j = fresh();
+            let v = call(&j, &tool, Value::Object(args));
+            proptest::prop_assert!(v.get("result").is_some() || v.get("error").is_some(), "{v}");
+        }
+
+        #[test]
+        fn handle_line_answers_arbitrary_input_with_json(line in "\\PC{0,200}") {
+            let j = fresh();
+            if let Some(out) = handle_line(&Context::read_only(&j), &line.replace('\n', " ")) {
+                proptest::prop_assert!(serde_json::from_str::<Value>(&out).is_ok(), "{out}");
+            }
+        }
+    }
+
     fn diff_fixture() -> crate::rust_lock::PlanDiff {
         use crate::rust_lock::{PlanChange, PlanEntry};
         let e = |name: &str, version: &str, release, change| PlanEntry {
