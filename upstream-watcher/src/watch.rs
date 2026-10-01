@@ -248,16 +248,8 @@ fn submit_observed_store(
             }
         }
     }
-    // A version below the recipe's own is never a bump, whatever the
-    // backend believed it was reporting -- a too-loose index regex
-    // matching an old series, an upstream that yanked a release, a
-    // rolled-back tag. The `--to-version` path has always refused this
-    // (bump_to_version_store, resolving it to already-current); the
-    // poll path did not, and would stage the downgrade and file it at
-    // the designer with nothing but a branch-flag annotation. Ahead of
-    // the plan, so nothing is fetched or staged. A configured track
-    // does NOT suppress it: a track says which series to follow, never
-    // that going backwards inside one is acceptable.
+    // A version below the recipe's own is never a bump (loose regex, yanked
+    // release, rolled-back tag); a track does not excuse going backwards.
     let current = bump::current_version(&config.recipe_dir)?;
     if crate::version::is_downgrade(&observed.raw, &current) {
         progress(&format!(
@@ -350,25 +342,10 @@ fn submit_observed_store(
     })
 }
 
-/// Fetch + hash the planned artifact, repairing `plan.new_url` when the
-/// derived url is gone but the real release can still be located.
-///
-/// The derived url substitutes the new version into the recipe's pinned
-/// url, which breaks whenever upstream stops publishing the recipe's
-/// compression (xorg dropped `.tar.gz` mid-series: the recipe pins
-/// `libXau-1.0.11.tar.gz`, upstream ships only `libXau-1.0.12.tar.xz`).
-/// Two repairs, in order of authority. The backend may already know the
-/// answer -- the index backend matched the exact filename on a listing,
-/// metacpan hands back a real `download_url` -- so a url that actually
-/// looks like an archive is tried first. Failing that, the release's own
-/// directory is read as an HTML index and the sibling under the same
-/// stem is taken; that is the only repair available to a version-only
-/// backend like Anitya, which is what left xdg-user-dirs 0.20 stuck.
-///
-/// Prefer the recipe's own url shape throughout -- mirrors and asset
-/// layouts are a deliberate pin -- and repair only on a 404. A repair
-/// that does not itself download surfaces the original 404, not a
-/// second-order error about the listing.
+/// Fetch + hash the planned artifact. On a 404 of the derived url, try the
+/// backend-reported archive url, then the sibling archive in the release
+/// directory (upstream changed compression); a failed repair surfaces the
+/// original 404.
 fn fetch_artifact(
     plan: &mut bump::BumpPlan,
     observed: &NewVersion,
@@ -944,15 +921,9 @@ struct Behind {
     target: Option<String>,
 }
 
-/// Whether the canonical recipe still lags the version the watcher
-/// last advanced `last_seen` to (a submitted-but-unpromoted bump),
-/// and since when. `last_seen` jumps to the observed version the
-/// instant a bump is handed off, so a recipe that has not caught up
-/// reads as behind every poll thereafter -- the actionable backlog a
-/// fresh `last_poll` stamp would otherwise hide. `since` and `target`
-/// are carried from `prior` while the lagging version is unchanged, so
-/// the age measures how long the release has waited and the target
-/// link survives past the one poll that submitted it.
+/// Whether the canonical recipe still lags `last_seen` (a submitted but
+/// unpromoted bump), and since when. `since` and `target` carry over from
+/// `prior` while the lagging version is unchanged.
 fn behind_state(
     entry: &WatchEntry,
     result: &Result<Outcome, Error>,
@@ -1048,19 +1019,9 @@ fn describe(outcome: &Outcome) -> String {
     }
 }
 
-/// The watch-by-default service loop: reconcile the canonical registry
-/// into the watch DB, poll every watched row through [`DbStore`], and
-/// re-reconcile every `reconcile_every` so newly promoted recipes come
-/// under watch without restarting. Per-upstream failures are isolated
-/// and backed off.
-///
-/// Nothing to watch is a normal state, not an error: an empty registry, a
-/// topology in which no registry has `watch_upstream` on, and a registry
-/// whose registry.toml cannot be read yet all idle and retry on the next
-/// tick. Each of them used to exit, and the unit crash-looped every 30s
-/// until someone fixed the input and restarted it. With no registry
-/// watched, nothing is reconciled either, so the rows already tracked are
-/// neither polled nor retired until a watched set comes back.
+/// The service loop: reconcile the registries into the watch DB every
+/// `reconcile_every` and poll every watched row through [`DbStore`].
+/// Nothing to watch idles rather than exits, so the unit never crash-loops.
 pub fn watch_db(
     db: &Db,
     roots: &WatchRoots,
@@ -1146,12 +1107,9 @@ pub fn watch_db(
     }
 }
 
-/// Build runtime entries for every watched row. A row whose backend
-/// columns are malformed cannot be polled, so it comes back in
-/// `rejected` instead: the caller records it as an error against the
-/// row. Dropping it silently -- the previous behaviour -- left the row
-/// frozen on whatever stale outcome it last had, indistinguishable on
-/// the status page from an upstream that is genuinely being polled.
+/// Build runtime entries for every watched row. A malformed row comes
+/// back in `rejected` so the caller records an error against it instead
+/// of leaving it frozen on a stale outcome.
 fn watched_entries(
     db: &Db,
     defaults: &ServiceDefaults,
@@ -1204,23 +1162,8 @@ fn record_rejected(
     }
 }
 
-/// Poll the configured upstream exactly once.
-///
-/// Loads the per-tree last-seen-version state, dispatches to the
-/// source-kind backend to ask "what version is upstream right
-/// now?", and returns `Ok(Some(_))` iff the observed version
-/// differs from the recorded last-seen. Returns `Ok(None)` when
-/// upstream is unchanged or no version was observable.
-///
-/// "Differs from last-seen" is intentionally string-equality for
-/// the moment: it over-fires on a regression (upstream rolled back)
-/// and never under-fires. A proper ordered comparator replaces this
-/// once the upstream-version corpus exists to calibrate against.
-///
-/// State is *not* persisted here -- this function is read-only.
-/// The caller decides whether to submit a bump candidate to the
-/// designer and, on success, records the new `last_seen` via
-/// [`crate::store_state`].
+/// Poll the configured upstream once, read-only. `Ok(Some(_))` iff the
+/// observed version differs (string-wise) from the recorded last-seen.
 pub fn poll_once(config: &WatchConfig) -> Result<Option<NewVersion>, Error> {
     let fetcher = UreqFetcher::new();
     poll_once_with(config, &fetcher)
@@ -1245,13 +1188,8 @@ fn poll_once_store(
     poll_once_unpacked(config, None, fetcher, store)
 }
 
-/// [`poll_once_store`] with the entry's version `unpack` snippet.
-///
-/// The transform runs BEFORE the last-seen comparison, so every later
-/// stage -- last-seen, the track predicate, the bump planner -- works in
-/// the recipe's dotted terms. Unpacking later would compare a dotted
-/// last-seen against a packed observation and report a new version on
-/// every single poll.
+/// [`poll_once_store`] with the entry's `unpack` snippet, applied before
+/// the last-seen comparison so every later stage works in dotted terms.
 fn poll_once_unpacked(
     config: &WatchConfig,
     unpack: Option<&str>,
@@ -1276,14 +1214,8 @@ fn poll_once_unpacked(
     Ok(filter_new(prior.as_deref(), observed))
 }
 
-/// Is this observation in the packed form `unpack` exists to undo?
-///
-/// A packed version is one undivided numeric run (`2602`, `3530200`) --
-/// that is what packing MEANS. Anything carrying a separator is already
-/// dotted and must pass through untouched, because a row's backend and
-/// its `unpack` snippet can legitimately disagree: sqlite packs only its
-/// URL (`pack`) while Anitya reports it dotted, so running sqlite's
-/// unpack over `3.51.0` would read v.major = 3 and yield `0.0.0`.
+/// A packed version is one undivided numeric run (`2602`); a dotted one
+/// passes through, since a backend may already report it dotted (sqlite).
 fn is_packed(raw: &str) -> bool {
     !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit())
 }
