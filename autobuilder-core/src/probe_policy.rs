@@ -1139,7 +1139,7 @@ fn apply_ops(base: &str, ops: &EnvOps) -> String {
     }
     if let Some(prepend) = &ops.prepend {
         let mut pre: Vec<String> = prepend.split_whitespace().map(str::to_string).collect();
-        pre.extend(tokens.drain(..));
+        pre.append(&mut tokens);
         tokens = pre;
     }
     if let Some(append) = &ops.append {

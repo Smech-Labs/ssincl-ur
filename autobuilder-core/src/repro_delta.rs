@@ -503,8 +503,8 @@ mod tests {
 
     #[test]
     fn multiple_fields_join_on_one_line() {
-        let a = vec![reg("/x", "aa")];
-        let b = vec![FileEntry::Regular(RegularFile {
+        let a = [reg("/x", "aa")];
+        let b = [FileEntry::Regular(RegularFile {
             path: "/x".into(),
             mode: 0o755,
             sha256: "bb".into(),
@@ -537,8 +537,8 @@ mod tests {
     fn long_hashes_are_abbreviated() {
         let long_a = "a".repeat(64);
         let long_b = "b".repeat(64);
-        let a = vec![reg("/x", &long_a)];
-        let b = vec![reg("/x", &long_b)];
+        let a = [reg("/x", &long_a)];
+        let b = [reg("/x", &long_b)];
         let line = join_fields(entry_fields(&a[0], &b[0]));
         assert!(line.contains(&format!("{}..", "a".repeat(HASH_ABBREV))), "{line}");
         assert!(!line.contains(&long_a), "full hash should not appear: {line}");

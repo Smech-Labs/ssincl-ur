@@ -318,6 +318,9 @@ pub fn run(
     run_with_progress(tree, probes, config, signing_key, None)
 }
 
+type PhaseCb<'a> = &'a dyn Fn(&str, pkg_build::PhaseBoundary);
+type PayloadPair = (PathBuf, PathBuf);
+
 /// Like [`run`], but invokes `on_phase` around each configure/build/
 /// install phase the winning probe executes, so a caller (the worker)
 /// can emit fine-grained progress events. The phase name is the probe's
@@ -327,7 +330,7 @@ pub fn run_with_progress(
     probes: &[Box<dyn Probe>],
     config: &RunConfig,
     signing_key: Option<&PrivateKey>,
-    on_phase: Option<&dyn Fn(&str, pkg_build::PhaseBoundary)>,
+    on_phase: Option<PhaseCb<'_>>,
 ) -> Result<BuildResult, Error> {
     let mut phases = PhaseLog::new();
     let (stripped_prefix, selected) =
@@ -1916,7 +1919,6 @@ mod apply_symlink_rewrites_tests {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// A `Write` adapter that streams bytes through to an inner writer
 /// while accumulating their sha256 and byte count -- lets emit hash and
 /// size a payload as it is written, without buffering it in memory.
@@ -2004,7 +2006,7 @@ fn emit_manifests(
     meta: &Meta,
     closure_manifests: &[Manifest],
     sysroot: Option<&Path>,
-) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, std::path::PathBuf)>), Error> {
+) -> Result<(Vec<Manifest>, Vec<PayloadPair>), Error> {
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
     let arch_neutral = arch_neutral_for(&overrides.classify);
@@ -2385,7 +2387,7 @@ fn placeholder_signature() -> Signature {
 /// are recreated by re-symlink-ing the same target. Directories
 /// are created with their declared mode.
 fn merge_staging(
-    work_root: &PathBuf,
+    work_root: &Path,
     outputs: &[(String, BuildOutput)],
 ) -> Result<(PathBuf, Vec<FileEntry>), Error> {
     let merged = work_root.join("staging").join("_merged");
@@ -2494,7 +2496,7 @@ fn exclude_license_scan_paths(
 }
 
 fn discover_licenses(
-    source_tree: &PathBuf,
+    source_tree: &Path,
     reference_dir: Option<&Path>,
     pristine: &BTreeSet<PathBuf>,
 ) -> Result<LicenseReport, Error> {
@@ -2832,13 +2834,13 @@ fn parse_debugsrc_toggle(value: Option<&str>) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn execute_build_plans(
     plans: Vec<ProbePlan>,
-    work_root: &PathBuf,
+    work_root: &Path,
     phase_timeout: Option<std::time::Duration>,
     hostname: Option<String>,
     strip: StripPolicy,
     seccomp: SeccompDenyAction,
     debugsrc: Option<pkg_build::DebugsrcRequest>,
-    on_phase: Option<&dyn Fn(&str, pkg_build::PhaseBoundary)>,
+    on_phase: Option<PhaseCb<'_>>,
     scratch_base: Option<&Path>,
 ) -> Result<Vec<(String, BuildOutput)>, Error> {
     let staging_root = work_root.join("staging");
@@ -3203,7 +3205,7 @@ fn append_post_install_phases(plans: &mut [ProbePlan], snippets: &[String]) {
 fn collect_build_plans(
     applying: &[&dyn Probe],
     tree: &UpstreamTree,
-    work_root: &PathBuf,
+    work_root: &Path,
     sysroot: Option<&Path>,
     source_date_epoch: u64,
     pkg: &PackageIdentity,
@@ -3228,7 +3230,7 @@ fn collect_build_plans(
     };
     let host_source_tree = match subdir {
         Some(s) => work_root.join(s),
-        None => work_root.clone(),
+        None => work_root.to_path_buf(),
     };
     let staging_root_in_sandbox = build_ns_root.join("staging");
     // Detect once per pipeline run: the sysroot is the same for
@@ -3264,7 +3266,7 @@ fn collect_build_plans(
             // owns the mapping (work_root host -> /build in-ns),
             // not the probe.
             let mut plan = p.build_plan(&source_tree_in_sandbox, &env);
-            plan.work_dir = Some(work_root.clone());
+            plan.work_dir = Some(work_root.to_path_buf());
             // Render the package-check command (run post-gate, never in
             // the plan above). Disabled -> None; a recipe `[check].command`
             // overrides the probe default wholesale.
@@ -4742,7 +4744,7 @@ mod skeleton_prune_tests {
         };
         let src = tempfile::tempdir().unwrap();
         let snap = snapshot_source_files(src.path()).unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let skeleton: BTreeSet<String> = ["/usr", "/usr/lib", "/usr/lib64", "/usr/share"]
@@ -4833,7 +4835,7 @@ mod skeleton_prune_tests {
         };
         let src = tempfile::tempdir().unwrap();
         let snap = snapshot_source_files(src.path()).unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let skeleton: BTreeSet<String> = BTreeSet::new();
@@ -4900,7 +4902,7 @@ mod skeleton_prune_tests {
         };
         let src = tempfile::tempdir().unwrap();
         let snap = snapshot_source_files(src.path()).unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
         for bad in ["../../evil", "/abs/evil", "a/../../evil"] {
             let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
             subpackages.insert(
@@ -4964,7 +4966,7 @@ mod skeleton_prune_tests {
         };
         let src = tempfile::tempdir().unwrap();
         let snap = snapshot_source_files(src.path()).unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let skeleton: BTreeSet<String> = BTreeSet::new();
@@ -5029,7 +5031,7 @@ mod skeleton_prune_tests {
         };
         let src = tempfile::tempdir().unwrap();
         let snap = snapshot_source_files(src.path()).unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
         assert_eq!(licenses.aggregate.as_str(), "NOASSERTION");
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
@@ -5081,7 +5083,7 @@ mod skeleton_prune_tests {
         };
         let src = tempfile::tempdir().unwrap();
         let snap = snapshot_source_files(src.path()).unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let skeleton: BTreeSet<String> =
@@ -5135,7 +5137,7 @@ mod skeleton_prune_tests {
         };
         let src = tempfile::tempdir().unwrap();
         let snap = snapshot_source_files(src.path()).unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let meta = Meta {
@@ -5197,7 +5199,7 @@ mod skeleton_prune_tests {
         };
         let src = tempfile::tempdir().unwrap();
         let snap = snapshot_source_files(src.path()).unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let mut overrides = crate::overrides::OverridesToml::default();
         // -source overlays -dev (sibling, version-pinned) and pulls an
@@ -5287,10 +5289,12 @@ mod skeleton_prune_tests {
         };
         let src = tempfile::tempdir().unwrap();
         let snap = snapshot_source_files(src.path()).unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
-        let mut overrides = crate::overrides::OverridesToml::default();
-        overrides.extra_requires = vec!["daemon/bin".into()];
+        let mut overrides = crate::overrides::OverridesToml {
+            extra_requires: vec!["daemon/bin".into()],
+            ..Default::default()
+        };
         overrides
             .subpackage_requires
             .insert("dev".into(), vec!["headers/dev".into()]);
@@ -5546,7 +5550,7 @@ mod mutant_coverage_tests {
         };
         let src = tempfile::tempdir().unwrap();
         let snap = snapshot_source_files(src.path()).unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let (manifests, _) = emit_manifests(

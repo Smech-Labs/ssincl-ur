@@ -558,9 +558,7 @@ fn parse_autotest(text: &str) -> Option<CheckResult> {
     let mut skipped: u32 = 0;
     for line in text.lines() {
         let l = line.trim();
-        if l.contains("behaved as expected") {
-            behaved = first_u32(l);
-        } else if l.starts_with("All ") && l.contains("tests passed") {
+        if l.contains("behaved as expected") || (l.starts_with("All ") && l.contains("tests passed")) {
             behaved = first_u32(l);
         } else if l.contains("tests were run") || l.contains("test was run") {
             run_total = first_u32(l);
@@ -569,9 +567,11 @@ fn parse_autotest(text: &str) -> Option<CheckResult> {
             xfailed = l.find("expected failure").and_then(|i| last_u32(&l[..i])).unwrap_or(0);
         } else if l.contains("failed unexpectedly") {
             failed_total = first_u32(l).unwrap_or(0);
-        } else if l.contains("were skipped") || l.contains("was skipped") {
-            skipped = skipped.saturating_add(first_u32(l).unwrap_or(0));
-        } else if l.contains("were unsupported") || l.contains("was unsupported") {
+        } else if l.contains("were skipped")
+            || l.contains("was skipped")
+            || l.contains("were unsupported")
+            || l.contains("was unsupported")
+        {
             skipped = skipped.saturating_add(first_u32(l).unwrap_or(0));
         }
     }

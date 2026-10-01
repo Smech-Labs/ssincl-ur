@@ -2050,7 +2050,7 @@ source = ["dev", "other/lib"]
             r.deps.subpackage_requires.get("source"),
             Some(&vec!["dev".to_string(), "other/lib".to_string()])
         );
-        assert!(r.deps.subpackage_requires.get("dev").is_none());
+        assert!(!r.deps.subpackage_requires.contains_key("dev"));
     }
 
     #[test]

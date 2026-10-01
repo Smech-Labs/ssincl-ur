@@ -181,10 +181,7 @@ impl Write for CappedVec {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         if self.buf.len() as u64 + data.len() as u64 > self.limit {
             self.exceeded = true;
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
-                "decompressed size cap exceeded",
-            ));
+            return Err(io::Error::other("decompressed size cap exceeded"));
         }
         self.buf.extend_from_slice(data);
         Ok(data.len())

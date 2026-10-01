@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn copy_capped_passes_bodies_within_the_limit() {
-        let body = vec![0xABu8; 100];
+        let body = [0xABu8; 100];
         let mut out = Vec::new();
         let copied = copy_capped(&body[..], &mut out, 256).unwrap();
         assert_eq!(copied, 100);

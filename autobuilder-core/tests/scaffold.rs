@@ -296,9 +296,11 @@ fn run_surfaces_duplicate_probe_names_at_dispatch() {
     }
 }
 
+type SeenPlan = (PathBuf, PathBuf, u64, String, Vec<String>);
+
 struct RecordingProbe {
     name: &'static str,
-    plans_seen: Arc<Mutex<Vec<(PathBuf, PathBuf, u64, String, Vec<String>)>>>,
+    plans_seen: Arc<Mutex<Vec<SeenPlan>>>,
 }
 
 impl Probe for RecordingProbe {
