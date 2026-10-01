@@ -858,6 +858,19 @@ mod tests {
     }
 
     #[test]
+    fn upstream_key_that_cannot_be_read_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("upstream-key.asc"), [0xff, 0xfe]).unwrap();
+        write_recipe(
+            dir.path(),
+            &format!("{HEADER}\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n"),
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert_eq!(codes(&diags), vec!["key-armor"]);
+        assert!(diags[0].message.contains("could not be read"), "{diags:?}");
+    }
+
+    #[test]
     fn upstream_key_valid_with_remote_is_clean() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
