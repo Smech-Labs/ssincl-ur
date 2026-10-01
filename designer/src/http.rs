@@ -2014,7 +2014,12 @@ fn rust_plan(state: &ApiState, body: &Value) -> HttpResponse {
             ),
         );
     }
-    write_tool(state, |ctx| crate::mcp::tool_rust_plan(ctx, body))
+    let Some(app) = app.to_str() else {
+        return HttpResponse::err(400, format!("rust-plan: app_dir {} is not UTF-8", app.display()));
+    };
+    let mut body = body.clone();
+    body["app_dir"] = Value::from(app);
+    write_tool(state, |ctx| crate::mcp::tool_rust_plan(ctx, &body))
 }
 
 /// POST /designer/v1/recipes/redo -- clone a canonical recipe into a
@@ -4595,6 +4600,23 @@ mod tests {
         assert_eq!(r.status, 400);
         assert!(err_of(&r).contains("Cargo.toml not found"), "{}", r.body);
         assert!(!err_of(&r).contains("outside the data root"), "{}", r.body);
+    }
+
+    #[test]
+    fn rust_plan_hands_the_tool_the_resolved_app_dir() {
+        let st = state_with_dirs(Some("dev"));
+        let app = data_root(&st).join("state/upstream-watcher/work/x/src/x-1.0");
+        std::fs::create_dir_all(&app).unwrap();
+        let roundabout = app.join("../x-1.0");
+        let body = json!({
+            "app_dir": roundabout.to_str().unwrap(),
+            "closure": "c",
+            "registry": "dev",
+        });
+        let r = post_rust_plan(&st, Role::Curator, &body);
+        let canonical = app.canonicalize().unwrap();
+        assert!(err_of(&r).contains(&format!("{}/Cargo.toml", canonical.display())), "{}", r.body);
+        assert!(!err_of(&r).contains(".."), "{}", r.body);
     }
 
     // ---- seed-from-url (validation/auth; the fetch happy path needs
