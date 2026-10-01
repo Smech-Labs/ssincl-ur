@@ -147,12 +147,15 @@ pub fn resume_committing_promotions(
             ));
             continue;
         };
-        match landed(root, &row)? {
-            Some(sha) => {
-                journal.finish_promotions(&[row.target_id.clone()], Some(&sha))?;
+        match landed(root, &row) {
+            Ok(Some(sha)) => {
+                journal.finish_promotions(std::slice::from_ref(&row.target_id), Some(&sha))?;
                 outcome.resumed.push((target, format!("finished at commit {sha}")));
             }
-            None => {
+            // One unreadable registry or vanished head_before must not
+            // wedge every later row at every startup.
+            Err(e) => outcome.resumed.push((target, format!("left open: {e}"))),
+            Ok(None) => {
                 journal.abort_promotion(&row.target_id)?;
                 outcome.resumed.push((
                     target,
@@ -1100,6 +1103,54 @@ mod tests {
             j.get_target(&t).unwrap().unwrap().state,
             crate::model::TargetState::Accepted
         );
+    }
+
+    #[test]
+    fn an_unreadable_row_is_left_open_and_the_sweep_goes_on() {
+        let dir = tempdir().unwrap();
+        let (j, canon, t, p) = committing_fixture(dir.path());
+        let head = head_of(&canon);
+        j.begin_promotions(&[(t.clone(), p.clone())], "dev", &head).unwrap();
+        commit_with_trailer(&canon, &format!("Proposal: {}", p.as_str()));
+
+        let c2 = seed_closure(&j, "stage2");
+        let t2 = crate::id::TargetId::from(
+            seed_target(&j, &c2, "m4", TargetState::Pending).as_str(),
+        );
+        let a2 = j
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: t2.clone(),
+                parent_id: None,
+                recipe_path: "cand".into(),
+                mutation: "{}".into(),
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a2, crate::model::AttemptVerdict::Pass, None, None).unwrap();
+        let p2 = j
+            .propose_promotion(&crate::rows::NewProposal {
+                target_id: t2.clone(),
+                winning_attempt_id: a2,
+                rationale: "r".into(),
+            })
+            .unwrap();
+        j.accept_proposal_advancing_target(&p2, "auke", None).unwrap();
+        j.begin_promotions(&[(t2.clone(), p2)], "dev", &"0".repeat(40)).unwrap();
+
+        let set = RegistrySet::single("dev", &canon);
+        let mut outcome = ReconcileOutcome::default();
+        resume_committing_promotions(&j, &set, &mut outcome).unwrap();
+
+        let of = |id: &crate::id::TargetId| {
+            outcome.resumed.iter().find(|(t, _)| t == id.as_str()).unwrap().1.clone()
+        };
+        assert!(of(&t2).starts_with("left open:"), "{:?}", outcome.resumed);
+        assert!(of(&t).starts_with("finished at commit"), "{:?}", outcome.resumed);
+        assert_eq!(
+            j.promotion_for_target(&t2).unwrap().unwrap().state,
+            crate::model::PromotionState::Committing
+        );
+        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Promoted);
     }
 
     #[test]
