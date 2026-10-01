@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 pub struct LocalTrust {
     /// An explicit `--stage-repo` pin. Set -> used verbatim, no scan.
     pub metadata_dir: Option<Arc<PathBuf>>,
-    /// `<data-dir>/repo/`, scanned per request when there is no pin, so a
+    /// `<data-dir>/repos/`, scanned per request when there is no pin, so a
     /// repo that publishes its first package after startup becomes visible
     /// without a restart.
     pub repo_root: Option<Arc<PathBuf>>,

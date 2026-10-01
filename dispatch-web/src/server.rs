@@ -1945,10 +1945,17 @@ async fn serve_local_runs(State(lr): State<LocalRepos>) -> Response {
 
 async fn serve_local_trust(State(lt): State<LocalTrust>) -> Response {
     let Some(metadata_dir) = lt.resolve() else {
-        return json_error_static(
+        let root = lt
+            .repo_root
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(no repo root)".into());
+        return json_error(
             StatusCode::NOT_FOUND,
             "local trust not configured",
-            "no stage repo under /var/lib/dispatcher/repo/ has published TUF metadata yet, and no --stage-repo override was given (has anything been built and promoted?)",
+            &format!(
+                "no stage repo under {root} has published TUF metadata yet, and no --stage-repo override was given (has anything been built and promoted?)"
+            ),
         );
     };
     match load_trust_view(&metadata_dir) {
@@ -2523,6 +2530,22 @@ mod tests {
     async fn body_json(r: Response) -> serde_json::Value {
         let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn local_trust_404_names_the_configured_repo_root() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("custom-repos");
+        let r = serve_local_trust(State(LocalTrust {
+            metadata_dir: None,
+            repo_root: Some(Arc::new(root.clone())),
+        }))
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let v = body_json(r).await;
+        let reason = v["reason"].as_str().unwrap();
+        assert!(reason.contains(root.to_str().unwrap()), "{reason}");
+        assert!(!reason.contains("/var/lib/dispatcher/repo/"), "{reason}");
     }
 
     fn write_repo_with_package(root: &Path, name: &str) {
