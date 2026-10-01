@@ -34,6 +34,11 @@ pub enum Error {
 
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+
+    /// Migrated by a newer binary. Running on regardless would write
+    /// against tables this build does not know, so a rollback fails here.
+    #[error("{what} schema version {found} is newer than this binary supports ({supported}); refusing to open")]
+    SchemaTooNew { what: &'static str, found: i64, supported: i64 },
 }
 
 impl Error {

@@ -57,6 +57,9 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
         [],
         |r| r.get(0),
     )?;
+    if applied > SCHEMA_VERSION {
+        return Err(Error::SchemaTooNew { what: "search index", found: applied, supported: SCHEMA_VERSION });
+    }
     for (ver, sql) in MIGRATIONS {
         if *ver > applied {
             conn.execute_batch(sql)?;
@@ -68,4 +71,29 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_db_from_a_newer_binary_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        drop(open_or_init(&path).unwrap());
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO schema_version (version, applied_at) VALUES (?1, '0')",
+                [SCHEMA_VERSION + 1],
+            )
+            .unwrap();
+        match open_or_init(&path) {
+            Err(Error::SchemaTooNew { what: "search index", found, supported }) => {
+                assert_eq!((found, supported), (SCHEMA_VERSION + 1, SCHEMA_VERSION));
+            }
+            other => panic!("expected SchemaTooNew, got {:?}", other.map(|_| ())),
+        }
+    }
 }
