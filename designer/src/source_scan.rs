@@ -191,10 +191,9 @@ fn walk_tar(
             continue;
         };
         // Read every header fact before touching the entry mutably.
-        // A corrupt mode or size field is reported as it was found
-        // rather than defaulted: the archive said what it said.
+        // size() honours a pax size override; the raw header caps at 8 GiB.
         let mode = entry.header().mode().unwrap_or(0);
-        let size = entry.header().size().unwrap_or(0);
+        let size = entry.size();
         let link_target = entry
             .link_name()
             .ok()
@@ -264,13 +263,16 @@ fn walk_zip(
         let size = entry.size();
         let kind = if entry.is_dir() {
             EntryKind::Directory
-        } else if (mode & 0o170000) == 0o120000 {
-            EntryKind::Symlink
         } else {
-            EntryKind::Regular
+            match mode & 0o170000 {
+                0o120000 => EntryKind::Symlink,
+                0o020000 | 0o060000 => EntryKind::Device,
+                0o010000 => EntryKind::Fifo,
+                _ => EntryKind::Regular,
+            }
         };
         let mut bytes = Vec::new();
-        if kind != EntryKind::Directory {
+        if matches!(kind, EntryKind::Regular | EntryKind::Symlink) {
             entry
                 .by_ref()
                 .take(MAX_SCAN_FILE_BYTES as u64)
@@ -377,7 +379,7 @@ pub fn for_each_dir_entry(
                 sink(
                     label(),
                     EntryMeta {
-                        mode: md.permissions().mode(),
+                        mode: md.permissions().mode() & 0o7777,
                         kind: EntryKind::Regular,
                         link_target: None,
                         size: md.len(),
@@ -846,7 +848,53 @@ mod tests {
         assert_eq!(out[0].1.kind, EntryKind::Symlink);
         assert_eq!(out[0].1.link_target.as_deref(), Some("/etc/shadow"));
         assert_eq!(out[1].0, "tool");
-        assert_eq!(out[1].1.mode & 0o7777, 0o4755);
+        assert_eq!(out[1].1.mode, 0o4755, "permission bits only, as tar and zip report");
+    }
+
+    #[test]
+    fn zip_device_and_fifo_modes_report_their_kind() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (mode, kind) in [
+            (0o020644, EntryKind::Device),
+            (0o060644, EntryKind::Device),
+            (0o010644, EntryKind::Fifo),
+        ] {
+            let archive = tmp.path().join("node.zip");
+            std::fs::write(&archive, zip_with_mode("dev/node", b"junk", mode)).unwrap();
+            let mut seen = Vec::new();
+            for_each_archive_entry(&archive, tmp.path(), &mut |_, meta, bytes| {
+                seen.push((meta, bytes));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].0.kind, kind, "mode {mode:o}");
+            assert!(seen[0].1.is_empty(), "a node has no content to scan");
+        }
+    }
+
+    #[test]
+    fn tar_entry_size_honours_a_pax_size_override() {
+        let mut builder = tar::Builder::new(Vec::new());
+        builder.append_pax_extensions([("size", &b"5"[..])]).unwrap();
+        let mut header = tar::Header::new_ustar();
+        header.set_path("big").unwrap();
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append(&header, &b"hello"[..]).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let tarball = tmp.path().join("pax.tar");
+        std::fs::write(&tarball, builder.into_inner().unwrap()).unwrap();
+        let mut seen = Vec::new();
+        for_each_archive_entry(&tarball, tmp.path(), &mut |label, meta, bytes| {
+            seen.push((label, meta, bytes));
+            Ok(())
+        })
+        .unwrap();
+        let big = seen.iter().find(|e| e.0 == "big").expect("entry");
+        assert_eq!(big.1.size, 5);
+        assert_eq!(big.2, b"hello");
     }
 
     #[test]
