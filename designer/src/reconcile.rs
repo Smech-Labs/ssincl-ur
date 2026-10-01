@@ -675,6 +675,27 @@ mod tests {
     }
 
     #[test]
+    fn registered_names_skip_odd_entries_and_read_absent_or_empty_as_none() {
+        let tmp = tempdir().unwrap();
+        let reg = tmp.path().join("registry.toml");
+        assert_eq!(read_registered_recipe_names(&reg).unwrap(), None);
+        fs::write(&reg, "  \n").unwrap();
+        assert_eq!(read_registered_recipe_names(&reg).unwrap(), None);
+        fs::write(&reg, "[registry]\nname = \"x\"\n").unwrap();
+        assert_eq!(read_registered_recipe_names(&reg).unwrap(), Some(vec![]));
+        fs::write(
+            &reg,
+            "[[recipe]]\npath = \"recipes/m4\"\n[[recipe]]\nname = \"nopath\"\n\
+             [[recipe]]\npath = \"other/x\"\n[[recipe]]\npath = \"recipes/\"\n\
+             [[recipe]]\npath = \"recipes/a/b\"\n",
+        )
+        .unwrap();
+        assert_eq!(read_registered_recipe_names(&reg).unwrap(), Some(vec!["m4".to_string()]));
+        fs::write(&reg, "[[recipe]\n").unwrap();
+        assert!(read_registered_recipe_names(&reg).is_err());
+    }
+
+    #[test]
     fn reconcile_and_log_counts_auto_abandons_and_swallows_failures() {
         let tmp = tempdir().unwrap();
         let j = open_journal(tmp.path());
