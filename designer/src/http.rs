@@ -156,9 +156,8 @@ pub type RegistryRefresh = Arc<dyn Fn() -> Option<RegistryView> + Send + Sync>;
 /// every request, so without this each one paid a dispatcher round-trip.
 const REGISTRY_TTL: Duration = Duration::from_secs(5);
 
-/// A live topology fetcher: resolves the dispatcher's current layout snapshot,
-/// or `None` when it is unreachable/unauthorized (the gate then falls back to
-/// the consume graph). Shared across the worker pool, so `Send + Sync`.
+/// A live topology fetcher: the dispatcher's current layout snapshot, or `None` when it is
+/// unreachable/unauthorized (the gate then sees only the target's own stage root).
 pub type TopologyFetch = crate::mcp::TopologyFetch;
 
 impl ApiState {
