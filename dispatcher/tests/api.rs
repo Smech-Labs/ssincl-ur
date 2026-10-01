@@ -4957,3 +4957,96 @@ async fn a_federated_mirror_cannot_be_patched_into_a_realizer_or_primary() {
         assert!(text.contains("floors-only"), "{patch}: {text}");
     }
 }
+
+/// Every route as (method, path, JSON body, the role it needs, a role that
+/// must not satisfy it). Bodies are well-formed so the extractors pass and
+/// the handler's own role check is what answers.
+const GATED_ROUTES: &[(&str, &str, Option<&str>, Role, Role)] = &[
+    ("GET", "/api/v1/jobs", None, Role::Viewer, Role::Signer),
+    ("POST", "/api/v1/jobs", Some(r#"{"registry":"test","recipe":"m4","mode":"release"}"#), Role::Operator, Role::Viewer),
+    ("GET", "/api/v1/check-result?recipe=m4&version=1&release=1", None, Role::Viewer, Role::Signer),
+    ("POST", "/api/v1/converge", Some("{}"), Role::Operator, Role::Viewer),
+    ("GET", "/api/v1/converge/status", None, Role::Viewer, Role::Signer),
+    ("POST", "/api/v1/round", Some(r#"{"registry":"test","stage1":"a","stage2":"b"}"#), Role::Operator, Role::Viewer),
+    ("GET", "/api/v1/closed-check?registry=test", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/slots", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/jobs/J1", None, Role::Viewer, Role::Signer),
+    ("DELETE", "/api/v1/jobs/J1", None, Role::Operator, Role::Viewer),
+    ("GET", "/api/v1/jobs/J1/events", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/jobs/J1/log", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/runs", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/runs/R1", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/layout", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/layout/audit", None, Role::Viewer, Role::Signer),
+    ("POST", "/api/v1/layout/batch", Some(r#"{"ops":[]}"#), Role::Admin, Role::Operator),
+    ("POST", "/api/v1/layout/reload-trust", None, Role::Admin, Role::Operator),
+    ("POST", "/api/v1/layout/registries", Some(r#"{"name":"x","git_url":"file:///x","local_path":"x"}"#), Role::Admin, Role::Operator),
+    ("PATCH", "/api/v1/layout/registries/test", Some("{}"), Role::Admin, Role::Operator),
+    ("DELETE", "/api/v1/layout/registries/test", None, Role::Admin, Role::Operator),
+    ("POST", "/api/v1/layout/registries/test/primary", Some(r#"{"repo":"test"}"#), Role::Admin, Role::Operator),
+    ("POST", "/api/v1/layout/scratch-floor", Some(r#"{"repo":"test"}"#), Role::Admin, Role::Operator),
+    ("POST", "/api/v1/layout/repos", Some(r#"{"name":"X","root":"/x","trust_root_path":"/x/1.root.json"}"#), Role::Admin, Role::Operator),
+    ("PATCH", "/api/v1/layout/repos/test", Some("{}"), Role::Admin, Role::Operator),
+    ("DELETE", "/api/v1/layout/repos/test", None, Role::Admin, Role::Operator),
+    ("POST", "/api/v1/layout/repos/test/trust-root", Some("{}"), Role::Admin, Role::Operator),
+    ("GET", "/api/v1/compositions", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/compositions/c", None, Role::Viewer, Role::Signer),
+    ("POST", "/api/v1/compositions/c/compose", None, Role::Operator, Role::Viewer),
+    ("GET", "/api/v1/registries", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/registries/test/recipes", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/registries/test/recipes/m4", None, Role::Viewer, Role::Signer),
+    ("POST", "/api/v1/registries/test/refresh", None, Role::Operator, Role::Viewer),
+    ("GET", "/api/v1/buildroot/floor", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/audit", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/source-diff/stat?old=aa&new=bb", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/source-diff/file?old=aa&new=bb&path=x", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/image-tests/runs", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/image-tests/runs/r1", None, Role::Viewer, Role::Signer),
+    ("PUT", "/api/v1/image-tests/runs/r1", Some("{}"), Role::Tester, Role::Viewer),
+    ("GET", "/api/v1/image-tests/runs/r1/artifacts/a", None, Role::Viewer, Role::Signer),
+    ("PUT", "/api/v1/image-tests/blobs/00", Some("{}"), Role::Tester, Role::Viewer),
+    ("GET", "/api/v1/image-tests/builds", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/image-tests/builds/c/b", None, Role::Viewer, Role::Signer),
+];
+
+fn gated_request(method: &str, path: &str, body: Option<&str>, role: Option<Role>) -> Request<Body> {
+    let mut b = Request::builder().method(method).uri(path);
+    if let Some(role) = role {
+        let (name, value) = auth_header(role);
+        b = b.header(name, value);
+    }
+    match body {
+        Some(json) => b
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json.to_string()))
+            .unwrap(),
+        None => b.body(Body::empty()).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn every_route_refuses_a_missing_token_and_a_role_below_its_minimum() {
+    let fx = build_fixture();
+    for &(method, path, body, need, below) in GATED_ROUTES {
+        let (status, resp) = send(fx.router.clone(), gated_request(method, path, body, None)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {path} without a token: {}",
+            String::from_utf8_lossy(&resp)
+        );
+        let (status, resp) = send(fx.router.clone(), gated_request(method, path, body, Some(below))).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{method} {path} as {below:?} (needs {need:?}): {}",
+            String::from_utf8_lossy(&resp)
+        );
+        let (status, resp) = send(fx.router.clone(), gated_request(method, path, body, Some(need))).await;
+        assert!(
+            status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
+            "{method} {path} as {need:?} must pass the role gate, got {status}: {}",
+            String::from_utf8_lossy(&resp)
+        );
+    }
+}
