@@ -246,8 +246,11 @@ impl Services {
         // line and the status line.
         let chrome = if self.confirm.is_some() { 17 } else { 14 };
         let room = ((rows as usize).saturating_sub(chrome)).max(2);
-        let unit_room = room.saturating_sub(self.report.sockets.len()).max(1);
-        for (i, u) in self.report.units.iter().enumerate().take(unit_room) {
+        let total = self.len();
+        let first = self.cursor.saturating_sub(room - 1).min(total.saturating_sub(room));
+        let end = (first + room).min(total);
+        for i in first..end.min(units) {
+            let u = &self.report.units[i];
             s.push_str(&super::row(
                 &self.unit_row(u, i == self.cursor),
                 w,
@@ -266,9 +269,9 @@ impl Services {
             ]),
             w,
         ));
-        for (i, sk) in self.report.sockets.iter().enumerate() {
-            let sel = units + i == self.cursor;
-            s.push_str(&super::row(&self.socket_row(sk, sel), w, sel));
+        for i in first.max(units)..end {
+            let sel = i == self.cursor;
+            s.push_str(&super::row(&self.socket_row(&self.report.sockets[i - units], sel), w, sel));
         }
 
         if let Some(detail) = self.detail() {
@@ -595,6 +598,43 @@ mod tests {
         s.key(Key::Char('s'), &layout);
         assert!(calls().is_empty());
         assert!(s.status_line(400).contains("no unit owns this socket"));
+    }
+
+    fn crowded(_: &deploy_env::Layout) -> Report {
+        let show: String = (0..14)
+            .map(|i| format!("Id=unit{i:02}.service\nDescription=Ur Project unit{i:02}\n\n"))
+            .collect();
+        Report {
+            units: services::parse_show(&show),
+            sockets: (0..7)
+                .map(|i| Socket {
+                    name: format!("sock{i}"),
+                    endpoints: Vec::new(),
+                })
+                .collect(),
+            ..Report::default()
+        }
+    }
+
+    #[test]
+    fn the_cursor_row_is_always_drawn_on_a_short_terminal() {
+        let layout = deploy_env::Layout::under(std::path::Path::new("/nonexistent"));
+        let mut s = Services::with(crowded, record);
+        s.enter(&layout);
+        for (cursor, name, hidden) in [
+            (0, "unit00", "sock6"),
+            (13, "unit13", "unit00"),
+            (20, "sock6", "unit00"),
+        ] {
+            s.cursor = cursor;
+            let mut frame = String::new();
+            s.frame(160, 24, &mut frame);
+            assert!(frame.contains(name), "{cursor}: {frame}");
+            assert!(!frame.contains(hidden), "{cursor}: {frame}");
+        }
+        s.cursor = 13;
+        s.key(Key::Char('s'), &layout);
+        assert_eq!(calls(), ["start unit13.service"]);
     }
 
     #[test]
