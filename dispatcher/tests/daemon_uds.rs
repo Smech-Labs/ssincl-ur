@@ -193,3 +193,45 @@ async fn daemon_refuses_a_socket_another_daemon_is_serving() {
     std::os::unix::net::UnixStream::connect(&socket_path).expect("live socket still accepts");
     drop(live);
 }
+
+#[test]
+fn a_seeded_store_topology_wins_over_the_config_and_gets_its_scratch_floor() {
+    use dispatcher::{SqliteStateStore, StateStore, Topology};
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let cfg = sample_config(state_dir.clone(), tmp.path().join("api.sock"));
+
+    let mut saved = Topology::from_config(&cfg);
+    let mut floor = saved.stage_repos[0].clone();
+    floor.name = "stage0".into();
+    floor.root = tmp.path().join("stage0");
+    floor.trust_root_path = tmp.path().join("stage0/metadata/1.root.json");
+    saved.stage_repos.push(floor);
+    {
+        let store = SqliteStateStore::open(&state_dir).unwrap();
+        store.save_topology(&saved).unwrap();
+    }
+
+    let daemon = Daemon::from_config(cfg, None).unwrap();
+    drop(daemon);
+    let topo = SqliteStateStore::open(&state_dir)
+        .unwrap()
+        .load_topology()
+        .unwrap()
+        .expect("topology stays seeded");
+    let names: Vec<&str> = topo.stage_repos.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["test", "stage0"], "the store, not the config, is authoritative");
+    assert!(topo.stage_repos[1].scratch_floor, "the legacy scalar seeds the scratch floor flag");
+}
+
+#[test]
+fn subprocess_workers_without_a_config_path_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let mut cfg = sample_config(state_dir, tmp.path().join("api.sock"));
+    cfg.worker_mode = WorkerMode::Subprocess;
+    let err = Daemon::from_config(cfg, None).expect_err("config_path is required");
+    assert!(err.to_string().contains("config_path"), "{err}");
+}
