@@ -56,9 +56,12 @@ pub fn resolve(
     work_root: &Path,
     probe_name: &str,
 ) -> (String, Option<Command>) {
+    let mut bins: Option<Vec<PathBuf>> = None;
     let runner = if let Some(r) = force_runner {
         r.to_string()
-    } else if !command_overridden && !detect_gtest_binaries(work_root).is_empty() {
+    } else if !command_overridden
+        && !bins.get_or_insert_with(|| detect_gtest_binaries(work_root)).is_empty()
+    {
         "gtest".to_string()
     } else {
         probe_default_parser(probe_name).to_string()
@@ -68,7 +71,7 @@ pub fn resolve(
     // not pin an explicit `[check].command` (which a producer uses to build
     // then run the tests itself).
     let command = if runner == "gtest" && !command_overridden {
-        gtest_command(work_root)
+        gtest_command(work_root, bins.get_or_insert_with(|| detect_gtest_binaries(work_root)))
     } else {
         None
     };
@@ -87,13 +90,9 @@ fn to_sandbox_path(work_root: &Path, p: &Path) -> Option<PathBuf> {
 /// line so a crashing binary does not stop the rest -- advisory), each at
 /// its in-sandbox path. Their concatenated `[ PASSED ]/[ FAILED ]` summaries
 /// are summed by `parse_gtest`. None when nothing was found.
-fn gtest_command(work_root: &Path) -> Option<Command> {
-    let bins = detect_gtest_binaries(work_root);
-    if bins.is_empty() {
-        return None;
-    }
+fn gtest_command(work_root: &Path, bins: &[PathBuf]) -> Option<Command> {
     let mut script = String::new();
-    for b in &bins {
+    for b in bins {
         if let Some(s) = to_sandbox_path(work_root, b) {
             script.push_str(&shell_single_quote(&s.to_string_lossy()));
             script.push('\n');
@@ -226,11 +225,56 @@ mod tests {
         assert!(command.is_none(), "explicit command must not be swapped");
     }
 
+    fn write_mode(p: &Path, bytes: &[u8], mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
     #[test]
-    fn detects_gtest_binary_by_dt_needed() {
-        // A real gtest binary is awkward to mint in a unit test; assert the
-        // scan ignores a non-ELF executable so a false positive cannot creep
-        // in. (The DT_NEEDED path is covered by elf.rs's own tests.)
+    fn detects_executable_gtest_binaries_and_runs_them_at_sandbox_paths() {
+        let td = tempfile::tempdir().unwrap();
+        let elf = elf_read::fixtures::build_elf64(None, &["libgtest.so.1", "libc.so.6"]);
+        let plain = elf_read::fixtures::build_elf64(None, &["libc.so.6"]);
+        write_mode(&td.path().join("b/tests/unit_test"), &elf, 0o755);
+        write_mode(&td.path().join("b/tests/it's here"), &elf, 0o755);
+        write_mode(&td.path().join("b/tests/not_exec"), &elf, 0o644);
+        write_mode(&td.path().join("b/app"), &plain, 0o755);
+        let found = detect_gtest_binaries(td.path());
+        assert_eq!(
+            found,
+            vec![td.path().join("b/tests/it's here"), td.path().join("b/tests/unit_test")]
+        );
+        let (runner, command) = resolve(None, false, td.path(), "cmake");
+        assert_eq!(runner, "gtest");
+        let command = command.expect("gtest swaps the command");
+        assert_eq!(command, gtest_command(td.path(), &found).unwrap());
+        let dbg = format!("{command:?}");
+        assert!(dbg.contains("/build/b/tests/unit_test"), "{dbg}");
+        assert!(dbg.contains(r"'/build/b/tests/it'\\''s here'"), "{dbg}");
+        let (runner, command) = resolve(None, true, td.path(), "cmake");
+        assert_eq!(runner, "cmake");
+        assert!(command.is_none());
+    }
+
+    #[test]
+    fn shell_single_quote_neutralises_metacharacters() {
+        assert_eq!(shell_single_quote("a'b"), r"'a'\''b'");
+        assert_eq!(shell_single_quote("a b $(x)\n"), "'a b $(x)\n'");
+        assert_eq!(shell_single_quote(""), "''");
+    }
+
+    #[test]
+    fn sandbox_path_maps_only_paths_under_the_work_root() {
+        let root = Path::new("/w/root");
+        assert_eq!(to_sandbox_path(root, Path::new("/w/root/a/b")), Some(PathBuf::from("/build/a/b")));
+        assert_eq!(to_sandbox_path(root, Path::new("/elsewhere/a")), None);
+        assert!(gtest_command(root, &[PathBuf::from("/elsewhere/a")]).is_none());
+    }
+
+    #[test]
+    fn ignores_a_non_elf_executable() {
         let td = tempfile::tempdir().unwrap();
         let p = td.path().join("not_a_test.sh");
         std::fs::write(&p, "#!/bin/sh\necho hi\n").unwrap();
