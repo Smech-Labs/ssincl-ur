@@ -389,8 +389,8 @@ pub fn accept_or_flush<'a>(
                 Ok(true) => "nothing was promoted and the approval was not recorded; \
                              the proposal is pending again"
                     .to_string(),
-                Ok(false) => "the approval stands: a promotion commit may exist, and \
-                              designer-run's reconcile resolves it"
+                Ok(false) => "the approval stands: a promotion commit may exist; a closure \
+                              flush retries it and designer-run's reconcile resolves it"
                     .to_string(),
                 Err(undo) => format!("the approval stands: taking it back failed ({undo})"),
             };
@@ -901,15 +901,30 @@ fn write_and_promote(
     // a commit, and the head the commit will be guarded against. A
     // refusal here costs nothing, because nothing has happened yet.
     let commit = open_commit(journal, canonical_root, members, git)?;
+    // A failure before any commit exists leaves no commit to wait for, so
+    // the intent rows go too and the acceptance can be taken back.
+    let abort_intents = || {
+        if commit.is_some() {
+            for t in members {
+                let _ = journal.abort_promotion(&t.id);
+            }
+        }
+    };
 
     let registry_path = canonical_root.join("registry.toml");
     let registry_before = match fs::read(&registry_path) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io_err("read registry.toml", &registry_path)(e)),
+        Err(e) => {
+            abort_intents();
+            return Err(io_err("read registry.toml", &registry_path)(e));
+        }
     };
     let rollback_dir = canonical_root.join(format!(".flush-rollback-{}", ulid::Ulid::new()));
-    fs::create_dir_all(&rollback_dir).map_err(io_err("create rollback dir", &rollback_dir))?;
+    if let Err(e) = fs::create_dir_all(&rollback_dir) {
+        abort_intents();
+        return Err(io_err("create rollback dir", &rollback_dir)(e));
+    }
 
     let mut ledger = RollbackLedger {
         rollback_dir,
@@ -930,6 +945,7 @@ fn write_and_promote(
             }),
             Err(e) => {
                 ledger.roll_back();
+                abort_intents();
                 return Err(e);
             }
         }
@@ -941,6 +957,7 @@ fn write_and_promote(
         Some(Ok(sha)) => Some(sha),
         Some(Err(CommitFailure::NotLanded(e))) => {
             ledger.roll_back();
+            abort_intents();
             return Err(e);
         }
         // The branch holds what is on disk, so the tree stays as written
@@ -980,6 +997,7 @@ fn write_and_promote(
             }
         }
         ledger.roll_back();
+        abort_intents();
         return Err(e);
     }
     ledger.discard();
@@ -3070,6 +3088,31 @@ mod tests {
         assert_eq!(fs::read(canon.join("registry.toml")).unwrap(), registry_before);
         assert!(!canon.join("recipes/curl").exists());
         assert_eq!(run_git(&canon, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_commit_that_never_lands_aborts_its_intent_rows_and_the_approval() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_git_canonical_root(tmp.path());
+        fs::write(canon.join(".git/refs/heads/main.lock"), "").unwrap();
+        let cand = write_candidate(tmp.path(), "curl");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _, _) = seed_journal(&j, "curl", &cand);
+        let fx = GitFixture::new();
+
+        let err = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Auto)),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("the proposal is pending again"), "{err}");
+        assert!(j.committing_promotions().unwrap().is_empty());
+        assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Proposed);
+        assert!(!canon.join("recipes/curl").exists());
     }
 
     #[test]
