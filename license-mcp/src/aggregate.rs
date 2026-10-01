@@ -48,31 +48,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::scan::{DetectionSource, ScanReport};
 
-/// One pattern rule. Held as the original string so the
-/// `kind()` decision happens at match time -- patterns come
-/// from caller-supplied JSON and re-parsing them per file is
-/// O(1) work.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Pattern(String);
-
-impl Pattern {
-    fn matches(&self, label: &str) -> bool {
-        if self.0.starts_with("*.") {
-            // `*.pb.go` -- suffix match on the dot-prefixed
-            // extension, e.g. "src/foo.pb.go" ends with ".pb.go".
-            // Slicing past the `*` is the needle; building it with
-            // `format!` allocated once per (file x pattern), which on
-            // a gcc-class tree is millions of throwaway Strings.
-            label.ends_with(&self.0[1..])
-        } else if let Some(base) = self.0.strip_prefix('/') {
-            // `/configure` -- exact final-path-component match, so
-            // the autotools `configure`/`compile`/`missing` scripts
-            // are skipped wherever they sit without a substring rule
-            // catching `compiler.c` or `lib/missing.h`.
-            label.rsplit('/').next() == Some(base)
-        } else {
-            label.contains(&self.0)
-        }
+/// Whether one skip/include pattern matches `label`; the kinds are
+/// described in the module doc.
+fn matches(pat: &str, label: &str) -> bool {
+    if let Some(ext) = pat.strip_prefix('*').filter(|e| e.starts_with('.')) {
+        label.ends_with(ext)
+    } else if let Some(base) = pat.strip_prefix('/') {
+        label.rsplit('/').next() == Some(base)
+    } else {
+        label.contains(pat)
     }
 }
 
@@ -228,21 +212,6 @@ pub const DEFAULT_SKIP_PATTERNS: &[&str] = &[
 ///    Multiple -> the bare `A AND B [AND C]` form (already a
 ///    valid SPDX expression; no parentheses).
 pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateResult {
-    let default_patterns: Vec<Pattern> = DEFAULT_SKIP_PATTERNS
-        .iter()
-        .map(|s| Pattern(s.to_string()))
-        .collect();
-    let extra_skip: Vec<Pattern> = policy
-        .extra_skip
-        .iter()
-        .map(|s| Pattern(s.clone()))
-        .collect();
-    let extra_include: Vec<Pattern> = policy
-        .extra_include
-        .iter()
-        .map(|s| Pattern(s.clone()))
-        .collect();
-
     let mut included_count = 0usize;
     let mut excluded_count = 0usize;
     let mut no_signal_count = 0usize;
@@ -258,7 +227,7 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
 
     for pf in &report.per_file {
         let label = pf.label.as_str();
-        let policy_include = label_included(label, &default_patterns, &extra_skip, &extra_include);
+        let policy_include = label_included(label, &policy.extra_skip, &policy.extra_include);
         if !policy_include {
             excluded_count += 1;
             if excluded_sample.len() < EXCLUDED_SAMPLE_MAX {
@@ -338,29 +307,18 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
 /// Whether the default policy leaves `label` out of the aggregate
 /// (vendored, autotools-generated, generated parser output, fixtures).
 pub fn default_policy_skips(label: &str) -> bool {
-    DEFAULT_SKIP_PATTERNS.iter().any(|p| Pattern(p.to_string()).matches(label))
+    DEFAULT_SKIP_PATTERNS.iter().any(|p| matches(p, label))
 }
 
 /// Apply the include/skip decision for one file label.
 ///
 /// `extra_include` takes precedence over BOTH the default skip
 /// list AND `extra_skip` -- the override hatch.
-fn label_included(
-    label: &str,
-    default_skip: &[Pattern],
-    extra_skip: &[Pattern],
-    extra_include: &[Pattern],
-) -> bool {
-    if extra_include.iter().any(|p| p.matches(label)) {
+fn label_included(label: &str, extra_skip: &[String], extra_include: &[String]) -> bool {
+    if extra_include.iter().any(|p| matches(p, label)) {
         return true;
     }
-    if default_skip.iter().any(|p| p.matches(label)) {
-        return false;
-    }
-    if extra_skip.iter().any(|p| p.matches(label)) {
-        return false;
-    }
-    true
+    !default_policy_skips(label) && !extra_skip.iter().any(|p| matches(p, label))
 }
 
 /// A crate declaring `MIT OR Apache-2.0` ships LICENSE-MIT and
@@ -806,12 +764,12 @@ mod tests {
 
     #[test]
     fn basename_pattern_matcher_anchors_final_component() {
-        assert!(Pattern("/configure".into()).matches("pkg-1.0/configure"));
-        assert!(Pattern("/configure".into()).matches("configure"));
-        assert!(Pattern("/missing".into()).matches("a/b/c/missing"));
-        assert!(!Pattern("/missing".into()).matches("a/missing.h"));
-        assert!(!Pattern("/compile".into()).matches("src/compiler.c"));
-        assert!(!Pattern("/configure".into()).matches("configure.ac"));
+        assert!(matches("/configure", "pkg-1.0/configure"));
+        assert!(matches("/configure", "configure"));
+        assert!(matches("/missing", "a/b/c/missing"));
+        assert!(!matches("/missing", "a/missing.h"));
+        assert!(!matches("/compile", "src/compiler.c"));
+        assert!(!matches("/configure", "configure.ac"));
     }
 
     #[test]
@@ -885,15 +843,15 @@ mod tests {
 
     #[test]
     fn pattern_substring_match() {
-        assert!(Pattern("vendor/".into()).matches("vendor/sdl2/SDL.c"));
-        assert!(Pattern("vendor/".into()).matches("path/to/vendor/x.c"));
-        assert!(!Pattern("vendor/".into()).matches("src/main.c"));
+        assert!(matches("vendor/", "vendor/sdl2/SDL.c"));
+        assert!(matches("vendor/", "path/to/vendor/x.c"));
+        assert!(!matches("vendor/", "src/main.c"));
     }
 
     #[test]
     fn pattern_suffix_match() {
-        assert!(Pattern("*.pb.go".into()).matches("api/foo.pb.go"));
-        assert!(!Pattern("*.pb.go".into()).matches("api/foo.go"));
-        assert!(!Pattern("*.pb.go".into()).matches("pb.go"));
+        assert!(matches("*.pb.go", "api/foo.pb.go"));
+        assert!(!matches("*.pb.go", "api/foo.go"));
+        assert!(!matches("*.pb.go", "pb.go"));
     }
 }
