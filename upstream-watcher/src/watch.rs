@@ -152,7 +152,7 @@ pub fn submit_once_store(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome, Error> {
     let Some(observed) =
-        poll_once_unpacked(&entry.config, entry.unpack.as_deref(), fetcher, store)?
+        poll_once_unpacked(&entry.config, entry.unpack.as_deref(), entry.track.as_ref(), fetcher, store)?
     else {
         return Ok(Outcome::Unchanged);
     };
@@ -1221,7 +1221,7 @@ fn poll_once_store(
     fetcher: &dyn Fetcher,
     store: &dyn LastSeenStore,
 ) -> Result<Option<NewVersion>, Error> {
-    poll_once_unpacked(config, None, fetcher, store)
+    poll_once_unpacked(config, None, None, fetcher, store)
 }
 
 /// [`poll_once_store`] with the entry's `unpack` snippet, applied before
@@ -1229,25 +1229,52 @@ fn poll_once_store(
 fn poll_once_unpacked(
     config: &WatchConfig,
     unpack: Option<&str>,
+    track: Option<&version_line::Track>,
     fetcher: &dyn Fetcher,
     store: &dyn LastSeenStore,
 ) -> Result<Option<NewVersion>, Error> {
     let name = upstream_name(config)?;
     let prior = store.last_seen(name)?;
-    let mut observed = poll_source(
-        &config.source_kind,
-        &config.upstream_url,
-        &config.recipe_dir,
-        fetcher,
-    )?;
-    if let (Some(snippet), Some(v)) = (unpack, observed.as_mut()) {
-        if is_packed(&v.raw) {
-            v.raw = version_line::eval_transform(snippet, &v.raw).map_err(|message| Error::Track {
-                message: format!("version unpack {snippet:?} on {}: {message}", v.raw),
-            })?;
+    let observed = match (&config.source_kind, track) {
+        // A listing is the whole history: rank only what the track keeps, so
+        // an off-track newest cannot hide an on-track release.
+        (SourceKind::FtpIndex { url, version_regex }, Some(track)) => {
+            let all = crate::index::candidates(url, version_regex, fetcher)?
+                .into_iter()
+                .map(|v| unpacked(unpack, v))
+                .collect::<Result<Vec<_>, _>>()?;
+            newest_on_track(all, track)?
+        }
+        _ => poll_source(&config.source_kind, &config.upstream_url, &config.recipe_dir, fetcher)?
+            .map(|v| unpacked(unpack, v))
+            .transpose()?,
+    };
+    Ok(filter_new(prior.as_deref(), observed))
+}
+
+fn unpacked(unpack: Option<&str>, mut v: NewVersion) -> Result<NewVersion, Error> {
+    if let Some(snippet) = unpack.filter(|_| is_packed(&v.raw)) {
+        v.raw = version_line::eval_transform(snippet, &v.raw).map_err(|message| Error::Track {
+            message: format!("version unpack {snippet:?} on {}: {message}", v.raw),
+        })?;
+    }
+    Ok(v)
+}
+
+/// The newest candidate the track keeps; with none on track, the overall
+/// newest, so the post-poll check still reports it OffTrack.
+fn newest_on_track(all: Vec<NewVersion>, track: &version_line::Track) -> Result<Option<NewVersion>, Error> {
+    let mut kept = Vec::new();
+    for v in &all {
+        let on = track.matches(&v.raw).map_err(|message| Error::Track {
+            message: format!("{track:?} on {}: {message}", v.raw),
+        })?;
+        if on {
+            kept.push(v.raw.as_str());
         }
     }
-    Ok(filter_new(prior.as_deref(), observed))
+    let pick = latest_of(kept).or_else(|| latest_of(all.iter().map(|v| v.raw.as_str())));
+    Ok(pick.and_then(|p| all.iter().find(|v| v.raw == p).cloned()))
 }
 
 /// A packed version is one undivided numeric run (`2602`); a dotted one
@@ -2378,7 +2405,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let listing = r#"<a href="7z2301-src.tar.xz">x</a> <a href="7z2602-src.tar.xz">x</a>"#;
         let store = FileStore::new(&cfg.state_root);
 
-        let v = poll_once_unpacked(&cfg, Some(unpack), &MockFetcher::new(200, listing), &store)
+        let v = poll_once_unpacked(&cfg, Some(unpack), None, &MockFetcher::new(200, listing), &store)
             .unwrap()
             .unwrap();
         assert_eq!(v.raw, "26.02");
@@ -2387,8 +2414,54 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         // the packed observation must now read as unchanged.
         store.set_last_seen("p7zip", "26.02").unwrap();
         let again =
-            poll_once_unpacked(&cfg, Some(unpack), &MockFetcher::new(200, listing), &store).unwrap();
+            poll_once_unpacked(&cfg, Some(unpack), None, &MockFetcher::new(200, listing), &store).unwrap();
         assert_eq!(again, None, "dotted last-seen must match the unpacked poll");
+    }
+
+    fn gnu_index(dir: &std::path::Path) -> WatchConfig {
+        WatchConfig {
+            source_kind: SourceKind::FtpIndex {
+                url: "https://ftp.gnu.org/gnu/foo/".into(),
+                version_regex: r"foo-([0-9.]+)\.tar\.xz".into(),
+            },
+            upstream_url: "https://ftp.gnu.org/gnu/foo/".into(),
+            recipe_dir: dir.join("foo"),
+            state_root: dir.join("state"),
+            poll_interval: Duration::from_secs(60),
+        }
+    }
+
+    /// An off-track newest must not hide the newest on-track release.
+    #[test]
+    fn an_index_row_proposes_the_newest_on_track_release() {
+        let dir = tempdir().unwrap();
+        let cfg = gnu_index(dir.path());
+        let store = FileStore::new(&cfg.state_root);
+        let track = version_line::Track::parse("return v.major == 3").unwrap();
+        let listing = r#"foo-3.5.1.tar.xz foo-4.0.tar.xz foo-3.6.0.tar.xz"#;
+        let v = poll_once_unpacked(&cfg, None, Some(&track), &MockFetcher::new(200, listing), &store)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.raw, "3.6.0");
+        assert_eq!(v.artifact_url, "https://ftp.gnu.org/gnu/foo/foo-3.6.0.tar.xz");
+
+        // Nothing on track: the overall newest comes back for the OffTrack report.
+        let only_new = "foo-4.0.tar.xz foo-4.1.tar.xz";
+        let v = poll_once_unpacked(&cfg, None, Some(&track), &MockFetcher::new(200, only_new), &store)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.raw, "4.1");
+    }
+
+    #[test]
+    fn a_track_that_errors_on_a_candidate_is_a_track_error() {
+        let dir = tempdir().unwrap();
+        let cfg = gnu_index(dir.path());
+        let store = FileStore::new(&cfg.state_root);
+        let track = version_line::Track::parse("return nosuchglobal.x == 1").unwrap();
+        let err = poll_once_unpacked(&cfg, None, Some(&track), &MockFetcher::new(200, "foo-1.0.tar.xz"), &store)
+            .unwrap_err();
+        assert!(matches!(err, Error::Track { .. }), "{err:?}");
     }
 
     /// sqlite packs only its URL: `pack` is real, but its Anitya backend
@@ -2418,7 +2491,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             "local n = v.major; return string.format('%d.%d.%d', n // 1000000, (n // 10000) % 100, (n // 100) % 100)";
         let f = MockFetcher::new(200, r#"<a href="sqlite-3.51.0.tar.gz">x</a>"#);
         let store = FileStore::new(&cfg.state_root);
-        let v = poll_once_unpacked(&cfg, Some(sqlite_unpack), &f, &store)
+        let v = poll_once_unpacked(&cfg, Some(sqlite_unpack), None, &f, &store)
             .unwrap()
             .unwrap();
         assert_eq!(v.raw, "3.51.0");
@@ -2439,7 +2512,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         };
         let store = FileStore::new(&cfg.state_root);
         let f = MockFetcher::new(200, r#"<a href="7z2602-src.tar.xz">x</a>"#);
-        let err = poll_once_unpacked(&cfg, Some("return nosuchglobal.x"), &f, &store).unwrap_err();
+        let err = poll_once_unpacked(&cfg, Some("return nosuchglobal.x"), None, &f, &store).unwrap_err();
         assert!(matches!(err, Error::Track { .. }), "{err:?}");
     }
 

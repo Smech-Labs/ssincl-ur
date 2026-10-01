@@ -1253,15 +1253,14 @@ fn check_cmd(args: &[String]) -> Result<(), Failure> {
     };
     println!("newest on-track: {newest}");
 
-    // NOTE: the poll path picks the max BEFORE applying the track, so an
-    // off-track version that outranks every on-track one parks the row on
-    // OffTrack instead of proposing the newest on-track release. This line
-    // is what the row SHOULD adopt; check the outcome to see what it does.
+    // An index row filters before ranking; a single-latest backend only
+    // ever sees its newest, so an off-track newest parks it on OffTrack.
     if let Some(top) = latest_of(seen.iter().map(String::as_str)) {
-        if top != newest {
+        let index = matches!(entry.config.source_kind, SourceKind::FtpIndex { .. });
+        if top != newest && !index {
             println!(
                 "  (the backend's overall newest is {top}, which the track rejects --\n\
-                 \x20  the poll path ranks before filtering, so this row will report\n\
+                 \x20  this backend reports only its newest, so the row will report\n\
                  \x20  off-track rather than proposing {newest})"
             );
         }

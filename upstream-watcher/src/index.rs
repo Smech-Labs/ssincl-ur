@@ -36,10 +36,25 @@ pub(crate) fn poll(
     version_regex: &str,
     fetcher: &dyn Fetcher,
 ) -> Result<Option<NewVersion>, Error> {
+    let all = candidates(index_url, version_regex, fetcher)?;
+    let Some(latest) = Version::latest_of(all.iter().map(|v| v.raw.as_str())) else {
+        return Ok(None);
+    };
+    Ok(all.iter().find(|v| v.raw == latest).cloned())
+}
+
+/// Every release on the index page with its artifact url, one per
+/// version, in page order. The watch path filters these by track before
+/// ranking, so an off-track newest cannot hide an on-track release.
+pub(crate) fn candidates(
+    index_url: &str,
+    version_regex: &str,
+    fetcher: &dyn Fetcher,
+) -> Result<Vec<NewVersion>, Error> {
     let re = compile(version_regex, index_url)?;
     let resp = fetcher.get(index_url)?;
     if resp.status == 404 {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     if !resp.is_success() {
         return Err(Error::HttpStatus {
@@ -47,26 +62,20 @@ pub(crate) fn poll(
             status: resp.status,
         });
     }
-
-    // (version, whole-filename-match) for every release link on the
-    // page; one filename per version once the regex pins an
-    // extension.
-    let candidates: Vec<(&str, &str)> = re
-        .captures_iter(&resp.body)
-        .filter_map(|c| Some((c.get(1)?.as_str(), c.get(0)?.as_str())))
-        .collect();
-    let Some(latest) = Version::latest_of(candidates.iter().map(|(v, _)| *v)) else {
-        return Ok(None);
-    };
-    let filename = candidates
-        .iter()
-        .find(|(v, _)| *v == latest)
-        .map(|(_, f)| *f)
-        .expect("latest came from candidates");
-    Ok(Some(NewVersion {
-        raw: latest.to_string(),
-        artifact_url: join(index_url, filename),
-    }))
+    // The first filename per version wins, once the regex pins an extension.
+    let mut out: Vec<NewVersion> = Vec::new();
+    for c in re.captures_iter(&resp.body) {
+        let (Some(v), Some(f)) = (c.get(1), c.get(0)) else {
+            continue;
+        };
+        if !out.iter().any(|n| n.raw == v.as_str()) {
+            out.push(NewVersion {
+                raw: v.as_str().to_string(),
+                artifact_url: join(index_url, f.as_str()),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Every release version on the index page (the listing IS the
