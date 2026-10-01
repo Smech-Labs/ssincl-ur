@@ -676,7 +676,7 @@ mod tests {
             std::fs::write(dir.join(name), bytes).unwrap();
         }
 
-        let mut lens = |walk: &dyn Fn(&mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>)| {
+        let lens = |walk: &dyn Fn(&mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>)| {
             let mut out = Vec::new();
             walk(&mut |label, _, bytes| {
                 out.push((label, bytes.len()));
