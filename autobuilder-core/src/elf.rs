@@ -117,6 +117,19 @@ mod tests {
     use super::*;
     use elf_read::fixtures::build_elf64;
 
+    #[test]
+    fn open_errors_other_than_not_found_are_skipped() {
+        let (_d, p) = write_tmp(&build_elf64(Some("libx.so.1"), &[]));
+        assert!(read_elf_deps(&p.join("child")).is_none(), "ENOTDIR");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&p).is_err() {
+            assert!(read_elf_deps(&p).is_none(), "EACCES");
+        }
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_elf_deps(&p).is_some());
+    }
+
     fn write_tmp(bytes: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("obj");
