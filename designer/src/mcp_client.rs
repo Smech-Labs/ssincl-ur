@@ -475,6 +475,47 @@ mod tests {
         assert!(matches!(err, RouteError::Arg(m) if m.contains("recipe.toml not found")));
     }
 
+    fn submit_err(dir: &std::path::Path) -> String {
+        match route(
+            "candidate_submit",
+            &json!({"closure": "c", "name": "x", "recipe_path": dir.to_str().unwrap()}),
+        ) {
+            Err(RouteError::Arg(m)) => m,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn candidate_submit_refuses_a_symlink_or_fifo_in_the_recipe_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("recipe.toml"), "[recipe]\n").unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", dir.path().join("leak")).unwrap();
+        let m = submit_err(dir.path());
+        assert!(m.contains("leak is not a regular file"), "{m}");
+
+        std::fs::remove_file(dir.path().join("leak")).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(dir.path().join("pipe")).status();
+        assert!(made.unwrap().success());
+        let m = submit_err(dir.path());
+        assert!(m.contains("pipe is not a regular file"), "{m}");
+    }
+
+    #[test]
+    fn candidate_submit_enforces_the_per_file_and_total_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("recipe.toml"), "[recipe]\n").unwrap();
+        std::fs::write(dir.path().join("big"), vec![b'a'; (1 << 20) + 1]).unwrap();
+        let m = submit_err(dir.path());
+        assert!(m.contains("big is 1048577 bytes, over the 1048576-byte per-file cap"), "{m}");
+
+        std::fs::remove_file(dir.path().join("big")).unwrap();
+        for i in 0..9 {
+            std::fs::write(dir.path().join(format!("f{i}")), vec![b'a'; 1 << 20]).unwrap();
+        }
+        let m = submit_err(dir.path());
+        assert!(m.contains("total cap"), "{m}");
+    }
+
     /// A producer that already has content in hand is left alone.
     #[test]
     fn candidate_submit_passes_supplied_files_through() {
@@ -521,6 +562,30 @@ mod tests {
         // The recipe itself travels as `toml`, not a second time as a file.
         assert!(!names.contains(&"recipe.toml"), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recipe_lint_by_path_omits_oversize_and_non_utf8_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("recipe.toml"), "name = \"zlib\"\n").unwrap();
+        std::fs::write(dir.path().join("huge.txt"), vec![b'a'; (1 << 20) + 1]).unwrap();
+        std::fs::write(dir.path().join("key.gpg"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(dir.path().join("ok.txt"), "fine").unwrap();
+
+        let c = route("recipe_lint", &json!({ "path": dir.path().join("recipe.toml").to_str().unwrap() }))
+            .unwrap();
+        let body = c.body.unwrap();
+        let names: Vec<&str> =
+            body["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["ok.txt"]);
+    }
+
+    #[test]
+    fn recipe_lint_by_a_bare_filename_reads_it_from_the_cwd() {
+        match route("recipe_lint", &json!({ "path": "no-such-recipe-here.toml" })) {
+            Err(RouteError::Arg(m)) => assert!(m.contains("read no-such-recipe-here.toml"), "{m}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
