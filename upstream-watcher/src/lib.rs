@@ -9,10 +9,9 @@
 //! builds, gates, and human-reviews the candidate; the watcher
 //! never writes the canonical recipe tree.
 //!
-//! [`poll_once`] is live for GithubReleases and
-//! ReleaseMonitoringOrg (Anitya); the parked source-kind backends
-//! (GitlabReleases, FtpIndex, Rss) return [`Error::NotImplemented`]
-//! until a recipe needs one. The [`watch`] loop drives the full
+//! [`poll_once`] is live for GithubReleases, ReleaseMonitoringOrg
+//! (Anitya), FtpIndex, CratesIo and MetaCpan; the parked GitlabReleases
+//! and Rss return [`Error::NotImplemented`] until a recipe needs one. The [`watch`] loop drives the full
 //! pipeline (poll -> fetch + hash -> bump -> designer handoff) for
 //! every entry in a [`watchfile`] config, each on its own interval
 //! with failure backoff.

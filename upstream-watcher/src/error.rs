@@ -6,8 +6,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum Error {
     /// The polling backend has not been written yet. Returned by
-    /// [`poll_once`] for the parked source kinds (GitlabReleases,
-    /// FtpIndex, Rss).
+    /// [`poll_once`] for the parked source kinds (GitlabReleases, Rss).
     ///
     /// [`poll_once`]: crate::poll_once
     #[error("not implemented")]

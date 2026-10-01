@@ -703,7 +703,7 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         GenKind::Index { .. } | GenKind::Excluded => {
             return Err(Failure::Runtime(format!(
                 "recipe {:?} needs an explicit backend (directory-index / excluded); \
-                 on-demand bump only infers github / anitya",
+                 on-demand bump only infers github / anitya / cratesio / metacpan",
                 opts.recipe
             )));
         }
