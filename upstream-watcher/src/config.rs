@@ -95,3 +95,37 @@ impl SourceKind {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_source_kind_names_its_feed_and_provenance() {
+        let cases = [
+            (SourceKind::GithubReleases { repo: "o/r".into() }, "https://api.github.com", "https://github.com/o/r (releases)"),
+            (SourceKind::GitlabReleases { project: "g/p".into() }, "https://gitlab.com", "https://gitlab.com/g/p (releases)"),
+            (
+                SourceKind::ReleaseMonitoringOrg { distro: "Fedora".into(), package: "gnupg2".into() },
+                "https://release-monitoring.org",
+                "https://release-monitoring.org/ (Fedora package gnupg2)",
+            ),
+            (SourceKind::CratesIo { crate_name: "serde".into() }, "https://crates.io", "https://crates.io/crates/serde (crates.io)"),
+            (
+                SourceKind::MetaCpan { distribution: "Class-Inspector".into() },
+                "https://fastapi.metacpan.org",
+                "https://metacpan.org/dist/Class-Inspector (metacpan)",
+            ),
+            (
+                SourceKind::FtpIndex { url: "https://h/d/".into(), version_regex: "x-(.*)".into() },
+                "https://h/d/",
+                "https://h/d/ (directory index)",
+            ),
+            (SourceKind::Rss { url: "https://h/feed".into(), version_xpath: "//v".into() }, "https://h/feed", "https://h/feed (rss)"),
+        ];
+        for (kind, base, prov) in cases {
+            assert_eq!(kind.default_api_base(), base);
+            assert_eq!(kind.provenance(), prov);
+        }
+    }
+}

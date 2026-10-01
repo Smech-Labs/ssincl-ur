@@ -270,6 +270,45 @@ mod tests {
     }
 
     #[test]
+    fn the_real_byte_source_maps_status_and_transport_failures() {
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for resp in [
+                &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc"[..],
+                &b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..],
+            ] {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = conn.read(&mut buf);
+                conn.write_all(resp).unwrap();
+            }
+        });
+        let src = UreqByteSource::default();
+        let url = format!("http://{addr}/a.tar.gz");
+        assert_eq!(
+            fetch_sha256(&url, &src, 1024).unwrap(),
+            format!("{:x}", Sha256::digest(b"abc"))
+        );
+        let err = fetch_sha256(&url, &src, 1024).unwrap_err();
+        assert!(matches!(err, Error::HttpStatus { status: 404, .. }), "{err:?}");
+        server.join().unwrap();
+        let err = fetch_sha256(&url, &src, 1024).unwrap_err();
+        assert!(matches!(err, Error::Http { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn find_cargo_root_gives_up_on_two_manifest_dirs() {
+        let d = tempfile::tempdir().unwrap();
+        for sub in ["a", "b"] {
+            std::fs::create_dir_all(d.path().join(sub)).unwrap();
+            std::fs::write(d.path().join(sub).join("Cargo.toml"), "").unwrap();
+        }
+        assert_eq!(find_cargo_root(d.path()), None);
+    }
+
+    #[test]
     fn a_dripping_download_hits_the_overall_timeout() {
         use std::time::{Duration, Instant};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

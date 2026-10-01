@@ -172,6 +172,22 @@ mod tests {
     }
 
     #[test]
+    fn load_all_skips_non_toml_and_surfaces_a_corrupt_record() {
+        let dir = tempdir().unwrap();
+        let sd = status_dir(dir.path());
+        std::fs::create_dir_all(&sd).unwrap();
+        std::fs::write(sd.join("notes.txt"), "ignored").unwrap();
+        assert!(load_all(dir.path()).unwrap().is_empty());
+        std::fs::write(sd.join("bad.toml"), "name = ").unwrap();
+        let err = load_all(dir.path()).unwrap_err();
+        assert!(matches!(err, Error::Parse { .. }), "{err:?}");
+        std::fs::remove_file(sd.join("bad.toml")).unwrap();
+        std::fs::create_dir(sd.join("dir.toml")).unwrap();
+        let err = load_all(dir.path()).unwrap_err();
+        assert!(matches!(err, Error::Read { .. }), "{err:?}");
+    }
+
+    #[test]
     fn load_all_is_empty_before_any_poll() {
         let dir = tempdir().unwrap();
         assert!(load_all(dir.path()).unwrap().is_empty());
