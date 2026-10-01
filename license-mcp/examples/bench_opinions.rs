@@ -109,7 +109,7 @@ fn run_model(model: &str, cases: &[Case], set: &str) -> (String, Vec<Value>, f64
         let prompt = opinion::batch_prompt(&items);
         let mut answers = vec![None; chunk.len()];
         let mut served_by = String::new();
-        match opinion::ask_claude("claude", Some(model), &prompt)
+        match opinion::ask_claude("claude", Some(model), &prompt, std::time::Duration::from_secs(300))
             .and_then(|r| {
                 cost += r["total_cost_usd"].as_f64().unwrap_or(0.0);
                 opinion::parse_reply(&r, chunk.len())

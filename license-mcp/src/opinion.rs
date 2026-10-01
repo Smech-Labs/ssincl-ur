@@ -279,8 +279,15 @@ pub fn parse_reply(reply: &Value, batch: usize) -> Result<(String, Vec<Answer>),
 /// on stdin; the run is tool-less, keeps no session, reads no MCP
 /// servers, and starts in an empty directory so no project CLAUDE.md
 /// is loaded. `model` None leaves the choice to claude's own default.
-pub fn ask_claude(claude: &str, model: Option<&str>, prompt: &str) -> Result<Value, String> {
-    use std::io::Write as _;
+/// A run still going after `timeout` is killed, so a hung login or
+/// network stall cannot wedge the timer that drives this.
+pub fn ask_claude(
+    claude: &str,
+    model: Option<&str>,
+    prompt: &str,
+    timeout: std::time::Duration,
+) -> Result<Value, String> {
+    use std::io::{Read as _, Write as _};
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(claude);
     cmd.current_dir(std::env::temp_dir())
@@ -296,21 +303,42 @@ pub fn ask_claude(claude: &str, model: Option<&str>, prompt: &str) -> Result<Val
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("spawn {claude}: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("no stdin")?
-        .write_all(prompt.as_bytes())
-        .map_err(|e| format!("write prompt: {e}"))?;
-    let out = child.wait_with_output().map_err(|e| format!("wait: {e}"))?;
-    if !out.status.success() {
+    let drain = |mut pipe: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().ok_or("no stdout")?));
+    let stderr = drain(Box::new(child.stderr.take().ok_or("no stderr")?));
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let written = stdin.write_all(prompt.as_bytes());
+    drop(stdin);
+
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{claude} timed out after {}s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(e) => return Err(format!("wait: {e}")),
+        }
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if !status.success() {
         return Err(format!(
-            "{claude} exited {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
+            "{claude} exited {status}: {}",
+            String::from_utf8_lossy(&stderr).trim()
         ));
     }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("reply is not JSON: {e}"))
+    written.map_err(|e| format!("write prompt: {e}"))?;
+    serde_json::from_slice(&stdout).map_err(|e| format!("reply is not JSON: {e}"))
 }
 
 #[cfg(test)]
@@ -423,6 +451,81 @@ mod tests {
         }));
         assert_eq!(parse_reply(&helper_last, 1).unwrap().0, "claude-a");
         assert_eq!(parse_reply(&reply(json!({})), 1).unwrap().0, "claude");
+    }
+
+    /// A stand-in `claude`: a shell script in its own temp dir.
+    fn fake_claude(dir: &std::path::Path, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("claude");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    /// Another test thread forking while the script was open for
+    /// writing makes the exec fail with ETXTBSY; that is not ours.
+    fn ask(claude: &str, model: Option<&str>, prompt: &str, secs: u64) -> Result<Value, String> {
+        for _ in 0..20 {
+            match ask_claude(claude, model, prompt, std::time::Duration::from_secs(secs)) {
+                Err(e) if e.contains("Text file busy") => {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                other => return other,
+            }
+        }
+        panic!("{claude} stayed busy")
+    }
+
+    #[test]
+    fn ask_claude_runs_tool_less_and_feeds_the_prompt_on_stdin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().display();
+        let claude = fake_claude(
+            tmp.path(),
+            &format!(
+                "for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> {d}/args; done\n\
+                 cat > {d}/stdin\nprintf '{{\"ok\": true}}'"
+            ),
+        );
+        let reply = ask(&claude, Some("m-1"), "the prompt", 30).unwrap();
+        assert_eq!(reply["ok"], true);
+        let args = std::fs::read_to_string(tmp.path().join("args")).unwrap();
+        for want in ["[-p]", "[--tools]\n[]", "[--no-session-persistence]", "[--strict-mcp-config]", "[--model]\n[m-1]"] {
+            assert!(args.contains(want), "{want} missing from {args}");
+        }
+        assert_eq!(std::fs::read_to_string(tmp.path().join("stdin")).unwrap(), "the prompt");
+    }
+
+    #[test]
+    fn ask_claude_reports_a_failed_run_and_a_garbage_reply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let failing = fake_claude(tmp.path(), "cat > /dev/null\necho 'not logged in' >&2\nexit 1");
+        let e = ask(&failing, None, "p", 30).unwrap_err();
+        assert!(e.contains("not logged in"), "{e}");
+        let other = tempfile::tempdir().unwrap();
+        let garbage = fake_claude(other.path(), "cat > /dev/null\necho 'hello there'");
+        let e = ask(&garbage, None, "p", 30).unwrap_err();
+        assert!(e.contains("not JSON"), "{e}");
+        let third = tempfile::tempdir().unwrap();
+        let deaf = fake_claude(third.path(), "exit 3");
+        let e = ask(&deaf, None, &"x".repeat(1 << 20), 30).unwrap_err();
+        assert!(e.contains("exited"), "{e}");
+    }
+
+    #[test]
+    fn ask_claude_kills_a_run_that_outlives_its_timeout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pidfile = tmp.path().join("pid");
+        let claude = fake_claude(
+            tmp.path(),
+            &format!("cat > /dev/null\necho $$ > {}\nexec sleep 60", pidfile.display()),
+        );
+        let started = std::time::Instant::now();
+        let e = ask(&claude, None, "p", 1).unwrap_err();
+        assert!(e.contains("timed out"), "{e}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "{:?}", started.elapsed());
+        let pid = std::fs::read_to_string(&pidfile).unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists(), "pid {pid} survived");
     }
 
     #[test]

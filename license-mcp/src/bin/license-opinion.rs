@@ -21,6 +21,7 @@ use serde_json::json;
 const LICENSE_SOCKET: &str = "/run/license-api/license-api.sock";
 const DESIGNER_SOCKET: &str = "/run/designer-api/designer-api.sock";
 
+#[derive(Debug)]
 struct Opts {
     socket: PathBuf,
     token_file: Option<PathBuf>,
@@ -30,6 +31,7 @@ struct Opts {
     batch: usize,
     model: Option<String>,
     claude: String,
+    timeout: std::time::Duration,
     dry_run: bool,
 }
 
@@ -74,6 +76,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         batch: 6,
         model: None,
         claude: "claude".into(),
+        timeout: std::time::Duration::from_secs(300),
         dry_run: false,
     };
     while let Some(a) = args.next() {
@@ -88,6 +91,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--batch" => o.batch = num(val()?)?.max(1),
             "--model" => o.model = Some(val()?),
             "--claude" => o.claude = val()?,
+            "--timeout" => o.timeout = std::time::Duration::from_secs(num(val()?)?.max(1) as u64),
             "--dry-run" => o.dry_run = true,
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -101,7 +105,7 @@ fn connect(socket: &std::path::Path, file: Option<&PathBuf>, name: &str, probe: 
 }
 
 fn ask(o: &Opts, prompt: &str, batch: usize) -> Result<(String, Vec<opinion::Answer>), String> {
-    opinion::parse_reply(&opinion::ask_claude(&o.claude, o.model.as_deref(), prompt)?, batch)
+    opinion::parse_reply(&opinion::ask_claude(&o.claude, o.model.as_deref(), prompt, o.timeout)?, batch)
 }
 
 fn run(o: &Opts) -> Result<(), String> {
@@ -242,13 +246,67 @@ about each open review item that has no opinion yet, and files the
 answer with license-api. Advisory only: nothing is booked.
 
 usage:
-    license-opinion run [--max N] [--batch N] [--model M] [--claude PATH] [--dry-run]
+    license-opinion run [--max N] [--batch N] [--model M] [--claude PATH] [--timeout S] [--dry-run]
                         [--socket PATH] [--token-file PATH]
                         [--designer-socket PATH] [--designer-token-file PATH]
         --max        items per run (default 60)
         --batch      items per claude call (default 6)
         --model      passed to claude --model (default: claude's own)
+        --timeout    seconds before a claude call is killed (default 300)
         --dry-run    print the prompts; ask and file nothing
         tokens default to license-token / designer-token under
         $XDG_CONFIG_HOME/ur (or ~/.config/ur, or the legacy urlinux/)
     license-opinion version";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(args: &[&str]) -> Result<Opts, String> {
+        parse(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn defaults_are_the_documented_ones() {
+        let o = opts(&[]).unwrap();
+        assert_eq!(o.socket, PathBuf::from(LICENSE_SOCKET));
+        assert_eq!(o.designer_socket, PathBuf::from(DESIGNER_SOCKET));
+        assert_eq!((o.max, o.batch, o.timeout.as_secs()), (60, 6, 300));
+        assert!(o.model.is_none() && o.token_file.is_none() && o.designer_token_file.is_none());
+        assert_eq!(o.claude, "claude");
+        assert!(!o.dry_run);
+    }
+
+    #[test]
+    fn every_flag_is_read() {
+        let o = opts(&[
+            "--socket", "/s", "--token-file", "/t", "--designer-socket", "/ds",
+            "--designer-token-file", "/dt", "--max", "7", "--batch", "3", "--model", "m",
+            "--claude", "/bin/c", "--timeout", "9", "--dry-run",
+        ])
+        .unwrap();
+        assert_eq!(o.socket, PathBuf::from("/s"));
+        assert_eq!(o.token_file, Some(PathBuf::from("/t")));
+        assert_eq!(o.designer_socket, PathBuf::from("/ds"));
+        assert_eq!(o.designer_token_file, Some(PathBuf::from("/dt")));
+        assert_eq!((o.max, o.batch, o.timeout.as_secs()), (7, 3, 9));
+        assert_eq!(o.model.as_deref(), Some("m"));
+        assert_eq!(o.claude, "/bin/c");
+        assert!(o.dry_run);
+    }
+
+    #[test]
+    fn a_zero_batch_or_timeout_is_clamped_to_one() {
+        let o = opts(&["--batch", "0", "--timeout", "0"]).unwrap();
+        assert_eq!((o.batch, o.timeout.as_secs()), (1, 1));
+    }
+
+    #[test]
+    fn bad_arguments_are_refused() {
+        assert!(opts(&["--max"]).unwrap_err().contains("needs a value"));
+        assert!(opts(&["--max", "lots"]).unwrap_err().contains("not a count"));
+        assert!(opts(&["--batch", "-1"]).unwrap_err().contains("not a count"));
+        assert!(opts(&["--nonesuch"]).unwrap_err().contains("unknown argument"));
+        assert!(opts(&["stray"]).unwrap_err().contains("unknown argument"));
+    }
+}
