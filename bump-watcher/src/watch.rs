@@ -34,6 +34,19 @@ pub trait Seeder {
     }
 }
 
+/// The seeder a dry run uses: it contacts no designer, and every call
+/// that would is refused, so a dry run cannot file anything by accident.
+pub struct DryRunSeeder;
+
+impl Seeder for DryRunSeeder {
+    fn ensure_closure(&self, _: &str, _: Option<&str>, _: &str) -> Result<Option<String>, String> {
+        Err("dry run: no designer contact".into())
+    }
+    fn redo(&self, _: &str, _: &str, _: &str, _: &str) -> Result<RedoReceipt, String> {
+        Err("dry run: no designer contact".into())
+    }
+}
+
 impl Seeder for Designer {
     fn ensure_closure(&self, closure: &str, registry: Option<&str>, note: &str) -> Result<Option<String>, String> {
         Designer::ensure_closure(self, closure, registry, note)
@@ -55,6 +68,22 @@ impl Seeder for Designer {
 /// How long a seeded rebuild may sit before a pass asks designer whether it
 /// is stuck. Shorter than a large build, so a slow one is not flagged.
 const STUCK_AFTER_SECS: i64 = 6 * 3600;
+
+/// A dry run cannot ask designer, so an old seed it would have checked is
+/// reported as unknown rather than silently passed over.
+fn unknown_seed_note(db: &Db, consumer: &str, closure: &str, now: i64) -> Result<Option<String>, String> {
+    let Some((target_id, seeded_at)) = db.latest_seed(consumer, closure)? else {
+        return Ok(None);
+    };
+    if now - seeded_at < STUCK_AFTER_SECS {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{consumer}: still stale; the rebuild seeded {}h ago into {closure} (target {target_id}) \
+         is of unknown state (dry run: designer not asked)",
+        (now - seeded_at) / 3600,
+    )))
+}
 
 /// Dedup never re-seeds a blocked or abandoned seed, so without this note its drift goes quiet.
 fn stuck_note(
@@ -260,7 +289,9 @@ impl Reconciler {
             if db.already_seeded(&d.recipe, provider, provider_nvr, &layer.closure)? {
                 summary.skipped += 1;
                 if checked.insert(d.recipe.as_str()) {
-                    if let Some(note) = stuck_note(seeder, db, &d.recipe, &layer.closure, now)? {
+                    if dry_run {
+                        summary.notes.extend(unknown_seed_note(db, &d.recipe, &layer.closure, now)?);
+                    } else if let Some(note) = stuck_note(seeder, db, &d.recipe, &layer.closure, now)? {
                         summary.stuck += 1;
                         summary.notes.push(note);
                     }
@@ -887,6 +918,26 @@ mod tests {
         let note = s.notes.iter().find(|n| n.starts_with("STUCK:")).expect("a STUCK note");
         assert!(note.contains("gnutls") && note.contains("T-gnutls") && note.contains("blocked"), "{note}");
         assert_eq!(*seeder.redos.borrow(), vec!["gnutls"]);
+    }
+
+    /// A dry run cannot ask designer: an old seed is named as unknown, never
+    /// silently passed over, and the dry-run seeder refuses every write.
+    #[test]
+    fn a_dry_run_reports_an_old_seed_as_unknown() {
+        let (_r, _p, recon) = fixture();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        recon.reconcile_once(&seeder, &db, false).unwrap();
+        db.backdate("gnutls", STUCK_AFTER_SECS + 3600);
+
+        let s = recon.reconcile_once(&DryRunSeeder, &db, true).unwrap();
+        assert_eq!(s.stuck, 0);
+        let note = s.notes.iter().find(|n| n.starts_with("gnutls:")).expect("an unknown-state note");
+        assert!(note.contains("T-gnutls") && note.contains("dry run"), "{note}");
+
+        assert!(DryRunSeeder.redo("a", "b", "c", "d").is_err());
+        assert!(DryRunSeeder.ensure_closure("c", None, "n").is_err());
+        assert_eq!(DryRunSeeder.target_state("T").unwrap(), None);
     }
 
     #[test]

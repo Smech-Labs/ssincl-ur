@@ -172,17 +172,18 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
         }
     };
 
-    // No designer contact in dry-run; a placeholder is never called.
-    let designer = if dry_run {
-        Designer::new(vec!["true".into()]).unwrap()
+    let designer;
+    let seeder: &dyn watch::Seeder = if dry_run {
+        &watch::DryRunSeeder
     } else {
-        match Designer::new(resolved.designer_command.clone()) {
+        designer = match Designer::new(resolved.designer_command.clone()) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("bump-watcher watch: {e}");
                 return ExitCode::from(2);
             }
-        }
+        };
+        &designer
     };
     let db = match Db::open(&resolved.db_path) {
         Ok(d) => d,
@@ -195,7 +196,7 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
     let failed = watch::watch(
         &resolved.layers,
         resolved.floor,
-        &designer,
+        seeder,
         &db,
         resolved.interval,
         once,
