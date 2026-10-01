@@ -734,6 +734,9 @@ fn in_closure(
     closure: &str,
     f: impl FnOnce() -> HttpResponse,
 ) -> HttpResponse {
+    if let Err(r) = path_segment("closure", closure) {
+        return r;
+    }
     let existing = match state.journal().closure_by_name(closure) {
         Ok(c) => c,
         Err(e) => return HttpResponse::err(500, e.to_string()),
@@ -1964,6 +1967,15 @@ fn candidate_dir_for(
     Ok((std::path::PathBuf::from(p), t.id))
 }
 
+/// A closure or recipe name is joined into data-dir paths, so it must be one plain segment.
+fn path_segment(what: &str, name: &str) -> Result<(), HttpResponse> {
+    if crate::recipe_gen::is_path_segment(name) {
+        Ok(())
+    } else {
+        Err(HttpResponse::err(400, format!("{what} name {name:?} is not a single path segment")))
+    }
+}
+
 /// Reject a relative path that could escape its base dir.
 fn path_escapes(rel: &std::path::Path) -> bool {
     use std::path::Component;
@@ -2027,6 +2039,9 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         Ok(s) => s,
         Err(r) => return r,
     };
+    if let Err(r) = path_segment("recipe", &name) {
+        return r;
+    }
     let dirs = match &state.data_dirs {
         Some(d) => d,
         None => return HttpResponse::err(503, "no data dir configured"),
@@ -2283,6 +2298,9 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
         Ok(s) => s,
         Err(r) => return r,
     };
+    if let Err(r) = path_segment("recipe", &name) {
+        return r;
+    }
     let url = match req_str(body, "url") {
         Ok(s) => s,
         Err(r) => return r,
@@ -4600,6 +4618,30 @@ mod tests {
             r#"{"name":"foo","url":"https://x/foo-1.tar.gz"}"#,
         );
         assert_eq!(no_lic.status, 400, "{:?}", no_lic.body);
+    }
+
+    #[test]
+    fn names_that_are_not_one_path_segment_are_refused() {
+        let st = state_with_dirs(Some("dev"));
+        let dirs = st.data_dirs.clone().unwrap();
+        for bad in ["../x", "/abs", "a/b", ".."] {
+            for closure in [None, Some("ok")] {
+                let mut body = json!({"name": bad, "url": "file:///nonexistent", "license_hint": "MIT"});
+                if let Some(c) = closure {
+                    body["closure"] = json!(c);
+                }
+                let r = post(&st, "/designer/v1/recipes/seed-from-url", Role::Curator, &body.to_string());
+                assert_eq!(r.status, 400, "seed {bad:?} {closure:?}: {:?}", r.body);
+                let r = post(&st, "/designer/v1/recipes/redo", Role::Curator, &body.to_string());
+                assert_eq!(r.status, 400, "redo {bad:?} {closure:?}: {:?}", r.body);
+            }
+        }
+        let r = post(&st, "/designer/v1/closures/../create", Role::Curator, "{}");
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        assert!(st.journal().closure_by_name("..").unwrap().is_none());
+        assert!(st.journal().closure_by_name("ok").unwrap().is_none());
+        let stray = std::fs::read_dir(&dirs.candidates).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(stray, 0, "a refused name created a candidate dir");
     }
 
     #[test]

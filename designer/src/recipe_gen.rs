@@ -644,7 +644,18 @@ pub(crate) fn clone_dir_contents(src: &Path, dst: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// True when `name` joins as exactly one child: non-empty, not `.`/`..`, no `/` or NUL.
+pub fn is_path_segment(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
+}
+
 fn make_candidate_dir(dirs: &DataDirs, name: &str) -> Result<PathBuf, Error> {
+    if !is_path_segment(name) {
+        return Err(Error::ConfigInvalid {
+            field: "recipe.name",
+            reason: format!("{name:?} is not a single path segment"),
+        });
+    }
     let candidate_dir = dirs.candidates.join(name).join(Ulid::new().to_string());
     Ok(std::path::absolute(&candidate_dir)?)
 }
@@ -1116,6 +1127,16 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
             "expected toml-parse error, got: {msg}"
         );
         assert!(!dirs.candidates.join("m4").exists());
+    }
+
+    #[test]
+    fn make_candidate_dir_refuses_a_name_that_is_not_one_segment() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        for bad in ["", ".", "..", "../x", "/abs", "a/b", "a\0b"] {
+            assert!(make_candidate_dir(&dirs, bad).is_err(), "{bad:?}");
+        }
+        assert!(make_candidate_dir(&dirs, "perl-Text-CSV").is_ok());
     }
 
     #[test]
