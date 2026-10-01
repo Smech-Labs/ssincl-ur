@@ -2245,6 +2245,9 @@ pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<V
 pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let app_dir = arg_string(args, "app_dir")?;
     let closure = arg_string(args, "closure")?;
+    if !crate::recipe_gen::is_path_segment(&closure) {
+        return Err(format!("rust_plan: closure {closure:?} is not a single path segment"));
+    }
     let registry = arg_string(args, "registry")?;
     let arch = args.get("arch").and_then(Value::as_str).unwrap_or("x86_64");
     let triple = format!("{arch}-unknown-linux-gnu");
@@ -2279,7 +2282,11 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
 
     // Re-running the planner bumps the release so a fresh run gets a new N-V-R,
     // sidestepping any stale same-version packages in the shared stage repo.
-    let release = args.get("release").and_then(Value::as_u64).unwrap_or(1) as u32;
+    let release = match args.get("release").and_then(Value::as_u64) {
+        None => 1,
+        Some(r) => u32::try_from(r)
+            .map_err(|_| format!("rust_plan: release {r} does not fit a u32"))?,
+    };
 
     let attribution = arg_attribution("rust_plan", args)?;
     let mut plan = crate::rust_lock::plan_app(app, &triple).map_err(|e| e.to_string())?;
@@ -2335,9 +2342,10 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
     // Staging must live outside the data root (submit rejects in-data-root
     // recipe paths); the generated recipes are transient -- they get cloned
     // into candidates/ on submit.
-    let staging = std::env::temp_dir().join(format!("designer-rustplan-{closure}"));
-    let _ = std::fs::remove_dir_all(&staging);
+    let staging = std::env::temp_dir()
+        .join(format!("designer-rustplan-{closure}-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let _staging = ScratchCandidate(staging.clone());
 
     let (outcomes, applied, carried) = crate::rust_lock::submit_plan(
         dirs,
@@ -4756,6 +4764,90 @@ mod tests {
         assert_eq!(stray, 0);
         let closure = j.closure_by_name("upstream-bumps").unwrap().unwrap();
         assert!(j.all_targets_in_closure(&closure.id).unwrap().is_empty());
+    }
+
+    fn plan_app_dir(root: &std::path::Path) -> std::path::PathBuf {
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"planned\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(
+            app.join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"planned\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        app
+    }
+
+    fn rust_plan_text(ctx: &Context<'_>, args: Value) -> String {
+        tool_text(&call_with_ctx(ctx, "rust_plan", args))
+    }
+
+    #[test]
+    fn rust_plan_refuses_bad_arguments_before_planning() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        let app = plan_app_dir(tmp.path());
+        let base = |extra: Value| {
+            let mut a = json!({ "app_dir": app.to_str().unwrap(), "closure": "c", "registry": "dev" });
+            for (k, v) in extra.as_object().unwrap() {
+                a[k] = v.clone();
+            }
+            a
+        };
+        let t = rust_plan_text(&ctx, base(json!({ "release": 4294967297u64 })));
+        assert!(t.contains("does not fit a u32"), "{t}");
+        let t = rust_plan_text(&ctx, base(json!({ "closure": "../x" })));
+        assert!(t.contains("not a single path segment"), "{t}");
+        let t = rust_plan_text(&ctx, base(json!({ "app_dir": "app" })));
+        assert!(t.contains("must be absolute"), "{t}");
+        for pair in [json!({ "app_url": "https://x/a.tar" }), json!({ "app_sha256": "ab" })] {
+            let t = rust_plan_text(&ctx, base(pair));
+            assert!(t.contains("must be given together"), "{t}");
+        }
+        assert!(j.closure_by_name("c").unwrap().is_none());
+    }
+
+    #[test]
+    fn rust_plan_dry_run_reports_a_digest_and_writes_nothing() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        let app = plan_app_dir(tmp.path());
+        let args = json!({ "app_dir": app.to_str().unwrap(), "closure": "c", "registry": "dev" });
+        let v = call_with_ctx(&ctx, "rust_plan", args.clone());
+        let body = payload(&v);
+        assert_eq!(body["apply"], false, "{v}");
+        assert!(!body["digest"].as_str().unwrap().is_empty());
+        assert_eq!(body["root_filed"], false);
+        assert!(j.closure_by_name("c").unwrap().is_none());
+
+        let mut stale = args.clone();
+        stale["apply"] = json!(true);
+        stale["expect_digest"] = json!("not-the-digest");
+        let t = rust_plan_text(&ctx, stale);
+        assert!(t.contains("does not match"), "{t}");
+        assert!(j.closure_by_name("c").unwrap().is_none());
+
+        let mut apply = args;
+        apply["closure"] = json!("rust-plan-staging-test");
+        apply["apply"] = json!(true);
+        let v = call_with_ctx(&ctx, "rust_plan", apply);
+        assert_eq!(payload(&v)["apply"], true, "{v}");
+        let leftover = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("designer-rustplan-rust-plan-staging-test")
+            });
+        assert!(!leftover, "the staging dir outlived the apply");
     }
 
     #[test]
