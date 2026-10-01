@@ -228,7 +228,7 @@ pub fn import_license_scans(
         rows.push((entry, status));
     }
 
-    let tx = journal.conn().unchecked_transaction()?;
+    let tx = journal.write_tx()?;
     let mut outcome = LicenseImportOutcome::default();
     for (entry, status) in rows {
         let applied = journal.import_license_scan(&ImportLicenseScan {

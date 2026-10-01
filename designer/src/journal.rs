@@ -14,7 +14,7 @@
 //! writes that touch more than one row (`open_block`, `resolve_block`,
 //! `abandon_target_for_block`, `advance_target_state`,
 //! `decide_proposal`)
-//! wrap their statements in an explicit `unchecked_transaction` +
+//! wrap their statements in an immediate `write_tx` +
 //! `commit` so a crash mid-write cannot leave the journal
 //! half-updated. The connection's WAL configuration makes both
 //! durable enough for our use case (one designer process, one writer
@@ -97,6 +97,14 @@ impl Journal {
         let conn = Connection::open(path)?;
         apply_migrations(&conn)?;
         Ok(Self { conn })
+    }
+
+    /// Immediate, so a read-then-write waits out the busy timeout instead of failing BUSY_SNAPSHOT.
+    pub(crate) fn write_tx(&self) -> Result<rusqlite::Transaction<'_>, Error> {
+        Ok(rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?)
     }
 
     pub fn open_in_memory() -> Result<Self, Error> {
@@ -255,7 +263,7 @@ impl Journal {
         note: Option<&str>,
     ) -> Result<Closure, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         transition_closure(&tx, name, next, allowed_from, note, &now)?;
         tx.commit()?;
         self.closure_by_name(name)?.ok_or_else(|| {
@@ -291,7 +299,7 @@ impl Journal {
         force: bool,
     ) -> Result<Closure, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         if !force {
             let staged = staged_member_names(&tx, name)?;
             if !staged.is_empty() {
@@ -460,7 +468,7 @@ impl Journal {
         // Same reap, one level down -- and this is the level the closure
         // abandon's own refusal points operators at as a clean exit.
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         withdraw_pending_proposals(
             &tx,
             "id = ?4",
@@ -576,7 +584,7 @@ impl Journal {
                 ),
             });
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let new_id = Self::revert_acceptance_in(&tx, id, &now_rfc3339(), reverted_by, note)?;
         tx.commit()?;
         let target = self.get_target(id)?.ok_or_else(|| {
@@ -596,7 +604,7 @@ impl Journal {
         note: Option<&str>,
     ) -> Result<Vec<(Target, ProposalId)>, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let ids: Vec<TargetId> = {
             let mut stmt = tx.prepare(
                 "SELECT id FROM targets WHERE closure_id = ?1 AND state = 'accepted' \
@@ -865,7 +873,7 @@ impl Journal {
         edited_by: &str,
     ) -> Result<Target, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let updated = tx.execute(
             "UPDATE targets SET state = ?1, blocked_on = NULL, attempts_used = 0, \
                     recipe_path = ?2, updated_at = ?3 WHERE id = ?4",
@@ -1032,7 +1040,7 @@ impl Journal {
     /// whole flush back, which is the all-or-none contract.
     pub fn promote_targets_atomic(&self, ids: &[TargetId]) -> Result<(), Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         for id in ids {
             let updated = tx.execute(
                 "UPDATE targets SET state = ?1, updated_at = ?2 \
@@ -1070,7 +1078,7 @@ impl Journal {
         head_before: &str,
     ) -> Result<(), Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         for (target_id, proposal_id) in members {
             tx.execute(
                 "INSERT INTO promotions (target_id, proposal_id, registry, head_before, \
@@ -1105,7 +1113,7 @@ impl Journal {
         commit_sha: Option<&str>,
     ) -> Result<(), Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         for id in ids {
             let updated = tx.execute(
                 "UPDATE targets SET state = ?1, updated_at = ?2 \
@@ -1175,7 +1183,7 @@ impl Journal {
         next: TargetState,
     ) -> Result<Target, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let updated = tx.execute(
             "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
             params![next.as_str(), &now, id],
@@ -1253,7 +1261,7 @@ impl Journal {
     /// genuinely unbacked -- must not be re-resolved in a spin. The next tick
     /// re-evaluates once the outstanding peer publishes.
     pub fn resolve_satisfied_peer_holds(&self) -> Result<usize, Error> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let peers: Vec<TargetId> = {
             let mut stmt = tx.prepare(
                 "SELECT DISTINCT b.waiting_for_target_id \
@@ -1786,7 +1794,7 @@ impl Journal {
     ) -> Result<(ProposalId, Vec<ProposalId>), Error> {
         let id = ProposalId::new();
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let superseded = Self::withdraw_pending_for_target_tx(
             &tx,
             &new.target_id,
@@ -1932,7 +1940,7 @@ impl Journal {
             });
         }
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let updated = tx.execute(
             "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
                                   decision_note = ?4 \
@@ -1972,7 +1980,7 @@ impl Journal {
         note: Option<&str>,
     ) -> Result<Target, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let updated = tx.execute(
             "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
                                   decision_note = ?4 \
@@ -2014,7 +2022,7 @@ impl Journal {
     /// may exist, and recovery owns that case -- or when the pair is no
     /// longer approved + accepted.
     pub fn undo_acceptance(&self, proposal_id: &ProposalId) -> Result<bool, Error> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let target_id: Option<TargetId> = tx
             .query_row(
                 "SELECT target_id FROM proposals WHERE id = ?1 AND state = 'approved'",
@@ -2091,7 +2099,7 @@ impl Journal {
         id: &TargetId,
     ) -> Result<Vec<ProposalId>, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute(
             "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
             params![TargetState::Promoted.as_str(), &now, id],
@@ -2119,7 +2127,7 @@ impl Journal {
         note: &str,
     ) -> Result<Vec<ProposalId>, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute(
             "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
             params![TargetState::Abandoned.as_str(), &now, id],
@@ -2143,7 +2151,7 @@ impl Journal {
         &self,
     ) -> Result<Vec<(ProposalId, TargetId, String)>, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let hits: Vec<(ProposalId, TargetId, String)> = {
             let mut stmt = tx.prepare(
                 "SELECT p.id, p.target_id, t.name FROM proposals p \
@@ -2208,7 +2216,7 @@ impl Journal {
                 }
             }
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute(
             "INSERT INTO blocks (id, target_id, closure_id, kind, summary, detail, \
                                  attempts_ladder, state, created_at, resolved_at, \
@@ -2277,7 +2285,7 @@ impl Journal {
         resolution: &str,
     ) -> Result<Block, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let updated = tx.execute(
             "UPDATE blocks SET state = 'resolved', resolved_at = ?1, resolved_by = ?2, \
                                resolution = ?3 \
@@ -2320,7 +2328,7 @@ impl Journal {
         reason: &str,
     ) -> Result<Block, Error> {
         let now = now_rfc3339();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let updated = tx.execute(
             "UPDATE blocks SET state = 'resolved', resolved_at = ?1, resolved_by = ?2, \
                                resolution = ?3 \
@@ -3013,6 +3021,27 @@ mod tests {
 
     fn open() -> Journal {
         Journal::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn a_read_then_write_waits_for_a_concurrent_writer_instead_of_failing_busy() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("journal.db");
+        let j = Journal::open_or_init(&path).unwrap();
+        seed_closure(&j);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = path.clone();
+        let writer = std::thread::spawn(move || {
+            let c = Connection::open(&other).unwrap();
+            c.execute_batch("BEGIN IMMEDIATE; UPDATE closures SET note = 'other';").unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            c.execute_batch("COMMIT").unwrap();
+        });
+        rx.recv().unwrap();
+        let c = j.abandon_closure("gnome", "done", false).unwrap();
+        assert_eq!(c.state, ClosureState::Abandoned);
+        writer.join().unwrap();
     }
 
     #[test]
