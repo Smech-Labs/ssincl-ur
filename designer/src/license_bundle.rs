@@ -96,15 +96,9 @@ pub struct LicenseScanEntry {
     pub license_hint: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct LicenseExportOptions {
     pub include_needs_review: bool,
-}
-
-impl Default for LicenseExportOptions {
-    fn default() -> Self {
-        Self { include_needs_review: false }
-    }
 }
 
 impl LicenseScanBundle {

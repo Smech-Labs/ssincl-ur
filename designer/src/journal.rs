@@ -2428,20 +2428,18 @@ impl Journal {
                     "SELECT {LICENSE_SCAN_COLUMNS} FROM license_scans \
                      WHERE status = ?1 ORDER BY attached_at DESC"
                 ))?;
-                let rows = stmt
+                stmt
                     .query_map(params![s.as_str()], row_to_license_scan)?
-                    .collect::<Result<Vec<_>, _>>()?;
-                rows
+                    .collect::<Result<Vec<_>, _>>()?
             }
             None => {
                 let mut stmt = self.conn.prepare(&format!(
                     "SELECT {LICENSE_SCAN_COLUMNS} FROM license_scans \
                      ORDER BY attached_at DESC"
                 ))?;
-                let rows = stmt
+                stmt
                     .query_map([], row_to_license_scan)?
-                    .collect::<Result<Vec<_>, _>>()?;
-                rows
+                    .collect::<Result<Vec<_>, _>>()?
             }
         };
         Ok(rows)
@@ -4690,7 +4688,7 @@ mod tests {
         assert_eq!(open_rows[0].state, PromotionState::Committing);
         assert!(open_rows[0].commit_sha.is_none());
 
-        j.finish_promotions(&[tid.clone()], Some("deadbeef")).unwrap();
+        j.finish_promotions(std::slice::from_ref(&tid), Some("deadbeef")).unwrap();
         assert!(j.committing_promotions().unwrap().is_empty());
         let row = j.promotion_for_target(&tid).unwrap().unwrap();
         assert_eq!(row.state, PromotionState::Committed);
