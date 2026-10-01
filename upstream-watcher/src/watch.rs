@@ -159,51 +159,10 @@ pub fn submit_once_store(
     submit_observed_store(entry, observed, store, fetcher, bytes, handoff_to, None, progress)
 }
 
-/// Bump `entry`'s recipe to an explicit `version` rather than polling
-/// for the latest -- the `--to-version` path (cve-watcher hands the
-/// exact CVE-fixed version so an off-major "latest" never overshoots).
-/// Refuses to downgrade: if the recipe already sits at or past
-/// `version`, the result is `AlreadyCurrent`. The entry's track guard
-/// still applies, so an off-track forced version is `OffTrack`.
-pub fn bump_to_version(
-    entry: &WatchEntry,
-    version: &str,
-    handoff: &dyn DesignerHandoff,
-    progress: &mut dyn FnMut(&str),
-) -> Result<Outcome, Error> {
-    bump_to_version_with(
-        entry,
-        version,
-        &UreqFetcher::new(),
-        &UreqByteSource::new(),
-        handoff,
-        progress,
-    )
-}
-
-/// [`bump_to_version`] with injected transport seams (tests).
-pub fn bump_to_version_with(
-    entry: &WatchEntry,
-    version: &str,
-    fetcher: &dyn Fetcher,
-    bytes: &dyn ByteSource,
-    handoff_to: &dyn DesignerHandoff,
-    progress: &mut dyn FnMut(&str),
-) -> Result<Outcome, Error> {
-    bump_to_version_store(
-        entry,
-        version,
-        &FileStore::new(&entry.config.state_root),
-        fetcher,
-        bytes,
-        handoff_to,
-        progress,
-    )
-}
-
-/// [`bump_to_version_with`] against an explicit last-seen store -- so the
-/// on-demand `bump` (cve-watcher) advances the same DB state the service
-/// reads, keeping the two consistent.
+/// Bump `entry`'s recipe to an explicit `version` rather than polling for
+/// the latest -- the `--to-version` path (cve-watcher hands the exact
+/// CVE-fixed version). Refuses to downgrade (`AlreadyCurrent`); the track
+/// guard still applies. Advances the same DB state the service reads.
 pub fn bump_to_version_store(
     entry: &WatchEntry,
     version: &str,
@@ -233,7 +192,7 @@ pub fn bump_to_version_store(
 /// The bump pipeline for an already-decided `observed` version: track
 /// check -> plan -> fetch + hash -> stage -> designer handoff ->
 /// advance last_seen. Shared by the poll-driven [`submit_once_with`]
-/// and the forced-version [`bump_to_version_with`].
+/// and the forced-version [`bump_to_version_store`].
 #[allow(clippy::too_many_arguments)]
 fn submit_observed_store(
     entry: &WatchEntry,
@@ -699,19 +658,9 @@ impl Scheduler {
         })
     }
 
-    /// Whether an upstream named `name` is already scheduled.
-    pub fn has(&self, name: &str) -> bool {
+    #[cfg(test)]
+    fn has(&self, name: &str) -> bool {
         self.slots.iter().any(|s| s.entry.name == name)
-    }
-
-    /// Append a newly discovered upstream as a slot due at `due`,
-    /// preserving every existing slot's backoff and next-due state.
-    pub fn add_entry(&mut self, entry: WatchEntry, due: Instant) {
-        self.slots.push(Slot {
-            entry,
-            due,
-            failures: 0,
-        });
     }
 
     /// Reconcile the live slots against the desired entry set (rebuilt
@@ -1099,31 +1048,6 @@ fn describe(outcome: &Outcome) -> String {
     }
 }
 
-/// Run the watcher as a long-lived service: poll every entry on its
-/// own interval forever, submitting bump candidates to the designer
-/// as new versions appear. Per-upstream failures are reported via
-/// `emit` and backed off, never fatal; only an empty entry list
-/// errors.
-pub fn watch(
-    entries: Vec<WatchEntry>,
-    handoff: &dyn DesignerHandoff,
-    emit: &mut dyn FnMut(&str),
-) -> Result<(), Error> {
-    let state_root = entries.first().map(|e| e.config.state_root.clone());
-    let mut scheduler = Scheduler::new(entries, Instant::now())?;
-    let state_root = state_root.expect("non-empty by Scheduler::new");
-    let store = FileStore::new(&state_root);
-    loop {
-        scheduler.run_due(Instant::now(), &store, handoff, emit);
-        let now = Instant::now();
-        if let Some(due) = scheduler.next_due() {
-            if due > now {
-                std::thread::sleep(due - now);
-            }
-        }
-    }
-}
-
 /// The watch-by-default service loop: reconcile the canonical registry
 /// into the watch DB, poll every watched row through [`DbStore`], and
 /// re-reconcile every `reconcile_every` so newly promoted recipes come
@@ -1313,8 +1237,7 @@ pub fn poll_once_with(
     poll_once_store(config, fetcher, &FileStore::new(&config.state_root))
 }
 
-/// [`poll_once_with`] reading last-seen from an explicit store.
-pub fn poll_once_store(
+fn poll_once_store(
     config: &WatchConfig,
     fetcher: &dyn Fetcher,
     store: &dyn LastSeenStore,
