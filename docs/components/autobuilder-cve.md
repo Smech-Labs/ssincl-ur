@@ -35,7 +35,8 @@ writes and the verdict tables written here and by `cve-mcp`.
   - `cve-mcp` -- reads groups, details, exposures, line specs and aliases;
     writes verdicts, line specs and aliases.
   - `cve-watcher` -- shares the journal schema, writes the OSV index and
-    `cve_exposures`, re-scans groups after an index refresh, uses `in_range`.
+    `cve_exposures`, re-scans groups after an index refresh, detects
+    exposures through `matches`.
   - `designer` -- calls `promotion_gate` from its promotion checks when the
     candidate's version differs from the one in the canonical tree (or the
     package is new), opening the journal read-only. A same-version rebuild
@@ -116,6 +117,10 @@ pub fn scan(conn: &Connection, source_name: &str, version: &str, purl: &str)
     -> Result<CveScanResult, Error>;
 pub fn promotion_gate(conn: &Connection, source_name: &str, version: &str)
     -> Result<(), PromotionBlocked>;
+/// The matcher `scan` runs, read-only: aliases, authoritative supersession,
+/// branch-aware applicability. cve-watcher's exposure detection uses it.
+pub fn matches(conn: &Connection, source_name: &str, version: &str)
+    -> Result<Vec<CveMatch>, Error>;
 pub fn decide(conn: &Connection, group_id: &GroupId, status: CveStatus,
               rationale: &str, decided_by: &str) -> Result<CveGroup, Error>;
 
@@ -152,6 +157,8 @@ pub struct CveDetail { osv_id, source /* ecosystem */, cve_aliases, cvss_vector,
     applicability, branch_fix, summary, refs: Vec<CveRef> }
 pub struct Exposure { id, source_name, version, release: Option<u32>, purl,
     osv_id, cve_aliases, severity, ..., detected_at, rebuild_proposed_at }
+pub struct CveMatch { osv_id, cve_aliases, fixed: Option<String>, cvss: f32,
+    summary: Option<String>, applicability: Applicability }
 pub struct LineSpec { source_name, line_src, set_by, set_at }
 pub struct PkgAlias { source_name, alias, set_by, set_at }
 pub struct GroupId;                                  // ULID newtype
