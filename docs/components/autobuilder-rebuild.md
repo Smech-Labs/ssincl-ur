@@ -128,8 +128,8 @@ pub fn diff_abi(
 pub fn is_abi_break(diff: &AbiDiff) -> bool; // !caps_removed.is_empty()
 
 pub trait ReverseDepIndex {
-    fn consumers_of(&self, cap: &AbiCap) -> Vec<PackageName>;
-    fn recipe_of(&self, pkg: &PackageName) -> Option<RecipeName>;
+    // Each consumer paired with its recipe: one cannot lose its job.
+    fn consumers_of(&self, cap: &AbiCap) -> Vec<(PackageName, RecipeName)>;
 }
 pub struct AffectedConsumers {
     pub by_cap: BTreeMap<AbiCap, Vec<PackageName>>,
@@ -193,8 +193,8 @@ Differences from the original plan:
   namespace) is a break; added capabilities never are. First build
   (`previous = None`) is never a break. Correctness invariant: no
   false negatives against the index. A symbols filter may only *reduce* the job set.
-- **One job per recipe.** Packages collapse to recipes via
-  `recipe_of`; a package with no recipe is dropped silently. All
+- **One job per recipe.** Packages collapse to the recipes the index
+  pairs them with; a consumer without a recipe is unrepresentable. All
   jobs of one `propagate` call share `cause` and `triggered_by`.
 - **Namespace-blind.** The crate does not decide which namespaces
   seed rebuilds. A rustlib hash change lands in `caps_removed` like
