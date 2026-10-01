@@ -172,6 +172,10 @@ pub fn compose_descriptor(
     c: &CompositionRef,
     staging: &Path,
 ) -> Result<Composed, Error> {
+    // A resumed job reuses its job id, so an interrupted run's output could otherwise pass the exists() check below.
+    remove_tree(staging).map_err(|e| Error::Publish {
+        message: format!("clear staging {}: {e}", staging.display()),
+    })?;
     std::fs::create_dir_all(staging).map_err(|e| Error::Publish {
         message: format!("create staging {}: {e}", staging.display()),
     })?;
@@ -772,6 +776,18 @@ exit 0"#,
         // Dot-prefixed so the store's listing, which enumerates immediate
         // children, does not read it as a composition.
         assert!(s.file_name().unwrap().to_str().unwrap().starts_with('.'));
+    }
+
+    #[test]
+    fn a_stale_artifact_in_a_reused_staging_dir_is_not_published() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tmp.path().join("staging");
+        std::fs::create_dir_all(staging.join("container-base")).unwrap();
+        std::fs::write(staging.join("container-base/blob"), b"stale").unwrap();
+        let pkg = stub_pkg(tmp.path(), "exit 0");
+        let err = compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging).unwrap_err();
+        assert!(format!("{err}").contains("wrote no artifact"), "{err}");
+        assert!(!staging.join("container-base").exists());
     }
 
     fn job_config(tmp: &Path, pkg: PathBuf) -> Config {
