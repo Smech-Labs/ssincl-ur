@@ -34,16 +34,7 @@ fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
         return Ok(json!({ "toml": text, "source": "text" }));
     }
     let path = req(a, "path")?;
-    let pb = std::path::Path::new(&path);
-    let (recipe, dir) = if pb.is_dir() {
-        (pb.join("recipe.toml"), pb.to_path_buf())
-    } else {
-        let dir = pb
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
-        (pb.to_path_buf(), dir)
-    };
+    let (recipe, dir) = crate::mcp::resolve_recipe_path(std::path::Path::new(&path));
     let toml = std::fs::read_to_string(&recipe)
         .map_err(|e| RouteError::Arg(format!("read {}: {e}", recipe.display())))?;
     Ok(json!({

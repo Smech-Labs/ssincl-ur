@@ -959,6 +959,16 @@ fn arg_attribution(tool: &str, args: &Value) -> Result<crate::model::Attribution
 /// recipe.toml) or `path` (a recipe.toml file, or a recipe dir whose
 /// recipe.toml is read). Returns the lint verdict plus the canonical
 /// rendering; never writes.
+/// A recipe `path` names either its directory or its recipe.toml; returns (recipe.toml, dir).
+pub(crate) fn resolve_recipe_path(p: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    if p.is_dir() {
+        (p.join("recipe.toml"), p.to_path_buf())
+    } else {
+        let dir = p.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| ".".into());
+        (p.to_path_buf(), dir)
+    }
+}
+
 fn tool_recipe_lint(args: &Value) -> Result<Value, String> {
     // dir is Some only for `path` input -- the semantic + cross-file
     // checks read the recipe directory's sidecars (patches/,
@@ -966,16 +976,7 @@ fn tool_recipe_lint(args: &Value) -> Result<Value, String> {
     let (src, source, dir) = match (opt_arg_string(args, "text"), opt_arg_string(args, "path")) {
         (Some(t), None) => (t, "text".to_string(), None),
         (None, Some(p)) => {
-            let pb = std::path::Path::new(&p);
-            let (file, dir) = if pb.is_dir() {
-                (pb.join("recipe.toml"), pb.to_path_buf())
-            } else {
-                let dir = pb
-                    .parent()
-                    .map(std::path::Path::to_path_buf)
-                    .unwrap_or_else(|| std::path::PathBuf::from("."));
-                (pb.to_path_buf(), dir)
-            };
+            let (file, dir) = resolve_recipe_path(std::path::Path::new(&p));
             let s = std::fs::read_to_string(&file)
                 .map_err(|e| format!("read {}: {e}", file.display()))?;
             (s, file.display().to_string(), Some(dir))
