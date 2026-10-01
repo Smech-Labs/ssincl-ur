@@ -1783,6 +1783,41 @@ mod tests {
     }
 
     #[test]
+    fn approve_into_a_registry_the_set_lacks_is_a_bad_request() {
+        let j = journal();
+        let t = seed_target_with_metric(&j);
+        let a = j
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: "/nonexistent".into(),
+                mutation: "{}".into(),
+                budget_class: None,
+            })
+            .unwrap();
+        let pid = j
+            .propose_promotion(&crate::rows::NewProposal {
+                target_id: t,
+                winning_attempt_id: a,
+                rationale: "r".into(),
+            })
+            .unwrap();
+        let r = decide_proposal(
+            &ctx(&j),
+            &pid,
+            ProposalVerb::Approve,
+            "auke",
+            None,
+            &mut GatePreviewCache::default(),
+        );
+        match r {
+            Err(DecisionError::BadRequest(m)) => assert!(m.starts_with("approve refused: "), "{m}"),
+            other => panic!("expected BadRequest, got {:?}", other.err()),
+        }
+        assert_eq!(j.get_proposal(&pid).unwrap().unwrap().state, ProposalState::Pending);
+    }
+
+    #[test]
     fn approve_unknown_proposal_is_not_found() {
         let j = journal();
         let r = decide_proposal(
