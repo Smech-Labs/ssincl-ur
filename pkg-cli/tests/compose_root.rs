@@ -185,3 +185,46 @@ fn compose_refuses_a_pointerless_repo_with_two_builds_of_a_name() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("publishes no current pointer and holds several builds of: foo/"), "{err}");
 }
+
+/// A compose's bytes must not depend on the caller's umask: the directories
+/// no package declares come out 0755 under a restrictive and a permissive mask.
+#[test]
+fn compose_root_pins_the_umask_for_undeclared_directories() {
+    use std::os::unix::process::CommandExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let content = b"#!/bin/sh\n";
+    let (mut manifest, payload) = build_payload(
+        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let trust_key = sign(&mut manifest);
+    write_manifest_canonical(&repo_root, &manifest);
+    write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload);
+
+    for mask in [0o077, 0o002] {
+        let target = tmp.path().join(format!("rootfs-{mask:o}"));
+        let mut cmd = Command::new(pkg_bin());
+        cmd.arg("--repos-dir")
+            .arg(support::empty_repos_dir())
+            .args(["--repo", repo_root.to_str().unwrap(), "compose", "root", "--output"])
+            .arg(&target)
+            .args(["--closure", "hello", "--trust-key", &trust_key]);
+        // SAFETY: umask is async-signal-safe and touches only the child.
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::umask(mask);
+                Ok(())
+            });
+        }
+        let out = cmd.output().expect("spawn pkg");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        for dir in ["usr", "usr/bin", "var/lib/pkg"] {
+            let mode = std::fs::metadata(target.join(dir)).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(mode, 0o755, "{dir} under umask {mask:o}");
+        }
+    }
+}

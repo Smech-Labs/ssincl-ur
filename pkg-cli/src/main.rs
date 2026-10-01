@@ -8,6 +8,12 @@ fn main() -> ExitCode {
         Err(e) => return argument_error(e),
     };
     let json = cli.json;
+    if matches!(cli.command, cli::Command::Compose(_)) {
+        // Undeclared directories (extraction parents, var/lib/pkg, whatever a
+        // trigger tool creates) take the umask; pin it so a compose's bytes do
+        // not depend on who ran it. 022 is what the dispatcher units run with.
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    }
     match cmd::dispatch(cli) {
         // The command decides its own code: `check-update` distinguishes
         // "nothing to do" from "updates available" without either being a
