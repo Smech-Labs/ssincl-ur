@@ -1066,6 +1066,95 @@ mod tests {
         assert!(backfill_pending_candidates(&j, &client, &tmp.path().join("work")).is_err());
     }
 
+    fn gap_reason(r: &BackfillReport) -> &str {
+        match &r.outcome {
+            BackfillOutcome::Gap { reason } => reason,
+            other => panic!("{}: expected a gap, got {other:?}", r.name),
+        }
+    }
+
+    #[test]
+    fn canonical_dry_run_reports_unreadable_and_stale_as_gaps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let root = tmp.path().join("canon");
+        let bad = root.join("recipes/bad");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("recipe.toml"), "not = [toml").unwrap();
+        write_canonical_recipe(&root, "moved", 1);
+        j.insert_license_scan(&NewLicenseScan {
+            recipe_name: "moved".into(),
+            source_sha256s: "path:old".into(),
+            scan_id: "01PRIOR".into(),
+            aggregate: "ISC".into(),
+            unknown_unresolved: 0,
+            attached_by: "test".into(),
+            note: None,
+            status: LicenseScanStatus::Auto,
+            review_reason: None,
+            license_hint: None,
+        })
+        .unwrap();
+
+        let names = vec!["bad".to_string(), "moved".to_string()];
+        let reports =
+            backfill_canonical_gaps(&j, &root, &names, None, &tmp.path().join("work")).unwrap();
+        assert!(gap_reason(&reports[0]).starts_with("unreadable: "), "{reports:?}");
+        assert_eq!(gap_reason(&reports[1]), "stale (sources changed since last scan)");
+    }
+
+    #[test]
+    fn a_failed_scan_is_a_gap_and_the_sweep_continues() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("license-api.sock");
+        let _rx = stub_license_api(socket.clone());
+        let j = open_journal(tmp.path());
+        let root = tmp.path().join("canon");
+        let broken = root.join("recipes/broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(
+            broken.join("recipe.toml"),
+            "[recipe]\nname = \"broken\"\nversion = \"1\"\nrelease = 1\n\n\
+             [[source]]\npath = \"gone\"\n",
+        )
+        .unwrap();
+        write_canonical_recipe(&root, "zlib", 1);
+
+        let client = LicenseScanClient::new(&socket, "tok");
+        let names = vec!["broken".to_string(), "zlib".to_string()];
+        let reports =
+            backfill_canonical_gaps(&j, &root, &names, Some(&client), &tmp.path().join("work"))
+                .unwrap();
+        assert!(gap_reason(&reports[0]).starts_with("scan FAILED: "), "{reports:?}");
+        assert!(matches!(reports[1].outcome, BackfillOutcome::Scanned { .. }));
+    }
+
+    #[test]
+    fn a_scan_that_cannot_be_recorded_is_a_gap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("license-api.sock");
+        let _rx = stub_license_api(socket.clone());
+        let j = open_journal(tmp.path());
+        j.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER boom BEFORE INSERT ON license_scans \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END",
+            )
+            .unwrap();
+        let root = tmp.path().join("canon");
+        write_canonical_recipe(&root, "zlib", 1);
+        let client = LicenseScanClient::new(&socket, "tok");
+        let reports = backfill_canonical_gaps(
+            &j,
+            &root,
+            &["zlib".to_string()],
+            Some(&client),
+            &tmp.path().join("work"),
+        )
+        .unwrap();
+        assert!(gap_reason(&reports[0]).starts_with("scan recorded ERROR: "), "{reports:?}");
+    }
+
     #[test]
     fn canonical_scan_fills_the_gap_and_records() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1147,6 +1236,26 @@ mod tests {
         let again =
             backfill_pending_candidates(&j, &client, &tmp.path().join("work")).unwrap();
         assert_eq!(again[0].outcome, BackfillOutcome::Covered);
+    }
+
+    #[test]
+    fn candidate_pass_reports_an_unreadable_candidate_as_a_gap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("license-api.sock");
+        let _rx = stub_license_api(socket.clone());
+        let j = open_journal(tmp.path());
+        let closure = j
+            .insert_closure(&NewClosure { name: "c".into(), spec_path: String::new() })
+            .unwrap();
+        let cand = tmp.path().join("candidates/bad/01ABC");
+        std::fs::create_dir_all(&cand).unwrap();
+        std::fs::write(cand.join("recipe.toml"), "not = [toml").unwrap();
+        seed_pending_proposal(&j, &closure, "bad", &cand);
+
+        let client = LicenseScanClient::new(&socket, "tok");
+        let reports =
+            backfill_pending_candidates(&j, &client, &tmp.path().join("work")).unwrap();
+        assert!(gap_reason(&reports[0]).starts_with("candidate unreadable: "), "{reports:?}");
     }
 
     #[test]
