@@ -2615,8 +2615,8 @@ impl Journal {
                     "INSERT INTO license_scans \
                         (id, recipe_name, source_sha256s, scan_id, aggregate, \
                          unknown_unresolved, attached_by, attached_at, note, \
-                         status, review_reason, resolved_by, resolved_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                         status, review_reason, resolved_by, resolved_at, license_hint) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         &id,
                         &e.recipe_name,
@@ -2631,6 +2631,7 @@ impl Journal {
                         &e.review_reason,
                         &e.resolved_by,
                         &e.resolved_at,
+                        &e.license_hint,
                     ],
                 )?;
                 Ok(LicenseImportApplied::Inserted)
@@ -2650,7 +2651,7 @@ impl Journal {
                          SET scan_id = ?2, aggregate = ?3, unknown_unresolved = ?4, \
                              attached_by = ?5, attached_at = ?6, status = ?7, \
                              review_reason = ?8, resolved_by = ?9, resolved_at = ?10, \
-                             note = ?11 \
+                             note = ?11, license_hint = COALESCE(?12, license_hint) \
                          WHERE id = ?1 AND status = 'needs_review'",
                         params![
                             &local.id,
@@ -2664,6 +2665,7 @@ impl Journal {
                             &e.resolved_by,
                             &e.resolved_at,
                             &note,
+                            &e.license_hint,
                         ],
                     )?;
                     Ok(if updated == 0 {
@@ -5435,6 +5437,7 @@ mod tests {
                 review_reason: None,
                 resolved_by: None,
                 resolved_at: None,
+                license_hint: None,
             })
             .unwrap();
         assert_eq!(applied, LicenseImportApplied::Skipped);

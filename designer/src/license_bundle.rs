@@ -92,6 +92,8 @@ pub struct LicenseScanEntry {
     pub resolved_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -145,6 +147,7 @@ pub fn build_license_bundle(
             note: r.note,
             resolved_by: r.resolved_by,
             resolved_at: r.resolved_at,
+            license_hint: r.license_hint,
         })
         .collect();
     entries.sort_by(|a, b| {
@@ -244,6 +247,7 @@ pub fn import_license_scans(
             review_reason: entry.review_reason.clone(),
             resolved_by: entry.resolved_by.clone(),
             resolved_at: entry.resolved_at.clone(),
+            license_hint: entry.license_hint.clone(),
         })?;
         let label = label_for(entry);
         match applied {
@@ -622,6 +626,21 @@ mod tests {
         let err = import_license_scans(&dst, &text).unwrap_err();
         assert!(err.to_string().contains("c: "), "{err}");
         assert!(dst.list_license_scans(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn license_hint_survives_an_export_import_round_trip() {
+        let src = Journal::open_in_memory().unwrap();
+        src.insert_license_scan(&NewLicenseScan {
+            license_hint: Some("MIT OR Apache-2.0".into()),
+            ..scan_row("zlib", "aa", LicenseScanStatus::Auto)
+        })
+        .unwrap();
+        let text = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
+        let dst = Journal::open_in_memory().unwrap();
+        import_license_scans(&dst, &text).unwrap();
+        let row = dst.license_scan_for("zlib", "aa").unwrap().unwrap();
+        assert_eq!(row.license_hint.as_deref(), Some("MIT OR Apache-2.0"));
     }
 
     #[test]

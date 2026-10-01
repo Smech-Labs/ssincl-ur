@@ -281,6 +281,7 @@ pub struct ImportLicenseScan {
     pub review_reason: Option<String>,
     pub resolved_by: Option<String>,
     pub resolved_at: Option<String>,
+    pub license_hint: Option<String>,
 }
 
 /// What [`crate::journal::Journal::import_license_scan`] did with one
