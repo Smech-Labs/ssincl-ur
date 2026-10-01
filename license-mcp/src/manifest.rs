@@ -34,7 +34,7 @@ pub fn detect_manifest_license(label: &str, bytes: &[u8]) -> Option<String> {
 /// Strict ids -- the value is stored verbatim, so an imprecise name
 /// ("Apache 2") that LAX would quietly map must not pass -- but the
 /// deprecated ids (`GPL-2.0+`) older manifests still carry do.
-const DECLARED: spdx::ParseMode = spdx::ParseMode {
+pub(crate) const DECLARED: spdx::ParseMode = spdx::ParseMode {
     allow_deprecated: true,
     ..spdx::ParseMode::STRICT
 };

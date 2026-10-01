@@ -70,9 +70,8 @@ fn matches(pat: &str, label: &str) -> bool {
 ///   `extra_include`, even if it would otherwise be skipped.
 /// - `override_aggregate`: manual override for the final SPDX
 ///   value. The full per-file report still appears for
-///   auditability; only the headline aggregate changes. The
-///   value is validated as an SPDX expression before being
-///   accepted.
+///   auditability; only the headline aggregate changes. It must
+///   be a strict SPDX expression ([`AggregationPolicy::validate`]).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AggregationPolicy {
@@ -82,6 +81,19 @@ pub struct AggregationPolicy {
     pub extra_include: Vec<String>,
     #[serde(default)]
     pub override_aggregate: Option<String>,
+}
+
+impl AggregationPolicy {
+    /// The override lands in `license_hint` verbatim, so it is held to
+    /// strict SPDX ids (deprecated ones allowed), as a manifest is.
+    pub fn validate(&self) -> Result<(), String> {
+        match &self.override_aggregate {
+            Some(o) => spdx::Expression::parse_mode(o, crate::manifest::DECLARED)
+                .map(|_| ())
+                .map_err(|e| format!("override_aggregate {o:?} is not a strict SPDX expression: {e}")),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Result of running [`aggregate`] over a [`ScanReport`].
@@ -282,11 +294,10 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
     absorb_declared_alternatives(&mut collected, &declared, &license_text, &stated);
     let computed = join_distinct(&collected);
 
-    // An override that does not parse falls through to the computed
-    // value -- callers should fix the override; we don't silently
-    // accept junk.
+    // scan_finish refuses an invalid override with a 400; a direct
+    // caller that skipped validate() still never gets junk through.
     let (spdx, used_override, computed_spdx_before_override) = match &policy.override_aggregate {
-        Some(ovr) if spdx::Expression::parse_mode(ovr, spdx::ParseMode::LAX).is_ok() => {
+        Some(ovr) if policy.validate().is_ok() => {
             (ovr.clone(), true, Some(computed))
         }
         _ => (computed, false, None),
@@ -665,6 +676,9 @@ mod tests {
         assert_eq!(a.spdx, "MIT");
         assert!(!a.used_override);
         assert!(a.computed_spdx_before_override.is_none());
+        p.override_aggregate = Some("gpl".into());
+        assert!(p.validate().is_err());
+        assert_eq!(aggregate(&r, &p).spdx, "MIT");
     }
 
     #[test]

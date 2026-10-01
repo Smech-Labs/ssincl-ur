@@ -481,6 +481,9 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         },
         _ => AggregationPolicy::default(),
     };
+    if let Err(e) = policy.validate() {
+        return HttpResponse::err(400, format!("invalid policy: {e}"));
+    }
 
     let mut session = match state.sessions().remove(&session_id) {
         Some(s) => s,
@@ -2227,6 +2230,28 @@ mod tests {
             f.body["aggregate"]["computed_spdx_before_override"],
             "GPL-3.0-or-later"
         );
+    }
+
+    #[test]
+    fn scan_finish_refuses_an_override_that_is_not_strict_spdx() {
+        let st = state();
+        let sid = open_session(&st);
+        let finish = |ovr: &str| {
+            post_op(
+                &st,
+                "/license/v1/scan/finish",
+                &json!({ "session_id": sid, "policy": { "override_aggregate": ovr } }).to_string(),
+            )
+        };
+        for bad in ["GPL-2.0-onl", "gpl", "Apache 2"] {
+            let f = finish(bad);
+            assert_eq!(f.status, 400, "{bad}: {:?}", f.body);
+            assert!(f.body.to_string().contains("override_aggregate"), "{:?}", f.body);
+        }
+        let f = finish("MIT OR Apache-2.0");
+        assert_eq!(f.status, 200, "{:?}", f.body);
+        assert_eq!(f.body["aggregate"]["spdx"], "MIT OR Apache-2.0");
+        assert_eq!(f.body["aggregate"]["used_override"], true);
     }
 
     #[test]
