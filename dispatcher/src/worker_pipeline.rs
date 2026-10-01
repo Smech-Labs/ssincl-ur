@@ -685,25 +685,24 @@ fn run_real_pipeline(
     // configure2/build2/install2 individually instead of one coarse
     // "build"/"repro" cell. A probe without a configure phase (make,
     // cargo) simply never fires that label -- the diagram skips it.
-    let first_started = Instant::now();
-    let p1_start: std::cell::RefCell<Option<Instant>> = std::cell::RefCell::new(None);
-    let on_phase_1 = |name: &str, b: autobuilder_core::PhaseBoundary| {
-        let label = format!("{name}1");
-        match b {
-            autobuilder_core::PhaseBoundary::Start => {
-                *p1_start.borrow_mut() = Some(Instant::now());
-                phase_start(&label);
-            }
-            autobuilder_core::PhaseBoundary::End => {
-                let secs = p1_start
-                    .borrow_mut()
-                    .take()
-                    .map(|t| t.elapsed().as_secs())
-                    .unwrap_or(0);
-                phase_end(&label, secs);
+    let phase_progress = |suffix: u8| {
+        let started = std::cell::Cell::new(None::<Instant>);
+        move |name: &str, b: autobuilder_core::PhaseBoundary| {
+            let label = format!("{name}{suffix}");
+            match b {
+                autobuilder_core::PhaseBoundary::Start => {
+                    started.set(Some(Instant::now()));
+                    phase_start(&label);
+                }
+                autobuilder_core::PhaseBoundary::End => {
+                    let secs = started.take().map(|t| t.elapsed().as_secs()).unwrap_or(0);
+                    phase_end(&label, secs);
+                }
             }
         }
     };
+    let first_started = Instant::now();
+    let on_phase_1 = phase_progress(1);
     let first = autobuilder_core::run_with_progress(
         &recipe.tree,
         &probes,
@@ -736,6 +735,16 @@ fn run_real_pipeline(
 
     if first.manifests.is_empty() {
         return Ok(Vec::new());
+    }
+
+    if first.manifests.len() != first.payloads.len() {
+        return Err(Error::Publish {
+            message: format!(
+                "build emitted {} manifest(s) but {} payload(s)",
+                first.manifests.len(),
+                first.payloads.len()
+            ),
+        });
     }
 
     eprintln!(
@@ -771,24 +780,7 @@ fn run_real_pipeline(
     point_build_symlink(&build_link, &second_target)?;
     eprintln!("worker: starting reproducibility re-build");
     let second_started = Instant::now();
-    let p2_start: std::cell::RefCell<Option<Instant>> = std::cell::RefCell::new(None);
-    let on_phase_2 = |name: &str, b: autobuilder_core::PhaseBoundary| {
-        let label = format!("{name}2");
-        match b {
-            autobuilder_core::PhaseBoundary::Start => {
-                *p2_start.borrow_mut() = Some(Instant::now());
-                phase_start(&label);
-            }
-            autobuilder_core::PhaseBoundary::End => {
-                let secs = p2_start
-                    .borrow_mut()
-                    .take()
-                    .map(|t| t.elapsed().as_secs())
-                    .unwrap_or(0);
-                phase_end(&label, secs);
-            }
-        }
-    };
+    let on_phase_2 = phase_progress(2);
     let second = autobuilder_core::run_with_progress(
         &recipe.tree,
         &probes,
@@ -1135,6 +1127,12 @@ fn resolve_buildroot(target_repo_buildroot: Option<&str>, default_buildroot: &st
 /// on, so no recipe has to declare it. See `docs/design/debuginfo.md`.
 const STRIP_TOOLCHAIN_PKG: &str = "elfutils";
 
+/// Whether the run injects the strip toolchain: stripping is on and the
+/// recipe does not already declare it.
+fn strip_toolchain_injected(deps: &[String], strip: autobuilder_core::StripPolicy) -> bool {
+    strip.is_on() && !deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG)
+}
+
 /// Layer the strip toolchain onto a build's cross-recipe deps when
 /// stripping is on. The toolchain is a run-level concern (like the
 /// compiler), not something recipes spell out -- mirroring how
@@ -1146,7 +1144,7 @@ fn with_strip_toolchain(
     mut deps: Vec<String>,
     strip: autobuilder_core::StripPolicy,
 ) -> Vec<String> {
-    if strip.is_on() && !deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG) {
+    if strip_toolchain_injected(&deps, strip) {
         deps.push(STRIP_TOOLCHAIN_PKG.to_string());
     }
     deps
@@ -1159,7 +1157,7 @@ fn dev_pass_declared(
     genuine_deps: &[String],
     strip: autobuilder_core::StripPolicy,
 ) -> Vec<pkg_format::Manifest> {
-    let injected = strip.is_on() && !genuine_deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG);
+    let injected = strip_toolchain_injected(genuine_deps, strip);
     staged
         .iter()
         .filter(|m| !(injected && m.package.name == STRIP_TOOLCHAIN_PKG))
@@ -1203,7 +1201,7 @@ fn needed_pass_pins(
     strip: autobuilder_core::StripPolicy,
 ) -> BTreeMap<String, (String, u32)> {
     let injected: Vec<String> =
-        if strip.is_on() && !genuine_deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG) {
+        if strip_toolchain_injected(genuine_deps, strip) {
             vec![STRIP_TOOLCHAIN_PKG.to_string()]
         } else {
             Vec::new()
@@ -5518,6 +5516,16 @@ mod tests {
         let staged = vec![elfutils];
         let declared = dev_pass_declared(&staged, &[], autobuilder_core::StripPolicy::Off);
         assert_eq!(declared.len(), 1);
+    }
+
+    #[test]
+    fn strip_toolchain_injected_only_when_on_and_undeclared() {
+        use autobuilder_core::StripPolicy;
+        let none: Vec<String> = Vec::new();
+        let declared = vec!["zlib".to_string(), STRIP_TOOLCHAIN_PKG.to_string()];
+        assert!(strip_toolchain_injected(&none, StripPolicy::Separate));
+        assert!(!strip_toolchain_injected(&none, StripPolicy::Off));
+        assert!(!strip_toolchain_injected(&declared, StripPolicy::Separate));
     }
 
     #[test]
