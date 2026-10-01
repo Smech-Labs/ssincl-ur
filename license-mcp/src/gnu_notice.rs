@@ -280,16 +280,21 @@ fn version_before_family(before: &str) -> Option<String> {
 /// Map one grant to its SPDX id, or None when the version is missing
 /// or does not exist for the family.
 fn grant_id(family: Family, version_before: Option<String>, after: &str) -> Option<String> {
-    let (version, later) = match version_before {
-        Some(v) => (v, later_after_version(after) || any_later(window(after))),
+    let (version, later, rest) = match version_before {
+        Some(v) => (v, later_after_version(after) || any_later(window(after)), after),
         None => {
-            let (v, attached_later) = match attached_version(after) {
+            let (v, attached_later, rest) = match attached_version(after) {
                 Some(found) => found,
                 None => find_version(window(after))?,
             };
-            (v, attached_later || any_later(window(after)))
+            (v, attached_later || any_later(window(after)), rest)
         }
     };
+    // "version 2 ... or (at your option) version 3" offers a choice the
+    // first number alone would erase.
+    if !later && names_another_version(window(rest), &version) {
+        return None;
+    }
     // A text that stops inside an "or ..." right after the grant (a
     // stored snippet cut at its cap: "either version 3 of the License,
     // or (at y") may have lost "any later version"; -only is not
@@ -335,8 +340,8 @@ fn window(after: &str) -> &str {
 
 /// A version written right after the family: `gplv2`, `gpl v2+`,
 /// `gpl 2.0 or later`, `general public license version 2 or later`.
-/// Returns (version, later).
-fn attached_version(after: &str) -> Option<(String, bool)> {
+/// Returns (version, later, the text after the version).
+fn attached_version(after: &str) -> Option<(String, bool, &str)> {
     let rest = after.strip_prefix(' ').unwrap_or(after);
     let rest = rest
         .strip_prefix("version ")
@@ -345,7 +350,14 @@ fn attached_version(after: &str) -> Option<(String, bool)> {
         .unwrap_or(rest);
     let (v, tail) = version_token(rest)?;
     let plus = tail.starts_with('+');
-    Some((v, plus || later_after_version(tail.trim_start_matches('+'))))
+    Some((v, plus || later_after_version(tail.trim_start_matches('+')), tail))
+}
+
+/// A `version <n>` in `text` other than `version` itself.
+fn names_another_version(text: &str, version: &str) -> bool {
+    text.match_indices("version ")
+        .filter_map(|(i, m)| version_token(&text[i + m.len()..]))
+        .any(|(v, _)| v != version)
 }
 
 /// GNAT wraps the clause mid-word: "any later ver-\n-- sion".
@@ -410,11 +422,12 @@ pub fn normalize_notice(text: &str) -> String {
 /// short form. Only an exact `.0` goes -- GFDL 1.1 / 1.2 / 1.3 and
 /// LGPL 2.1 keep their minor, which is the whole identity of those ids.
 ///
-/// Returns (version, later) where later is an "or later" right after
-/// the number ("either version 2 or later").
-fn find_version(window: &str) -> Option<(String, bool)> {
+/// Returns (version, later, the text after the number) where later is
+/// an "or later" right after the number ("either version 2 or later").
+fn find_version(window: &str) -> Option<(String, bool, &str)> {
     let idx = window.find("version ")?;
-    version_token(&window[idx + "version ".len()..]).map(|(v, tail)| (v, later_after_version(tail)))
+    version_token(&window[idx + "version ".len()..])
+        .map(|(v, tail)| (v, later_after_version(tail), tail))
 }
 
 #[cfg(test)]
@@ -448,6 +461,30 @@ version. */";
         for (name, bytes) in [("mysql", &mysql[..]), ("glibc", &glibc[..]), ("libtool", &libtool[..])] {
             assert_eq!(detect_gnu_notice(bytes), None, "{name} rider was not caught");
         }
+    }
+
+    /// Two named versions are a choice; booking the first as -only
+    /// would erase the other.
+    #[test]
+    fn a_choice_between_two_versions_abstains() {
+        let long = b"/* This program is free software; you can redistribute it and/or \
+modify it under the terms of the GNU General Public License as published by the \
+Free Software Foundation; either version 2 of the License, or (at your option) \
+version 3 of the License. */";
+        let qt = b"/* This file may be used under the terms of the GNU General Public \
+License version 2.0 or (at your option) version 3 as published by the Free Software \
+Foundation. */";
+        let attached = b"/* Licensed under the GPLv2 or (at your option) version 3. */";
+        assert_eq!(detect_gnu_notice(long), None);
+        assert_eq!(detect_gnu_notice(qt), None);
+        assert_eq!(detect_gnu_notice(attached), None);
+        let later = b"/* modify it under the terms of the GNU General Public License as \
+published by the Free Software Foundation; either version 2 of the License, or (at \
+your option) any later version. */";
+        assert_eq!(detect_gnu_notice(later), Some("GPL-2.0-or-later".into()));
+        let only = b"/* modify it under the terms of the GNU General Public License \
+version 2 as published by the Free Software Foundation. */";
+        assert_eq!(detect_gnu_notice(only), Some("GPL-2.0-only".into()));
     }
 
     /// Upstreams write "version 2" and "version 2.0" for the same
