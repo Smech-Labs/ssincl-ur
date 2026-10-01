@@ -28,6 +28,8 @@ pub enum GapOutcome {
     Backfilled { key_fpr: String },
     /// Re-verify failed (missing sig, wrong key, sha drift, network).
     BackfillFailed { reason: String },
+    /// Keyed, but recipe.toml could not be read or parsed; no source is checked.
+    Unreadable { reason: String },
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +101,17 @@ pub fn scan_attestation_gaps(
         }
         let sources = match remote_sources_with_url(&recipe_toml) {
             Ok(s) => s,
-            Err(_) => continue,
+            Err(e) => {
+                reports.push(GapReport {
+                    name: name.clone(),
+                    source_name: String::new(),
+                    sha256: String::new(),
+                    outcome: GapOutcome::Unreadable {
+                        reason: e.to_string(),
+                    },
+                });
+                continue;
+            }
         };
         for (source_name, url, sha) in sources {
             let outcome = if journal.attestation_by_sha256(&sha)?.is_some() {
@@ -204,5 +216,27 @@ mod tests {
             .unwrap();
         let reports = scan_attestation_gaps(&journal, &root, &names, false, &dirs).unwrap();
         assert!(matches!(reports[0].outcome, GapOutcome::Covered));
+    }
+
+    #[test]
+    fn unparseable_keyed_recipe_is_reported_unreadable() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        let root = tmp.path().join("registry");
+        keyed_recipe(&root, "gmp", &"a".repeat(64));
+        keyed_recipe(&root, "broken", &"b".repeat(64));
+        write(&root.join("recipes/broken/recipe.toml"), "this is = not [ toml");
+
+        let names = vec!["broken".to_string(), "gmp".to_string()];
+        let reports = scan_attestation_gaps(&journal, &root, &names, false, &dirs).unwrap();
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0].name, "broken");
+        match &reports[0].outcome {
+            GapOutcome::Unreadable { reason } => assert!(reason.contains("parse"), "{reason}"),
+            other => panic!("expected Unreadable, got {other:?}"),
+        }
+        assert!(matches!(reports[1].outcome, GapOutcome::Gap { .. }));
     }
 }

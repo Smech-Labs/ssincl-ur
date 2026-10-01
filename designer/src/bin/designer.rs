@@ -1791,8 +1791,13 @@ fn attestation_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     use designer::attestation_gaps::GapOutcome;
     let short = |s: &str| s[..s.len().min(12)].to_string();
     let (mut covered, mut gaps, mut backfilled, mut failed) = (0usize, 0usize, 0usize, 0usize);
+    let mut unreadable = 0usize;
     for r in &reports {
         match &r.outcome {
+            GapOutcome::Unreadable { reason } => {
+                unreadable += 1;
+                eprintln!("UNREAD  {}: {reason}", r.name);
+            }
             GapOutcome::Covered => covered += 1,
             GapOutcome::Gap { .. } => {
                 gaps += 1;
@@ -1819,8 +1824,8 @@ fn attestation_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     }
 
-    let keyed_sources = reports.len();
-    if keyed_sources == 0 {
+    let keyed_sources = reports.len() - unreadable;
+    if reports.is_empty() {
         eprintln!(
             "designer attestation-gaps: no keyed recipes (carrying upstream-key.asc) under {}",
             registry_root.display()
@@ -1830,17 +1835,18 @@ fn attestation_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     if do_backfill {
         println!(
             "attestation-gaps: {keyed_sources} keyed source(s) -- {covered} covered, \
-             {backfilled} backfilled, {failed} failed"
+             {backfilled} backfilled, {failed} failed, {unreadable} unreadable recipe(s)"
         );
-        if failed > 0 {
+        if failed > 0 || unreadable > 0 {
             return ExitCode::FAILURE;
         }
     } else {
         println!(
             "attestation-gaps: {keyed_sources} keyed source(s) -- {covered} covered, \
-             {gaps} gap(s). Re-run with --backfill to re-verify + record."
+             {gaps} gap(s), {unreadable} unreadable recipe(s). Re-run with --backfill to \
+             re-verify + record."
         );
-        if gaps > 0 {
+        if gaps > 0 || unreadable > 0 {
             return ExitCode::FAILURE;
         }
     }
