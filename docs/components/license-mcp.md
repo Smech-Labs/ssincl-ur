@@ -231,9 +231,15 @@ Ported verbatim from autospec, then maintained in-tree:
   vague-but-accepted answer.
 - **`license_translations`** -- canonicalization map from
   loosely-written license strings to canonical SPDX
-  (`Apache 2.0` -> `Apache-2.0`, `GPLv3` -> `GPL-3.0`, etc.).
+  (`Apache 2.0` -> `Apache-2.0`, `GPLv3` -> `GPL-3.0-only`, etc.).
   Applied to agent responses before storage. Catches the LLM's
   natural sloppy phrasing.
+- **Current GNU ids.** After translation, the deprecated GNU forms
+  are rewritten before validation and storage: `GPL-2.0+` ->
+  `GPL-2.0-or-later`, bare `GPL-2.0` -> `GPL-2.0-only`, likewise
+  for LGPL, AGPL and GFDL. A booking, an opinion or a translation
+  target is never refused for the old spelling, and no stored
+  value carries it.
 
 Both files are checked into the crate and editable by anyone
 running `license-mcp`; new entries are reviewed at promotion
