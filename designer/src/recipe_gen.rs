@@ -662,7 +662,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tempfile::tempdir;
 
@@ -1147,7 +1147,7 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
         );
     }
 
-    fn make_test_key() -> (pgp::composed::SignedSecretKey, String) {
+    pub(crate) fn make_test_key() -> (pgp::composed::SignedSecretKey, String) {
         use pgp::composed::{ArmorOptions, KeyType, SecretKeyParamsBuilder};
         use pgp::crypto::hash::HashAlgorithm;
         use pgp::crypto::sym::SymmetricKeyAlgorithm;
@@ -1174,7 +1174,7 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
         (signed_secret, armored)
     }
 
-    fn sign_detached(signer: &pgp::composed::SignedSecretKey, data: &[u8]) -> String {
+    pub(crate) fn sign_detached(signer: &pgp::composed::SignedSecretKey, data: &[u8]) -> String {
         use pgp::composed::{ArmorOptions, StandaloneSignature};
         use pgp::crypto::hash::HashAlgorithm;
         use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};

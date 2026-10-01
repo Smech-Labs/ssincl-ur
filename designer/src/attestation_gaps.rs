@@ -239,4 +239,75 @@ mod tests {
         }
         assert!(matches!(reports[1].outcome, GapOutcome::Gap { .. }));
     }
+
+    fn backfill_fixture() -> (tempfile::TempDir, DataDirs, Journal, std::path::PathBuf) {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        let root = tmp.path().join("registry");
+        (tmp, dirs, journal, root)
+    }
+
+    #[test]
+    fn backfill_records_a_source_that_gpg_verifies() {
+        use sha2::{Digest, Sha256};
+        let (tmp, dirs, journal, root) = backfill_fixture();
+        let body = b"signed tarball\n";
+        let src = tmp.path().join("gmp-1.tar.gz");
+        std::fs::write(&src, body).unwrap();
+        let (signer, armored) = crate::recipe_gen::tests::make_test_key();
+        std::fs::write(
+            tmp.path().join("gmp-1.tar.gz.sig"),
+            crate::recipe_gen::tests::sign_detached(&signer, body),
+        )
+        .unwrap();
+        let sha = hex::encode(Sha256::digest(body));
+        let dir = root.join("recipes/gmp");
+        write(
+            &dir.join("recipe.toml"),
+            &format!(
+                "[recipe]\nname = \"gmp\"\nversion = \"1\"\nrelease = 1\n\n[[source]]\n\
+                 url = \"file://{}\"\nsha256 = \"{sha}\"\n\n[[source]]\nname = \"local\"\n\
+                 path = \"files/x\"\nsha256 = \"{sha}\"\n",
+                src.display()
+            ),
+        );
+        write(&dir.join("upstream-key.asc"), &armored);
+
+        let names = vec!["gmp".to_string()];
+        let reports = scan_attestation_gaps(&journal, &root, &names, true, &dirs).unwrap();
+        assert_eq!(reports.len(), 1, "the path-only source is not checked: {reports:?}");
+        assert_eq!(reports[0].source_name, "source0");
+        assert!(matches!(reports[0].outcome, GapOutcome::Backfilled { .. }), "{reports:?}");
+        let row = journal.attestation_by_sha256(&sha).unwrap().expect("attestation recorded");
+        assert_eq!(row.source_name, "source0");
+        assert_eq!(row.verified_by, "gpg");
+        assert_eq!(row.target_id, None);
+
+        let again = scan_attestation_gaps(&journal, &root, &names, true, &dirs).unwrap();
+        assert!(matches!(again[0].outcome, GapOutcome::Covered));
+    }
+
+    #[test]
+    fn backfill_failure_is_reported_and_records_nothing() {
+        let (tmp, dirs, journal, root) = backfill_fixture();
+        let sha = "c".repeat(64);
+        let dir = root.join("recipes/gmp");
+        write(
+            &dir.join("recipe.toml"),
+            &format!(
+                "[recipe]\nname = \"gmp\"\nversion = \"1\"\nrelease = 1\n\n[[source]]\n\
+                 name = \"main\"\nurl = \"file://{}/absent.tar.gz\"\nsha256 = \"{sha}\"\n",
+                tmp.path().display()
+            ),
+        );
+        write(&dir.join("upstream-key.asc"), "key\n");
+
+        let reports =
+            scan_attestation_gaps(&journal, &root, &["gmp".to_string()], true, &dirs).unwrap();
+        assert_eq!(reports.len(), 1);
+        assert!(matches!(reports[0].outcome, GapOutcome::BackfillFailed { .. }), "{reports:?}");
+        assert!(journal.attestation_by_sha256(&sha).unwrap().is_none());
+    }
 }
