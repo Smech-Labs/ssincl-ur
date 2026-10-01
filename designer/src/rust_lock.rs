@@ -630,6 +630,25 @@ pub enum PlanChange {
 }
 
 impl PlanChange {
+    /// Whether filing this entry republishes an existing registry package's
+    /// rustlib under a new `-C metadata` hash. A rustlib require is an exact
+    /// hash match and `multi-installable = false`, so the new build displaces
+    /// the old provider outright: every consumer must be rebuilt in the same
+    /// closure or it loses its provider twice over -- the buildroot cannot
+    /// resolve it at build time, and the rustlib gate refuses the flush.
+    /// `New` and `NewLine` have no prior provider to displace;
+    /// `Unchanged` and `Superseded` are not filed at all.
+    fn rehashes_rustlib(self) -> bool {
+        matches!(
+            self,
+            Self::VersionUp
+                | Self::ReleaseUp
+                | Self::FeatureUp
+                | Self::AbiUp
+                | Self::Downgrade
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::New => "new",
@@ -774,13 +793,20 @@ pub fn plan_diff(
             change,
         });
     }
-    // A feature-up rehashes a crate other locks already link, and the rustlib
-    // gate refuses to land it while any consumer still names the old token.
-    // Filing those consumers here puts the whole wave in the dry run, where it
-    // is reviewed, rather than leaving it to surface as a refused flush.
+    // Every re-filed build rehashes a crate other locks already link, and the
+    // rustlib gate refuses to land it while any consumer still names the old
+    // token. Filing those consumers here puts the whole wave in the dry run,
+    // where it is reviewed, rather than leaving it to surface as a refused
+    // flush -- or, worse, as a mid-wave build failure, because the closure's
+    // stage repo displaces the provider for consumers that are not members.
+    //
+    // A version-up seeds this just as a feature-up does. That it did not used
+    // to is why ur-project 0.0.56 could not be assembled: rust-pkg-format at
+    // the new version displaced pkg_format@8084879f, and rust-pkg-lua, which
+    // no plan in the wave re-filed, lost its provider.
     let rehashed: BTreeSet<String> = entries
         .iter()
-        .filter(|e| e.change == PlanChange::FeatureUp)
+        .filter(|e| e.change.rehashes_rustlib())
         .map(|e| e.name.clone())
         .collect();
     for consumer in names.rustlib_consumers(&rehashed) {
@@ -2386,6 +2412,56 @@ mod tests {
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let diff = plan_diff(&plan, &names, false, 1, false);
         assert!(diff.entries.iter().all(|e| !matches!(e.change, PlanChange::FeatureUp | PlanChange::AbiUp)));
+    }
+
+    #[test]
+    fn a_version_up_strands_its_consumers_exactly_as_a_feature_up_does() {
+        // ur-project 0.0.56. Only a feature-up used to seed the consumer walk,
+        // so a version-up of an interior crate cascaded to nobody: the closure
+        // published rust-pkg-format at the new version, which displaced
+        // pkg_format@8084879f, and rust-pkg-lua -- in the registry, in no
+        // plan, linking the old token -- lost its provider. The buildroot
+        // could not resolve it and the wave could not be assembled at all.
+        let td = feature_gap_registry();
+        // sha2 one patch BEHIND the lock, with the features the lock wants, so
+        // it classifies as a pure version-up and not a feature-up.
+        std::fs::write(
+            td.path().join("recipes/rust-sha2/recipe.toml"),
+            "[recipe]\nname = \"rust-sha2\"\nversion = \"0.10.8\"\nrelease = 3\n\n\
+             [rust]\ndefault_features = false\nfeatures = [\"std\"]\n",
+        )
+        .unwrap();
+        let names = CrateNames::load(td.path());
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let diff = plan_diff(&plan, &names, false, 1, false);
+        let e = |n: &str| diff.entries.iter().find(|e| e.name == n).unwrap().clone();
+
+        assert_eq!(e("rust-sha2").change, PlanChange::VersionUp);
+        // Direct consumer, transitive consumer, and a binary that records the
+        // hash as a rustlib require -- none of them in the lock.
+        assert_eq!(e("rust-hmac").change, PlanChange::AbiUp);
+        assert_eq!(e("rust-pbkdf2").change, PlanChange::AbiUp);
+        assert_eq!(e("hashtool").change, PlanChange::AbiUp);
+    }
+
+    #[test]
+    fn a_brand_new_crate_displaces_no_provider_and_cascades_to_nobody() {
+        // The other half of the rule: New and NewLine have no prior build in
+        // the registry, so nothing can be linking an older hash of them.
+        let td = feature_gap_registry();
+        std::fs::remove_dir_all(td.path().join("recipes/rust-sha2")).unwrap();
+        let names = CrateNames::load(td.path());
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let diff = plan_diff(&plan, &names, false, 1, false);
+        assert_eq!(
+            diff.entries.iter().find(|e| e.name == "rust-sha2").unwrap().change,
+            PlanChange::New
+        );
+        assert!(
+            diff.entries.iter().all(|e| e.change != PlanChange::AbiUp),
+            "{:?}",
+            diff.entries.iter().filter(|e| e.change == PlanChange::AbiUp).collect::<Vec<_>>()
+        );
     }
 
     #[test]
