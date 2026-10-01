@@ -175,41 +175,28 @@ pub(crate) fn primary_repo_for_registry<'a>(
 /// authoritative snapshot. `target_repo`'s own root is excluded (the caller
 /// supplies it). Cycle-guarded: a self/loop floor stops rather than spins.
 pub(crate) fn floor_chain_roots(view: &TopologyView, target_repo: &str) -> Vec<PathBuf> {
-    let by_name = |n: &str| view.repos.iter().find(|r| r.name == n);
-    let mut out = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    let mut cur = by_name(target_repo).and_then(|r| r.buildroot_repo.clone());
-    while let Some(name) = cur {
-        if !seen.insert(name.clone()) {
-            break;
-        }
-        let Some(repo) = by_name(&name) else {
-            break;
-        };
-        out.push(repo.root.clone());
-        cur = repo.buildroot_repo.clone();
-    }
-    out
+    floor_chain(view, target_repo).into_iter().map(|r| r.root.clone()).collect()
 }
 
-/// The same transitive floor walk as [`floor_chain_roots`], but yielding the
-/// repo *names* (nearest first). The closure-pin resolver maps each name back
-/// to the designer registry that publishes to it (by declared `stage_repo`) to
-/// read its canonical recipe N-V-Rs; `target_repo`'s own name is excluded.
+/// [`floor_chain_roots`] as repo names; the closure-pin resolver maps each back to its registry.
 pub(crate) fn floor_chain_names(view: &TopologyView, target_repo: &str) -> Vec<String> {
+    floor_chain(view, target_repo).into_iter().map(|r| r.name.clone()).collect()
+}
+
+fn floor_chain<'a>(view: &'a TopologyView, target_repo: &str) -> Vec<&'a TopologyRepo> {
     let by_name = |n: &str| view.repos.iter().find(|r| r.name == n);
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    let mut cur = by_name(target_repo).and_then(|r| r.buildroot_repo.clone());
+    let mut cur = by_name(target_repo).and_then(|r| r.buildroot_repo.as_deref());
     while let Some(name) = cur {
-        if !seen.insert(name.clone()) {
+        if !seen.insert(name) {
             break;
         }
-        let Some(repo) = by_name(&name) else {
+        let Some(repo) = by_name(name) else {
             break;
         };
-        out.push(repo.name.clone());
-        cur = repo.buildroot_repo.clone();
+        out.push(repo);
+        cur = repo.buildroot_repo.as_deref();
     }
     out
 }
@@ -350,22 +337,6 @@ pub struct ProposalOutcome {
     /// leave a promoted dependent stale, so every surface reports it
     /// rather than returning a bare 200.
     pub cascade: Option<crate::closure::CascadeOutcome>,
-}
-
-/// The stage-repo overlay stack the soname-abi gate reads for a proposal
-/// promoting into `registry_name`: the registry's own stage repo first, then
-/// its transitive floor chain from the dispatcher topology, rooted beside the
-/// global `scratch_stage_repo_root`. Falls back to that single root when the
-/// topology is unreachable or the registry declares no `stage_repo` overlay (a
-/// legacy single-registry deployment). Empty when no stage root is configured
-/// at all -- the gate then no-ops, same as before.
-pub(crate) fn abi_gate_stage_roots(
-    set: &RegistrySet,
-    registry_name: &str,
-    scratch_stage_repo_root: Option<&Path>,
-    topology: Option<&TopologyView>,
-) -> Vec<PathBuf> {
-    closure_stage_roots(set, Some(registry_name), scratch_stage_repo_root, topology)
 }
 
 /// Stage-repo overlay roots for a closure in `closure_registry` (`None` = the
@@ -735,9 +706,9 @@ fn approve_context(
                 other => DecisionError::Internal(format!("promote: {other}")),
             },
         )?;
-    let stage_roots = abi_gate_stage_roots(
+    let stage_roots = closure_stage_roots(
         &ctx.registry_set,
-        &registry_name,
+        Some(&registry_name),
         ctx.scratch_stage_repo_root.as_deref(),
         ctx.topology.as_ref(),
     );
@@ -1480,11 +1451,11 @@ mod tests {
         let set = RegistrySet::single("base", "/data/recipes/base");
         let global = Path::new("/data/repo/Base");
         assert_eq!(
-            abi_gate_stage_roots(&set, "base", Some(global), None),
+            closure_stage_roots(&set, Some("base"), Some(global), None),
             vec![PathBuf::from("/data/repo/Base")]
         );
         // No root configured at all -> empty (gate no-ops).
-        assert!(abi_gate_stage_roots(&set, "base", None, None).is_empty());
+        assert!(closure_stage_roots(&set, Some("base"), None, None).is_empty());
     }
 
     #[test]
@@ -1515,7 +1486,7 @@ mod tests {
         ];
         let set = cfg.registry_set();
         assert_eq!(
-            abi_gate_stage_roots(&set, "common", Some(Path::new("/data/repo/Common")), None),
+            closure_stage_roots(&set, Some("common"), Some(Path::new("/data/repo/Common")), None),
             vec![PathBuf::from("/data/repo/Common")]
         );
     }
@@ -1571,12 +1542,12 @@ mod tests {
         let common_root = Path::new("/data/repo/Common");
         // Offline: no topology, no consume-graph fallback -> just the own root.
         assert_eq!(
-            abi_gate_stage_roots(&set, "common", Some(common_root), None),
+            closure_stage_roots(&set, Some("common"), Some(common_root), None),
             vec![PathBuf::from("/data/repo/Common")]
         );
         // Topology reachable: floor-chain-primary -> Common (own) + Base + BR.
         assert_eq!(
-            abi_gate_stage_roots(&set, "common", Some(common_root), Some(&topo)),
+            closure_stage_roots(&set, Some("common"), Some(common_root), Some(&topo)),
             vec![
                 PathBuf::from("/data/repo/Common"),
                 PathBuf::from("/data/repo/Base"),
@@ -1643,12 +1614,12 @@ mod tests {
         let dev_root = Path::new("/data/repo/stage-dev");
         // Without topology: only stage-dev (the bug).
         assert_eq!(
-            abi_gate_stage_roots(&set, "dev", Some(dev_root), None),
+            closure_stage_roots(&set, Some("dev"), Some(dev_root), None),
             vec![PathBuf::from("/data/repo/stage-dev")]
         );
         // With topology: the target plus its whole floor chain.
         assert_eq!(
-            abi_gate_stage_roots(&set, "dev", Some(dev_root), Some(&topo)),
+            closure_stage_roots(&set, Some("dev"), Some(dev_root), Some(&topo)),
             vec![
                 PathBuf::from("/data/repo/stage-dev"),
                 PathBuf::from("/data/repo/Common"),
@@ -1715,7 +1686,7 @@ mod tests {
         };
         let global = Path::new("/data/repo/Base");
         assert_eq!(
-            abi_gate_stage_roots(&set, "common", Some(global), Some(&topo)),
+            closure_stage_roots(&set, Some("common"), Some(global), Some(&topo)),
             vec![
                 PathBuf::from("/data/repo/Common"),
                 PathBuf::from("/data/repo/Base"),
@@ -1724,7 +1695,7 @@ mod tests {
         );
         // The default registry is unaffected: its own root is Base either way.
         assert_eq!(
-            abi_gate_stage_roots(&set, "base", Some(global), Some(&topo)),
+            closure_stage_roots(&set, Some("base"), Some(global), Some(&topo)),
             vec![PathBuf::from("/data/repo/Base"), PathBuf::from("/data/repo/Buildroot-3.4")]
         );
     }
@@ -1745,6 +1716,8 @@ mod tests {
         );
         // Unknown target -> empty.
         assert!(floor_chain_roots(&topo, "Z").is_empty());
+        assert_eq!(floor_chain_names(&topo, "A"), vec!["B".to_string(), "A".to_string()]);
+        assert!(floor_chain_names(&topo, "Z").is_empty());
     }
 
     #[test]
