@@ -558,6 +558,14 @@ pub(crate) mod testutil {
     /// request's (path, body) on a channel for assertions. Every
     /// finish reports an unambiguous ISC verdict over 2 files.
     pub(crate) fn stub_license_api(socket: std::path::PathBuf) -> Receiver<(String, Value)> {
+        stub_license_api_failing(socket, None)
+    }
+
+    /// As [`stub_license_api`], but `fail_path` answers HTTP 500 with `{"error":"stub refused"}`.
+    pub(crate) fn stub_license_api_failing(
+        socket: std::path::PathBuf,
+        fail_path: Option<&'static str>,
+    ) -> Receiver<(String, Value)> {
         let (tx, rx) = channel();
         let listener = UnixListener::bind(&socket).unwrap();
         std::thread::spawn(move || {
@@ -610,12 +618,17 @@ pub(crate) mod testutil {
                 // a test collecting calls right after the client returns could
                 // miss the last one. Sending first makes every call visible by
                 // the time the client observes its response.
+                let (status, response) = if fail_path == Some(path.as_str()) {
+                    ("500 Internal Server Error", json!({ "error": "stub refused" }))
+                } else {
+                    ("200 OK", response)
+                };
                 let _ = tx.send((path, body_json));
                 let body = response.to_string();
                 let mut stream = reader.into_inner();
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
                     body.len(),
                     body
                 );
@@ -788,6 +801,107 @@ mod tests {
         let (status, reason) = verdict(&outcome);
         assert_eq!(status, LicenseScanStatus::NeedsReview);
         assert_eq!(reason.as_deref(), Some("recipe_policy"));
+    }
+
+    fn scan_paths_after(
+        socket: &Path,
+        fail_path: Option<&'static str>,
+        recipe_dir: &Path,
+        work: &Path,
+    ) -> (Result<ScanRunOutcome, Error>, Vec<(String, Value)>) {
+        let rx = super::testutil::stub_license_api_failing(socket.to_path_buf(), fail_path);
+        let result = LicenseScanClient::new(socket, "tok").scan_recipe_sources(recipe_dir, work);
+        (result, rx.try_iter().collect())
+    }
+
+    fn write_recipe(dir: &Path, sources: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!("[recipe]\nname = \"r\"\nversion = \"1\"\nrelease = 1\n\n{sources}"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_url_source_without_sha256_is_refused_and_the_session_aborted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("recipe");
+        write_recipe(&recipe, "[[source]]\nurl = \"https://unreachable.invalid/x.tar\"\n");
+        let (result, calls) =
+            scan_paths_after(&tmp.path().join("s.sock"), None, &recipe, &tmp.path().join("w"));
+        let err = result.unwrap_err();
+        assert!(matches!(err, Error::LicenseScan(_)), "{err:?}");
+        assert!(err.to_string().contains("has no sha256"), "{err}");
+        assert_eq!(calls.last().unwrap().0, "/license/v1/scan/abort");
+    }
+
+    #[test]
+    fn a_missing_path_source_errors_and_aborts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("recipe");
+        write_recipe(&recipe, "[[source]]\npath = \"nope\"\n");
+        let (result, calls) =
+            scan_paths_after(&tmp.path().join("s.sock"), None, &recipe, &tmp.path().join("w"));
+        assert!(result.unwrap_err().to_string().contains("does not exist"));
+        assert_eq!(calls.last().unwrap().0, "/license/v1/scan/abort");
+    }
+
+    #[test]
+    fn a_non_200_reply_surfaces_the_body_error_and_aborts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("recipe");
+        write_recipe(&recipe, "[[source]]\npath = \"LICENSE\"\n");
+        std::fs::write(recipe.join("LICENSE"), b"ISC").unwrap();
+        let (result, calls) = scan_paths_after(
+            &tmp.path().join("s.sock"),
+            Some("/license/v1/scan/chunk"),
+            &recipe,
+            &tmp.path().join("w"),
+        );
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("HTTP 500") && err.contains("stub refused"), "{err}");
+        assert_eq!(calls.last().unwrap().0, "/license/v1/scan/abort");
+    }
+
+    #[test]
+    fn a_single_file_path_source_is_capped_at_the_scan_limit() {
+        use base64::Engine as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("recipe");
+        write_recipe(&recipe, "[[source]]\npath = \"big\"\n");
+        std::fs::write(recipe.join("big"), vec![b'a'; source_scan::MAX_SCAN_FILE_BYTES + 10])
+            .unwrap();
+        let (result, calls) =
+            scan_paths_after(&tmp.path().join("s.sock"), None, &recipe, &tmp.path().join("w"));
+        result.unwrap();
+        let chunk = calls.iter().find(|(p, _)| p == "/license/v1/scan/chunk").unwrap();
+        let sub = &chunk.1["submissions"][0];
+        assert_eq!(sub["label"], "big");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(sub["bytes_base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes.len(), source_scan::MAX_SCAN_FILE_BYTES);
+    }
+
+    #[test]
+    fn more_files_than_the_chunk_budget_flush_mid_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("recipe");
+        write_recipe(&recipe, "[[source]]\npath = \"payload\"\n");
+        std::fs::create_dir_all(recipe.join("payload")).unwrap();
+        for i in 0..=CHUNK_FILES_BUDGET {
+            std::fs::write(recipe.join(format!("payload/f{i}.c")), b"int x;").unwrap();
+        }
+        let (result, calls) =
+            scan_paths_after(&tmp.path().join("s.sock"), None, &recipe, &tmp.path().join("w"));
+        result.unwrap();
+        let chunks: Vec<usize> = calls
+            .iter()
+            .filter(|(p, _)| p == "/license/v1/scan/chunk")
+            .map(|(_, b)| b["submissions"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(chunks, vec![CHUNK_FILES_BUDGET, 1]);
     }
 
     // ---- backfill passes against a stub license-api ----
