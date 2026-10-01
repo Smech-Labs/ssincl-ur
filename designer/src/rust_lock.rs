@@ -1929,7 +1929,28 @@ fn carry_closure_candidate(staged: &Path, existing: &Path) -> Result<bool, Error
     let (Some(old_release), Some(plan_release)) = (release(&old), release(&plan)) else {
         return Ok(false);
     };
-    if version(&old) != version(&plan) || !shas(&plan).is_subset(&shas(&old)) || old_release < plan_release {
+    let (Some(old_version), Some(plan_version)) = (version(&old), version(&plan)) else {
+        return Ok(false);
+    };
+    // The closure already holds a NEWER build of this name, so the plan's is
+    // redundant: a consumer re-filed at the new version is rebuilt against the
+    // new hashes just as the abi-up re-cut would have been, and it is the build
+    // the release actually wants. Keep it verbatim and let the submit dedup.
+    //
+    // Without this, a wave of N roots cannot be assembled: each root plan
+    // version-ups its own tree and abi-ups every other root at the PREVIOUS
+    // version, candidate_submit honours whichever candidate arrives last, and
+    // the roots trade places with no apply order that converges. Seen on
+    // ur-project 0.0.56, where dispatch-cli's four version-ups cascaded into 47
+    // abi-ups that would each have dragged another root back a release.
+    // Version only, never release: a same-version candidate at a higher release
+    // is the hand-fixed one the union path below is for.
+    if version_gt(&old_version, &plan_version) {
+        std::fs::remove_dir_all(staged)?;
+        crate::recipe_gen::clone_dir_contents(existing, staged)?;
+        return Ok(true);
+    }
+    if old_version != plan_version || !shas(&plan).is_subset(&shas(&old)) || old_release < plan_release {
         return Ok(false);
     }
 
@@ -2657,6 +2678,26 @@ bin = ["polkit/bin"]
         assert!(host.contains(&"rust-c") && host.contains(&"protobuf"), "{host:?}");
         assert_eq!(got["env"]["FW"].as_str(), Some("nftables"));
         assert!(got.get("patch").is_some());
+    }
+
+    #[test]
+    fn a_newer_candidate_in_the_closure_survives_an_older_re_cut() {
+        // ur-project 0.0.56. Each root plan version-ups its own tree and
+        // abi-ups every other root at the PREVIOUS version, so letting the
+        // re-cut land drags a root the wave already filed at the new version
+        // back a release -- and since every plan does it to every other, no
+        // apply order converges. The closure's newer build is already rebuilt
+        // against the new hashes, which is all the abi-up was for.
+        let existing = FIXED_ROOT.replace("version = \"1.0\"", "version = \"1.1\"");
+        let (_td, staged, old) = carry_dirs(PLANNED_ROOT, &existing);
+        assert!(carry_closure_candidate(&staged, &old).unwrap());
+        let got: toml::Value =
+            std::fs::read_to_string(staged.join("recipe.toml")).unwrap().parse().unwrap();
+        assert_eq!(got["recipe"]["version"].as_str(), Some("1.1"));
+        // Verbatim: no union, no release bump -- there is nothing to add to a
+        // build that is already ahead of the plan.
+        assert_eq!(got["recipe"]["release"].as_integer(), Some(4));
+        assert!(staged.join("patches/0001-fix.patch").is_file(), "sidecars come too");
     }
 
     #[test]
