@@ -3417,9 +3417,3 @@ fn parse_job_state(s: &str) -> Result<JobState, &'static str> {
         _ => Err("invalid job state filter"),
     }
 }
-
-// `_CONFLICT` is unused by current handlers but pinned for the
-// promotion endpoint and DELETE /jobs/{id} that land next. Suppress
-// the dead-code warning explicitly.
-#[allow(dead_code)]
-const _: &str = ERR_CONFLICT;

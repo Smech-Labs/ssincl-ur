@@ -101,6 +101,17 @@ pub struct FloorRescue {
     pub borrowed: Vec<RecipeName>,
 }
 
+/// [`plan_with_available`] with no consumed repos -- the root-registry
+/// case. Retained as a test convenience; production always resolves
+/// the floor chain and calls `plan_with_available` directly.
+#[cfg(test)]
+pub fn plan<F>(recipes: &[PlanInput<'_>], is_built: F) -> ConvergencePlan
+where
+    F: Fn(&RecipeName) -> bool,
+{
+    plan_with_available(recipes, is_built, |_| false)
+}
+
 /// Partition `recipes` using `is_built`. A recipe is *buildable now*
 /// when it is not built, every *needed* (link) dep is built, and every
 /// *host-only* (tool) dep is either built or satisfiable from the
@@ -119,20 +130,9 @@ pub struct FloorRescue {
 /// build order that produces the Ur Project tool first; the edge is
 /// dropped and the seed copy stands in, rather than deadlocking
 /// convergence.
-/// [`plan_with_available`] with no consumed repos -- the root-registry
-/// case. Retained as a test convenience; production always resolves
-/// the floor chain and calls `plan_with_available` directly.
-#[cfg(test)]
-pub fn plan<F>(recipes: &[PlanInput<'_>], is_built: F) -> ConvergencePlan
-where
-    F: Fn(&RecipeName) -> bool,
-{
-    plan_with_available(recipes, is_built, |_| false)
-}
-
-/// Like [`plan`], but a `needed`/`host` dep also counts as satisfied
-/// when `is_available` says so -- used for a registry that floors on
-/// another: a dep provided by a lower floor-chain repo (and so absent
+///
+/// A `needed`/`host` dep also counts as satisfied when `is_available`
+/// says so -- used for a registry that floors on another: a dep provided by a lower floor-chain repo (and so absent
 /// from this registry's recipe set and its own stage repo) is not a
 /// blocker. `is_available` is only consulted for deps not built here.
 pub fn plan_with_available<F, G>(
