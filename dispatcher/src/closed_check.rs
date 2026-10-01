@@ -131,20 +131,20 @@ fn unsatisfiable_capability(e: &ResolutionError) -> Option<String> {
     }
 }
 
-/// Read and parse every `pkg-meta` under `<root>/pkgs/`. A pkg-meta that
-/// fails to parse is skipped (best-effort -- one malformed manifest must
-/// not blind the whole index), but a missing `pkgs/` dir is an error:
-/// the caller pointed the gate at something that is not a populated
-/// stage repo.
+/// Read and parse every `pkg-meta` under `<root>/pkgs/`. This feeds the
+/// fixed-point comparison and the signed attestation, so a pkg-meta that
+/// fails to parse is an error rather than a silent omission, as is a
+/// missing `pkgs/` dir.
 pub(crate) fn read_repo_manifests(root: &Path) -> Result<Vec<Manifest>, Error> {
     let mut manifests: Vec<Manifest> = Vec::new();
     for path in pkg_meta_paths(root)? {
         let bytes = std::fs::read(&path).map_err(|e| Error::ClosedCheck {
             message: format!("read {}: {e}", path.display()),
         })?;
-        if let Ok(m) = pkg_format::parse(&bytes) {
-            manifests.push(m);
-        }
+        let m = pkg_format::parse(&bytes).map_err(|e| Error::ClosedCheck {
+            message: format!("parse {}: {e}", path.display()),
+        })?;
+        manifests.push(m);
     }
     Ok(manifests)
 }
@@ -437,6 +437,20 @@ mod tests {
             .collect();
         got.sort();
         assert_eq!(got, vec!["foo".to_string(), "libfoo".to_string()]);
+    }
+
+    #[test]
+    fn read_repo_manifests_refuses_an_unparseable_pkg_meta() {
+        let d = tempfile::tempdir().unwrap();
+        write_pkg_meta(d.path(), &mani("foo", "bin", &[], &[]));
+        let bad = d.path().join("pkgs/bad/bin/1/1/x86_64/pkg-meta");
+        std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+        std::fs::write(&bad, b"not a manifest").unwrap();
+        match read_repo_manifests(d.path()) {
+            Err(Error::ClosedCheck { message }) => assert!(message.contains("parse"), "{message}"),
+            other => panic!("expected ClosedCheck, got {other:?}"),
+        }
+        assert_eq!(resolve_manifests(d.path()).unwrap().len(), 1, "the resolver stays lenient");
     }
 
     #[test]
