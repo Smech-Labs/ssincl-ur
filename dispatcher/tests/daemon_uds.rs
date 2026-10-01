@@ -1,7 +1,7 @@
 //! Daemon UDS bind tests. The daemon's `run_async` blocks until
-//! shutdown_signal() fires; tests spawn it on a tokio task, observe
-//! the socket file appearing on disk, optionally speak HTTP/1.1 to
-//! it via a raw UnixStream, then abort the task.
+//! shutdown_signal() fires; tests spawn it on a tokio task, wait for
+//! the socket, optionally speak HTTP/1.1 to it via a raw UnixStream,
+//! then abort the task.
 
 #![cfg(unix)]
 
@@ -53,16 +53,19 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
     }
 }
 
-async fn wait_for_path(p: &std::path::Path, max_ms: u64) -> bool {
-    let mut elapsed = 0;
-    while elapsed < max_ms {
-        if p.exists() {
-            return true;
+type DaemonTask = tokio::task::JoinHandle<Result<(), dispatcher::Error>>;
+
+async fn wait_for_socket(p: &std::path::Path, daemon: &DaemonTask) {
+    use std::os::unix::fs::FileTypeExt;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket()) {
+            return;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        elapsed += 50;
+        assert!(!daemon.is_finished(), "daemon exited before binding {p:?}");
+        assert!(tokio::time::Instant::now() < deadline, "no socket at {p:?} after 10s");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    false
 }
 
 #[tokio::test]
@@ -76,14 +79,7 @@ async fn daemon_creates_socket_file_at_configured_path() {
     let daemon = Daemon::from_config(cfg, None).unwrap();
     let handle = tokio::spawn(daemon.run_async());
 
-    let appeared = wait_for_path(&socket_path, 2000).await;
-    assert!(appeared, "socket file not created at {socket_path:?}");
-
-    // It is in fact a unix socket, not a regular file.
-    let meta = std::fs::metadata(&socket_path).unwrap();
-    let ft = meta.file_type();
-    use std::os::unix::fs::FileTypeExt;
-    assert!(ft.is_socket(), "expected a socket; got {meta:?}");
+    wait_for_socket(&socket_path, &handle).await;
 
     handle.abort();
 }
@@ -103,22 +99,7 @@ async fn daemon_replaces_stale_socket_file() {
     let daemon = Daemon::from_config(cfg, None).unwrap();
     let handle = tokio::spawn(daemon.run_async());
 
-    // Wait for the daemon to replace the stale file with a real
-    // socket.
-    let mut tries = 40;
-    let mut is_socket = false;
-    while tries > 0 {
-        if let Ok(meta) = std::fs::metadata(&socket_path) {
-            use std::os::unix::fs::FileTypeExt;
-            if meta.file_type().is_socket() {
-                is_socket = true;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        tries -= 1;
-    }
-    assert!(is_socket, "daemon did not replace stale file with a socket");
+    wait_for_socket(&socket_path, &handle).await;
 
     handle.abort();
 }
@@ -134,8 +115,7 @@ async fn daemon_uds_serves_http_requests() {
     let daemon = Daemon::from_config(cfg, None).unwrap();
     let handle = tokio::spawn(daemon.run_async());
 
-    // Wait for bind.
-    assert!(wait_for_path(&socket_path, 2000).await, "no socket");
+    wait_for_socket(&socket_path, &handle).await;
 
     // Connect and issue a raw HTTP/1.1 request. No auth header ->
     // expect 401. We just need to verify the daemon speaks HTTP
@@ -150,7 +130,7 @@ async fn daemon_uds_serves_http_requests() {
     let mut buf = Vec::new();
     // Read with a timeout to avoid blocking indefinitely.
     let read_result = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(10),
         async {
             let mut chunk = [0u8; 1024];
             loop {
@@ -173,6 +153,10 @@ async fn daemon_uds_serves_http_requests() {
         text.starts_with("HTTP/1.1 401"),
         "expected 401 Unauthorized; got: {text:?}"
     );
+    let (_, body) = text.split_once("\r\n\r\n").expect("header/body split");
+    let body: serde_json::Value = serde_json::from_str(body).expect("JSON error body");
+    assert_eq!(body["status"], 401, "{body}");
+    assert_eq!(body["code"], "unauthorized", "{body}");
 
     handle.abort();
 }
