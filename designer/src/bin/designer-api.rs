@@ -59,7 +59,21 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
-    let config = Config::read(&dirs.config_path).ok();
+    // A config that exists but does not load must not start with registry scope gating off.
+    let config = match Config::read(&dirs.config_path) {
+        Ok(c) => Some(c),
+        Err(designer::error::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!(
+                "designer-api serve: no {}; starting without config",
+                dirs.config_path.display()
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!("designer-api serve: config {}: {e}", dirs.config_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
     // The dispatcher topology is the authority on which registries exist;
     // the config alone is the fallback when it cannot be reached at startup.
     let registry_set = config
