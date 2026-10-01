@@ -222,6 +222,31 @@ fn serve_rejects_a_tree_with_no_state_dir() {
 }
 
 #[test]
+fn serve_accepts_root_equals_value() {
+    let tmp = make_tree();
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve")
+        .arg(format!("--root={}", tmp.path().display()))
+        .args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+    let result = wait_for_status(&listen, "/", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(result.expect("GET /"), 200);
+}
+
+#[test]
+fn serve_refuses_a_trailing_bare_root() {
+    let out = Command::new(bin())
+        .args(["serve", "--listen", "127.0.0.1:0", "--root"])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(2));
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("--root requires a value"), "stderr = {s:?}");
+}
+
+#[test]
 fn serve_refuses_a_bare_positional() {
     // There is no <data-dir> positional any more.
     let out = Command::new(bin())

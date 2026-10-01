@@ -166,8 +166,10 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
             }
             // Already consumed when the layout was built; skip its value.
             "--root" => {
-                it.next();
+                it.next()
+                    .ok_or_else(|| UsageError::Missing("--root requires a value".into()))?;
             }
+            a if a.starts_with("--root=") => {}
             other => {
                 return Err(UsageError::Unknown(format!(
                     "unknown serve flag '{other}' (accepts --listen, --designer-dir, --stage-repo, --scratch-root, --auth-verify-key-file)"
