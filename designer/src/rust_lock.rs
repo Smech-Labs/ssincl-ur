@@ -126,9 +126,11 @@ pub struct RustLockPlan {
 }
 
 impl RustLockPlan {
-    /// The operator-provided root of the plan, if any.
+    /// The operator-provided root of the plan, if any. A lib+bin root
+    /// plans both halves with `is_root`, so the binary is preferred.
     pub fn root(&self) -> Option<&CratePkgPlan> {
-        self.packages.iter().find(|p| p.is_root)
+        let roots = || self.packages.iter().filter(|p| p.is_root);
+        roots().find(|p| p.is_bin).or_else(|| roots().next())
     }
 }
 
@@ -3311,6 +3313,7 @@ bin = ["polkit/bin"]
         // The bin takes the [[bin]] target name, not the package name.
         let bin = plan.packages.iter().find(|p| p.package_name == "mytool").unwrap();
         assert!(bin.is_bin && bin.is_root);
+        assert_eq!(plan.root().map(|r| r.package_name.as_str()), Some("mytool"));
         assert_eq!(bin.subdir.as_deref(), Some("tool"));
         // ...and links the library half, which is a package of its own.
         assert!(bin.host_only.contains(&"rust-tool".to_string()));
