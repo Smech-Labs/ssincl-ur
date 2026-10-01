@@ -149,7 +149,7 @@ license-api -- HTTP review surface over the license corpus
 
 usage:
     license-api serve
-        Serve /license/v1/* on /run/dispatcher/license-api.sock.
+        Serve /license/v1/* on /run/license-api/license-api.sock.
         The journal is /var/lib/dispatcher/license/journal.sqlite and the
         PASETO verification key is /var/lib/dispatcher/keys/auth.pub.hex.
         Paths are fixed by the deployment layout; see
@@ -161,10 +161,18 @@ usage:
         Restart license-api afterwards to load them.
     license-api version
 
-Endpoints (RBAC-gated; actor = token sub):
-    viewer   GET corpus_stats, GET patterns, GET patterns/{id}
-    curator  POST patterns/{id}/promote, POST patterns/{id}/retire
-    public   GET healthz
+Endpoints under /license/v1 (RBAC-gated; actor = token sub):
+    public    GET healthz
+    viewer    GET corpus_stats, patterns, patterns/{id}, scans/{id},
+              reference, reference/{id}, unknowns/groups[?limit=],
+              excluded, blacklist, translations;
+              POST reference/rank
+    submitter POST unknowns/{id}/opinion
+    curator   POST patterns/{id}/promote, patterns/{id}/retire,
+              unknowns/{id}/resolve, unknowns/{id}/exclude,
+              excluded/{id}/retire, blacklist, blacklist/retire,
+              translations, translations/retire
+    operator  POST scan/begin, scan/chunk, scan/finish, scan/abort
 
-See docs/design/rbac.md for the role/scope model.
+See docs/components/license-mcp.md and docs/design/rbac.md.
 ";
