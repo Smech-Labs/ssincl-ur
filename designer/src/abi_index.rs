@@ -1071,7 +1071,7 @@ pub fn provides_only_manifest(name: &str, version: &str, provides: &BTreeSet<Abi
     for cap in provides {
         match cap.namespace.as_str() {
             "soname" => {
-                prov.insert(Capability::soname(&cap.wire()), ProvideAttrs::default());
+                prov.insert(Capability::soname(cap.wire()), ProvideAttrs::default());
             }
             "rustlib" => {
                 prov.insert(

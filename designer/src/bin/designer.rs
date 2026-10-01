@@ -1452,6 +1452,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
 /// around `designer::fetch_and_write_stub` that maps library
 /// errors to operator-facing eprintln + ExitCode and prints the
 /// courtesy name-mismatch warning when --version was inferred.
+#[allow(clippy::too_many_arguments)]
 fn fetch_and_write_stub(
     dirs: &DataDirs,
     name: &str,
@@ -1950,8 +1951,8 @@ fn malware_rules<I: Iterator<Item = String>>(args: I) -> ExitCode {
          wrong way round.\n"
     );
     println!(
-        "{:<30} {:>8} {:>7} {:>7}  {:<8} {}",
-        "RULE", "HITS", "PKGS", "SPREAD", "STATUS", "SEVERITY"
+        "{:<30} {:>8} {:>7} {:>7}  {:<8} SEVERITY",
+        "RULE", "HITS", "PKGS", "SPREAD", "STATUS"
     );
     let mut rows: Vec<_> = rules
         .iter()
