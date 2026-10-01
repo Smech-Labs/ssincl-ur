@@ -73,7 +73,8 @@ pub fn inject_license_install(
             }));
         }
     }
-    fs::create_dir_all(&base_fs).map_err(|source| Error::Read {
+    fs::create_dir_all(&base_fs).map_err(|source| Error::Io {
+        op: "create",
         path: base_fs.clone(),
         source,
     })?;
@@ -110,7 +111,8 @@ pub fn inject_license_install(
         let src = source_tree.join(rel_path);
         let dest = base_fs.join(rel_path);
         if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|source| Error::Read {
+            fs::create_dir_all(parent).map_err(|source| Error::Io {
+                op: "create",
                 path: parent.to_path_buf(),
                 source,
             })?;

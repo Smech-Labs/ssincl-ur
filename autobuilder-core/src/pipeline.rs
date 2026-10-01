@@ -188,7 +188,8 @@ fn materialize_and_select<'p>(
     config: &RunConfig,
     phases: &mut PhaseLog,
 ) -> Result<(Option<String>, Vec<&'p dyn Probe>), Error> {
-    fs::create_dir_all(&config.work_root).map_err(|source| Error::Read {
+    fs::create_dir_all(&config.work_root).map_err(|source| Error::Io {
+        op: "create",
         path: config.work_root.clone(),
         source,
     })?;
@@ -840,7 +841,8 @@ pub struct PackageIdentity {
 /// deterministic-tar unpack path so an in-tree build is as
 /// reproducible as a tarball one. Symlinks are recreated verbatim.
 fn copy_tree(src: &Path, dest: &Path) -> Result<(), Error> {
-    fs::create_dir_all(dest).map_err(|source| Error::Read {
+    fs::create_dir_all(dest).map_err(|source| Error::Io {
+        op: "create",
         path: dest.to_path_buf(),
         source,
     })?;
@@ -866,7 +868,8 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), Error> {
                 path: from.clone(),
                 source,
             })?;
-            std::os::unix::fs::symlink(&target, &to).map_err(|source| Error::Read {
+            std::os::unix::fs::symlink(&target, &to).map_err(|source| Error::Io {
+                op: "symlink",
                 path: to.clone(),
                 source,
             })?;
@@ -1103,11 +1106,13 @@ fn apply_symlink_rewrites(
 ) -> Result<(), Error> {
     for rw in rewrites {
         let on_disk = merged_root.join(rw.path.trim_start_matches('/'));
-        std::fs::remove_file(&on_disk).map_err(|source| Error::Read {
+        std::fs::remove_file(&on_disk).map_err(|source| Error::Io {
+            op: "remove",
             path: on_disk.clone(),
             source,
         })?;
-        std::os::unix::fs::symlink(&rw.to, &on_disk).map_err(|source| Error::Read {
+        std::os::unix::fs::symlink(&rw.to, &on_disk).map_err(|source| Error::Io {
+            op: "symlink",
             path: on_disk.clone(),
             source,
         })?;
@@ -2384,7 +2389,8 @@ fn merge_staging(
     outputs: &[(String, BuildOutput)],
 ) -> Result<(PathBuf, Vec<FileEntry>), Error> {
     let merged = work_root.join("staging").join("_merged");
-    std::fs::create_dir_all(&merged).map_err(|source| Error::Read {
+    std::fs::create_dir_all(&merged).map_err(|source| Error::Io {
+        op: "create",
         path: merged.clone(),
         source,
     })?;
@@ -2395,14 +2401,16 @@ fn merge_staging(
             let rel = strip_leading_slash(fe.path());
             let dst = merged.join(&rel);
             if let Some(parent) = dst.parent() {
-                std::fs::create_dir_all(parent).map_err(|source| Error::Read {
+                std::fs::create_dir_all(parent).map_err(|source| Error::Io {
+                    op: "create",
                     path: parent.to_path_buf(),
                     source,
                 })?;
             }
             match fe {
                 FileEntry::Directory(d) => {
-                    std::fs::create_dir_all(&dst).map_err(|source| Error::Read {
+                    std::fs::create_dir_all(&dst).map_err(|source| Error::Io {
+                        op: "create",
                         path: dst.clone(),
                         source,
                     })?;
@@ -2410,7 +2418,8 @@ fn merge_staging(
                         &dst,
                         std::fs::Permissions::from_mode(d.mode),
                     )
-                    .map_err(|source| Error::Read {
+                    .map_err(|source| Error::Io {
+                        op: "chmod",
                         path: dst.clone(),
                         source,
                     })?;
@@ -2426,7 +2435,8 @@ fn merge_staging(
                 }
                 FileEntry::Symlink(s) => {
                     std::os::unix::fs::symlink(&s.target, &dst).map_err(|source| {
-                        Error::Read {
+                        Error::Io {
+                            op: "symlink",
                             path: dst.clone(),
                             source,
                         }
@@ -2831,7 +2841,8 @@ fn execute_build_plans(
     let mut outputs = Vec::with_capacity(plans.len());
     for ProbePlan { probe, plan, .. } in plans {
         let staging = staging_root.join(&probe);
-        std::fs::create_dir_all(&staging).map_err(|source| Error::Read {
+        std::fs::create_dir_all(&staging).map_err(|source| Error::Io {
+            op: "create",
             path: staging.clone(),
             source,
         })?;
