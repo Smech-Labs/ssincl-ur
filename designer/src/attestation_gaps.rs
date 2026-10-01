@@ -1,15 +1,6 @@
-//! Attestation-gap sweep: find keyed recipes (those carrying an
-//! `upstream-key.asc`) whose current `[[source]].sha256` has no journal
-//! attestation, and optionally re-verify + record.
-//!
-//! One sweep, three hygiene jobs. Dry-run is the *lint* -- a keyed source
-//! with no attestation for its current sha is exactly the silent-skip
-//! signal. It also catches *bump staleness*: a version bump clones the
-//! recipe without re-fetching (`recipe_gen::redo_from_recipe`), so the
-//! new sha never gets an attestation and the manifest silently drops it.
-//! `--backfill` closes both by re-verifying the source against the
-//! recipe's `upstream-key.asc` and recording the fact. See
-//! docs/design/upstream-signature-attestation.md.
+//! Attestation-gap sweep: keyed recipes whose current `[[source]].sha256` has no journal
+//! attestation (a missed verify or a bump that never re-fetched), optionally re-verified and
+//! recorded. See docs/design/upstream-signature-attestation.md.
 
 use std::path::Path;
 

@@ -87,21 +87,11 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
             c.registry_set_with(topology.as_ref())
         })
         .unwrap_or_default();
-    // Default registry: drives the token-scope check and the
-    // review-diff baseline. Per-closure approve routing uses the full
-    // `registry_set` below. In a single-registry instance these are
-    // exactly the old `effective_canonical_registry_name` /
-    // `canonical_recipes_root`.
+    // Drives the token-scope check and review-diff baseline; approve routing uses the full set.
     let registry = registry_set.default_name().map(|s| s.to_string());
     let canonical_recipes_root = registry_set.root_for(None).map(|p| p.to_path_buf());
     let stage_repo = config.as_ref().map(|c| c.scratch_stage_repo.clone());
-    // Baseline-build root for the review diff. When the optional
-    // `scratch_stage_repo_root` knob is unset (its default), fall back
-    // to the conventional `<data-root>/repo/<scratch_stage_repo>` --
-    // dirs.root is `<data>/designer`, so its parent is the data root.
-    // Without this the diff's baseline is silently empty and every
-    // update reads as all-new (all `+`), even though the promoted build
-    // sits right there in repo/stage-dev.
+    // Without a baseline root every review diff reads as all-new.
     let scratch_stage_repo_root = config
         .as_ref()
         .and_then(|c| c.scratch_stage_repo_root.clone())
@@ -111,20 +101,12 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
             dirs.root.parent().map(|d| d.join("repos").join(name))
         });
     let scratch_root = Some(layout.scratch_repos()).filter(|p| p.is_dir());
-    // Per-registry stage repo roots for the review-diff baseline: each
-    // registry's declared stage repo lives beside the default one
-    // (repo/Base, repo/Common, ...). Without this a common proposal's
-    // baseline is read from the default (base) stage repo.
+    // Each registry's stage repo sits beside the default one, so a common proposal diffs against its own.
     let sibling_dir = scratch_stage_repo_root.as_deref().and_then(|p| p.parent()).map(PathBuf::from);
     let stage_repo_roots =
         designer::http::RegistryView::new(registry_set.clone(), sibling_dir.as_deref()).stage_repo_roots;
 
-    // Malware journal for the fourth ingest criterion's promotion gate.
-    // Explicit config wins; otherwise fall back to the deploy-env
-    // <data-root>/malware when that directory exists. Resolving here --
-    // at a binary's startup, where config is already loaded -- is the
-    // whole point: doing it inside the gate made library code read the
-    // real data root, and designer's own tests then wrote to it.
+    // Resolved at the edge: resolving inside the gate let library tests write the real data root.
     let malware_journal_dir = designer::malware_scan::resolve_journal_dir_at_edge(
         config.as_ref().and_then(|c| c.malware_journal_dir.as_deref()),
     );
@@ -133,27 +115,14 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         None => eprintln!("designer-api: malware gate inactive (no journal directory)"),
     }
 
-    // Socket: explicit override, else the canonical
     let socket = layout.client_socket("designer-api");
     if let Some(parent) = socket.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
 
-    // Live topology fetcher for the soname-abi gate's floor-chain resolution
-    // on a floors-only node. Called afresh on each decide, so a floor-chain
-    // edit on the dispatcher is picked up without restarting designer-api. The
-    // bearer token is resolved once (it does not rotate mid-run); the client is
-    // rebuilt and the snapshot re-fetched per call. A one-shot probe at startup
-    // logs whether the topology is reachable; the fetcher is installed either
-    // way (it retries per decide and falls back to the consume graph until it
-    // succeeds). No fetcher only when the token can't be resolved at all.
+    // Fetched per decide so a floor-chain edit needs no restart; the startup probe only logs.
     let topology_fetch: Option<designer::http::TopologyFetch> = config.as_ref().and_then(|c| {
-        // Probe only -- the closure below re-resolves per fetch rather than
-        // capturing this string. A token file is re-minted out of band (key
-        // rotation, an expiry), and a daemon holding the startup copy 401s
-        // until someone restarts it, which is exactly how a correct recipe
-        // came to be refused for missing libc. Re-reading costs one small
-        // file read against a UDS round-trip that already dominates.
+        // Probe only: the fetcher re-reads the token, which is re-minted out of band.
         let token = match designer::dispatcher::resolve_token(&c.dispatcher_token) {
             Ok(t) => t,
             Err(e) => {

@@ -20,16 +20,7 @@ pub fn implied_data_dir() -> PathBuf {
     data_dir(&deploy_env::Layout::system())
 }
 
-/// Normalize a `--recipe-path` to the recipe *directory*.
-///
-/// A recipe is a directory holding `recipe.toml`, and that directory is what
-/// the dispatcher's scratch dispatch takes. But the natural thing to type is
-/// the file you were just looking at, and the two commands disagreed about
-/// it: `add-seed` accepted any absolute path and let the build fail later
-/// with `HTTP 400: recipe_path ... is not a directory`, while `redo` demanded
-/// the directory and answered a file path with `<file>/recipe.toml: file not
-/// found`. Accept either spelling here so both commands agree and the error
-/// arrives before a build is dispatched.
+/// Normalize a `--recipe-path` (the directory or its `recipe.toml`) to the recipe directory.
 pub fn recipe_dir(path: &std::path::Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(format!("--recipe-path must be absolute; got {path:?}"));
