@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 bolero = "0.13"
 pkg-cli = { path = "../../../pkg-cli" }
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
 
 [profile.fuzz]
 inherits = "dev"
