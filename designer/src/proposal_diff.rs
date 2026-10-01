@@ -1450,6 +1450,8 @@ mod tests {
         }
         std::fs::write(cand.join("diff.bin"), [0xff, 0x01]).unwrap();
         std::fs::write(canon.join("diff.bin"), [0xff, 0x02]).unwrap();
+        std::fs::write(cand.join("new.bin"), [0xff]).unwrap();
+        std::fs::write(canon.join("old.bin"), [0xfe]).unwrap();
 
         let d = build_recipe_diff(&cand, Some(&canon));
         let f = |name: &str| d.files.iter().find(|f| f.name == name).unwrap();
@@ -1457,6 +1459,52 @@ mod tests {
         assert!(f("same.bin").note.is_none());
         assert_eq!(f("diff.bin").status, "modified");
         assert_eq!(f("diff.bin").note.as_deref(), Some("binary file"));
+        for (name, status) in [("new.bin", "added"), ("old.bin", "removed")] {
+            assert_eq!(f(name).status, status);
+            assert_eq!(f(name).note.as_deref(), Some("binary file"));
+            assert!(f(name).unidiff.is_none() && f(name).new_text.is_none());
+        }
+    }
+
+    #[test]
+    fn missing_proposal_errors() {
+        let j = Journal::open_in_memory().unwrap();
+        let err = build_proposal_diff(&j, &roots_for(None, None), &ProposalId::from("01NOPE"))
+            .unwrap_err();
+        assert!(err.contains("proposal 01NOPE not found"), "{err}");
+    }
+
+    #[test]
+    fn unparseable_or_empty_recipes_still_diff_without_package_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canonical = tmp.path().join("canon");
+        let stage = tmp.path().join("stage");
+        std::fs::create_dir_all(&stage).unwrap();
+        for (label, cand_body, canon_body) in [
+            ("malformed", Some("[recipe\n"), Some("not = [toml\n")),
+            ("release-less", Some("[recipe]\nversion=\"1\"\n"), Some("[recipe]\n")),
+            ("empty", None, None),
+        ] {
+            let name = format!("pkg-{label}");
+            let cand = tmp.path().join("cand").join(&name);
+            std::fs::create_dir_all(&cand).unwrap();
+            let canon_dir = canonical.join("recipes").join(&name);
+            std::fs::create_dir_all(&canon_dir).unwrap();
+            if let (Some(c), Some(o)) = (cand_body, canon_body) {
+                write_recipe(&cand, c);
+                write_recipe(&canon_dir, o);
+            }
+            let j = Journal::open_in_memory().unwrap();
+            let aid = seed(&j, &name, &cand);
+            let d = build_attempt_diff(&j, &roots_for(Some(&canonical), Some(&stage)), &aid)
+                .unwrap();
+            assert_eq!(d.kind, "update", "{label}");
+            assert!(d.contents.is_none(), "{label}");
+            assert!(d.subpackages.is_empty(), "{label}");
+            let statuses: Vec<&str> = d.recipe.files.iter().map(|f| f.status).collect();
+            let want: &[&str] = if cand_body.is_some() { &["modified"] } else { &[] };
+            assert_eq!(statuses, want, "{label}");
+        }
     }
 
     #[test]
