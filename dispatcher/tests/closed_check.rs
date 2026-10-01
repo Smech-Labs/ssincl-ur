@@ -146,6 +146,19 @@ fn write_pkg_meta(root: &Path, m: &Manifest) {
     std::fs::write(&p, pkg_format::write(m)).unwrap();
 }
 
+/// The sorted escape list of a `ClosureEscape`, checked against its count.
+fn escapes(result: Result<(), dispatcher::Error>) -> Vec<String> {
+    match result {
+        Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { count, escapes })) => {
+            let mut v: Vec<String> = escapes.split("; ").map(str::to_string).collect();
+            v.sort();
+            assert_eq!(count, v.len(), "count matches the listed escapes: {escapes}");
+            v
+        }
+        other => panic!("expected a ClosureEscape, got {other:?}"),
+    }
+}
+
 #[test]
 fn escape_when_closure_pulls_a_manifest_with_no_recipe() {
     // `app` build-depends on `tool`; `tool` requires `libseed.so.1`,
@@ -158,12 +171,10 @@ fn escape_when_closure_pulls_a_manifest_with_no_recipe() {
     write_pkg_meta(native.path(), &mani("tool", "bin", &["libseed.so.1"], &[]));
     write_pkg_meta(native.path(), &mani("libseed", "lib", &[], &["libseed.so.1"]));
 
-    match dispatcher::check_native_closed(&reg, native.path()) {
-        Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { escapes, .. })) => {
-            assert!(escapes.contains("app -> libseed"), "got {escapes}");
-        }
-        other => panic!("expected a ClosureEscape, got {other:?}"),
-    }
+    assert_eq!(
+        escapes(dispatcher::check_native_closed(&reg, native.path())),
+        ["app -> libseed/lib 1.0-1"]
+    );
 }
 
 #[test]
@@ -211,12 +222,10 @@ fn round_gate_hard_fails_on_escape_against_stage1_outputs() {
     write_pkg_meta(s1.path(), &mani("libseed", "lib", &[], &["libseed.so.1"]));
     let repos = vec![stage_cfg("bootstrap-stage1", s1.path().to_path_buf())];
 
-    match dispatcher::check_round_closed(&reg, &repos, "bootstrap-stage1") {
-        Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { escapes, .. })) => {
-            assert!(escapes.contains("app -> libseed"), "got {escapes}");
-        }
-        other => panic!("expected a propagated ClosureEscape, got {other:?}"),
-    }
+    assert_eq!(
+        escapes(dispatcher::check_round_closed(&reg, &repos, "bootstrap-stage1")),
+        ["app -> libseed/lib 1.0-1"]
+    );
 }
 
 #[test]
@@ -229,12 +238,10 @@ fn native_check_flags_capability_no_recipe_provides() {
     write_pkg_meta(native.path(), &mani("app", "bin", &[], &[]));
     write_pkg_meta(native.path(), &mani("tool", "bin", &["libgone.so.1"], &[]));
 
-    match dispatcher::check_native_closed(&reg, native.path()) {
-        Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { escapes, .. })) => {
-            assert!(escapes.contains("libgone.so.1"), "got {escapes}");
-        }
-        other => panic!("expected a ClosureEscape, got {other:?}"),
-    }
+    assert_eq!(
+        escapes(dispatcher::check_native_closed(&reg, native.path())),
+        ["app -> soname:libgone.so.1/<unresolved> -0"]
+    );
 }
 
 #[test]
@@ -268,4 +275,40 @@ fn round_gate_passes_for_closed_registry() {
     let repos = vec![stage_cfg("bootstrap-stage1", s1.path().to_path_buf())];
 
     assert!(dispatcher::check_round_closed(&reg, &repos, "bootstrap-stage1").is_ok());
+}
+
+
+#[test]
+fn cyclic_build_deps_resolved_natively_are_closed() {
+    let reg = registry(vec![recipe("a", &["b"]), recipe("b", &["a"])]);
+    let native = tempfile::tempdir().unwrap();
+    write_pkg_meta(native.path(), &mani("a", "bin", &["libb.so.1"], &["liba.so.1"]));
+    write_pkg_meta(native.path(), &mani("b", "lib", &["liba.so.1"], &["libb.so.1"]));
+    dispatcher::check_native_closed(&reg, native.path()).expect("a cycle inside the registry is closed");
+}
+
+#[test]
+fn empty_registry_is_closed() {
+    let native = tempfile::tempdir().unwrap();
+    write_pkg_meta(native.path(), &mani("stray", "lib", &["libgone.so.1"], &[]));
+    dispatcher::check_native_closed(&registry(Vec::new()), native.path())
+        .expect("no recipe means no closure to escape");
+}
+
+#[test]
+fn a_soname_with_both_a_recipe_and_a_recipeless_provider_is_closed() {
+    let reg = registry(vec![
+        recipe("app", &["tool"]),
+        recipe("tool", &["libx"]),
+        recipe("libx", &[]),
+    ]);
+    for seed in ["aaseed", "zzseed"] {
+        let native = tempfile::tempdir().unwrap();
+        write_pkg_meta(native.path(), &mani("app", "bin", &[], &[]));
+        write_pkg_meta(native.path(), &mani("tool", "bin", &["libx.so.1"], &[]));
+        write_pkg_meta(native.path(), &mani("libx", "lib", &[], &["libx.so.1"]));
+        write_pkg_meta(native.path(), &mani(seed, "lib", &[], &["libx.so.1"]));
+        dispatcher::check_native_closed(&reg, native.path())
+            .unwrap_or_else(|e| panic!("{seed} must not shadow the recipe provider: {e:?}"));
+    }
 }
