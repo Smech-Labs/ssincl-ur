@@ -145,11 +145,12 @@ pub fn write_pidfile(path: &Path) -> Result<(), Error> {
 
 /// Read a PID from `path`. Returns `None` if the file is missing,
 /// empty, or malformed (so a stale-or-half-written pidfile doesn't
-/// crash the caller).
+/// crash the caller), and for 0, 1 and negatives, which kill(2) reads
+/// as a process group, init, or every signalable process.
 pub fn read_pidfile(path: &Path) -> Option<i32> {
     let bytes = std::fs::read(path).ok()?;
     let s = std::str::from_utf8(&bytes).ok()?;
-    s.trim().parse::<i32>().ok()
+    s.trim().parse::<i32>().ok().filter(|&p| p > 1)
 }
 
 /// Best-effort: read `<data-dir>/designer.pid`, send SIGUSR1 to
@@ -191,6 +192,17 @@ mod tests {
         let p = tmp.path().join("designer.pid");
         std::fs::write(&p, "not a pid").unwrap();
         assert!(read_pidfile(&p).is_none());
+    }
+
+    #[test]
+    fn read_pidfile_rejects_pids_kill_would_broadcast() {
+        let tmp = tempdir().unwrap();
+        let p = tmp.path().join("designer.pid");
+        for bad in ["0", "-1", "1", "-42", "", "12abc", "99999999999"] {
+            std::fs::write(&p, format!("{bad}\n")).unwrap();
+            assert!(read_pidfile(&p).is_none(), "{bad:?} must not parse as a pid");
+            assert!(!wake_designer(&p), "{bad:?} must not be signalled");
+        }
     }
 
     #[test]
