@@ -387,7 +387,10 @@ source sha-set does.
 ## Design journal schema
 
 SQLite, WAL mode, FK on. ULIDs everywhere so rows sort
-chronologically without join gymnastics.
+chronologically without join gymnastics. A journal migrated past the
+binary's `SCHEMA_VERSION` is refused at open (`SchemaTooNew`), so a
+rolled-back designer, designer-api or designer-mcp stops instead of
+writing against tables it does not know.
 
 Columns and tables added by later migrations carry an inline `(NNNN)`
 tag naming the migration that introduced them; everything untagged is

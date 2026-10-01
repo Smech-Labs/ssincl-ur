@@ -173,7 +173,7 @@ pub enum PromotionBlocked {
     JournalUnreadable { message: String },   // DB error; blocks, names the cause
 }
 pub enum Error { Sqlite, Json, GroupNotFound, RationaleRequired, InvalidDecision,
-    RejectedPermanent, NothingToDecide, InvalidLineSpec, InvalidAlias }
+    RejectedPermanent, NothingToDecide, InvalidLineSpec, InvalidAlias, SchemaTooNew }
 ```
 
 Not implemented: a typed write API for `cve_exposures` (cve-watcher writes
@@ -216,7 +216,9 @@ version may re-hit the same CVEs if they are not fixed, requiring a new verdict.
 ## Persistence
 
 `data/cve/journal.sqlite` -- SQLite WAL, schema versioned via the
-`schema_version` table, migrations embedded from `migrations/0001..0006`.
+`schema_version` table, migrations embedded from `migrations/0001..0006`. A journal whose `schema_version` is newer than the binary's
+`SCHEMA_VERSION` is refused at open (`SchemaTooNew`), so a rollback fails
+loudly instead of writing against unknown tables.
 
 ```sql
 CREATE TABLE cve_groups (

@@ -159,7 +159,8 @@ CREATE INDEX doc_rowids_source_key ON doc_rowids(source_key);
 Schema version is `SCHEMA_VERSION` in `schema.rs`, applied from
 `migrations/NNNN_*.sql` and recorded in `schema_version`. Current: **2**
 (v1 initial; v2 adds `doc_rowids`, backfilling it with one full scan of
-`documents` when an existing index is opened).
+`documents` when an existing index is opened). A writer opening an index
+newer than its `SCHEMA_VERSION` refuses it (`SchemaTooNew`).
 
 `package` and `text` are the searchable columns; `kind`, `repo`, and
 `namespace` are stored filters applied as ordinary SQL predicates
