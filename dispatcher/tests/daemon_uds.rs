@@ -216,3 +216,69 @@ fn subprocess_workers_without_a_config_path_are_refused() {
     let err = Daemon::from_config(cfg, None).expect_err("config_path is required");
     assert!(err.to_string().contains("config_path"), "{err}");
 }
+
+#[tokio::test]
+async fn graceful_shutdown_interrupts_running_jobs_and_unlinks_the_socket() {
+    use dispatcher::{
+        Job, JobFilter, JobId, JobKind, JobState, RegistryName, Run, RunId, RunSummary,
+        StageRepoName, Trigger,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let socket_path = tmp.path().join("api.sock");
+    let daemon = Daemon::from_config(sample_config(state_dir, socket_path.clone()), None).unwrap();
+    let store = daemon.app_state().store.clone();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let handle = tokio::spawn(daemon.run_until(async {
+        let _ = stopped.await;
+    }));
+    wait_for_socket(&socket_path, &handle).await;
+
+    store
+        .create_run(&Run {
+            id: RunId::from("R1"),
+            trigger: Trigger::Manual { operator: "tester".into() },
+            mode: BuildMode::Release,
+            kind: JobKind::Build,
+            registry: RegistryName::from("test"),
+            registry_sha: String::new(),
+            stage_repo: StageRepoName::from("test"),
+            started_at: "2026-09-30T00:00:00Z".into(),
+            finished_at: None,
+            summary: RunSummary { recipes_total: 1, recipes_ok: 0, recipes_fail: 0, recipes_skip: 0 },
+            recipe_path: None,
+        })
+        .unwrap();
+    store
+        .create_job(&Job {
+            id: JobId::from("J1"),
+            run_id: RunId::from("R1"),
+            recipe: "m4".into(),
+            kind: JobKind::Build,
+            state: JobState::Running,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+            version: String::new(),
+            release: 0,
+            check: None,
+        })
+        .unwrap();
+
+    stop.send(()).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), handle)
+        .await
+        .expect("daemon stops within 10s")
+        .expect("daemon task joins");
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!socket_path.exists(), "socket unlinked on graceful shutdown");
+    let running = store
+        .list_jobs(&JobFilter { state: Some(JobState::Running), ..Default::default() })
+        .unwrap();
+    assert!(running.is_empty(), "{running:?}");
+    assert_eq!(store.get_job(&JobId::from("J1")).unwrap().unwrap().state, JobState::Interrupted);
+}

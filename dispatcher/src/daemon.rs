@@ -281,6 +281,15 @@ impl Daemon {
     /// before bind; a live one is refused. The socket is unlinked on
     /// graceful shutdown.
     pub async fn run_async(self) -> Result<(), Error> {
+        self.run_until(shutdown_signal()).await
+    }
+
+    /// [`run_async`](Self::run_async) with the shutdown trigger supplied by
+    /// the caller instead of SIGINT/SIGTERM.
+    pub async fn run_until<F>(self, shutdown: F) -> Result<(), Error>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
         let socket_path = self.config.socket_path.clone();
         if let Some(parent) = socket_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::State {
@@ -446,7 +455,7 @@ impl Daemon {
             });
         }
         let serve_result = axum::serve(listener, router)
-            .with_graceful_shutdown(shutdown_signal())
+            .with_graceful_shutdown(shutdown)
             .await
             .map_err(|e| Error::State {
                 message: format!("serve: {e}"),
