@@ -2150,6 +2150,60 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         );
     }
 
+    fn tarball_of(files: &[(&str, &str)]) -> Vec<u8> {
+        let d = tempdir().unwrap();
+        let inner = d.path().join("ca-trust-2.0.0");
+        for (rel, body) in files {
+            let p = inner.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        let tb = d.path().join("a.tar.gz");
+        let st = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&tb)
+            .arg("-C")
+            .arg(d.path())
+            .arg("ca-trust-2.0.0")
+            .status()
+            .unwrap();
+        assert!(st.success());
+        std::fs::read(&tb).unwrap()
+    }
+
+    #[test]
+    fn rust_plan_work_dir_failure_is_a_write_error_and_keeps_last_seen() {
+        let dir = tempdir().unwrap();
+        let e = root_entry(dir.path());
+        std::fs::create_dir_all(&e.config.state_root).unwrap();
+        std::fs::write(e.config.state_root.join("work"), "not a dir").unwrap();
+        let fetcher = SeqFetcher::new(&[(200, &release("v2.0.0"))]);
+        let h = MockHandoff::new();
+        let err = submit_once_with(&e, &fetcher, &VecBytes(make_tarball(true)), &h, &mut |_| {})
+            .unwrap_err();
+        assert!(matches!(err, Error::Write { .. }), "{err:?}");
+        assert_eq!(h.plan_count(), 0);
+        assert_eq!(load(&e.config.state_root, "ca-trust").unwrap(), None);
+    }
+
+    #[test]
+    fn rust_plan_with_no_matching_workspace_member_errors_and_keeps_last_seen() {
+        let dir = tempdir().unwrap();
+        let e = root_entry(dir.path());
+        let bytes = VecBytes(tarball_of(&[
+            ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
+            ("Cargo.lock", "# lock\n"),
+            ("a/Cargo.toml", "[package]\nname = \"a\"\n"),
+            ("b/Cargo.toml", "[package]\nname = \"b\"\n"),
+        ]));
+        let fetcher = SeqFetcher::new(&[(200, &release("v2.0.0"))]);
+        let h = MockHandoff::new();
+        let err = submit_once_with(&e, &fetcher, &bytes, &h, &mut |_| {}).unwrap_err();
+        assert!(matches!(err, Error::Unpack { .. }), "{err:?}");
+        assert_eq!(h.plan_count(), 0);
+        assert_eq!(load(&e.config.state_root, "ca-trust").unwrap(), None);
+    }
+
     #[test]
     fn submit_once_skips_off_track_version_without_handoff_or_state() {
         let dir = tempdir().unwrap();
