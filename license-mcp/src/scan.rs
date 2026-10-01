@@ -140,17 +140,9 @@ pub struct LowConfidenceHit {
     pub score: f32,
 }
 
-/// A submission that fell through every detection tier. Carries
-/// a stable id (a ULID minted at unknown-creation time) so the
-/// agent can call `resolve_unknown` with it later. The `snippet`
-/// is the first ~500 bytes of the file's UTF-8 decoding (lossy
-/// at byte-512 boundary), or empty for files that aren't valid
-/// UTF-8.
-///
-/// In slice 5a unknowns are returned but NOT persisted to the
-/// journal -- the id is stable for the duration of the scan
-/// response only. Slice 5b lands a `scans` + `unknowns` table
-/// and stable-across-server-restart ids.
+/// A submission no tier booked: residue or a low-confidence hit. The
+/// `snippet` is its review evidence (the leading comment header); the
+/// id is a fresh ULID that persistence replaces with the row id.
 #[derive(Debug, Clone, Serialize)]
 pub struct Unknown {
     pub id: String,
@@ -230,19 +222,9 @@ pub struct ScanReport {
 /// silently consume megabytes of binary payload.
 pub const MAX_FILE_BYTES: usize = 1 << 20; // 1 MiB
 
-/// Maximum snippet length surfaced to the agent when a file
-/// becomes an Unknown. Bytes past this are clipped; UTF-8 chars
-/// straddling the boundary are truncated cleanly.
-// Backstop ceiling on a captured snippet. With comment-aware capture
-// (`header_snippet`) this is the cap for files that open with no comment
-// header (plain LICENSE / COPYING / data) or whose header runs longer
-// than this; commented source is trimmed to its header well under it.
-// 8 KiB, not 4: ltmain.sh-class files front-load that much
-// description boilerplate before the license block, and a snippet
-// cut mid-exception is unreviewable AND a wrong matcher (it claims
-// the WITH rider while carrying none of its text). Persistence
-// triage keeps only license-shaped unknowns, so the larger cap
-// stays cheap.
+/// Ceiling on an unknown's captured snippet, cut at a UTF-8 boundary.
+/// 8 KiB because ltmain.sh-class files front-load that much prose
+/// before the license, and a snippet cut mid-exception misbooks it.
 const UNKNOWN_SNIPPET_BYTES: usize = 8192;
 
 /// Decode a wire-form submissions array (`[{label, bytes_base64}]`)
@@ -884,14 +866,6 @@ fn low_confidence_unknown(sub: &Submission<'_>, suggested_spdx: String, score: f
     }
 }
 
-/// Capture the license-bearing head of a file. Decodes up to `cap`
-/// bytes of UTF-8 (the backstop ceiling), then -- when the text opens
-/// with a comment header -- trims to the end of that leading
-/// comment+blank block, stopping at the first line of real code so the
-/// snippet is the header alone, not the header plus trailing source.
-/// Files that do not open with a comment (plain LICENSE / COPYING, data
-/// files) keep the full capped head. A header that runs past the cap
-/// keeps the full capped head too.
 /// The review evidence for one file: its leading comment header, or
 /// for a prose document its whole capped head. In Markdown a `#` line
 /// is a heading, not a comment, and trimming at it left ATTRIBUTION.md
@@ -912,6 +886,11 @@ fn is_prose_document(label: &str) -> bool {
         .any(|ext| base.ends_with(ext))
 }
 
+/// Capture the license-bearing head of a file: up to `cap` bytes of
+/// UTF-8, trimmed to the leading comment+blank block when the text opens
+/// with one, so the snippet is the header without the code after it.
+/// A file with no opening comment, or a header past the cap, keeps the
+/// full capped head.
 fn header_snippet(bytes: &[u8], cap: usize) -> String {
     let text = first_utf8_snippet(bytes, cap);
     match header_block_end(&text) {
