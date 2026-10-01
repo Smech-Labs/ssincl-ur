@@ -1205,6 +1205,13 @@ fn round_blocking(
     stage1: &str,
     stage2: &str,
 ) -> Result<crate::round::RoundOutcome, Error> {
+    if stage1 == stage2 {
+        return Err(Error::ConfigInvalid {
+            message: format!(
+                "round: stage1 and stage2 are both {stage1}; a fixed point needs two repos"
+            ),
+        });
+    }
     let reg_cfg = registries
         .iter()
         .find(|r| r.name == registry_name)
@@ -2120,6 +2127,13 @@ mod tests {
         // Scoped to the scratch run, the failure IS recorded.
         let scratch = registry_guards(&rows, &["scratch".to_string()].into_iter().collect());
         assert!(scratch.failed.contains_key("kbd"));
+    }
+
+    #[test]
+    fn a_round_over_one_repo_on_both_legs_is_refused() {
+        let err = round_blocking(&[], &[], "x86_64", None, "native", "s1", "s1")
+            .expect_err("stage1 == stage2 must be refused");
+        assert!(matches!(err, Error::ConfigInvalid { .. }), "{err}");
     }
 
     #[test]
