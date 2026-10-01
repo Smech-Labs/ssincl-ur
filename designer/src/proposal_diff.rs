@@ -721,8 +721,8 @@ fn collect_pkg_metas(stage_root: &Path, name: &str, version: &str, release: u32)
 /// a rebuild churns those on nearly every file).
 fn build_package_contents_diff(sides: &BuildSides) -> PackageContentsDiff {
     let BuildSides { name, new_v, new_r, new_metas, baseline, base_metas } = sides;
-    let new_files = index_files(&new_metas);
-    let base_files = index_files(&base_metas);
+    let new_files = index_files(new_metas);
+    let base_files = index_files(base_metas);
 
     let new_subs: BTreeSet<&str> = new_metas.iter().map(|m| m.subpkg.as_str()).collect();
     let base_subs: BTreeSet<&str> = base_metas.iter().map(|m| m.subpkg.as_str()).collect();
