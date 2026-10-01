@@ -27,28 +27,17 @@ impl LayoutWriter {
         Self { topology_path }
     }
 
-    /// Atomically replace the topology file. Writes a sibling temp file and
-    /// renames it over the target, so a concurrent worker reads either the
-    /// whole old file or the whole new one -- never a partial write.
+    /// Atomically and durably replace the topology file, so a concurrent
+    /// worker reads either the whole old file or the whole new one.
     pub fn persist(&self, topology: &Topology) -> Result<(), Error> {
         let body = toml::to_string_pretty(topology).map_err(|e| Error::ConfigInvalid {
             message: format!("serialize topology: {e}"),
         })?;
 
-        let file_name = self
-            .topology_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "topology.toml".to_string());
-        let tmp = self
-            .topology_path
-            .with_file_name(format!(".{file_name}.tmp"));
-
-        std::fs::write(&tmp, body).map_err(|e| Error::State {
-            message: format!("write {}: {e}", tmp.display()),
-        })?;
-        std::fs::rename(&tmp, &self.topology_path).map_err(|e| Error::State {
-            message: format!("rename onto {}: {e}", self.topology_path.display()),
+        repo_layout::atomic_write(&self.topology_path, body.as_bytes()).map_err(|e| {
+            Error::State {
+                message: format!("write {}: {e}", self.topology_path.display()),
+            }
         })?;
         Ok(())
     }

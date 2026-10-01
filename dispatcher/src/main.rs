@@ -609,9 +609,11 @@ fn write_private(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Error> {
         .map_err(|e| Error::ConfigInvalid {
             message: format!("create {}: {e}", path.display()),
         })?;
-    f.write_all(bytes).map_err(|e| Error::ConfigInvalid {
-        message: format!("write {}: {e}", path.display()),
-    })
+    f.write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .map_err(|e| Error::ConfigInvalid {
+            message: format!("write {}: {e}", path.display()),
+        })
 }
 
 /// Write the hex public key derived from the seed at `seed_path`, replacing
@@ -627,12 +629,8 @@ fn write_derived_pubkey(seed_path: &Path, pub_path: &Path) -> Result<(), Error> 
         message: format!("{}: {e}", seed_path.display()),
     })?;
     let hex = pkg_sign::encode_pubkey(&sk.public_key());
-    let tmp = pub_path.with_extension("hex.tmp");
-    std::fs::write(&tmp, hex.as_bytes()).map_err(|e| Error::ConfigInvalid {
-        message: format!("write {}: {e}", tmp.display()),
-    })?;
-    std::fs::rename(&tmp, pub_path).map_err(|e| Error::ConfigInvalid {
-        message: format!("rename onto {}: {e}", pub_path.display()),
+    repo_layout::atomic_write(pub_path, hex.as_bytes()).map_err(|e| Error::ConfigInvalid {
+        message: format!("write {}: {e}", pub_path.display()),
     })?;
     println!("dispatch init: {} derived from {}", pub_path.display(), seed_path.display());
     Ok(())

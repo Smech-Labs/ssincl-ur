@@ -188,7 +188,7 @@ pub fn closure_fingerprint(closure: &[ClosureEntry]) -> String {
         h.update(l.as_bytes());
         h.update(b"\n");
     }
-    hex(&h.finalize())
+    hex::encode(h.finalize())
 }
 
 /// Writes composed artifacts into the image store.
@@ -320,7 +320,7 @@ impl ImagePublisher {
         write_atomic(&build_dir.join(MANIFEST_FILE), &body)?;
         write_atomic(
             &build_dir.join(SIGNATURE_FILE),
-            format!("{} {} {}\n", sig.algorithm, sig.key_id, hex(&sig.bytes)).as_bytes(),
+            format!("{} {} {}\n", sig.algorithm, sig.key_id, hex::encode(&sig.bytes)).as_bytes(),
         )?;
 
         swap_latest(&comp_dir, &req.build_id)?;
@@ -484,7 +484,7 @@ fn hash_one(build_dir: &Path, p: &Path) -> Result<ArtifactFile, Error> {
         })?;
     Ok(ArtifactFile {
         path: rel,
-        sha256: hex(&h.finalize()),
+        sha256: hex::encode(h.finalize()),
         size,
     })
 }
@@ -537,12 +537,8 @@ fn swap_latest(comp_dir: &Path, build_id: &str) -> Result<(), Error> {
 }
 
 fn write_atomic(path: &Path, body: &[u8]) -> Result<(), Error> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, body).map_err(|e| Error::Publish {
-        message: format!("write {}: {e}", tmp.display()),
-    })?;
-    std::fs::rename(&tmp, path).map_err(|e| Error::Publish {
-        message: format!("rename {} -> {}: {e}", tmp.display(), path.display()),
+    repo_layout::atomic_write(path, body).map_err(|e| Error::Publish {
+        message: format!("write {}: {e}", path.display()),
     })
 }
 
@@ -566,20 +562,32 @@ fn remove_any(p: &Path) -> Result<(), Error> {
     })
 }
 
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::compositions::Kind;
     use crate::signing_hot::HotSigningService;
+
+    #[test]
+    fn concurrent_index_writes_both_land_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INDEX_FILE);
+        let bodies = [vec![b'a'; 64 * 1024], vec![b'b'; 64 * 1024]];
+        std::thread::scope(|sc| {
+            for body in &bodies {
+                let path = &path;
+                sc.spawn(move || {
+                    for _ in 0..50 {
+                        write_atomic(path, body).expect("concurrent write");
+                    }
+                });
+            }
+        });
+        let got = std::fs::read(&path).unwrap();
+        assert!(bodies.contains(&got), "index must be one whole body");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert_eq!(leftovers.len(), 1, "no tmp file may be left behind");
+    }
 
     #[test]
     fn hash_one_streams_a_multi_mib_file_and_an_empty_one() {
