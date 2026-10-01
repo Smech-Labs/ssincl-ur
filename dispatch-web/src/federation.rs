@@ -188,7 +188,7 @@ fn unsynced_base(s: &StageRepo, cfg: &Topology) -> FederationBaseView {
         packages: 0,
         synced: false,
         consumers: derive_consumers(&s.name, cfg),
-        default_buildroot: cfg.scratch_buildroot_repo == s.name,
+        default_buildroot: is_scratch_floor(cfg, &s.name),
         root: s.root.clone(),
         blocked,
     }
@@ -212,6 +212,16 @@ fn derive_consumers(base_name: &str, cfg: &Topology) -> Vec<Consumer> {
         .collect()
 }
 
+/// Prefer the per-repo `scratch_floor` flag; fall back to the legacy scalar
+/// only when no repo carries the flag (a config predating the flag).
+fn is_scratch_floor(cfg: &Topology, name: &str) -> bool {
+    if cfg.stage_repos.iter().any(|s| s.scratch_floor) {
+        cfg.stage_repos.iter().any(|s| s.name == name && s.scratch_floor)
+    } else {
+        cfg.scratch_buildroot_repo == name
+    }
+}
+
 fn load_base(dir: &Path, cfg: &Topology) -> FederationBaseView {
     let name = dir
         .file_name()
@@ -223,13 +233,7 @@ fn load_base(dir: &Path, cfg: &Topology) -> FederationBaseView {
     let synced = meta.is_some();
     let m = meta.unwrap_or_default();
     let consumers = derive_consumers(&name, cfg);
-    // Prefer the per-repo `scratch_floor` flag; fall back to the legacy scalar
-    // only when no repo carries the flag (a config predating the flag).
-    let default_buildroot = if cfg.stage_repos.iter().any(|s| s.scratch_floor) {
-        cfg.stage_repos.iter().any(|s| s.name == name && s.scratch_floor)
-    } else {
-        cfg.scratch_buildroot_repo == name
-    };
+    let default_buildroot = is_scratch_floor(cfg, &name);
     let configured = cfg.stage_repos.iter().find(|s| s.name == name);
     // A view dir with no `.federation-meta` is a sync that never completed
     // (the marker is written last), not a healthy base.
@@ -389,6 +393,26 @@ mod tests {
         assert!(b.blocked.contains("trust anchor not installed"), "blocked = {}", b.blocked);
         // Still shows what floors on it -- that is the blast radius.
         assert_eq!(b.consumers.iter().map(|c| c.floored_by.as_str()).collect::<Vec<_>>(), ["Base"]);
+    }
+
+    #[test]
+    fn an_unsynced_base_honours_the_scratch_floor_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("topology.toml");
+        std::fs::write(
+            &cfg_path,
+            r#"
+            [[stage_repos]]
+            name = "Common"
+            url = "http://peer:8082/Common/"
+            scratch_floor = true
+            "#,
+        )
+        .unwrap();
+        let view = load_view(None, None, Some(&cfg_path));
+        assert_eq!(view.bases.len(), 1);
+        assert!(!view.bases[0].synced);
+        assert!(view.bases[0].default_buildroot);
     }
 
     /// With the anchor present the reason has to move on, or it would just be
