@@ -4051,6 +4051,80 @@ recipe_path = "/abs/rust-serde"
         );
     }
 
+    fn malware_gated_runner(tmp: &Path, source: &str) -> (Runner, PathBuf) {
+        let recipe = tmp.join("m4-recipe");
+        std::fs::create_dir_all(recipe.join("src")).unwrap();
+        std::fs::write(recipe.join("src/configure"), "#!/bin/sh\necho hi\n").unwrap();
+        std::fs::write(
+            recipe.join("recipe.toml"),
+            format!("[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\n\n[[source]]\n{source}\n"),
+        )
+        .unwrap();
+        let body = SPEC_WITH_PATH.replace("/abs/path/to/m4-recipe", &recipe.to_string_lossy());
+        let spec_path = write_spec(tmp, "stage1-core", &body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.join("d.sock");
+        let _ = stub(socket.clone(), vec![]);
+        let mut runner = make_runner(tmp, &spec, spec_path, &socket);
+        let malware = tmp.join("malware");
+        std::fs::create_dir_all(&malware).unwrap();
+        runner.config.malware_journal_dir = Some(malware.to_string_lossy().into_owned());
+        (runner, recipe)
+    }
+
+    #[test]
+    fn malware_gate_blocks_a_target_whose_scan_cannot_run() {
+        let tmp = tempdir().unwrap();
+        let (runner, _) =
+            malware_gated_runner(tmp.path(), "url = \"https://example.invalid/m4.tar.xz\"");
+        let target = m4_target(&runner);
+        let step = match runner.begin_target(&target).unwrap() {
+            BeginOutcome::Done(step) => step,
+            BeginOutcome::InFlight(_) => panic!("an unscanned recipe was dispatched"),
+        };
+        let Step::Failed { block_id, .. } = step else {
+            panic!("expected Step::Failed, got {step:?}");
+        };
+        let block = runner.journal.get_block(&block_id).unwrap().unwrap();
+        assert_eq!(block.kind, BlockKind::MalwareUnclear);
+        assert!(block.detail.contains("fail closed"), "{}", block.detail);
+        assert!(block.detail.contains("no sha256"), "{}", block.detail);
+    }
+
+    #[test]
+    fn malware_gate_records_one_scan_and_skips_a_covered_recipe() {
+        let tmp = tempdir().unwrap();
+        let (runner, recipe) = malware_gated_runner(tmp.path(), "path = \"src\"");
+        let target = m4_target(&runner);
+        let journal_dir = tmp.path().join("malware");
+        let sha_set =
+            crate::malware_scan::scan_subject_digest(&recipe.join("recipe.toml")).unwrap();
+        assert!(!crate::malware_scan::already_scanned(&journal_dir, "m4", &sha_set).unwrap());
+        runner.ensure_malware_scan(&target, &recipe).unwrap();
+        assert!(crate::malware_scan::already_scanned(&journal_dir, "m4", &sha_set).unwrap());
+        let db = journal_dir.join("journal.sqlite");
+        let count = |db: &Path| -> i64 {
+            rusqlite::Connection::open(db)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM malware_scans", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count(&db), 1);
+        runner.ensure_malware_scan(&target, &recipe).unwrap();
+        assert_eq!(count(&db), 1, "a covered recipe is not rescanned");
+    }
+
+    #[test]
+    fn malware_gate_passes_a_recipe_dir_without_recipe_toml() {
+        let tmp = tempdir().unwrap();
+        let (runner, _) = malware_gated_runner(tmp.path(), "path = \"src\"");
+        let target = m4_target(&runner);
+        let empty = tmp.path().join("no-recipe");
+        std::fs::create_dir_all(&empty).unwrap();
+        runner.ensure_malware_scan(&target, &empty).unwrap();
+        assert!(!tmp.path().join("malware/journal.sqlite").exists());
+    }
+
     #[test]
     fn failed_or_errored_build_of_an_abandoned_target_files_nothing() {
         let tmp = tempdir().unwrap();
