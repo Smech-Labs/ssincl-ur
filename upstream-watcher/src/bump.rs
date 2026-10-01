@@ -255,9 +255,9 @@ fn plan_inner(
     // `3530200`). A snippet error is a bump failure, not a silent skip.
     let (old_packed, new_packed) = match pack {
         Some(src) => {
-            let o = crate::lua::eval_transform(src, &doc.recipe.version)
+            let o = version_line::eval_transform(src, &doc.recipe.version)
                 .map_err(|e| bump_err(path, format!("version pack on {}: {e}", doc.recipe.version)))?;
-            let n = crate::lua::eval_transform(src, &new_version)
+            let n = version_line::eval_transform(src, &new_version)
                 .map_err(|e| bump_err(path, format!("version pack on {new_version}: {e}")))?;
             (Some(o), Some(n))
         }

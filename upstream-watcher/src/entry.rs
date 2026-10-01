@@ -2,7 +2,7 @@
 //! built from a watch-DB row by [`crate::reconcile::watch_entry`].
 
 use crate::config::WatchConfig;
-use crate::track::Track;
+use version_line::Track;
 
 /// One watched upstream: everything a single submit iteration needs.
 #[derive(Debug, Clone)]

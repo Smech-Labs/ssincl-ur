@@ -114,7 +114,7 @@ fn stream_sha256(
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hex::encode(hasher.finalize()))
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Download `url` through `source` into `dest`, returning the
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn hashes_bodies_larger_than_one_read_buffer() {
         let body = vec![0xabu8; 200 * 1024];
-        let expected = hex::encode(Sha256::digest(&body));
+        let expected = format!("{:x}", Sha256::digest(&body));
         let s = MemSource(body);
         assert_eq!(
             fetch_sha256("u", &s, DEFAULT_MAX_ARTIFACT_BYTES).unwrap(),

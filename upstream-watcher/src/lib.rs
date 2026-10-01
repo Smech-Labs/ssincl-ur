@@ -33,12 +33,10 @@ pub mod generate;
 mod github;
 pub mod handoff;
 mod index;
-mod lua;
 mod metacpan;
 pub mod reconcile;
 mod state;
 pub mod status;
-pub mod track;
 mod version;
 mod watch;
 
@@ -49,11 +47,11 @@ pub use state::{
     FileStore, LastSeenStore, TreeState, default_state_root, load as load_state, state_path,
     store as store_state,
 };
-pub use track::Track;
+pub use version_line::Track;
 /// Compile-check a per-recipe Lua snippet (track predicate, version
 /// pack/unpack) without running it, so the CLI rejects a bad one at
 /// assign time rather than on the next poll.
-pub use lua::validate as validate_lua;
+pub use version_line::validate as validate_lua;
 pub use version::NewVersion;
 /// Compile-check an index `pattern` (regex with one version capture).
 pub fn validate_index_pattern(pattern: &str, index_url: &str) -> Result<(), Error> {

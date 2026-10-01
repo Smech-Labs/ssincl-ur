@@ -4427,7 +4427,6 @@ name = "upstream-watcher"
 version = "0.0.0"
 dependencies = [
  "deploy-env",
- "hex",
  "mcp-stdio",
  "regex",
  "repo-layout",

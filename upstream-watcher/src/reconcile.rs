@@ -29,7 +29,7 @@ use crate::config::{SourceKind, WatchConfig};
 use crate::db::{Db, RowSource, UpstreamRow, WatchState};
 use crate::error::Error;
 use crate::generate::{GenKind, infer};
-use crate::track::Track;
+use version_line::Track;
 use crate::entry::WatchEntry;
 
 const RETIRE_REASON: &str = "auto-retired: recipe not in any registry";
@@ -597,7 +597,7 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
     };
     let pack = match &row.pack {
         Some(p) => {
-            crate::lua::validate(p).map_err(|e| bad(format!("version pack: {e}")))?;
+            version_line::validate(p).map_err(|e| bad(format!("version pack: {e}")))?;
             Some(p.clone())
         }
         None => None,

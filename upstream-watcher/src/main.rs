@@ -441,13 +441,7 @@ fn poll(opts: &PollOpts) -> Result<(), Failure> {
             );
             println!("          url {}", p.new_url);
             if let Some(ev) = assess_bump(&config, &p.old_version, &p.new_version) {
-                println!(
-                    "flag:     {} -- crosses series {} -> {}; suggested track {}",
-                    ev.anomaly.as_str(),
-                    ev.current_series,
-                    ev.observed_series,
-                    ev.suggested_track.as_deref().unwrap_or("(decide)")
-                );
+                println!("flag:     {}", ev.summary_line());
                 let map: Vec<String> = ev
                     .series_summary
                     .iter()
@@ -532,15 +526,7 @@ fn report_outcome(outcome: Outcome) {
             );
             println!("          candidate {}", receipt.candidate_dir);
             if let Some(ev) = flag {
-                println!(
-                    "flag:     {} -- {} -> {} crosses series {} -> {}; suggested track {}",
-                    ev.anomaly.as_str(),
-                    ev.current,
-                    ev.observed,
-                    ev.current_series,
-                    ev.observed_series,
-                    ev.suggested_track.as_deref().unwrap_or("(decide)")
-                );
+                println!("flag:     {}", ev.summary_line());
             }
             println!("state:    last_seen advanced to {observed}");
         }

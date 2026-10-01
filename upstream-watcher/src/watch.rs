@@ -1268,7 +1268,7 @@ fn poll_once_unpacked(
     )?;
     if let (Some(snippet), Some(v)) = (unpack, observed.as_mut()) {
         if is_packed(&v.raw) {
-            v.raw = crate::lua::eval_transform(snippet, &v.raw).map_err(|message| Error::Track {
+            v.raw = version_line::eval_transform(snippet, &v.raw).map_err(|message| Error::Track {
                 message: format!("version unpack {snippet:?} on {}: {message}", v.raw),
             })?;
         }
@@ -2581,7 +2581,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     fn a_configured_track_does_not_license_a_downgrade() {
         let dir = tempdir().unwrap();
         let mut e = entry(dir.path());
-        e.track = Some(crate::track::Track::parse("return v.major == 1").unwrap());
+        e.track = Some(version_line::Track::parse("return v.major == 1").unwrap());
         let fetcher = SeqFetcher::new(&[(200, &release("v1.2.1"))]);
         let h = MockHandoff::new();
         let outcome =

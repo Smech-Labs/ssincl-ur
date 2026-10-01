@@ -12,7 +12,6 @@ description = "Polls upstream release feeds (release-monitoring.org, GitHub/GitL
 [dependencies]
 version-stamp = { path = "../version-stamp" }
 deploy-env = { path = "../deploy-env" }
-hex = { workspace = true }
 mcp-stdio = { path = "../mcp-stdio" }
 # Shared version primitive: tag normalization, and the Lua v-table
 # substrate (track predicate, pack/unpack transform) -- run in the

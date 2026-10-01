@@ -126,11 +126,11 @@ pub fn import_curation(db: &Db, text: &str, path: &Path) -> Result<ImportReport,
         };
         for (field, src) in [("pack", &e.pack), ("unpack", &e.unpack)] {
             if let Some(s) = src {
-                crate::lua::validate(s).map_err(|m| bad(field, m))?;
+                version_line::validate(s).map_err(|m| bad(field, m))?;
             }
         }
         if let Some(t) = &e.track {
-            crate::track::Track::parse(t).map_err(|m| bad("track", m))?;
+            version_line::Track::parse(t).map_err(|m| bad("track", m))?;
         }
         if let (Some(url), Some(p)) = (&e.index, &e.pattern) {
             crate::index::compile(p, url).map_err(|m| bad("pattern", m.to_string()))?;
