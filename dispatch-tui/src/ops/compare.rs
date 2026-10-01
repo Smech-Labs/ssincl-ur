@@ -726,7 +726,7 @@ fn boundary(
             (Some(_), None) => drift.push(Drift::Absent(k.clone())),
             (None, Some(_)) => drift.push(Drift::Added(k.clone())),
             (Some(a), Some(b)) => {
-                if a.content.matches(&b.content) {
+                if a.content == b.content {
                     matched += 1;
                 } else {
                     drift.push(Drift::Content {
