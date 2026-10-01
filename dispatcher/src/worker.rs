@@ -64,3 +64,19 @@ impl WorkerHarness for NoopWorkerHarness {
         Ok(false)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_noop_harness_echoes_the_job_and_always_exits_ok() {
+        let h = NoopWorkerHarness;
+        let id = JobId::from("j-1");
+        let handle = h.spawn(&id).unwrap();
+        assert_eq!(handle.job_id, id);
+        assert_eq!(handle.pid, 0);
+        assert!(!h.cancel(&id).unwrap());
+        assert_eq!(h.wait(handle).unwrap(), WorkerExit::Ok);
+    }
+}

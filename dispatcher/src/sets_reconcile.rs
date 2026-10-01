@@ -308,4 +308,58 @@ mod tests {
         assert_eq!(stats, SetsReconcileStats { skipped: 1, ..Default::default() });
         assert!(pubr.sets_calls.lock().unwrap().is_empty());
     }
+
+    struct FixedPublisher(fn() -> Result<bool, Error>);
+
+    impl StageRepoPublisher for FixedPublisher {
+        fn publish_layer(
+            &self,
+            _stage_repo: &StageRepoName,
+            _items: &[PublishItem],
+            _run_id: &RunId,
+        ) -> Result<PublishOutcome, Error> {
+            unreachable!("sets reconcile never publishes a layer")
+        }
+        fn publish_sets(&self, _: &StageRepoName, _: &pkg_set::SetsJson) -> Result<bool, Error> {
+            (self.0)()
+        }
+        fn write_run_record(&self, _: &StageRepoName, _: &RunRecord) -> Result<(), Error> {
+            unreachable!("sets reconcile writes no run record")
+        }
+    }
+
+    fn one_set_config(tmp: &Path, set_body: &str) -> Config {
+        let dir = write_registry(tmp, "common", &["gcc"], &[("dev.toml", set_body)]);
+        let repo_root = tmp.join("repo/Common");
+        std::fs::create_dir_all(&repo_root).unwrap();
+        config(
+            vec![reg_cfg("common", dir)],
+            vec![stage_cfg("Common", repo_root, Some("common"), true)],
+        )
+    }
+
+    const DEV_SET: &str = "[set]\nname = \"dev\"\nmembers = [\"gcc\"]\n";
+
+    #[test]
+    fn reconcile_counts_a_failed_publish_as_errored_and_a_noop_as_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = one_set_config(tmp.path(), DEV_SET);
+        let failing = FixedPublisher(|| {
+            Err(Error::Publish {
+                message: "disk full".into(),
+            })
+        });
+        assert_eq!(reconcile_all(&cfg, &failing), SetsReconcileStats { errored: 1, ..Default::default() });
+        let noop = FixedPublisher(|| Ok(false));
+        assert_eq!(reconcile_all(&cfg, &noop), SetsReconcileStats { unchanged: 1, ..Default::default() });
+    }
+
+    #[test]
+    fn reconcile_counts_an_unloadable_sets_file_as_errored_without_publishing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = one_set_config(tmp.path(), "[set\n");
+        let pubr = FakePublisher::default();
+        assert_eq!(reconcile_all(&cfg, &pubr), SetsReconcileStats { errored: 1, ..Default::default() });
+        assert!(pubr.sets_calls.lock().unwrap().is_empty());
+    }
 }
