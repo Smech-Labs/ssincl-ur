@@ -148,14 +148,19 @@ pub fn reap_closure(dirs: &DataDirs, journal: &Journal, name: &str) -> Result<Re
     let mut bytes_freed = 0u64;
     let mut candidate_dirs_removed = 0usize;
     let mut logs_removed = 0usize;
+    let mut failed = Vec::new();
     for t in &targets {
         for a in journal.list_attempts_for_target(&t.id)? {
-            if remove_under(&dirs.candidates, &a.recipe_path, &mut bytes_freed) {
-                candidate_dirs_removed += 1;
+            match remove_under(&dirs.candidates, &a.recipe_path, &mut bytes_freed) {
+                Ok(true) => candidate_dirs_removed += 1,
+                Ok(false) => {}
+                Err(e) => failed.push(format!("{}: {e}", a.recipe_path)),
             }
             if let Some(log) = a.log_path.as_deref() {
-                if remove_under(&dirs.logs, log, &mut bytes_freed) {
-                    logs_removed += 1;
+                match remove_under(&dirs.logs, log, &mut bytes_freed) {
+                    Ok(true) => logs_removed += 1,
+                    Ok(false) => {}
+                    Err(e) => failed.push(format!("{log}: {e}")),
                 }
             }
         }
@@ -164,9 +169,24 @@ pub fn reap_closure(dirs: &DataDirs, journal: &Journal, name: &str) -> Result<Re
 
     let store = dirs.closure_store(&closure.name);
     if store.is_dir() {
-        bytes_freed += path_size(&store);
-        let _ = std::fs::remove_dir_all(&store);
+        let size = path_size(&store);
+        match std::fs::remove_dir_all(&store) {
+            Ok(()) => bytes_freed += size,
+            Err(e) => failed.push(format!("{}: {e}", store.display())),
+        }
         prune_empty_dir(&dirs.closures.join(&closure.name));
+    }
+
+    if !failed.is_empty() {
+        return Err(Error::ConfigInvalid {
+            field: "reap",
+            reason: format!(
+                "closure {name:?} is not marked reaped, so a retry continues: {} path(s) \
+                 could not be removed: {}",
+                failed.len(),
+                failed.join("; ")
+            ),
+        });
     }
 
     journal.mark_closure_reaped(name)?;
@@ -497,25 +517,26 @@ fn measure_attempt(dirs: &DataDirs, recipe_path: &str, log_path: Option<&str>) -
     bytes
 }
 
-fn remove_under(root: &Path, path: &str, freed: &mut u64) -> bool {
+/// Remove `path` when it lies under `root`, adding its size to `freed`
+/// once it is gone. `Ok(false)` when there was nothing to remove.
+fn remove_under(root: &Path, path: &str, freed: &mut u64) -> std::io::Result<bool> {
     if !is_under(root, path) {
-        return false;
+        return Ok(false);
     }
     let p = Path::new(path);
     let meta = match std::fs::symlink_metadata(p) {
         Ok(m) => m,
-        Err(_) => return false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
     };
     let size = path_size(p);
-    let removed = if meta.is_dir() {
-        std::fs::remove_dir_all(p).is_ok()
+    if meta.is_dir() {
+        std::fs::remove_dir_all(p)?;
     } else {
-        std::fs::remove_file(p).is_ok()
-    };
-    if removed {
-        *freed += size;
+        std::fs::remove_file(p)?;
     }
-    removed
+    *freed += size;
+    Ok(true)
 }
 
 /// Whether `path` is lexically contained in `root`. Both are compared
@@ -656,6 +677,33 @@ mod tests {
 
         let c = fx.journal.closure_by_name("stage1").unwrap().unwrap();
         assert!(c.reaped_at.is_some());
+    }
+
+    #[test]
+    fn reap_that_cannot_remove_a_path_is_not_stamped_and_retries() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = fixture();
+        seed_with_artifacts(&fx, "stage1", 100);
+        terminal(&fx, "stage1");
+        let cand = fx.dirs.candidates.join("stage1/01ATTEMPT");
+        fs::set_permissions(&cand, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(cand.join("probe"), b"").is_ok() {
+            fs::set_permissions(&cand, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        let err = reap_closure(&fx.dirs, &fx.journal, "stage1").unwrap_err();
+        assert!(err.to_string().contains("not marked reaped"), "{err}");
+        assert!(err.to_string().contains("01ATTEMPT"), "{err}");
+        let c = fx.journal.closure_by_name("stage1").unwrap().unwrap();
+        assert!(c.reaped_at.is_none());
+        assert!(!fx.dirs.logs.join("stage1.log").exists(), "removable paths still go");
+
+        fs::set_permissions(&cand, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = reap_closure(&fx.dirs, &fx.journal, "stage1").unwrap();
+        assert!(!out.already_reaped);
+        assert_eq!(out.candidate_dirs_removed, 1);
+        assert_eq!(out.bytes_freed, 100);
     }
 
     #[test]
