@@ -3,45 +3,17 @@
 //! Invoked by the [`worker`] subcommand for each per-recipe job a
 //! [`SubprocessWorkerHarness`] spawns.
 //!
-//! Status: incremental cross-component build-out. Today's pipeline:
-//!
-//! 1. Read config + state (SqliteStateStore); look up the job, run,
-//!    registry, stage repo, recipe.
-//! 2. Build a **real** [`pkg_format::Manifest`] from the recipe
-//!    metadata plus a synthesised payload. The payload is still a
-//!    deterministic byte-string ("ur-demo-build:<name>/<ver>");
-//!    the manifest is the real wire format.
-//! 3. Sign the manifest via [`pkg_sign::sign`] using the stage
-//!    repo's `signing_key_seed_hex`. The signature is embedded
-//!    in `manifest.signature.value`; the manifest is serialised
-//!    to canonical bytes via [`pkg_format::canonical_bytes`].
-//! 4. Hand `(canonical_manifest_bytes, payload_path, artifact_ref)`
-//!    to [`FilesystemPublisher`]; publish_layer streams the payload
-//!    file into data/<sha>, writes pkgs/<...>/pkg-meta + rolls TUF
-//!    forward.
-//!
-//! With `worker_run_pipeline = true`, the worker invokes
-//! [`autobuilder_core::pipeline::run`] with the
-//! [`default_probes`] set (the canonical probe set from
-//! `autobuilder_probes`). The pipeline runs the whole fetch +
-//! unpack + patches + dispatch + build + classify + license +
-//! manifest emit + signing chain internally; the runner converts
-//! each emitted (manifest, payload) pair into a `PublishItem` and
-//! hands them to the [`FilesystemPublisher`]. If no probe
-//! applies, the worker falls back to the synthesise path
-//! documented above.
-//!
-//! When the first pipeline run produces non-empty manifests, the
-//! worker runs a second pipeline pass in a fresh work_root and
-//! requires byte-for-byte equality of canonical manifests +
-//! payload bytes. Any divergence surfaces as
-//! [`Error::ReproGate`]; the gate runs before publish so a
-//! non-reproducible build never reaches the stage repo.
+//! With `worker_run_pipeline = true` (the default) the worker runs
+//! [`autobuilder_core::pipeline::run`] with the [`default_probes`] set,
+//! repeats the build in a fresh work_root as the reproducibility gate
+//! ([`Error::ReproGate`] before publish), signs, and hands each emitted
+//! (manifest, payload) pair to the [`FilesystemPublisher`]. A build that
+//! emits no artefacts is an error. `worker_run_pipeline = false` publishes
+//! a synthesised demo payload instead and exists for tests.
 //!
 //! [`worker`]: crate::main
 //! [`SubprocessWorkerHarness`]: crate::worker_subprocess::SubprocessWorkerHarness
 //! [`FilesystemPublisher`]: crate::publisher_fs::FilesystemPublisher
-//! [`SigningService`]: crate::signing::SigningService
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

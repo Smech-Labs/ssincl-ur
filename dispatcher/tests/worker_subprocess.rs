@@ -1,7 +1,6 @@
-//! Integration tests for [`SubprocessWorkerHarness`]. Tests use
+//! Integration tests for [`SubprocessWorkerHarness`]. Most tests use
 //! `/bin/true`, `/bin/false`, and `/bin/sleep` so the supervision
-//! path is exercised without depending on the runner's own `worker`
-//! subcommand body (which is a v0 stub).
+//! path is exercised without running a real build.
 
 #![cfg(unix)]
 

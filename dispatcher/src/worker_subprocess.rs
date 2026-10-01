@@ -12,19 +12,6 @@
 //! the entire build, blocking cancel and the next spawn. The poll
 //! loop holds the lock only for the duration of `try_wait`, sleeping
 //! between polls so cancel can preempt at any moment.
-//!
-//! What this chunk DOES NOT do:
-//!
-//! - The build pipeline inside the worker subprocess. The
-//!   `worker` subcommand body in `main.rs` is a v0 stub that
-//!   parses `--job <id>`, logs, and exits 0. Real sources fetch,
-//!   sandbox setup, autobuilder-core invocation, reproducibility
-//!   gate, and SigningService + FilesystemPublisher integration
-//!   are a follow-up chunk.
-//! - Daemon wiring. The Daemon still constructs `NoopWorkerHarness`
-//!   by default; swapping to `SubprocessWorkerHarness` is a
-//!   config-driven decision that lands alongside the real worker
-//!   pipeline.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
