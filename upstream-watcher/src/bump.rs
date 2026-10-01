@@ -76,13 +76,6 @@ pub struct BumpPlan {
     pub source_ordinal: usize,
 }
 
-/// Analyse `recipe_text` against an observed upstream tag
-/// (`observed_raw`, as reported -- the dotted version is extracted
-/// via [`TagTemplate`]: `v1.2.3`, `openssl-4.0.0`, `R_2_8_1`,
-/// `libnl3_12_0` all normalize). Returns `Ok(None)` when the recipe
-/// is already at that version: polling twice for the same version
-/// must not produce two bumps. `path` is error context only;
-/// nothing is read or written.
 /// The primary source url, if the recipe has one. `Ok(None)` for a
 /// source-less recipe (synthetic packages) -- the seeding generator
 /// uses this to classify a recipe as unwatchable rather than failing.
@@ -160,6 +153,13 @@ pub(crate) fn primary_filename_and_version(
     Ok((filename, doc.recipe.version))
 }
 
+/// Analyse `recipe_text` against an observed upstream tag
+/// (`observed_raw`, as reported -- the dotted version is extracted
+/// via [`TagTemplate`]: `v1.2.3`, `openssl-4.0.0`, `R_2_8_1`,
+/// `libnl3_12_0` all normalize). Returns `Ok(None)` when the recipe
+/// is already at that version: polling twice for the same version
+/// must not produce two bumps. `path` is error context only;
+/// nothing is read or written.
 pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option<BumpPlan>, Error> {
     plan_inner(recipe_text, path, observed_raw, None)
 }

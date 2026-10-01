@@ -581,8 +581,6 @@ impl Db {
         Ok(n > 0)
     }
 
-    /// Clear the manual regenerate flag once the request has been
-    /// honored (or found moot).
     /// Drop a candidate fork point whose target has left review, so the
     /// row stops taking the regenerate branch and goes back to polling.
     pub fn clear_candidate_base(&self, name: &str) -> Result<(), Error> {
@@ -593,6 +591,8 @@ impl Db {
         Ok(())
     }
 
+    /// Clear the manual regenerate flag once the request has been
+    /// honored (or found moot).
     pub fn clear_regenerate_requested(&self, name: &str) -> Result<(), Error> {
         self.conn.execute(
             "UPDATE upstreams SET regenerate_requested = 0 WHERE name = ?1",
