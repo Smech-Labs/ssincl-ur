@@ -817,7 +817,27 @@ fn query_param(path: &str, key: &str) -> Option<String> {
     let q = path.split_once('?')?.1;
     q.split('&')
         .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
-        .map(|v| v.replace('+', " "))
+        .map(|v| percent_decode(&v.replace('+', " ")))
+}
+
+/// Decode `%XX` escapes; a malformed escape, or a result that is not UTF-8, stays literal.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 fn req_str(body: &Value, key: &str) -> Result<String, HttpResponse> {
@@ -4755,6 +4775,15 @@ mod tests {
         assert_eq!(query_param("/x?state=needs+review", "state").as_deref(), Some("needs review"));
         assert_eq!(query_param("/x", "a"), None);
         assert_eq!(query_param("/x?a=1", "b"), None);
+    }
+
+    #[test]
+    fn query_param_percent_decodes() {
+        assert_eq!(query_param("/x?closure=foo%2Dbar", "closure").as_deref(), Some("foo-bar"));
+        assert_eq!(query_param("/x?path=src%2Fa%20b.c", "path").as_deref(), Some("src/a b.c"));
+        assert_eq!(query_param("/x?p=a%2Bb", "p").as_deref(), Some("a+b"));
+        assert_eq!(query_param("/x?p=%zz%4", "p").as_deref(), Some("%zz%4"));
+        assert_eq!(query_param("/x?p=%ff", "p").as_deref(), Some("%ff"));
     }
 
     const READ_COLLECTIONS: &[&str] = &[
