@@ -388,32 +388,9 @@ pub(crate) fn closure_stage_roots(
     scratch_stage_repo_root: Option<&Path>,
     topology: Option<&TopologyView>,
 ) -> Vec<PathBuf> {
-    // Floor-chain-primary: when the dispatcher topology is reachable, resolve
-    // the overlay stack from the target repo's transitive floor chain -- the
-    // same dependency substrate the build resolves against, so the gate checks
-    // exactly what the build sees (the dispatcher overlay is floor-chain-always
-    // too). The target's own stage root first, then the chain.
-    //
-    // The target repo name comes from the topology's repo-side `realizes` /
-    // `primary` binding, which is authoritative. Designer's own declared
-    // `stage_repo` is the offline mirror, and the scratch root's directory
-    // name the last resort. Asking the config first was the bug: a deployment
-    // with no `[[registries]]` block yielded no target, hence no roots, hence
-    // an empty overlay stack -- and `roots.iter().any(..)` over an empty stack
-    // is false, so every promoted member read as never-landed and shadowed
-    // base forever.
+    // The topology's repo binding is authoritative; config and the scratch root's name are fallbacks.
     let target = closure_target_repo(set, closure_registry, scratch_stage_repo_root, topology);
-    // The target repo's own stage root, plus its transitive floor chain from the
-    // dispatcher topology. When the topology is unavailable (the layout API was
-    // unreachable) or the target is floorless, only the target's own stage root
-    // -- the consume-graph offline fallback was retired with the registry
-    // consume graph, so the gate now depends on the topology fetch.
-    //
-    // The global `scratch_stage_repo_root` names only the *default* registry's
-    // repo, so it is the own-root fallback, not the answer: a common-registry
-    // proposal must read /data/repo/Common, and taking the global root would
-    // read Base's contents twice (once as "own", once from the floor chain) and
-    // never consult Common at all.
+    // Not the global scratch root: it names only the default registry's repo.
     let own = topology
         .zip(target.as_deref())
         .and_then(|(view, name)| view.repos.iter().find(|r| r.name == name))
@@ -547,45 +524,13 @@ impl ApproveContext {
     }
 }
 
-/// Amortizes the stage-repo walk across a run of [`preview_proposal_gates`]
-/// calls.
-///
-/// The rustlib stranding gate and the soname-abi gate each read every package
-/// directory in every stage root, and those walks are the same for every
-/// candidate resolving to the same overlay stack -- only the filtering
-/// differs. Previewing a 56-member closure without the rustlib half did the
-/// walk 56 times and took 18 seconds; the soname half was the same shape and
-/// cost a 34-member closure 40 seconds. With both cached, one walk each.
-///
-/// Keyed on the stage roots themselves rather than the registry name, so a
-/// multi-registry instance whose closures resolve to different overlay stacks
-/// gets one entry per stack and never crosses them.
-///
-/// Long-lived: the review surface re-fetches the preview on the designer
-/// overview, the closure page, and every target page an operator clicks into,
-/// and a request-scoped cache made every one of those re-walk the tree. Held
-/// across requests, an entry survives only while [`stack_stamp`] says its
-/// repos have not moved -- see [`Self::revalidate`], which the sweep calls
-/// once before it starts.
-///
-/// The accept path reads it too, on the same terms. A promotion is the
-/// decision this cache exists to *predict*, so predicting it off a stale
-/// snapshot would be the one unsafe use -- but [`stack_stamp`] is what makes
-/// an entry survive at all, and it is the stage repos' own commit point. An
-/// entry that outlives a publish does not exist to be read. Approving writes
-/// the canonical recipe tree and the journal; it does not roll stage-repo TUF
-/// metadata, so consecutive approves share one walk instead of paying ~20s and
-/// a gigabyte of reads each -- the review surface's own `proposal-gates`
-/// request has usually built the entry already.
+/// Amortizes the stage-repo walk across [`preview_proposal_gates`] calls and approves.
+/// Keyed on the stage roots, and an entry lives only while [`stack_stamp`] says its repos
+/// have not moved, so even the accept path never reads a snapshot a publish outdated.
 #[derive(Default)]
 pub struct GatePreviewCache {
     stacks: Vec<CachedStack>,
-    /// The `Accepted` members' store index, per closure, for the length of one
-    /// sweep. Unlike `stacks` this is NOT kept across requests and has no
-    /// stamp: it is derived from journal rows a decision can change, and the
-    /// journal lock is what makes it coherent -- a sweep holds it for its
-    /// whole run. [`Self::revalidate`] clears it, which is why that is called
-    /// once at the head of a sweep rather than per candidate.
+    /// Per-sweep only: derived from journal rows; [`Self::revalidate`] clears it.
     accepted: std::collections::HashMap<crate::id::ClosureId, AcceptedSiblings>,
 }
 
@@ -914,24 +859,11 @@ pub fn decide_proposal(
 ) -> Result<ProposalOutcome, DecisionError> {
     match verb {
         ProposalVerb::Approve => {
-            // The only safe approve is the full promote ceremony
-            // (canonical-tree copy + registry append + journal decide
-            // + target advance); a bare decide_proposal(Approved)
-            // would drift from the canonical tree. Refuse when no
-            // canonical root is configured -- same contract as the TUI.
+            // Only the full promote ceremony may approve; a bare decide would drift from canonical.
             let resolved = approve_context(ctx, id)?;
-            // One walk, and only when the stage repos have moved since the
-            // last one: the three gates below read three indexes off the same
-            // walk, and that walk is ~20s and a gigabyte of pkg-meta on a real
-            // Common. `revalidate` is what keeps it honest -- see
-            // GatePreviewCache.
+            // The stage walk is ~20s on a real Common; revalidate keeps the shared one honest.
             cache.revalidate();
-            // One candidate, but two gates asking the same question of the
-            // same accepted members -- and under staged promotion that set
-            // grows with every approve, so by the end of a review run it is
-            // the closure. `revalidate` above just cleared the memo, and the
-            // journal lock is held for this whole decision, so what is built
-            // here is exactly as fresh as the read it replaces.
+            // Two gates read the accepted members; the journal lock keeps this one read fresh.
             let siblings = accepted_siblings_key(ctx, id)?;
             let inputs = cache.gate_inputs(
                 &resolved.stage_roots,
@@ -980,12 +912,7 @@ pub fn decide_proposal(
                 ProposalState::Withdrawn
             };
             let proposal = ctx.journal.decide_proposal(id, state, actor, note)?;
-            // Dropping the option is the substantive half. Without
-            // this the proposal row changes and nothing else does: the
-            // closure keeps naming the withdrawn N-V-R in its pin map,
-            // and later members build, gate, and stage against a
-            // provider that no longer has a valid source. See
-            // docs/design/closure-resolution.md.
+            // Without this the closure keeps pinning the withdrawn N-V-R.
             let cascade = drop_option_for_target(
                 ctx.journal,
                 ctx.data_dirs,
@@ -1005,38 +932,9 @@ pub fn decide_proposal(
     }
 }
 
-/// Retract a no-longer-vouched-for build from the closure overlay and
-/// cascade to whoever already consumed it.
-///
-/// Runs after a withdrawal, the decision that parks a target in
-/// `proposed` with nothing standing behind its build. A rejection does
-/// not reach here in practice: `Journal::decide_proposal` returns a
-/// rejected target to `pending` in the same transaction, so it is
-/// heading for a rebuild whose next pass overwrites the pin -- the
-/// same self-healing window a supersede gets. The state check below is
-/// what draws that line.
-///
-/// `reconcile_store` drops the pin and evicts the copy; the cascade
-/// then reopens `Proposed` dependents, reverts `Accepted` ones, and
-/// surfaces `Promoted` ones for a human.
-///
-/// Every surface that withdraws must call this: the durable write is
-/// the journal verb, but the correctness half is here, so a caller
-/// that reaches `Journal::decide_proposal` directly leaves the pin
-/// standing. The HTTP API and the MCP tool come through
-/// [`decide_proposal`]; the TUI review loop calls this itself.
-///
-/// Returns what the cascade did, for the caller to report; `None` when
-/// nothing was dropped.
-///
-/// Wholly best-effort, and it never fails the caller. The withdrawal
-/// itself has already committed by the time this runs, and a withdrawal
-/// cannot be re-driven -- a second attempt fails with "already decided"
-/// -- so surfacing a mid-cascade error as the operator's error would
-/// leave a half-applied drop with no way to finish it. Both halves are
-/// level-triggered instead: `overlay_contribution` recomputes the pin
-/// from journal state on every write, and the next reconcile or
-/// abandonment re-runs the cascade. Failures are logged, not raised.
+/// Retract a withdrawn build from the closure overlay and cascade to its consumers. Every
+/// withdraw surface must call this. Best-effort and never fails the caller: the withdrawal has
+/// committed and cannot be re-driven, and both halves are level-triggered, so errors are logged.
 pub(crate) fn drop_option_for_target(
     journal: &Journal,
     data_dirs: Option<&DataDirs>,
