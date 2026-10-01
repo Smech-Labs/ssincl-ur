@@ -2534,6 +2534,153 @@ mod tests {
         serde_json::from_slice(&bytes).unwrap()
     }
 
+    const CURATE_SEED: &str = "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
+    const CURATE_PUB: &str = "7974986891bf636304abb85b1b9a88c080bc470b1233f97d50ddc23a5371364c";
+
+    fn watch_db(root: &Path) -> PathBuf {
+        let p = root.join("state/upstream-watcher/upstreams.db");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&p).unwrap();
+        for sql in [
+            include_str!("../../upstream-watcher/migrations/0001_initial.sql"),
+            include_str!("../../upstream-watcher/migrations/0002_events.sql"),
+            include_str!("../../upstream-watcher/migrations/0003_regeneration.sql"),
+            include_str!("../../upstream-watcher/migrations/0004_base_release.sql"),
+            include_str!("../../upstream-watcher/migrations/0008_last_success.sql"),
+        ] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO upstreams (name, state, backend, backend_param, recipe_dir, added_at) \
+             VALUES ('zlib', 'watched', 'github', 'madler/zlib', '/r/zlib', 'now')",
+            [],
+        )
+        .unwrap();
+        p
+    }
+
+    fn curation(root: Option<&Path>, verifier: bool) -> LocalUpstreams {
+        LocalUpstreams {
+            data_dir: root.map(|r| Arc::new(r.to_path_buf())),
+            verifier: verifier.then(|| {
+                Arc::new(dispatch_token::verify::PasetoVerifier::from_hex_key(CURATE_PUB).unwrap())
+            }),
+        }
+    }
+
+    fn bearer(role: Role) -> HeaderMap {
+        let t = dispatch_token::mint_token(CURATE_SEED, role, "tester", 600).unwrap();
+        auth_header(&format!("Bearer {t}"))
+    }
+
+    fn auth_header(v: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::AUTHORIZATION, HeaderValue::from_str(v).unwrap());
+        h
+    }
+
+    fn row_state(db: &Path) -> (String, Option<String>, i64) {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.query_row(
+            "SELECT state, track, regenerate_requested FROM upstreams WHERE name = 'zlib'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    /// Every curation write, so the gate is asserted on each handler.
+    async fn each_write(up: &LocalUpstreams, headers: &HeaderMap, name: &str) -> Vec<StatusCode> {
+        let n = || axum::extract::Path(name.to_string());
+        vec![
+            serve_upstream_disable(
+                State(up.clone()),
+                headers.clone(),
+                n(),
+                axum::Json(DisableBody { reason: Some("r".into()) }),
+            )
+            .await
+            .status(),
+            serve_upstream_assign(
+                State(up.clone()),
+                headers.clone(),
+                n(),
+                axum::Json(AssignBody {
+                    github: Some("madler/zlib".into()),
+                    anitya: None,
+                    index: None,
+                    distro: None,
+                    pattern: None,
+                    track: Some("return true".into()),
+                }),
+            )
+            .await
+            .status(),
+            serve_upstream_track(
+                State(up.clone()),
+                headers.clone(),
+                n(),
+                axum::Json(TrackBody { track: Some("return true".into()) }),
+            )
+            .await
+            .status(),
+            serve_upstream_regenerate(State(up.clone()), headers.clone(), n()).await.status(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn curation_writes_are_refused_without_a_verifier() {
+        let d = tempfile::tempdir().unwrap();
+        let db = watch_db(d.path());
+        let got = each_write(&curation(Some(d.path()), false), &bearer(Role::Admin), "zlib").await;
+        assert_eq!(got, vec![StatusCode::SERVICE_UNAVAILABLE; 4]);
+        assert_eq!(row_state(&db), ("watched".into(), None, 0));
+    }
+
+    #[tokio::test]
+    async fn curation_writes_are_refused_without_a_valid_token() {
+        let d = tempfile::tempdir().unwrap();
+        let db = watch_db(d.path());
+        let up = curation(Some(d.path()), true);
+        for h in [HeaderMap::new(), auth_header("   "), auth_header("Bearer v4.public.garbage")] {
+            assert_eq!(each_write(&up, &h, "zlib").await, vec![StatusCode::UNAUTHORIZED; 4]);
+        }
+        let other = "Bearer v4.public.".to_string() + &"A".repeat(120);
+        assert_eq!(each_write(&up, &auth_header(&other), "zlib").await, vec![StatusCode::UNAUTHORIZED; 4]);
+        assert_eq!(row_state(&db), ("watched".into(), None, 0));
+    }
+
+    #[tokio::test]
+    async fn curation_writes_are_forbidden_below_curator() {
+        let d = tempfile::tempdir().unwrap();
+        let db = watch_db(d.path());
+        let up = curation(Some(d.path()), true);
+        for role in [Role::Viewer, Role::Operator] {
+            assert_eq!(each_write(&up, &bearer(role), "zlib").await, vec![StatusCode::FORBIDDEN; 4]);
+        }
+        assert_eq!(row_state(&db), ("watched".into(), None, 0));
+    }
+
+    #[tokio::test]
+    async fn a_curator_writes_and_an_unknown_row_is_404() {
+        let d = tempfile::tempdir().unwrap();
+        let db = watch_db(d.path());
+        let up = curation(Some(d.path()), true);
+        let h = bearer(Role::Curator);
+        assert_eq!(each_write(&up, &h, "ghost").await, vec![StatusCode::NOT_FOUND; 4]);
+        assert_eq!(each_write(&up, &h, "zlib").await, vec![StatusCode::NO_CONTENT; 4]);
+        let (state, track, regen) = row_state(&db);
+        assert_eq!(state, "watched", "assign re-watches after disable");
+        assert_eq!(track.as_deref(), Some("return true"));
+        assert_eq!(regen, 1);
+    }
+
+    #[tokio::test]
+    async fn a_curator_without_a_data_dir_is_404() {
+        let up = curation(None, true);
+        assert_eq!(each_write(&up, &bearer(Role::Curator), "zlib").await, vec![StatusCode::NOT_FOUND; 4]);
+    }
+
     #[tokio::test]
     async fn local_trust_404_names_the_configured_repo_root() {
         let d = tempfile::tempdir().unwrap();
