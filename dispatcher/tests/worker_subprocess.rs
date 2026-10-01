@@ -85,6 +85,33 @@ fn cancel_kills_long_running_subprocess() {
 }
 
 #[test]
+fn a_cancel_before_spawn_keeps_the_worker_from_starting() {
+    let (tmp, sd) = state_dir();
+    let marker = tmp.path().join("started");
+    let h = harness_with_command(
+        vec!["/bin/sh".into(), "-c".into(), format!("touch {}", marker.display())],
+        sd,
+    );
+    let job = JobId::from("j-race");
+    assert!(!h.cancel(&job).unwrap(), "no live child yet");
+    let handle = h.spawn(&job).expect("a pre-cancelled spawn is not an error");
+    assert_eq!(h.wait(handle).unwrap(), WorkerExit::Killed { signal: 9 });
+    assert!(!marker.exists(), "the cancelled worker must never run");
+}
+
+#[test]
+fn a_second_spawn_of_a_live_job_is_refused() {
+    let (_tmp, sd) = state_dir();
+    let h = harness_with_command(vec!["/bin/sleep".into(), "60".into()], sd);
+    let job = JobId::from("j-dup");
+    let first = h.spawn(&job).expect("spawn");
+    let err = h.spawn(&job).expect_err("duplicate job id");
+    assert!(err.to_string().contains("already has a live worker"), "{err}");
+    assert!(h.cancel(&job).unwrap(), "the first child is still tracked");
+    assert_eq!(h.wait(first).unwrap(), WorkerExit::Killed { signal: 9 });
+}
+
+#[test]
 fn cancel_unknown_job_is_noop_ok() {
     let (_tmp, sd) = state_dir();
     let h = harness_with_bin("/bin/true", sd);

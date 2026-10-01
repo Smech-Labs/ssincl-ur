@@ -26,7 +26,7 @@
 //!   config-driven decision that lands alongside the real worker
 //!   pipeline.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -54,7 +54,15 @@ type CommandBuilder = Box<dyn Fn(&JobId) -> Command + Send + Sync + 'static>;
 pub struct SubprocessWorkerHarness {
     builder: CommandBuilder,
     state_dir: PathBuf,
-    children: Mutex<HashMap<String, Child>>,
+    children: Mutex<Children>,
+}
+
+#[derive(Default)]
+struct Children {
+    live: HashMap<String, Child>,
+    // A cancel that found no child: the job may sit between its Running
+    // transition and spawn, so spawn must not start it.
+    cancelled: HashSet<String>,
 }
 
 impl std::fmt::Debug for SubprocessWorkerHarness {
@@ -63,7 +71,7 @@ impl std::fmt::Debug for SubprocessWorkerHarness {
             .field("state_dir", &self.state_dir)
             .field(
                 "in_flight",
-                &self.children.lock().map(|c| c.len()).unwrap_or(0),
+                &self.children.lock().map(|c| c.live.len()).unwrap_or(0),
             )
             .finish_non_exhaustive()
     }
@@ -113,7 +121,7 @@ impl SubprocessWorkerHarness {
         SubprocessWorkerHarness {
             builder: Box::new(builder),
             state_dir,
-            children: Mutex::new(HashMap::new()),
+            children: Mutex::new(Children::default()),
         }
     }
 
@@ -123,7 +131,7 @@ impl SubprocessWorkerHarness {
         log_path_for_job(&self.state_dir, job_id)
     }
 
-    fn lock_children(&self) -> Result<std::sync::MutexGuard<'_, HashMap<String, Child>>, Error> {
+    fn lock_children(&self) -> Result<std::sync::MutexGuard<'_, Children>, Error> {
         self.children.lock().map_err(|e| Error::WorkerSpawn {
             message: format!("subprocess harness mutex poisoned: {e}"),
         })
@@ -150,12 +158,23 @@ impl WorkerHarness for SubprocessWorkerHarness {
         cmd.stderr(Stdio::from(stderr_dup));
         cmd.stdin(Stdio::null());
 
+        let mut children = self.lock_children()?;
+        if children.cancelled.contains(job_id.as_str()) {
+            return Ok(WorkerHandle {
+                job_id: job_id.clone(),
+                pid: 0,
+            });
+        }
+        if children.live.contains_key(job_id.as_str()) {
+            return Err(Error::WorkerSpawn {
+                message: format!("job {} already has a live worker", job_id.as_str()),
+            });
+        }
         let child = cmd.spawn().map_err(|e| Error::WorkerSpawn {
             message: format!("spawn worker for job {}: {e}", job_id.as_str()),
         })?;
         let pid = child.id();
-        let mut children = self.lock_children()?;
-        children.insert(job_id.as_str().to_string(), child);
+        children.live.insert(job_id.as_str().to_string(), child);
         Ok(WorkerHandle {
             job_id: job_id.clone(),
             pid,
@@ -164,9 +183,13 @@ impl WorkerHarness for SubprocessWorkerHarness {
 
     fn wait(&self, handle: WorkerHandle) -> Result<WorkerExit, Error> {
         loop {
-            let mut children = self.lock_children()?;
-            let child = match children.get_mut(handle.job_id.as_str()) {
+            let mut guard = self.lock_children()?;
+            let children = &mut *guard;
+            let child = match children.live.get_mut(handle.job_id.as_str()) {
                 Some(c) => c,
+                None if children.cancelled.remove(handle.job_id.as_str()) => {
+                    return Ok(WorkerExit::Killed { signal: 9 });
+                }
                 None => {
                     return Err(Error::WorkerSpawn {
                         message: format!(
@@ -182,17 +205,17 @@ impl WorkerHarness for SubprocessWorkerHarness {
             if let Some(status) = exit {
                 // Remove BEFORE returning so a follow-up cancel on the
                 // same job_id sees nothing rather than reaping twice.
-                children.remove(handle.job_id.as_str());
+                children.live.remove(handle.job_id.as_str());
                 return Ok(translate_exit(status));
             }
-            drop(children);
+            drop(guard);
             std::thread::sleep(WAIT_POLL_INTERVAL);
         }
     }
 
     fn cancel(&self, job_id: &JobId) -> Result<bool, Error> {
         let mut children = self.lock_children()?;
-        match children.get_mut(job_id.as_str()) {
+        match children.live.get_mut(job_id.as_str()) {
             Some(child) => {
                 // Child::kill sends SIGKILL on Unix. We do NOT reap
                 // here: the executor is parked in wait() for this job
@@ -204,7 +227,10 @@ impl WorkerHarness for SubprocessWorkerHarness {
                 let _ = child.kill();
                 Ok(true)
             }
-            None => Ok(false),
+            None => {
+                children.cancelled.insert(job_id.as_str().to_string());
+                Ok(false)
+            }
         }
     }
 }
