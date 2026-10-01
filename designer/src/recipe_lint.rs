@@ -1088,4 +1088,26 @@ mod tests {
         let text = format!("{HEADER}\n[build_deps]\nhost_only = [\"bison\"]\n");
         assert!(check_floor(&text, &f).is_empty());
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(128))]
+
+        #[test]
+        fn lint_never_panics_on_arbitrary_recipe_text(
+            text in ".{0,300}",
+            patch in "[\\PC]{0,20}",
+            key in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..40),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            fs::create_dir(dir.path().join("patches")).unwrap();
+            fs::write(dir.path().join("upstream-key.asc"), &key).unwrap();
+            fs::write(dir.path().join("recipe.toml"), &text).unwrap();
+            let _ = lint_recipe_dir(dir.path());
+            let shaped = format!(
+                "{HEADER}\n[[source]]\nurl = {patch:?}\n\n[[patch]]\nfile = {patch:?}\n"
+            );
+            fs::write(dir.path().join("recipe.toml"), shaped).unwrap();
+            let _ = lint_recipe_dir(dir.path());
+        }
+    }
 }
