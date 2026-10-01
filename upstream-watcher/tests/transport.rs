@@ -108,3 +108,45 @@ fn real_transport_connection_refused_is_transport_error() {
         "{err:?}"
     );
 }
+
+#[test]
+fn real_transport_malformed_json_is_a_json_error() {
+    let dir = tempdir().unwrap();
+    let (url, served) = serve_one(200, "{\"tag_name\": ");
+    let err = poll_once(&cfg(url, dir.path())).unwrap_err();
+    assert!(matches!(err, upstream_watcher::Error::Json { .. }), "{err:?}");
+    served.join().unwrap();
+}
+
+#[test]
+fn real_transport_follows_a_redirect() {
+    let dir = tempdir().unwrap();
+    let server = Server::http("127.0.0.1:0").expect("bind loopback");
+    let addr = server.server_addr().to_ip().expect("ip listener");
+    let url = format!("http://{addr}");
+    let target = format!("{url}/moved");
+    let handle = std::thread::spawn(move || {
+        let first = server.recv().expect("first request");
+        let resp = Response::from_string("")
+            .with_status_code(301)
+            .with_header(Header::from_bytes(&b"Location"[..], target.as_bytes()).unwrap());
+        first.respond(resp).expect("respond");
+        let second = server.recv().expect("redirected request");
+        let path = second.url().to_string();
+        second.respond(Response::from_string(RELEASE_OK)).expect("respond");
+        path
+    });
+    let v = poll_once(&cfg(url, dir.path())).unwrap().expect("new version");
+    assert_eq!(v.raw, "v2.0.1");
+    assert_eq!(handle.join().unwrap(), "/moved");
+}
+
+#[test]
+fn real_transport_rejects_an_oversized_body() {
+    let dir = tempdir().unwrap();
+    let body: &'static str = Box::leak(format!("\"{}\"", "x".repeat(11 * 1024 * 1024)).into_boxed_str());
+    let (url, served) = serve_one(200, body);
+    let err = poll_once(&cfg(url, dir.path())).unwrap_err();
+    assert!(matches!(err, upstream_watcher::Error::Http { .. }), "{err:?}");
+    let _ = served.join();
+}
