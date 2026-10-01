@@ -285,8 +285,13 @@ would violate one:
 
 - Exactly one `primary` realizer per registry.
 - Every `realizes` resolves to a declared registry.
-- The floor chain is acyclic: a cycle in the `buildroot_repo` edges is
-  rejected, while a dangling floor tolerates to a truncated chain.
+- The floor chain is acyclic, and every `buildroot_repo` names a repo that
+  exists: a dangling floor would silently truncate the chain convergence
+  computes against.
+- Repo and registry names match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` and are
+  unique; a repo name becomes a key-file name (`<keys>/<repo>.seed`), so
+  `images`, the image-signing key's name, is reserved. A repo's `root` and
+  `trust_root_path` are absolute.
 - No remote-mirror-with-inline-signing-key contradiction (joined check).
 - A `blessed` publisher has real trust material; a `draft` node may not be a
   `primary` publisher to a release-mode registry.
