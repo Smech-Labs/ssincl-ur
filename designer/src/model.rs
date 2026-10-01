@@ -18,6 +18,8 @@ macro_rules! string_enum {
         pub enum $name { $( $(#[$vmeta])* $variant ),+ }
 
         impl $name {
+            pub const ALL: &'static [Self] = &[$( Self::$variant ),+];
+
             pub fn as_str(self) -> &'static str {
                 match self { $( Self::$variant => $s ),+ }
             }
@@ -68,9 +70,11 @@ string_enum!(
     /// Read by the proposal rationale builder so the review surface
     /// attributes a candidate truthfully instead of guessing from the
     /// free-form `upstream` note.
+    #[derive(Default)]
     Origin {
         /// Human-driven: closure seed, `designer add-seed`, or an
         /// operator `candidate_submit` / `redo`.
+        #[default]
         Operator       = "operator",
         /// An upstream-watcher routine version-bump candidate.
         UpstreamWatcher = "upstream-watcher",
@@ -102,12 +106,6 @@ impl Origin {
             Origin::CveWatcher => "CVE",
             Origin::Abi => "ABI",
         }
-    }
-}
-
-impl Default for Origin {
-    fn default() -> Self {
-        Origin::Operator
     }
 }
 
@@ -268,37 +266,29 @@ string_enum!(
 mod tests {
     use super::*;
 
+    fn round_trips<T>(all: &[T], as_str: fn(T) -> &'static str)
+    where
+        T: Copy + PartialEq + std::fmt::Debug + FromStr<Err = String>,
+    {
+        let mut seen = std::collections::BTreeSet::new();
+        for &v in all {
+            assert_eq!(T::from_str(as_str(v)), Ok(v));
+            assert!(seen.insert(as_str(v)), "{v:?} shares its string");
+        }
+    }
+
     #[test]
     fn round_trip_every_variant() {
-        // A sample value per enum -- if any of these breaks the
-        // FromStr is wrong, and downstream journal reads can't
-        // recover state.
-        let pairs: &[(&str, fn(&str) -> bool)] = &[
-            ("active", |s| ClosureState::from_str(s).is_ok()),
-            ("paused", |s| ClosureState::from_str(s).is_ok()),
-            ("completed", |s| ClosureState::from_str(s).is_ok()),
-            ("abandoned", |s| ClosureState::from_str(s).is_ok()),
-            ("pending", |s| TargetState::from_str(s).is_ok()),
-            ("building", |s| TargetState::from_str(s).is_ok()),
-            ("proposed", |s| TargetState::from_str(s).is_ok()),
-            ("promoted", |s| TargetState::from_str(s).is_ok()),
-            ("blocked", |s| TargetState::from_str(s).is_ok()),
-            ("pass", |s| AttemptVerdict::from_str(s).is_ok()),
-            ("fail_repro", |s| AttemptVerdict::from_str(s).is_ok()),
-            ("open", |s| BlockState::from_str(s).is_ok()),
-            ("resolved", |s| BlockState::from_str(s).is_ok()),
-            ("novel_failure", |s| BlockKind::from_str(s).is_ok()),
-            ("budget_exhausted", |s| BlockKind::from_str(s).is_ok()),
-            ("patch_hint", |s| BlockKind::from_str(s).is_ok()),
-            ("mutation_no_progress", |s| BlockKind::from_str(s).is_ok()),
-            ("attached", |s| LicenseScanStatus::from_str(s).is_ok()),
-            ("auto", |s| LicenseScanStatus::from_str(s).is_ok()),
-            ("needs_review", |s| LicenseScanStatus::from_str(s).is_ok()),
-            ("resolved", |s| LicenseScanStatus::from_str(s).is_ok()),
-        ];
-        for (s, f) in pairs {
-            assert!(f(s), "round-trip {s:?} failed");
-        }
+        round_trips(ClosureState::ALL, ClosureState::as_str);
+        round_trips(TargetState::ALL, TargetState::as_str);
+        round_trips(Origin::ALL, Origin::as_str);
+        round_trips(AttemptVerdict::ALL, AttemptVerdict::as_str);
+        round_trips(PromotionState::ALL, PromotionState::as_str);
+        round_trips(ProposalState::ALL, ProposalState::as_str);
+        round_trips(BlockState::ALL, BlockState::as_str);
+        round_trips(BlockKind::ALL, BlockKind::as_str);
+        round_trips(LicenseScanStatus::ALL, LicenseScanStatus::as_str);
+        assert_eq!(Origin::default(), Origin::Operator);
     }
 
     #[test]

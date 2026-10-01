@@ -5886,10 +5886,8 @@ mod tests {
     fn source_diff_path_returns_unified_diff() {
         let tmp = tempfile::tempdir().unwrap();
         let socket = tmp.path().join("d.sock");
-        let file = format!(
-            r#"{{"path":"configure.ac","status":"modified","old_bytes":10,"new_bytes":12,"diff":"@@ -1 +1 @@\n-a\n+b\n"}}"#
-        );
-        spawn_stub_200(socket.clone(), &file);
+        let file = r#"{"path":"configure.ac","status":"modified","old_bytes":10,"new_bytes":12,"diff":"@@ -1 +1 @@\n-a\n+b\n"}"#;
+        spawn_stub_200(socket.clone(), file);
 
         let j = fresh();
         let (_keep, canon, p, _t) = seed_source_diff(&j, Some(SD_OLD), SD_NEW);
