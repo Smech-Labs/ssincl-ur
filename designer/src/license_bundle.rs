@@ -638,6 +638,61 @@ mod tests {
     }
 
     #[test]
+    fn import_rejects_garbage_toml_as_a_parse_error() {
+        let dst = Journal::open_in_memory().unwrap();
+        let err = import_license_scans(&dst, "not = [toml").unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, reason } => {
+                assert_eq!(field, "license-scan-bundle");
+                assert!(reason.starts_with("parse: "), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn import_names_the_recipe_and_field_of_an_unknown_status() {
+        let src = Journal::open_in_memory().unwrap();
+        src.insert_license_scan(&scan_row("zlib", "aa", LicenseScanStatus::Auto))
+            .unwrap();
+        let text = export_license_scans(&src, LicenseExportOptions::default())
+            .unwrap()
+            .replace("status = \"auto\"", "status = \"bogus\"");
+        let dst = Journal::open_in_memory().unwrap();
+        match import_license_scans(&dst, &text).unwrap_err() {
+            Error::ConfigInvalid { field, reason } => {
+                assert_eq!(field, "license-scan-bundle [[license_scans]].status");
+                assert!(reason.starts_with("zlib: "), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn import_dir_names_the_file_that_failed() {
+        let src = Journal::open_in_memory().unwrap();
+        src.insert_license_scan(&scan_row("zlib", "aa", LicenseScanStatus::Auto))
+            .unwrap();
+        let good = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.toml"), &good).unwrap();
+        std::fs::write(dir.path().join("b.toml"), "not = [toml").unwrap();
+
+        let dst = Journal::open_in_memory().unwrap();
+        let err = import_license_dir(&dst, dir.path()).unwrap_err().to_string();
+        assert!(err.contains(&dir.path().join("b.toml").display().to_string()), "{err}");
+    }
+
+    #[test]
+    fn import_dir_on_a_regular_file_is_an_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("license-scans.toml");
+        std::fs::write(&file, "").unwrap();
+        let dst = Journal::open_in_memory().unwrap();
+        assert!(matches!(import_license_dir(&dst, &file), Err(Error::Io(_))));
+    }
+
+    #[test]
     fn import_dir_missing_directory_is_empty_not_error() {
         let dst = Journal::open_in_memory().unwrap();
         let out = import_license_dir(&dst, Path::new("/no/such/dir")).unwrap();
