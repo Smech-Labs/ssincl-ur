@@ -58,7 +58,21 @@ pub fn default_token_file(name: &str) -> Option<PathBuf> {
     Some(current)
 }
 
+/// Refuses a file group or others can read, as ssh does with a key.
 pub fn read_token(path: &std::path::Path) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)
+        .map_err(|e| format!("read token {}: {e}", path.display()))?
+        .permissions()
+        .mode();
+    if mode & 0o077 != 0 {
+        return Err(format!(
+            "token file {} is mode {:o}, open to group or others; chmod 600 {}",
+            path.display(),
+            mode & 0o777,
+            path.display()
+        ));
+    }
     let token = std::fs::read_to_string(path)
         .map_err(|e| format!("read token {}: {e}", path.display()))?
         .trim()
@@ -160,11 +174,33 @@ mod tests {
         let dir = crate::client_tests::temp_dir("tok");
         let empty = dir.join("empty");
         std::fs::write(&empty, "   \n").unwrap();
+        set_mode(&empty, 0o600);
         assert!(read_token(&empty).unwrap_err().contains("is empty"));
         assert!(read_token(&dir.join("nope")).unwrap_err().contains("read token"));
         let good = dir.join("good");
         std::fs::write(&good, "  v4.public.abc\n").unwrap();
+        set_mode(&good, 0o600);
         assert_eq!(read_token(&good).unwrap(), "v4.public.abc");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn set_mode(p: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_token_file_open_to_group_or_others_is_refused() {
+        let dir = crate::client_tests::temp_dir("tokmode");
+        let tok = dir.join("t");
+        std::fs::write(&tok, "v4.public.abc\n").unwrap();
+        for mode in [0o644, 0o640, 0o604, 0o660] {
+            set_mode(&tok, mode);
+            let e = read_token(&tok).unwrap_err();
+            assert!(e.contains(&format!("chmod 600 {}", tok.display())), "{mode:o}: {e}");
+        }
+        set_mode(&tok, 0o400);
+        assert_eq!(read_token(&tok).unwrap(), "v4.public.abc");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -211,6 +247,7 @@ mod tests {
 
         let tok = dir.join("tok");
         std::fs::write(&tok, "v4.public.abc\n").unwrap();
+        set_mode(&tok, 0o600);
         let s = crate::client_tests::stub(vec![(401, "{}")]);
         let code = run(&["--token-file", tok.to_str().unwrap()], s.socket.to_str().unwrap());
         assert_eq!(code, ExitCode::FAILURE);

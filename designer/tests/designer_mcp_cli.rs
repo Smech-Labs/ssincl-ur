@@ -32,6 +32,7 @@ fn serve_against_a_missing_socket_fails() {
     let t = tempfile::tempdir().unwrap();
     let token = t.path().join("token");
     std::fs::write(&token, "v4.public.x").unwrap();
+    std::fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let out = Command::new(BIN)
         .args(["serve", "--socket"])
         .arg(t.path().join("absent.sock"))

@@ -66,6 +66,7 @@ struct Rig {
 fn rig() -> Rig {
     let dir = tempfile::Builder::new().prefix("lop").tempdir_in("/tmp").unwrap();
     std::fs::write(dir.path().join("tok"), "v4.public.stub\n").unwrap();
+    std::fs::set_permissions(dir.path().join("tok"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     stub(
         dir.path().join("designer.sock"),
         vec![(

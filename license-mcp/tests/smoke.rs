@@ -99,6 +99,7 @@ fn binary_serve_fails_closed_on_an_unreachable_socket() {
     let tmp = tempfile::tempdir().unwrap();
     let token = tmp.path().join("tok");
     std::fs::write(&token, "v4.public.notarealtoken\n").unwrap();
+    std::fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let bin = env!("CARGO_BIN_EXE_license-mcp");
     let output = Command::new(bin)
         .args([
@@ -183,6 +184,7 @@ fn binary_serve_round_trips_a_tool_call_against_the_api() {
     let socket = tmp.path().join("stub.sock");
     let token = tmp.path().join("tok");
     std::fs::write(&token, "v4.public.stub\n").unwrap();
+    std::fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let server = stub_api(socket.clone());
 
     let bin = env!("CARGO_BIN_EXE_license-mcp");
@@ -267,6 +269,7 @@ fn binary_serve_speaks_json_rpc_and_survives_bad_lines() {
     let socket = tmp.path().join("stub.sock");
     let token = tmp.path().join("tok");
     std::fs::write(&token, "v4.public.stub\n").unwrap();
+    std::fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let seen = routing_stub(socket.clone());
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_license-mcp"))
