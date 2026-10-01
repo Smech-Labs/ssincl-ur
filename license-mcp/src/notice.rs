@@ -151,11 +151,13 @@ const RESIDUAL_GRANTS: &[&str] = &[
 
 /// Whether a file's notices describe the file itself. A NEWS or
 /// ChangeLog entry "* Licensed under the GPLv3." records a past
-/// relicensing of the project, not this file's terms.
+/// relicensing of the project, not this file's terms. A history.c or
+/// news.py is source, though: those names count only bare or as prose.
 pub fn notice_applies(label: &str) -> bool {
     let base = label.rsplit('/').next().unwrap_or(label).to_ascii_lowercase();
-    let stem = base.split('.').next().unwrap_or("");
-    !(matches!(stem, "news" | "changes" | "history") || stem.starts_with("changelog"))
+    let (stem, ext) = base.split_once('.').unwrap_or((&base, ""));
+    let prose = matches!(ext, "" | "md" | "rst" | "txt" | "adoc" | "org" | "markdown");
+    !((prose && matches!(stem, "news" | "changes" | "history")) || stem.starts_with("changelog"))
 }
 
 /// Read a short-form notice out of `bytes`: the SPDX expression and
@@ -409,10 +411,27 @@ mod tests {
 
     #[test]
     fn history_documents_are_not_notices() {
-        for label in ["cpio-2.15/NEWS", "groff/contrib/gperl/ChangeLog", "x/ChangeLog-2011", "CHANGES.md", "HISTORY"] {
+        for label in [
+            "cpio-2.15/NEWS",
+            "groff/contrib/gperl/ChangeLog",
+            "x/ChangeLog-2011",
+            "x/ChangeLog.old",
+            "CHANGES.md",
+            "HISTORY",
+            "NEWS.md",
+            "doc/history.txt",
+        ] {
             assert!(!notice_applies(label), "{label}");
         }
-        for label in ["src/news_feed.c", "COPYING", "lib/changes_test.rs", "README"] {
+        for label in [
+            "src/news_feed.c",
+            "COPYING",
+            "lib/changes_test.rs",
+            "README",
+            "readline/history.c",
+            "x/news.c",
+            "tools/changes.py",
+        ] {
             assert!(notice_applies(label), "{label}");
         }
     }
