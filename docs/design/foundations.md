@@ -87,8 +87,9 @@ The path-safety and atomic-IO authority. Owns:
 ### mcp-stdio (new, Tier 0)
 
 JSON-RPC 2.0 line-delimited stdio transport and envelope. Owns
-`serve_stdio` / `handle_line`, success/error response builders, and
-the standard error-code constants (-32700/-32600/-32601/-32602).
+`serve` / `serve_stdio`, success/error response builders, the
+standard error-code constants (-32700/-32600/-32601/-32602), and the
+client half (`Client`, `SpawnedClient`).
 External deps: serde, serde_json only. No tool semantics, no
 schema knowledge -- consumers register method handlers.
 

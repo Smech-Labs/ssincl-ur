@@ -27,13 +27,15 @@ pub const INVALID_PARAMS: i64 = -32602;
 pub struct Request { pub method: String, pub params: serde_json::Value, pub id: Option<serde_json::Value> }
 
 /// Envelope builders. `success` wraps a result value; `error`
-/// wraps code + message (+ optional data).
+/// wraps code + message.
 pub fn success_response(id: &serde_json::Value, result: serde_json::Value) -> String;
 pub fn error_response(id: Option<&serde_json::Value>, code: i64, message: &str) -> String;
 
 /// Read lines from `input`, parse each as a Request, hand it to
 /// `handle`, write the returned response line (if any) to `output`.
-/// Malformed JSON -> PARSE_ERROR response; loop ends at EOF.
+/// Malformed JSON -> PARSE_ERROR; a batch, a non-object or an id with
+/// no method -> INVALID_REQUEST; a line over 16 MiB is discarded to its
+/// newline. The loop ends at EOF.
 pub fn serve<R: BufRead, W: Write>(
     input: R,
     output: W,
@@ -43,7 +45,20 @@ pub fn serve<R: BufRead, W: Write>(
 /// Convenience: serve(stdin.lock(), stdout.lock(), handle).
 pub fn serve_stdio(handle: impl FnMut(Request) -> Option<String>) -> std::io::Result<()>;
 
-/// Client side: a spawned server over its stdio. Drop closes stdin and
+/// Client side. `request` skips server notifications while it waits for
+/// the matching id; `initialize` does the MCP handshake; `tool_call`
+/// unwraps a `tools/call` result's text content (isError -> Tool).
+pub struct Client<R, W>;
+impl<R: BufRead, W: Write> Client<R, W> {
+    pub fn new(reader: R, writer: W) -> Self;
+    pub fn request(&mut self, method: &str, params: Value) -> Result<Value, ClientError>;
+    pub fn notify(&mut self, method: &str, params: Value) -> Result<(), ClientError>;
+    pub fn initialize(&mut self, name: &str, version: &str) -> Result<Value, ClientError>;
+    pub fn tool_call(&mut self, tool: &str, arguments: Value) -> Result<Value, ClientError>;
+}
+pub enum ClientError { Io, Eof, Parse, Rpc { code, message }, Tool { message }, Protocol }
+
+/// A spawned server over its stdio. Drop closes stdin and
 /// reaps the child, killing it if it has not exited 10s after EOF.
 /// `spawn_with_deadline` also kills a server still running `deadline`
 /// after spawn, so a wedged one fails the pending request (EOF) instead
@@ -59,9 +74,11 @@ impl SpawnedClient {
 
 ## Consumers
 
-designer (designer-mcp), license-mcp, upstream-resolver. Each
-keeps its own method dispatch and tool semantics; only the
-transport + envelope move here.
+Servers: designer (designer-mcp), license-mcp, upstream-resolver.
+Each keeps its own method dispatch and tool semantics; only the
+transport + envelope move here. Clients: upstream-watcher
+(`SpawnedClient` with a deadline) and bump-watcher (`Client` over its
+own child).
 
 ## Constraints
 
@@ -74,5 +91,7 @@ transport + envelope move here.
 Unit tests over an in-memory reader/writer pair: well-formed
 request/response round-trip, notification (no id -> no response),
 parse error -> -32700 with null id, handler returning None,
-EOF termination. Property test: any byte line that is not valid
-JSON produces exactly one PARSE_ERROR line and the loop continues.
+EOF termination, the line cap, batch and non-object refusal. Client:
+request/notification interleaving, every `ClientError` variant,
+`SpawnedClient` EOF shutdown, kill at the exit grace and at a deadline.
+A fuzz harness for the line parser is tracked separately.
