@@ -762,7 +762,7 @@ mod tests {
         };
         rustix::fs::utimensat(
             rustix::fs::CWD,
-            &floor_root.join("old"),
+            floor_root.join("old"),
             &epoch,
             rustix::fs::AtFlags::empty(),
         )

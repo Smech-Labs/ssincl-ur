@@ -52,18 +52,18 @@ pub fn ensure_payloads(
             let cache_blob = autobuilder_core::cache_path(upstream_cache, &sha)
                 .map_err(|e| fail(repo, &spec, format!("cache path for {sha}: {e}")))?;
             if !cache_blob.exists() {
-                if store.is_none() {
-                    store = Some(
+                let store = match store {
+                    Some(ref s) => s,
+                    None => store.insert(
                         pkg_fetch_blob::HttpStore::new(url)
                             .map_err(|e| fail(repo, &spec, format!("blob store for {url}: {e}")))?
                             .with_max_bytes(crate::base_sync::BASE_SYNC_MAX_BLOB_BYTES),
-                    );
-                }
+                    ),
+                };
                 if let Some(parent) = cache_blob.parent() {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| fail(repo, &spec, format!("create {}: {e}", parent.display())))?;
                 }
-                let store = store.as_ref().expect("built just above");
                 let n = pkg_fetch_blob::fetch_to(store, &sha, &cache_blob)
                     .map_err(|e| fail(repo, &spec, format!("fetch payload {sha} from {url}: {e}")))?;
                 fetched.blobs += 1;

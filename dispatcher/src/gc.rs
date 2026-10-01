@@ -218,7 +218,7 @@ fn most_recent_failures(jobs: &[JobMeta], keep: usize) -> HashSet<&str> {
         .iter()
         .filter(|j| j.state == JobState::Failed)
         .collect();
-    failed.sort_by(|a, b| b.finished_at.cmp(&a.finished_at));
+    failed.sort_by_key(|j| std::cmp::Reverse(&j.finished_at));
     failed
         .into_iter()
         .take(keep)
