@@ -76,7 +76,7 @@ fn cancel_kills_long_running_subprocess() {
     // the kill as WorkerExit::Killed -- the path the executor relies on
     // to transition a cancelled job to Cancelled.
     let exit = h.wait(handle).expect("wait reaps the killed child");
-    assert!(matches!(exit, WorkerExit::Killed { .. }), "{exit:?}");
+    assert_eq!(exit, WorkerExit::Killed { signal: 9 });
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_secs(5),
@@ -202,6 +202,43 @@ fn harness_is_send_and_sync() {
     let h: Arc<dyn WorkerHarness> = Arc::new(harness_with_bin("/bin/true", sd));
     let handle = h.spawn(&JobId::from("j")).unwrap();
     assert_eq!(h.wait(handle).unwrap(), WorkerExit::Ok);
+}
+
+fn logged_argv(h: &SubprocessWorkerHarness, job: &JobId) -> String {
+    let handle = h.spawn(job).expect("spawn");
+    assert_eq!(h.wait(handle).unwrap(), WorkerExit::Ok);
+    std::fs::read_to_string(h.log_path_for(job)).unwrap()
+}
+
+#[test]
+fn new_runs_the_worker_subcommand_with_the_job() {
+    let (_tmp, sd) = state_dir();
+    let h = SubprocessWorkerHarness::new(PathBuf::from("/bin/echo"), sd);
+    assert_eq!(logged_argv(&h, &JobId::from("01J-new")), "worker --job 01J-new\n");
+}
+
+#[test]
+fn for_daemon_passes_the_config_path() {
+    let (_tmp, sd) = state_dir();
+    let h = SubprocessWorkerHarness::for_daemon(
+        PathBuf::from("/bin/echo"),
+        PathBuf::from("/etc/dispatcher/dispatch.toml"),
+        sd,
+    );
+    assert_eq!(
+        logged_argv(&h, &JobId::from("01J-d")),
+        "worker --job 01J-d --config /etc/dispatcher/dispatch.toml\n"
+    );
+}
+
+#[test]
+fn spawn_errors_when_the_log_dir_cannot_be_made() {
+    let (tmp, _sd) = state_dir();
+    let not_a_dir = tmp.path().join("file");
+    std::fs::write(&not_a_dir, b"x").unwrap();
+    let h = harness_with_bin("/bin/true", not_a_dir);
+    let err = h.spawn(&JobId::from("j")).expect_err("logs/ under a file");
+    assert!(matches!(&err, Error::WorkerSpawn { message } if message.starts_with("mkdir ")), "{err:?}");
 }
 
 #[test]
