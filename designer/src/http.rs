@@ -2521,6 +2521,20 @@ fn recipes_complete(state: &ApiState, body: &Value) -> HttpResponse {
 /// The worker pool, per-request panic isolation, and stale-socket
 /// removal live in `uds_http::serve_unix`; each worker locks the
 /// journal only for the duration of a single decision.
+/// Read before auth, so it is capped; well above any recipe save or lint payload.
+const MAX_BODY_BYTES: u64 = 32 << 20;
+
+fn read_body(reader: impl std::io::Read, cap: u64) -> Result<String, HttpResponse> {
+    let mut buf = Vec::new();
+    if let Err(e) = std::io::Read::read_to_end(&mut std::io::Read::take(reader, cap + 1), &mut buf) {
+        return Err(HttpResponse::err(400, format!("read request body: {e}")));
+    }
+    if buf.len() as u64 > cap {
+        return Err(HttpResponse::err(413, format!("request body exceeds {cap} bytes")));
+    }
+    String::from_utf8(buf).map_err(|_| HttpResponse::err(400, "request body is not UTF-8"))
+}
+
 pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::io::Result<()> {
     let handle = uds_http::serve_unix(socket_path, 4, move |request| {
         let method = request.method().as_str().to_string();
@@ -2530,10 +2544,10 @@ pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::i
             .iter()
             .find(|h| h.field.equiv("Authorization"))
             .map(|h| h.value.as_str().to_string());
-        let mut body = String::new();
-        let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
-
-        let resp = handle_request(&state, &method, &url, auth.as_deref(), &body);
+        let resp = match read_body(request.as_reader(), MAX_BODY_BYTES) {
+            Ok(body) => handle_request(&state, &method, &url, auth.as_deref(), &body),
+            Err(r) => r,
+        };
         uds_http::HttpResponse::json(resp.status, resp.body.to_string())
     })
     .map_err(std::io::Error::other)?;
@@ -4618,6 +4632,15 @@ mod tests {
             r#"{"name":"foo","url":"https://x/foo-1.tar.gz"}"#,
         );
         assert_eq!(no_lic.status, 400, "{:?}", no_lic.body);
+    }
+
+    #[test]
+    fn read_body_caps_size_and_refuses_bad_utf8() {
+        let status = |r: Result<String, HttpResponse>| r.err().map(|e| e.status);
+        assert_eq!(read_body(&b"{}"[..], 4).ok().as_deref(), Some("{}"));
+        assert_eq!(read_body(&b"abcd"[..], 4).ok().as_deref(), Some("abcd"));
+        assert_eq!(status(read_body(&b"abcde"[..], 4)), Some(413));
+        assert_eq!(status(read_body(&b"\xff\xfe"[..], 4)), Some(400));
     }
 
     #[test]
