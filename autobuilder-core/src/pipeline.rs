@@ -2396,6 +2396,7 @@ fn merge_staging(
     })?;
 
     let mut files: Vec<FileEntry> = Vec::new();
+    let mut dir_modes: Vec<(PathBuf, u32)> = Vec::new();
     for (_probe, output) in outputs {
         for fe in &output.files {
             let rel = strip_leading_slash(fe.path());
@@ -2414,15 +2415,7 @@ fn merge_staging(
                         path: dst.clone(),
                         source,
                     })?;
-                    std::fs::set_permissions(
-                        &dst,
-                        std::fs::Permissions::from_mode(d.mode),
-                    )
-                    .map_err(|source| Error::Io {
-                        op: "chmod",
-                        path: dst.clone(),
-                        source,
-                    })?;
+                    dir_modes.push((dst.clone(), d.mode));
                 }
                 FileEntry::Regular(_) => {
                     let src = output.staging.join(&rel);
@@ -2445,6 +2438,17 @@ fn merge_staging(
             }
             files.push(fe.clone());
         }
+    }
+    // Deepest first, after every child exists: a 0555 dir must not refuse its own contents.
+    dir_modes.sort_by(|a, b| b.0.cmp(&a.0));
+    for (dst, mode) in dir_modes {
+        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(mode)).map_err(|source| {
+            Error::Io {
+                op: "chmod",
+                path: dst.clone(),
+                source,
+            }
+        })?;
     }
     Ok((merged, files))
 }
@@ -3290,6 +3294,54 @@ fn collect_build_plans(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod merge_staging_tests {
+    use super::*;
+    use pkg_build::EnvHash;
+    use pkg_format::{DirectoryEntry, RegularFile, SymlinkEntry};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_read_only_directory_still_receives_its_children() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tmp.path().join("stage");
+        std::fs::create_dir_all(staging.join("usr/share/ro")).unwrap();
+        std::fs::write(staging.join("usr/share/ro/f"), b"x").unwrap();
+        let files = vec![
+            FileEntry::Directory(DirectoryEntry {
+                path: "/usr/share/ro".into(),
+                mode: 0o555,
+                ..Default::default()
+            }),
+            FileEntry::Regular(RegularFile {
+                path: "/usr/share/ro/f".into(),
+                mode: 0o644,
+                ..Default::default()
+            }),
+            FileEntry::Symlink(SymlinkEntry {
+                path: "/usr/share/ro/l".into(),
+                target: "f".into(),
+                uid: 0,
+                gid: 0,
+            }),
+        ];
+        let output = BuildOutput {
+            staging,
+            files,
+            log: Vec::new(),
+            env_hash: EnvHash([0; 32]),
+        };
+        let work = tmp.path().join("work");
+        let (merged, out) = merge_staging(&work, &[("make".into(), output)]).unwrap();
+        let ro = merged.join("usr/share/ro");
+        assert_eq!(std::fs::metadata(&ro).unwrap().permissions().mode() & 0o777, 0o555);
+        assert_eq!(std::fs::read(ro.join("f")).unwrap(), b"x");
+        assert!(std::fs::symlink_metadata(ro.join("l")).unwrap().file_type().is_symlink());
+        assert_eq!(out.len(), 3);
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 #[cfg(test)]
