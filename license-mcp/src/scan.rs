@@ -571,7 +571,10 @@ fn scan_one_inner(
             );
         }
     }
-    match whole {
+    // A tier-2 low-confidence hit is held, not returned: a curator who
+    // booked this very header promoted a tier-3 pattern for it, and that
+    // pattern must get its turn.
+    let held_low = match whole {
         StoreMatchOutcome::Found { spdx, score } => {
             return (
                 PerFile {
@@ -585,30 +588,9 @@ fn scan_one_inner(
                 None,
             );
         }
-        StoreMatchOutcome::LowConfidence { spdx, score } => {
-            // A low-confidence whole-text hit is often a container
-            // file (notice preamble + one license body); the
-            // containment scan resolves those cleanly.
-            if let Some(pf) = try_contained(sub, builtin, &input) {
-                return (pf, None);
-            }
-            return (
-                PerFile {
-                    label: sub.label.to_string(),
-                    source: DetectionSource::LowConfidence,
-                    spdx: Vec::new(),
-                    score: None,
-                    low_confidence: Some(LowConfidenceHit {
-                        spdx: spdx.clone(),
-                        score,
-                    }),
-                    template_name: None,
-                },
-                Some(low_confidence_unknown(sub, spdx.clone(), score)),
-            );
-        }
-        StoreMatchOutcome::None => {}
-    }
+        StoreMatchOutcome::LowConfidence { spdx, score } => Some((spdx, score)),
+        StoreMatchOutcome::None => None,
+    };
 
     // Tier 3: askalono against license-mcp's custom store.
     // Askalono's `name` here is the corpus row's pattern_id
@@ -635,30 +617,31 @@ fn scan_one_inner(
         StoreMatchOutcome::LowConfidence { spdx: template_name, score } => {
             // Low-confidence tier-3 hit. Surface the SPDX (via
             // the lookup map) for the UI even though we won't
-            // auto-accept it.
+            // auto-accept it. When tier 2 was low too, its
+            // suggestion stands: an SPDX template outranks a header.
             if let Some(pf) = try_contained(sub, builtin, &input) {
                 return (pf, None);
             }
-            let resolved_spdx = custom_spdx_by_template
-                .get(&template_name)
-                .cloned()
-                .unwrap_or(template_name);
-            return (
-                PerFile {
-                    label: sub.label.to_string(),
-                    source: DetectionSource::LowConfidence,
-                    spdx: Vec::new(),
-                    score: None,
-                    low_confidence: Some(LowConfidenceHit {
-                        spdx: resolved_spdx.clone(),
-                        score,
-                    }),
-                    template_name: None,
-                },
-                Some(low_confidence_unknown(sub, resolved_spdx.clone(), score)),
-            );
+            let (spdx, score) = held_low.unwrap_or_else(|| {
+                let resolved = custom_spdx_by_template
+                    .get(&template_name)
+                    .cloned()
+                    .unwrap_or(template_name);
+                (resolved, score)
+            });
+            return low_confidence_verdict(sub, spdx, score);
         }
         StoreMatchOutcome::None => {}
+    }
+
+    if let Some((spdx, score)) = held_low {
+        // A low-confidence whole-text hit is often a container file
+        // (notice preamble + one license body); the containment scan
+        // resolves those cleanly.
+        if let Some(pf) = try_contained(sub, builtin, &input) {
+            return (pf, None);
+        }
+        return low_confidence_verdict(sub, spdx, score);
     }
 
     // Tier 3.5: containment. A concatenated license file (notice
@@ -699,6 +682,23 @@ fn header_match(sub: &Submission<'_>, builtin: &TemplateStore) -> Option<StoreMa
     }
     let prepared = PreparedText::from_bytes(header.as_bytes())?;
     Some(match_store_prepared(&prepared, builtin))
+}
+
+/// A fuzzy hit too weak to book: no SPDX on the row, the suggestion
+/// carried for review, and a resolvable unknown.
+fn low_confidence_verdict(sub: &Submission<'_>, spdx: String, score: f32) -> (PerFile, Option<Unknown>) {
+    let unknown = low_confidence_unknown(sub, spdx.clone(), score);
+    (
+        PerFile {
+            label: sub.label.to_string(),
+            source: DetectionSource::LowConfidence,
+            spdx: Vec::new(),
+            score: None,
+            low_confidence: Some(LowConfidenceHit { spdx, score }),
+            template_name: None,
+        },
+        Some(unknown),
+    )
 }
 
 /// The per-file row for a tier that reads its answer exactly: no
@@ -1641,6 +1641,61 @@ PROGRAM=libtool\n";
 
         assert_eq!(r.stats.low_confidence, 1);
         assert_eq!(r.stats.unknowns, 0, "low-confidence is not residue");
+    }
+
+    #[test]
+    fn a_promoted_pattern_wins_over_a_low_confidence_builtin_hit() {
+        let mut custom = TemplateStore::empty();
+        custom.add("01PATTERN0001", std::str::from_utf8(MIT_PARTIAL).unwrap());
+        let mut lookup = HashMap::new();
+        lookup.insert("01PATTERN0001".to_string(), "MIT".to_string());
+        let r = scan_submissions(
+            &[sub("LICENSE.partial", MIT_PARTIAL)],
+            &builtin_with_mit(),
+            &custom,
+            &lookup,
+            &HashSet::new(),
+        );
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::AskalonoCustom, "{pf:?}");
+        assert_eq!(pf.spdx, ["MIT"]);
+        assert_eq!(pf.template_name.as_deref(), Some("01PATTERN0001"));
+        assert!(r.unknowns.is_empty());
+        assert_eq!(r.stats.askalono_custom, 1);
+        assert_eq!(r.stats.low_confidence, 0);
+    }
+
+    #[test]
+    fn a_low_confidence_custom_hit_suggests_its_mapped_spdx_and_books_nothing() {
+        let mut custom = TemplateStore::empty();
+        custom.add("01PATTERN0002", MIT_TEMPLATE);
+        let mut lookup = HashMap::new();
+        lookup.insert("01PATTERN0002".to_string(), "MIT-custom".to_string());
+        let r = scan_submissions(
+            &[sub("LICENSE.partial", MIT_PARTIAL)],
+            &empty(),
+            &custom,
+            &lookup,
+            &HashSet::new(),
+        );
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::LowConfidence, "{pf:?}");
+        assert!(pf.spdx.is_empty());
+        assert_eq!(pf.low_confidence.as_ref().unwrap().spdx, "MIT-custom");
+        assert_eq!(r.unknowns.len(), 1);
+        assert_eq!(r.unknowns[0].suggested_spdx.as_deref(), Some("MIT-custom"));
+
+        // Low in both tiers: the builtin template's suggestion stands.
+        let both = scan_submissions(
+            &[sub("LICENSE.partial", MIT_PARTIAL)],
+            &builtin_with_mit(),
+            &custom,
+            &lookup,
+            &HashSet::new(),
+        );
+        assert_eq!(both.per_file[0].source, DetectionSource::LowConfidence);
+        assert_eq!(both.per_file[0].low_confidence.as_ref().unwrap().spdx, "MIT");
+        assert_eq!(both.unknowns[0].suggested_spdx.as_deref(), Some("MIT"));
     }
 
     const GPL3_NOTICE: &[u8] = b"This program is free software: you can redistribute it \
