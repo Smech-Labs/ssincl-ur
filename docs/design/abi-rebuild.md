@@ -479,7 +479,8 @@ authoritative.
    hours old and whose target is `blocked` or `abandoned` is reported with
    a `STUCK:` note. It is never re-seeded: an abandon is usually a repair
    made elsewhere, and a second redo of a blocked target lands on the same
-   block.
+   block. `--dry-run` contacts no designer, so it names such an old seed as
+   of unknown state instead of judging it.
 
    A seed can only stick if something holds it, and one thing did:
    designer's closure pins. A member keeps pinning its own N-V-R until it
