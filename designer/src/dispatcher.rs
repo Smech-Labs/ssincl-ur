@@ -616,6 +616,32 @@ mod tests {
     }
 
     #[test]
+    fn malformed_dispatcher_replies_surface_as_errors() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let plain: &'static [u8] =
+            b"HTTP/1.1 500 Oops\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot json!";
+        let _ = stub(socket.clone(), vec![plain, accepted_with(&SAMPLE_RUN[..40])]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let submit = || {
+            client.submit_scratch(Path::new("/abs"), "stage", None, BuildMode::Release, Vec::new())
+        };
+        match submit().unwrap_err() {
+            Error::DispatcherHttp { status, message } => {
+                assert_eq!(status, 500);
+                assert_eq!(message, "not json!");
+            }
+            other => panic!("expected DispatcherHttp, got {other:?}"),
+        }
+        assert!(matches!(submit().unwrap_err(), Error::DispatcherJson(_)));
+        let gone = DispatcherClient::new(tmp.path().join("absent.sock"), "tok");
+        let err = gone
+            .submit_scratch(Path::new("/abs"), "stage", None, BuildMode::Release, Vec::new())
+            .unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "{err:?}");
+    }
+
+    #[test]
     fn submit_scratch_rejects_relative_path() {
         let tmp = tempdir().unwrap();
         let socket = tmp.path().join("d.sock");

@@ -140,6 +140,16 @@ mod tests {
     }
 
     #[test]
+    fn a_non_text_or_non_utf8_column_is_refused() {
+        use rusqlite::types::{FromSql, ValueRef};
+        assert!(TargetId::column_result(ValueRef::Integer(7)).is_err());
+        assert!(TargetId::column_result(ValueRef::Null).is_err());
+        assert!(TargetId::column_result(ValueRef::Blob(b"abc")).is_err());
+        assert!(TargetId::column_result(ValueRef::Text(b"\xff")).is_err());
+        assert_eq!(TargetId::column_result(ValueRef::Text(b"abc")).unwrap().as_str(), "abc");
+    }
+
+    #[test]
     fn round_trip_string() {
         let id = AttemptId::new();
         let s = id.to_string();
