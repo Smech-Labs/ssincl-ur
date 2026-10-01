@@ -63,10 +63,27 @@ kind = "native"
 realizes = "base"
 primary = true
 buildroot_repo = "Buildroot-1.5"
-{repo_extra}"#,
+{repo_extra}
+
+[[stage_repos]]
+name = "Buildroot-1.5"
+root = "{floor15}"
+trust_root_path = "{trust15}"
+kind = "native"
+
+[[stage_repos]]
+name = "Buildroot-2.1"
+root = "{floor21}"
+trust_root_path = "{trust21}"
+kind = "native"
+"#,
             base = root.join("r/base").display(),
             repo = root.join("repo/Base").display(),
             trust = root.join("t/Base.root.json").display(),
+            floor15 = root.join("repo/Buildroot-1.5").display(),
+            trust15 = root.join("t/Buildroot-1.5.root.json").display(),
+            floor21 = root.join("repo/Buildroot-2.1").display(),
+            trust21 = root.join("t/Buildroot-2.1.root.json").display(),
         ),
     )
     .unwrap();
@@ -206,7 +223,8 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
         default_mode: BuildMode::Release,
         closure: None,
     }];
-    let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];
+    let stage_repos =
+        with_floors(vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)], tmp.path(), &[]);
     let scheduler = Arc::new(
         LocalScheduler::new(
             registries.clone(),
@@ -268,6 +286,24 @@ fn api_stage_repo(name: &str, root: std::path::PathBuf, realizes: &str, primary:
         buildroot_repo: Some("Buildroot-1.5".into()),
         ..Default::default()
     }
+}
+
+/// Append a floorless stub for every floor `repos` names but lacks, plus
+/// `extra` (floors a test repoints to later): a floor must land on a repo.
+fn with_floors(mut repos: Vec<StageRepoConfig>, root: &Path, extra: &[&str]) -> Vec<StageRepoConfig> {
+    let mut want: Vec<String> = repos.iter().filter_map(|r| r.buildroot_repo.clone()).collect();
+    want.extend(extra.iter().map(|s| s.to_string()));
+    for name in want {
+        if !repos.iter().any(|r| r.name == name) {
+            repos.push(StageRepoConfig {
+                trust_root_path: root.join("t").join(format!("{name}.root.json")),
+                root: root.join("repo").join(&name),
+                name,
+                ..Default::default()
+            });
+        }
+    }
+    repos
 }
 
 async fn send(router: Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
@@ -341,7 +377,11 @@ async fn build_floor_reports_the_expanded_base_and_probe_tools() {
     }
     let mut repo = api_stage_repo("Buildroot-1.5", br, "test", false);
     repo.buildroot_repo = None;
-    fx.topology.write().unwrap().stage_repos.push(repo);
+    {
+        let mut topo = fx.topology.write().unwrap();
+        topo.stage_repos.retain(|r| r.name != "Buildroot-1.5");
+        topo.stage_repos.push(repo);
+    }
 
     let (status, v) = get_build_floor(fx, "?repo=test-stage").await;
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -725,16 +765,20 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
-                name: "Base".into(),
-                root: tmp.path().join("repo/Base"),
-                trust_root_path: tmp.path().join("t/Base.root.json"),
-                signing_key_seed_hex: Some("ab".repeat(32)),
-                realizes: Some("base".into()),
-                primary: true,
-                buildroot_repo: Some("Buildroot-1.5".into()),
-                ..Default::default()
-            }],
+            stage_repos: with_floors(
+                vec![StageRepoConfig {
+                    name: "Base".into(),
+                    root: tmp.path().join("repo/Base"),
+                    trust_root_path: tmp.path().join("t/Base.root.json"),
+                    signing_key_seed_hex: Some("ab".repeat(32)),
+                    realizes: Some("base".into()),
+                    primary: true,
+                    buildroot_repo: Some("Buildroot-1.5".into()),
+                    ..Default::default()
+                }],
+                tmp.path(),
+                &["Buildroot-2.1"],
+            ),
         })),
         layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
@@ -831,16 +875,20 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
-                name: "Base".into(),
-                root: tmp.path().join("repo/Base"),
-                trust_root_path: tmp.path().join("t/Base.root.json"),
-                signing_key_seed_hex: Some("ab".repeat(32)),
-                realizes: Some("base".into()),
-                primary: true,
-                buildroot_repo: Some("Buildroot-1.5".into()),
-                ..Default::default()
-            }],
+            stage_repos: with_floors(
+                vec![StageRepoConfig {
+                    name: "Base".into(),
+                    root: tmp.path().join("repo/Base"),
+                    trust_root_path: tmp.path().join("t/Base.root.json"),
+                    signing_key_seed_hex: Some("ab".repeat(32)),
+                    realizes: Some("base".into()),
+                    primary: true,
+                    buildroot_repo: Some("Buildroot-1.5".into()),
+                    ..Default::default()
+                }],
+                tmp.path(),
+                &["Buildroot-2.1"],
+            ),
         })),
         layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
@@ -975,7 +1023,11 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         topology: Arc::new(RwLock::new(Topology {
             registries,
             // Base realizes base as primary; NewBase exists but is detached.
-            stage_repos: vec![repo("Base", true, Some("base")), repo("NewBase", false, None)],
+            stage_repos: with_floors(
+                vec![repo("Base", true, Some("base")), repo("NewBase", false, None)],
+                tmp.path(),
+                &[],
+            ),
         })),
         layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
@@ -1164,7 +1216,7 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![base],
+            stage_repos: with_floors(vec![base], tmp.path(), &["Buildroot-2.1"]),
         })),
         layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
@@ -1452,16 +1504,20 @@ async fn create_registry_standalone_then_realize_it() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
-                name: "Base".into(),
-                root: tmp.path().join("repo/Base"),
-                trust_root_path: tmp.path().join("t/Base.root.json"),
-                signing_key_seed_hex: Some("ab".repeat(32)),
-                realizes: Some("base".into()),
-                primary: true,
-                buildroot_repo: Some("Buildroot-1.5".into()),
-                ..Default::default()
-            }],
+            stage_repos: with_floors(
+                vec![StageRepoConfig {
+                    name: "Base".into(),
+                    root: tmp.path().join("repo/Base"),
+                    trust_root_path: tmp.path().join("t/Base.root.json"),
+                    signing_key_seed_hex: Some("ab".repeat(32)),
+                    realizes: Some("base".into()),
+                    primary: true,
+                    buildroot_repo: Some("Buildroot-1.5".into()),
+                    ..Default::default()
+                }],
+                tmp.path(),
+                &[],
+            ),
         })),
         layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
@@ -1600,10 +1656,14 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         topology: Arc::new(RwLock::new(Topology {
             registries,
             // 2.6 floors on 2.5, so 2.5 is a live floor.
-            stage_repos: vec![
-                mk("Buildroot-2.5", true, Some("Buildroot-2.4")),
-                mk("Buildroot-2.6", false, Some("Buildroot-2.5")),
-            ],
+            stage_repos: with_floors(
+                vec![
+                    mk("Buildroot-2.5", true, Some("Buildroot-2.4")),
+                    mk("Buildroot-2.6", false, Some("Buildroot-2.5")),
+                ],
+                tmp.path(),
+                &[],
+            ),
         })),
         layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
@@ -1702,16 +1762,20 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
-                name: "Buildroot-2.5".into(),
-                root: tmp.path().join("repo/Buildroot-2.5"),
-                trust_root_path: tmp.path().join("t/Buildroot-2.5.root.json"),
-                signing_key_seed_hex: Some("ab".repeat(32)),
-                realizes: Some("buildroot".into()),
-                primary: true,
-                buildroot_repo: Some("Buildroot-1.5".into()),
-                ..Default::default()
-            }],
+            stage_repos: with_floors(
+                vec![StageRepoConfig {
+                    name: "Buildroot-2.5".into(),
+                    root: tmp.path().join("repo/Buildroot-2.5"),
+                    trust_root_path: tmp.path().join("t/Buildroot-2.5.root.json"),
+                    signing_key_seed_hex: Some("ab".repeat(32)),
+                    realizes: Some("buildroot".into()),
+                    primary: true,
+                    buildroot_repo: Some("Buildroot-1.5".into()),
+                    ..Default::default()
+                }],
+                tmp.path(),
+                &[],
+            ),
         })),
         layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),

@@ -328,6 +328,11 @@ fn demo_worker_rejects_missing_signing_key() {
             primary: true,
             buildroot_repo: Some("Buildroot-1.5".into()),
             ..Default::default()
+        }, StageRepoConfig {
+            name: "Buildroot-1.5".into(),
+            root: tmp.path().join("Buildroot-1.5"),
+            trust_root_path: tmp.path().join("Buildroot-1.5.root.json"),
+            ..Default::default()
         }],
         scratch_buildroot_repo: "stage0".into(),
         attestation_key_seed_hex: None,
@@ -1408,10 +1413,11 @@ fn real_pipeline_refuses_to_build_without_its_floor() {
         layout: fx.layout.clone(),
     })
     .expect_err("an unconfigured floor must refuse the build");
+    // The topology check refuses the dangling floor before the worker's own
+    // floor assembly is reached.
     assert!(
         matches!(&err, Error::ConfigInvalid { message }
-                 if message.contains("\"Missing-1.0\" is not configured")
-                 && message.contains("refusing to build without a floor")),
+                 if message.contains("floors on unknown repo 'Missing-1.0'")),
         "{err:?}"
     );
     assert!(!fx.stage_repo_root.join("pkgs").exists(), "nothing was published");

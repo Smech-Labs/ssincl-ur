@@ -932,6 +932,47 @@ impl Topology {
     }
 }
 
+/// Names become key-file names (`<keys>/<repo>.seed`) and lookup keys, so
+/// they are a plain charset, unique, and never the image key's own name.
+fn validate_names(registries: &[RegistryConfig], stage_repos: &[StageRepoConfig]) -> Result<(), Error> {
+    fn check(kind: &str, name: &str) -> Result<(), Error> {
+        let ok = name.len() <= 64
+            && name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        if ok {
+            return Ok(());
+        }
+        Err(Error::ConfigInvalid {
+            message: format!(
+                "{kind} name '{name}' must be 1-64 of [A-Za-z0-9._-], starting with a letter or digit"
+            ),
+        })
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for s in stage_repos {
+        check("stage repo", &s.name)?;
+        if s.name == IMAGE_SIGNING_KEY {
+            return Err(Error::ConfigInvalid {
+                message: format!("stage repo name '{IMAGE_SIGNING_KEY}' is reserved for the image-signing key"),
+            });
+        }
+        if !seen.insert(s.name.as_str()) {
+            return Err(Error::ConfigInvalid { message: format!("duplicate stage repo name '{}'", s.name) });
+        }
+        for (field, path) in [("root", &s.root), ("trust_root_path", &s.trust_root_path)] {
+            if !path.is_absolute() {
+                return Err(Error::ConfigInvalid {
+                    message: format!("stage repo '{}': {field} {} is not absolute", s.name, path.display()),
+                });
+            }
+        }
+    }
+    for r in registries {
+        check("registry", &r.name)?;
+    }
+    Ok(())
+}
+
 /// The topology invariants, shared by load-time [`Config::validate`] and
 /// the layout API's write-time check: the floor chain is acyclic and
 /// registry names are unique, every registry has exactly
@@ -944,13 +985,21 @@ pub fn validate_topology(
     registries: &[RegistryConfig],
     stage_repos: &[StageRepoConfig],
 ) -> Result<(), Error> {
+    validate_names(registries, stage_repos)?;
+
     // Floor edges (`buildroot_repo`) form the dependency substrate: a build's
     // overlay closure is the transitive floor chain, so the edges must be
-    // acyclic. `floor_chain_roots` stops on a cycle rather than looping, so a
-    // bad edge degrades to a truncated floor rather than a hang -- but a cycle
-    // is still invalid, so reject it here. A floor onto a repo not in this
-    // slice is tolerated (the walk simply ends): the chain truncates, it does
-    // not hang or crash.
+    // acyclic, and every edge must land on a repo that exists (a dangling one
+    // would silently truncate the floor convergence computes against).
+    for s in stage_repos {
+        if let Some(floor) = s.buildroot_repo.as_deref() {
+            if !stage_repos.iter().any(|o| o.name == floor) {
+                return Err(Error::ConfigInvalid {
+                    message: format!("stage repo '{}' floors on unknown repo '{floor}'", s.name),
+                });
+            }
+        }
+    }
     for s in stage_repos {
         let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         seen.insert(s.name.as_str());
@@ -1789,6 +1838,8 @@ mod tests {
         c.stage_repos = vec![
             stage_realizing("Base", "/data/repo/Base", "base", true),
             stage_realizing("Common", "/data/repo/Common", "common", true),
+            // The floor stage_realizing names; a floor must land on a repo.
+            stage("Buildroot-1.5", "/data/repo/Buildroot-1.5"),
         ];
         c
     }
@@ -1831,12 +1882,12 @@ mod tests {
         assert!(c.validate().is_err(), "zero primaries must fail");
 
         // Two primaries -> also rejected.
-        c.stage_repos[2].primary = true;
         c.stage_repos[3].primary = true;
+        c.stage_repos[4].primary = true;
         assert!(c.validate().is_err(), "two primaries must fail");
 
         // Exactly one -> ok.
-        c.stage_repos[3].primary = false;
+        c.stage_repos[4].primary = false;
         assert!(c.validate().is_ok(), "{:?}", c.validate());
     }
 
@@ -2029,13 +2080,42 @@ mod tests {
     }
 
     #[test]
+    fn validate_rejects_unsafe_reserved_and_duplicate_names() {
+        for bad in ["images", "../x", "a/b", "", ".hidden", "sp ace"] {
+            let mut c = layered_config();
+            c.stage_repos[1].name = bad.into();
+            assert!(c.validate().is_err(), "stage repo name {bad:?} must be refused");
+        }
+        let mut c = layered_config();
+        c.stage_repos[1].name = "Base".into();
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("duplicate stage repo name 'Base'"), "{err}");
+
+        let mut c = layered_config();
+        c.registries.push(reg("bad/name"));
+        assert!(c.validate().is_err(), "registry names take the same charset");
+    }
+
+    #[test]
+    fn validate_rejects_a_dangling_floor_and_relative_paths() {
+        let mut c = layered_config();
+        c.stage_repos[0].buildroot_repo = Some("Typo-1.0".into());
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("floors on unknown repo 'Typo-1.0'"), "{err}");
+
+        let mut c = layered_config();
+        c.stage_repos[0].root = PathBuf::from("repo/Base");
+        assert!(c.validate().unwrap_err().to_string().contains("root repo/Base is not absolute"));
+        let mut c = layered_config();
+        c.stage_repos[0].trust_root_path = PathBuf::from("Base.root.json");
+        assert!(c.validate().unwrap_err().to_string().contains("trust_root_path"));
+    }
+
+    #[test]
     fn validate_rejects_a_cyclic_floor_chain() {
         let mut c = layered_config();
         // Base floors on Buildroot-1.5 (see stage_realizing); make Buildroot-1.5
-        // floor back on Base -> a cycle. Add the leg so the edge lands.
-        c.stage_repos
-            .push(stage_realizing("Buildroot-1.5", "/data/repo/Buildroot-1.5", "buildroot", true));
-        c.registries.push(reg("buildroot"));
+        // floor back on Base -> a cycle.
         c.stage_repos.last_mut().unwrap().buildroot_repo = Some("Base".into());
         let err = c.validate().expect_err("a cyclic floor chain must be rejected");
         assert!(format!("{err:?}").contains("cyclic floor chain"), "{err:?}");
