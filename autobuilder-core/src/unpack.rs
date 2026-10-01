@@ -78,12 +78,15 @@ fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<usize> {
 /// zip). Callers can use the stripped name as a name-version
 /// fallback for package-identity resolution.
 pub fn unpack(archive: &Path, dest: &Path) -> Result<Option<String>, Error> {
+    unpack_with_limit(archive, dest, decompress_limit(archive)?)
+}
+
+fn unpack_with_limit(archive: &Path, dest: &Path, limit: u64) -> Result<Option<String>, Error> {
     fs::create_dir_all(dest).map_err(|source| Error::Read {
         path: dest.to_path_buf(),
         source,
     })?;
     let fmt = detect_format(archive)?;
-    let limit = decompress_limit(archive)?;
     let file = fs::File::open(archive).map_err(|source| Error::Read {
         path: archive.to_path_buf(),
         source,
@@ -753,6 +756,62 @@ mod tests {
         let file = std::fs::File::open(&archive).unwrap();
         let err = slurp(flate2::read::GzDecoder::new(file), &archive, 1024).unwrap_err();
         assert!(matches!(err, Error::UnpackTooLarge { limit: 1024, .. }), "{err:?}");
+    }
+
+    fn xz(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        lzma_rs::xz_compress(&mut io::BufReader::new(bytes), &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn every_tar_codec_honours_the_cap() {
+        let tarball = build_tar(&[("top/zeros", &[0u8; 64 * 1024][..])]);
+        let encoded: [(&str, Vec<u8>); 4] = [
+            ("t.tar.gz", gzip(&tarball)),
+            ("t.tar.xz", xz(&tarball)),
+            ("t.tar.zst", zstd_compress(&tarball)),
+            ("t.tar.bz2", bzip2_compress(&tarball)),
+        ];
+        for (name, bytes) in encoded {
+            let tmp = tempdir().unwrap();
+            let archive = tmp.path().join(name);
+            write(&archive, &bytes);
+            match unpack_with_limit(&archive, &tmp.path().join("out"), 4096) {
+                Err(Error::UnpackTooLarge { limit: 4096, .. }) => {}
+                other => panic!("{name}: expected UnpackTooLarge, got {other:?}"),
+            }
+            unpack_with_limit(&archive, &tmp.path().join("ok"), 1 << 20).unwrap();
+        }
+    }
+
+    #[test]
+    fn corrupt_streams_after_a_valid_magic_are_errors_not_panics() {
+        let tarball = build_tar(&[("top/f", b"hello")]);
+        let mut xz_bad = xz(&tarball);
+        let mid = xz_bad.len() / 2;
+        xz_bad[mid..].iter_mut().for_each(|b| *b ^= 0xff);
+        let mut zst_bad = zstd_compress(&tarball);
+        zst_bad.truncate(zst_bad.len() / 2);
+        let mut bz_bad = bzip2_compress(&tarball);
+        let mid = bz_bad.len() / 2;
+        bz_bad[mid..].iter_mut().for_each(|b| *b ^= 0xff);
+        for (name, bytes) in [("x.tar.xz", xz_bad), ("x.tar.zst", zst_bad), ("x.tar.bz2", bz_bad)] {
+            let tmp = tempdir().unwrap();
+            let archive = tmp.path().join(name);
+            write(&archive, &bytes);
+            match unpack(&archive, &tmp.path().join("out")) {
+                Err(Error::UnpackDecompress { .. }) | Err(Error::Read { .. }) => {}
+                other => panic!("{name}: expected a decode error, got {other:?}"),
+            }
+        }
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("x.tar.xz");
+        write(&archive, &[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 1, 2, 3]);
+        match unpack(&archive, &tmp.path().join("out")) {
+            Err(Error::UnpackDecompress { .. }) => {}
+            other => panic!("expected UnpackDecompress, got {other:?}"),
+        }
     }
 
     #[test]
