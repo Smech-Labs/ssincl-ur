@@ -109,6 +109,10 @@ pub enum Error {
     #[error("no upstreams to watch")]
     NoWatches,
 
+    /// The watch DB was migrated by a newer binary than this one.
+    #[error("watch db schema version {found} is newer than this binary supports ({supported})")]
+    SchemaTooNew { found: i64, supported: i64 },
+
     /// The watch registry SQLite DB could not be opened, migrated, or
     /// queried.
     #[error("watch db: {source}")]

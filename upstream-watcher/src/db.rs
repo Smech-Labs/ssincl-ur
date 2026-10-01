@@ -711,22 +711,32 @@ fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
 }
 
 fn apply_migrations(conn: &Connection) -> Result<(), Error> {
-    conn.execute_batch(MIGRATIONS[0].1)?;
+    apply(conn, MIGRATIONS)
+}
+
+fn apply(conn: &Connection, migrations: &[(i64, &str)]) -> Result<(), Error> {
+    conn.execute_batch(migrations[0].1)?;
     let current: i64 = conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_version",
         [],
         |row| row.get(0),
     )?;
-    for (version, sql) in MIGRATIONS.iter().skip(1) {
+    let supported = migrations.len() as i64;
+    if current > supported {
+        return Err(Error::SchemaTooNew { found: current, supported });
+    }
+    for (version, sql) in migrations.iter().skip(1) {
         if *version <= current {
             continue;
         }
-        conn.execute_batch(sql)?;
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(sql)?;
+        tx.execute(
             "INSERT OR REPLACE INTO schema_version (version, applied_at) \
              VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
             params![version],
         )?;
+        tx.commit()?;
     }
     Ok(())
 }
@@ -755,6 +765,30 @@ mod tests {
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_db_from_a_newer_binary_is_refused() {
+        let db = Db::open_in_memory().unwrap();
+        db.conn
+            .execute("INSERT INTO schema_version (version, applied_at) VALUES (?1, 'x')", params![SCHEMA_VERSION + 1])
+            .unwrap();
+        let err = apply_migrations(&db.conn).unwrap_err();
+        assert!(matches!(err, Error::SchemaTooNew { found, supported } if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION), "{err:?}");
+    }
+
+    #[test]
+    fn a_failing_migration_leaves_no_partial_schema() {
+        let conn = Connection::open_in_memory().unwrap();
+        let bad = [
+            MIGRATIONS[0],
+            (2, "ALTER TABLE upstreams ADD COLUMN probe TEXT; SELECT no_such_fn();"),
+        ];
+        assert!(apply(&conn, &bad).is_err());
+        let v: i64 = conn.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 1);
+        let fixed = [MIGRATIONS[0], (2, "ALTER TABLE upstreams ADD COLUMN probe TEXT;")];
+        apply(&conn, &fixed).unwrap();
     }
 
     #[test]
