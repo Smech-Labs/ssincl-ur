@@ -2,6 +2,9 @@
 //! TUF code so a fixture cannot drift from what the producer actually
 //! writes.
 
+mod common;
+
+use common::sha256_hex;
 use dispatch_tui::ops::verify::{self, Breadth, Options, Stage};
 use pkg_tuf::RoleName;
 use std::path::PathBuf;
@@ -120,13 +123,6 @@ fn meta_file(version: u64, bytes: &[u8]) -> pkg_tuf::MetaFile {
         length: Some(bytes.len() as u64),
         hashes: Some(hashes),
     }
-}
-
-fn sha256_hex(b: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(b);
-    format!("{:x}", h.finalize())
 }
 
 fn details(r: &verify::Report) -> Vec<String> {

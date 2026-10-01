@@ -5,100 +5,13 @@
 //! before a layout call is silently reverted by the daemon's own rewrite of
 //! that file, and nothing reports it.
 
-use dispatch_tui::client::{
-    Converge, InFlight, LayoutApi, MaintApi, RepoCreate, RepoPatch, RoundOutcome, Snapshot,
-};
+mod common;
+
+use common::{sha256_hex, Fake};
+use dispatch_tui::client::RoundOutcome;
 use dispatch_tui::ops::bless::{self, Step};
 use dispatch_tui::ops::topology::Topology;
-use dispatch_tui::Error;
-use pkg_format::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    RegularFile, Signature,
-};
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
-struct Fake {
-    pub calls: RefCell<Vec<String>>,
-    outcome: RefCell<Option<RoundOutcome>>,
-}
-
-impl Fake {
-    fn new() -> Fake {
-        Fake {
-            calls: RefCell::new(Vec::new()),
-            outcome: RefCell::new(None),
-        }
-    }
-
-    fn failing_round(self, o: RoundOutcome) -> Fake {
-        *self.outcome.borrow_mut() = Some(o);
-        self
-    }
-}
-
-fn snap() -> Snapshot {
-    serde_json::from_str(r#"{"registries":[],"repos":[]}"#).expect("empty snapshot")
-}
-
-impl LayoutApi for Fake {
-    fn snapshot(&self) -> Result<Snapshot, Error> {
-        Ok(snap())
-    }
-    fn reload_trust(&self) -> Result<Snapshot, Error> {
-        unreachable!("bless does not reload trust")
-    }
-}
-
-impl MaintApi for Fake {
-    fn as_layout(&self) -> &dyn LayoutApi {
-        self
-    }
-    fn in_flight(&self) -> Result<Vec<InFlight>, Error> {
-        Ok(Vec::new())
-    }
-    fn converge_status(&self) -> Result<Vec<Converge>, Error> {
-        Ok(Vec::new())
-    }
-    fn patch_repo(&self, name: &str, p: &RepoPatch, _: bool) -> Result<Snapshot, Error> {
-        let floor = p
-            .buildroot_repo
-            .clone()
-            .flatten()
-            .unwrap_or_else(|| "-".into());
-        self.calls.borrow_mut().push(format!("patch {name} {floor}"));
-        Ok(snap())
-    }
-    fn delete_repo(&self, name: &str, _: bool) -> Result<Snapshot, Error> {
-        self.calls.borrow_mut().push(format!("delete {name}"));
-        Ok(snap())
-    }
-    fn create_repo(&self, new: &RepoCreate) -> Result<Snapshot, Error> {
-        // The realizes/primary shape is the safety property, so it is recorded.
-        self.calls.borrow_mut().push(format!(
-            "create {} realizes={:?} primary={}",
-            new.name, new.realizes, new.primary
-        ));
-        Ok(snap())
-    }
-    fn round(&self, registry: &str, s1: &str, s2: &str) -> Result<RoundOutcome, Error> {
-        self.calls
-            .borrow_mut()
-            .push(format!("round {registry} {s1} {s2}"));
-        Ok(self
-            .outcome
-            .borrow()
-            .clone()
-            .unwrap_or(RoundOutcome::FixedPoint {
-                total: 2,
-                attestation: PathBuf::from("/repos/tip/attestations/01TEST.toml"),
-            }))
-    }
-    fn cancel_run(&self, _: &str) -> Result<(), Error> {
-        unreachable!("bless cancels nothing")
-    }
-}
+use pkg_format::Manifest;
 
 /// A deployment whose rounds live where `Layout::repos()` points, so the
 /// on-disk discovery the ceremony depends on is what is under test.
@@ -157,53 +70,9 @@ impl Dep {
 }
 
 fn manifest(payload: &str) -> Manifest {
-    Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: "zstd".into(),
-            subpkg: "bin".into(),
-            version: "1.0".into(),
-            release: 1,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: sha(payload),
-            size: 1,
-        },
-        deps: Deps {
-            requires: BTreeMap::new(),
-            provides: BTreeMap::new(),
-            conflicts: BTreeMap::new(),
-        },
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Drops::default(),
-        license: License {
-            spdx: "MIT".into(),
-            files: vec![],
-        },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: "/usr/bin/zstd".into(),
-            mode: 0o755,
-            sha256: sha(payload),
-            size: 1,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    }
-}
-
-fn sha(s: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(s.as_bytes());
-    format!("{:x}", h.finalize())
+    let sha = sha256_hex(payload.as_bytes());
+    let file = common::regular("/usr/bin/zstd", 0o755, sha.clone(), 1);
+    common::manifest("zstd", "bin", "1.0", 1, sha, vec![file])
 }
 
 /// A converged gen-9 wave with nothing yet blessed.

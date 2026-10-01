@@ -2,16 +2,14 @@
 //! the metadata a plan reads and the chain an apply re-signs are the ones
 //! the dispatcher produces.
 
+mod common;
+
+use common::sha256_hex;
 use dispatch_tui::client::Snapshot;
 use dispatch_tui::error::Error;
 use dispatch_tui::ops::retract::{self, Nvra, Scope};
 use dispatch_tui::ops::topology::Topology;
-use pkg_format::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    RegularFile, Signature,
-};
 use repo_server::{Nvr, PinSet, PublishItem, Repo};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 struct Fx {
@@ -25,43 +23,11 @@ const REPO: &str = "Sandcastle-Base";
 
 fn item(dir: &Path, subpkg: &str, version: &str) -> PublishItem {
     let payload = format!("{subpkg}-{version}").into_bytes();
-    let sha = hex::encode(Sha256::digest(&payload));
-    let m = Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: "openssl".into(),
-            subpkg: subpkg.into(),
-            version: version.into(),
-            release: 1,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: sha.clone(),
-            size: payload.len() as u64,
-        },
-        deps: Deps::default(),
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Drops::default(),
-        license: License {
-            spdx: "Apache-2.0".into(),
-            files: Vec::new(),
-        },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: format!("/usr/share/openssl/{subpkg}"),
-            mode: 0o644,
-            sha256: "11".repeat(32),
-            size: 0,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    };
+    let sha = sha256_hex(&payload);
+    let file = common::regular(&format!("/usr/share/openssl/{subpkg}"), 0o644, "11".repeat(32), 0);
+    let mut m = common::manifest("openssl", subpkg, version, 1, sha.clone(), vec![file]);
+    m.payload.size = payload.len() as u64;
+    m.license.spdx = "Apache-2.0".into();
     let payload_path = dir.join(format!("{subpkg}-{version}.pkg-data"));
     std::fs::write(&payload_path, &payload).unwrap();
     PublishItem {

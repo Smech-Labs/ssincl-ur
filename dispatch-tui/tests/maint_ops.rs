@@ -7,12 +7,11 @@
 //! operator who learns about them from a 409 will reach for override next
 //! and fail again.
 
-use dispatch_tui::client::{
-    Converge, InFlight, LayoutApi, MaintApi, RepoCreate, RepoPatch, RoundOutcome, Snapshot,
-};
-use dispatch_tui::error::Error;
+mod common;
+
+use common::Fake;
+use dispatch_tui::client::{InFlight, Snapshot};
 use dispatch_tui::ops::maint::{self, Action, RepoState};
-use std::cell::RefCell;
 
 fn repo(name: &str, realizes: Option<&str>, primary: bool, floor: Option<&str>) -> String {
     let f = |o: Option<&str>| match o {
@@ -191,57 +190,12 @@ fn every_action_has_a_verb() {
 /// flat failure sends the operator back to re-cancel runs that are gone.
 #[test]
 fn a_partial_cancel_reports_how_far_it_got() {
-    struct Flaky {
-        seen: RefCell<usize>,
-    }
-    impl LayoutApi for Flaky {
-        fn snapshot(&self) -> Result<Snapshot, Error> {
-            unreachable!("cancel does not read the layout")
-        }
-        fn reload_trust(&self) -> Result<Snapshot, Error> {
-            unreachable!()
-        }
-    }
-    impl MaintApi for Flaky {
-        fn as_layout(&self) -> &dyn LayoutApi {
-            self
-        }
-        fn in_flight(&self) -> Result<Vec<InFlight>, Error> {
-            Ok(Vec::new())
-        }
-        fn converge_status(&self) -> Result<Vec<Converge>, Error> {
-            Ok(Vec::new())
-        }
-        fn patch_repo(&self, _: &str, _: &RepoPatch, _: bool) -> Result<Snapshot, Error> {
-            unreachable!()
-        }
-        fn delete_repo(&self, _: &str, _: bool) -> Result<Snapshot, Error> {
-            unreachable!()
-        }
-        fn create_repo(&self, _: &RepoCreate) -> Result<Snapshot, Error> {
-            unreachable!("cancel does not touch the layout")
-        }
-        fn round(&self, _: &str, _: &str, _: &str) -> Result<RoundOutcome, Error> {
-            unreachable!("cancel does not evaluate a round")
-        }
-        fn cancel_run(&self, _: &str) -> Result<(), Error> {
-            let mut n = self.seen.borrow_mut();
-            *n += 1;
-            if *n > 1 {
-                return Err(Error::refused("scheduler is gone".to_string()));
-            }
-            Ok(())
-        }
-    }
-
     let all = states(
         &[repo("A", None, false, None)],
         &[job("A", "run-1"), job("A", "run-2")],
     );
     let p = maint::plan(&all, "A", Action::Cancel).unwrap();
-    let api = Flaky {
-        seen: RefCell::new(0),
-    };
+    let api = Fake::new().fail_on("cancel", 1, 503);
     let e = maint::apply(&p, &all[0], &api, false).unwrap_err();
     assert!(e.to_string().contains("cancelled 1 of 2"), "{e}");
 }

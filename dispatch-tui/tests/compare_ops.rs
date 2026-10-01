@@ -7,14 +7,13 @@
 //! "came out different" are the same divergence to a flat comparator and
 //! completely different answers to an operator.
 
+mod common;
+
+use common::sha256_hex;
 use dispatch_tui::ops::compare::{self, Drift, Link, Selection, Verdict};
 use dispatch_tui::ops::topology::Topology;
 use pkg_format::provenance;
-use pkg_format::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    RegularFile, Signature, SymlinkEntry,
-};
-use std::collections::BTreeMap;
+use pkg_format::{FileEntry, Manifest, SymlinkEntry};
 use std::path::{Path, PathBuf};
 
 struct Deployment {
@@ -89,7 +88,7 @@ impl Target {
             name,
             version: "1.0",
             release: 1,
-            payload: sha(payload),
+            payload: sha256_hex(payload.as_bytes()),
             files: vec![regular(&format!("/usr/bin/{name}"), payload)],
         }
     }
@@ -106,51 +105,19 @@ impl Target {
     }
 
     fn manifest(&self) -> Manifest {
-        Manifest {
-            meta: Default::default(),
-            package: PackageHeader {
-                name: self.name.into(),
-                subpkg: "bin".into(),
-                version: self.version.into(),
-                release: self.release,
-                arch: "x86_64".into(),
-            },
-            payload: PayloadRef {
-                algorithm: "tar.zst".into(),
-                sha256: self.payload.clone(),
-                size: 1,
-            },
-            deps: Deps {
-                requires: BTreeMap::new(),
-                provides: BTreeMap::new(),
-                conflicts: BTreeMap::new(),
-            },
-            multi_installable: MultiInstallable { enabled: false },
-            drops: Drops::default(),
-            license: License {
-                spdx: "MIT".into(),
-                files: vec![],
-            },
-            files: self.files.clone(),
-            signature: Signature {
-                algorithm: "ed25519".into(),
-                public_key: "00".repeat(32),
-                value: "00".repeat(64),
-            },
-        }
+        common::manifest(
+            self.name,
+            "bin",
+            self.version,
+            self.release,
+            self.payload.clone(),
+            self.files.clone(),
+        )
     }
 }
 
 fn regular(path: &str, content: &str) -> FileEntry {
-    FileEntry::Regular(RegularFile {
-        path: path.into(),
-        mode: 0o755,
-        sha256: sha(content),
-        size: 1,
-        uid: 0,
-        gid: 0,
-        build_id: None,
-    })
+    common::regular(path, 0o755, sha256_hex(content.as_bytes()), 1)
 }
 
 fn symlink(path: &str, target: &str) -> FileEntry {
@@ -160,13 +127,6 @@ fn symlink(path: &str, target: &str) -> FileEntry {
         uid: 0,
         gid: 0,
     })
-}
-
-fn sha(s: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(s.as_bytes());
-    format!("{:x}", h.finalize())
 }
 
 /// A stub beside the pkg-meta and the content-addressed record it points at,
@@ -202,7 +162,7 @@ fn write_provenance(repo_root: &Path, pkg_dir: &Path, floor: &str, m: &Manifest,
         signature: None,
     };
     let bytes = record.signed_bytes();
-    let digest = sha_bytes(&bytes);
+    let digest = sha256_hex(&bytes);
     let blob = repo_root
         .join("provenance")
         .join(&digest[0..2])
@@ -214,13 +174,6 @@ fn write_provenance(repo_root: &Path, pkg_dir: &Path, floor: &str, m: &Manifest,
         provenance::stub_bytes("01TESTBUILDID", &format!("sha256:{digest}")),
     )
     .unwrap();
-}
-
-fn sha_bytes(b: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(b);
-    format!("{:x}", h.finalize())
 }
 
 fn run(d: &Deployment, topo: &Topology, picks: &[&str]) -> compare::Triple {
