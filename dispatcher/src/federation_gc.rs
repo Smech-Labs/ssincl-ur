@@ -163,12 +163,87 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Free bytes on the filesystem holding `path`. On any error return
-/// `u64::MAX` so the disk-pressure backstop simply does not trigger (the
-/// retention reap still runs).
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set_mtime(p: &Path, secs: i64) {
+        let ts = rustix::fs::Timestamps {
+            last_access: rustix::fs::Timespec { tv_sec: secs, tv_nsec: 0 },
+            last_modification: rustix::fs::Timespec { tv_sec: secs, tv_nsec: 0 },
+        };
+        rustix::fs::utimensat(rustix::fs::CWD, p, &ts, rustix::fs::AtFlags::empty()).unwrap();
+    }
+
+    #[test]
+    fn sweep_cache_reaps_only_stale_unlinked_blobs_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("upstream");
+        let shard = cache.join("ab").join("cd");
+        std::fs::create_dir_all(&shard).unwrap();
+        let view = tmp.path().join("view");
+        std::fs::create_dir_all(&view).unwrap();
+
+        let now = 10_000_000;
+        let old = now - 30 * 86_400;
+        let linked = shard.join("linked");
+        let stale = shard.join("stale");
+        let fresh = shard.join("fresh");
+        std::fs::write(&linked, b"1111").unwrap();
+        std::fs::write(&stale, b"22222").unwrap();
+        std::fs::write(&fresh, b"333").unwrap();
+        std::fs::hard_link(&linked, view.join("linked")).unwrap();
+        set_mtime(&linked, old);
+        set_mtime(&stale, old);
+        set_mtime(&fresh, now);
+        std::fs::write(cache.join("ab").join("stray-file"), b"x").unwrap();
+        std::fs::create_dir_all(shard.join("deeper")).unwrap();
+        std::fs::write(shard.join("deeper").join("nested"), b"y").unwrap();
+        set_mtime(&shard.join("deeper").join("nested"), old);
+
+        let cfg = FederationConfig {
+            retention_days: 14,
+            min_free_bytes: 0,
+            ..Default::default()
+        };
+        let report = sweep_cache(&cache, &cfg, now).unwrap();
+        assert_eq!(report.blobs_removed, 1);
+        assert_eq!(report.bytes_reclaimed, 5);
+        assert!(!stale.exists());
+        assert!(linked.exists(), "a blob a view links must survive");
+        assert!(fresh.exists(), "an unlinked blob inside the grace survives");
+        assert!(cache.join("ab").join("stray-file").exists());
+        assert!(shard.join("deeper").join("nested").exists(), "only the 2-level shard is swept");
+    }
+
+    #[test]
+    fn sweep_cache_of_a_missing_root_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let report =
+            sweep_cache(&tmp.path().join("absent"), &FederationConfig::default(), 0).unwrap();
+        assert_eq!(report.blobs_removed, 0);
+        assert_eq!(report.bytes_reclaimed, 0);
+    }
+
+    #[test]
+    fn a_blob_from_the_future_is_kept_and_max_retention_does_not_overflow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("upstream");
+        let shard = cache.join("ab").join("cd");
+        std::fs::create_dir_all(&shard).unwrap();
+        let skewed = shard.join("skewed");
+        std::fs::write(&skewed, b"z").unwrap();
+        set_mtime(&skewed, 2_000_000_000);
+
+        let cfg = FederationConfig {
+            retention_days: u32::MAX,
+            min_free_bytes: 0,
+            ..Default::default()
+        };
+        let report = sweep_cache(&cache, &cfg, 1_000_000_000).unwrap();
+        assert_eq!(report.blobs_removed, 0);
+        assert!(skewed.exists());
+    }
 
     fn blob(path: &str, nlink: u64, mtime_secs: i64, size: u64) -> CacheBlob {
         CacheBlob {
