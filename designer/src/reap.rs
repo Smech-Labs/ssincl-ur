@@ -417,6 +417,9 @@ pub(crate) fn nvr_in_repo(repo: &Path, name: &str, version: &str, release: i64) 
 /// reflects the promotion; `<`/absent still keeps the bridge for a
 /// promoted-but-not-yet-landed member (the transient-safety case).
 pub(crate) fn repo_has_ge(repo: &Path, name: &str, version: &str, release: i64) -> bool {
+    let Ok(release) = u64::try_from(release) else {
+        return false;
+    };
     let name_dir = repo.join("pkgs").join(name);
     for meta in collect_pkg_meta_files(&name_dir) {
         let Ok(bytes) = std::fs::read(&meta) else {
@@ -428,7 +431,7 @@ pub(crate) fn repo_has_ge(repo: &Path, name: &str, version: &str, release: i64) 
                     &m.package.version,
                     m.package.release.into(),
                     version,
-                    release as u64,
+                    release,
                 ) != std::cmp::Ordering::Less
                 {
                     return true;
@@ -887,6 +890,7 @@ mod tests {
         assert!(repo_has_ge(&repo, "m4", "1.4.18", 9), "newer version -> true");
         assert!(!repo_has_ge(&repo, "m4", "1.4.20", 1), "older version -> false");
         assert!(!repo_has_ge(&repo, "absent", "1.0", 1), "absent package -> false");
+        assert!(!repo_has_ge(&repo, "m4", "1.4.18", -1), "negative release -> false");
     }
 
     #[test]

@@ -616,9 +616,20 @@ fn bump_recipe_release(doc: &mut DocumentMut, candidate_dir: &Path) -> Result<u3
                 candidate_dir.join("recipe.toml").display()
             ),
         })?;
-    let next = item.as_integer().unwrap_or(0) + 1;
-    set_value_keeping_decor(item, next);
-    Ok(next as u32)
+    let next = item
+        .as_integer()
+        .and_then(|r| u32::try_from(r).ok())
+        .and_then(|r| r.checked_add(1))
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "recipe.toml [recipe].release",
+            reason: format!(
+                "[recipe].release in {} cannot be bumped: it must lie in 0..{}",
+                candidate_dir.join("recipe.toml").display(),
+                u32::MAX
+            ),
+        })?;
+    set_value_keeping_decor(item, i64::from(next));
+    Ok(next)
 }
 
 pub(crate) fn clone_dir_contents(src: &Path, dst: &Path) -> Result<(), Error> {
@@ -1050,6 +1061,23 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
         let err = redo_from_recipe(&dirs, "m4", &src, true).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("release"), "expected release error, got: {msg}");
+    }
+
+    #[test]
+    fn redo_from_recipe_refuses_a_release_it_cannot_bump() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        for bad in ["-1", "4294967295", "4294967296", "9223372036854775807"] {
+            let body = BASE_RECIPE.replace("release = 1", &format!("release = {bad}"));
+            let src = make_recipe_dir(&tmp, &body);
+            let err = redo_from_recipe(&dirs, "m4", &src, true).unwrap_err();
+            assert!(err.to_string().contains("cannot be bumped"), "{bad}: {err}");
+        }
+        let body = BASE_RECIPE.replace("release = 1", "release = 4294967294");
+        let src = make_recipe_dir(&tmp, &body);
+        let (_, next) = redo_from_recipe(&dirs, "m4", &src, true).unwrap();
+        assert_eq!(next, Some(u32::MAX));
     }
 
     #[test]

@@ -966,7 +966,7 @@ fn read_recipe_nvr(dir: &Path) -> Option<(String, u32)> {
     let doc: toml::Value = toml::from_str(&text).ok()?;
     let recipe = doc.get("recipe")?;
     let version = recipe.get("version")?.as_str()?.to_string();
-    let release = recipe.get("release")?.as_integer()? as u32;
+    let release = u32::try_from(recipe.get("release")?.as_integer()?).ok()?;
     Some((version, release))
 }
 
@@ -1071,6 +1071,16 @@ mod tests {
             budget_class: None,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn read_recipe_nvr_refuses_a_release_outside_u32() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (release, want) in [("1", Some(1)), ("-1", None), ("4294967296", None)] {
+            let dir = tmp.path().join(release);
+            write_recipe(&dir, &format!("[recipe]\nversion=\"1.0\"\nrelease={release}\n"));
+            assert_eq!(read_recipe_nvr(&dir).map(|(_, r)| r), want, "release {release}");
+        }
     }
 
     #[test]
