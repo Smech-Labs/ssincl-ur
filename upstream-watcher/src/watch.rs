@@ -1179,7 +1179,7 @@ pub fn watch_db(
                 // full watched set -- so a newly promoted recipe AND a curator
                 // assign/disable both take effect within a reconcile tick,
                 // without a restart.
-                match reconcile(db, &set.roots, &db.now_iso()?) {
+                match db.now_iso().and_then(|now| reconcile(db, &set.roots, &now)) {
                     Ok(rep) => match watched_entries(db, &defaults) {
                         Ok((desired, rejected)) => {
                             record_rejected(&store, &rejected, emit);
