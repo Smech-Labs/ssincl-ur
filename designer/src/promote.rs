@@ -139,6 +139,10 @@ pub struct AbiGate<'a> {
     /// Defaults true via [`Default`]: absence must not disable a
     /// security gate.
     pub malware_enabled: bool,
+    /// CVE journal for the version-change gate, already `None` when the
+    /// registry's primary repo has `watch_cve` off. `None` -> skipped.
+    /// See [`crate::cve_gate`].
+    pub cve_journal: Option<&'a Path>,
     /// Whether to refuse a candidate whose build names a `-dirty` builder.
     /// Defaults true via [`Default`], on the same reasoning as
     /// `malware_enabled`: absence must not disable the gate. See
@@ -197,6 +201,7 @@ impl Default for AbiGate<'_> {
             upper_roots: &[],
             topology_unavailable: false,
             malware_journal_dir: None,
+            cve_journal: None,
             malware_enabled: true,
             refuse_dirty_builder: true,
             rustlib_overlay: None,
@@ -515,6 +520,9 @@ pub fn check_promotion_gates(
         &target.name,
         &candidate_dir,
     )?;
+    // CVE gate: a version change must land on a clean or reviewed CVE
+    // group. A same-version rebuild passes; see crate::cve_gate.
+    refuse_on_cve_version_change(gate.cve_journal, canonical_root, &target.name, &candidate_dir)?;
     // Soname-abi floor gate: the candidate's built pkg-meta may carry
     // `>=<interface>` floors on stable-major soname requires (a consumer
     // linked a newer libtool interface). Refuse if `dev` does not yet
@@ -1867,6 +1875,24 @@ fn refuse_without_license_scan(
 /// once, since no recipe would have a scan yet. Once the directory
 /// exists the runner scans before the first build, so a missing row
 /// means something genuinely went wrong.
+fn refuse_on_cve_version_change(
+    journal: Option<&Path>,
+    canonical_root: &Path,
+    name: &str,
+    candidate_dir: &Path,
+) -> Result<(), Error> {
+    if journal.is_none() {
+        return Ok(());
+    }
+    let Some(version) = crate::malware_scan::recipe_version(&candidate_dir.join("recipe.toml")) else {
+        return Ok(());
+    };
+    let promoted = crate::malware_scan::recipe_version(
+        &canonical_root.join("recipes").join(name).join("recipe.toml"),
+    );
+    crate::cve_gate::refuse_on_cve_group(journal, name, &version, promoted.as_deref())
+}
+
 fn refuse_without_malware_scan(
     journal_dir: Option<&Path>,
     name: &str,
@@ -4569,7 +4595,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, tid) = seed_abi_floor_case(tmp.path(), &j, Some("38.0"));
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         match err {
@@ -4593,7 +4619,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, tid) = seed_abi_floor_case(tmp.path(), &j, Some("42.1"));
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
         assert!(out.target_promoted, "dev meets the floor -> gnupg promotes");
@@ -4614,7 +4640,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, _tid) = seed_abi_floor_case(tmp.path(), &j, None);
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
         assert!(out.target_promoted, "bare provider satisfies the soname contract");
@@ -4641,7 +4667,7 @@ mod tests {
         );
         let stage = tmp.path().join("stage");
         write_repo_meta_realname(&stage, "libgpg-error", "1.51", "libgpg-error.so.0.38.0");
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { field, .. } if field == "soname-abi"));
@@ -4671,7 +4697,7 @@ mod tests {
         // dev still ships the previous pcre2, providing only interface 14.0.
         let stage = tmp.path().join("stage");
         write_repo_meta(&stage, "pcre2", "10.44", &[], &[("libpcre2-8.so.0", Some("14.0"))]);
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
         assert!(out.target_promoted, "candidate satisfies the floor on a soname it provides");
@@ -4703,7 +4729,7 @@ mod tests {
         // Provider only in Common; Base has nothing for this soname.
         write_repo_meta(&common, "libgpg-error", "1.61", &[], &[("libgpg-error.so.0", Some("42.1"))]);
         let roots = [common, base];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
         assert!(out.target_promoted, "overlay provider satisfies the floor");
@@ -4718,7 +4744,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (canon, _ignored, dirs, pid, _tid) = seed_abi_floor_case(tmp.path(), &j, Some("38.0"));
         let roots = [tmp.path().join("Common"), tmp.path().join("Base")];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         match err {
@@ -4895,7 +4921,7 @@ mod tests {
         let stage = tmp.path().join("stage");
         std::fs::create_dir_all(&stage).unwrap();
         let roots = [stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
 
         // Consumer first: refused, because no provider exists anywhere yet.
@@ -5547,7 +5573,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
         let roots = vec![stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
 
         let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
@@ -5576,7 +5602,7 @@ mod tests {
         // Make the repo's own rust-serde link the old hash too.
         write_rustlib_meta(&stage, "rust-serde", "1.0.228", &[("serde", "aaaa")], &[("serde", Some("aaaa"))]);
         let roots = vec![stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
         let Error::ConfigInvalid { reason, .. } = err else { panic!() };
@@ -5608,6 +5634,7 @@ mod tests {
                     upper_roots: &[],
                     topology_unavailable: false,
                     malware_journal_dir: None,
+                    cve_journal: None,
                     malware_enabled: true,
             refuse_dirty_builder: true,
                     rustlib_overlay: None,
@@ -5629,6 +5656,7 @@ mod tests {
                     upper_roots: &[],
                     topology_unavailable: false,
                     malware_journal_dir: None,
+                    cve_journal: None,
                     malware_enabled: true,
             refuse_dirty_builder: true,
                     rustlib_overlay: Some(&index),
@@ -5657,7 +5685,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "aaaa", "aaaa");
         let roots = vec![stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let out = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap();
         assert!(out.target_promoted);
@@ -5704,7 +5732,7 @@ mod tests {
         write_rustlib_meta(&stage, "rust-serde", "1.0.228", &[], &[("serde", Some("aaaa"))]);
         write_rustlib_meta(&stage, "rust-toml", "0.9.2", &[("serde", "aaaa")], &[]);
         let roots = vec![stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
 
         let out = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap();
@@ -5719,7 +5747,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
         let roots = vec![stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { field: "rustlib-abi", .. }));
@@ -5742,7 +5770,7 @@ mod tests {
             j.set_target_plan_id(&t, plan).unwrap();
         }
         let roots = vec![stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
 
         // The gate passes, and the set is held for an explicit flush rather
@@ -5769,7 +5797,7 @@ mod tests {
             }
         }
         let roots = vec![stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
 
         let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
@@ -5791,7 +5819,7 @@ mod tests {
         let stage = tmp.path().join("stage");
         write_rustlib_meta(&stage, "rust-toml", "0.9.2", &[("serde", "aaaa")], &[]);
         let roots = vec![stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let out = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap();
         assert!(out.target_promoted);
@@ -5806,7 +5834,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
         let roots = vec![stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
 
         // Accept both consumers into this closure first.
@@ -5825,7 +5853,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
         let roots = vec![stage];
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let out =
             accept_or_flush(&j, &canon, &pid, "tui", None, Some("consumers re-planned next"), gate)
@@ -5841,7 +5869,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let j = Journal::open_in_memory().unwrap();
         let (canon, _stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &[], upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, malware_enabled: true,
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &[], upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         assert!(promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap().target_promoted);
     }
@@ -5912,6 +5940,36 @@ mod tests {
         let gate = AbiGate { upper_roots: &upper, ..blind };
         let err = check_promotion_gates(&j, &canon, &pid, None, gate).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { field: "soname-drop", .. }), "{err:?}");
+    }
+
+    #[test]
+    fn an_unreviewed_cve_group_refuses_a_new_version_but_not_a_rebuild() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "curl");
+        let (pid, _tid, _a, _cid) = seed_journal(&j, "curl", &cand);
+        let cve = tmp.path().join("cve.sqlite");
+        autobuilder_cve::open_or_init(&cve)
+            .unwrap()
+            .execute(
+                "INSERT INTO cve_groups (id, source_name, version, purl, cve_ids, osv_ids,
+                     max_severity, max_cvss, summary, status, scanned_at)
+                 VALUES ('01J0000000000000000000000G', 'curl', '1.0', 'pkg:generic/curl@1.0',
+                     '[\"CVE-1\"]', '[\"OSV-1\"]', 'High', 7.5, '', 'NeedsReview',
+                     '2026-01-01T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        let gate = AbiGate { cve_journal: Some(&cve), ..AbiGate::default() };
+
+        let err = check_promotion_gates(&j, &canon, &pid, None, gate).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { field: "cve_groups", .. }), "{err:?}");
+
+        let promoted = canon.join("recipes/curl");
+        fs::create_dir_all(&promoted).unwrap();
+        fs::copy(cand.join("recipe.toml"), promoted.join("recipe.toml")).unwrap();
+        assert!(check_promotion_gates(&j, &canon, &pid, None, gate).is_ok());
     }
 
     #[test]

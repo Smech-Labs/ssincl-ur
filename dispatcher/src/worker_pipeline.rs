@@ -718,7 +718,7 @@ fn run_real_pipeline(
             seccomp,
             // Scan the built (name, version) against the OSV index, recording
             // a NeedsReview group and surfacing a warning. The hard block is
-            // promotion_gate() before closure promotion (not yet wired here).
+            // designer's promotion check, for a version change.
             cve_journal_path: cve_journal_path.clone(),
         },
         Some(&privkey),

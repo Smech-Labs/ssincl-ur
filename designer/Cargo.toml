@@ -32,6 +32,7 @@ autobuilder-api = { path = "../autobuilder-api" }
 # concrete stage-repo index in abi_index.rs. See docs/design/abi-rebuild.md.
 autobuilder-rebuild = { path = "../autobuilder-rebuild" }
 # Fourth ingest criterion: detectors + journal + promotion_gate.
+autobuilder-cve = { path = "../autobuilder-cve" }
 autobuilder-malware = { path = "../autobuilder-malware" }
 deploy-env = { path = "../deploy-env" }
 dispatch-token = { path = "../dispatch-token" }

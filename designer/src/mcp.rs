@@ -207,6 +207,7 @@ impl<'a> Context<'a> {
             // soname-abi and malware gates never run here.
             topology: None,
             malware_journal_dir: None,
+            cve_journal: None,
             // Same reason again: no approve here, so nothing commits,
             // and an MCP session has no token identity to author with.
             commit_as: None,

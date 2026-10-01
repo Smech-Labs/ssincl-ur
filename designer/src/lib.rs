@@ -12,6 +12,7 @@ pub mod cli;
 pub mod closure;
 mod commit_msg;
 pub mod config;
+pub mod cve_gate;
 pub mod decision;
 pub mod dispatcher;
 pub mod error;

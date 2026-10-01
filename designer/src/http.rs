@@ -44,6 +44,9 @@ pub struct ApiState {
     /// default resolved by the binary). `None` -> the gate is skipped.
     /// Approve over this API is the production path that runs it.
     pub malware_journal_dir: Option<PathBuf>,
+    /// CVE journal for the version-change promotion gate, resolved by the
+    /// binary. `None` -> the gate is skipped.
+    pub cve_journal: Option<PathBuf>,
     /// Dispatcher per-job scratch publish root (`<...>/repo/scratch`),
     /// where a not-yet-promoted build's `pkg-meta` lives keyed by
     /// job_id. Used by the review-diff endpoints for the "new" side.
@@ -187,6 +190,7 @@ impl ApiState {
             registry_set: self.registries().registry_set.clone(),
             topology: self.topology_fetch.as_ref().and_then(|f| f()),
             malware_journal_dir: self.malware_journal_dir.clone(),
+            cve_journal: self.cve_journal.clone(),
             // Only approve commits, and only it carries the caller's
             // identity: see `decision_ctx_as`.
             commit_as: None,
@@ -2610,6 +2614,7 @@ mod tests {
             registry_view: RegistryView { registry: registry.map(|s| s.to_string()), ..Default::default() },
             pid_path: None,
             malware_journal_dir: None,
+            cve_journal: None,
             scratch_root: None,
             data_dirs: None,
             topology_fetch: None,
@@ -2895,6 +2900,7 @@ mod tests {
             registry_view: RegistryView { registry: registry.map(|s| s.to_string()), ..Default::default() },
             pid_path: None,
             malware_journal_dir: None,
+            cve_journal: None,
             scratch_root: None,
             data_dirs: Some(dirs),
             topology_fetch: None,
@@ -3991,6 +3997,7 @@ mod tests {
             registry_view: RegistryView::new(registry_set),
             pid_path: None,
             malware_journal_dir: None,
+            cve_journal: None,
             scratch_root: None,
             data_dirs: Some(dirs),
             topology_fetch: None,

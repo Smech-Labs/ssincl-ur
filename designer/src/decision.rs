@@ -56,6 +56,9 @@ pub struct DecisionCtx<'a> {
     /// test suite write to it. `None` -> the gate is skipped, matching
     /// how the abi gate no-ops without `data_dirs`.
     pub malware_journal_dir: Option<PathBuf>,
+    /// CVE journal for the version-change gate, resolved at the edge on
+    /// the same terms as `malware_journal_dir`. `None` -> skipped.
+    pub cve_journal: Option<PathBuf>,
     /// Who a promotion commit names, when the target registry commits.
     /// `None` on a path that does not commit -- an MCP caller with no
     /// token identity, or an instance with `[git] mode = "off"`.
@@ -122,11 +125,13 @@ pub struct TopologyRepo {
 pub struct TopologyWatch {
     #[serde(default = "topology_watch_default")]
     pub malware: bool,
+    #[serde(default = "topology_watch_default")]
+    pub cve: bool,
 }
 
 impl Default for TopologyWatch {
     fn default() -> Self {
-        Self { malware: true }
+        Self { malware: true, cve: true }
     }
 }
 
@@ -144,6 +149,14 @@ fn topology_watch_default() -> bool {
 pub fn malware_enabled_for_registry(view: Option<&TopologyView>, registry: &str) -> bool {
     view.and_then(|v| primary_repo_for_registry(v, registry))
         .map(|r| r.watch.malware)
+        .unwrap_or(true)
+}
+
+/// Whether the CVE gate applies to `registry`, on the terms of
+/// [`malware_enabled_for_registry`]: any missed lookup leaves it on.
+pub fn cve_enabled_for_registry(view: Option<&TopologyView>, registry: &str) -> bool {
+    view.and_then(|v| primary_repo_for_registry(v, registry))
+        .map(|r| r.watch.cve)
         .unwrap_or(true)
 }
 
@@ -416,6 +429,7 @@ struct ApproveContext {
     /// the candidate. See [`crate::promote::AbiGate::topology_unavailable`].
     topology_unavailable: bool,
     malware_enabled: bool,
+    cve_enabled: bool,
 }
 
 impl ApproveContext {
@@ -452,6 +466,7 @@ impl ApproveContext {
             topology_unavailable: self.topology_unavailable,
             malware_journal_dir: ctx.malware_journal_dir.as_deref(),
             malware_enabled: self.malware_enabled,
+            cve_journal: ctx.cve_journal.as_deref().filter(|_| self.cve_enabled),
             // Deliberately not a per-registry knob like `malware_enabled`: a
             // builder nobody can check out is not a property of the registry
             // the package lands in. See `promote::refuse_on_dirty_builder`.
@@ -696,6 +711,7 @@ fn approve_context(
         upper_roots,
         topology_unavailable: ctx.topology.is_none(),
         malware_enabled: malware_enabled_for_registry(ctx.topology.as_ref(), &registry_name),
+        cve_enabled: cve_enabled_for_registry(ctx.topology.as_ref(), &registry_name),
     })
 }
 
@@ -1058,7 +1074,7 @@ mod malware_flag_tests {
             buildroot_repo: None,
             realizes: realizes.map(str::to_string),
             primary,
-            watch: TopologyWatch { malware },
+            watch: TopologyWatch { malware, cve: true },
         }
     }
 
@@ -1073,6 +1089,16 @@ mod malware_flag_tests {
         };
         assert!(!malware_enabled_for_registry(Some(&view), "base"));
         assert!(malware_enabled_for_registry(Some(&view), "common"));
+    }
+
+    #[test]
+    fn the_cve_gate_follows_watch_cve_and_defaults_on() {
+        let mut base = repo("Base", Some("base"), true, true);
+        base.watch.cve = false;
+        let view = TopologyView { repos: vec![base], registries: Vec::new() };
+        assert!(!cve_enabled_for_registry(Some(&view), "base"));
+        assert!(cve_enabled_for_registry(Some(&view), "common"));
+        assert!(cve_enabled_for_registry(None, "base"));
     }
 
     /// Every miss fails toward scanning. A gate that switches itself off
@@ -1612,6 +1638,7 @@ mod tests {
             registry_set: RegistrySet::default(),
             topology: None,
             malware_journal_dir: None,
+            cve_journal: None,
             commit_as: None,
         }
     }

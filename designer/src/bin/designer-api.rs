@@ -99,6 +99,11 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         Some(d) => eprintln!("designer-api: malware gate active against {}", d.display()),
         None => eprintln!("designer-api: malware gate inactive (no journal directory)"),
     }
+    let cve_journal = designer::cve_gate::resolve_journal_at_edge();
+    match &cve_journal {
+        Some(p) => eprintln!("designer-api: CVE gate active against {}", p.display()),
+        None => eprintln!("designer-api: CVE gate inactive (no journal)"),
+    }
 
     let socket = layout.client_socket("designer-api");
     if let Some(parent) = socket.parent() {
@@ -186,6 +191,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let state = Arc::new(ApiState {
         gate_cache: Mutex::default(),
         malware_journal_dir,
+        cve_journal,
         journal: Mutex::new(journal),
         verifier,
         pid_path: Some(dirs.pid_path.clone()),
