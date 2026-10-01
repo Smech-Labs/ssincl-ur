@@ -46,6 +46,8 @@ pub struct ReconcileReport {
     pub repointed: Vec<String>,
     /// Names auto-retired this pass (no longer in any registry).
     pub retired: Vec<String>,
+    /// Auto-retired names whose recipe came back and were re-enabled.
+    pub restored: Vec<String>,
 }
 
 /// One `[[recipe]]` line from a `registry.toml`: just the membership,
@@ -335,6 +337,20 @@ pub fn reconcile(db: &Db, roots: &[PathBuf], now: &str) -> Result<ReconcileRepor
                 // after its row was first inserted.
                 if row.rust_root != is_root {
                     db.set_rust_root(name, is_root)?;
+                }
+                if row.state == WatchState::Disabled
+                    && row.disable_reason.as_deref() == Some(RETIRE_REASON)
+                {
+                    let state = if name.starts_with("rust-") {
+                        WatchState::RustManaged
+                    } else if row.backend == "none" {
+                        WatchState::Unwatchable
+                    } else {
+                        WatchState::Watched
+                    };
+                    if db.restore_retired(name, state, RETIRE_REASON)? {
+                        report.restored.push(name.clone());
+                    }
                 }
             }
         }
@@ -1019,6 +1035,15 @@ mod tests {
         let gnupg = db.get("gnupg").unwrap().unwrap();
         assert_eq!(gnupg.disable_reason.as_deref(), Some("operator paused"));
         assert!(!rep.retired.contains(&"gnupg".to_string()));
+
+        let rep = reconcile(&db, &roots(&reg), "now").unwrap();
+        assert_eq!(rep.restored, vec!["rhash".to_string()]);
+        let rhash = db.get("rhash").unwrap().unwrap();
+        assert_eq!(rhash.state, WatchState::Watched);
+        assert_eq!(rhash.disable_reason, None);
+        let gnupg = db.get("gnupg").unwrap().unwrap();
+        assert_eq!(gnupg.state, WatchState::Disabled);
+        assert_eq!(gnupg.disable_reason.as_deref(), Some("operator paused"));
     }
 
     #[test]

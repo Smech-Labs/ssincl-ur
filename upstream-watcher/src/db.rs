@@ -491,6 +491,17 @@ impl Db {
         Ok(())
     }
 
+    /// Undo an auto-retire: restore `state` and clear the reason, only
+    /// while the row still carries exactly `reason`.
+    pub fn restore_retired(&self, name: &str, state: WatchState, reason: &str) -> Result<bool, Error> {
+        let n = self.conn.execute(
+            "UPDATE upstreams SET state = ?2, disable_reason = NULL \
+             WHERE name = ?1 AND state = 'disabled' AND disable_reason = ?3",
+            params![name, state.as_str(), reason],
+        )?;
+        Ok(n > 0)
+    }
+
     /// Curator assignment: give a row (typically an `unwatchable` one) a
     /// backend and start watching it. Marks the row `manual` so
     /// `make export` carries the decision.

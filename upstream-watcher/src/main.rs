@@ -843,11 +843,12 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
         let now_iso = db.now_iso().map_err(runtime)?;
         let rep = reconcile(&db, &set.roots, &now_iso).map_err(runtime)?;
         println!(
-            "reconcile: {} scanned, {} newly tracked, {} repointed, {} retired",
+            "reconcile: {} scanned, {} newly tracked, {} repointed, {} retired, {} restored",
             rep.scanned,
             rep.inserted.len(),
             rep.repointed.len(),
             rep.retired.len(),
+            rep.restored.len(),
         );
         let entries: Vec<WatchEntry> = db
             .list_watched()
@@ -967,16 +968,22 @@ fn reconcile_cmd(args: &[String]) -> Result<(), Failure> {
             );
             recipe_roots.retain(|r| r != &dropped);
         }
+        if recipe_roots.is_empty() {
+            return Err(Failure::Usage(
+                "reconcile: every --recipe-root has watch_upstream = false; refusing to retire every row".into(),
+            ));
+        }
     }
     let db = open_db(&state_root)?;
     let now = db.now_iso().map_err(runtime)?;
     let report = reconcile(&db, &recipe_roots, &now).map_err(runtime)?;
     println!(
-        "reconcile: {} scanned, {} newly tracked, {} repointed, {} retired",
+        "reconcile: {} scanned, {} newly tracked, {} repointed, {} retired, {} restored",
         report.scanned,
         report.inserted.len(),
         report.repointed.len(),
         report.retired.len(),
+        report.restored.len(),
     );
     for name in &report.inserted {
         println!("  + {name}");
@@ -986,6 +993,9 @@ fn reconcile_cmd(args: &[String]) -> Result<(), Failure> {
     }
     for name in &report.retired {
         println!("  - {name} (retired)");
+    }
+    for name in &report.restored {
+        println!("  + {name} (restored)");
     }
     // Opt-in: backfill infers a backend once, at insert, so an improvement
     // to inference never reaches the rows that motivated it. Off by default
@@ -1383,6 +1393,32 @@ mod tests {
             "--designer-mcp", "designer-mcp serve",
         ]));
         assert!(matches!(r, Err(Failure::Usage(m)) if m.contains("--closure")));
+    }
+
+    #[test]
+    fn reconcile_with_only_watch_disabled_roots_is_usage_and_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("base");
+        std::fs::create_dir_all(&root).unwrap();
+        let topo = tmp.path().join("dispatch.toml");
+        std::fs::write(
+            &topo,
+            format!(
+                "[[registries]]\nname = \"base\"\ngit_url = \"x\"\nlocal_path = \"{}\"\n\n\
+                 [[stage_repos]]\nname = \"Base\"\nroot = \"/r/Base\"\ntrust_root_path = \"x\"\n\
+                 realizes = \"base\"\nprimary = true\nwatch_upstream = false\n",
+                root.display()
+            ),
+        )
+        .unwrap();
+        let state = tmp.path().join("state");
+        let r = reconcile_cmd(&args(&[
+            "--recipe-root", root.to_str().unwrap(),
+            "--dispatch-config", topo.to_str().unwrap(),
+            "--state-root", state.to_str().unwrap(),
+        ]));
+        assert!(matches!(r, Err(Failure::Usage(m)) if m.contains("watch_upstream")));
+        assert!(!state.join("upstreams.db").exists());
     }
 
     fn bump_args(extra: &[&str]) -> Vec<String> {

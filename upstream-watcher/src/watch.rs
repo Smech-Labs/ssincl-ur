@@ -1182,10 +1182,10 @@ pub fn watch_db(
                         Ok((desired, rejected)) => {
                             record_rejected(&store, &rejected, emit);
                             let sync = scheduler.sync(desired, Instant::now());
-                            if sync.added + sync.updated + sync.removed + rep.repointed.len() + rep.retired.len() > 0 {
+                            if sync.added + sync.updated + sync.removed + rep.repointed.len() + rep.retired.len() + rep.restored.len() > 0 {
                                 emit(&format!(
-                                    "reconcile: {} scanned, {} new, {} repointed, {} retired; scheduler +{} ~{} -{}",
-                                    rep.scanned, rep.inserted.len(), rep.repointed.len(), rep.retired.len(),
+                                    "reconcile: {} scanned, {} new, {} repointed, {} retired, {} restored; scheduler +{} ~{} -{}",
+                                    rep.scanned, rep.inserted.len(), rep.repointed.len(), rep.retired.len(), rep.restored.len(),
                                     sync.added, sync.updated, sync.removed
                                 ));
                             }
