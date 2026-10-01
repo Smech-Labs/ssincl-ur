@@ -1476,6 +1476,28 @@ mod tests {
         assert!(default_state_root().ends_with("upstream-watcher"));
     }
 
+    #[test]
+    fn secs_rejects_zero_and_non_numbers() {
+        assert_eq!(secs("90").unwrap(), Duration::from_secs(90));
+        assert!(matches!(secs("0"), Err(Failure::Usage(_))));
+        assert!(matches!(secs("1h"), Err(Failure::Usage(_))));
+    }
+
+    #[test]
+    fn flag_readers_take_values_and_last_wins() {
+        let rest = args(&["--recipe-root", "/a", "--x", "1", "--recipe-root", "/b"]);
+        assert_eq!(many_flag(&rest, "--recipe-root"), vec!["/a".to_string(), "/b".to_string()]);
+        assert_eq!(one_flag(&rest, "--recipe-root").unwrap().as_deref(), Some("/b"));
+        assert_eq!(one_flag(&rest, "--absent").unwrap(), None);
+        assert!(matches!(one_flag(&args(&["--x"]), "--x"), Err(Failure::Usage(_))));
+    }
+
+    #[test]
+    fn run_without_or_with_an_unknown_subcommand_is_usage() {
+        assert!(matches!(run(&[]), Err(Failure::Usage(_))));
+        assert!(matches!(run(&args(&["bogus"])), Err(Failure::Usage(_))));
+    }
+
     fn bump_args(extra: &[&str]) -> Vec<String> {
         let mut v = vec![
             "--recipe-root", "/r",
