@@ -1270,6 +1270,53 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
     }
 
     #[test]
+    fn reverify_source_attests_only_a_signed_source_at_its_pinned_sha() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let body = b"pinned source bytes\n";
+        let sha = hex::encode(Sha256::digest(body));
+        let (signer, armored) = make_test_key();
+        let (_, other_armored) = make_test_key();
+        let keyring = tmp.path().join("key.asc");
+        std::fs::write(&keyring, &armored).unwrap();
+        let wrong_keyring = tmp.path().join("other.asc");
+        std::fs::write(&wrong_keyring, &other_armored).unwrap();
+        let signed = tmp.path().join("foo-1.tar.gz");
+        std::fs::write(&signed, body).unwrap();
+        std::fs::write(tmp.path().join("foo-1.tar.gz.sig"), sign_detached(&signer, body)).unwrap();
+        let unsigned = tmp.path().join("bar-1.tar.gz");
+        std::fs::write(&unsigned, body).unwrap();
+        let url = |p: &Path| format!("file://{}", p.display());
+
+        let att = reverify_source(&dirs, "main", &url(&signed), &keyring, &sha.to_uppercase())
+            .unwrap();
+        assert_eq!(att.source_name, "main");
+        assert_eq!(att.sha256, sha);
+        assert_eq!(att.verified_by, "gpg");
+        assert!(!att.key_fpr.is_empty() && !att.key_fpr.starts_with("gpg:"), "{att:?}");
+
+        let refusals = [
+            reverify_source(&dirs, "main", &url(&signed), &keyring, &"0".repeat(64)),
+            reverify_source(&dirs, "main", &url(&unsigned), &keyring, &sha),
+            reverify_source(&dirs, "main", &url(&signed), &wrong_keyring, &sha),
+        ];
+        for r in refusals {
+            match r {
+                Err(Error::ConfigInvalid { field, .. }) => assert_eq!(field, "reverify"),
+                other => panic!("expected a reverify refusal, got {other:?}"),
+            }
+        }
+        let leftovers: Vec<_> = std::fs::read_dir(&dirs.work)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|x| x == "bin"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
     fn fetch_and_write_stub_gpg_default_sig_url_appends_dot_sig() {
         let tmp = tempdir().unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
