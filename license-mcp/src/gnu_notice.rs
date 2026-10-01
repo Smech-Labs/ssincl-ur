@@ -295,6 +295,11 @@ fn grant_id(family: Family, version_before: Option<String>, after: &str) -> Opti
     if !later && names_another_version(window(rest), &version) {
         return None;
     }
+    // "version 2 only" beside an unrelated "any later version" is a
+    // contradiction, not a later-clause.
+    if later && rest.trim_start().starts_with("only") {
+        return None;
+    }
     // A text that stops inside an "or ..." right after the grant (a
     // stored snippet cut at its cap: "either version 3 of the License,
     // or (at y") may have lost "any later version"; -only is not
@@ -485,6 +490,35 @@ your option) any later version. */";
         let only = b"/* modify it under the terms of the GNU General Public License \
 version 2 as published by the Free Software Foundation. */";
         assert_eq!(detect_gnu_notice(only), Some("GPL-2.0-only".into()));
+    }
+
+    /// The 16 KiB head cap bounds the parser whatever the file looks like.
+    #[test]
+    fn pathological_inputs_finish_fast_and_book_nothing() {
+        let started = std::time::Instant::now();
+        let long_line = vec![b'a'; 5 * 1024 * 1024];
+        let repeated = "either version ".repeat(70_000).into_bytes();
+        let nuls = vec![0u8; 1024 * 1024];
+        let mut grants = Vec::new();
+        while grants.len() < 1024 * 1024 {
+            grants.extend_from_slice(b"licensed under the GNU GPL ");
+        }
+        for bytes in [&long_line, &repeated, &nuls, &grants] {
+            assert_eq!(detect_gnu_notice(bytes), None);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn near_misses_abstain() {
+        for text in [
+            "/* Licensed under the GNU General Public License version 2 only. Bug reports for any later version of this tool go upstream. */",
+            "/* Licensed under the GNU General Public License version 2. Newer releases may move to version 3 or later. */",
+            "/* This program is free software under the GNU GPL. See version 2 of the docs. */",
+            "/* This file is NOT licensed under the GNU General Public License version 3. */",
+        ] {
+            assert_eq!(detect_gnu_notice(text.as_bytes()), None, "{text}");
+        }
     }
 
     /// Upstreams write "version 2" and "version 2.0" for the same
