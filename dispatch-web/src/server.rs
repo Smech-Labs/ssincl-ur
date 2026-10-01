@@ -54,6 +54,27 @@ use crate::blessed::{LocalBlessed, load_view as load_blessed_view};
 use crate::stages::{LocalStages, load_view as load_stages_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
 
+/// The read-side state of every `/local/*` route, set by the `with_local_*` builders.
+#[derive(Default)]
+struct Locals {
+    catalog: LocalCatalog,
+    designer: LocalDesigner,
+    packages: LocalPackages,
+    images: LocalImages,
+    paths: LocalPaths,
+    repos: LocalRepos,
+    scratch: LocalScratch,
+    stages: LocalStages,
+    blessed: LocalBlessed,
+    federation: LocalFederation,
+    trust: LocalTrust,
+    diskfree: LocalDiskFree,
+    upstreams: LocalUpstreams,
+    search: LocalSearch,
+    sets: LocalSets,
+    tests: LocalTests,
+}
+
 pub struct Server {
     config: Config,
     viewer_token: Option<Arc<crate::mint::ViewerToken>>,
@@ -75,22 +96,7 @@ pub struct Server {
     /// Unix socket of the malware-api process. When `Some`, the
     /// `/malware/v1/*` review surface is proxied there.
     malware_api_socket: Option<PathBuf>,
-    local_catalog: LocalCatalog,
-    local_designer: LocalDesigner,
-    local_packages: LocalPackages,
-    local_images: LocalImages,
-    local_paths: LocalPaths,
-    local_repos: LocalRepos,
-    local_scratch: LocalScratch,
-    local_stages: LocalStages,
-    local_blessed: LocalBlessed,
-    local_federation: LocalFederation,
-    local_trust: LocalTrust,
-    local_diskfree: LocalDiskFree,
-    local_upstreams: LocalUpstreams,
-    local_search: LocalSearch,
-    local_sets: LocalSets,
-    local_tests: LocalTests,
+    locals: Locals,
 }
 
 impl Server {
@@ -110,22 +116,7 @@ impl Server {
             license_api_socket,
             cve_api_socket,
             malware_api_socket,
-            local_catalog: LocalCatalog::default(),
-            local_designer: LocalDesigner::default(),
-            local_packages: LocalPackages::default(),
-            local_images: LocalImages::default(),
-            local_paths: LocalPaths::default(),
-            local_repos: LocalRepos::default(),
-            local_scratch: LocalScratch::default(),
-            local_stages: LocalStages::default(),
-            local_blessed: LocalBlessed::default(),
-            local_federation: LocalFederation::default(),
-            local_trust: LocalTrust::default(),
-            local_diskfree: LocalDiskFree::default(),
-            local_upstreams: LocalUpstreams::default(),
-            local_search: LocalSearch::default(),
-            local_sets: LocalSets::default(),
-            local_tests: LocalTests::default(),
+            locals: Locals::default(),
         })
     }
 
@@ -140,22 +131,7 @@ impl Server {
             license_api_socket: None,
             cve_api_socket: None,
             malware_api_socket: None,
-            local_catalog: LocalCatalog::default(),
-            local_designer: LocalDesigner::default(),
-            local_packages: LocalPackages::default(),
-            local_images: LocalImages::default(),
-            local_paths: LocalPaths::default(),
-            local_repos: LocalRepos::default(),
-            local_scratch: LocalScratch::default(),
-            local_stages: LocalStages::default(),
-            local_blessed: LocalBlessed::default(),
-            local_federation: LocalFederation::default(),
-            local_trust: LocalTrust::default(),
-            local_diskfree: LocalDiskFree::default(),
-            local_upstreams: LocalUpstreams::default(),
-            local_search: LocalSearch::default(),
-            local_sets: LocalSets::default(),
-            local_tests: LocalTests::default(),
+            locals: Locals::default(),
         }
     }
 
@@ -163,7 +139,7 @@ impl Server {
     /// `Some`, `GET /local/catalog` reads + validates the on-disk
     /// catalog. When either is `None`, the endpoint returns 404.
     pub fn with_local_catalog(mut self, lc: LocalCatalog) -> Self {
-        self.local_catalog = lc;
+        self.locals.catalog = lc;
         self
     }
 
@@ -171,7 +147,7 @@ impl Server {
     /// `GET /local/designer` opens the journal read-only and
     /// projects a snapshot. When `None`, the endpoint returns 404.
     pub fn with_local_designer(mut self, ld: LocalDesigner) -> Self {
-        self.local_designer = ld;
+        self.locals.designer = ld;
         self
     }
 
@@ -215,7 +191,7 @@ impl Server {
     /// `GET /local/packages` reads `targets.json` and projects a
     /// grouped wire shape. When `None`, the endpoint returns 404.
     pub fn with_local_packages(mut self, lp: LocalPackages) -> Self {
-        self.local_packages = lp;
+        self.locals.packages = lp;
         self
     }
 
@@ -225,7 +201,7 @@ impl Server {
     /// creates, so its absence means "this host publishes no images", which
     /// an empty list could not distinguish from "none published yet".
     pub fn with_local_images(mut self, li: LocalImages) -> Self {
-        self.local_images = li;
+        self.locals.images = li;
         self
     }
 
@@ -234,7 +210,7 @@ impl Server {
     /// targets and projects expiry / version / role / key info.
     /// When `None`, the endpoint returns 404.
     pub fn with_local_trust(mut self, lt: LocalTrust) -> Self {
-        self.local_trust = lt;
+        self.locals.trust = lt;
         self
     }
 
@@ -243,7 +219,7 @@ impl Server {
     /// a `metadata/targets.json` and returns a summary list. When
     /// `None`, the endpoint returns 404.
     pub fn with_local_repos(mut self, lr: LocalRepos) -> Self {
-        self.local_repos = lr;
+        self.locals.repos = lr;
         self
     }
 
@@ -252,7 +228,7 @@ impl Server {
     /// and projects a per-attempt list of published pkg-meta files.
     /// When `None`, the endpoint returns 404.
     pub fn with_local_scratch(mut self, ls: LocalScratch) -> Self {
-        self.local_scratch = ls;
+        self.locals.scratch = ls;
         self
     }
 
@@ -261,14 +237,14 @@ impl Server {
     /// projects the stage0 -> stage1 -> ... chain plus fixed-point
     /// status. When both are `None`, the endpoint returns 404.
     pub fn with_local_stages(mut self, ls: LocalStages) -> Self {
-        self.local_stages = ls;
+        self.locals.stages = ls;
         self
     }
 
     /// Attach the blessed-bases record read by `GET /local/blessed` (and
     /// by the stage chain, to know which repo each generation blessed).
     pub fn with_local_blessed(mut self, lb: LocalBlessed) -> Self {
-        self.local_blessed = lb;
+        self.locals.blessed = lb;
         self
     }
 
@@ -276,7 +252,7 @@ impl Server {
     /// `GET /local/federation` (the topology "federation" subtab). When
     /// `upstream_root` is unset the endpoint reports no bases.
     pub fn with_local_federation(mut self, lf: LocalFederation) -> Self {
-        self.local_federation = lf;
+        self.locals.federation = lf;
         self
     }
 
@@ -286,7 +262,7 @@ impl Server {
     /// config startup), the endpoint returns 404 and the header
     /// indicator stays hidden.
     pub fn with_local_diskfree(mut self, df: LocalDiskFree) -> Self {
-        self.local_diskfree = df;
+        self.locals.diskfree = df;
         self
     }
 
@@ -295,7 +271,7 @@ impl Server {
     /// /local/upstreams` reports the watched rows + the rows needing a
     /// curator decision + state counts; otherwise 404.
     pub fn with_local_upstreams(mut self, up: LocalUpstreams) -> Self {
-        self.local_upstreams = up;
+        self.locals.upstreams = up;
         self
     }
 
@@ -304,7 +280,7 @@ impl Server {
     /// read-only and projects grouped hits. When `None`, the endpoint
     /// returns 404.
     pub fn with_local_search(mut self, ls: LocalSearch) -> Self {
-        self.local_search = ls;
+        self.locals.search = ls;
         self
     }
 
@@ -312,12 +288,12 @@ impl Server {
     /// reports the conventional repo / recipes / trust directories the
     /// topology editor suggests into; otherwise 404.
     pub fn with_local_paths(mut self, lp: LocalPaths) -> Self {
-        self.local_paths = lp;
+        self.locals.paths = lp;
         self
     }
 
     pub fn with_local_sets(mut self, ls: LocalSets) -> Self {
-        self.local_sets = ls;
+        self.locals.sets = ls;
         self
     }
 
@@ -327,7 +303,7 @@ impl Server {
     /// curator verdict from the designer journal. When `None`, the endpoint
     /// returns 404.
     pub fn with_local_tests(mut self, lt: LocalTests) -> Self {
-        self.local_tests = lt;
+        self.locals.tests = lt;
         self
     }
 
@@ -392,22 +368,7 @@ impl Server {
             license_target,
             cve_target,
             malware_target,
-            self.local_catalog,
-            self.local_designer,
-            self.local_packages,
-            self.local_images,
-            self.local_paths,
-            self.local_repos,
-            self.local_scratch,
-            self.local_stages,
-            self.local_blessed,
-            self.local_federation,
-            self.local_trust,
-            self.local_diskfree,
-            self.local_upstreams,
-            self.local_search,
-            self.local_sets,
-            self.local_tests,
+            self.locals,
         );
 
         let listener = tokio::net::TcpListener::bind(config.listen)
@@ -467,7 +428,6 @@ fn read_viewer_token(p: &Path) -> Result<String, Error> {
     Ok(trimmed)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn router(
     target: ProxyTarget,
     designer_target: Option<ProxyTarget>,
@@ -475,23 +435,26 @@ fn router(
     license_target: Option<ProxyTarget>,
     cve_target: Option<ProxyTarget>,
     malware_target: Option<ProxyTarget>,
-    local_catalog: LocalCatalog,
-    local_designer: LocalDesigner,
-    local_packages: LocalPackages,
-    local_images: LocalImages,
-    local_paths: LocalPaths,
-    local_repos: LocalRepos,
-    local_scratch: LocalScratch,
-    local_stages: LocalStages,
-    local_blessed: LocalBlessed,
-    local_federation: LocalFederation,
-    local_trust: LocalTrust,
-    local_diskfree: LocalDiskFree,
-    local_upstreams: LocalUpstreams,
-    local_search: LocalSearch,
-    local_sets: LocalSets,
-    local_tests: LocalTests,
+    locals: Locals,
 ) -> Router {
+    let Locals {
+        catalog: local_catalog,
+        designer: local_designer,
+        packages: local_packages,
+        images: local_images,
+        paths: local_paths,
+        repos: local_repos,
+        scratch: local_scratch,
+        stages: local_stages,
+        blessed: local_blessed,
+        federation: local_federation,
+        trust: local_trust,
+        diskfree: local_diskfree,
+        upstreams: local_upstreams,
+        search: local_search,
+        sets: local_sets,
+        tests: local_tests,
+    } = locals;
     let api = Router::new()
         .route("/api/v1/{*rest}", any(proxy::handler))
         .with_state(target);
