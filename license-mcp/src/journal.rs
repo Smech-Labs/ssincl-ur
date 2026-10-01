@@ -744,19 +744,32 @@ impl Journal {
             .map_err(Into::into)
     }
 
-    /// Every unknown attached to one scan, oldest first. Powers
-    /// the scan-detail review endpoint (the human-facing "what did
-    /// this scan fail to identify" view).
-    pub fn list_unknowns_for_scan(&self, scan_id: &ScanId) -> Result<Vec<UnknownRow>, Error> {
+    /// The unknowns attached to one scan, oldest first, at most
+    /// `limit` of them. Powers the scan-detail review endpoint (the
+    /// human-facing "what did this scan fail to identify" view).
+    pub fn list_unknowns_for_scan(
+        &self,
+        scan_id: &ScanId,
+        limit: Option<i64>,
+    ) -> Result<Vec<UnknownRow>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, scan_id, label, snippet, created_at, \
                     resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score, \
                     occurrences \
              FROM unknowns WHERE scan_id = ?1 \
-             ORDER BY created_at ASC, rowid ASC",
+             ORDER BY created_at ASC, rowid ASC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![scan_id], row_to_unknown)?;
+        let rows = stmt.query_map(params![scan_id, limit.unwrap_or(-1)], row_to_unknown)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn count_unknowns_for_scan(&self, scan_id: &ScanId) -> Result<usize, Error> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM unknowns WHERE scan_id = ?1",
+            params![scan_id],
+            |row| row.get(0),
+        )?;
+        Ok(n as usize)
     }
 
     /// The full resolve-an-unknown curation step, shared by the

@@ -915,15 +915,17 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
         Ok(None) => return HttpResponse::err(404, format!("scan {id:?} not found")),
         Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
     };
-    let mut unknowns = match j.list_unknowns_for_scan(&sid) {
+    // Backstop for pre-triage fat scans: never ship an unbounded
+    // body. Post-triage scans persist few rows and never hit this.
+    const SCAN_DETAIL_UNKNOWNS_MAX: i64 = 2000;
+    let unknowns = match j.list_unknowns_for_scan(&sid, Some(SCAN_DETAIL_UNKNOWNS_MAX)) {
         Ok(u) => u,
         Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
     };
-    // Backstop for pre-triage fat scans: never ship an unbounded
-    // body. Post-triage scans persist few rows and never hit this.
-    const SCAN_DETAIL_UNKNOWNS_MAX: usize = 2000;
-    let unknowns_total = unknowns.len();
-    unknowns.truncate(SCAN_DETAIL_UNKNOWNS_MAX);
+    let unknowns_total = match j.count_unknowns_for_scan(&sid) {
+        Ok(n) => n,
+        Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
+    };
     // For booked unknowns, surface WHAT they were booked as -- the
     // resolve flow pre-fills "computed + booked" from this.
     let mut booked_spdx: HashMap<String, String> = HashMap::new();
@@ -1785,7 +1787,7 @@ mod tests {
         assert_eq!(scan.submission_count, 3);
         assert_eq!(scan.matched_count, 2);
         assert_eq!(scan.unknown_count, 0);
-        assert!(st.journal().list_unknowns_for_scan(&scan_id).unwrap().is_empty());
+        assert!(st.journal().list_unknowns_for_scan(&scan_id, None).unwrap().is_empty());
 
         // The session is gone: a second finish is a 404.
         let again = post_op(
@@ -1958,7 +1960,7 @@ mod tests {
         // unidentified", not the deduped row count.
         assert_eq!(scan.unknown_count, 4);
 
-        let rows = st.journal().list_unknowns_for_scan(&scan_id).unwrap();
+        let rows = st.journal().list_unknowns_for_scan(&scan_id, None).unwrap();
         assert_eq!(rows.len(), 2, "deduped to distinct evidence");
         let repeated_row = rows
             .iter()
@@ -2131,7 +2133,7 @@ mod tests {
         assert_eq!(f.body["unknowns_files"], 3, "{:?}", f.body);
 
         let scan_id = crate::id::ScanId::from(f.body["scan_id"].as_str().unwrap());
-        let rows = st.journal().list_unknowns_for_scan(&scan_id).unwrap();
+        let rows = st.journal().list_unknowns_for_scan(&scan_id, None).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].occurrences, 3);
         // The representative keeps its own full header, so a reviewer
@@ -2333,6 +2335,38 @@ mod tests {
 
         let missing = get_viewer(&st, "/license/v1/scans/01ZZZZZZZZZZZZZZZZZZZZZZZZ");
         assert_eq!(missing.status, 404);
+    }
+
+    #[test]
+    fn scan_detail_caps_a_fat_scan_and_reports_its_total() {
+        let st = state();
+        let scan_id = st
+            .journal()
+            .insert_scan(&NewScan {
+                started_at: "t0".to_string(),
+                finished_at: "t1".to_string(),
+                submission_count: 2500,
+                matched_count: 0,
+                unknown_count: 2500,
+            })
+            .unwrap();
+        {
+            let j = st.journal();
+            let tx = j.conn().unchecked_transaction().unwrap();
+            for i in 0..2500 {
+                j.insert_unknown(&scan_id, &format!("f{i}.c"), &format!("s{i}"), None, None)
+                    .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let d = get_viewer(&st, &format!("/license/v1/scans/{scan_id}"));
+        assert_eq!(d.status, 200, "{:?}", d.body);
+        let unknowns = d.body["unknowns"].as_array().unwrap();
+        assert_eq!(unknowns.len(), 2000);
+        assert_eq!(unknowns[0]["label"], "f0.c");
+        assert_eq!(unknowns[1999]["label"], "f1999.c");
+        assert_eq!(d.body["unknowns_total"], 2500);
+        assert_eq!(d.body["unknowns_truncated"], true);
     }
 
     fn get_viewer(st: &ApiState, path: &str) -> HttpResponse {
