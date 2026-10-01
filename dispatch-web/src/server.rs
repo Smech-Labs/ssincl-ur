@@ -36,7 +36,9 @@ use crate::packages::{
 };
 use crate::paths::{LocalPaths, load_view as load_paths_view};
 use crate::proxy::{self, ProxyTarget};
-use crate::recipe_nvr::{load_nvr as load_recipe_nvr, load_recipe_bundle, load_recipe_toml};
+use crate::recipe_nvr::{
+    RecipeRoots, Refusal, load_nvr as load_recipe_nvr, load_recipe_bundle, load_recipe_toml,
+};
 use crate::repos::{
     LocalRepos, load_detail as load_repo_detail, load_runs_view, load_view as load_repos_view,
 };
@@ -562,10 +564,15 @@ fn router(
         .route("/local/repos/{name}", get(serve_local_repo_detail))
         .route("/local/runs", get(serve_local_runs))
         .with_state(local_repos);
+    let recipe_roots = RecipeRoots::new(
+        local_paths.layout.as_deref(),
+        local_designer.journal_path.as_deref().map(|p| p.as_path()),
+    );
     let local_rnvr = Router::new()
         .route("/local/recipe-nvr", get(serve_local_recipe_nvr))
         .route("/local/recipe-toml", get(serve_local_recipe_toml))
-        .route("/local/recipe-files", get(serve_local_recipe_files));
+        .route("/local/recipe-files", get(serve_local_recipe_files))
+        .with_state(recipe_roots);
     let local_df = Router::new()
         .route("/local/diskfree", get(serve_local_diskfree))
         .with_state(local_diskfree);
@@ -1817,9 +1824,15 @@ struct RecipeNvrQuery {
 /// passes the Run's `recipe_path` here so a scratch-dispatched
 /// recipe (which is by definition not in any registry) can still
 /// be rendered as `name-version-release` on the build-detail page.
-async fn serve_local_recipe_nvr(Query(q): Query<RecipeNvrQuery>) -> Response {
-    let p = Path::new(&q.path);
-    match load_recipe_nvr(p) {
+async fn serve_local_recipe_nvr(
+    State(roots): State<RecipeRoots>,
+    Query(q): Query<RecipeNvrQuery>,
+) -> Response {
+    let p = match roots.confine_recipe_toml(Path::new(&q.path)) {
+        Ok(p) => p,
+        Err(r) => return refusal_response("recipe-nvr", r),
+    };
+    match load_recipe_nvr(&p) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-nvr", &reason),
     }
@@ -1831,9 +1844,15 @@ async fn serve_local_recipe_nvr(Query(q): Query<RecipeNvrQuery>) -> Response {
 /// dispatch (whose recipe lives outside any registry) can still be
 /// read in full from the page, the same way the registry recipe
 /// detail view shows recipe.toml.
-async fn serve_local_recipe_toml(Query(q): Query<RecipeNvrQuery>) -> Response {
-    let p = Path::new(&q.path);
-    match load_recipe_toml(p) {
+async fn serve_local_recipe_toml(
+    State(roots): State<RecipeRoots>,
+    Query(q): Query<RecipeNvrQuery>,
+) -> Response {
+    let p = match roots.confine_recipe_toml(Path::new(&q.path)) {
+        Ok(p) => p,
+        Err(r) => return refusal_response("recipe-toml", r),
+    };
+    match load_recipe_toml(&p) {
         Ok(text) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"))],
@@ -1851,11 +1870,25 @@ async fn serve_local_recipe_toml(Query(q): Query<RecipeNvrQuery>) -> Response {
 /// dispatch host's filesystem itself; a designer proposal's recipe
 /// lives under data/designer/candidates/ outside any registry, so
 /// this is the only way to review it in full.
-async fn serve_local_recipe_files(Query(q): Query<RecipeNvrQuery>) -> Response {
-    let p = Path::new(&q.path);
-    match load_recipe_bundle(p) {
+async fn serve_local_recipe_files(
+    State(roots): State<RecipeRoots>,
+    Query(q): Query<RecipeNvrQuery>,
+) -> Response {
+    let p = match roots.confine(Path::new(&q.path)) {
+        Ok(p) => p,
+        Err(r) => return refusal_response("recipe-files", r),
+    };
+    match load_recipe_bundle(&p) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-files", &reason),
+    }
+}
+
+fn refusal_response(kind: &str, r: Refusal) -> Response {
+    match r {
+        Refusal::Invalid(m) => json_error(StatusCode::UNPROCESSABLE_ENTITY, kind, &m),
+        Refusal::Missing(m) => json_error(StatusCode::NOT_FOUND, kind, &m),
+        Refusal::Outside(m) => json_error(StatusCode::FORBIDDEN, kind, &m),
     }
 }
 

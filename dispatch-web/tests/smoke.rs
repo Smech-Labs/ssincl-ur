@@ -803,10 +803,9 @@ fn serve_explicit_config_local_diskfree_404() {
 fn serve_data_dir_local_recipe_nvr_reads_recipe_toml() {
     // Spin up dispatch-web with a data-dir, drop a recipe.toml
     // into a sibling temp dir, and hit /local/recipe-nvr with
-    // its absolute path. The handler doesn't care about the
-    // data-dir; the path comes from the query string.
+    // its absolute path under the registries root.
     let tmp = make_tree();
-    let recipe_dir = tmp.path().join("scratch-recipe");
+    let recipe_dir = statedir(tmp.path()).join("recipes/scratch/tar");
     std::fs::create_dir_all(&recipe_dir).unwrap();
     std::fs::write(
         recipe_dir.join("recipe.toml"),
@@ -855,7 +854,7 @@ fn serve_data_dir_local_recipe_toml_returns_raw_text() {
     // returns recipe.toml verbatim so the build-detail inspector
     // can show a scratch recipe in full.
     let tmp = make_tree();
-    let recipe_dir = tmp.path().join("scratch-recipe");
+    let recipe_dir = statedir(tmp.path()).join("state/scratch/tar");
     std::fs::create_dir_all(&recipe_dir).unwrap();
     let recipe_body = "[recipe]\nname    = \"tar\"\nversion = \"1.35\"\nrelease = 2\n";
     std::fs::write(recipe_dir.join("recipe.toml"), recipe_body).unwrap();
@@ -895,7 +894,7 @@ fn serve_data_dir_local_recipe_files_lists_candidate_dir() {
     // designer target page can show a proposal's recipe.toml +
     // patches + sources in full.
     let tmp = make_tree();
-    let recipe_dir = tmp.path().join("candidate");
+    let recipe_dir = statedir(tmp.path()).join("designer/candidates/bzip2/01J");
     std::fs::create_dir_all(recipe_dir.join("patches")).unwrap();
     std::fs::write(
         recipe_dir.join("recipe.toml"),
@@ -940,6 +939,35 @@ fn serve_data_dir_local_recipe_files_lists_candidate_dir() {
         "body={body}"
     );
     assert!(body.contains("deterministic"), "body={body}");
+}
+
+#[test]
+fn serve_data_dir_recipe_routes_refuse_dirs_outside_the_recipe_roots() {
+    let tmp = make_tree();
+    let keys = statedir(tmp.path()).join("keys");
+    std::fs::write(keys.join("auth.seed"), "00".repeat(32)).unwrap();
+    std::fs::write(keys.join("recipe.toml"), "[recipe]\nname = \"k\"\nversion = \"1\"\nrelease = 1\n")
+        .unwrap();
+
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+
+    let mut got = Vec::new();
+    for route in ["recipe-files", "recipe-toml", "recipe-nvr"] {
+        for dir in [keys.to_str().unwrap(), "/etc"] {
+            let q = format!("/local/{route}?path={}", urlencode(dir));
+            got.push((q.clone(), try_get(&listen, &q)));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    for (q, res) in got {
+        let (status, body) = res.expect(&q);
+        assert_eq!(status, 403, "{q}: body={body}");
+        assert!(!body.contains("0000"), "{q} leaked the seed: {body}");
+    }
 }
 
 /// Minimal URL-encoder for the test's `path=` query value. Only

@@ -10,13 +10,12 @@
 //! true elsewhere -- see how `Job.log_path` is consumed).
 //!
 //! The endpoint is unauthenticated like every other `/local/*`
-//! route. The path is provided by the caller; the read is
-//! restricted to `recipe.toml` under that directory, no walk and
-//! no `..` permitted.
+//! route. The path is provided by the caller, so [`RecipeRoots`]
+//! confines it to the recipe trees this host keeps.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -71,6 +70,68 @@ pub fn load_recipe_toml(recipe_dir: &Path) -> Result<String, String> {
     let recipe_toml = checked_recipe_toml_path(recipe_dir)?;
     std::fs::read_to_string(&recipe_toml)
         .map_err(|e| format!("read {}: {e}", recipe_toml.display()))
+}
+
+/// The directories a `?path=` may resolve under: designer candidates,
+/// the recipe registries, and the documented scratch staging dir.
+/// Empty (every request refused) when dispatch-web runs without a layout.
+#[derive(Debug, Clone, Default)]
+pub struct RecipeRoots {
+    pub roots: Arc<Vec<PathBuf>>,
+}
+
+/// Why a `?path=` was refused; maps to 422 / 404 / 403.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Invalid(String),
+    Missing(String),
+    Outside(String),
+}
+
+impl RecipeRoots {
+    pub fn new(layout: Option<&deploy_env::Layout>, designer_journal: Option<&Path>) -> Self {
+        let mut roots = Vec::new();
+        if let Some(dir) = designer_journal.and_then(Path::parent) {
+            roots.push(dir.join("candidates"));
+        }
+        if let Some(layout) = layout {
+            roots.push(layout.recipes());
+            roots.push(layout.state().join("scratch"));
+        }
+        Self { roots: Arc::new(roots) }
+    }
+
+    /// Canonical `path` when it resolves strictly below a root. Symlinks
+    /// are resolved first, so a link inside a root cannot point out of it.
+    pub fn confine(&self, path: &Path) -> Result<PathBuf, Refusal> {
+        check_recipe_dir(path).map_err(Refusal::Invalid)?;
+        let outside = || Refusal::Outside(format!("{} is not under a recipe root", path.display()));
+        let Ok(real) = path.canonicalize() else {
+            // Only a path lexically inside a root may learn it is missing.
+            return if self.roots.iter().any(|r| path.starts_with(r) && path != r) {
+                Err(Refusal::Missing(format!("{} does not exist", path.display())))
+            } else {
+                Err(outside())
+            };
+        };
+        let inside = self
+            .roots
+            .iter()
+            .filter_map(|r| r.canonicalize().ok())
+            .any(|r| real != r && real.starts_with(&r));
+        if inside { Ok(real) } else { Err(outside()) }
+    }
+
+    /// Confine `recipe_dir`, then its `recipe.toml`, so a symlinked
+    /// recipe file cannot read outside the roots either.
+    pub fn confine_recipe_toml(&self, recipe_dir: &Path) -> Result<PathBuf, Refusal> {
+        let dir = self.confine(recipe_dir)?;
+        let file = dir.join("recipe.toml");
+        if file.symlink_metadata().is_err() {
+            return Ok(dir);
+        }
+        self.confine(&file).map(|_| dir)
+    }
 }
 
 /// Validate `recipe_dir`: reject relative paths and any `..`
@@ -501,6 +562,101 @@ mod tests {
         // picked up rather than reported missing forever.
         write_recipe(&dir, "later", "2.0", 3);
         assert_eq!(read_recipe_vr(p), Some(("2.0".into(), 3)));
+    }
+
+    fn roots_under(tmp: &Path) -> (deploy_env::Layout, RecipeRoots) {
+        let layout = deploy_env::Layout::under(tmp);
+        let journal = layout.component("designer").join("journal.sqlite");
+        let roots = RecipeRoots::new(Some(&layout), Some(&journal));
+        (layout, roots)
+    }
+
+    #[test]
+    fn confine_accepts_dirs_below_each_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (layout, roots) = roots_under(tmp.path());
+        for dir in [
+            layout.component("designer").join("candidates/zlib/01J"),
+            layout.recipes().join("dev/zlib"),
+            layout.state().join("scratch/rust-plan/pkg-cli"),
+        ] {
+            write_recipe(&dir, "zlib", "1.3.1", 1);
+            assert_eq!(roots.confine(&dir), Ok(dir.canonicalize().unwrap()));
+            assert!(roots.confine_recipe_toml(&dir).is_ok());
+        }
+    }
+
+    #[test]
+    fn confine_refuses_the_keys_dir_and_etc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (layout, roots) = roots_under(tmp.path());
+        std::fs::create_dir_all(layout.keys()).unwrap();
+        assert!(matches!(roots.confine(&layout.keys()), Err(Refusal::Outside(_))));
+        assert!(matches!(roots.confine(Path::new("/etc")), Err(Refusal::Outside(_))));
+        assert!(matches!(roots.confine(&layout.statedir()), Err(Refusal::Outside(_))));
+    }
+
+    #[test]
+    fn confine_refuses_a_root_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (layout, roots) = roots_under(tmp.path());
+        std::fs::create_dir_all(layout.recipes()).unwrap();
+        assert!(matches!(roots.confine(&layout.recipes()), Err(Refusal::Outside(_))));
+    }
+
+    #[test]
+    fn confine_refuses_everything_without_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        write_recipe(&dir, "pkg", "1.0", 1);
+        assert!(matches!(RecipeRoots::default().confine(&dir), Err(Refusal::Outside(_))));
+    }
+
+    #[test]
+    fn confine_refuses_a_symlinked_dir_escaping_a_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (layout, roots) = roots_under(tmp.path());
+        std::fs::create_dir_all(layout.keys()).unwrap();
+        std::fs::create_dir_all(layout.recipes().join("dev")).unwrap();
+        let link = layout.recipes().join("dev/escape");
+        std::os::unix::fs::symlink(layout.keys(), &link).unwrap();
+        assert!(matches!(roots.confine(&link), Err(Refusal::Outside(_))));
+    }
+
+    #[test]
+    fn confine_recipe_toml_refuses_a_symlinked_recipe_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (layout, roots) = roots_under(tmp.path());
+        let dir = layout.recipes().join("dev/evil");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(layout.keys()).unwrap();
+        std::fs::write(layout.key_file("auth.seed"), "secret").unwrap();
+        std::os::unix::fs::symlink(layout.key_file("auth.seed"), dir.join("recipe.toml")).unwrap();
+        assert!(matches!(roots.confine_recipe_toml(&dir), Err(Refusal::Outside(_))));
+    }
+
+    #[test]
+    fn confine_recipe_toml_lets_a_missing_recipe_file_through() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (layout, roots) = roots_under(tmp.path());
+        let dir = layout.recipes().join("dev/empty");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(roots.confine_recipe_toml(&dir).is_ok());
+    }
+
+    #[test]
+    fn confine_reports_missing_only_inside_a_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (layout, roots) = roots_under(tmp.path());
+        assert!(matches!(
+            roots.confine(&layout.recipes().join("dev/gone")),
+            Err(Refusal::Missing(_))
+        ));
+        assert!(matches!(
+            roots.confine(Path::new("/does/not/exist/anywhere")),
+            Err(Refusal::Outside(_))
+        ));
+        assert!(matches!(roots.confine(Path::new("relative")), Err(Refusal::Invalid(_))));
     }
 
     #[test]
