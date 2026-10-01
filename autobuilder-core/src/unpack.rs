@@ -80,12 +80,9 @@ fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<usize> {
 /// absolute or contains a `..` segment (`check_safe_relative`), and
 /// every hard-link target gets the same rejection before it is rebased
 /// onto `dest` (`rebase_link_target`) -- both are explicit pre-checks
-/// at this layer. Symlink targets are NOT re-inspected here: tar's
-/// per-entry `unpack` writes the symlink verbatim (a symlink is inert
-/// on disk until something dereferences it, and source trees
-/// legitimately carry relative symlinks such as `../lib/foo`), so
-/// symlink-target confinement is delegated to the tar crate rather than
-/// claimed at this layer. Zip entry paths go through `enclosed_name`.
+/// at this layer. Symlinks are written verbatim, but no write may land
+/// through one that resolves outside `dest` (`resolves_inside`).
+/// Zip entry paths go through `enclosed_name`.
 /// On success, returns the leading directory component that was
 /// stripped (the rpmbuild `%setup` convention, when every entry
 /// shares a single top-level directory). Returns `None` when no
@@ -221,6 +218,20 @@ fn unpack_tar(
     // stream, so create them in a second pass once every regular file
     // is on disk. (target-under-dest, link-source-under-dest)
     let mut hardlinks: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let canon_dest = fs::canonicalize(dest).map_err(|source| Error::Read {
+        path: dest.to_path_buf(),
+        source,
+    })?;
+    let confined = |p: &Path, entry: &Path| -> Result<(), Error> {
+        if resolves_inside(p, &canon_dest) {
+            Ok(())
+        } else {
+            Err(Error::UnpackUnsafePath {
+                archive: archive.to_path_buf(),
+                entry: entry.to_path_buf(),
+            })
+        }
+    };
     for entry in ar.entries().map_err(|source| Error::Read {
         path: archive.to_path_buf(),
         source,
@@ -251,6 +262,7 @@ fn unpack_tar(
         }
         let target = dest.join(&rel);
         if let Some(parent) = target.parent() {
+            confined(parent, &entry_path)?;
             fs::create_dir_all(parent).map_err(|source| Error::Read {
                 path: parent.to_path_buf(),
                 source,
@@ -269,6 +281,11 @@ fn unpack_tar(
         })?;
     }
     for (target, link_src) in hardlinks {
+        for p in [&target, &link_src] {
+            if let Some(parent) = p.parent() {
+                confined(parent, p)?;
+            }
+        }
         let _ = fs::remove_file(&target);
         fs::hard_link(&link_src, &target).map_err(|source| Error::Read {
             path: target.clone(),
@@ -276,6 +293,21 @@ fn unpack_tar(
         })?;
     }
     Ok(prefix)
+}
+
+// The deepest existing ancestor decides where create_dir_all and the write land; an archive-planted symlink can point it outside dest.
+fn resolves_inside(p: &Path, canon_dest: &Path) -> bool {
+    let mut cur = p;
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(_) => break,
+            Err(_) => match cur.parent() {
+                Some(up) => cur = up,
+                None => return false,
+            },
+        }
+    }
+    fs::canonicalize(cur).is_ok_and(|c| c.starts_with(canon_dest))
 }
 
 /// True for pax extended-header pseudo-entries (the per-file `x`
@@ -914,6 +946,75 @@ mod tests {
         assert_eq!(strip.as_deref(), Some("pkg"));
         assert!(dest.join("real").is_file());
         assert!(!dest.join("link").exists(), "empty-target hard link is skipped");
+    }
+
+    fn append_link(ar: &mut tar::Builder<Vec<u8>>, kind: tar::EntryType, name: &str, target: &Path) {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(kind);
+        h.set_size(0);
+        h.set_mode(0o777);
+        ar.append_link(&mut h, name, target).unwrap();
+    }
+
+    fn append_file(ar: &mut tar::Builder<Vec<u8>>, name: &str, body: &[u8]) {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        ar.append_data(&mut h, name, body).unwrap();
+    }
+
+    #[test]
+    fn unpack_refuses_a_write_through_an_escaping_symlink() {
+        let tmp = tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let mut ar = tar::Builder::new(Vec::new());
+        append_link(&mut ar, tar::EntryType::Symlink, "top/a", &outside);
+        append_file(&mut ar, "top/a/evil", b"pwn");
+        let archive = tmp.path().join("evil.tar.gz");
+        write(&archive, &gzip(&ar.into_inner().unwrap()));
+        match unpack(&archive, &tmp.path().join("out")) {
+            Err(Error::UnpackUnsafePath { .. }) => {}
+            other => panic!("expected UnpackUnsafePath, got {other:?}"),
+        }
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn unpack_refuses_a_hard_link_through_an_escaping_symlink() {
+        let tmp = tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("secret"), b"s").unwrap();
+        let mut ar = tar::Builder::new(Vec::new());
+        append_link(&mut ar, tar::EntryType::Symlink, "top/a", &outside);
+        append_file(&mut ar, "top/f", b"x");
+        append_link(&mut ar, tar::EntryType::Link, "top/stolen", Path::new("top/a/secret"));
+        let archive = tmp.path().join("evil.tar.gz");
+        write(&archive, &gzip(&ar.into_inner().unwrap()));
+        let dest = tmp.path().join("out");
+        match unpack(&archive, &dest) {
+            Err(Error::UnpackUnsafePath { .. }) => {}
+            other => panic!("expected UnpackUnsafePath, got {other:?}"),
+        }
+        assert!(!dest.join("stolen").exists());
+    }
+
+    #[test]
+    fn unpack_keeps_symlinks_that_stay_inside_dest() {
+        let tmp = tempdir().unwrap();
+        let mut ar = tar::Builder::new(Vec::new());
+        append_file(&mut ar, "top/real/x.c", b"x");
+        append_link(&mut ar, tar::EntryType::Symlink, "top/alias", Path::new("real"));
+        append_file(&mut ar, "top/alias/y.c", b"y");
+        append_link(&mut ar, tar::EntryType::Symlink, "top/up", Path::new("../../elsewhere"));
+        let archive = tmp.path().join("ok.tar.gz");
+        write(&archive, &gzip(&ar.into_inner().unwrap()));
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert_eq!(read(&dest.join("real/y.c")), b"y");
+        assert!(fs::symlink_metadata(dest.join("up")).unwrap().file_type().is_symlink());
     }
 
     #[test]
