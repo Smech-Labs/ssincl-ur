@@ -467,8 +467,8 @@ fn scan_chunk(state: &ApiState, body: &Value) -> HttpResponse {
 
 /// Close a session: aggregate the accumulated report, persist the
 /// scans row + every unknown, bump tier-3 hit counts, and return
-/// the verdict. The session is gone afterwards either way; a
-/// persistence error means the caller re-runs the whole scan.
+/// the verdict. The writes commit together; on a persistence error
+/// nothing is stored and the session stays open for a retry.
 fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
     let session_id = match body.get("session_id").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
@@ -507,23 +507,6 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         .retain(crate::scan::unknown_worth_persisting);
     let unknowns_discarded = unknowns_total - session.report.unknowns.len();
 
-    let j = state.journal();
-    let finished_at = match crate::journal::now_rfc3339(j.conn()) {
-        Ok(t) => t,
-        Err(e) => return HttpResponse::err(500, format!("clock: {e}")),
-    };
-    let stats = &session.report.stats;
-    let matched_count = stats.matched() as i64;
-    let scan_id = match j.insert_scan(&NewScan {
-        started_at: session.started_at.clone(),
-        finished_at,
-        submission_count: stats.submitted as i64,
-        matched_count,
-        unknown_count: session.report.unknowns.len() as i64,
-    }) {
-        Ok(id) => id,
-        Err(e) => return HttpResponse::err(500, format!("insert scan row: {e}")),
-    };
     // Dedup identical evidence before persisting. A gcc tree drops
     // ~130k files carrying the byte-identical GPL header; storing
     // the ~8 KiB snippet once per file bloated the journal to
@@ -572,33 +555,17 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
     }
     let unknowns_files = unknowns.len();
     let unknowns_distinct = groups.len();
-    for (repr, occurrences, _) in &groups {
-        let u = &unknowns[*repr];
-        if let Err(e) = j.insert_unknown_grouped(
-            &scan_id,
-            &u.label,
-            &u.snippet,
-            u.suggested_spdx.as_deref(),
-            u.suggested_score,
-            *occurrences,
-        ) {
-            return HttpResponse::err(500, format!("insert unknown row: {e}"));
+    let persisted = {
+        let j = state.journal();
+        persist_finished_scan(&j, &session, &groups)
+    };
+    let scan_id = match persisted {
+        Ok(id) => id,
+        Err(e) => {
+            state.sessions().insert(session_id, session);
+            return HttpResponse::err(500, e);
         }
-    }
-    for pf in &session.report.per_file {
-        if pf.source == DetectionSource::AskalonoCustom {
-            if let Some(name) = &pf.template_name {
-                if let Some((pattern_id, _)) = session.snapshot.by_template_name.get(name) {
-                    if let Err(e) = j.increment_pattern_hit_count(pattern_id) {
-                        return HttpResponse::err(
-                            500,
-                            format!("increment hit_count for {pattern_id}: {e}"),
-                        );
-                    }
-                }
-            }
-        }
-    }
+    };
 
     let aggregate_json = match serde_json::to_value(&agg) {
         Ok(v) => v,
@@ -619,6 +586,55 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         "unknowns_files": unknowns_files,
         "unknowns_discarded_no_signal": unknowns_discarded,
     }))
+}
+
+/// The scans row, one row per evidence group and the tier-3 hit counts,
+/// committed together so a failure leaves no half-written scan.
+fn persist_finished_scan(
+    j: &Journal,
+    session: &ScanSession,
+    groups: &[(usize, i64, String)],
+) -> Result<crate::id::ScanId, String> {
+    let tx = j
+        .conn()
+        .unchecked_transaction()
+        .map_err(|e| format!("begin: {e}"))?;
+    let finished_at = crate::journal::now_rfc3339(j.conn()).map_err(|e| format!("clock: {e}"))?;
+    let stats = &session.report.stats;
+    let scan_id = j
+        .insert_scan(&NewScan {
+            started_at: session.started_at.clone(),
+            finished_at,
+            submission_count: stats.submitted as i64,
+            matched_count: stats.matched() as i64,
+            unknown_count: session.report.unknowns.len() as i64,
+        })
+        .map_err(|e| format!("insert scan row: {e}"))?;
+    let unknowns = &session.report.unknowns;
+    for (repr, occurrences, _) in groups {
+        let u = &unknowns[*repr];
+        j.insert_unknown_grouped(
+            &scan_id,
+            &u.label,
+            &u.snippet,
+            u.suggested_spdx.as_deref(),
+            u.suggested_score,
+            *occurrences,
+        )
+        .map_err(|e| format!("insert unknown row: {e}"))?;
+    }
+    for pf in &session.report.per_file {
+        if pf.source != DetectionSource::AskalonoCustom {
+            continue;
+        }
+        let Some(name) = &pf.template_name else { continue };
+        if let Some((pattern_id, _)) = session.snapshot.by_template_name.get(name) {
+            j.increment_pattern_hit_count(pattern_id)
+                .map_err(|e| format!("increment hit_count for {pattern_id}: {e}"))?;
+        }
+    }
+    tx.commit().map_err(|e| format!("commit: {e}"))?;
+    Ok(scan_id)
 }
 
 /// Hash of an unknown's evidence for dedup grouping: the snippet
@@ -1864,6 +1880,40 @@ mod tests {
             "",
         );
         assert_eq!(missing.status, 404, "{:?}", missing.body);
+    }
+
+    #[test]
+    fn a_failed_finish_stores_nothing_and_keeps_the_session() {
+        let st = state();
+        let sid = open_session(&st);
+        let header: &[u8] = b"Permission to wibble the foo is granted to all frobnicators.\n";
+        let c = post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[("a/x.h", header)]),
+        );
+        assert_eq!(c.status, 200, "{:?}", c.body);
+        st.journal()
+            .conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_unknowns BEFORE INSERT ON unknowns \
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        let finish = json!({ "session_id": sid }).to_string();
+        let f = post_op(&st, "/license/v1/scan/finish", &finish);
+        assert_eq!(f.status, 500, "{:?}", f.body);
+        let scans: i64 = st
+            .journal()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM scans", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(scans, 0);
+
+        st.journal().conn().execute_batch("DROP TRIGGER fail_unknowns").unwrap();
+        let f = post_op(&st, "/license/v1/scan/finish", &finish);
+        assert_eq!(f.status, 200, "{:?}", f.body);
+        assert_eq!(f.body["unknowns_persisted"], 1, "{:?}", f.body);
     }
 
     #[test]
