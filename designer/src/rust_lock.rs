@@ -2750,6 +2750,41 @@ bin = ["polkit/bin"]
     }
 
     #[test]
+    fn lock_checksums_skip_malformed_entries_and_keep_the_registry_twin_of_a_git_dep() {
+        let lock = r#"
+[[package]]
+name = "dup"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "rrrr"
+
+[[package]]
+name = "dup"
+version = "1.0.0"
+source = "git+https://example.invalid/dup#abc"
+
+[[package]]
+version = "1.0.0"
+checksum = "noname"
+
+[[package]]
+name = "nover"
+checksum = "nover"
+
+[[package]]
+name = "numsum"
+version = "1.0.0"
+checksum = 7
+"#;
+        let sums = parse_lock_checksums(lock).unwrap();
+        assert_eq!(sums.len(), 1, "{sums:?}");
+        assert_eq!(sums.get("dup 1.0.0").map(String::as_str), Some("rrrr"));
+        assert!(parse_lock_checksums("package = 3\n").unwrap().is_empty());
+        assert!(parse_lock_checksums("version = 4\n").unwrap().is_empty());
+        assert!(parse_lock_checksums("[[package]\n").is_err());
+    }
+
+    #[test]
     fn system_deps_string_entry_module_is_the_key() {
         let md = Some(serde_json::json!({
             "system-deps": { "glib_2_0": "2.64", "x11": "1.0" }
