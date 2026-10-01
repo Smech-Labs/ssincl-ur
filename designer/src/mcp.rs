@@ -3319,6 +3319,36 @@ mod tests {
     }
 
     #[test]
+    fn closure_status_reports_each_plans_progress() {
+        let j = fresh();
+        let c = seed_closure(&j, "plan");
+        let waiting = seed_target(&j, &c, "waiting");
+        let done = seed_target(&j, &c, "done");
+        let gone = seed_target(&j, &c, "gone");
+        let other = seed_target(&j, &c, "other");
+        let _unplanned = seed_target(&j, &c, "unplanned");
+        for t in [&waiting, &done, &gone] {
+            j.set_target_plan_id(t, "rustplan:abc").unwrap();
+        }
+        j.set_target_plan_id(&other, "rustplan:def").unwrap();
+        j.advance_target_state(&waiting, TargetState::Proposed).unwrap();
+        j.advance_target_state(&done, TargetState::Promoted).unwrap();
+        j.advance_target_state(&gone, TargetState::Abandoned).unwrap();
+        j.advance_target_state(&other, TargetState::Accepted).unwrap();
+
+        let body = payload(&call(&j, "closure_status", json!({ "name": "plan" })));
+        assert_eq!(
+            body["plans"],
+            json!([
+                { "plan_id": "rustplan:abc", "members": 2, "decided": 1, "abandoned": 1,
+                  "complete": false, "waiting_on": ["waiting"] },
+                { "plan_id": "rustplan:def", "members": 1, "decided": 1, "abandoned": 0,
+                  "complete": true, "waiting_on": [] },
+            ])
+        );
+    }
+
+    #[test]
     fn closure_status_unknown_name_is_tool_error() {
         let j = fresh();
         let v = call(&j, "closure_status", json!({ "name": "missing" }));
@@ -5956,6 +5986,76 @@ mod tests {
         let v = call_with_ctx(&ctx, "source_diff", json!({}));
         assert_eq!(v["result"]["isError"], true);
         assert!(tool_text(&v).contains("exactly one"), "{}", tool_text(&v));
+    }
+
+    #[test]
+    fn source_diff_by_target_id_reads_the_targets_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = fresh();
+        let (_keep, canon, _p, t) = seed_source_diff(&j, Some(SD_OLD), SD_OLD);
+        let ctx = sd_ctx(&j, &canon, tmp.path().join("d.sock"));
+        let body = payload(&call_with_ctx(&ctx, "source_diff", json!({ "target_id": t.as_str() })));
+        assert_eq!(body["package"], "m4");
+        assert!(body["notes"][0].as_str().unwrap().contains("unchanged"), "{body}");
+    }
+
+    #[test]
+    fn source_diff_by_target_id_refuses_an_unknown_or_recipe_less_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = fresh();
+        let (_keep, canon, _p, _t) = seed_source_diff(&j, Some(SD_OLD), SD_NEW);
+        let c = j.closure_by_name("stage1").unwrap().unwrap().id;
+        let bare = j
+            .insert_target(&NewTarget {
+                closure_id: c,
+                name: "bare".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: None,
+            })
+            .unwrap();
+        let ctx = sd_ctx(&j, &canon, tmp.path().join("d.sock"));
+        let t = tool_text(&call_with_ctx(&ctx, "source_diff", json!({ "target_id": "01NOPE" })));
+        assert!(t.contains("not found"), "{t}");
+        let t = tool_text(&call_with_ctx(&ctx, "source_diff", json!({ "target_id": bare.as_str() })));
+        assert!(t.contains("has no candidate recipe_path"), "{t}");
+    }
+
+    #[test]
+    fn source_diff_requires_a_canonical_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = fresh();
+        let (_keep, _canon, p, _t) = seed_source_diff(&j, Some(SD_OLD), SD_NEW);
+        let client = crate::dispatcher::DispatcherClient::new(tmp.path().join("d.sock"), "tok");
+        let ctx = Context::read_only(&j)
+            .with_dispatcher_inline(DispatcherCtx { client, stage_repo: "stage-dev".into() });
+        let t = tool_text(&call_with_ctx(&ctx, "source_diff", json!({ "proposal_id": p.as_str() })));
+        assert!(t.contains("canonical_recipes_root is unconfigured"), "{t}");
+    }
+
+    #[test]
+    fn source_diff_path_refuses_more_than_one_changed_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = fresh();
+        let (_keep, canon, p, t) = seed_source_diff(&j, Some(SD_OLD), SD_NEW);
+        let two = |sha: &str| {
+            format!(
+                "{}\n[[source]]\nname = \"extra\"\nurl = \"https://example.com/e.tar\"\n\
+                 sha256 = \"{sha}\"\n",
+                recipe_with_source("m4", "1", sha)
+            )
+        };
+        std::fs::write(canon.join("recipes/m4/recipe.toml"), two(SD_OLD)).unwrap();
+        let cand = j.get_target(&t).unwrap().unwrap().recipe_path.unwrap();
+        std::fs::write(std::path::Path::new(&cand).join("recipe.toml"), two(SD_NEW)).unwrap();
+        let ctx = sd_ctx(&j, &canon, tmp.path().join("d.sock"));
+        let v = call_with_ctx(
+            &ctx,
+            "source_diff",
+            json!({ "proposal_id": p.as_str(), "path": "configure.ac" }),
+        );
+        let t = tool_text(&v);
+        assert!(t.contains("needs exactly one changed source; 2 changed (main, extra)"), "{t}");
     }
 
     fn diff_fixture() -> crate::rust_lock::PlanDiff {
