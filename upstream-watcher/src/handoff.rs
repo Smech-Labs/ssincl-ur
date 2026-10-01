@@ -125,6 +125,10 @@ pub trait DesignerHandoff {
     }
 }
 
+/// A wedged designer-mcp must not park the whole watch pass; rust_plan
+/// applying a large plan is the slowest legitimate call.
+const HANDOFF_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// The real handoff: spawn `command` (e.g. `["designer-mcp",
 /// "serve", "/data/designer"]`), initialize, call
 /// `candidate_submit`, parse the receipt. The server exits on
@@ -132,6 +136,7 @@ pub trait DesignerHandoff {
 #[derive(Debug)]
 pub struct McpHandoff {
     command: Vec<String>,
+    deadline: std::time::Duration,
 }
 
 impl McpHandoff {
@@ -139,21 +144,30 @@ impl McpHandoff {
         if command.is_empty() {
             return Err(handoff_err("designer-mcp command is empty"));
         }
-        Ok(Self { command })
+        Ok(Self { command, deadline: HANDOFF_DEADLINE })
     }
 
     fn call(&self, tool: &str, args: serde_json::Value) -> Result<serde_json::Value, Error> {
         let mut cmd = Command::new(&self.command[0]);
         cmd.args(&self.command[1..]);
-        let mut server = mcp_stdio::SpawnedClient::spawn(&mut cmd)
+        let mut server = mcp_stdio::SpawnedClient::spawn_with_deadline(&mut cmd, self.deadline)
             .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
         let client = server.client();
-        client
+        let result = client
             .initialize("upstream-watcher", version_stamp::VERSION)
-            .map_err(|e| handoff_err(format!("initialize: {e}")))?;
-        client
-            .tool_call(tool, args)
-            .map_err(|e| handoff_err(format!("{tool}: {e}")))
+            .map_err(|e| format!("initialize: {e}"))
+            .and_then(|_| client.tool_call(tool, args).map_err(|e| format!("{tool}: {e}")));
+        result.map_err(|e| {
+            if server.timed_out() {
+                handoff_err(format!(
+                    "{tool}: {:?} did not answer within {}s; killed",
+                    self.command[0],
+                    self.deadline.as_secs()
+                ))
+            } else {
+                handoff_err(e)
+            }
+        })
     }
 }
 
@@ -371,6 +385,19 @@ mod tests {
             .unwrap_err();
         match err {
             Error::Handoff { message } => assert!(message.contains("not absolute"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_designer_mcp_that_never_answers_is_killed_and_named() {
+        let mut h = McpHandoff::new(vec!["sh".into(), "-c".into(), "exec sleep 100".into()]).unwrap();
+        h.deadline = std::time::Duration::from_millis(200);
+        let err = h.resume_closure("c").unwrap_err();
+        match err {
+            Error::Handoff { message } => {
+                assert!(message.contains("did not answer within") && message.contains("killed"), "{message}")
+            }
             other => panic!("{other:?}"),
         }
     }
