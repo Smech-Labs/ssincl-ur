@@ -377,24 +377,32 @@ impl SqliteStateStore {
     }
 
     fn migrate(conn: &Connection) -> Result<(), Error> {
-        let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let target = MIGRATIONS.len() as i64;
-        if current > target {
-            return Err(Error::State {
-                message: format!(
-                    "database schema version {current} is newer than this build's max {target}; \
-                     refusing to downgrade"
-                ),
-            });
+        let seen: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if seen == target {
+            return Ok(());
         }
-        for (idx, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
-            let next = (idx + 1) as i64;
-            conn.execute_batch(sql)?;
+        loop {
+            // IMMEDIATE so concurrent openers serialize and each re-reads the version it migrates from.
+            let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+            let current: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            if current > target {
+                return Err(Error::State {
+                    message: format!(
+                        "database schema version {current} is newer than this build's max {target}; \
+                         refusing to downgrade"
+                    ),
+                });
+            }
+            if current == target {
+                return Ok(());
+            }
+            tx.execute_batch(MIGRATIONS[current as usize])?;
             // Cannot bind parameters in a PRAGMA; build the SQL inline.
-            // `next` is locally computed from a fixed array length, not user input.
-            conn.execute_batch(&format!("PRAGMA user_version = {next};"))?;
+            // `current` is bounded by a fixed array length, not user input.
+            tx.execute_batch(&format!("PRAGMA user_version = {};", current + 1))?;
+            tx.commit()?;
         }
-        Ok(())
     }
 
     /// Current schema version, as recorded in `PRAGMA user_version`.
@@ -2047,6 +2055,60 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cols, 0);
+    }
+
+    #[test]
+    fn a_migration_step_that_fails_midway_rolls_back_whole() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("orchestrator.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            SqliteStateStore::apply_pragmas(&conn).unwrap();
+            for sql in &MIGRATIONS[..21] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch("PRAGMA user_version = 21; ALTER TABLE jobs DROP COLUMN layer;")
+                .unwrap();
+        }
+        assert!(SqliteStateStore::open(dir.path()).is_err());
+        {
+            let conn = Connection::open(&db).unwrap();
+            let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(v, 21);
+            let cols: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('runs') WHERE name LIKE 'layers_%'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cols, 2, "the step's first statements must roll back with the failing one");
+            conn.execute_batch("ALTER TABLE jobs ADD COLUMN layer INTEGER;").unwrap();
+        }
+        let store = SqliteStateStore::open(dir.path()).expect("retry migrates");
+        assert_eq!(store.schema_version().unwrap() as usize, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn concurrent_opens_of_a_db_one_step_behind_all_migrate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let conn = Connection::open(dir.path().join("orchestrator.db")).unwrap();
+            SqliteStateStore::apply_pragmas(&conn).unwrap();
+            for sql in &MIGRATIONS[..21] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch("PRAGMA user_version = 21;").unwrap();
+        }
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let p = dir.path().to_path_buf();
+                std::thread::spawn(move || SqliteStateStore::open(&p).map(|s| s.schema_version().unwrap()))
+            })
+            .collect();
+        for h in handles {
+            assert_eq!(h.join().unwrap().expect("open") as usize, MIGRATIONS.len());
+        }
     }
 
     fn seed_job(store: &SqliteStateStore, run_id: &str, job_id: &str, recipe: &str) {
