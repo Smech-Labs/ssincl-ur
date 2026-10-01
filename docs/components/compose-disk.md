@@ -83,7 +83,7 @@ Also exported for callers and the gated tests: `GuestConfig` (`for_root`, `apply
 - **Boot test:** `ur-test` boots each published image to a login prompt under qemu (UEFI) on its test hosts. Not an in-repo test.
 - **Partition layout:** `gpt.rs` unit tests cover the arithmetic (ESP, seed, root, persist, alignment); `tests/live_persist.rs` checks `sgdisk` writes the partitions the layout describes.
 - **Refusals:** `tests/smoke.rs` covers the format/shape, reproducibility, seed and cmdline refusals and root recording; `tests/live_device.rs` the device checks.
-- **Reproducibility:** `tests/live_iso.rs` rebuilds an ISO and byte-compares; `tests/live_root_fs.rs` pins the XFS/btrfs superblocks and bounds their residue.
+- **Reproducibility:** `tests/live_iso.rs` rebuilds an ISO and byte-compares; `tests/live_persist.rs` rebuilds the root and persistence ext4 and byte-compares; `tests/live_root_fs.rs` pins the XFS/btrfs superblocks and bounds their residue.
 - **Gated tests:** the `live_*` tests need real repos, tools or root (`COMPOSE_DISK_LIVE_REPO`, `COMPOSE_DISK_SCRATCH`, ...) and pass as skips without them.
 
 ## Acceptance criteria for MVP
@@ -91,7 +91,7 @@ Also exported for callers and the gated tests: `GuestConfig` (`for_root`, `apply
 - [x] UEFI boot reaches login prompt (verified by `ur-test` and the maintainer's VM on published images).
 - [ ] BIOS boot reaches login prompt. Only the hybrid ISO has a BIOS path (isolinux); GRUB for a disk is unimplemented.
 - [ ] systemd-firstboot completes on first boot. Superseded: images boot with `systemd.firstboot=off` and provision through instance-setup.
-- [ ] Reproducibility: same inputs -> same image bytes. Byte-identical for the ISO (tested); identifiers and FAT/ext4 timestamps are pinned for disk images, but a full disk image is not yet verified byte-identical, and XFS/btrfs cannot be.
+- [ ] Reproducibility: same inputs -> same image bytes. Byte-identical for the ISO (tested); identifiers, FAT/ext4 timestamps and the ext4 htree hash seed (`mke2fs -E hash_seed=`, random per run otherwise) are pinned for disk images, and the root and persistence ext4 are verified byte-identical, but a full disk image is not yet verified byte-identical, and XFS/btrfs cannot be.
 - [ ] Coverage >=85%. Measured 63% lines (61% regions) with the gated tests skipped.
 
 ## References

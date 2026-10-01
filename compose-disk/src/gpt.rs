@@ -122,6 +122,11 @@ const BTRFS_DEVICE_UUID: &str = "00000000-0000-0000-0000-000000000005";
 /// [`ROOT_FS_UUID`] and the same caveat about two disks carrying it.
 const XFS_FS_UUID: &str = "55524c49-4e55-5846-5300-000000000000";
 
+/// The ext4 htree hash seed (`s_hash_seed`), which mke2fs otherwise draws at
+/// random on every run. Not [`ROOT_FS_UUID`]: mke2fs treats a null seed as
+/// unset and draws one anyway.
+const EXT4_HASH_SEED: &str = "55524c49-4e55-5848-5300-000000000000";
+
 /// GPT type code for generic Linux filesystem data. Deliberately not one of
 /// the discoverable-partitions types: `8304` would make gpt-auto-generator
 /// treat the persistence partition as a second root, and the `/var` type would
@@ -1028,7 +1033,7 @@ pub fn build_root_ext4(
         .arg("-U")
         .arg(ROOT_FS_UUID)
         .arg("-E")
-        .arg(format!("offset={}", layout.root_offset()))
+        .arg(format!("offset={},hash_seed={EXT4_HASH_SEED}", layout.root_offset()))
         .arg("-d")
         .arg(staging)
         .arg(image)
@@ -1569,7 +1574,7 @@ pub fn format_persist(image: &Path, layout: &GptLayout, label: &str) -> Result<(
         .arg("-U")
         .arg("00000000-0000-0000-0000-000000000001")
         .arg("-E")
-        .arg(format!("offset={}", layout.persist_offset()))
+        .arg(format!("offset={},hash_seed={EXT4_HASH_SEED}", layout.persist_offset()))
         .arg(image)
         .arg(blocks.to_string())
         .output()

@@ -184,3 +184,55 @@ fn an_image_sized_to_its_content_partitions_end_to_end() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn have_mke2fs() -> bool {
+    Command::new("mke2fs")
+        .arg("-V")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Both ext4 volumes of an image rebuild byte-identically: the UUID, the
+/// clock and the htree hash seed are all pinned. An unpinned hash seed alone
+/// is 16 bytes in every superblock copy plus their checksums.
+#[test]
+fn two_ext4_builds_of_one_tree_are_byte_identical() {
+    if !have_mke2fs() {
+        eprintln!("skipping: mke2fs not present");
+        return;
+    }
+    let dir = scratch("ext4-repro");
+    let staging = dir.join("staging");
+    std::fs::create_dir_all(staging.join("usr/bin")).expect("staging");
+    std::fs::write(staging.join("usr/bin/marker"), b"composed\n").expect("marker");
+    let total = GptLayout::minimum_total(
+        ESP_BYTES,
+        SEED_BYTES,
+        ROOT_BYTES,
+        GptLayout::DEFAULT_PERSIST_BYTES,
+    );
+    let layout = GptLayout::new_with_persist(
+        total,
+        ESP_BYTES,
+        SEED_BYTES,
+        ROOT_BYTES,
+        GptLayout::DEFAULT_PERSIST_BYTES,
+    )
+    .expect("layout");
+    let build = |name: &str| {
+        let raw = dir.join(name);
+        compose_disk::create_raw(&raw, &layout).expect("create_raw");
+        compose_disk::build_root_ext4(&raw, &layout, &staging, "ur-root").expect("root ext4");
+        compose_disk::format_persist(&raw, &layout, "ur-persist").expect("persist ext4");
+        raw
+    };
+    let (a, b) = (build("a.raw"), build("b.raw"));
+    let out = Command::new("cmp").arg(&a).arg(&b).output().expect("run cmp");
+    assert!(
+        out.status.success(),
+        "two ext4 builds differ: {}",
+        String::from_utf8_lossy(&out.stdout).trim()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
