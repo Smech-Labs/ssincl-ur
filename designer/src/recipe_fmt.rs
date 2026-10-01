@@ -929,4 +929,74 @@ host_only = []
             other => panic!("unexpected: {other:?}"),
         }
     }
+
+    fn recipe_like() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let value = prop_oneof![
+            any::<i32>().prop_map(|i| i.to_string()),
+            any::<bool>().prop_map(|b| b.to_string()),
+            "\\PC{0,12}".prop_map(|s| toml::Value::String(s).to_string()),
+            proptest::collection::vec("[a-z0-9/=<> .-]{0,8}", 0..4)
+                .prop_map(|v| toml::Value::from(v).to_string()),
+        ];
+        let header = prop_oneof![
+            Just("[recipe]"),
+            Just("[[source]]"),
+            Just("[[patch]]"),
+            Just("[build_deps]"),
+            Just("[deps]"),
+            Just("[build]"),
+            Just("[package]"),
+            Just("[probe_args]"),
+            Just("[license]"),
+        ];
+        let key = prop_oneof![
+            Just("name".to_string()),
+            Just("version".to_string()),
+            Just("release".to_string()),
+            Just("summary".to_string()),
+            Just("needed".to_string()),
+            Just("url".to_string()),
+            Just("sha256".to_string()),
+            Just("file".to_string()),
+            "[a-z_]{1,8}",
+        ];
+        proptest::collection::vec(
+            (header, proptest::collection::btree_map(key, value, 0..5)),
+            0..6,
+        )
+        .prop_map(|sections| {
+            let mut out = String::new();
+            for (h, kv) in sections {
+                out.push_str(h);
+                out.push('\n');
+                for (k, v) in kv {
+                    out.push_str(&format!("{k} = {v}\n"));
+                }
+                out.push('\n');
+            }
+            out
+        })
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(256))]
+
+        #[test]
+        fn format_never_panics_on_arbitrary_text(text in ".{0,400}") {
+            let _ = format_recipe(&text);
+            let _ = lint_recipe(&text);
+        }
+
+        #[test]
+        fn format_is_idempotent_and_keeps_the_values(text in recipe_like()) {
+            if let Ok(once) = format_recipe(&text) {
+                proptest::prop_assert_eq!(format_recipe(&once).unwrap(), once.clone());
+                let before: toml::Value = toml::from_str(&text).unwrap();
+                let after: toml::Value = toml::from_str(&once).unwrap();
+                proptest::prop_assert_eq!(before, after);
+                let _ = lint_recipe(&text);
+            }
+        }
+    }
 }

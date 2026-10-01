@@ -1183,6 +1183,24 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
         assert!(dir.starts_with(dirs.candidates.join("m4")));
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(512))]
+
+        #[test]
+        fn parse_name_version_splits_the_stem_it_was_given(
+            url in "(https://h/[a-z]{0,4}/)?[\\PC]{0,24}(\\.tar\\.gz|\\.zip|\\.txt)?(\\?[\\PC]{0,6})?"
+        ) {
+            if let Some((name, version)) = parse_name_version_from_url(&url) {
+                let file = url.split_once('?').map_or(url.as_str(), |(a, _)| a);
+                let file = file.rsplit('/').next().unwrap();
+                let stem = strip_archive_ext(file).unwrap();
+                proptest::prop_assert_eq!(format!("{name}-{version}"), stem);
+                proptest::prop_assert!(!name.is_empty());
+                proptest::prop_assert!(version.starts_with(|c: char| c.is_ascii_digit()));
+            }
+        }
+    }
+
     #[test]
     fn parse_name_version_returns_none_for_unrecognized() {
         assert_eq!(parse_name_version_from_url("https://x/foo-1.0"), None);
