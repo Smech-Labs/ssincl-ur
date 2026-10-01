@@ -185,8 +185,8 @@ fn label_for(e: &LicenseScanEntry) -> String {
     if e.source_sha256s.is_empty() {
         e.recipe_name.clone()
     } else {
-        let n = e.source_sha256s.len().min(8);
-        format!("{} ({})", e.recipe_name, &e.source_sha256s[..n])
+        let head: String = e.source_sha256s.chars().take(8).collect();
+        format!("{} ({head})", e.recipe_name)
     }
 }
 
@@ -217,7 +217,7 @@ pub fn import_license_scans(
         });
     }
 
-    let mut outcome = LicenseImportOutcome::default();
+    let mut rows = Vec::with_capacity(bundle.license_scans.len());
     for entry in &bundle.license_scans {
         let status: LicenseScanStatus = entry.status.parse().map_err(|msg: String| {
             Error::ConfigInvalid {
@@ -225,6 +225,12 @@ pub fn import_license_scans(
                 reason: format!("{}: {msg}", entry.recipe_name),
             }
         })?;
+        rows.push((entry, status));
+    }
+
+    let tx = journal.conn().unchecked_transaction()?;
+    let mut outcome = LicenseImportOutcome::default();
+    for (entry, status) in rows {
         let applied = journal.import_license_scan(&ImportLicenseScan {
             recipe_name: entry.recipe_name.clone(),
             source_sha256s: entry.source_sha256s.clone(),
@@ -246,6 +252,7 @@ pub fn import_license_scans(
             LicenseImportApplied::Skipped => outcome.skipped.push(label),
         }
     }
+    tx.commit()?;
     Ok(outcome)
 }
 
@@ -569,6 +576,52 @@ mod tests {
         let out = import_license_dir(&dst, dir.path()).unwrap();
         assert_eq!(out.inserted, vec!["zlib (aa)".to_string()]);
         assert_eq!(dst.list_license_scans(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn import_labels_a_multibyte_sha_set_without_panicking() {
+        let src = Journal::open_in_memory().unwrap();
+        src.insert_license_scan(&scan_row("zlib", "abcdefg\u{e9}h", LicenseScanStatus::Auto))
+            .unwrap();
+        let text = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
+        let dst = Journal::open_in_memory().unwrap();
+        let out = import_license_scans(&dst, &text).unwrap();
+        assert_eq!(out.inserted, vec!["zlib (abcdefg\u{e9})".to_string()]);
+    }
+
+    #[test]
+    fn a_row_failing_mid_import_leaves_no_row_imported() {
+        let src = Journal::open_in_memory().unwrap();
+        for name in ["a", "b", "boom"] {
+            src.insert_license_scan(&scan_row(name, "aa", LicenseScanStatus::Auto))
+                .unwrap();
+        }
+        let text = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
+        let dst = Journal::open_in_memory().unwrap();
+        dst.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER boom BEFORE INSERT ON license_scans \
+                 WHEN NEW.recipe_name = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+            )
+            .unwrap();
+        assert!(import_license_scans(&dst, &text).is_err());
+        assert!(dst.list_license_scans(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_invalid_status_is_refused_before_any_row_is_imported() {
+        let src = Journal::open_in_memory().unwrap();
+        for name in ["a", "b", "c"] {
+            src.insert_license_scan(&scan_row(name, "aa", LicenseScanStatus::Auto))
+                .unwrap();
+        }
+        let mut text = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
+        let at = text.rfind("status = \"auto\"").unwrap();
+        text.replace_range(at..at + "status = \"auto\"".len(), "status = \"bogus\"");
+        let dst = Journal::open_in_memory().unwrap();
+        let err = import_license_scans(&dst, &text).unwrap_err();
+        assert!(err.to_string().contains("c: "), "{err}");
+        assert!(dst.list_license_scans(None).unwrap().is_empty());
     }
 
     #[test]
