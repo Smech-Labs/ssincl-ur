@@ -1346,6 +1346,7 @@ fn load_targets_grouped(
                   WHERE p.target_id = targets.id AND p.state = 'pending'
                   ORDER BY p.created_at DESC LIMIT 1)
          FROM targets
+         WHERE closure_id IN (SELECT id FROM closures WHERE reaped_at IS NULL)
          ORDER BY closure_id ASC,
                   CASE state
                       WHEN 'pending'   THEN 0
@@ -1744,6 +1745,27 @@ mod tests {
         // operator can reap it; the already-reaped one is gone.
         assert_eq!(names, vec!["active1", "dropped"]);
         assert!(v.closures.iter().all(|c| c.reaped_at.is_none()));
+    }
+
+    #[test]
+    fn grouped_targets_skip_reaped_closures() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
+             CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                   topo_rank INTEGER NOT NULL DEFAULT 0, recipe_path TEXT,
+                                   attempts_used INTEGER NOT NULL DEFAULT 0, blocked_on TEXT,
+                                   updated_at TEXT NOT NULL DEFAULT 't0');
+             CREATE TABLE proposals (id TEXT, target_id TEXT, state TEXT, created_at TEXT);
+             INSERT INTO closures VALUES ('c1', 'live', 'active',    't0', 't0', NULL);
+             INSERT INTO closures VALUES ('c3', 'gone', 'abandoned', 't0', 't0', 't9');
+             INSERT INTO targets (id, closure_id, name, state, recipe_path) VALUES ('t1', 'c1', 'foo', 'building', NULL);
+             INSERT INTO targets (id, closure_id, name, state, recipe_path) VALUES ('t3', 'c3', 'old', 'abandoned', '/no/such');",
+        )
+        .unwrap();
+        let grouped = load_targets_grouped(&conn).unwrap();
+        assert!(grouped.contains_key("c1"));
+        assert!(!grouped.contains_key("c3"), "a reaped closure's targets are not read");
     }
 
     #[test]
