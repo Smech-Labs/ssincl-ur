@@ -9,10 +9,9 @@
 //!   `promote_pattern`, `retire_pattern`, `materialize_store`)
 //!   cover the corpus-curation hot path.
 //!
-//! All write methods are single-statement transactions in
-//! autocommit mode; the connection's WAL configuration makes
-//! that durable enough for our use case (one license-mcp
-//! process, one writer at a time).
+//! A write that touches more than one row set (a pattern and its
+//! audit event, an exclusion and the rows it clears, a migration and
+//! its ledger row) commits as one transaction.
 //!
 //! The schema follows the same conventions designer's journal
 //! does (ULID TEXT primary keys; RFC3339 millisecond UTC
@@ -104,6 +103,21 @@ impl Journal {
         &self.conn
     }
 
+    /// Run `f` in a transaction, or inline when the caller already
+    /// holds one (SQLite does not nest BEGIN).
+    pub(crate) fn atomically<T, E: From<rusqlite::Error>>(
+        &self,
+        f: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        if !self.conn.is_autocommit() {
+            return f();
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let v = f()?;
+        tx.commit()?;
+        Ok(v)
+    }
+
     /// Read the highest applied schema version.
     pub fn schema_version(&self) -> Result<Option<i64>, Error> {
         let v: Option<i64> = self
@@ -124,9 +138,12 @@ impl Journal {
     /// at match time.
     ///
     /// Emits a `created` row in `pattern_events` in the same
-    /// (single-statement-per-call) autocommit window so the
-    /// audit log mirrors the table state.
+    /// transaction so the audit log mirrors the table state.
     pub fn insert_pattern(&self, new: &NewPattern) -> Result<PatternId, Error> {
+        self.atomically(|| self.insert_pattern_inner(new))
+    }
+
+    fn insert_pattern_inner(&self, new: &NewPattern) -> Result<PatternId, Error> {
         spdx::Expression::parse_mode(&new.spdx, spdx::ParseMode::LAX).map_err(|e| {
             Error::InvalidSpdx {
                 expression: new.spdx.clone(),
@@ -255,6 +272,15 @@ impl Journal {
         decided_by: &str,
         note: Option<&str>,
     ) -> Result<Pattern, Error> {
+        self.atomically(|| self.promote_pattern_inner(id, decided_by, note))
+    }
+
+    fn promote_pattern_inner(
+        &self,
+        id: &PatternId,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> Result<Pattern, Error> {
         let current = self
             .get_pattern(id)?
             .ok_or_else(|| Error::PatternNotFound { id: id.to_string() })?;
@@ -305,6 +331,15 @@ impl Journal {
     /// audit log, so [`Error::RetireReasonRequired`] surfaces if
     /// the caller passes an empty or whitespace-only string.
     pub fn retire_pattern(
+        &self,
+        id: &PatternId,
+        decided_by: &str,
+        reason: &str,
+    ) -> Result<Pattern, Error> {
+        self.atomically(|| self.retire_pattern_inner(id, decided_by, reason))
+    }
+
+    fn retire_pattern_inner(
         &self,
         id: &PatternId,
         decided_by: &str,
@@ -806,6 +841,10 @@ impl Journal {
         spdx: String,
         decided_by: &str,
     ) -> Result<(PatternId, String), String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("sqlite: {e}"))?;
         let pattern_id = self
             .insert_pattern(&crate::rows::NewPattern {
                 snippet_text: snippet,
@@ -815,6 +854,7 @@ impl Journal {
             .map_err(|e| format!("insert pattern: {e}"))?;
         self.mark_unknown_resolved(unknown_id, &pattern_id)
             .map_err(|e| format!("mark unknown resolved: {e}"))?;
+        tx.commit().map_err(|e| format!("sqlite: {e}"))?;
         Ok((pattern_id, spdx))
     }
 
@@ -1134,10 +1174,12 @@ impl Journal {
             .ok_or_else(|| Error::UnknownNotFound {
                 id: unknown_id.to_string(),
             })?;
-        let excluded_id =
-            self.exclude_snippet(&unknown.snippet, Some(&unknown.label), decided_by)?;
-        let cleared = self.clear_unknowns_with_snippet(&unknown.snippet)?;
-        Ok((excluded_id, cleared))
+        self.atomically(|| {
+            let excluded_id =
+                self.exclude_snippet(&unknown.snippet, Some(&unknown.label), decided_by)?;
+            let cleared = self.clear_unknowns_with_snippet(&unknown.snippet)?;
+            Ok((excluded_id, cleared))
+        })
     }
 
     /// File an advisory opinion on an unknown's snippet. `spdx` None
@@ -1333,19 +1375,6 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
         [],
         |row| row.get(0),
     )?;
-    for (version, sql) in MIGRATIONS.iter() {
-        if *version <= current {
-            continue;
-        }
-        conn.execute_batch(sql)?;
-        conn.execute(
-            "INSERT OR REPLACE INTO schema_version (version, applied_at) \
-             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-            params![version],
-        )?;
-    }
-    // Always record migration 0001 even when nothing newer ran;
-    // the first ever `open_or_init` lands here with current=0.
     if current < MIGRATIONS[0].0 {
         conn.execute(
             "INSERT OR REPLACE INTO schema_version (version, applied_at) \
@@ -1353,6 +1382,26 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
             params![MIGRATIONS[0].0],
         )?;
     }
+    for (version, sql) in MIGRATIONS.iter().skip(1) {
+        if *version <= current {
+            continue;
+        }
+        apply_migration(conn, *version, sql)?;
+    }
+    Ok(())
+}
+
+/// One migration and its ledger row, or neither: a crash between the
+/// two would re-run a non-idempotent ALTER on the next open.
+fn apply_migration(conn: &Connection, version: i64, sql: &str) -> Result<(), Error> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(sql)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO schema_version (version, applied_at) \
+         VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        params![version],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -1544,6 +1593,62 @@ See the accompanying LICENSE file for the full text.
         ));
         assert!(e.to_string().contains("upgrade license-api"), "{e}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_failed_pattern_write_leaves_neither_the_row_nor_its_event() {
+        let j = fresh();
+        j.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_events BEFORE INSERT ON pattern_events \
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        assert!(j.insert_pattern(&new_pattern("MIT header", "MIT")).is_err());
+        let n: i64 = j
+            .conn()
+            .query_row("SELECT COUNT(*) FROM patterns", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        j.conn().execute_batch("DROP TRIGGER fail_events").unwrap();
+        let id = j.insert_pattern(&new_pattern("MIT header", "MIT")).unwrap();
+        j.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_events BEFORE INSERT ON pattern_events \
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        assert!(j.promote_pattern(&id, "curator", None).is_err());
+        assert!(j.retire_pattern(&id, "curator", "wrong").is_err());
+        assert_eq!(j.get_pattern(&id).unwrap().unwrap().status, PatternStatus::Candidate);
+        assert_eq!(j.list_pattern_events(&id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_booking_leaves_no_orphan_candidate() {
+        let j = fresh();
+        let scan = j.insert_scan(&sample_new_scan()).unwrap();
+        let u = j.insert_unknown(&scan, "a.c", "some header", None, None).unwrap();
+        j.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_resolve BEFORE UPDATE ON unknowns \
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        assert!(j.resolve_unknown_curation(&u, "MIT", "curator", None).is_err());
+        assert!(j.list_all_patterns().unwrap().is_empty());
+        assert!(j.get_unknown(&u).unwrap().unwrap().resolved_at.is_none());
+    }
+
+    #[test]
+    fn a_migration_that_fails_halfway_leaves_no_trace_and_reruns() {
+        let j = fresh();
+        let bad = "ALTER TABLE patterns ADD COLUMN zz TEXT; NOT SQL AT ALL;";
+        assert!(apply_migration(j.conn(), SCHEMA_VERSION + 1, bad).is_err());
+        assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION));
+        apply_migration(j.conn(), SCHEMA_VERSION + 1, "ALTER TABLE patterns ADD COLUMN zz TEXT;")
+            .unwrap();
+        assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION + 1));
     }
 
     #[test]
