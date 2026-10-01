@@ -1164,11 +1164,21 @@ pub(crate) fn tool_closure_test_diff(journal: &Journal, args: &Value) -> Result<
                 "removed"
             }
             (Some(bm), Some(cm)) => {
-                // A test regression is more failures or fewer passes.
-                if cm.failed > bm.failed || cm.passed < bm.passed {
+                let broken = |m: &crate::rows::BuildMetric| {
+                    matches!(m.status.as_str(), "parse_error" | "failed_to_run" | "timed_out")
+                };
+                if cm.failed > bm.failed
+                    || cm.passed < bm.passed
+                    || cm.errored > bm.errored
+                    || (broken(cm) && !broken(bm))
+                {
                     regressions += 1;
                     "regression"
-                } else if cm.failed < bm.failed || cm.passed > bm.passed {
+                } else if cm.failed < bm.failed
+                    || cm.passed > bm.passed
+                    || cm.errored < bm.errored
+                    || (broken(bm) && !broken(cm))
+                {
                     improvements += 1;
                     "improvement"
                 } else {
@@ -2881,6 +2891,47 @@ mod tests {
         assert_eq!(zlib["kind"], "regression");
         assert_eq!(zlib["baseline"]["passed"], 10);
         assert_eq!(zlib["current"]["failed"], 2);
+    }
+
+    #[test]
+    fn closure_test_diff_counts_new_errors_and_a_broken_suite_as_regressions() {
+        let j = fresh();
+        let base = seed_closure(&j, "base");
+        let next = seed_closure(&j, "next");
+        let metric = |c: &ClosureId, name: &str, errored: i64, status: &str| {
+            j.record_build_metric(&crate::rows::NewBuildMetric {
+                closure_id: c.clone(),
+                recipe_name: name.into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+                passed: 0,
+                failed: 0,
+                skipped: 0,
+                errored,
+                xfailed: 0,
+                status: status.into(),
+                extra_json: None,
+            })
+            .unwrap();
+        };
+        metric(&base, "crashy", 0, "ran");
+        metric(&next, "crashy", 12, "ran");
+        metric(&base, "hung", 0, "ran");
+        metric(&next, "hung", 0, "timed_out");
+        metric(&base, "fixed", 0, "failed_to_run");
+        metric(&next, "fixed", 0, "ran");
+
+        let out = tool_closure_test_diff(&j, &json!({ "baseline": "base", "current": "next" }))
+            .unwrap();
+        let kind = |n: &str| {
+            out["packages"].as_array().unwrap().iter().find(|p| p["name"] == n).unwrap()["kind"]
+                .clone()
+        };
+        assert_eq!(kind("crashy"), "regression");
+        assert_eq!(kind("hung"), "regression");
+        assert_eq!(kind("fixed"), "improvement");
+        assert_eq!(out["summary"]["regressions"], 2);
     }
 
     #[test]
