@@ -1,5 +1,10 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -186,28 +191,69 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
 }
 
+/// How long a server gets to exit after its stdin closes before it is
+/// killed.
+#[cfg(not(test))]
+const EXIT_GRACE: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const EXIT_GRACE: Duration = Duration::from_millis(300);
+
 /// A [`Client`] wired to a spawned MCP server process over its
 /// stdin/stdout. Dropping it closes the server's stdin and waits for
 /// exit -- the workspace's servers all return from their serve loop
-/// at EOF, which is the shutdown contract.
+/// at EOF, which is the shutdown contract -- killing it after
+/// [`EXIT_GRACE`].
 pub struct SpawnedClient {
     client: Option<Client<BufReader<ChildStdout>, ChildStdin>>,
-    child: Child,
+    child: Arc<Mutex<Child>>,
+    watchdog: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
+    timed_out: Arc<AtomicBool>,
 }
 
 impl SpawnedClient {
     pub fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
+        Self::spawn_inner(cmd, None)
+    }
+
+    /// As [`Self::spawn`], but the server is killed if it is still
+    /// running `deadline` after spawn, so a wedged server fails the
+    /// pending request (EOF) instead of blocking it forever.
+    pub fn spawn_with_deadline(cmd: &mut Command, deadline: Duration) -> std::io::Result<Self> {
+        Self::spawn_inner(cmd, Some(deadline))
+    }
+
+    fn spawn_inner(cmd: &mut Command, deadline: Option<Duration>) -> std::io::Result<Self> {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
+        let child = Arc::new(Mutex::new(child));
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let watchdog = deadline.map(|deadline| {
+            let (tx, rx) = mpsc::channel::<()>();
+            let (child, timed_out) = (Arc::clone(&child), Arc::clone(&timed_out));
+            let handle = std::thread::spawn(move || {
+                if let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(deadline) {
+                    timed_out.store(true, Ordering::SeqCst);
+                    let _ = child.lock().unwrap_or_else(PoisonError::into_inner).kill();
+                }
+            });
+            (tx, handle)
+        });
         Ok(Self {
             client: Some(Client::new(BufReader::new(stdout), stdin)),
             child,
+            watchdog,
+            timed_out,
         })
     }
 
     pub fn client(&mut self) -> &mut Client<BufReader<ChildStdout>, ChildStdin> {
         self.client.as_mut().expect("present until drop")
+    }
+
+    /// Whether the deadline passed and the server was killed.
+    pub fn timed_out(&self) -> bool {
+        self.timed_out.load(Ordering::SeqCst)
     }
 }
 
@@ -216,7 +262,21 @@ impl Drop for SpawnedClient {
         // Drop the client first so the child sees stdin EOF and
         // exits; only then reap it.
         self.client = None;
-        let _ = self.child.wait();
+        // Stop the watchdog before reaping, so it never kills a reused pid.
+        if let Some((tx, handle)) = self.watchdog.take() {
+            drop(tx);
+            let _ = handle.join();
+        }
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let start = Instant::now();
+        while let Ok(None) = child.try_wait() {
+            if start.elapsed() >= EXIT_GRACE {
+                let _ = child.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = child.wait();
     }
 }
 
@@ -552,6 +612,43 @@ mod tests {
     fn spawned_client_drop_closes_stdin_so_the_child_exits() {
         let sc = SpawnedClient::spawn(&mut Command::new("cat")).unwrap();
         drop(sc);
+    }
+
+    #[test]
+    fn a_server_past_its_deadline_is_killed_and_the_request_fails() {
+        let started = Instant::now();
+        let mut sc = SpawnedClient::spawn_with_deadline(
+            Command::new("sh").args(["-c", "exec sleep 100"]),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        assert!(sc.client().request("ping", json!({})).is_err());
+        assert!(sc.timed_out());
+        drop(sc);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_server_that_ignores_eof_is_killed_at_drop() {
+        let started = Instant::now();
+        let sc = SpawnedClient::spawn(Command::new("sh").args(["-c", "exec sleep 100"])).unwrap();
+        assert!(!sc.timed_out());
+        drop(sc);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_prompt_server_is_not_killed_by_its_deadline() {
+        let mut sc = SpawnedClient::spawn_with_deadline(
+            Command::new("sh").args([
+                "-c",
+                r#"read line; printf '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n'"#,
+            ]),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        assert_eq!(sc.client().request("ping", json!({})).unwrap()["ok"], true);
+        assert!(!sc.timed_out());
     }
 
     #[test]
