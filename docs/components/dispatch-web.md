@@ -17,7 +17,8 @@ one binary:
 
 - **Reverse proxy.** Browsers cannot speak to Unix domain sockets, but
   the daemon (`dispatcher`) binds UDS only in v0. `dispatch-web`
-  listens on a loopback TCP port, serves the SPA bundle from `/`, and
+  listens on a TCP port (the shipped unit: `0.0.0.0:8081` on the
+  build host's LAN), serves the SPA bundle from `/`, and
   proxies `/api/v1/*` and the SSE endpoints (`/jobs/{id}/events`,
   `/jobs/{id}/log?live=true`) to the daemon's UDS. The daemon stays
   UDS-only; the v0 invariant in [`dispatcher.md`](dispatcher.md) is
@@ -375,6 +376,10 @@ pub struct Config {
     /// that did not already carry an Authorization header.
     /// Fail-fast: missing or empty file -> startup error.
     pub viewer_token_path:  Option<PathBuf>,
+    /// Extra `Host` names accepted beside localhost, the machine's
+    /// hostname (and its first label) and IP literals. Also
+    /// `--allow-host NAME`, repeatable.
+    pub allowed_hosts:      Vec<String>,
 }
 
 pub fn load_config(path: &Path) -> Result<Config, Error>;
@@ -502,12 +507,20 @@ opaque byte streams.
   browser-session story called out as post-MVP in `dispatcher.md`.
 - **Viewer-token trust bridge.** The dispatcher requires a Viewer-role
   PASETO on every GET. The browser holds no credentials, so
-  dispatch-web (loopback-only) holds the token and injects it on
-  proxied requests. Inbound `Authorization` headers always win on
-  collision so a debug client can override. This is load-bearing for
-  the loopback-only invariant: anyone who can reach the TCP listener
-  can talk through the proxy with the daemon's Viewer token, so off-host
-  exposure remains out of scope.
+  dispatch-web holds the token and injects it on proxied requests.
+  Inbound `Authorization` headers always win on collision so a debug
+  client can override.
+- **Trusted-LAN deployment.** Anyone who can reach the TCP listener
+  reads the dashboard (`/local/*`) and talks through the proxy with the
+  daemon's Viewer token; every write needs the caller's own token. The
+  shipped unit binds the build host's LAN because remote `ur-test`
+  hosts publish results through it, so the listener's network must be
+  trusted to read. Two guards keep that the whole of the exposure:
+  `/local/*` path parameters are confined to the trees they serve (the
+  recipe inspectors to candidates, registry recipes and scratch), and a
+  `Host` header naming anything but this machine is refused with 421,
+  so a page in a LAN browser cannot read the dashboard by DNS
+  rebinding. Exposure beyond a trusted LAN remains out of scope.
 - **The supply-chain graph is read from the resolution index, never
   from the manifest tree.** A repo's `metadata/resolve-index` is one
   zstd artifact (2.7 MiB over Common's ~19k manifests) carrying every
