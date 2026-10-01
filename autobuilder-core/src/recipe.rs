@@ -739,6 +739,23 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
     if raw.recipe.version.is_empty() {
         return Err(Error::RecipeVersionEmpty);
     }
+    // name and version become cache, work and install path components.
+    if raw.recipe.name.starts_with('.')
+        || !raw
+            .recipe
+            .name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+    {
+        return Err(Error::RecipeNameInvalid {
+            name: raw.recipe.name.clone(),
+        });
+    }
+    if raw.recipe.version.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/') {
+        return Err(Error::RecipeVersionInvalid {
+            version: raw.recipe.version.clone(),
+        });
+    }
     if raw.recipe.license_hint.trim().is_empty() {
         return Err(Error::RecipeLicenseHintMissing {
             name: raw.recipe.name.clone(),
@@ -2340,6 +2357,31 @@ sha256 = "{SHA}"
             ),
         );
         assert!(matches!(parse_recipe(&root), Err(Error::RecipeNameEmpty)));
+    }
+
+    #[test]
+    fn path_unsafe_recipe_names_and_versions_are_rejected() {
+        let text = |name: &str, version: &str| {
+            format!(
+                "[recipe]\nname = {name:?}\nversion = {version:?}\nrelease = 1\nlicense_hint = \"MIT\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/x.tar.gz\"\nsha256 = \"{SHA}\"\n"
+            )
+        };
+        let root = std::path::Path::new("/tmp/x");
+        for name in ["../x", "a b", ".hidden", "x/y", "a\tb"] {
+            match parse_recipe_text(&text(name, "1.0"), root) {
+                Err(Error::RecipeNameInvalid { .. }) => {}
+                other => panic!("{name:?}: expected RecipeNameInvalid, got {other:?}"),
+            }
+        }
+        for version in ["1/2", "1 2", "1\n2"] {
+            match parse_recipe_text(&text("x", version), root) {
+                Err(Error::RecipeVersionInvalid { .. }) => {}
+                other => panic!("{version:?}: expected RecipeVersionInvalid, got {other:?}"),
+            }
+        }
+        for (name, version) in [("libstdc++", "1.0~rc1"), ("rust-serde_json", "2:1.0+git.20260901"), ("x.y-z", "1")] {
+            parse_recipe_text(&text(name, version), root).unwrap();
+        }
     }
 
     #[test]
