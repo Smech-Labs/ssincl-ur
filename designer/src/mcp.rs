@@ -2351,14 +2351,16 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
         ctx.journal,
         &plan,
         &names,
-        &closure,
-        &registry,
-        &staging,
-        app_source,
-        release,
-        &upstream,
-        &attribution,
-        rebuild_all,
+        &crate::rust_lock::SubmitPlanArgs {
+            closure_name: &closure,
+            registry: &registry,
+            staging_dir: &staging,
+            app_source,
+            release,
+            upstream: &upstream,
+            attribution: &attribution,
+            rebuild_all,
+        },
     )
     .map_err(|e| e.to_string())?;
     let woken = wake_designer_if_configured(ctx);

@@ -1775,6 +1775,19 @@ fn with_canonical_deps(
     doc
 }
 
+/// The per-call knobs of [`submit_plan`].
+#[derive(Debug, Clone, Copy)]
+pub struct SubmitPlanArgs<'a> {
+    pub closure_name: &'a str,
+    pub registry: &'a str,
+    pub staging_dir: &'a Path,
+    pub app_source: Option<(&'a str, &'a str)>,
+    pub release: u32,
+    pub upstream: &'a str,
+    pub attribution: &'a crate::model::Attribution,
+    pub rebuild_all: bool,
+}
+
 /// Plan a Rust app into a closure: ensure the closure exists (created PAUSED and
 /// pinned to `registry` if absent -- the mass-import flow, so the runner sees no
 /// target until every one is filed and it is resumed), then render every crate
@@ -1787,21 +1800,23 @@ fn with_canonical_deps(
 /// `plan` must already have been through [`apply_registry_names`] with the same
 /// `names`; the caller does that so it reports resolved names too.
 /// `rebuild_all` is the rustc-epoch lever; see [`plan_diff`].
-#[allow(clippy::too_many_arguments)]
 pub fn submit_plan(
     dirs: &DataDirs,
     journal: &Journal,
     plan: &RustLockPlan,
     names: &CrateNames,
-    closure_name: &str,
-    registry: &str,
-    staging_dir: &Path,
-    app_source: Option<(&str, &str)>,
-    release: u32,
-    upstream: &str,
-    attribution: &crate::model::Attribution,
-    rebuild_all: bool,
+    args: &SubmitPlanArgs<'_>,
 ) -> Result<(Vec<SubmitOutcome>, PlanDiff, Vec<String>), Error> {
+    let SubmitPlanArgs {
+        closure_name,
+        registry,
+        staging_dir,
+        app_source,
+        release,
+        upstream,
+        attribution,
+        rebuild_all,
+    } = *args;
     if journal.closure_by_name(closure_name)?.is_none() {
         journal.insert_closure_with_state(
             &NewClosure { name: closure_name.to_string(), spec_path: String::new() },
@@ -1828,14 +1843,15 @@ pub fn submit_plan(
         Some(r) => crate::model::Attribution::new(crate::model::Origin::Converger, format!("of {r}")),
         None => crate::model::Attribution::of(crate::model::Origin::Converger),
     };
-    let closure_id = journal.closure_by_name(closure_name)?.map(|c| c.id);
+    let closure_id = journal
+        .closure_by_name(closure_name)?
+        .ok_or_else(|| Error::RustLock(format!("closure {closure_name:?} vanished while filing")))?
+        .id;
     let mut outcomes = Vec::new();
     let mut carried = Vec::new();
     for c in &candidates {
-        let existing = match &closure_id {
-            Some(id) => journal.target_by_name_in_closure(id, &c.name)?.and_then(|t| t.recipe_path),
-            None => None,
-        };
+        let existing =
+            journal.target_by_name_in_closure(&closure_id, &c.name)?.and_then(|t| t.recipe_path);
         if let Some(existing) = existing {
             if carry_closure_candidate(&c.dir, Path::new(&existing))? {
                 carried.push(c.name.clone());
