@@ -1169,7 +1169,8 @@ const LIVE_TAIL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_m
 /// Background task: poll a log file for new bytes and send a
 /// complete-line SSE event per `\n`-terminated line. Partial bytes
 /// (no trailing newline yet) stay in the buffer until the next
-/// poll. Exits when the receiver is dropped (client disconnect).
+/// poll. Exits as soon as the receiver is dropped (client disconnect),
+/// whether or not the file is still growing.
 async fn live_tail_task(
     path: std::path::PathBuf,
     mut offset: u64,
@@ -1179,16 +1180,15 @@ async fn live_tail_task(
     let mut interval = tokio::time::interval(LIVE_TAIL_POLL_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        interval.tick().await;
-        let file_bytes = match tokio::fs::read(&path).await {
-            Ok(b) => b,
-            Err(_) => continue,
-        };
-        let absorbed = (offset as usize).saturating_add(buf.len());
-        if file_bytes.len() <= absorbed {
-            continue;
+        tokio::select! {
+            _ = tx.closed() => return,
+            _ = interval.tick() => {}
         }
-        buf.extend_from_slice(&file_bytes[absorbed..]);
+        let absorbed = offset.saturating_add(buf.len() as u64);
+        match read_log_from(&path, absorbed).await {
+            Ok(new) if !new.is_empty() => buf.extend_from_slice(&new),
+            _ => continue,
+        }
 
         let (emitted, consumed) = next_complete_lines(&buf, offset);
         if consumed == 0 {
@@ -1203,6 +1203,19 @@ async fn live_tail_task(
         buf.drain(..consumed);
         offset += consumed as u64;
     }
+}
+
+/// The bytes of `path` past `from`; empty when the file has not grown.
+async fn read_log_from(path: &std::path::Path, from: u64) -> std::io::Result<Vec<u8>> {
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+    let mut f = tokio::fs::File::open(path).await?;
+    if f.metadata().await?.len() <= from {
+        return Ok(Vec::new());
+    }
+    f.seek(std::io::SeekFrom::Start(from)).await?;
+    let mut out = Vec::new();
+    f.read_to_end(&mut out).await?;
+    Ok(out)
 }
 
 /// Walk `buf` (bytes starting at `start_offset` in the log file),
@@ -1300,6 +1313,49 @@ async fn source_diff_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn live_tail_streams_appended_lines_from_the_offset() {
+        use std::io::Write as _;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("j.log");
+        std::fs::write(&path, b"old\n").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let task = tokio::spawn(live_tail_task(path.clone(), 4, tx));
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"new").unwrap();
+        tokio::time::sleep(LIVE_TAIL_POLL_INTERVAL * 2).await;
+        f.write_all(b" line\nnext\n").unwrap();
+        let wait = std::time::Duration::from_secs(5);
+        for _ in 0..2 {
+            tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap().unwrap();
+        }
+        drop(rx);
+        tokio::time::timeout(wait, task).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn live_tail_exits_when_the_client_leaves_an_idle_log() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("j.log");
+        std::fs::write(&path, b"done\n").unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let task = tokio::spawn(live_tail_task(path, 5, tx));
+        tokio::time::sleep(LIVE_TAIL_POLL_INTERVAL).await;
+        drop(rx);
+        tokio::time::timeout(std::time::Duration::from_secs(5), task).await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn read_log_from_returns_only_the_tail() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("j.log");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        assert_eq!(rt.block_on(read_log_from(&path, 6)).unwrap(), b"6789");
+        assert!(rt.block_on(read_log_from(&path, 10)).unwrap().is_empty());
+        assert!(rt.block_on(read_log_from(&path, 99)).unwrap().is_empty());
+    }
 
     #[test]
     fn next_complete_lines_empty_buf() {
