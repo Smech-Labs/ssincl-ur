@@ -1465,11 +1465,15 @@ impl Runner {
             // store; reconcile drops the prior release it superseded
             // and evicts any sibling now accepted into the canonical
             // registry. Best-effort: never unwinds the Pass.
-            let _ = self.reconcile_closure_store(&target);
+            if let Err(e) = self.reconcile_closure_store(&target) {
+                eprintln!("designer: closure-store reconcile for {} failed: {e}", target.name);
+            }
             // ABI cascade: if this build dropped a soname, auto-seed
             // release-bumped rebuilds of its canonical consumers into this
             // closure. Best-effort; a failure never unwinds the Pass.
-            let _ = self.cascade_abi_rebuilds(&target, &artifacts, &job_id);
+            if let Err(e) = self.cascade_abi_rebuilds(&target, &artifacts, &job_id) {
+                eprintln!("designer: ABI cascade for {} failed: {e}", target.name);
+            }
             Ok(Step::Proposed {
                 target_id: target.id.clone(),
                 proposal_id,
