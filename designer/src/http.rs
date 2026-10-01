@@ -1290,6 +1290,9 @@ fn closure_reclaimable(state: &ApiState, name: &str) -> HttpResponse {
         return HttpResponse::err(503, "reclaim estimate unavailable: no data dir configured");
     };
     let journal = state.journal();
+    if let Some(r) = require_closure(&journal, name) {
+        return r;
+    }
     match crate::reap::plan(&dirs, &journal, name) {
         Ok(p) => HttpResponse::ok(json!({
             "closure": p.closure,
@@ -1300,11 +1303,15 @@ fn closure_reclaimable(state: &ApiState, name: &str) -> HttpResponse {
             "attempts": p.attempts,
             "reclaimable_bytes": p.bytes,
         })),
-        Err(e) => {
-            let msg = e.to_string();
-            let status = if msg.contains("not found") { 404 } else { 409 };
-            HttpResponse::err(status, msg)
-        }
+        Err(e) => refused_or_failed(e),
+    }
+}
+
+/// A refused precondition is a 409; anything else is a server fault.
+fn refused_or_failed(e: crate::error::Error) -> HttpResponse {
+    match e {
+        crate::error::Error::ConfigInvalid { .. } => HttpResponse::err(409, e.to_string()),
+        other => HttpResponse::err(500, other.to_string()),
     }
 }
 
@@ -1313,6 +1320,9 @@ fn closure_reap(state: &ApiState, name: &str) -> HttpResponse {
         return HttpResponse::err(503, "closure reap unavailable: no data dir configured");
     };
     let journal = state.journal();
+    if let Some(r) = require_closure(&journal, name) {
+        return r;
+    }
     match crate::reap::reap_closure(&dirs, &journal, name) {
         Ok(o) => {
             let after = journal.closure_by_name(name).ok().flatten();
@@ -1324,11 +1334,7 @@ fn closure_reap(state: &ApiState, name: &str) -> HttpResponse {
                 "already_reaped": o.already_reaped,
             }))
         }
-        Err(e) => {
-            let msg = e.to_string();
-            let status = if msg.contains("not found") { 404 } else { 409 };
-            HttpResponse::err(status, msg)
-        }
+        Err(e) => refused_or_failed(e),
     }
 }
 
@@ -1634,13 +1640,14 @@ fn license_scan_resolve(
     let note = opt_str(body, "note");
     let id = crate::id::LicenseScanId::from(id);
     let journal = state.journal();
+    match journal.get_license_scan(&id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return HttpResponse::err(404, format!("license scan {:?} not found", id.as_str())),
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    }
     match journal.resolve_license_scan(&id, aggregate.trim(), &claims.sub, note.as_deref()) {
         Ok(row) => HttpResponse::ok(json!({ "license_scan": license_scan_json(&row) })),
-        Err(e) => {
-            let msg = e.to_string();
-            let status = if msg.contains("not found") { 404 } else { 409 };
-            HttpResponse::err(status, msg)
-        }
+        Err(e) => refused_or_failed(e),
     }
 }
 
@@ -3364,6 +3371,23 @@ mod tests {
         let st = state_with_dirs(Some("dev"));
         let r = post(&st, "/designer/v1/closures/ghost/reap", Role::Curator, "{}");
         assert_eq!(r.status, 404);
+    }
+
+    #[test]
+    fn reap_refusal_naming_not_found_is_still_409() {
+        let st = state_with_dirs(Some("dev"));
+        seed_closure_row(&st, "was-not found");
+        let r = post(&st, "/designer/v1/closures/was-not found/reap", Role::Curator, "{}");
+        assert_eq!(r.status, 409, "body: {}", r.body);
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "GET",
+            "/designer/v1/closures/ghost/reclaimable",
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        assert_eq!(r.status, 404, "body: {}", r.body);
     }
 
     #[test]
