@@ -237,11 +237,7 @@ fn tuf_root_hash(repo_root: &Path) -> String {
     use sha2::{Digest, Sha256};
     let path = repo_root.join("metadata").join("1.root.json");
     match std::fs::read(&path) {
-        Ok(bytes) => {
-            let mut h = Sha256::new();
-            h.update(&bytes);
-            hex::encode(h.finalize())
-        }
+        Ok(bytes) => hex::encode(Sha256::digest(&bytes)),
         Err(_) => String::new(),
     }
 }
@@ -421,6 +417,17 @@ mod tests {
         };
         let out = run_round(&env).unwrap();
         assert!(matches!(out, RoundOutcome::FixedPoint { total: 0, .. }));
+    }
+
+    #[test]
+    fn tuf_root_hash_is_the_sha256_of_root_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("metadata")).unwrap();
+        std::fs::write(dir.path().join("metadata/1.root.json"), b"abc").unwrap();
+        assert_eq!(
+            tuf_root_hash(dir.path()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]

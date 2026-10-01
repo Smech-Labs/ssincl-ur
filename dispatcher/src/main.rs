@@ -35,7 +35,7 @@ fn main() -> ExitCode {
         "init" => init(&args),
         "subids" => subids(&args),
         "check-config" => check_config(&args),
-        "serve" => serve_stub(),
+        "serve" => serve(&args),
         "worker" => worker(&args),
         "token-mint" => token_mint(&args),
         "stage-repo" => stage_repo(&args),
@@ -667,10 +667,6 @@ fn check_config(args: &[String]) -> Result<(), Error> {
     dispatcher::PasetoTokenVerifier::from_hex_key(&cfg.auth_verify_key_hex)?;
     println!("ok: {}", layout.config_file("dispatch.toml").display());
     Ok(())
-}
-
-fn serve_stub() -> Result<(), Error> {
-    serve(&std::env::args().collect::<Vec<_>>())
 }
 
 /// Install the per-distro probe build-flag policy, once per process,

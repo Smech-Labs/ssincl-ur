@@ -101,7 +101,7 @@ pub fn sweep_cache(
     }
     let blobs = collect_cache_blobs(cache_root)?;
     let retention_secs = (cfg.retention_days as i64) * 86_400;
-    let free_bytes = free_bytes(cache_root);
+    let free_bytes = crate::gc::free_bytes(cache_root).unwrap_or(u64::MAX);
     let reap = plan_cache_sweep(
         &blobs,
         retention_secs,
@@ -166,13 +166,6 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 /// Free bytes on the filesystem holding `path`. On any error return
 /// `u64::MAX` so the disk-pressure backstop simply does not trigger (the
 /// retention reap still runs).
-fn free_bytes(path: &Path) -> u64 {
-    match rustix::fs::statvfs(path) {
-        Ok(s) => s.f_bavail.saturating_mul(s.f_frsize),
-        Err(_) => u64::MAX,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
