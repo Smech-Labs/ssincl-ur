@@ -316,26 +316,20 @@ pub fn build_attempt_diff(
         .closures_dir
         .filter(|_| !closure_name.is_empty())
         .map(|d| d.join(&closure_name).join("store"));
-    let contents = build_package_contents_diff(
+    let sides = resolve_sides(
         roots.stage_root,
         roots.scratch_root,
         closure_store.as_deref(),
         attempt.job_id.as_deref(),
         &target.name,
         &candidate_dir,
-        canonical_dir.as_deref(),
-        kind == "update",
+        canonical_dir.as_deref().filter(|_| kind == "update"),
     );
-    let subpackages = build_subpkg_diffs(
-        roots.stage_root,
-        roots.scratch_root,
-        closure_store.as_deref(),
-        attempt.job_id.as_deref(),
-        &target.name,
-        &candidate_dir,
-        canonical_dir.as_deref(),
-        kind == "update",
-    );
+    let contents = sides.as_ref().map(build_package_contents_diff);
+    let subpackages = sides
+        .as_ref()
+        .map(|s| build_subpkg_diffs(s, kind == "update"))
+        .unwrap_or_default();
 
     Ok(AttemptDiff {
         attempt_id: attempt.id.clone(),
@@ -497,7 +491,21 @@ fn build_recipe_diff(candidate_dir: &Path, canonical_dir: Option<&Path>) -> Reci
     }
 }
 
-fn build_subpkg_diffs(
+/// Both builds a diff compares, each pkg-meta parsed once for every
+/// builder that reads it.
+struct BuildSides {
+    name: String,
+    new_v: String,
+    new_r: u32,
+    new_metas: Vec<PkgMeta>,
+    baseline: Option<(String, u32)>,
+    base_metas: Vec<PkgMeta>,
+}
+
+/// The new build and its baseline, or `None` when the candidate's N-V-R
+/// is unreadable or no build of it has published anywhere yet.
+/// `canonical_dir` is the baseline recipe, given only for an update.
+fn resolve_sides(
     stage_root: Option<&Path>,
     scratch_root: Option<&Path>,
     closure_store: Option<&Path>,
@@ -505,33 +513,34 @@ fn build_subpkg_diffs(
     name: &str,
     candidate_dir: &Path,
     canonical_dir: Option<&Path>,
-    is_update: bool,
-) -> Vec<SubpkgDiff> {
-    let Some((new_v, new_r)) = read_recipe_nvr(candidate_dir) else {
-        return Vec::new();
-    };
+) -> Option<BuildSides> {
+    let (new_v, new_r) = read_recipe_nvr(candidate_dir)?;
     // New build: prefer the per-closure store (where a closure member's
     // build now lands by NVR), then the per-job scratch dir, then the
     // stage repo by NVR (already-promoted builds).
     let new_metas =
         collect_new_metas(closure_store, scratch_root, job_id, stage_root, name, &new_v, new_r);
     if new_metas.is_empty() {
-        return Vec::new();
+        return None;
     }
     // Baseline: the currently-published build in the stage repo, at the
     // canonical recipe's NVR.
-    let baseline = canonical_dir
-        .filter(|_| is_update)
-        .and_then(read_recipe_nvr);
+    let baseline = canonical_dir.and_then(read_recipe_nvr);
     let base_metas = match (&baseline, stage_root) {
         (Some((bv, br)), Some(sr)) => collect_pkg_metas(sr, name, bv, *br),
         _ => Vec::new(),
     };
+    Some(BuildSides { name: name.to_string(), new_v, new_r, new_metas, baseline, base_metas })
+}
+
+fn build_subpkg_diffs(sides: &BuildSides, is_update: bool) -> Vec<SubpkgDiff> {
+    let BuildSides { name, new_v, new_r, new_metas, baseline, base_metas } = sides;
+    let (new_r, new_metas, base_metas) = (*new_r, new_metas.as_slice(), base_metas.as_slice());
     let new_nvr = format!("{name}-{new_v}-{new_r}");
     let baseline_nvr = baseline.as_ref().map(|(v, r)| format!("{name}-{v}-{r}"));
     let same_nvr = baseline
         .as_ref()
-        .map(|(v, r)| v == &new_v && *r == new_r)
+        .map(|(v, r)| v == new_v && *r == new_r)
         .unwrap_or(false);
 
     let key = |m: &PkgMeta| (m.subpkg.clone(), m.arch.clone());
@@ -710,29 +719,8 @@ fn collect_pkg_metas(stage_root: &Path, name: &str, version: &str, release: u32)
 /// shared path as changed only on a type / mode / owner / subpackage /
 /// symlink-target difference (size and sha256 are deliberately ignored;
 /// a rebuild churns those on nearly every file).
-#[allow(clippy::too_many_arguments)]
-fn build_package_contents_diff(
-    stage_root: Option<&Path>,
-    scratch_root: Option<&Path>,
-    closure_store: Option<&Path>,
-    job_id: Option<&str>,
-    name: &str,
-    candidate_dir: &Path,
-    canonical_dir: Option<&Path>,
-    is_update: bool,
-) -> Option<PackageContentsDiff> {
-    let (new_v, new_r) = read_recipe_nvr(candidate_dir)?;
-    let new_metas =
-        collect_new_metas(closure_store, scratch_root, job_id, stage_root, name, &new_v, new_r);
-    if new_metas.is_empty() {
-        return None;
-    }
-    let baseline = canonical_dir.filter(|_| is_update).and_then(read_recipe_nvr);
-    let base_metas = match (&baseline, stage_root) {
-        (Some((bv, br)), Some(sr)) => collect_pkg_metas(sr, name, bv, *br),
-        _ => Vec::new(),
-    };
-
+fn build_package_contents_diff(sides: &BuildSides) -> PackageContentsDiff {
+    let BuildSides { name, new_v, new_r, new_metas, baseline, base_metas } = sides;
     let new_files = index_files(&new_metas);
     let base_files = index_files(&base_metas);
 
@@ -760,16 +748,16 @@ fn build_package_contents_diff(
         }
     }
 
-    let deps = build_dep_rows(&new_metas, &base_metas);
+    let deps = build_dep_rows(new_metas, base_metas);
 
-    Some(PackageContentsDiff {
+    PackageContentsDiff {
         new_nvr: format!("{name}-{new_v}-{new_r}"),
-        baseline_nvr: baseline.map(|(v, r)| format!("{name}-{v}-{r}")),
+        baseline_nvr: baseline.as_ref().map(|(v, r)| format!("{name}-{v}-{r}")),
         subpkgs_added,
         subpkgs_removed,
         rows,
         deps,
-    })
+    }
 }
 
 /// Fold the dependency relations of every subpackage into a `+`/`-` row
@@ -855,7 +843,7 @@ fn dep_row(
 /// Fold every subpackage manifest into one `path -> (subpkg, entry)`
 /// map. A path lives in exactly one subpackage per build, so a later
 /// duplicate (should not occur) simply overwrites.
-fn index_files<'a>(metas: &'a [PkgMeta]) -> BTreeMap<&'a str, (&'a str, &'a pkg_format::FileEntry)> {
+fn index_files(metas: &[PkgMeta]) -> BTreeMap<&str, (&str, &pkg_format::FileEntry)> {
     let mut out = BTreeMap::new();
     for m in metas {
         let Some(man) = &m.manifest else { continue };
@@ -1630,17 +1618,10 @@ mod tests {
             ),
         );
 
-        let d = build_package_contents_diff(
-            Some(&stage),
-            None,
-            Some(&store),
-            None,
-            "m4",
-            &cand,
-            Some(&canon_recipe),
-            true,
-        )
-        .unwrap();
+        let sides =
+            resolve_sides(Some(&stage), None, Some(&store), None, "m4", &cand, Some(&canon_recipe))
+                .unwrap();
+        let d = build_package_contents_diff(&sides);
 
         assert_eq!(d.new_nvr, "m4-1.4.19-5");
         assert_eq!(d.baseline_nvr.as_deref(), Some("m4-1.4.19-4"));
@@ -1717,17 +1698,10 @@ mod tests {
         meta_deps(&stage, "util", "bin", "2.40", 2, new);
         meta_deps(&stage, "util", "lib", "2.40", 2, new);
 
-        let d = build_package_contents_diff(
-            Some(&stage),
-            None,
-            None,
-            None,
-            "util",
-            &cand,
-            Some(&canon_recipe),
-            true,
-        )
-        .unwrap();
+        let sides =
+            resolve_sides(Some(&stage), None, None, None, "util", &cand, Some(&canon_recipe))
+                .unwrap();
+        let d = build_package_contents_diff(&sides);
 
         // libc.so.6 unchanged -> no row. Each subpackage's bump clusters
         // as a -/+ pair (drop above gain), bin before lib.
@@ -1808,7 +1782,9 @@ mod tests {
         write_oversized_meta(&stage, "kern", "source", "7.0", 1);
         write_oversized_meta(&stage, "kern", "source", "7.0", 2);
 
-        let diffs = build_subpkg_diffs(Some(&stage), None, None, None, "kern", &cand, Some(&canon), true);
+        let sides =
+            resolve_sides(Some(&stage), None, None, None, "kern", &cand, Some(&canon)).unwrap();
+        let diffs = build_subpkg_diffs(&sides, true);
         let src = diffs.iter().find(|d| d.subpkg == "source").expect("source subpkg present");
         assert!(src.note.as_deref().unwrap_or("").contains("too large"), "{:?}", src.note);
         assert!(src.unidiff.is_none());
