@@ -77,8 +77,7 @@ impl SpawnedClient {
 Servers: designer (designer-mcp), license-mcp, upstream-resolver.
 Each keeps its own method dispatch and tool semantics; only the
 transport + envelope move here. Clients: upstream-watcher
-(`SpawnedClient` with a deadline) and bump-watcher (`Client` over its
-own child).
+and bump-watcher, both through `SpawnedClient` with a deadline.
 
 ## Constraints
 
