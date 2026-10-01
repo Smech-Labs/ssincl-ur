@@ -1,24 +1,5 @@
-//! The design loop.
-//!
-//! One iteration of the loop processes one pending target end-to-end:
-//!
-//! 1. Pick the lowest-topo-rank pending target via
-//!    [`Journal::next_pending_target`].
-//! 2. Look up its seed in the closure spec on disk -- the spec is
-//!    the source of truth for per-seed metadata like `recipe_path`.
-//! 3. Transition target to `building`, insert an `attempts` row.
-//! 4. If the seed has no `recipe_path`, open a block of kind
-//!    `dep_inference_uncertain` and stop (operator hand-off until
-//!    designer's recipe generator lands).
-//! 5. Submit a scratch build via [`DispatcherClient::submit_scratch`].
-//! 6. Wait for the job to reach a terminal state via
-//!    [`DispatcherClient::wait_for_job_done`].
-//! 7. Record the verdict via [`Journal::attempt_finish`].
-//! 8. On success: create a promotion proposal; transition target to
-//!    `proposed`. On failure: open a `novel_failure` block.
-//!
-//! Designer never rewrites a failing recipe itself: a failure opens a
-//! block, and the fix arrives as a resubmitted candidate.
+//! The design loop: pick pending targets, dispatch scratch builds, and
+//! file a promotion proposal on a pass or a block on a failure.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -319,10 +300,10 @@ impl Runner {
     pub fn run_once(&self) -> Result<Step, Error> {
         let _ = self.poll_replay_verdicts();
         self.sweep_blocks();
-        let Some((closure_id, target)) = self.pick_next_target()? else {
+        let Some((_, target)) = self.pick_next_target()? else {
             return Ok(Step::Idle);
         };
-        self.process_target(&closure_id, &target)
+        self.process_target(&target)
     }
 
     /// Loop until every active closure runs dry. Stops on any error
@@ -700,11 +681,7 @@ impl Runner {
     /// point used by `run_once`; `run_until_idle` instead
     /// interleaves `begin_target` / `poll_inflight` /
     /// `finalize_attempt` across many targets at once.
-    fn process_target(
-        &self,
-        _closure_id: &ClosureId,
-        target: &Target,
-    ) -> Result<Step, Error> {
+    fn process_target(&self, target: &Target) -> Result<Step, Error> {
         match self.begin_target(target)? {
             BeginOutcome::Done(step) => Ok(step),
             BeginOutcome::InFlight(f) => match self.wait_inflight(&f) {
