@@ -93,7 +93,7 @@ pub(crate) fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
     match name {
         // -- reads ------------------------------------------------
         "corpus_stats" => get(format!("{V1}/corpus_stats")),
-        "pattern_list" => get(format!("{V1}/patterns")),
+        "pattern_list" => get(format!("{V1}/patterns{}", query(a, &["status"]))),
         "pattern_inspect" => get(format!("{V1}/patterns/{}", enc(&req(a, "id")?))),
         "unknown_group_list" => {
             get(format!("{V1}/unknowns/groups{}", query(a, &["limit"])))

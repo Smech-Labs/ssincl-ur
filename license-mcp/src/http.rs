@@ -185,7 +185,8 @@ pub fn handle_request(
             guarded(state, auth_header, Role::Viewer, |_c, st| corpus_stats(st))
         }
         ("GET", ["patterns"]) => {
-            guarded(state, auth_header, Role::Viewer, |_c, st| patterns_list(st))
+            let status = query_param(path, "status");
+            guarded(state, auth_header, Role::Viewer, move |_c, st| patterns_list(st, status))
         }
         ("GET", ["patterns", id]) => guarded(state, auth_header, Role::Viewer, |_c, st| {
             pattern_detail(st, id)
@@ -1203,9 +1204,23 @@ fn corpus_stats(state: &ApiState) -> HttpResponse {
     HttpResponse::ok(Value::Object(by_status))
 }
 
-fn patterns_list(state: &ApiState) -> HttpResponse {
+fn patterns_list(state: &ApiState, status: Option<&str>) -> HttpResponse {
+    let status = match status.map(|s| (s, PatternStatus::from_str(s))) {
+        None => None,
+        Some((_, Some(st))) => Some(st),
+        Some((s, None)) => {
+            return HttpResponse::err(
+                400,
+                format!("unknown status {s:?}; expected one of: candidate, proposed, curated, retired"),
+            );
+        }
+    };
     let j = state.journal();
-    let patterns = match j.list_all_patterns() {
+    let listed = match status {
+        Some(st) => j.list_patterns_by_status(st),
+        None => j.list_all_patterns(),
+    };
+    let patterns = match listed {
         Ok(v) => v,
         Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
     };
@@ -1224,7 +1239,7 @@ fn patterns_list(state: &ApiState) -> HttpResponse {
             v
         })
         .collect();
-    HttpResponse::ok(json!({ "patterns": items }))
+    HttpResponse::ok(json!({ "count": items.len(), "patterns": items }))
 }
 
 fn pattern_detail(state: &ApiState, id: &str) -> HttpResponse {
@@ -1484,6 +1499,27 @@ mod tests {
         assert_eq!(detail.body["snippet_text"], "a ISC header snippet");
         // The insert emitted a `created` event.
         assert_eq!(detail.body["events"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pattern_list_filters_by_status_and_refuses_an_unknown_one() {
+        let st = state();
+        let a = seed_candidate(&st, "ISC");
+        seed_candidate(&st, "MIT");
+        st.journal()
+            .promote_pattern(&PatternId::from(a.as_str()), "sofar", None)
+            .unwrap();
+        let tok = token(Role::Viewer, "alice");
+        let call = crate::mcp_client::route("pattern_list", &json!({ "status": "proposed" })).unwrap();
+        assert_eq!(call.path, "/license/v1/patterns?status=proposed");
+        let r = handle_request(&st, call.method, &call.path, Some(&tok), "");
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["count"], 1);
+        assert_eq!(r.body["patterns"][0]["id"], a.as_str());
+        let all = handle_request(&st, "GET", "/license/v1/patterns", Some(&tok), "");
+        assert_eq!(all.body["count"], 2);
+        let bad = handle_request(&st, "GET", "/license/v1/patterns?status=nope", Some(&tok), "");
+        assert_eq!(bad.status, 400, "{:?}", bad.body);
     }
 
     #[test]
