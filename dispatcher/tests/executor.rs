@@ -676,40 +676,43 @@ fn execute_run_persists_finished_at_after_completion() {
 /// `spawn` bumps the gauge and sleeps briefly so concurrent runs
 /// actually overlap; `wait` drops it. The high-water mark must never
 /// exceed the executor's `max_parallel_builds`.
-struct ConcurrencyHarness {
-    current: Mutex<usize>,
-    max_seen: Mutex<usize>,
+#[derive(Default)]
+struct Counts {
+    current: usize,
+    max_seen: usize,
+    gave_up: bool,
 }
 
-impl ConcurrencyHarness {
-    fn new() -> Self {
-        ConcurrencyHarness {
-            current: Mutex::new(0),
-            max_seen: Mutex::new(0),
-        }
-    }
+#[derive(Default)]
+struct ConcurrencyHarness {
+    counts: Mutex<Counts>,
+    overlap: std::sync::Condvar,
 }
 
 impl WorkerHarness for ConcurrencyHarness {
     fn spawn(&self, job_id: &JobId) -> Result<WorkerHandle, Error> {
-        {
-            let mut cur = self.current.lock().unwrap();
-            *cur += 1;
-            let mut max = self.max_seen.lock().unwrap();
-            if *cur > *max {
-                *max = *cur;
-            }
+        let mut c = self.counts.lock().unwrap();
+        c.current += 1;
+        c.max_seen = c.max_seen.max(c.current);
+        self.overlap.notify_all();
+        // Hold the slot until a second build is in flight, so the overlap
+        // is observed by construction rather than by wall-clock luck.
+        let (mut c, timeout) = self
+            .overlap
+            .wait_timeout_while(c, std::time::Duration::from_secs(10), |c| {
+                c.max_seen < 2 && !c.gave_up
+            })
+            .unwrap();
+        if timeout.timed_out() {
+            c.gave_up = true;
         }
-        // Hold the slot long enough that other runs would overlap if
-        // the gate let them.
-        std::thread::sleep(std::time::Duration::from_millis(50));
         Ok(WorkerHandle {
             job_id: job_id.clone(),
             pid: 0,
         })
     }
     fn wait(&self, _handle: WorkerHandle) -> Result<WorkerExit, Error> {
-        *self.current.lock().unwrap() -= 1;
+        self.counts.lock().unwrap().current -= 1;
         Ok(WorkerExit::Ok)
     }
     fn cancel(&self, _job_id: &JobId) -> Result<bool, Error> {
@@ -725,7 +728,7 @@ fn executor_caps_concurrent_workers_across_runs() {
     let fx = build_fixture();
     let run_ids: Vec<_> = (0..4).map(|_| dispatch(&fx, BuildMode::Release)).collect();
 
-    let harness = Arc::new(ConcurrencyHarness::new());
+    let harness = Arc::new(ConcurrencyHarness::default());
     let exec = Arc::new(RunExecutor::new(
         fx.state.clone() as Arc<dyn StateStore>,
         harness.clone(),
@@ -744,10 +747,9 @@ fn executor_caps_concurrent_workers_across_runs() {
         h.join().unwrap();
     }
 
-    let max = *harness.max_seen.lock().unwrap();
-    assert!(max <= 2, "never more than the cap in flight, saw {max}");
-    assert!(max >= 2, "the cap should allow real overlap, saw {max}");
-    assert_eq!(*harness.current.lock().unwrap(), 0, "all permits released");
+    let c = harness.counts.lock().unwrap();
+    assert_eq!(c.max_seen, 2, "the cap allows two in flight and never more");
+    assert_eq!(c.current, 0, "all permits released");
 }
 
 /// A registry run that finishes writes a runs/<run-id>/manifest.toml
