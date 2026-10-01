@@ -898,6 +898,25 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_archives_fail_without_panicking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = |name: &str, bytes: &[u8]| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            for_each_archive_entry(&path, tmp.path(), &mut |_, _, _| Ok(()))
+        };
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&tar_bytes(&[("a", &[7u8; 4096][..])])).unwrap();
+        let gz = gz.finish().unwrap();
+        assert!(run("cut.tar.gz", &gz[..gz.len() / 2]).is_err(), "truncated tar.gz");
+        assert_eq!(run("empty", b"").unwrap(), 0, "a zero-length file has no entries");
+        let mut zip = zip_bytes(&[("a", b"x")]);
+        let cd = zip.windows(4).position(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap();
+        zip[cd + 28..cd + 30].copy_from_slice(&0xffffu16.to_le_bytes());
+        assert!(run("bad-cd.zip", &zip).is_err(), "zip with a corrupt central directory");
+    }
+
+    #[test]
     fn sink_error_propagates() {
         let tmp = tempfile::tempdir().unwrap();
         let tarball = tmp.path().join("src.tar");
