@@ -1141,7 +1141,8 @@ pub fn decide_test_verdict(
         .journal
         .build_metrics_for_closure(&target.closure_id)?
         .into_iter()
-        .find(|m| m.recipe_name == target.name)
+        .filter(|m| m.recipe_name == target.name)
+        .max_by(|a, b| a.recorded_at.cmp(&b.recorded_at))
         .ok_or_else(|| {
             DecisionError::BadRequest(format!(
                 "no recorded test result for target {:?}; nothing to disposition",
@@ -2072,6 +2073,46 @@ mod tests {
             j.latest_test_verdict_for_target(&t).unwrap().unwrap().id,
             out.verdict.id
         );
+    }
+
+    #[test]
+    fn decide_test_verdict_uses_the_latest_metric_across_arches() {
+        let j = journal();
+        let t = seed_target_with_metric(&j);
+        let c = j.get_target(&t).unwrap().unwrap().closure_id;
+        j.record_build_metric(&crate::rows::NewBuildMetric {
+            closure_id: c,
+            recipe_name: "zlib".into(),
+            version: "1.3".into(),
+            release: 5,
+            arch: "zz_later_arch".into(),
+            passed: 8,
+            failed: 0,
+            skipped: 0,
+            errored: 0,
+            xfailed: 0,
+            status: "ran".into(),
+            extra_json: None,
+        })
+        .unwrap();
+        j.conn()
+            .execute(
+                "UPDATE build_metrics SET recorded_at = CASE release \
+                 WHEN 4 THEN '2026-01-01T00:00:00Z' ELSE '2026-02-01T00:00:00Z' END",
+                [],
+            )
+            .unwrap();
+        let out = decide_test_verdict(&ctx(&j), &t, TestVerdictVerb::Waive, "auke", "ok").unwrap();
+        assert_eq!(out.verdict.release, 5);
+        j.conn()
+            .execute(
+                "UPDATE build_metrics SET recorded_at = CASE release \
+                 WHEN 4 THEN '2026-03-01T00:00:00Z' ELSE '2026-02-01T00:00:00Z' END",
+                [],
+            )
+            .unwrap();
+        let out = decide_test_verdict(&ctx(&j), &t, TestVerdictVerb::Waive, "auke", "ok").unwrap();
+        assert_eq!(out.verdict.release, 4);
     }
 
     #[test]
