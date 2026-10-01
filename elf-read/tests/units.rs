@@ -4,8 +4,7 @@ use std::io::Read;
 
 use common::{Fixture, build};
 use elf_read::{
-    Class, DebugLink, DynInfo, Error, build_id, class, dynamic_deps, gnu_debuglink, is_elf,
-    is_elf_file,
+    DebugLink, DynInfo, Error, build_id, dynamic_deps, gnu_debuglink, is_elf, is_elf_file,
 };
 
 #[test]
@@ -68,21 +67,6 @@ fn is_elf_file_propagates_non_eof_read_errors() {
     let mut f = std::fs::File::open(dir.path()).unwrap();
     let err = is_elf_file(&mut f).unwrap_err();
     assert_ne!(err.kind(), std::io::ErrorKind::UnexpectedEof);
-}
-
-#[test]
-fn class_dispatch() {
-    assert_eq!(class(&build(&Fixture::default())), Some(Class::Elf64));
-    assert_eq!(
-        class(&build(&Fixture {
-            elf64: false,
-            ..Fixture::default()
-        })),
-        Some(Class::Elf32)
-    );
-    assert_eq!(class(b"not an elf"), None);
-    assert_eq!(class(b"\x7fELF"), None);
-    assert_eq!(class(b"\x7fELF\x09junk"), None);
 }
 
 #[test]
@@ -341,7 +325,6 @@ fn every_truncation_of_a_full_fixture_returns_without_panic() {
         let _ = dynamic_deps(prefix);
         let _ = build_id(prefix);
         let _ = gnu_debuglink(prefix);
-        let _ = class(prefix);
     }
 }
 
@@ -437,7 +420,7 @@ fn gnu_debuglink_malformed_sections_are_errors() {
 #[test]
 fn reads_real_linker_output() {
     let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    assert!(class(&exe).is_some());
+    assert!(is_elf(&exe));
     let deps = dynamic_deps(&exe).unwrap();
     if cfg!(all(target_os = "linux", target_env = "gnu")) {
         assert!(deps.needed.iter().any(|n| n.starts_with("libc.so")), "{deps:?}");

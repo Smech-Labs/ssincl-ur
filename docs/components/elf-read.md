@@ -24,12 +24,6 @@ owns the workspace `object` pin.
 pub fn is_elf_file(f: &mut File) -> io::Result<bool>;
 pub fn is_elf(prefix: &[u8]) -> bool;
 
-/// Class dispatch: hand the full file bytes to a callback typed
-/// for the right header width. Callers bring their own question
-/// (dynamic section walk, note walk) on top.
-pub enum Class { Elf32, Elf64 }
-pub fn class(data: &[u8]) -> Option<Class>;
-
 /// The common questions, shared:
 /// DT_NEEDED + DT_SONAME of a parsed ELF (pkg-gc, autobuilder-core).
 pub fn dynamic_deps(data: &[u8]) -> Result<DynInfo, Error>;

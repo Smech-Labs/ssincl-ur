@@ -33,25 +33,6 @@ pub fn is_elf_file(f: &mut File) -> io::Result<bool> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Class {
-    Elf32,
-    Elf64,
-}
-
-/// EI_CLASS of an ELF image. `None` for non-ELF data, data too short to
-/// carry an ident, or an unknown class byte.
-pub fn class(data: &[u8]) -> Option<Class> {
-    if !is_elf(data) {
-        return None;
-    }
-    match *data.get(4)? {
-        elf::ELFCLASS32 => Some(Class::Elf32),
-        elf::ELFCLASS64 => Some(Class::Elf64),
-        _ => None,
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DynInfo {
     pub needed: Vec<String>,
