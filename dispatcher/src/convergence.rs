@@ -1087,7 +1087,7 @@ where
     let shift = g.consecutive.saturating_sub(1).min(20);
     let delay = cfg.retry_base_secs.saturating_mul(1u64 << shift);
     let retry_at = parse_unix(&g.last_finished)
-        .map(|t| t.saturating_add(delay as i64))
+        .map(|t| t.saturating_add(i64::try_from(delay).unwrap_or(i64::MAX)))
         .unwrap_or(i64::MAX);
     if now >= retry_at {
         Verdict::Ready
@@ -1872,6 +1872,19 @@ mod tests {
             matches!(v, Verdict::Ready),
             "consecutive == cap must still get its retry, not be suppressed"
         );
+    }
+
+    #[test]
+    fn backoff_verdict_huge_retry_base_stays_suppressed() {
+        let mut failed = BTreeMap::new();
+        failed.insert("c".to_string(), fg("1.0", 1, "fpc", 1, "2026-05-26T00:00:00Z"));
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed };
+        let nvr = nvr_table(&[("c", "1.0", 1)]);
+        let fp = fp_table(&[("c", "fpc")]);
+        let cfg = BackoffCfg { retry_base_secs: u64::MAX, max_auto_retries: 3 };
+        let now = unix("2026-05-26T00:00:00Z") + 1;
+        let v = backoff_verdict(&RecipeName::from("c"), &guards, now, &cfg, &nvr, &fp);
+        assert!(matches!(v, Verdict::Suppressed(SuppressReason::AwaitingRetry { .. })));
     }
 
     /// The buildroot-round case this ordering exists for. `python` links
