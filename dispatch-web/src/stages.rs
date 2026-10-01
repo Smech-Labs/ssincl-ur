@@ -429,9 +429,9 @@ fn load_fixed_point(repo_root: &Path, witness: &str) -> Option<FixedPointView> {
     })
 }
 
-/// Newest `*.toml` under `dir` by mtime, ties broken by filename
-/// descending (round ids are ULIDs -- monotonic by mint time). `None`
-/// when the dir is absent or holds no `.toml`.
+/// Newest `*.toml` under `dir` by filename (round ids are ULIDs, so a
+/// copy or restore that rewrites mtimes cannot reorder them), mtime only
+/// breaking ties. `None` when the dir is absent or holds no `.toml`.
 fn newest_toml(dir: &Path) -> Option<PathBuf> {
     let mut candidates: Vec<(u64, PathBuf)> = Vec::new();
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
@@ -450,18 +450,10 @@ fn newest_toml(dir: &Path) -> Option<PathBuf> {
     pick_newest(candidates)
 }
 
-/// Pick the `(mtime, path)` with the greatest mtime, ties broken by the
-/// greater path. Order-independent for any set of distinct paths.
 fn pick_newest(candidates: Vec<(u64, PathBuf)>) -> Option<PathBuf> {
     candidates
         .into_iter()
-        .reduce(|best, cur| {
-            if cur.0 > best.0 || (cur.0 == best.0 && cur.1 > best.1) {
-                cur
-            } else {
-                best
-            }
-        })
+        .max_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)))
         .map(|(_, p)| p)
 }
 
@@ -845,15 +837,16 @@ mod tests {
     }
 
     #[test]
-    fn pick_newest_takes_greatest_mtime_regardless_of_order() {
-        assert_eq!(pn(&[(1000, "b.toml"), (2000, "a.toml")]).as_deref(), Some("a.toml"));
-        assert_eq!(pn(&[(2000, "a.toml"), (1000, "b.toml")]).as_deref(), Some("a.toml"));
+    fn pick_newest_takes_the_greatest_round_id_whatever_the_mtimes() {
+        let older = "01J6AAAAAAAAAAAAAAAAAAAAAA.toml";
+        let newer = "01J6BBBBBBBBBBBBBBBBBBBBBB.toml";
+        assert_eq!(pn(&[(2000, older), (1000, newer)]).as_deref(), Some(newer));
+        assert_eq!(pn(&[(1000, newer), (2000, older)]).as_deref(), Some(newer));
     }
 
     #[test]
-    fn pick_newest_breaks_mtime_ties_by_greater_path() {
-        assert_eq!(pn(&[(1000, "a.toml"), (1000, "b.toml")]).as_deref(), Some("b.toml"));
-        assert_eq!(pn(&[(1000, "b.toml"), (1000, "a.toml")]).as_deref(), Some("b.toml"));
+    fn pick_newest_breaks_name_ties_by_mtime() {
+        assert_eq!(pn(&[(1000, "a.toml"), (2000, "a.toml")]), Some("a.toml".into()));
     }
 
     #[test]
