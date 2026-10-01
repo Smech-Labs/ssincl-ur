@@ -77,6 +77,17 @@ fn load_minimal_tree() {
 }
 
 #[test]
+fn unreadable_overrides_lua_is_a_read_error() {
+    let tmp = tempdir().unwrap();
+    write_minimal_recipe(tmp.path());
+    fs::create_dir(tmp.path().join("overrides.lua")).unwrap();
+    match UpstreamTree::load(tmp.path()) {
+        Err(Error::Read { path, .. }) => assert!(path.ends_with("overrides.lua"), "{path:?}"),
+        other => panic!("expected Read error, got {:?}", other.map(|t| t.root)),
+    }
+}
+
+#[test]
 fn load_tree_with_overrides_tables_in_recipe() {
     let tmp = tempdir().unwrap();
     write(

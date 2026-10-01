@@ -145,6 +145,27 @@ mod tests {
     }
 
     #[test]
+    fn intree_digest_walks_nested_dirs_independent_of_creation_order() {
+        let tmp = tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        for (dir, order) in [(&a, ["x/y/z.c", "x/w.c", "top.c"]), (&b, ["top.c", "x/w.c", "x/y/z.c"])] {
+            for rel in order {
+                let p = dir.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(&p, rel.as_bytes()).unwrap();
+            }
+        }
+        assert_eq!(intree_content_digest(&a).unwrap(), intree_content_digest(&b).unwrap());
+        let before = intree_content_digest(&a).unwrap();
+        std::fs::write(a.join("x/y/z.c"), b"changed").unwrap();
+        assert_ne!(before, intree_content_digest(&a).unwrap());
+        match intree_content_digest(&tmp.path().join("missing")) {
+            Err(Error::Read { .. }) => {}
+            other => panic!("expected Read error, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn intree_digest_tracks_exec_bit() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempdir().unwrap();
