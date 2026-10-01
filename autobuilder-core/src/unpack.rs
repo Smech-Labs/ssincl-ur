@@ -127,7 +127,7 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<Option<String>, Error> {
             }
         }
         ArchiveFormat::Zip => {
-            unpack_zip(archive, dest)?;
+            unpack_zip(archive, dest, limit)?;
             return Ok(None);
         }
     };
@@ -426,7 +426,7 @@ fn strip_path(p: &Path, n: usize) -> Option<PathBuf> {
     Some(out)
 }
 
-fn unpack_zip(archive: &Path, dest: &Path) -> Result<(), Error> {
+fn unpack_zip(archive: &Path, dest: &Path, limit: u64) -> Result<(), Error> {
     let file = fs::File::open(archive).map_err(|source| Error::Read {
         path: archive.to_path_buf(),
         source,
@@ -435,18 +435,27 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<(), Error> {
         path: archive.to_path_buf(),
         message: e.to_string(),
     })?;
+    let canon_dest = fs::canonicalize(dest).map_err(|source| Error::Read {
+        path: dest.to_path_buf(),
+        source,
+    })?;
+    let mut remaining = limit;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| Error::UnpackDecompress {
             path: archive.to_path_buf(),
             message: e.to_string(),
         })?;
         let raw_name = PathBuf::from(entry.name());
-        let safe_name = entry.enclosed_name().ok_or_else(|| Error::UnpackUnsafePath {
+        let unsafe_path = || Error::UnpackUnsafePath {
             archive: archive.to_path_buf(),
             entry: raw_name.clone(),
-        })?;
+        };
+        let safe_name = entry.enclosed_name().ok_or_else(unsafe_path)?;
         let out_path = dest.join(&safe_name);
         if entry.is_dir() {
+            if !resolves_inside(&out_path, &canon_dest) {
+                return Err(unsafe_path());
+            }
             fs::create_dir_all(&out_path).map_err(|source| Error::Read {
                 path: out_path.clone(),
                 source,
@@ -454,19 +463,52 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<(), Error> {
             continue;
         }
         if let Some(parent) = out_path.parent() {
+            if !resolves_inside(parent, &canon_dest) {
+                return Err(unsafe_path());
+            }
             fs::create_dir_all(parent).map_err(|source| Error::Read {
                 path: parent.to_path_buf(),
                 source,
             })?;
         }
+        if fs::symlink_metadata(&out_path).is_ok_and(|m| m.file_type().is_symlink()) {
+            fs::remove_file(&out_path).map_err(|source| Error::Read {
+                path: out_path.clone(),
+                source,
+            })?;
+        }
+        #[cfg(unix)]
+        if entry.is_symlink() {
+            let mut target = String::new();
+            (&mut entry)
+                .take(4096)
+                .read_to_string(&mut target)
+                .map_err(|source| Error::Read {
+                    path: out_path.clone(),
+                    source,
+                })?;
+            let _ = fs::remove_file(&out_path);
+            std::os::unix::fs::symlink(&target, &out_path).map_err(|source| Error::Read {
+                path: out_path.clone(),
+                source,
+            })?;
+            continue;
+        }
         let mut out = fs::File::create(&out_path).map_err(|source| Error::Read {
             path: out_path.clone(),
             source,
         })?;
-        io::copy(&mut entry, &mut out).map_err(|source| Error::Read {
-            path: out_path.clone(),
-            source,
-        })?;
+        let n = io::copy(&mut (&mut entry).take(remaining.saturating_add(1)), &mut out)
+            .map_err(|source| Error::Read {
+                path: out_path.clone(),
+                source,
+            })?;
+        if n > remaining {
+            drop(out);
+            let _ = fs::remove_file(&out_path);
+            return Err(Error::UnpackTooLarge { path: archive.to_path_buf(), limit });
+        }
+        remaining -= n;
         out.flush().map_err(|source| Error::Read {
             path: out_path.clone(),
             source,
@@ -474,7 +516,7 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<(), Error> {
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(mode));
+            let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(mode & 0o777));
         }
     }
     Ok(())
@@ -839,6 +881,59 @@ mod tests {
             w.write_all(body).unwrap();
         }
         w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn unpack_zip_caps_the_total_decompressed_size() {
+        let tmp = tempdir().unwrap();
+        let big = vec![0u8; 4096];
+        let archive = tmp.path().join("bomb.zip");
+        write(&archive, &build_zip(&[("a", &big[..2048]), ("b", &big)]));
+        let dest = tmp.path().join("out");
+        fs::create_dir(&dest).unwrap();
+        match unpack_zip(&archive, &dest, 4096) {
+            Err(Error::UnpackTooLarge { limit: 4096, .. }) => {}
+            other => panic!("expected UnpackTooLarge, got {other:?}"),
+        }
+        assert!(!dest.join("b").exists(), "over-cap entry is removed");
+        unpack_zip(&archive, &dest, 6144).unwrap();
+    }
+
+    #[test]
+    fn unpack_zip_materialises_symlinks_and_masks_special_mode_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o4755);
+        w.start_file("tool", opts).unwrap();
+        w.write_all(b"#!/bin/sh\n").unwrap();
+        w.add_symlink("alias", "tool", zip::write::SimpleFileOptions::default()).unwrap();
+        let archive = tmp.path().join("s.zip");
+        write(&archive, &w.finish().unwrap().into_inner());
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert_eq!(fs::read_link(dest.join("alias")).unwrap(), Path::new("tool"));
+        let mode = fs::metadata(dest.join("tool")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o755);
+    }
+
+    #[test]
+    fn unpack_zip_refuses_a_write_through_an_escaping_symlink() {
+        let tmp = tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        w.add_symlink("a", outside.to_str().unwrap(), opts).unwrap();
+        w.start_file("a/evil", opts).unwrap();
+        w.write_all(b"pwn").unwrap();
+        let archive = tmp.path().join("evil.zip");
+        write(&archive, &w.finish().unwrap().into_inner());
+        match unpack(&archive, &tmp.path().join("out")) {
+            Err(Error::UnpackUnsafePath { .. }) => {}
+            other => panic!("expected UnpackUnsafePath, got {other:?}"),
+        }
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     }
 
     #[test]
