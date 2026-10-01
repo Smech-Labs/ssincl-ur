@@ -31,9 +31,8 @@ use crate::scan::{
 };
 use crate::TemplateStore;
 
-/// hit_count gate for Proposed -> Curated. Mirrors the same constant at
-/// the MCP boundary (`mcp::PROPOSED_TO_CURATED_MIN_HITS`): a pattern
-/// must have fired on real scans before it graduates to curated.
+/// hit_count gate for Proposed -> Curated: a pattern must have fired
+/// on real scans before it graduates to curated.
 const PROPOSED_TO_CURATED_MIN_HITS: i64 = 5;
 
 /// Length of the snippet preview returned in list responses (the full
