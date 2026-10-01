@@ -566,6 +566,13 @@ autobuilder in a restart loop:
   `failure_kind = Interrupted`, so the consumer sees a real terminal
   state and the operator can inspect a job that refuses to complete.
 
+A build whose packages published but whose later writes (source archives,
+provenance record) failed ends `Failed` with `failure_kind = post_publish`:
+the packages are live, and a retry republishes the same bytes (an identical
+`pkg-meta` is not a release-bump conflict) and writes the missing record.
+The success milestone stays after provenance, so every succeeded job has one.
+Designer reads `post_publish` as an `error` verdict, not a compile failure.
+
 After the reconcile pass, the daemon re-spawns `execute_run` for every
 run that still has `Pending` jobs. `execute_run` only acts on
 `Pending` jobs -- already-terminal jobs refuse the `Pending -> Running`
