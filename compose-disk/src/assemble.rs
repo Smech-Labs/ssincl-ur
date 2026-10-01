@@ -384,47 +384,51 @@ pub(crate) fn install_bootloader_into(
     esp: &Path,
     staging: &Path,
     bootloader: Bootloader,
-) -> Result<bool, Error> {
+) -> Result<(), Error> {
     if bootloader == Bootloader::Grub {
         return Err(Error::Unimplemented("Bootloader::Grub"));
     }
+    let src = staged_sd_boot(staging, "an installed disk")?;
     for dir in ESP_DIRS {
         let d = esp.join(dir.trim_start_matches('/'));
         std::fs::create_dir_all(&d).map_err(|e| Error::io(&d, e))?;
     }
-    let src = staging.join(SD_BOOT_SRC);
-    if !src.exists() {
-        return Ok(false);
-    }
     let dest = esp.join(SD_BOOT_DEST.trim_start_matches('/'));
     std::fs::copy(&src, &dest).map_err(|e| Error::io(&dest, e))?;
-    Ok(true)
+    Ok(())
 }
 
-/// Put the bootloader on the ESP, if the staged tree carries one.
+/// Put systemd-boot on the ESP.
 ///
-/// Returns whether one was installed. A missing sd-boot is **not** an error:
-/// systemd is still built `-Dbootloader=disabled`, so a tree without it is the
-/// expected case today, and the image is still usable by handing a kernel to
-/// the VM directly.
+/// A staged tree without it is an error: the image would compose cleanly and
+/// then not boot under UEFI, which only a boot test would notice.
 pub fn install_bootloader(
     raw: &Path,
     layout: &GptLayout,
     staging: &Path,
     bootloader: Bootloader,
-) -> Result<bool, Error> {
+) -> Result<(), Error> {
     match bootloader {
         Bootloader::SystemdBoot => {}
         // Tracked in the spec, not MVP. Refused by name rather than silently
         // producing an image with no bootloader on it.
         Bootloader::Grub => return Err(Error::Unimplemented("Bootloader::Grub")),
     }
+    let src = staged_sd_boot(staging, "a disk image")?;
+    gpt::esp_put_pinned(raw, layout, &src, SD_BOOT_DEST)?;
+    Ok(())
+}
+
+/// The staged sd-boot binary, or the error naming what `what` lacks.
+pub(crate) fn staged_sd_boot(staging: &Path, what: &str) -> Result<PathBuf, Error> {
     let src = staging.join(SD_BOOT_SRC);
     if !src.exists() {
-        return Ok(false);
+        return Err(Error::Layout(format!(
+            "{what} boots UEFI through systemd-boot, and the staged closure has no {SD_BOOT_SRC} \
+             (is systemd/boot in the package set?)"
+        )));
     }
-    gpt::esp_put_pinned(raw, layout, &src, SD_BOOT_DEST)?;
-    Ok(true)
+    Ok(src)
 }
 
 #[cfg(test)]
@@ -504,16 +508,16 @@ mod tests {
         assert!(matches!(&r, Err(Error::Unimplemented(w)) if w.contains("Grub")), "{r:?}");
     }
 
-    /// systemd still builds -Dbootloader=disabled, so a tree with no sd-boot
-    /// is the expected case and must not fail the build.
+    /// The image would compose and then not boot; refuse it at compose time.
     #[test]
-    fn a_tree_without_sd_boot_installs_nothing_and_says_so() {
+    fn a_tree_without_sd_boot_is_refused() {
         let s = Scratch::new("nosdboot");
         let layout = GptLayout::new(64 * 1024 * 1024, 16 * 1024 * 1024).expect("layout");
-        let installed =
-            install_bootloader(&s.0.join("disk.raw"), &layout, &s.0, Bootloader::SystemdBoot)
-                .expect("no bootloader is not an error");
-        assert!(!installed);
+        let r = install_bootloader(&s.0.join("disk.raw"), &layout, &s.0, Bootloader::SystemdBoot);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains(SD_BOOT_SRC)), "{r:?}");
+        let r = install_bootloader_into(&s.0.join("esp"), &s.0, Bootloader::SystemdBoot);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("installed disk")), "{r:?}");
+        assert!(!s.0.join("esp").exists(), "nothing laid out before the refusal");
     }
 
     fn entry(boot: &Path, name: &str, body: &str) -> PathBuf {

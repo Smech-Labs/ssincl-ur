@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::assemble::{stash_boot, walk_boot, ESP_DIRS, SD_BOOT_DEST, SD_BOOT_SRC};
+use crate::assemble::{stash_boot, staged_sd_boot, walk_boot, ESP_DIRS, SD_BOOT_DEST};
 use crate::error::Error;
 use crate::gpt::{self, spawn_err, ESP_VOLUME_ID, ROOT_SOURCE_DATE_EPOCH};
 
@@ -124,12 +124,7 @@ fn build_efi_image(
     work: &Path,
     label: &str,
 ) -> Result<(), Error> {
-    let sd_boot = staging.join(SD_BOOT_SRC);
-    if !sd_boot.exists() {
-        return Err(Error::Layout(format!(
-            "an ISO boots UEFI through systemd-boot, and the staged closure has no {SD_BOOT_SRC}"
-        )));
-    }
+    let sd_boot = staged_sd_boot(staging, "an ISO")?;
     let root = fresh_dir(&work.join("efi-root"))?;
     for d in ESP_DIRS {
         mkdir(&root.join(d.trim_start_matches('/')))?;

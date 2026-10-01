@@ -19,9 +19,8 @@
 //!   `/etc/boot-manager.toml`, `/etc/kernel/cmdline`, `/etc/machine-id`,
 //!   `/etc/fstab`.
 //!
-//! Until systemd ships a bootloader (the recipe still sets
-//! `-Dbootloader=disabled`), the VM boots transitionally by direct kernel boot.
-//! The vmlinuz for that is extracted from the packaged erofs -- *not* from a
+//! The image boots through systemd-boot. For a direct kernel boot as well, the
+//! vmlinuz is extracted from the packaged erofs -- *not* from a
 //! stashed host file -- so even the interim path runs the kernel the image
 //! actually carries. It lands in `<out>/boot/vmlinuz-<kver>`.
 //!
@@ -594,14 +593,6 @@ fn rewrite_line(path: &Path, key: &str, newline: &str) {
     std::fs::write(path, out).unwrap();
 }
 
-/// Put sd-boot on the ESP at the removable-media fallback path, which UEFI
-/// firmware boots with no NVRAM entry to arrange. boot-manager writes the BLS
-/// entries sd-boot then reads; it never installs the loader itself (that is
-/// the composition's job, per its ownership table).
-///
-/// Warns rather than fails while the systemd recipe still builds with
-/// `-Dbootloader=disabled`: the image is still useful, it just has to be
-/// handed a kernel from outside instead of booting itself.
 /// The union of every repo's published `metadata/sets.json`, lowest repo
 /// first -- the same chain order the client uses.
 fn load_sets(dirs: &[PathBuf]) -> pkg_set::MergedSets {
@@ -669,7 +660,7 @@ fn refuse_to_clobber(qcow2: &Path) {
 /// Returns false, with a warning, when the packaged boot-manager predates
 /// `--offline` -- the image is still useful, it just has to be handed a kernel.
 /// Any *other* failure is fatal: a silently unseeded menu is exactly the bug
-/// being fixed. Same rule `install_bootloader` follows for the missing sd-boot.
+/// being fixed.
 fn seed_boot_entries(staging: &Path, out_dir: &Path) -> bool {
     // The packaged binary is what the guest will run, so it is what we run --
     // but it lags this flag until the recipe catches up, hence the override.
