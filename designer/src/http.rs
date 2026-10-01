@@ -2158,6 +2158,29 @@ fn candidate_save(
         Ok(d) => d,
         Err(r) => return r,
     };
+    // Accepted bytes flush ungated and a building dir is being read, so only an open target is editable.
+    {
+        use crate::model::TargetState;
+        match journal.get_target(&target_id) {
+            Ok(Some(t)) => match t.state {
+                TargetState::Pending | TargetState::Blocked | TargetState::Proposed => {}
+                TargetState::Accepted => {
+                    return HttpResponse::err(
+                        409,
+                        format!("target {name:?} is accepted; revert-accept it before editing"),
+                    );
+                }
+                other => {
+                    return HttpResponse::err(
+                        409,
+                        format!("target {name:?} is {}; its candidate cannot be edited", other.as_str()),
+                    );
+                }
+            },
+            Ok(None) => return HttpResponse::err(404, format!("no target {name:?} in closure {closure:?}")),
+            Err(e) => return HttpResponse::err(500, e.to_string()),
+        }
+    }
     drop(journal);
 
     for (fname, text) in &files {
@@ -4092,6 +4115,47 @@ mod tests {
             j.get_proposal(&pid).unwrap().unwrap().state,
             ProposalState::Withdrawn
         );
+    }
+
+    #[test]
+    fn candidate_save_refuses_an_accepted_building_or_terminal_target() {
+        use crate::model::TargetState;
+        let st = state_with_canonical("dev");
+        let r = post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"foo"}"#);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let tid = TargetId::from(r.body["target_id"].as_str().unwrap());
+        let recipe = std::path::Path::new(r.body["candidate_dir"].as_str().unwrap()).join("recipe.toml");
+        let before = std::fs::read(&recipe).unwrap();
+        let edited =
+            "[recipe]\nname = \"foo\"\nversion = \"1.0\"\nrelease = 9\nlicense_hint = \"MIT\"\n";
+        let body = json!({ "files": [{ "name": "recipe.toml", "text": edited }] }).to_string();
+        for state in [
+            TargetState::Accepted,
+            TargetState::Building,
+            TargetState::Promoted,
+            TargetState::Abandoned,
+        ] {
+            st.journal()
+                .conn()
+                .execute(
+                    "UPDATE targets SET state = ?1 WHERE id = ?2",
+                    rusqlite::params![state.as_str(), tid.as_str()],
+                )
+                .unwrap();
+            let s = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &body);
+            assert_eq!(s.status, 409, "{state:?}: {:?}", s.body);
+            assert_eq!(std::fs::read(&recipe).unwrap(), before, "{state:?} wrote bytes");
+        }
+        st.journal()
+            .conn()
+            .execute(
+                "UPDATE targets SET state = 'blocked' WHERE id = ?1",
+                rusqlite::params![tid.as_str()],
+            )
+            .unwrap();
+        let s = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &body);
+        assert_eq!(s.status, 200, "{:?}", s.body);
+        assert_eq!(std::fs::read_to_string(&recipe).unwrap(), edited);
     }
 
     #[test]
