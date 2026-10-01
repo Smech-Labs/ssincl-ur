@@ -238,9 +238,21 @@ pub fn parse_reply(reply: &Value, batch: usize) -> Result<(String, Vec<Answer>),
     if reply["is_error"].as_bool() == Some(true) {
         return Err(format!("claude reported an error: {}", reply["result"]));
     }
+    // A helper model can sit beside the one that answered; the answer
+    // is the bulk of the output.
     let model = reply["modelUsage"]
         .as_object()
-        .and_then(|m| m.keys().next().cloned())
+        .and_then(|m| {
+            m.iter()
+                .fold(None, |best: Option<(&String, f64)>, (name, usage)| {
+                    let out = usage["outputTokens"].as_f64().unwrap_or(0.0);
+                    match best {
+                        Some((_, b)) if b >= out => best,
+                        _ => Some((name, out)),
+                    }
+                })
+                .map(|(name, _)| name.clone())
+        })
         .unwrap_or_else(|| "claude".to_string());
     let opinions = reply["structured_output"]["opinions"]
         .as_array()
@@ -393,6 +405,24 @@ mod tests {
         assert_eq!(answers[1].confidence, 1.0);
         assert!(parse_reply(&json!({ "is_error": true, "result": "x" }), 2).is_err());
         assert!(parse_reply(&json!({ "is_error": false }), 2).is_err());
+    }
+
+    #[test]
+    fn the_opinion_is_credited_to_the_model_that_wrote_most_of_the_output() {
+        let reply = |usage: Value| {
+            json!({ "is_error": false, "modelUsage": usage, "structured_output": { "opinions": [] } })
+        };
+        let two = reply(json!({
+            "claude-haiku-4": { "outputTokens": 40 },
+            "claude-opus-5-5": { "outputTokens": 900 }
+        }));
+        assert_eq!(parse_reply(&two, 1).unwrap().0, "claude-opus-5-5");
+        let helper_last = reply(json!({
+            "claude-a": { "outputTokens": 900 },
+            "claude-b": { "outputTokens": 40 }
+        }));
+        assert_eq!(parse_reply(&helper_last, 1).unwrap().0, "claude-a");
+        assert_eq!(parse_reply(&reply(json!({})), 1).unwrap().0, "claude");
     }
 
     #[test]
