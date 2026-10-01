@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::LengthLimitError;
 use hyper::client::conn::http1;
@@ -44,8 +44,9 @@ pub struct ProxyTarget {
 }
 
 pub async fn handler(State(target): State<ProxyTarget>, mut req: Request) -> Response {
-    if let Some(token) = target.viewer_token.as_deref().map(|t| t.bearer()) {
-        if !req.headers().contains_key(header::AUTHORIZATION) {
+    strip_hop_by_hop(req.headers_mut());
+    if !req.headers().contains_key(header::AUTHORIZATION) {
+        if let Some(token) = target.viewer_token.as_deref().map(|t| t.bearer()) {
             match HeaderValue::from_str(&format!("Bearer {token}")) {
                 Ok(v) => {
                     req.headers_mut().insert(header::AUTHORIZATION, v);
@@ -89,6 +90,35 @@ pub async fn handler(State(target): State<ProxyTarget>, mut req: Request) -> Res
         }
         Err(e) => bad_gateway(format!("send: {e}")),
     }
+}
+
+/// Drop the client's connection-scoped headers (RFC 9110 7.6.1) and its
+/// Host: each upstream hop is a fresh local connection of our own.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let named: Vec<String> = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for n in named {
+        headers.remove(n.as_str());
+    }
+    for h in [
+        header::CONNECTION,
+        header::TE,
+        header::UPGRADE,
+        header::PROXY_AUTHORIZATION,
+        header::PROXY_AUTHENTICATE,
+        header::TRAILER,
+    ] {
+        headers.remove(h);
+    }
+    headers.remove("keep-alive");
+    headers.remove("proxy-connection");
+    headers.insert(header::HOST, HeaderValue::from_static("localhost"));
 }
 
 /// Cap on a request body bound for a tiny_http *-api, which buffers
@@ -212,6 +242,113 @@ mod tests {
         let (_tx, body) = http_body_util::channel::Channel::<Bytes, axum::Error>::new(1);
         let s = status(post(Body::new(body), None)).await;
         assert_eq!(s, StatusCode::REQUEST_TIMEOUT);
+    }
+
+    /// One-shot UDS stub: answers 200 "ok" and hands back the request head.
+    async fn stub() -> (tempfile::TempDir, ProxyTarget, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let d = tempfile::tempdir().unwrap();
+        let sock = d.path().join("api.sock");
+        let l = tokio::net::UnixListener::bind(&sock).unwrap();
+        let task = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+            String::from_utf8_lossy(&buf).to_ascii_lowercase()
+        });
+        let target = ProxyTarget { socket_path: Arc::new(sock), viewer_token: None };
+        (d, target, task)
+    }
+
+    fn get(headers: &[(&str, &str)]) -> Request {
+        let mut b = axum::http::Request::builder().uri("/api/v1/jobs");
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        b.body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_proxy_round_trips_a_request() {
+        let (_d, target, task) = stub().await;
+        let r = handler(State(target), get(&[])).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(r.into_body(), 64).await.unwrap();
+        assert_eq!(&body[..], b"ok");
+        assert!(task.await.unwrap().starts_with("get /api/v1/jobs http/1.1"));
+    }
+
+    #[tokio::test]
+    async fn hop_by_hop_headers_and_the_client_host_are_not_forwarded() {
+        let (_d, target, task) = stub().await;
+        let req = get(&[
+            ("host", "evil.example"),
+            ("connection", "x-secret, keep-alive"),
+            ("x-secret", "1"),
+            ("keep-alive", "timeout=5"),
+            ("te", "trailers"),
+            ("upgrade", "websocket"),
+            ("proxy-authorization", "Basic abc"),
+            ("x-kept", "yes"),
+        ]);
+        let _ = handler(State(target), req).await;
+        let head = task.await.unwrap();
+        for gone in ["evil.example", "x-secret", "keep-alive: timeout", "te: trailers", "upgrade:", "proxy-authorization"] {
+            assert!(!head.contains(gone), "{gone} leaked: {head}");
+        }
+        assert!(head.contains("host: localhost"), "{head}");
+        assert!(head.contains("x-kept: yes"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn a_client_authorization_is_not_replaced_by_the_viewer_token() {
+        let (_d, mut target, task) = stub().await;
+        target.viewer_token = Some(Arc::new(crate::mint::ViewerToken::fixed("viewer".into())));
+        let _ = handler(State(target), get(&[("authorization", "Bearer mine")])).await;
+        let head = task.await.unwrap();
+        assert!(head.contains("authorization: bearer mine"), "{head}");
+        assert!(!head.contains("viewer"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn the_viewer_token_is_injected_when_none_is_sent() {
+        let (_d, mut target, task) = stub().await;
+        target.viewer_token = Some(Arc::new(crate::mint::ViewerToken::fixed("viewer".into())));
+        let _ = handler(State(target), get(&[])).await;
+        assert!(task.await.unwrap().contains("authorization: bearer viewer"));
+    }
+
+    #[tokio::test]
+    async fn a_non_http_upstream_reply_is_a_bad_gateway() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let d = tempfile::tempdir().unwrap();
+        let sock = d.path().join("api.sock");
+        let l = tokio::net::UnixListener::bind(&sock).unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut chunk = [0u8; 1024];
+            let _ = s.read(&mut chunk).await;
+            let _ = s.write_all(b"garbage\r\n\r\n").await;
+        });
+        let target = ProxyTarget { socket_path: Arc::new(sock), viewer_token: None };
+        let r = handler(State(target), get(&[])).await;
+        assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn a_dead_socket_is_a_bad_gateway() {
+        let r = handler(State(nowhere()), get(&[])).await;
+        assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
+        let body = axum::body::to_bytes(r.into_body(), 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("connect unix:/nonexistent/api.sock"));
     }
 
     #[tokio::test]
