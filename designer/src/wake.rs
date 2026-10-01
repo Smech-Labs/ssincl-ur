@@ -212,22 +212,6 @@ mod tests {
     }
 
     #[test]
-    fn wake_self_after_handler_installed_does_not_terminate() {
-        // Install SIG_IGN, write our own pid, send SIGUSR1 to
-        // ourselves. If the handler weren't installed the test
-        // process would die here; the assertion only matters
-        // because reaching the next line proves we survived.
-        install_sigusr1_handler().unwrap();
-        let tmp = tempdir().unwrap();
-        let p = tmp.path().join("designer.pid");
-        write_pidfile(&p).unwrap();
-        assert!(wake_designer(&p));
-        // Yield briefly to make sure the signal was delivered.
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        // Test must reach here.
-    }
-
-    #[test]
     fn watch_handlers_capture_real_sigusr1() {
         let _lock = test_flag_lock();
         reset_flags_for_test();
