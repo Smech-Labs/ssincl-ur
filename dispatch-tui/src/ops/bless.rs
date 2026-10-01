@@ -417,20 +417,42 @@ fn set_scalar(text: &str, key: &str, value: &str) -> Option<String> {
 /// half-written one, or one that lands root-owned 0600, is indistinguishable
 /// from a misconfigured deployment.
 fn replace_file(path: &Path, content: &str) -> Result<(), Error> {
-    let meta = std::fs::metadata(path).map_err(|e| Error::io(path, e))?;
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let (mode, uid, gid) = match std::fs::metadata(path) {
+        Ok(m) => (m.mode() & 0o7777, m.uid(), m.gid()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            let d = std::fs::metadata(dir).map_err(|e| Error::io(dir, e))?;
+            (0o644, d.uid(), d.gid())
+        }
+        Err(e) => return Err(Error::io(path, e)),
+    };
     let tmp = path.with_extension("tmp-bless");
-    std::fs::write(&tmp, content).map_err(|e| Error::io(&tmp, e))?;
-
-    use std::os::unix::fs::MetadataExt;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(meta.mode() & 0o7777))
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Error::io(&tmp, e)),
+        _ => {}
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)
         .map_err(|e| Error::io(&tmp, e))?;
-    let c = std::ffi::CString::new(tmp.as_os_str().as_encoded_bytes())
-        .map_err(|e| Error::Wire(e.to_string()))?;
-    // Best effort: a deployment where this process does not own the file is
-    // one where the rename is about to fail anyway, with a clearer error.
-    unsafe { libc::chown(c.as_ptr(), meta.uid(), meta.gid()) };
-
+    let written = (|| {
+        // Best effort: a process that cannot chown is not root, and the file
+        // already carries its own ownership.
+        let _ = std::os::unix::fs::fchown(&f, Some(uid), Some(gid));
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()
+    })();
+    drop(f);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::io(&tmp, e));
+    }
     std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
 }
 
@@ -491,7 +513,11 @@ pub fn apply(
                 }
             }
             Step::Bless { path, tip } => {
-                let mut text = std::fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
+                let mut text = match std::fs::read_to_string(path) {
+                    Ok(t) => t,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(e) => return Err(Error::io(path, e)),
+                };
                 if !text.is_empty() && !text.ends_with('\n') {
                     text.push('\n');
                 }

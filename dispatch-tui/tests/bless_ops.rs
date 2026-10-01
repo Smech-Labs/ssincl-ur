@@ -367,3 +367,40 @@ fn a_wave_of_empty_rounds_is_not_a_tip_to_bless() {
     assert!(e.contains("has not converged"), "{e}");
     assert!(e.contains("holds no targets"), "{e}");
 }
+
+#[test]
+fn a_first_ever_bless_creates_the_blessed_bases_list() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dep::new();
+    let topo = converged(&d);
+    let list = d.layout().config_file("blessed-bases.list");
+    std::fs::remove_file(&list).unwrap();
+
+    let p = plan(&d, &topo);
+    assert!(p.steps.iter().any(|s| matches!(s, Step::Bless { .. })), "{:?}", p.steps);
+    bless::apply(&Fake::new(), &p, &mut |_| {}).expect("applies");
+    assert_eq!(d.read("blessed-bases.list"), "Buildroot-9.3\n");
+    let mode = std::fs::metadata(&list).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644, "mode {mode:o}");
+}
+
+#[test]
+fn a_planted_temp_symlink_is_not_followed() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    let victim = d.dir.path().join("victim");
+    std::fs::write(&victim, "precious\n").unwrap();
+    let cfg = d.layout().config_file("x").parent().unwrap().to_path_buf();
+    for tmp in ["dispatch.tmp-bless", "blessed-bases.tmp-bless", "bump-watcher.tmp-bless"] {
+        std::os::unix::fs::symlink(&victim, cfg.join(tmp)).unwrap();
+    }
+
+    let p = plan(&d, &topo);
+    bless::apply(&Fake::new(), &p, &mut |_| {}).expect("applies");
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious\n");
+    assert!(d.read("dispatch.toml").contains("scratch_buildroot_repo = \"Buildroot-9.3\""));
+    assert!(d.read("blessed-bases.list").ends_with("Buildroot-9.3\n"));
+    for tmp in ["dispatch.tmp-bless", "blessed-bases.tmp-bless", "bump-watcher.tmp-bless"] {
+        assert!(std::fs::symlink_metadata(cfg.join(tmp)).is_err(), "{tmp} left behind");
+    }
+}
