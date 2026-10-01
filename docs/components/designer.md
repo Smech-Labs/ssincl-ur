@@ -655,7 +655,17 @@ proposal does, and `designer license-gaps --scan` backfills
 already-built recipes. A `needs_review` row means the daemon's
 scan was ambiguous; a curator must resolve the final aggregate in
 the dispatch-web License view (or POST
-`/designer/v1/license-scans/{id}/resolve`) first. Then the
+`/designer/v1/license-scans/{id}/resolve`) first. The **CVE
+gate** applies only when the candidate changes the package's
+version (or the package is new): its `(name, version)` group in
+the CVE journal must be `Clean`, `FixedOnBranch`, `AcceptedRisk`
+or `Waived`; `NeedsReview`, `Rejected` and a missing scan refuse.
+A same-version rebuild is not gated. The journal belongs to
+cve-watcher and is opened read-only; the gate is inert until it
+exists and off for a registry whose primary repo has
+`watch_cve = false`. See
+[`src/cve_gate.rs`](../../designer/src/cve_gate.rs) and
+[autobuilder-cve](autobuilder-cve.md). Then the
 ceremony proper:
 the target's closure is resolved to its canonical registry root
 (its `registry` column, or the instance default -- see [Registry

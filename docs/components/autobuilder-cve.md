@@ -1,7 +1,9 @@
 # autobuilder-cve
 
 **Layer:** Autobuilder
-**Status:** MVP (~80%); `api_stable = false`. See [`STATUS.toml`](../../autobuilder-cve/STATUS.toml).
+**Status:** MVP (~80%), incomplete; `api_stable = false`. See [`STATUS.toml`](../../autobuilder-cve/STATUS.toml).
+The promotion gate is live for version changes only (below); review of the
+existing backlog and the open acceptance items are still to do.
 
 ## Purpose
 
@@ -10,7 +12,7 @@ Build-time CVE scan gate. Queries a local OSV advisory index (populated by
 `autobuilder-core`, groups CVE hits into review units (one unit per package
 per upstream version), tiers each hit by release-branch applicability,
 persists the scan result and verdict in SQLite, and exposes a gate predicate
-meant for the dispatcher before promotion into a closure.
+that designer's promotion checks call for a version change.
 
 Analogous role to `autobuilder-license`: a deterministic, fast scan that
 produces a `NeedsReview` signal and blocks promotion until a human (via
@@ -34,9 +36,13 @@ writes and the verdict tables written here and by `cve-mcp`.
     writes verdicts, line specs and aliases.
   - `cve-watcher` -- shares the journal schema, writes the OSV index and
     `cve_exposures`, re-scans groups after an index refresh, uses `in_range`.
-- **Not yet consumed:** `promotion_gate` has no production caller. The
-  dispatcher and designer promotion paths do not check it, so today a
-  `NeedsReview` or `Rejected` group does not block promotion.
+  - `designer` -- calls `promotion_gate` from its promotion checks when the
+    candidate's version differs from the one in the canonical tree (or the
+    package is new), opening the journal read-only. A same-version rebuild
+    is not gated: that version already ships and `cve-watcher` tracks its
+    exposures, so refusing the rebuild would only freeze ABI and epoch
+    waves. Inert until the journal exists, and per registry off when the
+    primary repo has `watch_cve = false`.
 - **Tier:** 1 -- depends on `version-line`.
 
 ## Matching strategy
@@ -164,6 +170,7 @@ pub enum PromotionBlocked {
     NeedsReview { group_id, cve_count: usize, max_severity: Severity },
     Rejected    { group_id, rationale: String },
     NoScan,      // never scanned; blocks
+    JournalUnreadable { message: String },   // DB error; blocks, names the cause
 }
 pub enum Error { Sqlite, Json, GroupNotFound, RationaleRequired, InvalidDecision,
     RejectedPermanent, NothingToDecide, InvalidLineSpec, InvalidAlias }
@@ -301,8 +308,9 @@ Every rule above resolves ambiguity in that direction.
 ## Key invariants
 
 - **Scan before promotion.** `promotion_gate()` returns `NoScan` for a
-  package that was never scanned, and `NoScan` blocks. Not enforced today:
-  nothing calls `promotion_gate()` before closure promotion.
+  package that was never scanned, and `NoScan` blocks. Enforced by
+  designer for a version change only; a same-version rebuild promotes
+  whatever its group says.
 - **One group per (name, version).** Enforced by `UNIQUE (source_name,
   version)`; a re-scan updates the same row. A reviewer verdict survives a
   re-scan unless a new OSV id appeared, in which case the status resets to
@@ -346,7 +354,10 @@ Every rule above resolves ambiguity in that direction.
       refuses to lift it, but a re-scan with a new OSV id resets it.
 - [x] Coverage >=90% (measured 2026-09-24: lines 96.4%, regions 91.1%,
       functions 95.5%; 22 unit + 36 integration tests).
-- [ ] `promotion_gate()` called by the dispatcher before closure promotion.
+- [x] `promotion_gate()` called before promotion -- by designer, for a
+      version change (2026-10-01).
+- [ ] The NeedsReview backlog (75 groups on 2026-10-01) triaged, so a bump
+      to an already-flagged version is not a surprise refusal.
 - [ ] proptest on the version comparator; mutation pass.
 
 ## Out of scope
