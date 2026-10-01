@@ -731,5 +731,74 @@ mod tests {
             "{err:?}"
         );
     }
-}
 
+    fn scratch_recipe(dir: &std::path::Path, body: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("recipe.toml"), body).unwrap();
+    }
+
+    const SCRATCH_RECIPE: &str = "[recipe]\nname = \"hello\"\nversion = \"2.12\"\nrelease = 3\nlicense_hint = \"MIT\"\n\n\
+        [[source]]\nurl = \"https://hello.example.com/hello-2.12.tar.gz\"\n\
+        sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n";
+
+    #[test]
+    fn dispatch_scratch_persists_a_sentinel_run_and_one_pending_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("hello");
+        scratch_recipe(&recipe, SCRATCH_RECIPE);
+        let store = Arc::new(crate::SqliteStateStore::open_in_memory().unwrap());
+        let sched = LocalScheduler::new(vec![], vec![], store.clone());
+
+        for closure_store in [None, Some(tmp.path().join("store"))] {
+            let run_id = sched
+                .dispatch_scratch(
+                    recipe.clone(),
+                    StageRepoName::from("scratch"),
+                    closure_store.clone(),
+                    BuildMode::Release,
+                    trigger(),
+                )
+                .unwrap();
+            let run = store.get_run(&run_id).unwrap().unwrap();
+            assert_eq!(run.registry.as_str(), "_scratch");
+            assert_eq!(run.stage_repo.as_str(), "scratch");
+            assert_eq!(run.recipe_path.as_deref(), Some(recipe.display().to_string().as_str()));
+            assert_eq!(run.summary.recipes_total, 1);
+            assert_eq!(
+                store.run_closure_store(&run_id).unwrap(),
+                closure_store.map(|p| p.display().to_string())
+            );
+            let jobs = store
+                .list_jobs(&JobFilter {
+                    run_id: Some(run_id),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].kind, JobKind::Build);
+            assert_eq!(jobs[0].state, JobState::Pending);
+            assert_eq!(jobs[0].recipe.as_str(), "hello");
+            assert_eq!(jobs[0].version, "2.12");
+            assert_eq!(jobs[0].release, 3);
+        }
+    }
+
+    #[test]
+    fn dispatch_scratch_rejects_a_malformed_recipe() {
+        let tmp = tempfile::tempdir().unwrap();
+        scratch_recipe(tmp.path(), "[recipe\n");
+        let err = scheduler()
+            .dispatch_scratch(
+                tmp.path().to_path_buf(),
+                StageRepoName::from("scratch"),
+                None,
+                BuildMode::Release,
+                trigger(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref message } if message.starts_with("scratch dispatch:")),
+            "{err:?}"
+        );
+    }
+}
