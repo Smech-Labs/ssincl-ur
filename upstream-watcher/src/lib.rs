@@ -11,10 +11,10 @@
 //!
 //! [`poll_once`] is live for GithubReleases, ReleaseMonitoringOrg
 //! (Anitya), FtpIndex, CratesIo and MetaCpan; the parked GitlabReleases
-//! and Rss return [`Error::NotImplemented`] until a recipe needs one. The [`watch`] loop drives the full
-//! pipeline (poll -> fetch + hash -> bump -> designer handoff) for
-//! every entry in a [`watchfile`] config, each on its own interval
-//! with failure backoff.
+//! and Rss return [`Error::NotImplemented`] until a recipe needs one.
+//! The [`watch_db`] loop drives the full pipeline (poll -> fetch + hash
+//! -> bump -> designer handoff) for every watched row of the watch DB,
+//! each on its own interval with failure backoff.
 //!
 //! Authoritative spec: `docs/components/upstream-watcher.md`.
 
@@ -26,6 +26,7 @@ mod config;
 mod cratesio;
 pub mod curation;
 pub mod db;
+mod entry;
 mod error;
 mod fetcher;
 pub mod generate;
@@ -40,7 +41,6 @@ pub mod status;
 pub mod track;
 mod version;
 mod watch;
-pub mod watchfile;
 
 pub use config::{SourceKind, WatchConfig};
 pub use error::Error;
@@ -70,4 +70,4 @@ pub use curation::{ImportReport, export_curation, import_curation};
 pub use reconcile::{
     ReconcileReport, ServiceDefaults, import_file_state, reconcile, watch_entry,
 };
-pub use watchfile::{Coverage, WatchEntry, WatchSet, coverage};
+pub use entry::WatchEntry;

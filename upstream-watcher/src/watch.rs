@@ -15,7 +15,7 @@ use crate::reconcile::{RootSet, ServiceDefaults, WatchRoots, reconcile, watch_en
 use crate::state::{FileStore, LastSeenStore};
 use crate::status;
 use crate::version::NewVersion;
-use crate::watchfile::WatchEntry;
+use crate::entry::WatchEntry;
 
 /// What one submit iteration did for one upstream.
 #[derive(Debug)]
@@ -250,7 +250,7 @@ fn submit_observed_store(
 ) -> Result<Outcome, Error> {
     let config = &entry.config;
     // The state/work key, derived exactly like poll_once derives it.
-    // Equal to entry.name for every watchfile-built entry; the
+    // Equal to entry.name for every DB-built entry; the
     // designer's own recipe-name check catches a mismatched
     // hand-built one.
     let name = upstream_name(config)?;

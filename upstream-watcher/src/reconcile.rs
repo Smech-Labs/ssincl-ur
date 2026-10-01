@@ -30,7 +30,7 @@ use crate::db::{Db, RowSource, UpstreamRow, WatchState};
 use crate::error::Error;
 use crate::generate::{GenKind, infer};
 use crate::track::Track;
-use crate::watchfile::WatchEntry;
+use crate::entry::WatchEntry;
 
 const RETIRE_REASON: &str = "auto-retired: recipe not in any registry";
 
@@ -636,10 +636,7 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
 
 /// Auto-derive an index `version_regex` from the recipe's current
 /// primary-source filename, so an `assign --index URL` with no
-/// `--pattern` polls instead of wedging. Mirrors the watch-config
-/// path's derivation (`watchfile::derive_index_pattern`) -- the DB
-/// path used to hard-error here, which silently unwatched every
-/// pattern-less index row.
+/// `--pattern` polls instead of wedging.
 fn derive_index_pattern(recipe_dir: &str, bad: &impl Fn(String) -> Error) -> Result<String, Error> {
     let recipe = crate::bump::recipe_path(Path::new(recipe_dir));
     let text = std::fs::read_to_string(&recipe).map_err(|e| {
