@@ -924,3 +924,31 @@ fn spawn_error_fails_the_job_and_finishes_the_run() {
 fn wait_error_fails_the_job_and_finishes_the_run() {
     assert_harness_error_fails_job_and_finishes_run(false);
 }
+
+#[test]
+fn release_resume_skips_pending_jobs_after_a_pre_restart_failure() {
+    let fx = build_fixture();
+    let run_id = dispatch(&fx, BuildMode::Release);
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let m4 = jobs.iter().find(|j| j.recipe.as_str() == "m4").unwrap();
+    fx.state.update_job_state(&m4.id, JobState::Failed).unwrap();
+
+    let worker = Arc::new(ScriptedWorker::new(fx.state.clone()));
+    let exec = make_exec(
+        fx.state.clone() as Arc<dyn StateStore>,
+        worker.clone() as Arc<dyn WorkerHarness>,
+    );
+    exec.execute_run(&run_id).expect("execute");
+
+    assert!(worker.order.lock().unwrap().is_empty(), "no job may build after a release failure");
+    let run = fx.state.get_run(&run_id).unwrap().unwrap();
+    assert!(run.finished_at.is_some());
+    assert_eq!(run.summary.recipes_skip, 3);
+    assert_eq!(run.summary.recipes_ok, 0);
+}

@@ -188,7 +188,8 @@ impl RunExecutor {
         // succeed. Only convergence (registry) runs reap eagerly.
         let scratch_run = is_scratch_class(&run);
         let mut summary = run.summary;
-        let mut aborted = false;
+        let mut aborted = run.mode == BuildMode::Release
+            && jobs.iter().any(|j| j.state == JobState::Failed);
 
         for job in &jobs {
             if aborted {

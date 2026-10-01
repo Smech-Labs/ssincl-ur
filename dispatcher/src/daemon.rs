@@ -1712,6 +1712,11 @@ fn reconcile_interrupted_jobs(
         } else {
             store.set_job_failure_kind(&job.id, JobFailureKind::Interrupted)?;
             store.update_job_state(&job.id, JobState::Failed)?;
+            if let Some(run) = store.get_run(&job.run_id)? {
+                let mut summary = run.summary;
+                summary.recipes_fail += 1;
+                store.update_run_summary(&job.run_id, &summary)?;
+            }
             eprintln!(
                 "reconcile: job {} interrupted {count} times (> cap {cap}); marking failed",
                 job.id.as_str()
@@ -1719,16 +1724,18 @@ fn reconcile_interrupted_jobs(
         }
     }
 
-    // Resume every run that still has pending work and was not already
-    // marked finished. Dedup run ids; execute_run only acts on Pending
-    // jobs, so resuming a run re-runs exactly the interrupted and
-    // not-yet-started jobs and leaves completed ones alone.
-    let pending = store.list_jobs(&JobFilter {
+    // Resume every run that still has pending work or had a job touched
+    // here, and was not already marked finished. Dedup run ids;
+    // execute_run only acts on Pending jobs, so resuming a run re-runs
+    // exactly the interrupted and not-yet-started jobs, and a run left
+    // all-terminal still gets its finished_at and run record.
+    let mut candidates = store.list_jobs(&JobFilter {
         state: Some(JobState::Pending),
         ..Default::default()
     })?;
+    candidates.extend(interrupted);
     let mut runs: Vec<RunId> = Vec::new();
-    for job in pending {
+    for job in candidates {
         if runs.contains(&job.run_id) {
             continue;
         }
@@ -2147,10 +2154,34 @@ mod tests {
 
         // cap = 0: the very first interrupt already exceeds it.
         let resume = reconcile_interrupted_jobs(&store, 0).expect("reconcile");
-        assert!(resume.is_empty(), "no pending work, nothing to resume");
+        assert_eq!(resume, vec![RunId::from("R1")], "resumed only to be finished");
         let job = store.get_job(&JobId::from("J1")).unwrap().unwrap();
         assert_eq!(job.state, JobState::Failed);
         assert_eq!(job.failure_kind, Some(JobFailureKind::Interrupted));
+        let run = store.get_run(&RunId::from("R1")).unwrap().unwrap();
+        assert_eq!(run.summary.recipes_fail, 1);
+    }
+
+    #[test]
+    fn a_run_whose_only_job_capped_out_is_finished_on_resume() {
+        let store = store();
+        make_run(&store, "R1", false);
+        make_job(&store, "J1", "R1", JobState::Running);
+
+        let resume = reconcile_interrupted_jobs(&store, 0).expect("reconcile");
+        let exec = crate::executor::RunExecutor::new(
+            store.clone(),
+            Arc::new(crate::worker::NoopWorkerHarness),
+            Arc::new(crate::event_bus::EventBus::new(16)),
+            1,
+        );
+        for run_id in &resume {
+            exec.execute_run(run_id).expect("execute");
+        }
+        let run = store.get_run(&RunId::from("R1")).unwrap().unwrap();
+        assert!(run.finished_at.is_some(), "a capped-out run must be finished");
+        assert_eq!(run.summary.recipes_fail, 1);
+        assert_eq!(run.summary.recipes_ok, 0);
     }
 
     #[test]
@@ -2168,7 +2199,7 @@ mod tests {
                 .unwrap();
         }
         let resume = reconcile_interrupted_jobs(&store, 2).expect("third");
-        assert!(resume.is_empty());
+        assert_eq!(resume, vec![RunId::from("R1")]);
         let job = store.get_job(&JobId::from("J1")).unwrap().unwrap();
         assert_eq!(job.state, JobState::Failed);
         assert_eq!(job.failure_kind, Some(JobFailureKind::Interrupted));
