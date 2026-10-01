@@ -21,8 +21,11 @@
 //!
 //! Per-file bytes are capped at [`MAX_SCAN_FILE_BYTES`] (the
 //! license-mcp per-submission limit); license text lives at the
-//! head of a file, so the cap loses nothing the scan ladder could
-//! use.
+//! head of a file, so the cap loses nothing the license ladder could
+//! use. The malware walk reads build files up to
+//! [`MALWARE_BUILD_FILE_BYTES`] instead (see [`malware_read_cap`]):
+//! its build-hook rules read line by line, and a generated `configure`
+//! runs past 1 MiB with the interesting part at the end.
 //!
 //! Two walks, one implementation. [`for_each_archive_entry`] reports
 //! every entry with the header the archive actually carried;
@@ -49,6 +52,27 @@ use crate::error::Error;
 /// Per-file byte cap, mirroring license-mcp's MAX_FILE_BYTES. A
 /// larger file contributes its head only.
 pub const MAX_SCAN_FILE_BYTES: usize = 1 << 20; // 1 MiB
+
+/// The malware walk's read limit for build files, far above any real
+/// `configure`; a file past it is reported by the malware ruleset.
+pub const MALWARE_BUILD_FILE_BYTES: usize = 64 << 20;
+
+/// Bytes to read of the file at `label`; `label` names the entry.
+pub type ReadCap<'a> = &'a dyn Fn(&str) -> usize;
+
+/// The malware walk's per-file limit: build files whole up to
+/// [`MALWARE_BUILD_FILE_BYTES`], everything else to [`MAX_SCAN_FILE_BYTES`].
+pub fn malware_read_cap(label: &str) -> usize {
+    if autobuilder_malware::detect::text::is_build_file(label) {
+        MALWARE_BUILD_FILE_BYTES
+    } else {
+        MAX_SCAN_FILE_BYTES
+    }
+}
+
+fn license_read_cap(_: &str) -> usize {
+    MAX_SCAN_FILE_BYTES
+}
 
 /// Compression container detected from magic bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,18 +153,28 @@ pub fn for_each_archive_entry(
     work_dir: &Path,
     sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
 ) -> Result<usize, Error> {
+    for_each_archive_entry_capped(path, work_dir, &license_read_cap, sink)
+}
+
+/// [`for_each_archive_entry`] with a per-file read limit chosen by `cap`.
+pub fn for_each_archive_entry_capped(
+    path: &Path,
+    work_dir: &Path,
+    cap: ReadCap<'_>,
+    sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
+) -> Result<usize, Error> {
     match detect_container(path)? {
         Container::Gzip => {
             let r = flate2::read::GzDecoder::new(BufReader::new(File::open(path)?));
-            walk_tar(r, sink)
+            walk_tar(r, cap, sink)
         }
         Container::Bzip2 => {
             let r = bzip2::read::BzDecoder::new(BufReader::new(File::open(path)?));
-            walk_tar(r, sink)
+            walk_tar(r, cap, sink)
         }
         Container::Zstd => {
             let r = zstd::stream::read::Decoder::new(File::open(path)?)?;
-            walk_tar(r, sink)
+            walk_tar(r, cap, sink)
         }
         Container::Xz => {
             std::fs::create_dir_all(work_dir)?;
@@ -151,13 +185,13 @@ pub fn for_each_archive_entry(
                 lzma_rs::xz_decompress(&mut input, &mut out)
                     .map_err(|e| Error::LicenseScan(format!("xz decompress {}: {e:?}", path.display())))?;
                 drop(out);
-                walk_tar(BufReader::new(File::open(&tmp)?), sink)
+                walk_tar(BufReader::new(File::open(&tmp)?), cap, sink)
             })();
             let _ = std::fs::remove_file(&tmp);
             result
         }
-        Container::Zip => walk_zip(path, sink),
-        Container::PlainTar => walk_tar(BufReader::new(File::open(path)?), sink),
+        Container::Zip => walk_zip(path, cap, sink),
+        Container::PlainTar => walk_tar(BufReader::new(File::open(path)?), cap, sink),
     }
 }
 
@@ -181,6 +215,7 @@ fn entry_kind(t: tar::EntryType) -> Option<EntryKind> {
 
 fn walk_tar(
     reader: impl Read,
+    cap: ReadCap<'_>,
     sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
 ) -> Result<usize, Error> {
     let mut archive = tar::Archive::new(reader);
@@ -213,7 +248,7 @@ fn walk_tar(
             // entry on its own when the iterator advances.
             entry
                 .by_ref()
-                .take(MAX_SCAN_FILE_BYTES as u64)
+                .take(cap(&label) as u64)
                 .read_to_end(&mut bytes)?;
         }
         sink(
@@ -243,6 +278,7 @@ fn walk_tar(
 /// walk_tar reports.
 fn walk_zip(
     path: &Path,
+    cap: ReadCap<'_>,
     sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
 ) -> Result<usize, Error> {
     let mut archive = zip::ZipArchive::new(File::open(path)?)
@@ -275,7 +311,7 @@ fn walk_zip(
         if matches!(kind, EntryKind::Regular | EntryKind::Symlink) {
             entry
                 .by_ref()
-                .take(MAX_SCAN_FILE_BYTES as u64)
+                .take(cap(&label) as u64)
                 .read_to_end(&mut bytes)?;
         }
         let (link_target, bytes) = match kind {
@@ -331,9 +367,19 @@ pub fn for_each_dir_entry(
     dir: &Path,
     sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
 ) -> Result<usize, Error> {
+    for_each_dir_entry_capped(dir, &license_read_cap, sink)
+}
+
+/// [`for_each_dir_entry`] with a per-file read limit chosen by `cap`.
+pub fn for_each_dir_entry_capped(
+    dir: &Path,
+    cap: ReadCap<'_>,
+    sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
+) -> Result<usize, Error> {
     fn walk(
         root: &Path,
         dir: &Path,
+        cap: ReadCap<'_>,
         sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
         count: &mut usize,
     ) -> Result<(), Error> {
@@ -350,7 +396,7 @@ pub fn for_each_dir_entry(
                     .into_owned()
             };
             if ft.is_dir() {
-                walk(root, &path, sink, count)?;
+                walk(root, &path, cap, sink, count)?;
             } else if ft.is_symlink() {
                 // Never followed -- read the link itself. Following it
                 // would scan whatever it points at, which is the exact
@@ -373,11 +419,12 @@ pub fn for_each_dir_entry(
                 use std::os::unix::fs::PermissionsExt;
                 let md = entry.metadata()?;
                 let mut bytes = Vec::new();
+                let label = label();
                 File::open(&path)?
-                    .take(MAX_SCAN_FILE_BYTES as u64)
+                    .take(cap(&label) as u64)
                     .read_to_end(&mut bytes)?;
                 sink(
-                    label(),
+                    label,
                     EntryMeta {
                         mode: md.permissions().mode() & 0o7777,
                         kind: EntryKind::Regular,
@@ -392,7 +439,7 @@ pub fn for_each_dir_entry(
         Ok(())
     }
     let mut count = 0usize;
-    walk(dir, dir, sink, &mut count)?;
+    walk(dir, dir, cap, sink, &mut count)?;
     Ok(count)
 }
 
@@ -610,6 +657,52 @@ mod tests {
         assert_eq!(files[0].1.len(), MAX_SCAN_FILE_BYTES);
         assert_eq!(files[1].0, "after.c");
         assert_eq!(files[1].1, b"int y;");
+    }
+
+    /// The malware walk reads a build file past the license limit, a
+    /// non-build file only to it, and the license walk stays at 1 MiB.
+    #[test]
+    fn the_malware_cap_reads_build_files_whole_in_tar_zip_and_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = vec![b'x'; MAX_SCAN_FILE_BYTES + 4096];
+        let files: &[(&str, &[u8])] = &[("p/configure", big.as_slice()), ("p/blob.bin", big.as_slice())];
+        let tarball = tmp.path().join("src.tar");
+        std::fs::write(&tarball, tar_bytes(files)).unwrap();
+        let zip = tmp.path().join("src.zip");
+        std::fs::write(&zip, zip_bytes(files)).unwrap();
+        let dir = tmp.path().join("tree");
+        std::fs::create_dir_all(dir.join("p")).unwrap();
+        for (name, bytes) in files {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+
+        let mut lens = |walk: &dyn Fn(&mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>)| {
+            let mut out = Vec::new();
+            walk(&mut |label, _, bytes| {
+                out.push((label, bytes.len()));
+                Ok(())
+            });
+            out
+        };
+        let want = vec![("p/blob.bin".to_string(), MAX_SCAN_FILE_BYTES), ("p/configure".to_string(), big.len())];
+        let mut got = lens(&|s| {
+            for_each_archive_entry_capped(&tarball, tmp.path(), &malware_read_cap, s).unwrap();
+        });
+        got.sort();
+        assert_eq!(got, want, "tar");
+        let mut got = lens(&|s| {
+            for_each_archive_entry_capped(&zip, tmp.path(), &malware_read_cap, s).unwrap();
+        });
+        got.sort();
+        assert_eq!(got, want, "zip");
+        let got = lens(&|s| {
+            for_each_dir_entry_capped(&dir, &malware_read_cap, s).unwrap();
+        });
+        assert_eq!(got, want, "dir");
+        let got = lens(&|s| {
+            for_each_dir_entry(&dir, s).unwrap();
+        });
+        assert!(got.iter().all(|(_, n)| *n == MAX_SCAN_FILE_BYTES), "license dir walk: {got:?}");
     }
 
     #[test]
