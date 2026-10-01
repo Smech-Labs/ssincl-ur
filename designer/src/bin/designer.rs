@@ -1789,7 +1789,7 @@ fn attestation_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     };
 
     use designer::attestation_gaps::GapOutcome;
-    let short = |s: &str| s[..s.len().min(12)].to_string();
+    let short = |s: &str| s.chars().take(12).collect::<String>();
     let (mut covered, mut gaps, mut backfilled, mut failed) = (0usize, 0usize, 0usize, 0usize);
     let mut unreadable = 0usize;
     for r in &reports {
