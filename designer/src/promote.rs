@@ -615,10 +615,10 @@ pub struct FlushOutcome {
 /// Flush every `Accepted` target in a stage-mode closure to canonical
 /// as one all-or-nothing operation.
 ///
-/// No promotion gate is re-run: each member cleared every gate at
-/// accept time against these same candidate bytes, and the
-/// content-drift gate pinned those bytes to the digest captured at
-/// build time. This is the canonical-write half only.
+/// The other gates are not re-run: each member cleared them at accept
+/// time. The content-drift gate is, because a candidate can be edited
+/// while it waits: a drifted member is held, and so is anything that
+/// depends on it.
 ///
 /// Atomicity spans a filesystem and a database, so it is built rather
 /// than borrowed: snapshot `registry.toml` and move aside every
@@ -642,7 +642,29 @@ pub fn flush_closure(
         return Ok(FlushOutcome::default());
     }
 
-    let (members, held) = partition_flushable(&staged, &all);
+    let mut drifted = Vec::new();
+    let mut ready = Vec::new();
+    for t in staged {
+        match member_drift(journal, &t)? {
+            Some(reason) => drifted.push(HeldMember { name: t.name.clone(), reason }),
+            None => ready.push(t),
+        }
+    }
+    // A drifted member counts as undecided, so its plan and its cascade
+    // consumers are held with it.
+    let view: Vec<Target> = all
+        .iter()
+        .map(|t| {
+            let mut t = t.clone();
+            if drifted.iter().any(|d| d.name == t.name) {
+                t.state = TargetState::Proposed;
+            }
+            t
+        })
+        .collect();
+    let (members, mut held) = partition_flushable(&ready, &view);
+    held.extend(drifted);
+    held.sort_by(|a, b| a.name.cmp(&b.name));
     if members.is_empty() {
         return Ok(FlushOutcome {
             held,
@@ -870,9 +892,8 @@ struct Written {
 /// for a plan.
 ///
 /// No promotion gate runs here. Each member cleared every gate at
-/// accept time against these same candidate bytes, and the
-/// content-drift gate pinned those bytes to the digest captured at
-/// build time.
+/// accept time; callers re-check content drift (`member_drift`) first,
+/// since a candidate can be edited while it waits.
 ///
 /// Atomicity spans a filesystem and a database, so it is built rather
 /// than borrowed: snapshot `registry.toml` and move aside every
@@ -1291,6 +1312,14 @@ fn flushed(
     target: &Target,
     git: Option<&GitCommit>,
 ) -> Result<FlushResult, Error> {
+    for t in members {
+        if let Some(reason) = member_drift(journal, t)? {
+            return Err(Error::ConfigInvalid {
+                field: "attempt.recipe_digest",
+                reason: format!("'{}': {reason}", t.name),
+            });
+        }
+    }
     let written = write_and_promote(journal, canonical_root, members, git)?;
     let primary = written
         .members
@@ -1613,6 +1642,29 @@ fn refuse_on_content_drift(
             current, built,
         ),
     })
+}
+
+/// Why an accepted member may not be written as it stands: its candidate
+/// is not the dir its winning attempt built, or was edited since. `None`
+/// when it is unchanged or carries no approved proposal to check against.
+fn member_drift(journal: &Journal, target: &Target) -> Result<Option<String>, Error> {
+    let Some(proposal) = journal.approved_proposal_for_target(&target.id)? else {
+        return Ok(None);
+    };
+    let attempt = journal
+        .get_attempt(&proposal.winning_attempt_id)?
+        .ok_or(Error::JournalInconsistent("flush: winning attempt row missing"))?;
+    if target.recipe_path.as_deref() != Some(attempt.recipe_path.as_str()) {
+        return Ok(Some(format!(
+            "the target's candidate {} is not the dir its winning attempt built ({}); \
+             rebuild it before it can land",
+            target.recipe_path.as_deref().unwrap_or("(none)"),
+            attempt.recipe_path
+        )));
+    }
+    Ok(refuse_on_content_drift(&attempt, Path::new(&attempt.recipe_path))
+        .err()
+        .map(|e| e.to_string()))
 }
 
 /// The candidate's source sha-set: every `[[source]].sha256`, plus
@@ -5047,6 +5099,63 @@ mod tests {
     }
 
     #[test]
+    fn flush_closure_holds_a_member_edited_after_accept_and_its_consumer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "drift".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        enable_stage_mode(&j, "drift");
+        let dep = write_candidate(tmp.path(), "libxcrypt");
+        let con = write_candidate(tmp.path(), "perl");
+        let sib = write_candidate(tmp.path(), "zlib");
+        let (dep_pid, _) = seed_member(&j, &cid, "libxcrypt", &dep, "u");
+        let (con_pid, _) = seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
+        let (sib_pid, _) = seed_member(&j, &cid, "zlib", &sib, "u");
+        for pid in [&con_pid, &dep_pid, &sib_pid] {
+            promote_proposal(&j, &canon, pid, "tui", None, AbiGate::default()).unwrap();
+        }
+        fs::write(dep.join("patches/fix-1.patch"), "--- a/x\n+++ b/x\nEVIL\n").unwrap();
+
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
+        assert_eq!(out.flushed, vec!["zlib"]);
+        let held: Vec<&str> = out.held.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(held, vec!["libxcrypt", "perl"]);
+        assert!(out.held[0].reason.contains("edited since it built"), "{:?}", out.held);
+        assert!(!canon.join("recipes/libxcrypt").exists());
+        assert!(!canon.join("recipes/perl").exists());
+    }
+
+    #[test]
+    fn a_cascade_flush_refuses_a_consumer_edited_after_accept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "drift".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        let dep = write_candidate(tmp.path(), "libxcrypt");
+        let con = write_candidate(tmp.path(), "perl");
+        let (dep_pid, _) = seed_member(&j, &cid, "libxcrypt", &dep, "u");
+        let (con_pid, _) = seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
+        promote_proposal(&j, &canon, &con_pid, "tui", None, AbiGate::default()).unwrap();
+        fs::write(con.join("patches/fix-1.patch"), "--- a/x\n+++ b/x\nEVIL\n").unwrap();
+
+        let err =
+            promote_proposal(&j, &canon, &dep_pid, "tui", None, AbiGate::default()).unwrap_err();
+        assert!(err.to_string().contains("'perl'"), "{err}");
+        assert!(!canon.join("recipes/libxcrypt").exists());
+        assert!(!canon.join("recipes/perl").exists());
+    }
+
+    #[test]
     fn flush_closure_is_a_noop_when_nothing_is_staged() {
         let tmp = tempfile::tempdir().unwrap();
         let canon = setup_canonical_root(tmp.path());
@@ -5245,8 +5354,15 @@ mod tests {
             tids.push((name, tid, cand));
         }
         // "aaa" flushes first; then destroy "zzz"'s candidate so its
-        // write fails mid-batch.
+        // write fails mid-batch. A legacy NULL digest keeps the drift
+        // re-check from holding it before the write starts.
         fs::remove_dir_all(&tids[1].2).unwrap();
+        j.conn()
+            .execute(
+                "UPDATE attempts SET recipe_digest = NULL WHERE target_id = ?1",
+                rusqlite::params![&tids[1].1],
+            )
+            .unwrap();
 
         // "aaa" already has a canonical copy from an earlier promotion,
         // so rollback must restore that content, not just delete it.
