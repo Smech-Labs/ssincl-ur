@@ -1295,10 +1295,10 @@ async fn serve_local_supply_chain(
     Query(q): Query<PackagesQuery>,
 ) -> Response {
     let lp = st.packages;
-    let journal = st.designer.journal_path.as_deref().map(|p| p.as_path());
+    let journal = st.designer.journal_path.as_deref().cloned();
     let recipes_root = st.paths.layout.as_ref().map(|l| l.recipes());
-    if let Some(repo_root) = lp.repo_root.as_deref() {
-        let metadata_dirs = match enumerate_repo_metadata_dirs(repo_root, q.repo.as_deref()) {
+    let repos: Vec<(String, PathBuf)> = if let Some(repo_root) = lp.repo_root.as_deref() {
+        match enumerate_repo_metadata_dirs(repo_root, q.repo.as_deref()) {
             Ok(dirs) => dirs,
             Err(reason) if reason.starts_with("not found:") => {
                 return json_error(StatusCode::NOT_FOUND, "supply-chain", &reason);
@@ -1306,36 +1306,32 @@ async fn serve_local_supply_chain(
             Err(reason) => {
                 return json_error(StatusCode::UNPROCESSABLE_ENTITY, "supply-chain", &reason);
             }
-        };
-        let specs: Vec<crate::supply_chain::RepoSpec> = metadata_dirs
-            .iter()
-            .map(|(name, dir)| crate::supply_chain::RepoSpec {
-                name: name.as_str(),
-                metadata_dir: dir.as_path(),
-            })
-            .collect();
-        return json_ok(&crate::supply_chain::load_view(
-            &specs,
-            journal,
-            recipes_root.as_deref(),
-        ));
-    }
-    let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
+        }
+    } else if let Some(metadata_dir) = lp.metadata_dir.as_deref() {
+        vec![(name_from_metadata_dir(metadata_dir), metadata_dir.to_path_buf())]
+    } else {
         return json_error(
             StatusCode::NOT_FOUND,
             "local supply chain not configured",
             "dispatch-web was launched without a data-dir and no --stage-repo override, so there is no stage repo to read metadata/resolve-index from",
         );
     };
-    let repo_name = name_from_metadata_dir(metadata_dir);
-    json_ok(&crate::supply_chain::load_view(
-        &[crate::supply_chain::RepoSpec {
-            name: &repo_name,
-            metadata_dir,
-        }],
-        journal,
-        recipes_root.as_deref(),
-    ))
+    // The drift pass reads a recipe bundle per package: seconds, not milliseconds.
+    let view = tokio::task::spawn_blocking(move || {
+        let specs: Vec<crate::supply_chain::RepoSpec> = repos
+            .iter()
+            .map(|(name, dir)| crate::supply_chain::RepoSpec {
+                name: name.as_str(),
+                metadata_dir: dir.as_path(),
+            })
+            .collect();
+        crate::supply_chain::load_view(&specs, journal.as_deref(), recipes_root.as_deref())
+    })
+    .await;
+    match view {
+        Ok(v) => json_ok(&v),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "supply-chain", &e.to_string()),
+    }
 }
 
 /// Map `lp.repo_root` + optional `?repo=` filter to one or more
