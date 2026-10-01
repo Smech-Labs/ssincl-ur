@@ -290,9 +290,9 @@ impl Daemon {
     ///
     /// Binds a Unix domain socket at `config.socket_path` per
     /// `docs/design/autobuilder-pipeline.md` ("Unix domain socket
-    /// only in v0"). If the path already exists -- typically because
-    /// a prior daemon crashed before unlinking -- it is removed
-    /// before bind. The socket is unlinked on graceful shutdown.
+    /// only in v0"). A stale socket left by a crashed daemon is removed
+    /// before bind; a live one is refused. The socket is unlinked on
+    /// graceful shutdown.
     pub async fn run_async(self) -> Result<(), Error> {
         let socket_path = self.config.socket_path.clone();
         if let Some(parent) = socket_path.parent() {
@@ -300,10 +300,25 @@ impl Daemon {
                 message: format!("mkdir {}: {e}", parent.display()),
             })?;
         }
-        // Best-effort cleanup of a stale socket from a previous run.
-        // Ignore failures here; if the path is e.g. a regular file
-        // (not a socket), the bind below will surface the error.
-        let _ = std::fs::remove_file(&socket_path);
+        match std::os::unix::net::UnixStream::connect(&socket_path) {
+            Ok(_) => {
+                return Err(Error::State {
+                    message: format!(
+                        "another dispatch is serving on {}",
+                        socket_path.display()
+                    ),
+                });
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                ) =>
+            {
+                let _ = std::fs::remove_file(&socket_path);
+            }
+            Err(_) => {}
+        }
 
         let listener = UnixListener::bind(&socket_path).map_err(|e| Error::State {
             message: format!("bind UDS {}: {e}", socket_path.display()),

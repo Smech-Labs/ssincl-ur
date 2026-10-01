@@ -176,3 +176,20 @@ async fn daemon_uds_serves_http_requests() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn daemon_refuses_a_socket_another_daemon_is_serving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let socket_path = tmp.path().join("api.sock");
+    let live = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+
+    let cfg = sample_config(state_dir, socket_path.clone());
+    let daemon = Daemon::from_config(cfg, None).unwrap();
+    let err = daemon.run_async().await.expect_err("a live socket must be refused");
+    assert!(err.to_string().contains("another dispatch is serving"), "{err}");
+
+    std::os::unix::net::UnixStream::connect(&socket_path).expect("live socket still accepts");
+    drop(live);
+}
