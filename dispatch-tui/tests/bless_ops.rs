@@ -404,3 +404,60 @@ fn a_planted_temp_symlink_is_not_followed() {
         assert!(std::fs::symlink_metadata(cfg.join(tmp)).is_err(), "{tmp} left behind");
     }
 }
+
+fn configs(d: &Dep) -> [String; 3] {
+    [
+        d.read("blessed-bases.list"),
+        d.read("dispatch.toml"),
+        d.read("bump-watcher.toml"),
+    ]
+}
+
+#[test]
+fn a_failed_restore_stops_before_the_round() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    let before = configs(&d);
+    let api = Fake::new().fail_on("create", 0, 409);
+    bless::apply(&api, &plan(&d, &topo), &mut |_| {}).unwrap_err();
+    assert_eq!(api.calls(), ["create Buildroot-9.2 realizes=None primary=false"]);
+    assert_eq!(configs(&d), before);
+}
+
+#[test]
+fn a_round_that_errors_still_removes_the_restored_round() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    let before = configs(&d);
+    let api = Fake::new().fail_on("round", 0, 500);
+    let e = bless::apply(&api, &plan(&d, &topo), &mut |_| {}).unwrap_err();
+    assert!(e.to_string().contains("HTTP 500"), "{e}");
+    assert_eq!(
+        api.calls(),
+        [
+            "create Buildroot-9.2 realizes=None primary=false",
+            "round buildroot Buildroot-9.2 Buildroot-9.3",
+            "delete Buildroot-9.2",
+        ]
+    );
+    assert_eq!(configs(&d), before);
+}
+
+#[test]
+fn a_failed_repoint_leaves_the_daemon_configs_for_a_resume() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    let api = Fake::new().fail_on("patch", 0, 409);
+    bless::apply(&api, &plan(&d, &topo), &mut |_| {}).unwrap_err();
+    assert!(api.calls().contains(&"delete Buildroot-9.2".to_string()));
+    assert!(d.read("blessed-bases.list").ends_with("Buildroot-9.3\n"));
+    assert!(d.read("dispatch.toml").contains("Buildroot-8.5"), "{}", d.read("dispatch.toml"));
+    assert!(d.read("bump-watcher.toml").contains("Buildroot-8.5"));
+
+    let resumed = plan(&d, &topo);
+    assert!(
+        resumed.steps.iter().any(|s| matches!(s, Step::Repoint { .. })),
+        "{:?}",
+        resumed.steps
+    );
+}
