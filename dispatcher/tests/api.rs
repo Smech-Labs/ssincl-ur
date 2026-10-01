@@ -5050,3 +5050,66 @@ async fn every_route_refuses_a_missing_token_and_a_role_below_its_minimum() {
         );
     }
 }
+
+/// Every scope-checked route, addressed at registry `test` or stage repo
+/// `test-stage` (or the name it creates). An Admin token scoped elsewhere
+/// must be refused; one scoped to exactly these names must get past scope.
+const SCOPED_ROUTES: &[(&str, &str, Option<&str>)] = &[
+    ("POST", "/api/v1/jobs", Some(r#"{"registry":"test","recipe":"m4","mode":"release"}"#)),
+    ("POST", "/api/v1/jobs", Some(r#"{"recipe_path":"/r/foo","stage_repo":"test-stage","mode":"release"}"#)),
+    ("POST", "/api/v1/converge", Some(r#"{"registry":"test"}"#)),
+    ("POST", "/api/v1/round", Some(r#"{"registry":"test","stage1":"a","stage2":"b"}"#)),
+    ("POST", "/api/v1/registries/test/refresh", None),
+    ("GET", "/api/v1/registries/test/recipes", None),
+    ("GET", "/api/v1/registries/test/recipes/m4", None),
+    ("POST", "/api/v1/layout/registries", Some(r#"{"name":"x","git_url":"file:///x","local_path":"x"}"#)),
+    ("PATCH", "/api/v1/layout/registries/test", Some("{}")),
+    ("DELETE", "/api/v1/layout/registries/test", None),
+    ("POST", "/api/v1/layout/registries/test/primary", Some(r#"{"repo":"test-stage"}"#)),
+    ("POST", "/api/v1/layout/repos", Some(r#"{"name":"X","root":"/x","trust_root_path":"/x/1.root.json"}"#)),
+    ("PATCH", "/api/v1/layout/repos/test-stage", Some("{}")),
+    ("DELETE", "/api/v1/layout/repos/test-stage", None),
+    ("POST", "/api/v1/layout/repos/test-stage/trust-root", Some("{}")),
+    ("POST", "/api/v1/layout/scratch-floor", Some(r#"{"repo":"test-stage"}"#)),
+    ("POST", "/api/v1/layout/batch", Some(r#"{"ops":[{"op":"patch-registry","name":"test","patch":{}}]}"#)),
+    ("POST", "/api/v1/layout/batch", Some(r#"{"ops":[{"op":"patch-repo","name":"test-stage","patch":{}}]}"#)),
+];
+
+fn scoped_request(method: &str, path: &str, body: Option<&str>, scope: Scope) -> Request<Body> {
+    let token = mint_token_scoped(Role::Admin, "tester", scope);
+    let b = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    match body {
+        Some(json) => b
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json.to_string()))
+            .unwrap(),
+        None => b.body(Body::empty()).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn every_scoped_route_refuses_a_token_scoped_elsewhere() {
+    let elsewhere = || Scope { registries: vec!["other".into()], stage_repos: vec!["other".into()] };
+    let here = || Scope {
+        registries: vec!["test".into(), "x".into()],
+        stage_repos: vec!["test-stage".into(), "X".into()],
+    };
+    for &(method, path, body) in SCOPED_ROUTES {
+        let (status, resp) =
+            send(build_fixture().router, scoped_request(method, path, body, elsewhere())).await;
+        let text = String::from_utf8_lossy(&resp);
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} {body:?} scoped elsewhere: {text}");
+        assert!(text.contains("token scope does not include"), "{method} {path}: {text}");
+        let (status, resp) =
+            send(build_fixture().router, scoped_request(method, path, body, here())).await;
+        assert_ne!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{method} {path} {body:?} scoped here: {}",
+            String::from_utf8_lossy(&resp)
+        );
+    }
+}
