@@ -991,16 +991,7 @@ fn run_real_pipeline(
         recipe_bundle_sha256,
         probe_policy_sha256,
     );
-    // Sign the canonical body with the stage key, then store body +
-    // [signature] content-addressed by the blob's own sha256.
-    let body = record.canonical_bytes();
-    let sig = pkg_sign::sign_bytes(&privkey, &body);
-    record.signature = Some(pkg_format::provenance::Signature {
-        algorithm: "ed25519".to_string(),
-        public_key: pkg_sign::encode_pubkey(&privkey.public_key()),
-        value: sig.to_hex(),
-    });
-    let blob = record.signed_bytes();
+    let blob = sign_record(&mut record, &privkey);
     let record_sha = sha256_hex(&blob);
     let stub = pkg_format::provenance::stub_bytes(job_id, &format!("sha256:{record_sha}"));
     publisher.write_provenance_record(
@@ -2643,6 +2634,21 @@ fn build_provenance_record(
         license_ref,
         signature: None,
     }
+}
+
+/// Sign the record's canonical body with the stage key and return body plus
+/// `[signature]`, the blob stored content-addressed by its own sha256.
+fn sign_record(
+    record: &mut pkg_format::provenance::Record,
+    privkey: &pkg_sign::PrivateKey,
+) -> Vec<u8> {
+    let sig = pkg_sign::sign_bytes(privkey, &record.canonical_bytes());
+    record.signature = Some(pkg_format::provenance::Signature {
+        algorithm: "ed25519".to_string(),
+        public_key: pkg_sign::encode_pubkey(&privkey.public_key()),
+        value: sig.to_hex(),
+    });
+    record.signed_bytes()
 }
 
 /// Convert an assembled-sysroot package into a buildroot-attestation
@@ -5075,7 +5081,7 @@ mod tests {
     #[test]
     fn provenance_record_signed_the_worker_way_verifies_and_tamper_breaks_it() {
         use pkg_format::provenance::{
-            Header, InputRef, OutputRef, RecipeSection, Record, Signature, KIND, SCHEMA,
+            Header, InputRef, OutputRef, RecipeSection, Record, KIND, SCHEMA,
         };
         // Lives here (not in pkg-format) because pkg-sign depends on
         // pkg-format -- exercising the crypto round-trip there would cycle.
@@ -5126,16 +5132,8 @@ mod tests {
             license_ref: Vec::new(),
             signature: None,
         };
-        // Sign the canonical body the way run_real_pipeline does.
-        let body = r.canonical_bytes();
         let (pubk, privk) = pkg_sign::generate();
-        let sig = pkg_sign::sign_bytes(&privk, &body);
-        r.signature = Some(Signature {
-            algorithm: "ed25519".into(),
-            public_key: pkg_sign::encode_pubkey(&pubk),
-            value: sig.to_hex(),
-        });
-        let blob = r.signed_bytes();
+        let blob = sign_record(&mut r, &privk);
         assert_eq!(sha256_hex(&blob).len(), 64, "content address is the blob sha");
 
         // A verifier recomputes the body from the parsed blob and verifies.
@@ -5152,6 +5150,71 @@ mod tests {
             pkg_sign::verify_bytes(&pubk, &tampered.canonical_bytes(), &recovered).is_err(),
             "tampering with an input must break verification"
         );
+    }
+
+    #[test]
+    fn build_provenance_record_lands_each_argument_in_its_own_field() {
+        use pkg_format::provenance::{InputRef, OutputRef};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("source")).unwrap();
+        std::fs::write(dir.path().join("source/Makefile"), "all:\n").unwrap();
+        std::fs::write(
+            dir.path().join("recipe.toml"),
+            "[recipe]\nname = \"zstd\"\nversion = \"1.5.7\"\nrelease = 13\n\
+             license_hint = \"BSD-3-Clause\"\n\n[[source]]\npath = \"source\"\n",
+        )
+        .unwrap();
+        let recipe = autobuilder_deps::recipe_ref_from_dir(dir.path()).unwrap();
+        let input = InputRef {
+            repo: "in-repo".into(),
+            name: "gcc".into(),
+            subpkg: "bin".into(),
+            version: "15.1.0".into(),
+            release: 12,
+            arch: "x86_64".into(),
+            payload_sha256: "aa".into(),
+            manifest_sha256: "bb".into(),
+            file_count: 3,
+            origin: "floor".into(),
+        };
+        let output = OutputRef {
+            name: "zstd".into(),
+            subpkg: "bin".into(),
+            version: "1.5.7".into(),
+            release: 13,
+            arch: "x86_64".into(),
+            payload_sha256: "cc".into(),
+        };
+        let r = build_provenance_record(
+            "BUILD-ID",
+            "REGISTRY",
+            "REGISTRY-SHA",
+            "BUILDROOT",
+            "PROBE",
+            &recipe,
+            vec![input.clone()],
+            vec![output.clone()],
+            Vec::new(),
+            Vec::new(),
+            Some("BUNDLE-SHA".into()),
+            "POLICY-SHA".into(),
+        );
+        let h = &r.buildroot;
+        assert_eq!(h.build_id, "BUILD-ID");
+        assert_eq!(h.registry, "REGISTRY");
+        assert_eq!(h.registry_sha, "REGISTRY-SHA");
+        assert_eq!(h.buildroot_repo, "BUILDROOT");
+        assert_eq!(h.winning_probe, "PROBE");
+        assert_eq!(h.probe_policy_sha256, "POLICY-SHA");
+        assert_eq!(h.builder, BUILDER);
+        assert_eq!(r.recipe.name, "zstd");
+        assert_eq!(r.recipe.version, "1.5.7");
+        assert_eq!(r.recipe.release, 13);
+        assert_eq!(r.recipe.source_sha256, recipe.sha256);
+        assert_eq!(r.recipe.recipe_bundle_sha256.as_deref(), Some("BUNDLE-SHA"));
+        assert_eq!(r.input, vec![input]);
+        assert_eq!(r.output, vec![output]);
+        assert!(r.signature.is_none());
     }
 
     #[test]
