@@ -29,10 +29,11 @@ use crate::publisher::StageRepoPublisher;
 pub struct SetsReconcileStats {
     /// Repos whose `sets.json` was (re)written and the metadata re-rolled.
     pub published: usize,
-    /// Repos whose `sets.json` already matched (no roll).
+    /// Repos whose `sets.json` already matched (no roll), or that have no
+    /// signer, for which the publisher's write is a no-op.
     pub unchanged: usize,
-    /// Registries with no sets whose repo also had no `sets.json` (nothing to
-    /// do), or a primary repo with no signer.
+    /// Registries with no primary repo, or with no sets whose repo also had
+    /// no `sets.json` (nothing to do).
     pub skipped: usize,
     /// Registries whose sets failed to load, or whose publish errored (logged).
     pub errored: usize,
@@ -54,6 +55,7 @@ pub fn reconcile_all(cfg: &Config, publisher: &dyn StageRepoPublisher) -> SetsRe
     let mut stats = SetsReconcileStats::default();
     for reg in &cfg.registries {
         let Some(sr) = cfg.primary_repo(&reg.name) else {
+            stats.skipped += 1;
             continue;
         };
         let sets = match registry_sets_json(reg) {
@@ -303,7 +305,7 @@ mod tests {
         );
         let pubr = FakePublisher::default();
         let stats = reconcile_all(&cfg, &pubr);
-        assert_eq!(stats, SetsReconcileStats::default()); // nothing considered
+        assert_eq!(stats, SetsReconcileStats { skipped: 1, ..Default::default() });
         assert!(pubr.sets_calls.lock().unwrap().is_empty());
     }
 }
