@@ -408,3 +408,33 @@ fn the_dev_registry_is_a_git_repository_with_its_manifest_committed() {
     assert!(init(tmp.path()).status.success());
     assert_eq!(git(&["rev-parse", "HEAD"]), head, "a re-run must not commit again");
 }
+
+#[test]
+fn check_config_is_read_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    sandcastle_host(tmp.path());
+    let etc = tmp.path().join("etc/dispatcher");
+    std::fs::create_dir_all(&etc).unwrap();
+    let factory = concat!(env!("CARGO_MANIFEST_DIR"), "/contrib/factory/dispatch.toml");
+    std::fs::copy(factory, etc.join("dispatch.toml")).unwrap();
+    assert!(init(tmp.path()).status.success());
+
+    let state = tmp.path().join("var/lib/dispatcher");
+    let out = Command::new(BIN)
+        .args(["check-config", "--root"])
+        .arg(tmp.path())
+        .output()
+        .expect("spawn dispatch check-config");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("ok: "));
+    assert!(!state.join("orchestrator.db").exists(), "check-config opened the state store");
+    assert!(!state.join("search.sqlite").exists(), "check-config opened the search index");
+
+    std::fs::write(state.join("topology.toml"), "registries = 7\n").unwrap();
+    let out = Command::new(BIN)
+        .args(["check-config", "--root"])
+        .arg(tmp.path())
+        .output()
+        .expect("spawn dispatch check-config");
+    assert!(!out.status.success(), "a broken topology must fail check-config");
+}

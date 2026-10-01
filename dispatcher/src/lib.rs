@@ -93,7 +93,7 @@ pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_r
 pub use config::{
     ComposeConfig, Config, GcConfig, IMAGE_SIGNING_KEY, RegistryConfig, SharedTopology,
     StageRepoConfig, StageRepoKind, Topology, WorkerMode, image_signing_seed, load_config,
-    signing_key_path,
+    overlay_trust_keys, signing_key_path,
 };
 pub use pin_reconcile::{
     CheckReport, NameDrift, ReconcileStats, RepoDrift, check_all, reconcile_all,

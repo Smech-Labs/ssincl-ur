@@ -657,8 +657,14 @@ fn mint_seed(path: &Path, pubkey_path: Option<&Path>) -> Result<(), Error> {
 
 fn check_config(args: &[String]) -> Result<(), Error> {
     let layout = layout_of(args);
-    let cfg = load_config(&layout)?;
-    let _daemon = Daemon::from_config(cfg, Some(layout.topology()))?;
+    let mut cfg = load_config(&layout)?;
+    if !cfg.state_dir.is_dir() {
+        return Err(Error::ConfigInvalid {
+            message: format!("state_dir {} is not a directory", cfg.state_dir.display()),
+        });
+    }
+    dispatcher::overlay_trust_keys(&mut cfg.stage_repos, cfg.trust_key_dir.as_deref())?;
+    dispatcher::PasetoTokenVerifier::from_hex_key(&cfg.auth_verify_key_hex)?;
     println!("ok: {}", layout.config_file("dispatch.toml").display());
     Ok(())
 }
