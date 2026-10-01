@@ -1,9 +1,4 @@
-//! Unit parsing and socket probing.
-//!
-//! The systemctl invocation itself is not testable here, so the parsing is
-//! split from it and gets the coverage: every field this console shows is
-//! read out of `systemctl show` output, and a misparse would be reported as
-//! a confident wrong answer about whether a daemon is up.
+//! Unit parsing and socket probing; systemctl itself is untestable here, so parsing carries the coverage.
 
 use dispatch_tui::ops::services::{self, Home, State, Verb};
 use std::os::unix::net::UnixListener;
@@ -53,8 +48,7 @@ fn parse_show_reads_every_field_of_every_block() {
     assert!(!i.condition_met);
 }
 
-/// A Description contains `=` all the time. Splitting on every one would
-/// truncate it to the first clause.
+/// A Description contains `=` all the time.
 #[test]
 fn a_value_containing_an_equals_sign_survives() {
     let units = services::parse_show(
@@ -63,8 +57,7 @@ fn a_value_containing_an_equals_sign_survives() {
     assert_eq!(units[0].description, "thing (a=b, c=d)");
 }
 
-/// systemd emits properties in its own order and a block ends at the blank
-/// line, so nothing may depend on `Id` coming first or on a fixed order.
+/// systemd emits properties in its own order.
 #[test]
 fn blocks_are_delimited_by_blank_lines_not_by_field_order() {
     let out = "ActiveState=active\nId=a.service\nSubState=running\n\nId=b.service\nActiveState=failed\nSubState=failed\n";
@@ -83,8 +76,7 @@ fn missing_or_unparseable_fields_default_rather_than_panic() {
     assert_eq!(units[0].state(), State::Unknown);
 }
 
-/// `active/exited` is a completed oneshot, which is success. Calling it
-/// stopped would put a permanent warning next to a unit that did its job.
+/// `active/exited` is a completed oneshot, which is success.
 #[test]
 fn a_completed_oneshot_is_exited_not_failed() {
     let units = services::parse_show("Id=x.service\nActiveState=active\nSubState=exited\n");
@@ -104,10 +96,7 @@ fn transitional_states_are_named() {
     }
 }
 
-/// A first-run oneshot guarded by a condition sits failed forever once the
-/// thing it creates exists. Reporting that like a daemon that just died
-/// puts a permanent red row on screen, and a permanent red row is one
-/// everybody learns to ignore.
+/// A permanent red row for a satisfied first-run oneshot is one everybody learns to ignore.
 #[test]
 fn a_failure_whose_last_start_was_skipped_is_latched_not_live() {
     let units = services::parse_show(SHOW);
@@ -143,8 +132,7 @@ fn human_uptime_gives_two_units_largest_first() {
     assert_eq!(services::human_uptime(Duration::from_secs(9)), "9s");
 }
 
-/// The whole point of probing: a socket file proves nothing. These build a
-/// real listener and a real orphan and require the two to be told apart.
+/// A socket file proves nothing; a listener and an orphan must be told apart.
 #[test]
 fn probing_separates_a_live_socket_from_an_orphaned_file() {
     let tmp = tempfile::tempdir().unwrap();
@@ -163,8 +151,7 @@ fn probing_separates_a_live_socket_from_an_orphaned_file() {
     assert_eq!(socks.len(), 1);
     let s = &socks[0];
 
-    // Reachable overall: checking only the runtime directory would have
-    // reported this healthy daemon as refused.
+    // Checking only the runtime directory would have called this daemon refused.
     assert!(s.reachable(), "the client socket answers");
     assert_eq!(s.live().unwrap().home, Home::Client);
     assert_eq!(s.live().unwrap().path, client);
@@ -190,9 +177,7 @@ fn a_daemon_with_nothing_listening_anywhere_is_unreachable() {
     assert!(socks[0].live().is_none());
 }
 
-/// A daemon that has moved entirely to its client directory leaves no file
-/// in the runtime directory, so a listing of that directory alone would not
-/// see it at all.
+/// A listing of the runtime directory alone would not see it.
 #[test]
 fn a_daemon_present_only_in_its_client_directory_is_still_found() {
     let tmp = tempfile::tempdir().unwrap();
@@ -214,9 +199,7 @@ fn a_unit_with_no_socket_in_either_home_is_not_listed_as_one() {
     assert!(socks.is_empty(), "{socks:?}");
 }
 
-// A Type=oneshot job is "activating" for as long as it runs, which for a
-// repo mirror push is hours. Reported as "starting" it reads like a daemon
-// that cannot come up, and an operator waits for something that is working.
+/// A oneshot activating for hours is working, not failing to start.
 #[test]
 fn a_oneshot_doing_its_work_is_working_not_starting() {
     let oneshot = services::parse_show(
@@ -229,9 +212,7 @@ fn a_oneshot_doing_its_work_is_working_not_starting() {
     assert_eq!(daemon[0].state().word(), "starting");
 }
 
-// A timer says whether anything will fire its service at all, which is the
-// question its service cannot answer: an idle oneshot looks the same whether
-// it runs every 5 minutes or never again.
+/// An idle oneshot looks the same whether its timer fires every 5 minutes or never.
 #[test]
 fn a_timer_reads_as_armed_or_disabled() {
     let cases = [
@@ -292,10 +273,7 @@ fn a_polkit_refusal_names_the_account_and_the_rules_file() {
     assert!(!other.contains("polkit"), "{other}");
 }
 
-/// polkit sees a unit name, not its Description=, so the rules file has to
-/// list the units the console discovers by marker. This is the check that
-/// the two agree: a new daemon missing from the rules would show in the tab
-/// and refuse every action taken as dispatch.
+/// A daemon missing from the polkit rules would refuse every action taken as dispatch.
 #[test]
 fn the_polkit_rules_list_exactly_the_projects_system_units() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -410,8 +388,7 @@ fn spawn_retrying(cmd: &mut std::process::Command) -> std::process::Child {
     panic!("exec stayed ETXTBSY")
 }
 
-/// The deploy case: the file a process started from is gone, and the
-/// process keeps running the old image.
+/// The file a process started from is gone and it keeps running the old image.
 #[test]
 fn a_deleted_image_is_reported_replaced() {
     let d = tempfile::tempdir().unwrap();

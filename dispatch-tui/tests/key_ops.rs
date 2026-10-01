@@ -1,6 +1,4 @@
-//! The provisioning ceremony, against a fake daemon that behaves like the
-//! real one: `reload-trust` re-reads the key directory off disk, exactly as
-//! `overlay_trust_keys` does, so these exercise the real apply path.
+//! Provisioning against a fake whose reload-trust re-reads the key directory, as the daemon does.
 
 use dispatch_tui::client::{LayoutApi, Snapshot};
 use dispatch_tui::error::Error;
@@ -10,9 +8,7 @@ use std::path::{Path, PathBuf};
 
 struct Fake {
     json: String,
-    /// Reload re-reads the disk, like the daemon. Off means the endpoint
-    /// answers without noticing a newly installed seed, which is how a
-    /// silent half-provisioned repo is modelled.
+    /// Off models a silently half-provisioned repo: the reload misses a new seed.
     honest_reload: bool,
     reloads: Cell<u32>,
 }
@@ -154,8 +150,7 @@ fn provisioning_writes_a_private_seed_and_reports_the_public_half() {
     assert_eq!(seed.len(), 65, "64 hex + newline");
     assert!(seed.trim().bytes().all(|b| b.is_ascii_hexdigit()));
 
-    // The reported identity is the public half of the seed that landed --
-    // not a digest of the secret, which is what the shell script printed.
+    // The public half of the seed that landed, not a digest of the secret.
     let derived = pkg_sign::PrivateKey::from_seed_hex(seed.trim())
         .unwrap()
         .public_key();

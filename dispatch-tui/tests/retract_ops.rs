@@ -1,6 +1,4 @@
-//! Retraction against repos published by the real repo-server writer, so
-//! the metadata a plan reads and the chain an apply re-signs are the ones
-//! the dispatcher produces.
+//! Retraction against repos published by the real repo-server writer.
 
 mod common;
 
@@ -194,9 +192,7 @@ fn missing_builds_collapses_subpackages_to_one_build() {
     );
 }
 
-/// The Sandcastle/Base shape: a superseded build listed in archive.json with
-/// every pkg-meta gone. Retracting it leaves the current build alone and a
-/// chain that still verifies under the root.
+/// The Sandcastle/Base shape: a superseded build in archive.json with every pkg-meta gone.
 #[test]
 fn a_build_gone_from_disk_is_retracted_and_the_chain_still_verifies() {
     let f = fixture();
@@ -346,9 +342,7 @@ fn a_federated_mirror_is_refused() {
     assert!(why.contains("federated mirror"), "{why}");
 }
 
-/// Buildroot-1.5's shape: every build in targets.json and no archive.json.
-/// repo-server's retract matches archive.json only, so a plan here would pass
-/// and its apply would fail -- it has to be refused up front instead.
+/// No archive.json, and repo-server's retract matches only archive.json, so refuse up front.
 #[test]
 fn a_build_missing_from_archive_json_is_refused_with_the_migration() {
     let f = fixture();

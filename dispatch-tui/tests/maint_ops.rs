@@ -1,11 +1,4 @@
-//! The maintenance preflight: what it refuses, what it warns about, and how
-//! far it can see before the daemon is asked anything.
-//!
-//! Preflight is the whole point of this module. The daemon will refuse a bad
-//! change too, but by then the operator has already committed to it in a
-//! dialog -- and the refusals here are ones `override` cannot lift, so an
-//! operator who learns about them from a 409 will reach for override next
-//! and fail again.
+//! The maintenance preflight: refusals here are ones `override` cannot lift.
 
 mod common;
 
@@ -82,8 +75,7 @@ fn detaching_the_sole_realizer_says_the_registry_becomes_a_draft() {
         "{:?}",
         p.notes
     );
-    // Clearing `realizes` alone would leave a realizing repo without a floor,
-    // which validate() rejects. Both move together or neither does.
+    // validate() rejects a realizing repo without a floor, so both move together.
     let patch = p.patch.as_ref().unwrap();
     assert_eq!(patch.realizes, Some(None));
     assert_eq!(patch.buildroot_repo, Some(None));
@@ -112,8 +104,7 @@ fn detaching_does_not_break_a_floor_edge_and_says_so() {
     );
 }
 
-/// The gate weighs what floors on the target, transitively -- not what the
-/// target floors on. A build two hops downstream still blocks.
+/// The gate weighs what floors on the target, transitively, not what the target floors on.
 #[test]
 fn the_blast_radius_follows_floor_edges_transitively() {
     let all = states(
@@ -186,8 +177,7 @@ fn every_action_has_a_verb() {
     }
 }
 
-/// A cancel that fails partway must report what it did cancel. Reporting a
-/// flat failure sends the operator back to re-cancel runs that are gone.
+/// Reporting a flat failure sends the operator to re-cancel runs that are gone.
 #[test]
 fn a_partial_cancel_reports_how_far_it_got() {
     let all = states(
@@ -215,9 +205,7 @@ fn deleting_the_scratch_floor_warns_that_scratch_builds_fall_back() {
     );
 }
 
-/// Deleting a repo removes it from the topology and nothing else. Saying so
-/// up front is the difference between an operator who then cleans up the
-/// tree and one who assumes it is gone.
+/// Saying so up front is what makes an operator clean up the tree.
 #[test]
 fn deleting_a_repo_says_the_data_and_key_stay_on_disk() {
     let all = states(&[repo("A", None, false, None)], &[]);
@@ -229,10 +217,7 @@ fn deleting_a_repo_says_the_data_and_key_stay_on_disk() {
     );
 }
 
-/// Health is decided from what the daemon already computes, never from
-/// timings or heuristics. Each rule gets a case, because "stuck" appearing
-/// on a repo that is merely waiting would send an operator to force a
-/// change past a gate that was about to open on its own.
+/// "Stuck" on a repo that is merely waiting would send an operator to force a change.
 mod health {
     use dispatch_tui::client::Converge;
     use dispatch_tui::ops::maint::{Health, health};
@@ -248,8 +233,7 @@ mod health {
         let (h, note) = health(Some("buildroot"), 2, Some(&s));
         assert_eq!(h, Health::Working);
         assert!(note.contains("2 job(s)"), "{note}");
-        // Even a repo that realizes nothing is working if something targets
-        // it -- a scratch build names its stage repo directly.
+        // A scratch build names its stage repo directly.
         assert_eq!(health(None, 1, None).0, Health::Working);
     }
 
@@ -260,8 +244,7 @@ mod health {
         assert!(note.contains("nothing converges into it"), "{note}");
     }
 
-    /// Reporting a repo as converged before the expensive call has landed
-    /// would be a lie that reads as good news.
+    /// Converged before the expensive call has landed would be a lie that reads as good news.
     #[test]
     fn health_is_unknown_until_convergence_has_been_fetched() {
         assert_eq!(health(Some("buildroot"), 0, None).0, Health::Unknown);
@@ -291,9 +274,7 @@ mod health {
         assert!(note.contains("backoff"), "{note}");
     }
 
-    /// Blocked recipes alongside buildable ones are ordinary layering: the
-    /// buildable ones get built and unblock them. Calling that stuck would
-    /// cry wolf on every healthy convergence pass.
+    /// Buildable recipes unblock the blocked ones; calling that stuck cries wolf.
     #[test]
     fn blocked_recipes_with_something_buildable_are_only_waiting() {
         let mut s = c();

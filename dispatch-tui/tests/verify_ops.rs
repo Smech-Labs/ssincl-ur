@@ -1,6 +1,4 @@
-//! The verifier, against synthetic repos built with the real signing and
-//! TUF code so a fixture cannot drift from what the producer actually
-//! writes.
+//! The verifier, against repos built with the real signing and TUF code.
 
 mod common;
 
@@ -140,8 +138,7 @@ fn an_anchor_differing_only_in_whitespace_is_not_a_different_chain() {
     repo.write_topology("Base");
     repo.roll(Vec::new());
 
-    // What `pkg repo add` installs: the same root, written out again. A
-    // byte comparison would call this a different chain.
+    // What `pkg repo add` installs: the same root, written out again.
     let anchor = repo.layout().pkg_trust_root("Base");
     std::fs::create_dir_all(anchor.parent().unwrap()).unwrap();
     let mut bytes = std::fs::read(repo.root.join("metadata/1.root.json")).unwrap();
@@ -206,9 +203,7 @@ fn archive(keys: &[&str]) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({"schema": 1, "targets": targets})).unwrap()
 }
 
-/// Sandcastle/Base listed openssl 4.0.1-1 in archive.json with every pkg-meta
-/// gone from disk, and a full sweep reported the repo clean: a superseded
-/// build is in no targets.json entry and in no directory walk.
+/// A superseded build is in no targets.json entry and in no directory walk.
 #[test]
 fn a_build_the_archive_lists_but_disk_does_not_have_is_missing() {
     let repo = deployment("Sandcastle-Base");

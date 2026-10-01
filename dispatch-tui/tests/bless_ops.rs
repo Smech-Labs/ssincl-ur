@@ -1,9 +1,4 @@
-//! The bless ceremony's preflight and its file surgery.
-//!
-//! The daemon-facing half is exercised through a fake that records every call
-//! in order, because the ORDER is the substance: a config edit that lands
-//! before a layout call is silently reverted by the daemon's own rewrite of
-//! that file, and nothing reports it.
+//! The bless ceremony's preflight and file surgery; the fake records call ORDER, which is the substance.
 
 mod common;
 
@@ -13,8 +8,7 @@ use dispatch_tui::ops::bless::{self, Step};
 use dispatch_tui::ops::topology::Topology;
 use pkg_format::Manifest;
 
-/// A deployment whose rounds live where `Layout::repos()` points, so the
-/// on-disk discovery the ceremony depends on is what is under test.
+/// Rounds live under `Layout::repos()`, so on-disk discovery is what is tested.
 struct Dep {
     dir: tempfile::TempDir,
 }
@@ -48,8 +42,7 @@ impl Dep {
         std::fs::read_to_string(self.layout().config_file(file)).unwrap()
     }
 
-    /// An empty topology: every round is discovered from disk, which is the
-    /// state a settled wave is actually in.
+    /// Empty, so every round is discovered from disk, as in a settled wave.
     fn topology(&self, body: &str) -> Topology {
         std::fs::write(self.layout().topology(), body).unwrap();
         toml::from_str(body).unwrap()
@@ -127,8 +120,7 @@ fn a_converged_wave_plans_every_remaining_step_in_dependency_order() {
             Step::BumpFloor { .. } => "bump",
         })
         .collect();
-    // Config writes last, and only after every layout call: the daemon
-    // rewrites dispatch.toml on each layout mutation.
+    // Config writes come last: the daemon rewrites dispatch.toml on each layout mutation.
     assert_eq!(
         kinds,
         ["attest", "bless", "repoint", "scratch", "bump"],
@@ -137,8 +129,7 @@ fn a_converged_wave_plans_every_remaining_step_in_dependency_order() {
     assert!(p.needs_restart());
 }
 
-/// Common floors on Base and inherits the swap; repointing it would floor the
-/// distribution's own layer directly on the buildroot.
+/// Common inherits the swap through Base; repointing it would floor it on the buildroot.
 #[test]
 fn only_repos_on_the_outgoing_tip_are_repointed() {
     let d = Dep::new();
@@ -155,8 +146,7 @@ fn only_repos_on_the_outgoing_tip_are_repointed() {
     assert_eq!(repointed, ["Sandcastle-Base"], "{repointed:?}");
 }
 
-/// A wave that still moves has no tip. Blessing one would floor the whole
-/// distribution on a base whose output depends on which buildroot built it.
+/// A wave that still moves has no tip to bless.
 #[test]
 fn an_unconverged_wave_is_refused_and_says_where_it_still_moves() {
     let d = Dep::new();
@@ -186,8 +176,7 @@ fn a_wave_of_two_rounds_cannot_be_blessed() {
     assert!(e.contains("needs three"), "{e}");
 }
 
-/// The ceremony is resumable, and the trap is that recording the tip changes
-/// what "the outgoing tip" means. A second run must still know to repoint.
+/// Recording the tip changes what "outgoing tip" means; a resume must still repoint.
 #[test]
 fn recording_the_tip_does_not_erase_the_repoint_steps() {
     let d = Dep::new();
@@ -214,8 +203,7 @@ fn recording_the_tip_does_not_erase_the_repoint_steps() {
     assert!(!p.steps.iter().any(|s| matches!(s, Step::Bless { .. })));
 }
 
-/// `round` mints a fresh id per call, so a re-run must recognise the record
-/// already there rather than filing a second one for the same boundary.
+/// `round` mints a fresh id per call, so a re-run must recognise the existing record.
 #[test]
 fn an_already_attested_boundary_is_not_attested_twice() {
     let d = Dep::new();
@@ -225,8 +213,7 @@ fn an_already_attested_boundary_is_not_attested_twice() {
     assert!(!p.steps.iter().any(|s| matches!(s, Step::Attest { .. })));
 }
 
-/// ...but a FAILED record is not a pass, and neither is one for a different
-/// boundary. Treating either as done would bless an unproven tip.
+/// A FAILED record, or one for another boundary, is not a pass.
 #[test]
 fn a_failed_or_unrelated_attestation_does_not_count() {
     for (s1, s2, fail) in [
@@ -244,8 +231,6 @@ fn a_failed_or_unrelated_attestation_does_not_count() {
     }
 }
 
-/// The whole ceremony against the fake, asserting the call ORDER and that the
-/// restored round goes back out again.
 #[test]
 fn applying_restores_the_round_attests_and_removes_it_again() {
     let d = Dep::new();
@@ -259,8 +244,7 @@ fn applying_restores_the_round_attests_and_removes_it_again() {
     assert_eq!(
         calls,
         [
-            // A pure floor: realizing nothing and not primary, so convergence
-            // has no reason to dispatch into it while it is present.
+            // A pure floor, so convergence never dispatches into it.
             "create Buildroot-9.2 realizes=None primary=false",
             "round buildroot Buildroot-9.2 Buildroot-9.3",
             "delete Buildroot-9.2",
@@ -280,8 +264,7 @@ fn applying_restores_the_round_attests_and_removes_it_again() {
     assert!(d.read("dispatch.toml").contains("listen = \"x\""));
 }
 
-/// A round that does not reach a fixed point stops the ceremony dead, before
-/// any floor moves -- and the restored round still comes back out.
+/// The restored round still comes back out after a failed round.
 #[test]
 fn a_round_that_does_not_pass_stops_before_anything_is_repointed() {
     let d = Dep::new();
@@ -307,9 +290,7 @@ fn a_round_that_does_not_pass_stops_before_anything_is_repointed() {
     assert!(d.read("dispatch.toml").contains("Buildroot-8.5"));
 }
 
-/// A file the ceremony rewrites keeps its mode. These are read by the daemon
-/// as another user; one that lands 0600 root-owned reads as a broken
-/// deployment.
+/// The daemon reads these as another user; a 0600 root-owned rewrite looks like a broken deployment.
 #[test]
 fn a_rewritten_config_keeps_its_mode() {
     use std::os::unix::fs::PermissionsExt;
@@ -324,8 +305,7 @@ fn a_rewritten_config_keeps_its_mode() {
     assert_eq!(mode, 0o640, "mode changed to {mode:o}");
 }
 
-/// A round already in the topology is used where it is, not recreated -- a
-/// create would 409 against the daemon's own duplicate check.
+/// A create would 409 against the daemon's own duplicate check.
 #[test]
 fn a_round_still_in_the_topology_is_not_restored() {
     let d = Dep::new();

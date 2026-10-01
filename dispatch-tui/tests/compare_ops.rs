@@ -1,11 +1,4 @@
-//! The triple comparison, against synthetic round trees.
-//!
-//! Every fixture writes real `pkg-meta` bytes through `pkg_format::write` and
-//! real provenance stubs and records through `pkg_format::provenance`, so a
-//! fixture cannot drift from what the dispatcher's publisher actually lays
-//! down. The classification rules are the substance here: "still filling" and
-//! "came out different" are the same divergence to a flat comparator and
-//! completely different answers to an operator.
+//! The triple comparison, against round trees written with the real pkg-meta and provenance writers.
 
 mod common;
 
@@ -31,17 +24,12 @@ impl Deployment {
         self.dir.path().join("repos").join(repo)
     }
 
-    /// Deliberately NOT where `Layout::repos()` points, so these fixtures
-    /// exercise topology-derived discovery. On-disk discovery has its own
-    /// test, which lays rounds down under the real path.
+    /// Not where `Layout::repos()` points, so these exercise topology-derived discovery.
     fn layout(&self) -> deploy_env::Layout {
         deploy_env::Layout::under(self.dir.path())
     }
 
-    /// A round holding one target per `(name, payload)` pair. `floor` is what
-    /// its provenance records claim it was built against; `None` writes no
-    /// provenance at all, which is what a round whose records were never
-    /// written -- or a repo tree from before schema 5 -- looks like.
+    /// `floor: None` writes no provenance, like a pre-schema-5 tree.
     fn round(&self, repo: &str, floor: Option<&str>, targets: &[Target]) {
         for t in targets {
             let m = t.manifest();
@@ -129,8 +117,7 @@ fn symlink(path: &str, target: &str) -> FileEntry {
     })
 }
 
-/// A stub beside the pkg-meta and the content-addressed record it points at,
-/// laid out the way the dispatcher's publisher does.
+/// Laid out the way the dispatcher's publisher does.
 fn write_provenance(repo_root: &Path, pkg_dir: &Path, floor: &str, m: &Manifest, sha_reg: &str) {
     let record = provenance::Record {
         buildroot: provenance::Header {
@@ -208,8 +195,7 @@ fn three_identical_rounds_are_a_triple_double() {
     assert!(t.summary().contains("HOLDS"), "{}", t.summary());
 }
 
-/// The default selection is the wave's tip, not its foot: a wave converges at
-/// its last three rounds and the earlier ones are the ones that did not.
+/// A wave converges at its last three rounds, not its first.
 #[test]
 fn the_default_selection_is_the_tip_of_the_newest_full_wave() {
     let d = Deployment::new();
@@ -227,14 +213,11 @@ fn the_default_selection_is_the_tip_of_the_newest_full_wave() {
         sel.names(),
         ["Buildroot-9.2", "Buildroot-9.3", "Buildroot-9.4"]
     );
-    // Generation 8 survives as a lone blessed tip and must not be chosen: it
-    // is newer than nothing and cannot hold a triple-double at all.
+    // Generation 8 is a lone blessed tip and cannot hold a triple-double.
     assert_eq!(sel.generation, 9);
 }
 
-/// The distinction the whole classification exists for. A round mid-build is
-/// missing most of its predecessor's targets; calling that "diverged" tells an
-/// operator to add a round when the answer is to wait.
+/// Calling a round mid-build "diverged" tells an operator to add a round when the answer is to wait.
 #[test]
 fn a_round_still_building_is_filling_not_diverged() {
     let d = Deployment::new();
@@ -254,8 +237,6 @@ fn a_round_still_building_is_filling_not_diverged() {
     assert_eq!(t.bc.absent, 1);
     assert_eq!(t.bc.content, 0);
     assert!(!t.holds());
-    // The summary has to say "wait", because "another round" is the wrong and
-    // expensive answer here.
     assert!(t.summary().contains("wait"), "{}", t.summary());
     assert!(
         t.summary().contains("nothing built so far differs"),
@@ -264,8 +245,7 @@ fn a_round_still_building_is_filling_not_diverged() {
     );
 }
 
-/// ...and the converse: one genuine content divergence outranks a thousand
-/// targets that have merely not been built yet.
+/// One genuine content divergence outranks any number of unbuilt targets.
 #[test]
 fn one_content_divergence_outranks_a_filling_round() {
     let d = Deployment::new();
@@ -296,9 +276,7 @@ fn one_content_divergence_outranks_a_filling_round() {
     assert!(t.summary().contains("another round"), "{}", t.summary());
 }
 
-/// A recipe bump landing mid-wave moves the target set, so the two rounds are
-/// no longer the same comparison -- the runbook's "over the same target
-/// count". Waiting does not fix it, so it must not read as filling.
+/// A target set that moved mid-wave is not fixed by waiting, so it is not filling.
 #[test]
 fn a_target_set_that_grew_is_not_a_filling_round() {
     let d = Deployment::new();
@@ -327,9 +305,7 @@ fn a_target_set_that_grew_is_not_a_filling_round() {
     assert!(t.summary().contains("moved"), "{}", t.summary());
 }
 
-/// The payload hash is the coarse signal; the file map is what says where the
-/// build stopped being deterministic. Both are compared, and the localization
-/// names the file.
+/// The file map, not the payload hash, says where the build stopped being deterministic.
 #[test]
 fn content_drift_localizes_to_the_file_that_moved() {
     let d = Deployment::new();
@@ -370,9 +346,7 @@ fn content_drift_localizes_to_the_file_that_moved() {
         .expect("a content drift");
     let lines = compare::localize(drift).unwrap();
 
-    // The payload is identical here on purpose: a build whose tar happened to
-    // hash the same while a file inside it changed would be invisible if only
-    // the payload were compared.
+    // Same payload on purpose: a changed file inside an identical tar must still show.
     assert!(
         !lines.iter().any(|l| l.starts_with("payload sha256")),
         "{lines:?}"
@@ -394,9 +368,7 @@ fn content_drift_localizes_to_the_file_that_moved() {
     );
 }
 
-/// Where the chain comes from. Every settled round in this deployment has been
-/// detached, so the topology's `buildroot_repo` is absent on rounds that were
-/// unquestionably built in sequence; the rounds' own provenance still knows.
+/// Settled rounds are detached, so only their own provenance still names the floor.
 #[test]
 fn a_detached_round_still_proves_its_own_lineage() {
     let d = Deployment::new();
@@ -418,9 +390,7 @@ fn a_detached_round_still_proves_its_own_lineage() {
     assert!(t.holds(), "{}", t.summary());
 }
 
-/// A round built against something other than its predecessor is not the
-/// round this comparison assumes. Two rounds sharing a floor agree trivially,
-/// so a triple over them would report a fixed point that means nothing.
+/// Rounds sharing a floor agree trivially, so a triple over them proves nothing.
 #[test]
 fn a_round_built_against_the_wrong_floor_breaks_the_chain() {
     let d = Deployment::new();
@@ -442,16 +412,13 @@ fn a_round_built_against_the_wrong_floor_breaks_the_chain() {
         "a broken chain must not report a triple-double: {}",
         t.summary()
     );
-    // Both boundaries are content-identical, so nothing but the chain check
-    // stands between this and a wrong "HOLDS".
+    // Only the chain check stands between this and a wrong HOLDS.
     assert_eq!(t.ab.verdict(), Verdict::Holds);
     assert_eq!(t.bc.verdict(), Verdict::Holds);
     assert!(t.summary().contains("not a wave chain"), "{}", t.summary());
 }
 
-/// No provenance and no topology floor is not the same statement as a wrong
-/// floor. It has to be visible -- the result is unvouched-for -- without being
-/// a refusal, or every pre-schema-5 tree reads as a broken wave.
+/// Unvouched-for is visible but not a refusal, or every pre-schema-5 tree reads as broken.
 #[test]
 fn a_round_with_nothing_to_read_is_unproven_not_broken() {
     let d = Deployment::new();
@@ -492,9 +459,7 @@ fn the_topology_floor_is_the_fallback_not_the_authority() {
     assert!(t.chain_unproven(), "an assumed chain is not a proven one");
 }
 
-/// A round built against two different floors is one round only by name --
-/// half of it predates a floor repoint. The sample is spread across the
-/// round's targets precisely so this is visible.
+/// Half the round predates a floor repoint; the spread sample is what catches it.
 #[test]
 fn a_round_built_against_two_floors_is_not_one_round() {
     let d = Deployment::new();
@@ -526,9 +491,7 @@ fn a_round_built_against_two_floors_is_not_one_round() {
     assert!(!t.holds());
 }
 
-/// A manifest the comparison could not read is a target it did not compare.
-/// Reporting a clean triple over a set that quietly shrank is the failure this
-/// guards.
+/// A clean triple over a set that quietly shrank is the failure guarded here.
 #[test]
 fn an_unparseable_manifest_prevents_a_clean_verdict() {
     let d = Deployment::new();
@@ -555,8 +518,7 @@ fn a_triple_is_exactly_three_rounds_of_one_generation() {
     let e = compare::select(&d.layout(), &topo, &two).unwrap_err().to_string();
     assert!(e.contains("exactly three"), "{e}");
 
-    // Rounds of different generations read different registry shas, so they
-    // are not legs of one wave.
+    // Rounds of different generations read different registry shas.
     d.round("Buildroot-8.5", None, &[Target::new("zstd", "z")]);
     let topo2 = d.topology(&[
         ("Buildroot-8.5", None),
@@ -572,8 +534,7 @@ fn a_triple_is_exactly_three_rounds_of_one_generation() {
     assert!(e.contains("Buildroot-9.9"), "{e}");
 }
 
-/// Bare and full spellings both resolve: an operator types `5.3`, a script
-/// pastes what the topology calls it.
+/// An operator types `5.3`; a script pastes the topology's name.
 #[test]
 fn a_round_is_named_either_way() {
     let d = Deployment::new();
@@ -589,8 +550,7 @@ fn a_round_is_named_either_way() {
     );
 }
 
-/// A round whose repo tree is not on this machine has to say so. Silently
-/// reading it as empty would report the wave as filling forever.
+/// Reading a missing tree as empty would report the wave as filling forever.
 #[test]
 fn a_round_with_no_repo_tree_is_an_error_not_an_empty_round() {
     let d = Deployment::new();
@@ -602,8 +562,6 @@ fn a_round_with_no_repo_tree_is_an_error_not_an_empty_round() {
     assert!(e.contains("no repo tree"), "{e}");
 }
 
-/// A freshly provisioned round has no `pkgs/` at all, which is the state the
-/// filling verdict is about -- not an error.
 #[test]
 fn a_round_that_has_published_nothing_reads_as_empty() {
     let d = Deployment::new();
