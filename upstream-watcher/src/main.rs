@@ -42,7 +42,7 @@ use upstream_watcher::{
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
        upstream-watcher submit (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR --closure NAME --designer-mcp 'CMD [ARGS...]' [--state-root DIR] [--api-base URL]
        upstream-watcher watch  (--dispatch-config PATH | --recipe-root DIR [--recipe-root DIR ...] --closure NAME) --designer-mcp 'CMD' [--state-root DIR] [--poll-interval SECS] [--reconcile-interval SECS] [--once]
-       upstream-watcher bump   (--dispatch-config PATH | --recipe-root DIR --closure NAME) --recipe NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--cause STR] [--track PREDICATE | --allow-major] [--to-version V] [--state-root DIR]
+       upstream-watcher bump   [--dispatch-config PATH | --recipe-root DIR --closure NAME] --recipe NAME [--designer-mcp 'CMD'] [--origin STR] [--note STR] [--cause STR] [--track PREDICATE | --allow-major] [--to-version V] [--state-root DIR]
        upstream-watcher reconcile (--recipe-root DIR [--recipe-root DIR ...] | --dispatch-config PATH) [--reinfer] [--state-root DIR]
        upstream-watcher import [--state-root DIR]
        upstream-watcher export-curation [-o FILE] [--state-root DIR]
@@ -58,7 +58,7 @@ observed, printing the recipe.toml bump a new version would produce
 without applying it. submit performs the bump for real: fetch + hash
 the new artifact, stage a bumped working copy under the state root,
 submit it to the designer via designer-mcp (e.g. --designer-mcp
-'designer-mcp serve /data/designer'), and advance last_seen. State
+'designer-mcp serve'), and advance last_seen. State
 lives in --state-root (default: the deployment's live
 /var/lib/dispatcher/state/upstream-watcher), keyed by the --tree directory's
 name; never inside the tree. watch is the service: --dispatch-config
@@ -78,7 +78,11 @@ Pass --track PREDICATE (a Lua snippet over the version table, e.g.
 'return v.major == 3') for an explicit series filter, or --allow-major
 to bump to the latest across majors. --to-version V bumps to exactly V
 (skipping the poll) instead of the latest -- cve-watcher uses this to
-target the CVE-fixed version; it refuses to downgrade.";
+target the CVE-fixed version; it refuses to downgrade. bump defaults
+--dispatch-config to the deployment topology and --designer-mcp to
+'designer-mcp serve'.";
+
+const DEFAULT_DESIGNER_MCP: &str = "designer-mcp serve";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -630,6 +634,10 @@ impl BumpOpts {
             ));
         }
         let recipe = recipe.ok_or_else(|| Failure::Usage("bump requires --recipe NAME".into()))?;
+        // As in `watch`: the topology is compiled in, so it needs no flag.
+        if dispatch_config.is_none() && recipe_root.is_none() {
+            dispatch_config = Some(deploy_env::Layout::system().topology());
+        }
         // With a --dispatch-config, resolve any missing recipe-root/closure
         // from the registry that owns the recipe (its topology `closure`,
         // default `<name>-bumps`), so the bump lands in the recipe's own
@@ -652,8 +660,7 @@ impl BumpOpts {
         let closure = closure.ok_or_else(|| {
             Failure::Usage("bump requires --closure NAME (or --dispatch-config)".into())
         })?;
-        let designer_mcp = designer_mcp
-            .ok_or_else(|| Failure::Usage("bump requires --designer-mcp 'CMD [ARGS...]'".into()))?;
+        let designer_mcp = designer_mcp.unwrap_or_else(|| DEFAULT_DESIGNER_MCP.to_string());
         let designer_mcp: Vec<String> =
             designer_mcp.split_whitespace().map(str::to_string).collect();
         if designer_mcp.is_empty() {
@@ -1545,6 +1552,27 @@ mod tests {
         assert!(o.track.is_none());
         assert!(!o.allow_major);
         assert_eq!(o.origin, "cve-watcher");
+    }
+
+    #[test]
+    fn bump_defaults_designer_mcp_to_designer_mcp_serve() {
+        let args: Vec<String> = ["--recipe-root", "/r", "--recipe", "openssl", "--closure", "c"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let o = BumpOpts::parse(&args).unwrap();
+        assert_eq!(o.designer_mcp, vec!["designer-mcp", "serve"]);
+    }
+
+    #[test]
+    fn bump_without_a_recipe_root_resolves_through_the_system_topology() {
+        let args: Vec<String> = ["--recipe", "no-such-recipe-xyz"].into_iter().map(str::to_string).collect();
+        // The topology names no such recipe, so the error is about the recipe root, not a missing flag.
+        match BumpOpts::parse(&args) {
+            Err(Failure::Usage(m)) => assert!(m.contains("--recipe-root"), "{m}"),
+            Ok(_) => panic!("resolved a recipe that does not exist"),
+            Err(other) => panic!("{other:?}"),
+        }
     }
 
     #[test]
