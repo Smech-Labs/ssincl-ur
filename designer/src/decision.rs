@@ -775,6 +775,9 @@ fn approve_context(
     ctx: &DecisionCtx<'_>,
     id: &ProposalId,
 ) -> Result<ApproveContext, DecisionError> {
+    if ctx.journal.get_proposal(id)?.is_none() {
+        return Err(DecisionError::NotFound(format!("proposal not found: {id}")));
+    }
     let (root, registry_name) =
         crate::promote::resolve_registry_for_proposal(ctx.journal, &ctx.registry_set, id).map_err(
             |e| match e {
@@ -2125,5 +2128,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, DecisionError::NotFound(_)), "{err:?}");
+    }
+
+    #[test]
+    fn approve_unknown_proposal_is_not_found() {
+        let j = journal();
+        let r = decide_proposal(
+            &ctx(&j),
+            &ProposalId::from("nonexistent"),
+            ProposalVerb::Approve,
+            "auke",
+            None,
+            &mut GatePreviewCache::default(),
+        );
+        assert!(matches!(r, Err(DecisionError::NotFound(_))), "{:?}", r.err());
     }
 }
