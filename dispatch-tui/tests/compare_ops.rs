@@ -704,3 +704,19 @@ fn a_round_named_twice_or_out_of_order_is_refused() {
         assert!(e.contains("in wave order"), "{picks:?}: {e}");
     }
 }
+
+#[test]
+fn a_malformed_record_sha_is_skipped_not_followed() {
+    let d = Deployment::new();
+    let topo = converged(&d);
+    let dir = d.root("Buildroot-9.3").join("pkgs/zstd/bin/1.0/1/x86_64");
+    for bad in ["sha256:a\u{e9}b", "sha256:../../../x", "sha256:abcd"] {
+        std::fs::write(
+            dir.join("provenance.toml"),
+            provenance::stub_bytes("01TESTBUILDID", bad),
+        )
+        .unwrap();
+        let t = run(&d, &topo, &[]);
+        assert_eq!(t.lineage[2].sampled, 1, "{bad}: {:?}", t.lineage[2]);
+    }
+}

@@ -631,7 +631,7 @@ fn read_lineage(root: &Path, metas: &[PathBuf]) -> Lineage {
         let Some(sha) = stub.provenance.record_sha() else {
             continue;
         };
-        if sha.len() < 4 {
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
         }
         let blob = root
