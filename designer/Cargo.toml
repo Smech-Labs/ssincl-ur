@@ -118,3 +118,4 @@ autobuilder-core = { path = "../autobuilder-core" }
 # HTTP API's PASETO gate end-to-end.
 hex = { workspace = true }
 ed25519-dalek = { workspace = true }
+proptest = "1"

@@ -1327,6 +1327,7 @@ dependencies = [
  "pkg-fetch",
  "pkg-format",
  "pkg-resolve",
+ "proptest",
  "rand 0.8.5",
  "regex",
  "registry-git",

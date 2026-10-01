@@ -692,6 +692,57 @@ mod tests {
         assert!(matches!(import_license_dir(&dst, &file), Err(Error::Io(_))));
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(64))]
+
+        #[test]
+        fn import_never_panics_on_arbitrary_text(text in ".{0,400}") {
+            let dst = Journal::open_in_memory().unwrap();
+            let _ = import_license_scans(&dst, &text);
+        }
+
+        #[test]
+        fn an_imported_bundle_exports_back_unchanged(
+            rows in proptest::collection::btree_map(
+                ("[a-z0-9\\-]{1,12}", "\\PC{0,20}"),
+                (0usize..4, proptest::option::of("\\PC{0,20}")),
+                0..6,
+            )
+        ) {
+            let statuses = [
+                LicenseScanStatus::Auto,
+                LicenseScanStatus::Attached,
+                LicenseScanStatus::Resolved,
+                LicenseScanStatus::NeedsReview,
+            ];
+            let src = Journal::open_in_memory().unwrap();
+            for ((name, shas), (status, hint)) in &rows {
+                src.insert_license_scan(&NewLicenseScan {
+                    license_hint: hint.clone(),
+                    ..scan_row(name, shas, statuses[*status])
+                })
+                .unwrap();
+            }
+            let opts = LicenseExportOptions { include_needs_review: true };
+            let text = export_license_scans(&src, opts).unwrap();
+            let dst = Journal::open_in_memory().unwrap();
+            let out = import_license_scans(&dst, &text).unwrap();
+            proptest::prop_assert_eq!(out.inserted.len(), rows.len());
+            let again = build_license_bundle(&dst, opts).unwrap().license_scans;
+            let first = build_license_bundle(&src, opts).unwrap().license_scans;
+            proptest::prop_assert_eq!(
+                toml::to_string(&LicenseScanBundle { meta: blank_meta(), license_scans: again })
+                    .unwrap(),
+                toml::to_string(&LicenseScanBundle { meta: blank_meta(), license_scans: first })
+                    .unwrap()
+            );
+        }
+    }
+
+    fn blank_meta() -> BundleMeta {
+        BundleMeta { format: FORMAT_TAG.into(), version: FORMAT_VERSION, exported_at: String::new() }
+    }
+
     #[test]
     fn import_dir_missing_directory_is_empty_not_error() {
         let dst = Journal::open_in_memory().unwrap();
