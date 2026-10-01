@@ -20,6 +20,8 @@ use crate::error::Error;
 /// well under 200 MiB) while still bounding a runaway download.
 pub const DEFAULT_MAX_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
+const ARTIFACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 pub trait ByteSource: Send + Sync {
     /// Open `url` for reading. Non-2xx statuses come back as
     /// [`Error::HttpStatus`]; transport errors as [`Error::Http`].
@@ -32,11 +34,7 @@ pub struct UreqByteSource {
 
 impl UreqByteSource {
     pub fn new() -> Self {
-        Self {
-            agent: ureq::AgentBuilder::new()
-                .user_agent(&version_stamp::stamp("upstream-watcher"))
-                .build(),
-        }
+        Self { agent: crate::fetcher::agent(ARTIFACT_TIMEOUT) }
     }
 }
 
@@ -269,6 +267,31 @@ mod tests {
         // Pins the 4 * 1024 * 1024 * 1024 product; any `* -> +` shrinks
         // the cap drastically.
         assert_eq!(DEFAULT_MAX_ARTIFACT_BYTES, 4_294_967_296);
+    }
+
+    #[test]
+    fn a_dripping_download_hits_the_overall_timeout() {
+        use std::time::{Duration, Instant};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = conn.read(&mut buf);
+            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n");
+            for _ in 0..40 {
+                if conn.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let src = UreqByteSource { agent: crate::fetcher::agent(Duration::from_millis(400)) };
+        let start = Instant::now();
+        let r = fetch_sha256(&format!("http://{addr}/a.tar.gz"), &src, DEFAULT_MAX_ARTIFACT_BYTES);
+        assert!(r.is_err(), "{r:?}");
+        assert!(start.elapsed() < Duration::from_millis(1500));
+        server.join().unwrap();
     }
 
     struct MemSource(Vec<u8>);

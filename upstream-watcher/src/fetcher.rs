@@ -5,6 +5,8 @@
 //! hitting the network. The default real implementation is
 //! [`UreqFetcher`].
 
+use std::time::Duration;
+
 use crate::error::Error;
 
 /// Response from a single HTTP GET.
@@ -48,13 +50,21 @@ impl UreqFetcher {
 
     /// Construct with an explicit token (`None` = unauthenticated).
     pub fn with_token(token: Option<String>) -> Self {
-        Self {
-            agent: ureq::AgentBuilder::new()
-                .user_agent(&version_stamp::stamp("upstream-watcher"))
-                .build(),
-            token,
-        }
+        Self { agent: agent(API_TIMEOUT), token }
     }
+}
+
+pub(crate) const API_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A stalled or byte-dripping server would otherwise block the
+/// single-threaded scheduler pass forever; `overall` bounds a trickle.
+pub(crate) fn agent(overall: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .user_agent(&version_stamp::stamp("upstream-watcher"))
+        .timeout_connect(Duration::from_secs(15).min(overall))
+        .timeout_read(Duration::from_secs(60).min(overall))
+        .timeout(overall)
+        .build()
 }
 
 /// The GitHub API token from the environment: `GITHUB_TOKEN`, then
@@ -156,5 +166,22 @@ mod tests {
         // is the security-critical part.
         let _ = UreqFetcher::with_token(None);
         let _ = UreqFetcher::with_token(Some("ghp_x".into()));
+    }
+
+    #[test]
+    fn a_server_that_never_answers_times_out() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hold = std::thread::spawn(move || {
+            let conn = listener.accept();
+            std::thread::sleep(Duration::from_secs(1));
+            drop(conn);
+        });
+        let f = UreqFetcher { agent: agent(Duration::from_millis(300)), token: None };
+        let start = std::time::Instant::now();
+        let err = f.get(&format!("http://{addr}/x")).unwrap_err();
+        assert!(matches!(err, Error::Http { .. }), "{err:?}");
+        assert!(start.elapsed() < Duration::from_secs(2));
+        hold.join().unwrap();
     }
 }
