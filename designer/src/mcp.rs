@@ -1996,6 +1996,11 @@ fn tool_target_revert_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, S
 fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let name = arg_string(args, "name")?;
     let registry = arg_string(args, "registry")?;
+    for (what, v) in [("name", &name), ("registry", &registry)] {
+        if !crate::recipe_gen::is_path_segment(v) {
+            return Err(format!("redo: {what} {v:?} is not a single path segment"));
+        }
+    }
     let closure = arg_string(args, "closure")?;
     let attribution = arg_attribution("redo", args)?;
     let bump_release = args.get("no_release_bump").and_then(Value::as_bool) != Some(true);
@@ -2150,6 +2155,9 @@ fn stage_submitted_files(
 pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let closure = arg_string(args, "closure")?;
     let name = arg_string(args, "name")?;
+    if !crate::recipe_gen::is_path_segment(&name) {
+        return Err(format!("candidate_submit: name {name:?} is not a single path segment"));
+    }
     let attribution = arg_attribution("candidate_submit", args)?;
 
     let dirs = ctx.data_dirs.as_ref().ok_or_else(|| {
@@ -4735,6 +4743,38 @@ mod tests {
         // Nothing was filed by any of them.
         let closure = j.closure_by_name("upstream-bumps").unwrap().unwrap();
         assert!(j.target_by_name_in_closure(&closure.id, "widget").unwrap().is_none());
+    }
+
+    #[test]
+    fn candidate_submit_and_redo_refuse_a_name_that_is_not_one_path_segment() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        seed_closure(&j, "upstream-bumps");
+        let ctx = submit_ctx(&j, tmp.path());
+        let before: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().path()).collect();
+        for bad in ["../x", "/tmp/x", "a/b", ".."] {
+            let recipe = format!("[recipe]\nname = \"{bad}\"\nversion = \"1\"\nrelease = 1\n");
+            let v = call_with_ctx(&ctx, "candidate_submit", json!({
+                "closure": "upstream-bumps",
+                "name": bad,
+                "files": [{ "name": "recipe.toml", "text": recipe }],
+            }));
+            assert!(tool_text(&v).contains("not a single path segment"), "{bad}: {}", tool_text(&v));
+            for (name, registry) in [(bad, "dev"), ("widget", bad)] {
+                let v = call_with_ctx(&ctx, "redo", json!({
+                    "name": name,
+                    "registry": registry,
+                    "closure": "upstream-bumps",
+                }));
+                assert!(tool_text(&v).contains("not a single path segment"), "{}", tool_text(&v));
+            }
+        }
+        let after: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(before, after);
+        let stray = std::fs::read_dir(tmp.path().join("designer/candidates")).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(stray, 0);
+        let closure = j.closure_by_name("upstream-bumps").unwrap().unwrap();
+        assert!(j.all_targets_in_closure(&closure.id).unwrap().is_empty());
     }
 
     #[test]
