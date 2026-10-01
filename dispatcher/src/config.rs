@@ -44,7 +44,7 @@ impl Default for WorkerMode {
 /// Field shapes are stable as part of the operator-facing surface;
 /// adding optional fields is permitted, removing or renaming requires
 /// a documented config migration.
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// Unix domain socket path the HTTP API binds to. Derived from the
     /// deployment layout (`/run/dispatcher/api.sock`), never read from
@@ -197,6 +197,55 @@ pub struct Config {
     /// the topology store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_key_dir: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            socket_path,
+            state_dir,
+            cache_dir,
+            max_parallel_builds,
+            auth_verify_key_hex,
+            worker_mode,
+            worker_run_pipeline,
+            registries,
+            stage_repos,
+            scratch_buildroot_repo,
+            attestation_key_seed_hex,
+            scratch_repo_root,
+            license_reference_dir,
+            seccomp_deny_action,
+            gc,
+            interrupt_retry_cap,
+            converge,
+            federation,
+            compose,
+            trust_key_dir,
+        } = self;
+        f.debug_struct("Config")
+            .field("socket_path", socket_path)
+            .field("state_dir", state_dir)
+            .field("cache_dir", cache_dir)
+            .field("max_parallel_builds", max_parallel_builds)
+            .field("auth_verify_key_hex", auth_verify_key_hex)
+            .field("worker_mode", worker_mode)
+            .field("worker_run_pipeline", worker_run_pipeline)
+            .field("registries", registries)
+            .field("stage_repos", stage_repos)
+            .field("scratch_buildroot_repo", scratch_buildroot_repo)
+            .field("attestation_key_seed_hex", &redacted(attestation_key_seed_hex))
+            .field("scratch_repo_root", scratch_repo_root)
+            .field("license_reference_dir", license_reference_dir)
+            .field("seccomp_deny_action", seccomp_deny_action)
+            .field("gc", gc)
+            .field("interrupt_retry_cap", interrupt_retry_cap)
+            .field("converge", converge)
+            .field("federation", federation)
+            .field("compose", compose)
+            .field("trust_key_dir", trust_key_dir)
+            .finish()
+    }
 }
 
 /// Where `repo`'s signing seed lives under a gated trust key directory.
@@ -1153,7 +1202,7 @@ fn is_mirror(p: &PayloadSync) -> bool {
     *p == PayloadSync::Mirror
 }
 
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StageRepoConfig {
     pub name: String,
     pub root: PathBuf,
@@ -1269,6 +1318,53 @@ pub struct StageRepoConfig {
     /// docs/design/topology-store.md.
     #[serde(default, skip_serializing_if = "is_false")]
     pub scratch_floor: bool,
+}
+
+impl std::fmt::Debug for StageRepoConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            name,
+            root,
+            url,
+            payloads,
+            trust_root_path,
+            retention_days,
+            kind,
+            signing_key_seed_hex,
+            realizes,
+            primary,
+            buildroot_repo,
+            stream,
+            watch_upstream,
+            watch_cve,
+            watch_bump,
+            watch_malware,
+            scratch_floor,
+        } = self;
+        f.debug_struct("StageRepoConfig")
+            .field("name", name)
+            .field("root", root)
+            .field("url", url)
+            .field("payloads", payloads)
+            .field("trust_root_path", trust_root_path)
+            .field("retention_days", retention_days)
+            .field("kind", kind)
+            .field("signing_key_seed_hex", &redacted(signing_key_seed_hex))
+            .field("realizes", realizes)
+            .field("primary", primary)
+            .field("buildroot_repo", buildroot_repo)
+            .field("stream", stream)
+            .field("watch_upstream", watch_upstream)
+            .field("watch_cve", watch_cve)
+            .field("watch_bump", watch_bump)
+            .field("watch_malware", watch_malware)
+            .field("scratch_floor", scratch_floor)
+            .finish()
+    }
+}
+
+fn redacted(seed: &Option<String>) -> Option<&'static str> {
+    seed.as_ref().map(|_| "<redacted>")
 }
 
 /// Hand-written rather than derived so `..Default::default()` means what a
@@ -1854,6 +1950,18 @@ mod tests {
         repos[1].buildroot_repo = Some("Base".into());
         assert_eq!(floor_chain_names(&repos, "stage-dev"), vec!["Common", "Base"]);
         assert!(floor_chain_names(&repos, "Base").is_empty(), "a floorless repo has no chain");
+    }
+
+    #[test]
+    fn debug_redacts_signing_and_attestation_seeds() {
+        let mut c = layered_config();
+        c.attestation_key_seed_hex = Some("aa11".repeat(16));
+        c.stage_repos[0].signing_key_seed_hex = Some("bb22".repeat(16));
+        let topo = Topology { registries: c.registries.clone(), stage_repos: c.stage_repos.clone() };
+        for out in [format!("{c:?}"), format!("{topo:?}")] {
+            assert!(!out.contains("aa11aa11") && !out.contains("bb22bb22"), "{out}");
+            assert!(out.contains("<redacted>") && out.contains("Base"), "{out}");
+        }
     }
 
     #[test]
