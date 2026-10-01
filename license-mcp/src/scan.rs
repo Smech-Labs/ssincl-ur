@@ -205,6 +205,26 @@ impl ScanStats {
             + self.askalono_custom
             + self.askalono_contained
     }
+
+    /// Tally one file's verdict: the one place a source maps to its
+    /// counter.
+    fn count(&mut self, source: DetectionSource) {
+        let counter = match source {
+            DetectionSource::SpdxTag => &mut self.spdx_tag,
+            DetectionSource::SpdxTagConflict => &mut self.spdx_tag_conflict,
+            DetectionSource::GnuNotice => &mut self.gnu_notice,
+            DetectionSource::StandardNotice => &mut self.standard_notice,
+            DetectionSource::AskalonoHeader => &mut self.askalono_header,
+            DetectionSource::Manifest => &mut self.manifest,
+            DetectionSource::AskalonoBuiltin => &mut self.askalono_builtin,
+            DetectionSource::AskalonoCustom => &mut self.askalono_custom,
+            DetectionSource::AskalonoContained => &mut self.askalono_contained,
+            DetectionSource::LowConfidence => &mut self.low_confidence,
+            DetectionSource::NoMatch => &mut self.unknowns,
+            DetectionSource::Excluded => &mut self.excluded,
+        };
+        *counter += 1;
+    }
 }
 
 /// Output of [`scan_submissions`]: per-file verdicts, the
@@ -269,21 +289,12 @@ pub fn decode_submissions(
 /// sum the stats counters. Used by the HTTP scan-session surface,
 /// which scans chunk-by-chunk and aggregates once at finish.
 pub fn merge_reports(into: &mut ScanReport, chunk: ScanReport) {
+    into.stats.submitted += chunk.per_file.len();
+    for pf in &chunk.per_file {
+        into.stats.count(pf.source);
+    }
     into.per_file.extend(chunk.per_file);
     into.unknowns.extend(chunk.unknowns);
-    into.stats.submitted += chunk.stats.submitted;
-    into.stats.spdx_tag += chunk.stats.spdx_tag;
-    into.stats.spdx_tag_conflict += chunk.stats.spdx_tag_conflict;
-    into.stats.gnu_notice += chunk.stats.gnu_notice;
-    into.stats.standard_notice += chunk.stats.standard_notice;
-    into.stats.askalono_header += chunk.stats.askalono_header;
-    into.stats.manifest += chunk.stats.manifest;
-    into.stats.askalono_builtin += chunk.stats.askalono_builtin;
-    into.stats.askalono_custom += chunk.stats.askalono_custom;
-    into.stats.askalono_contained += chunk.stats.askalono_contained;
-    into.stats.low_confidence += chunk.stats.low_confidence;
-    into.stats.unknowns += chunk.stats.unknowns;
-    into.stats.excluded += chunk.stats.excluded;
 }
 
 /// Worker-thread cap for the per-chunk scan. The per-file ladder is
@@ -366,20 +377,7 @@ pub fn scan_submissions(
         ..ScanStats::default()
     };
     for (entry, maybe_unknown) in results {
-        match entry.source {
-            DetectionSource::SpdxTag => stats.spdx_tag += 1,
-            DetectionSource::SpdxTagConflict => stats.spdx_tag_conflict += 1,
-            DetectionSource::GnuNotice => stats.gnu_notice += 1,
-            DetectionSource::StandardNotice => stats.standard_notice += 1,
-            DetectionSource::AskalonoHeader => stats.askalono_header += 1,
-            DetectionSource::Manifest => stats.manifest += 1,
-            DetectionSource::AskalonoBuiltin => stats.askalono_builtin += 1,
-            DetectionSource::AskalonoCustom => stats.askalono_custom += 1,
-            DetectionSource::AskalonoContained => stats.askalono_contained += 1,
-            DetectionSource::LowConfidence => stats.low_confidence += 1,
-            DetectionSource::NoMatch => stats.unknowns += 1,
-            DetectionSource::Excluded => stats.excluded += 1,
-        }
+        stats.count(entry.source);
         per_file.push(entry);
         if let Some(u) = maybe_unknown {
             unknowns.push(u);
@@ -1681,80 +1679,58 @@ PROGRAM=libtool\n";
 and/or modify it under the terms of the GNU General Public License as published by the \
 Free Software Foundation, either version 3 of the License, or (at your option) any later version.";
 
-    // merge_reports must SUM every stats field. Distinct per-field values
-    // make a `+= -> *=` mutation land on a wrong product and a `+= -> -=`
-    // underflow-panic (usize), so each field assertion pins one mutant.
-    #[test]
-    fn merge_reports_sums_every_field() {
-        let pf = PerFile {
+    const EVERY_SOURCE: [DetectionSource; 12] = [
+        DetectionSource::SpdxTag,
+        DetectionSource::SpdxTagConflict,
+        DetectionSource::GnuNotice,
+        DetectionSource::AskalonoHeader,
+        DetectionSource::StandardNotice,
+        DetectionSource::Manifest,
+        DetectionSource::AskalonoBuiltin,
+        DetectionSource::AskalonoCustom,
+        DetectionSource::AskalonoContained,
+        DetectionSource::LowConfidence,
+        DetectionSource::NoMatch,
+        DetectionSource::Excluded,
+    ];
+
+    fn row(source: DetectionSource) -> PerFile {
+        PerFile {
             label: "x".into(),
-            source: DetectionSource::NoMatch,
+            source,
             spdx: vec![],
             score: None,
             low_confidence: None,
             template_name: None,
-        };
-        let u = Unknown {
-            id: "id".into(),
-            label: "x".into(),
-            snippet: "s".into(),
-            suggested_spdx: None,
-            suggested_score: None,
-        };
-        let mut into = ScanReport {
-            per_file: vec![],
+        }
+    }
+
+    fn report_of(sources: &[DetectionSource]) -> ScanReport {
+        let mut r = ScanReport { per_file: vec![], unknowns: vec![], stats: ScanStats::default() };
+        merge_reports(&mut r, ScanReport {
+            per_file: sources.iter().map(|s| row(*s)).collect(),
             unknowns: vec![],
-            stats: ScanStats {
-                submitted: 1,
-                spdx_tag: 2,
-                spdx_tag_conflict: 3,
-                gnu_notice: 4,
-                standard_notice: 11,
-                askalono_header: 13,
-                manifest: 12,
-                askalono_builtin: 5,
-                askalono_custom: 6,
-                askalono_contained: 7,
-                low_confidence: 8,
-                unknowns: 9,
-                excluded: 10,
-            },
-        };
-        let chunk = ScanReport {
-            per_file: vec![pf],
-            unknowns: vec![u],
-            stats: ScanStats {
-                submitted: 100,
-                spdx_tag: 200,
-                spdx_tag_conflict: 300,
-                gnu_notice: 400,
-                standard_notice: 1100,
-                askalono_header: 1300,
-                manifest: 1200,
-                askalono_builtin: 500,
-                askalono_custom: 600,
-                askalono_contained: 700,
-                low_confidence: 800,
-                unknowns: 900,
-                excluded: 1000,
-            },
-        };
-        merge_reports(&mut into, chunk);
-        assert_eq!(into.per_file.len(), 1);
-        assert_eq!(into.unknowns.len(), 1);
-        assert_eq!(into.stats.submitted, 101);
-        assert_eq!(into.stats.spdx_tag, 202);
-        assert_eq!(into.stats.spdx_tag_conflict, 303);
-        assert_eq!(into.stats.gnu_notice, 404);
-        assert_eq!(into.stats.standard_notice, 1111);
-        assert_eq!(into.stats.askalono_header, 1313);
-        assert_eq!(into.stats.manifest, 1212);
-        assert_eq!(into.stats.askalono_builtin, 505);
-        assert_eq!(into.stats.askalono_custom, 606);
-        assert_eq!(into.stats.askalono_contained, 707);
-        assert_eq!(into.stats.low_confidence, 808);
-        assert_eq!(into.stats.unknowns, 909);
-        assert_eq!(into.stats.excluded, 1010);
+            stats: ScanStats::default(),
+        });
+        r
+    }
+
+    #[test]
+    fn merged_stats_count_every_source_of_the_merged_rows() {
+        let mut into = report_of(&EVERY_SOURCE);
+        let twice: Vec<DetectionSource> = EVERY_SOURCE.iter().flat_map(|s| [*s, *s]).collect();
+        merge_reports(&mut into, report_of(&twice));
+        let s = &into.stats;
+        assert_eq!(s.submitted, 36);
+        assert_eq!(into.per_file.len(), 36);
+        for field in [
+            s.spdx_tag, s.spdx_tag_conflict, s.gnu_notice, s.askalono_header, s.standard_notice,
+            s.manifest, s.askalono_builtin, s.askalono_custom, s.askalono_contained,
+            s.low_confidence, s.unknowns, s.excluded,
+        ] {
+            assert_eq!(field, 3);
+        }
+        assert_eq!(s.matched(), 27);
     }
 
     // scan_submissions tallies one GnuNotice per detected notice. `+= ->
