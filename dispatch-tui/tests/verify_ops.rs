@@ -378,3 +378,46 @@ fn a_missing_topology_is_an_error_not_an_empty_clean_report() {
     let err = verify::run(&layout, &Options::quick(), &mut |_| {});
     assert!(err.is_err(), "a clean bill of health with no topology read");
 }
+
+#[test]
+fn an_unreadable_intermediate_root_is_a_finding_not_the_end_of_the_chain() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    repo.roll(Vec::new());
+    std::fs::create_dir(repo.root.join("metadata/2.root.json")).unwrap();
+
+    let report = repo.verify(Options::quick());
+    let d = details(&report);
+    assert!(d.iter().any(|x| x.contains("2.root.json|root is unreadable")), "{d:?}");
+    assert!(!report.clean());
+}
+
+#[test]
+fn a_hole_in_the_root_chain_is_a_finding() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    repo.roll(Vec::new());
+    std::fs::copy(
+        repo.root.join("metadata/1.root.json"),
+        repo.root.join("metadata/3.root.json"),
+    )
+    .unwrap();
+
+    let report = repo.verify(Options::quick());
+    let d = details(&report);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].contains("2.root.json|missing while 3.root.json exists"), "{d:?}");
+}
+
+#[test]
+fn an_unreadable_anchor_is_a_finding() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    repo.roll(Vec::new());
+    std::fs::create_dir_all(repo.layout().pkg_trust_root("Base")).unwrap();
+
+    let report = repo.verify(Options::quick());
+    let d = details(&report);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].contains("trust anchor is unreadable"), "{d:?}");
+}

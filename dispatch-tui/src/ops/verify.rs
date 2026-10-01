@@ -399,11 +399,23 @@ fn verify_root_chain(
     counts: &mut Counts,
 ) -> Option<pkg_tuf::Root> {
     let mut trusted: Option<pkg_tuf::Root> = None;
+    let mut last = 0u64;
     for n in 1u64.. {
         let path = meta.join(format!("{n}.root.json"));
-        let Ok(bytes) = std::fs::read(&path) else {
-            break;
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => {
+                findings.push(Finding {
+                    repo: repo.to_string(),
+                    stage: Stage::Anchor,
+                    subject: format!("{n}.root.json"),
+                    detail: format!("root is unreadable: {e}"),
+                });
+                return None;
+            }
         };
+        last = n;
         match pkg_tuf::verify_root(&bytes, trusted.as_ref()) {
             // verify_root checks succession only from hop 2 on.
             Ok(r) if r.version != n => {
@@ -429,6 +441,30 @@ fn verify_root_chain(
                 return None;
             }
         }
+    }
+    let beyond = std::fs::read_dir(meta)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()?
+                .strip_suffix(".root.json")?
+                .parse::<u64>()
+                .ok()
+        })
+        .filter(|&v| v > last)
+        .max();
+    if let Some(v) = beyond {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage: Stage::Anchor,
+            subject: format!("{}.root.json", last + 1),
+            detail: format!(
+                "missing while {v}.root.json exists: the root chain has a hole, so \
+                 everything here was checked against version {last} at most"
+            ),
+        });
     }
     if trusted.is_none() {
         findings.push(Finding {
@@ -462,8 +498,17 @@ fn check_anchor(
     let Some(anchor) = anchor.filter(|p| p.exists()) else {
         return;
     };
-    let Ok(bytes) = std::fs::read(&anchor) else {
-        return;
+    let bytes = match std::fs::read(&anchor) {
+        Ok(b) => b,
+        Err(e) => {
+            findings.push(Finding {
+                repo: repo.name.clone(),
+                stage: Stage::Anchor,
+                subject: anchor.display().to_string(),
+                detail: format!("the installed trust anchor is unreadable: {e}"),
+            });
+            return;
+        }
     };
     let Ok(pinned) = pkg_tuf::verify_root(&bytes, None) else {
         findings.push(Finding {
