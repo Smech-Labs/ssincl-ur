@@ -64,13 +64,13 @@ pub fn resolve_registry_for_proposal(
 ) -> Result<(PathBuf, String), Error> {
     let proposal = journal
         .get_proposal(proposal_id)?
-        .ok_or(Error::NotImplemented("promote: proposal not found"))?;
+        .ok_or(Error::JournalInconsistent("promote: proposal not found"))?;
     let target = journal
         .get_target(&proposal.target_id)?
-        .ok_or(Error::NotImplemented("promote: proposal target row missing"))?;
+        .ok_or(Error::JournalInconsistent("promote: proposal target row missing"))?;
     let closure = journal
         .get_closure(&target.closure_id)?
-        .ok_or(Error::NotImplemented("promote: target closure row missing"))?;
+        .ok_or(Error::JournalInconsistent("promote: target closure row missing"))?;
     resolve_registry_for_closure(set, &closure)
 }
 
@@ -439,7 +439,7 @@ pub fn check_promotion_gates(
 ) -> Result<Target, Error> {
     let proposal = journal
         .get_proposal(proposal_id)?
-        .ok_or(Error::NotImplemented("promote: proposal not found"))?;
+        .ok_or(Error::JournalInconsistent("promote: proposal not found"))?;
     if !matches!(proposal.state, ProposalState::Pending) {
         return Err(Error::ConfigInvalid {
             field: "proposal.state",
@@ -451,10 +451,10 @@ pub fn check_promotion_gates(
     }
     let target = journal
         .get_target(&proposal.target_id)?
-        .ok_or(Error::NotImplemented("promote: proposal target row missing"))?;
+        .ok_or(Error::JournalInconsistent("promote: proposal target row missing"))?;
     let attempt = journal
         .get_attempt(&proposal.winning_attempt_id)?
-        .ok_or(Error::NotImplemented("promote: winning attempt row missing"))?;
+        .ok_or(Error::JournalInconsistent("promote: winning attempt row missing"))?;
 
     if !canonical_root.is_dir() {
         return Err(Error::ConfigInvalid {
@@ -1246,7 +1246,7 @@ fn flushed(
         .members
         .iter()
         .find(|m| m.name == target.name)
-        .ok_or(Error::NotImplemented("flush: accepted target missing from its own write"))?;
+        .ok_or(Error::JournalInconsistent("flush: accepted target missing from its own write"))?;
     let also = written
         .members
         .iter()

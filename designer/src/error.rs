@@ -31,6 +31,9 @@ pub enum Error {
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
 
+    #[error("journal inconsistent: {0}")]
+    JournalInconsistent(&'static str),
+
     #[error("rust-lock planner: {0}")]
     RustLock(String),
 

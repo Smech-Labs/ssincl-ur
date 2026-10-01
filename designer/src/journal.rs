@@ -267,7 +267,7 @@ impl Journal {
         transition_closure(&tx, name, next, allowed_from, note, &now)?;
         tx.commit()?;
         self.closure_by_name(name)?.ok_or_else(|| {
-            Error::NotImplemented("closure disappeared between update and read")
+            Error::JournalInconsistent("closure disappeared between update and read")
         })
     }
 
@@ -320,7 +320,7 @@ impl Journal {
         )?;
         tx.commit()?;
         self.closure_by_name(name)?.ok_or_else(|| {
-            Error::NotImplemented("closure disappeared between update and read")
+            Error::JournalInconsistent("closure disappeared between update and read")
         })
     }
 
@@ -342,7 +342,7 @@ impl Journal {
             });
         }
         self.closure_by_name(name)?
-            .ok_or(Error::NotImplemented("closure disappeared between update and read"))
+            .ok_or(Error::JournalInconsistent("closure disappeared between update and read"))
     }
 
     /// Resurrect a closure that fresh work is being filed into. Clears
@@ -373,7 +373,7 @@ impl Journal {
             });
         }
         self.closure_by_name(name)?
-            .ok_or(Error::NotImplemented("closure disappeared between update and read"))
+            .ok_or(Error::JournalInconsistent("closure disappeared between update and read"))
     }
 
     /// Every target in a closure, regardless of state, in topo order.
@@ -479,7 +479,7 @@ impl Journal {
         )?;
         tx.commit()?;
         self.get_target(id)?.ok_or_else(|| {
-            Error::NotImplemented("target disappeared between update and read")
+            Error::JournalInconsistent("target disappeared between update and read")
         })
     }
 
@@ -550,7 +550,7 @@ impl Journal {
         )?;
         tx.commit()?;
         self.get_target(id)?.ok_or_else(|| {
-            Error::NotImplemented("target disappeared between update and read")
+            Error::JournalInconsistent("target disappeared between update and read")
         })
     }
 
@@ -593,7 +593,7 @@ impl Journal {
         let new_id = Self::revert_acceptance_in(&tx, id, &now_rfc3339(), reverted_by, note)?;
         tx.commit()?;
         let target = self.get_target(id)?.ok_or_else(|| {
-            Error::NotImplemented("target disappeared between update and read")
+            Error::JournalInconsistent("target disappeared between update and read")
         })?;
         Ok((target, new_id))
     }
@@ -627,7 +627,7 @@ impl Journal {
             .zip(refiled)
             .map(|(id, proposal)| {
                 let target = self.get_target(id)?.ok_or_else(|| {
-                    Error::NotImplemented("target disappeared between update and read")
+                    Error::JournalInconsistent("target disappeared between update and read")
                 })?;
                 Ok((target, proposal))
             })
@@ -798,7 +798,7 @@ impl Journal {
             ],
         )?;
         if updated == 0 {
-            return Err(Error::NotImplemented(
+            return Err(Error::JournalInconsistent(
                 "target not found in set_target_attribution",
             ));
         }
@@ -895,7 +895,7 @@ impl Journal {
         )?;
         tx.commit()?;
         self.get_target(id)?
-            .ok_or_else(|| Error::NotImplemented("target disappeared between update and read"))
+            .ok_or_else(|| Error::JournalInconsistent("target disappeared between update and read"))
     }
 
     pub fn list_targets_by_state(
@@ -990,10 +990,10 @@ impl Journal {
             params![plan_id, &now, id],
         )?;
         if updated == 0 {
-            return Err(Error::NotImplemented("target not found in set_target_plan_id"));
+            return Err(Error::JournalInconsistent("target not found in set_target_plan_id"));
         }
         self.get_target(id)?
-            .ok_or_else(|| Error::NotImplemented("target disappeared between update and read"))
+            .ok_or_else(|| Error::JournalInconsistent("target disappeared between update and read"))
     }
 
     pub fn set_target_recipe_path(
@@ -1007,10 +1007,10 @@ impl Journal {
             params![recipe_path, &now, id],
         )?;
         if updated == 0 {
-            return Err(Error::NotImplemented("target not found in set_target_recipe_path"));
+            return Err(Error::JournalInconsistent("target not found in set_target_recipe_path"));
         }
         self.get_target(id)?.ok_or_else(|| {
-            Error::NotImplemented("target disappeared between update and read")
+            Error::JournalInconsistent("target disappeared between update and read")
         })
     }
 
@@ -1180,14 +1180,14 @@ impl Journal {
             params![next.as_str(), &now, id],
         )?;
         if updated == 0 {
-            return Err(Error::NotImplemented("target not found in advance_target_state"));
+            return Err(Error::JournalInconsistent("target not found in advance_target_state"));
         }
         if matches!(next, TargetState::Proposed) {
             self.auto_resolve_waiters_for(&tx, id)?;
         }
         tx.commit()?;
         self.get_target(id)?.ok_or_else(|| {
-            Error::NotImplemented("target disappeared between update and read")
+            Error::JournalInconsistent("target disappeared between update and read")
         })
     }
 
@@ -1945,7 +1945,7 @@ impl Journal {
             });
         }
         let proposal = self.get_proposal(id)?.ok_or_else(|| {
-            Error::NotImplemented("proposal disappeared between update and read")
+            Error::JournalInconsistent("proposal disappeared between update and read")
         })?;
         if matches!(state, ProposalState::Rejected) {
             tx.execute(
@@ -1986,7 +1986,7 @@ impl Journal {
         }
         let target_id = self
             .get_proposal(proposal_id)?
-            .ok_or(Error::NotImplemented(
+            .ok_or(Error::JournalInconsistent(
                 "proposal disappeared between update and read",
             ))?
             .target_id;
@@ -1995,12 +1995,12 @@ impl Journal {
             params![TargetState::Accepted.as_str(), &now, &target_id],
         )?;
         if advanced == 0 {
-            return Err(Error::NotImplemented(
+            return Err(Error::JournalInconsistent(
                 "target not found in accept_proposal_advancing_target",
             ));
         }
         tx.commit()?;
-        self.get_target(&target_id)?.ok_or(Error::NotImplemented(
+        self.get_target(&target_id)?.ok_or(Error::JournalInconsistent(
             "target disappeared between update and read",
         ))
     }
@@ -2341,7 +2341,7 @@ impl Journal {
             });
         }
         let block = self.get_block(id)?.ok_or_else(|| {
-            Error::NotImplemented("block disappeared between update and read")
+            Error::JournalInconsistent("block disappeared between update and read")
         })?;
         if let Some(tid) = &block.target_id {
             tx.execute(
@@ -5193,7 +5193,8 @@ mod tests {
         let err = j
             .set_target_attribution(&TargetId::new(), &Attribution::of(Origin::Converger))
             .unwrap_err();
-        assert!(matches!(err, Error::NotImplemented(_)), "got {err:?}");
+        assert!(matches!(err, Error::JournalInconsistent(_)), "got {err:?}");
+        assert!(!err.to_string().contains("not implemented"), "{err}");
     }
 
     // ---- timestamps ----
