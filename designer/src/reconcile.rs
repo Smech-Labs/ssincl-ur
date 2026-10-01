@@ -675,6 +675,28 @@ mod tests {
     }
 
     #[test]
+    fn reconcile_and_log_counts_auto_abandons_and_swallows_failures() {
+        let tmp = tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        assert_eq!(reconcile_and_log(&j, &RegistrySet::default(), "test"), 0);
+
+        let c = seed_closure(&j, "stage1");
+        let canon = tmp.path().join("canonical");
+        write_recipe(&canon.join("recipes").join("bzip2"), "bzip2", "1.0", 1);
+        let gone = tmp.path().join("cand").join("bzip2");
+        seed_target_at(&j, &c, "bzip2", TargetState::Proposed, gone.to_str().unwrap());
+        write_registry(&canon, &["bzip2"]);
+        let set = RegistrySet::single("dev", &canon);
+        assert_eq!(reconcile_and_log(&j, &set, "test"), 1);
+        assert_eq!(reconcile_and_log(&j, &set, "test"), 0, "already abandoned");
+
+        let broken = tmp.path().join("broken");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("registry.toml"), "[[recipe\n").unwrap();
+        assert_eq!(reconcile_and_log(&j, &RegistrySet::single("dev", &broken), "test"), 0);
+    }
+
+    #[test]
     fn reaped_candidate_proposed_target_is_auto_abandoned() {
         // The candidate dir was reaped (closure GC) while the target
         // stayed Proposed. It can never advance, so reconcile self-heals
