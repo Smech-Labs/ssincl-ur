@@ -1,12 +1,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use autobuilder_patch::{Error, PatchEntry, PatchSeries, PatchStage, apply_stage, parse_series};
+use autobuilder_patch::{Error, PatchEntry, PatchSeries, PatchStage, apply_stage};
 
-fn write_series(dir: &Path, body: &str) -> PathBuf {
-    let p = dir.join("series.toml");
-    fs::write(&p, body).unwrap();
-    p
+fn series_of(dir: &Path, entries: &[(&str, PatchStage, u32)]) -> PatchSeries {
+    PatchSeries {
+        patches: entries
+            .iter()
+            .map(|&(file, stage, strip)| PatchEntry {
+                file: dir.join(file),
+                stage,
+                strip,
+            })
+            .collect(),
+    }
 }
 
 fn write(path: PathBuf, body: &str) -> PathBuf {
@@ -28,14 +35,7 @@ fn applies_a_single_build_patch() {
          -Hello, World!\n\
          +Hello, ur!\n",
     );
-    let series = write_series(
-        dir.path(),
-        r#"
-[[patch]]
-file = "0001.patch"
-"#,
-    );
-    let parsed = parse_series(&series).unwrap();
+    let parsed = series_of(dir.path(), &[("0001.patch", PatchStage::Build, 1)]);
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
     assert_eq!(
         fs::read_to_string(source.join("hello.txt")).unwrap(),
@@ -58,19 +58,13 @@ fn only_patches_in_matching_stage_apply() {
         dir.path().join("b.patch"),
         "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-B\n+BB\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "a.patch"
-stage = "pre-probe"
-
-[[patch]]
-file = "b.patch"
-stage = "build"
-"#,
+        &[
+            ("a.patch", PatchStage::PreProbe, 1),
+            ("b.patch", PatchStage::Build, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
     assert_eq!(fs::read_to_string(source.join("a.txt")).unwrap(), "A\n");
     assert_eq!(fs::read_to_string(source.join("b.txt")).unwrap(), "BB\n");
@@ -91,19 +85,13 @@ fn pre_probe_and_post_build_stages_each_isolate() {
         dir.path().join("q.patch"),
         "--- a/q.txt\n+++ b/q.txt\n@@ -1 +1 @@\n-Q\n+QQ\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "p.patch"
-stage = "pre-probe"
-
-[[patch]]
-file = "q.patch"
-stage = "post-build"
-"#,
+        &[
+            ("p.patch", PatchStage::PreProbe, 1),
+            ("q.patch", PatchStage::PostBuild, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
 
     apply_stage(&parsed, PatchStage::PreProbe, &source).unwrap();
     assert_eq!(fs::read_to_string(source.join("p.txt")).unwrap(), "PP\n");
@@ -136,17 +124,13 @@ fn failing_patch_rolls_back_previously_applied() {
          -this won't match\n\
          +nope\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "0001.patch"
-
-[[patch]]
-file = "0002.patch"
-"#,
+        &[
+            ("0001.patch", PatchStage::Build, 1),
+            ("0002.patch", PatchStage::Build, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
     let err = apply_stage(&parsed, PatchStage::Build, &source).unwrap_err();
     match &err {
         Error::PatchFailed { file, .. } => {
@@ -185,17 +169,13 @@ fn series_order_preserved_within_stage() {
          -Hello, ur!\n\
          +Hello, ur 2!\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "0001.patch"
-
-[[patch]]
-file = "0002.patch"
-"#,
+        &[
+            ("0001.patch", PatchStage::Build, 1),
+            ("0002.patch", PatchStage::Build, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
     assert_eq!(
         fs::read_to_string(source.join("hello.txt")).unwrap(),
@@ -208,8 +188,7 @@ fn empty_stage_is_no_op() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("src");
     fs::create_dir(&source).unwrap();
-    let series = write_series(dir.path(), "patch = []");
-    let parsed = parse_series(&series).unwrap();
+    let parsed = series_of(dir.path(), &[]);
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
     apply_stage(&parsed, PatchStage::PreProbe, &source).unwrap();
     apply_stage(&parsed, PatchStage::PostBuild, &source).unwrap();
@@ -229,15 +208,7 @@ fn strip_argument_respected() {
          -Hello\n\
          +World\n",
     );
-    let series = write_series(
-        dir.path(),
-        r#"
-[[patch]]
-file = "p.patch"
-strip = 2
-"#,
-    );
-    let parsed = parse_series(&series).unwrap();
+    let parsed = series_of(dir.path(), &[("p.patch", PatchStage::Build, 2)]);
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
     assert_eq!(fs::read_to_string(source.join("hello.txt")).unwrap(), "World\n");
 }
@@ -247,22 +218,14 @@ fn missing_patch_file_surfaces_failure() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("src");
     fs::create_dir(&source).unwrap();
-    let series = write_series(
-        dir.path(),
-        r#"
-[[patch]]
-file = "missing.patch"
-"#,
-    );
-    let parsed = parse_series(&series).unwrap();
+    let parsed = series_of(dir.path(), &[("missing.patch", PatchStage::Build, 1)]);
     let err = apply_stage(&parsed, PatchStage::Build, &source).unwrap_err();
     assert!(matches!(err, Error::PatchFailed { .. }));
 }
 
 
-fn assert_failed_and_pristine(source: &Path, parsed_series: &Path, files: &[(&str, &str)]) {
-    let parsed = parse_series(parsed_series).unwrap();
-    let err = apply_stage(&parsed, PatchStage::Build, source).unwrap_err();
+fn assert_failed_and_pristine(source: &Path, series: &PatchSeries, files: &[(&str, &str)]) {
+    let err = apply_stage(series, PatchStage::Build, source).unwrap_err();
     assert!(matches!(err, Error::PatchFailed { .. }), "got {err:?}");
     for (name, body) in files {
         assert_eq!(fs::read_to_string(source.join(name)).unwrap(), *body, "{name}");
@@ -281,7 +244,7 @@ fn multi_file_patch_failing_on_second_file_leaves_tree_pristine() {
         "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+A\n\
          --- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-nomatch\n+B\n",
     );
-    let series = write_series(dir.path(), "[[patch]]\nfile = \"0001.patch\"\n");
+    let series = series_of(dir.path(), &[("0001.patch", PatchStage::Build, 1)]);
     assert_failed_and_pristine(&source, &series, &[("a.txt", "a\n"), ("b.txt", "b\n")]);
 }
 
@@ -298,7 +261,7 @@ fn multi_hunk_patch_failing_on_later_hunk_leaves_tree_pristine() {
          @@ -1,3 +1,3 @@\n-line1\n+LINE1\n line2\n line3\n\
          @@ -18,3 +18,3 @@\n line18\n-nomatch\n+LINE19\n line20\n",
     );
-    let series = write_series(dir.path(), "[[patch]]\nfile = \"0001.patch\"\n");
+    let series = series_of(dir.path(), &[("0001.patch", PatchStage::Build, 1)]);
     assert_failed_and_pristine(&source, &series, &[("f.txt", &body)]);
 }
 
@@ -319,9 +282,12 @@ fn failure_after_applied_patch_restores_both() {
         "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-b\n+B\n\
          --- a/c.txt\n+++ b/c.txt\n@@ -1 +1 @@\n-nomatch\n+C\n",
     );
-    let series = write_series(
+    let series = series_of(
         dir.path(),
-        "[[patch]]\nfile = \"0001.patch\"\n\n[[patch]]\nfile = \"0002.patch\"\n",
+        &[
+            ("0001.patch", PatchStage::Build, 1),
+            ("0002.patch", PatchStage::Build, 1),
+        ],
     );
     assert_failed_and_pristine(
         &source,
@@ -458,10 +424,14 @@ fn cumulative_patches_roll_back_newest_first() {
         dir.path().join("0004.patch"),
         "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-nomatch\n+v4\n",
     );
-    let series = write_series(
+    let series = series_of(
         dir.path(),
-        "[[patch]]\nfile = \"0001.patch\"\n\n[[patch]]\nfile = \"0002.patch\"\n\n\
-         [[patch]]\nfile = \"0003.patch\"\n\n[[patch]]\nfile = \"0004.patch\"\n",
+        &[
+            ("0001.patch", PatchStage::Build, 1),
+            ("0002.patch", PatchStage::Build, 1),
+            ("0003.patch", PatchStage::Build, 1),
+            ("0004.patch", PatchStage::Build, 1),
+        ],
     );
     assert_failed_and_pristine(&source, &series, &[("f.txt", "v0\n")]);
 }

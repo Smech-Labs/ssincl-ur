@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-use autobuilder_patch::{Error, PatchStage, apply_stage, parse_series};
+use autobuilder_patch::{Error, PatchEntry, PatchSeries, PatchStage, apply_stage};
 
 fn real_patch_path() -> String {
     let out = Command::new("/usr/bin/env")
@@ -52,19 +52,16 @@ fn rollback_failure_surfaces_as_rollback_incomplete() {
          +nope2\n",
     )
     .unwrap();
-    let series_path = dir.path().join("series.toml");
-    fs::write(
-        &series_path,
-        r#"
-[[patch]]
-file = "0001.patch"
-
-[[patch]]
-file = "0002.patch"
-"#,
-    )
-    .unwrap();
-    let parsed = parse_series(&series_path).unwrap();
+    let parsed = PatchSeries {
+        patches: ["0001.patch", "0002.patch"]
+            .into_iter()
+            .map(|f| PatchEntry {
+                file: dir.path().join(f),
+                stage: PatchStage::Build,
+                strip: 1,
+            })
+            .collect(),
+    };
 
     // Shim `patch`: forwards every invocation to the real patch unless the
     // argv contains "--reverse", in which case it exits 1 with a marker on

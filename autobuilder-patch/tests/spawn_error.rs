@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use autobuilder_patch::{Error, PatchStage, apply_stage, parse_series};
+use autobuilder_patch::{Error, PatchEntry, PatchSeries, PatchStage, apply_stage};
 
 #[test]
 fn spawn_error_when_patch_tool_missing() {
@@ -17,16 +17,13 @@ fn spawn_error_when_patch_tool_missing() {
         "--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-Hello\n+World\n",
     )
     .unwrap();
-    let series = dir.path().join("series.toml");
-    fs::write(
-        &series,
-        r#"
-[[patch]]
-file = "p.patch"
-"#,
-    )
-    .unwrap();
-    let parsed = parse_series(&series).unwrap();
+    let parsed = PatchSeries {
+        patches: vec![PatchEntry {
+            file: dir.path().join("p.patch"),
+            stage: PatchStage::Build,
+            strip: 1,
+        }],
+    };
 
     let empty = tempfile::tempdir().unwrap();
     // SAFETY: only test in this binary; no other thread is reading PATH.

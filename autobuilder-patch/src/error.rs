@@ -9,13 +9,6 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    #[error("parse {}: {source}", path.display())]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
-
     #[error("spawn patch tool: {0}")]
     Spawn(#[source] std::io::Error),
 

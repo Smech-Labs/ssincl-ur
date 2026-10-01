@@ -1,20 +1,27 @@
 //! Real-world patch fixtures.
 //!
 //! Each test stands up a source tree representative of an upstream tarball
-//! layout, drops in a series file + patches modeled on patterns seen in
+//! layout, builds a patch series modeled on patterns seen in
 //! the wild (multi-hunk single-file, multi-file in one patch, new file via
 //! /dev/null, deletion via /dev/null, large context window with fuzz, and
 //! cross-stage staging), and runs apply_stage end to end.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use autobuilder_patch::{PatchStage, apply_stage, parse_series};
+use autobuilder_patch::{PatchEntry, PatchSeries, PatchStage, apply_stage};
 
-fn write_series(dir: &Path, body: &str) -> PathBuf {
-    let p = dir.join("series.toml");
-    fs::write(&p, body).unwrap();
-    p
+fn series_of(dir: &Path, entries: &[(&str, PatchStage, u32)]) -> PatchSeries {
+    PatchSeries {
+        patches: entries
+            .iter()
+            .map(|&(file, stage, strip)| PatchEntry {
+                file: dir.join(file),
+                stage,
+                strip,
+            })
+            .collect(),
+    }
 }
 
 fn write_patch(dir: &Path, name: &str, body: &str) {
@@ -75,14 +82,12 @@ fn zlib_style_multi_hunk_single_file() {
          +int j = 9;\n\
          \x20/* footer */\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "0001-CVE-2024-fake-bounds.patch"
-"#,
+        &[
+            ("0001-CVE-2024-fake-bounds.patch", PatchStage::Build, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
 
     let out = fs::read_to_string(source.join("inflate.c")).unwrap();
@@ -116,14 +121,12 @@ fn coreutils_style_multi_file_in_one_patch() {
          -int ls(void) { return 0; }\n\
          +int ls(void) { return EXIT_SUCCESS; }\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "0001-fix-return-codes.patch"
-"#,
+        &[
+            ("0001-fix-return-codes.patch", PatchStage::Build, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
 
     assert_eq!(
@@ -155,14 +158,12 @@ fn debian_style_new_file_via_dev_null() {
          +\n\
          +  * Initial upload.\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "0001-add-debian-changelog.patch"
-"#,
+        &[
+            ("0001-add-debian-changelog.patch", PatchStage::Build, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
 
     let created = fs::read_to_string(source.join("debian/changelog")).unwrap();
@@ -189,14 +190,12 @@ fn delete_file_via_dev_null_target() {
          @@ -1 +0,0 @@\n\
          -void obsolete(void) {}\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "0001-drop-obsolete.patch"
-"#,
+        &[
+            ("0001-drop-obsolete.patch", PatchStage::Build, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
 
     // GNU patch leaves an empty file behind by default; what matters is
@@ -248,14 +247,12 @@ fn patch_with_context_drift_is_tolerated() {
          +\treturn 42;\n\
          \x20}\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "0001-mount-bump-default.patch"
-"#,
+        &[
+            ("0001-mount-bump-default.patch", PatchStage::Build, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
 
     let out = fs::read_to_string(source.join("src/mount.c")).unwrap();
@@ -305,23 +302,14 @@ fn autotools_style_three_stage_workflow() {
          -\t@echo build\n\
          +\t@echo built quietly\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "0001-configure-bump.patch"
-stage = "pre-probe"
-
-[[patch]]
-file = "0002-fix-answer.patch"
-stage = "build"
-
-[[patch]]
-file = "0003-makefile-quiet.patch"
-stage = "post-build"
-"#,
+        &[
+            ("0001-configure-bump.patch", PatchStage::PreProbe, 1),
+            ("0002-fix-answer.patch", PatchStage::Build, 1),
+            ("0003-makefile-quiet.patch", PatchStage::PostBuild, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
 
     // Pre-probe stage first.
     apply_stage(&parsed, PatchStage::PreProbe, &source).unwrap();
@@ -391,18 +379,14 @@ fn kernel_style_cumulative_patches_then_failure() {
          -const int v = 99;\n\
          +const int v = 100;\n",
     );
-    let series = write_series(
+    let parsed = series_of(
         dir.path(),
-        r#"
-[[patch]]
-file = "0001.patch"
-[[patch]]
-file = "0002.patch"
-[[patch]]
-file = "0003-broken.patch"
-"#,
+        &[
+            ("0001.patch", PatchStage::Build, 1),
+            ("0002.patch", PatchStage::Build, 1),
+            ("0003-broken.patch", PatchStage::Build, 1),
+        ],
     );
-    let parsed = parse_series(&series).unwrap();
     let err = apply_stage(&parsed, PatchStage::Build, &source).unwrap_err();
     assert!(matches!(
         err,
