@@ -473,6 +473,20 @@ struct Side {
 }
 
 fn load_side(root: &Path, rel: &Path) -> Result<Option<Side>, Error> {
+    let mut prefix = root.to_path_buf();
+    let mut comps = rel.components().peekable();
+    while let Some(c) = comps.next() {
+        if comps.peek().is_none() {
+            break;
+        }
+        prefix.push(c);
+        match std::fs::symlink_metadata(&prefix) {
+            Ok(m) if m.file_type().is_symlink() => return Ok(None),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(read_err(&prefix, e)),
+        }
+    }
     let abs = root.join(rel);
     let md = match std::fs::symlink_metadata(&abs) {
         Ok(m) => m,
@@ -894,6 +908,35 @@ mod tests {
         );
         // A genuinely-absent path is None, not an error.
         assert!(load_side(d.path(), Path::new("absent")).unwrap().is_none());
+    }
+
+    #[test]
+    fn load_side_never_follows_an_intermediate_symlink() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), b"SECRET").unwrap();
+        let d = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.path().join("d")).unwrap();
+        assert!(load_side(d.path(), Path::new("d/secret.txt")).unwrap().is_none());
+        let link = load_side(d.path(), Path::new("d")).unwrap().expect("final symlink");
+        assert_eq!(link.bytes, outside.path().as_os_str().as_bytes());
+        std::fs::create_dir_all(d.path().join("real/sub")).unwrap();
+        std::fs::write(d.path().join("real/sub/f.txt"), b"ok\n").unwrap();
+        let side = load_side(d.path(), Path::new("real/sub/f.txt")).unwrap().unwrap();
+        assert_eq!(side.bytes, b"ok\n");
+    }
+
+    #[test]
+    fn file_endpoint_does_not_leak_through_a_symlinked_dir() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), b"SECRET").unwrap();
+        let (_t, cache, cr) = setup();
+        let old = seed(&cr, &[("pkg-1.0/a.txt", b"x\n")]);
+        let new = seed(&cr, &[("pkg-1.1/a.txt", b"y\n")]);
+        cache.stat(&old, &new).unwrap();
+        let new_root = cache.root.join(format!("{old}.{new}")).join("new");
+        std::os::unix::fs::symlink(outside.path(), new_root.join("d")).unwrap();
+        let err = cache.file(&old, &new, "d/secret.txt").unwrap_err();
+        assert!(matches!(err, Error::SourceDiffPathMissing { .. }), "{err:?}");
     }
 
     fn compute(old_root: &Path, new_root: &Path, rel: &str) -> SourceDiffFile {
