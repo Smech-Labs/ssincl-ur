@@ -453,6 +453,42 @@ fn stubs_satisfy_traits() {
     ));
 }
 
+#[test]
+fn defaulted_trait_methods_are_inert() {
+    let state: &dyn StateStore = &StubState;
+    let run = RunId::from("r");
+    assert!(state.list_all_runs().unwrap().is_empty());
+    assert_eq!(state.run_closure_store(&run).unwrap(), None);
+    state.set_run_closure_store(&run, "s").unwrap();
+    assert!(state.source_attestation("aa").unwrap().is_none());
+    assert!(state.latest_check_result("r", "1", 1, None).unwrap().is_none());
+    assert!(state.latest_composition_build("c").unwrap().is_none());
+    assert!(state.composition_builds("c").unwrap().is_empty());
+    state.forget_composition_build("b").unwrap();
+    assert!(state.image_test_run("r").unwrap().is_none());
+    assert!(state.image_test_report("r").unwrap().is_none());
+    assert!(state.image_test_checks("r").unwrap().is_empty());
+    assert!(state.image_test_artifacts("r").unwrap().is_empty());
+    assert!(state.image_test_blob_declarations("aa").unwrap().is_empty());
+    assert!(state.forget_image_test_build("c", "b").unwrap().is_empty());
+    assert!(state.recent_compose_attempts("c", 5).unwrap().is_empty());
+    assert!(state.load_topology().unwrap().is_none());
+    state
+        .save_topology(&dispatcher::Topology {
+            registries: Vec::new(),
+            stage_repos: Vec::new(),
+        })
+        .unwrap();
+    assert!(state.layout_audit_tail(5).unwrap().is_empty());
+
+    let publisher: &dyn StageRepoPublisher = &StubPublisher;
+    let s = StageRepoName::from("s");
+    let pins = std::collections::BTreeMap::new();
+    publisher.publish_provisional_pins(&s, &pins, &pins).unwrap();
+    publisher.clear_provisional_pins(&s).unwrap();
+    assert_eq!(publisher.published_facts(&s), (String::new(), Vec::new()));
+}
+
 fn sample_config() -> Config {
     Config {
         socket_path: PathBuf::from("/run/autobuilder/api.sock"),
