@@ -372,3 +372,30 @@ fn a_root_file_declaring_another_version_is_refused_before_anything_is_written()
     assert!(why.contains("declares version 5"), "{why}");
     assert_eq!(f.meta("targets.json"), before);
 }
+
+#[test]
+fn a_missing_unreadable_or_malformed_seed_is_refused_with_its_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    f.lose("4.0.1");
+    let plan = |seed: &Path| {
+        refusal(retract::plan(&f.topo, &snapshot(seed), REPO, &nvra("4.0.1"), Scope::Missing))
+    };
+
+    let missing = f.dir.path().join("missing.seed");
+    let why = plan(&missing);
+    assert!(why.contains("does not exist"), "{why}");
+
+    let bad = f.dir.path().join("bad.seed");
+    std::fs::write(&bad, "not hex\n").unwrap();
+    let why = plan(&bad);
+    assert!(why.starts_with(&bad.display().to_string()), "{why}");
+
+    if unsafe { libc::geteuid() } != 0 {
+        let locked = f.dir.path().join("locked.seed");
+        std::fs::write(&locked, "ab".repeat(32)).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        let why = plan(&locked);
+        assert!(why.contains("not readable by this process"), "{why}");
+    }
+}
