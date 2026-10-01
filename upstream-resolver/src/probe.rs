@@ -198,6 +198,8 @@ fn lookup_in_sha256sums(body: &str, filename: &str) -> Option<String> {
 }
 
 const DEFAULT_READ_TIMEOUT_SECS: u64 = 20;
+const CONNECT_TIMEOUT_SECS: u64 = 10;
+const MAX_REDIRECTS: u32 = 5;
 
 /// The real, blocking HTTP fetcher built on ureq.
 pub struct UreqFetcher {
@@ -206,8 +208,14 @@ pub struct UreqFetcher {
 
 impl UreqFetcher {
     pub fn new(cfg: &Config) -> Self {
+        // Internal hosts are in scope (docs/components/upstream-resolver.md),
+        // so requests are bounded by time rather than by address.
+        let total = std::time::Duration::from_secs(cfg.http_timeout_secs.max(1));
         let agent = ureq::AgentBuilder::new()
-            .timeout_read(std::time::Duration::from_secs(cfg.http_timeout_secs.max(1)))
+            .timeout_connect(total.min(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS)))
+            .timeout_read(total)
+            .timeout(total)
+            .redirects(MAX_REDIRECTS)
             .build();
         Self { agent }
     }
@@ -591,6 +599,34 @@ mod tests {
         assert_eq!(r.status, 200);
         assert_eq!(r.sha256.as_deref(), Some(&"a".repeat(64)[..]));
         assert!(r.siblings.sig_url.is_some());
+    }
+
+    /// A server that trickles one byte at a time never trips the read
+    /// timeout; the overall deadline still frees the worker.
+    #[test]
+    fn ureq_gives_up_on_a_trickling_server_at_the_overall_deadline() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.read(&mut [0u8; 1024]);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
+            for _ in 0..100 {
+                if s.write_all(b"a").is_err() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        });
+        let f = UreqFetcher::new(&Config {
+            http_timeout_secs: 1,
+            ..Config::default()
+        });
+        let started = std::time::Instant::now();
+        let r = f.get_text(&format!("http://127.0.0.1:{port}/f.tar.xz.sha256"), 1 << 20);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(!matches!(r, Ok(Some(ref t)) if t.len() == 100000), "{r:?}");
     }
 
     #[test]

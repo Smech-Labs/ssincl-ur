@@ -13,7 +13,7 @@ use crate::error::Error;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Config {
-    /// Read timeout for every probe / keyserver request, seconds.
+    /// Overall deadline for every probe / keyserver request, seconds.
     pub http_timeout_secs: u64,
     /// Cap on a sibling checksum file (`.sha256` / `SHA256SUMS`).
     pub max_sidecar_bytes: u64,
