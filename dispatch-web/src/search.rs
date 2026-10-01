@@ -284,6 +284,11 @@ pub fn timing_log_path(db_path: &Path) -> PathBuf {
         .join("search-timings.log")
 }
 
+/// The query is caller-supplied and unauthenticated, so both it and the log
+/// are bounded: a request loop cannot fill the state volume.
+const TIMING_QUERY_MAX_CHARS: usize = 200;
+const TIMING_LOG_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Append one space-separated timing record for a served search. Best-effort:
 /// any I/O failure is swallowed, exactly like `deploy_env::perf_log` -- a
 /// timing-log hiccup must never affect the response. Newlines in the query are
@@ -301,17 +306,28 @@ pub fn append_timing(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let q = query.replace(['\n', '\r'], " ");
+    let q: String = query
+        .chars()
+        .take(TIMING_QUERY_MAX_CHARS)
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
     let line = format!(
         "{ts} elapsed_us={} hits={hits} sources={sources} kind={} repo={} q={q}\n",
         elapsed.as_micros(),
         kind.unwrap_or("*"),
         repo.unwrap_or("*"),
     );
+    append_bounded(&timing_log_path(db_path), &line, TIMING_LOG_MAX_BYTES);
+}
+
+fn append_bounded(path: &Path, line: &str, cap: u64) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() >= cap) {
+        return;
+    }
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(timing_log_path(db_path))
+        .open(path)
         .and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
@@ -678,6 +694,25 @@ mod tests {
         let body = std::fs::read_to_string(&log).unwrap();
         assert_eq!(body.lines().count(), 2);
         assert!(body.contains("q=a b"));
+    }
+
+    #[test]
+    fn timing_log_truncates_a_long_query() {
+        let (_d, db) = fixture();
+        append_timing(&db, &"x".repeat(10_000), None, None, 0, 0, Duration::from_micros(1));
+        let body = std::fs::read_to_string(timing_log_path(&db)).unwrap();
+        let q = body.trim_end().rsplit_once("q=").unwrap().1;
+        assert_eq!(q.len(), TIMING_QUERY_MAX_CHARS);
+    }
+
+    #[test]
+    fn timing_log_stops_growing_at_its_cap() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("search-timings.log");
+        for _ in 0..10 {
+            append_bounded(&log, "0123456789\n", 25);
+        }
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), 33);
     }
 
     #[test]
