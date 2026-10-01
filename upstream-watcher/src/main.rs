@@ -700,9 +700,9 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
             distro: distro.unwrap_or_else(|| "Fedora".to_string()),
             package,
         },
-        GenKind::Index { .. } | GenKind::Excluded => {
+        GenKind::Index { .. } => {
             return Err(Failure::Runtime(format!(
-                "recipe {:?} needs an explicit backend (directory-index / excluded); \
+                "recipe {:?} needs an explicit backend (directory-index); \
                  on-demand bump only infers github / anitya / cratesio / metacpan",
                 opts.recipe
             )));

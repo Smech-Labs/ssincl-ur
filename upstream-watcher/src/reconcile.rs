@@ -463,9 +463,7 @@ fn classify(kind: GenKind) -> (WatchState, &'static str, Option<String>, Option<
             (WatchState::Watched, "anitya", Some(package), distro)
         }
         GenKind::Index { url, pattern } => (WatchState::Watched, "index", Some(url), pattern),
-        // infer never returns Excluded (that is overrides-only); a
-        // source-less or unreadable recipe is unwatchable.
-        GenKind::Skipped(_) | GenKind::Excluded => (WatchState::Unwatchable, "none", None, None),
+        GenKind::Skipped(_) => (WatchState::Unwatchable, "none", None, None),
     }
 }
 
