@@ -1372,3 +1372,38 @@ fn scratch_dispatch_publishes_per_attempt_and_skips_canonical_stage_repo() {
         "scratch publish must not emit TUF metadata; found {scratch_files:?}",
     );
 }
+
+#[test]
+fn real_pipeline_refuses_to_build_without_its_floor() {
+    let fx = build_fixture();
+    let recipe = fx._tmp.path().join("registry/recipes/m4");
+    write(&recipe.join("source/Makefile"), "all:\n");
+    write(
+        &recipe.join("recipe.toml"),
+        "[recipe]\nname = \"m4\"\nversion = \"1.4.21\"\nrelease = 1\n\
+         license_hint = \"GPL-3.0-or-later\"\n\n[[source]]\npath = \"source\"\n",
+    );
+
+    let cfg_path = fx.layout.config_file("dispatch.toml");
+    let mut cfg: toml::Value = toml::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["worker_run_pipeline"] = toml::Value::Boolean(true);
+    fs::write(&cfg_path, toml::to_string(&cfg).unwrap()).unwrap();
+    let mut topo: dispatcher::Topology =
+        toml::from_str(&fs::read_to_string(fx.layout.topology()).unwrap()).unwrap();
+    topo.stage_repos[0].buildroot_repo = Some("Missing-1.0".into());
+    fs::write(fx.layout.topology(), toml::to_string(&topo).unwrap()).unwrap();
+    seed_run_and_job(&fx.state, "R1", "J1", "m4");
+
+    let err = run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        layout: fx.layout.clone(),
+    })
+    .expect_err("an unconfigured floor must refuse the build");
+    assert!(
+        matches!(&err, Error::ConfigInvalid { message }
+                 if message.contains("\"Missing-1.0\" is not configured")
+                 && message.contains("refusing to build without a floor")),
+        "{err:?}"
+    );
+    assert!(!fx.stage_repo_root.join("pkgs").exists(), "nothing was published");
+}
