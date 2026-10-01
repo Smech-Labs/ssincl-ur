@@ -472,6 +472,8 @@ impl Triple {
             && self.unreadable.is_empty()
             && self.ab.verdict() == Verdict::Holds
             && self.bc.verdict() == Verdict::Holds
+            && self.ab.matched > 0
+            && self.bc.matched > 0
     }
 
     /// Chain links that do not hold, in wave order.
@@ -516,6 +518,9 @@ impl Triple {
             Verdict::Diverged => "another round",
             Verdict::Grew => "the wave's target set moved; restart it against one registry sha",
             Verdict::Filling => "wait",
+            Verdict::Holds if self.unreadable.is_empty() => {
+                "a round holds no targets, so nothing was compared"
+            }
             Verdict::Holds => "read the unparseable manifests below",
         };
         format!(
@@ -883,6 +888,13 @@ pub fn select(
         return Err(Error::refused(
             "a triple-double is three rounds of ONE generation; these span several, \
              and rounds of different generations read different registry shas",
+        ));
+    }
+
+    if !(rounds[0].number < rounds[1].number && rounds[1].number < rounds[2].number) {
+        return Err(Error::refused(
+            "name the three rounds once each, in wave order: a round compared with itself \
+             or out of order agrees trivially",
         ));
     }
 

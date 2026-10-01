@@ -483,3 +483,18 @@ fn a_round_still_in_the_topology_is_not_restored() {
     assert!(!calls.iter().any(|c| c.starts_with("delete ")), "{calls:?}");
 }
 
+
+#[test]
+fn a_wave_of_empty_rounds_is_not_a_tip_to_bless() {
+    let d = Dep::new();
+    for n in 1..=3 {
+        std::fs::create_dir_all(d.layout().repos().join(format!("Buildroot-9.{n}/pkgs"))).unwrap();
+    }
+    d.config("blessed-bases.list", "Buildroot-8.5\n");
+    let topo = d.topology("");
+    let e = bless::plan(&d.layout(), &topo, 9, None)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("has not converged"), "{e}");
+    assert!(e.contains("holds no targets"), "{e}");
+}

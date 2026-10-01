@@ -669,3 +669,38 @@ const NAMES: [&str; 40] = [
     "a26", "a27", "a28", "a29", "a30", "a31", "a32", "a33", "a34", "a35", "a36", "a37", "a38",
     "a39",
 ];
+
+#[test]
+fn three_empty_rounds_never_hold() {
+    for floors in [
+        [None, None, None],
+        [None, Some("Buildroot-9.1"), Some("Buildroot-9.2")],
+    ] {
+        let d = Deployment::new();
+        for r in ["Buildroot-9.1", "Buildroot-9.2", "Buildroot-9.3"] {
+            std::fs::create_dir_all(d.root(r).join("pkgs")).unwrap();
+        }
+        let topo = d.topology(&[
+            ("Buildroot-9.1", floors[0]),
+            ("Buildroot-9.2", floors[1]),
+            ("Buildroot-9.3", floors[2]),
+        ]);
+
+        let t = run(&d, &topo, &[]);
+        assert!(t.links.iter().all(Link::ok), "{:?}", t.links);
+        assert_eq!(t.verdict(), Verdict::Holds);
+        assert!(!t.holds(), "{}", t.summary());
+        assert!(t.summary().contains("holds no targets"), "{}", t.summary());
+    }
+}
+
+#[test]
+fn a_round_named_twice_or_out_of_order_is_refused() {
+    let d = Deployment::new();
+    let topo = converged(&d);
+    for picks in [["9.3", "9.3", "9.3"], ["9.3", "9.2", "9.1"], ["9.1", "9.1", "9.2"]] {
+        let picks: Vec<String> = picks.iter().map(|s| s.to_string()).collect();
+        let e = compare::select(&d.layout(), &topo, &picks).unwrap_err().to_string();
+        assert!(e.contains("in wave order"), "{picks:?}: {e}");
+    }
+}
