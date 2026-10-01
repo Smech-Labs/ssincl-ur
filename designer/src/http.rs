@@ -4665,6 +4665,63 @@ mod tests {
     }
 
     #[test]
+    fn seed_from_url_gpg_files_a_candidate_and_records_the_attestation() {
+        use crate::recipe_gen::tests::{make_test_key, sign_detached};
+        let st = state_with_dirs(Some("dev"));
+        let tmp = tempfile::tempdir().unwrap();
+        let body = b"signed tarball bytes\n";
+        let src = tmp.path().join("foo-1.0.tar.gz");
+        std::fs::write(&src, body).unwrap();
+        let (signer, armored) = make_test_key();
+        let sig = tmp.path().join("foo-1.0.tar.gz.sig");
+        std::fs::write(&sig, sign_detached(&signer, body)).unwrap();
+        let req = json!({
+            "name": "foo",
+            "url": format!("file://{}", src.display()),
+            "license_hint": "MIT",
+            "version": "1.0",
+            "verify": "gpg",
+            "pubkey": armored,
+            "sig_url": format!("file://{}", sig.display()),
+            "homepage": "https://example.org/foo",
+        });
+        let r = post(&st, "/designer/v1/recipes/seed-from-url", Role::Curator, &req.to_string());
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["closure"], "web-new-foo");
+        assert_eq!(r.body["name"], "foo");
+        let sha = r.body["sha256"].as_str().unwrap().to_string();
+        assert_eq!(sha.len(), 64);
+        assert!(r.body["target_id"].as_str().is_some_and(|t| !t.is_empty()));
+        let dir = std::path::PathBuf::from(r.body["candidate_dir"].as_str().unwrap());
+        let recipe = std::fs::read_to_string(dir.join("recipe.toml")).unwrap();
+        assert!(recipe.contains("https://example.org/foo"), "{recipe}");
+        assert!(dir.join("upstream-key.asc").is_file());
+
+        let j = st.journal();
+        let att = j.attestation_by_sha256(&sha).unwrap().expect("attestation recorded");
+        assert_eq!(att.verified_by, "gpg");
+        assert_eq!(att.target_id, None);
+        assert!(j.closure_by_name("web-new-foo").unwrap().is_some());
+        drop(j);
+
+        let blank = json!({
+            "name": "foo", "url": "file:///nonexistent", "license_hint": "MIT",
+            "verify": "gpg", "pubkey": "   ",
+        });
+        let r = post(&st, "/designer/v1/recipes/seed-from-url", Role::Curator, &blank.to_string());
+        assert_eq!(r.status, 400, "{:?}", r.body);
+
+        let wrong = json!({
+            "name": "bar", "url": format!("file://{}", src.display()), "license_hint": "MIT",
+            "verify": "gpg", "pubkey": make_test_key().1,
+            "sig_url": format!("file://{}", sig.display()),
+        });
+        let r = post(&st, "/designer/v1/recipes/seed-from-url", Role::Curator, &wrong.to_string());
+        assert_eq!(r.status, 422, "{:?}", r.body);
+        assert!(st.journal().closure_by_name("web-new-bar").unwrap().is_none());
+    }
+
+    #[test]
     fn seed_from_url_rejects_bad_verify_before_fetching() {
         let st = state_with_canonical("dev");
         let bogus = post(
