@@ -302,16 +302,28 @@ fn find_latest_root(metadata_dir: &Path) -> Result<(String, PathBuf), String> {
 }
 
 fn truncate(s: &str, n: usize) -> String {
-    if s.len() <= n {
-        s.to_string()
-    } else {
-        format!("{}...", &s[..n])
+    match s.char_indices().nth(n) {
+        None => s.to_string(),
+        Some((at, _)) => format!("{}...", &s[..at]),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_cuts_hex_at_n_chars() {
+        assert_eq!(truncate(&"a".repeat(30), 24), format!("{}...", "a".repeat(24)));
+        assert_eq!(truncate(&"a".repeat(24), 24), "a".repeat(24));
+    }
+
+    #[test]
+    fn truncate_does_not_split_a_multibyte_char() {
+        let s = format!("{}\u{e9}{}", "a".repeat(23), "b".repeat(10));
+        assert_eq!(truncate(&s, 24), format!("{}\u{e9}...", "a".repeat(23)));
+        assert_eq!(truncate("\u{e9}\u{e9}", 24), "\u{e9}\u{e9}");
+    }
 
     fn write_dev_tree(dir: &Path) {
         std::fs::write(
