@@ -2,11 +2,6 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Catch-all for scaffold-phase stubs; real variants replace
-    /// these as the implementation slices land.
-    #[error("not implemented: {0}")]
-    NotImplemented(&'static str),
-
     #[error("io {path}: {source}")]
     Io {
         path: String,
@@ -78,9 +73,22 @@ pub enum Error {
     /// blacklist exists to force the agent off vague entries
     /// (`BSD`, `GPL`, `License`, etc.) onto versioned SPDX.
     #[error(
-        "SPDX value {value:?} is blacklisted (post-translation = {canonical:?}); supply a specific versioned SPDX expression"
+        "SPDX value {value:?} is blacklisted (post-translation = {canonical:?}); supply a specific versioned SPDX expression -- the blacklist exists to force the agent off vague entries (BSD, GPL, License) onto a real value."
     )]
     SpdxBlacklisted { value: String, canonical: String },
+
+    /// A bare exception id booked as if it were a license.
+    #[error(
+        "{spdx:?} is a license EXCEPTION, not a license; book the granting license WITH it -- e.g. \"GPL-2.0-or-later WITH {spdx}\""
+    )]
+    SpdxIsException { spdx: String },
+
+    #[error("snippet is empty after defaulting; cannot create a pattern with no text")]
+    SnippetEmpty,
+
+    /// A request the caller can fix: a missing or malformed argument.
+    #[error("{0}")]
+    BadRequest(String),
 
     #[error("cannot exclude an empty snippet")]
     ExcludedSnippetEmpty,

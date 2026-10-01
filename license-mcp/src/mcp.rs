@@ -412,10 +412,10 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "pattern_promote" => tool_pattern_promote(journal, &args),
         "pattern_retire" => tool_pattern_retire(journal, &args),
         "blacklist_add" => tool_blacklist_add(journal, &args),
-        "blacklist_list" => tool_blacklist_list(journal, &args),
+        "blacklist_list" => tool_blacklist_list(journal, &args).map_err(|e| e.to_string()),
         "blacklist_retire" => tool_blacklist_retire(journal, &args),
         "translation_add" => tool_translation_add(journal, &args),
-        "translation_list" => tool_translation_list(journal, &args),
+        "translation_list" => tool_translation_list(journal, &args).map_err(|e| e.to_string()),
         "translation_retire" => tool_translation_retire(journal, &args),
         other => {
             return Err((
@@ -573,12 +573,10 @@ fn tool_resolve_unknown(ctx: &Context<'_>, args: &Value) -> Result<Value, String
     let snippet_override = opt_arg_string(args, "snippet");
 
     let unknown_id = UnknownId::from(unknown_id_str.as_str());
-    let (pattern_id, spdx) = ctx.journal.resolve_unknown_curation(
-        &unknown_id,
-        &raw_spdx,
-        &decided_by,
-        snippet_override,
-    )?;
+    let (pattern_id, spdx) = ctx
+        .journal
+        .resolve_unknown_curation(&unknown_id, &raw_spdx, &decided_by, snippet_override)
+        .map_err(|e| e.to_string())?;
 
     Ok(json!({
         "pattern_id": pattern_id.to_string(),
@@ -740,29 +738,25 @@ fn tool_pattern_retire(journal: &Journal, args: &Value) -> Result<Value, String>
 
 pub(crate) fn tool_blacklist_add(journal: &Journal, args: &Value) -> Result<Value, String> {
     let decided_by = arg_string(args, "decided_by")?;
-    blacklist_add_as(journal, args, &decided_by)
+    blacklist_add_as(journal, args, &decided_by).map_err(|e| e.to_string())
 }
 
 pub(crate) fn blacklist_add_as(
     journal: &Journal,
     args: &Value,
     decided_by: &str,
-) -> Result<Value, String> {
-    let token = arg_string(args, "token")?;
-    journal
-        .add_blacklist_token(&token, decided_by)
-        .map_err(|e| format!("{e}"))?;
+) -> Result<Value, Error> {
+    let token = required(args, "token")?;
+    journal.add_blacklist_token(&token, decided_by)?;
     Ok(json!({ "token": token, "status": "active" }))
 }
 
-pub(crate) fn tool_blacklist_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_blacklist_list(journal: &Journal, args: &Value) -> Result<Value, Error> {
     let include_retired = args
         .get("include_retired")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let rows = journal
-        .list_blacklist(include_retired)
-        .map_err(|e| format!("sqlite: {e}"))?;
+    let rows = journal.list_blacklist(include_retired)?;
     Ok(json!({
         "count": rows.len(),
         "tokens": rows.iter().map(blacklist_json).collect::<Vec<_>>(),
@@ -771,43 +765,40 @@ pub(crate) fn tool_blacklist_list(journal: &Journal, args: &Value) -> Result<Val
 
 pub(crate) fn tool_blacklist_retire(journal: &Journal, args: &Value) -> Result<Value, String> {
     let decided_by = arg_string(args, "decided_by")?;
-    blacklist_retire_as(journal, args, &decided_by)
+    blacklist_retire_as(journal, args, &decided_by).map_err(|e| e.to_string())
 }
 
 pub(crate) fn blacklist_retire_as(
     journal: &Journal,
     args: &Value,
     decided_by: &str,
-) -> Result<Value, String> {
-    let token = arg_string(args, "token")?;
-    let reason = arg_string(args, "reason")?;
-    journal
-        .retire_blacklist_token(&token, decided_by, &reason)
-        .map_err(|e| format!("{e}"))?;
+) -> Result<Value, Error> {
+    let token = required(args, "token")?;
+    let reason = required(args, "reason")?;
+    journal.retire_blacklist_token(&token, decided_by, &reason)?;
     Ok(json!({ "token": token, "status": "retired" }))
 }
 
 pub(crate) fn tool_translation_add(journal: &Journal, args: &Value) -> Result<Value, String> {
     let decided_by = arg_string(args, "decided_by")?;
-    translation_add_as(journal, args, &decided_by)
+    translation_add_as(journal, args, &decided_by).map_err(|e| e.to_string())
 }
 
 pub(crate) fn translation_add_as(
     journal: &Journal,
     args: &Value,
     decided_by: &str,
-) -> Result<Value, String> {
-    let from_string = arg_string(args, "from_string")?;
-    let to_string = arg_string(args, "to_string")?;
+) -> Result<Value, Error> {
+    let from_string = required(args, "from_string")?;
+    let to_string = required(args, "to_string")?;
     // Validate `to_string` as SPDX. We don't validate
     // `from_string` -- the whole point is that loose strings
     // get mapped onto SPDX, so the from-side IS the loose
     // form.
-    spdx::Expression::parse_mode(&to_string, crate::manifest::DECLARED)
-        .map_err(|e| format!("to_string {to_string:?} is not valid SPDX: {e}"))?;
-    journal
-        .add_translation(&from_string, &to_string, decided_by)
-        .map_err(|e| format!("{e}"))?;
+    spdx::Expression::parse_mode(&to_string, crate::manifest::DECLARED).map_err(|e| {
+        Error::BadRequest(format!("to_string {to_string:?} is not valid SPDX: {e}"))
+    })?;
+    journal.add_translation(&from_string, &to_string, decided_by)?;
     Ok(json!({
         "from_string": from_string,
         "to_string": to_string,
@@ -815,14 +806,12 @@ pub(crate) fn translation_add_as(
     }))
 }
 
-pub(crate) fn tool_translation_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_translation_list(journal: &Journal, args: &Value) -> Result<Value, Error> {
     let include_retired = args
         .get("include_retired")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let rows = journal
-        .list_translations(include_retired)
-        .map_err(|e| format!("sqlite: {e}"))?;
+    let rows = journal.list_translations(include_retired)?;
     Ok(json!({
         "count": rows.len(),
         "translations": rows.iter().map(translation_json).collect::<Vec<_>>(),
@@ -831,19 +820,17 @@ pub(crate) fn tool_translation_list(journal: &Journal, args: &Value) -> Result<V
 
 pub(crate) fn tool_translation_retire(journal: &Journal, args: &Value) -> Result<Value, String> {
     let decided_by = arg_string(args, "decided_by")?;
-    translation_retire_as(journal, args, &decided_by)
+    translation_retire_as(journal, args, &decided_by).map_err(|e| e.to_string())
 }
 
 pub(crate) fn translation_retire_as(
     journal: &Journal,
     args: &Value,
     decided_by: &str,
-) -> Result<Value, String> {
-    let from_string = arg_string(args, "from_string")?;
-    let reason = arg_string(args, "reason")?;
-    journal
-        .retire_translation(&from_string, decided_by, &reason)
-        .map_err(|e| format!("{e}"))?;
+) -> Result<Value, Error> {
+    let from_string = required(args, "from_string")?;
+    let reason = required(args, "reason")?;
+    journal.retire_translation(&from_string, decided_by, &reason)?;
     Ok(json!({ "from_string": from_string, "status": "retired" }))
 }
 
@@ -873,6 +860,10 @@ fn arg_string(args: &Value, key: &str) -> Result<String, String> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .ok_or_else(|| format!("missing required arg {key:?} (must be a string)"))
+}
+
+fn required(args: &Value, key: &str) -> Result<String, Error> {
+    arg_string(args, key).map_err(Error::BadRequest)
 }
 
 fn opt_arg_string(args: &Value, key: &str) -> Option<String> {

@@ -785,97 +785,62 @@ impl Journal {
         raw_spdx: &str,
         decided_by: &str,
         snippet_override: Option<String>,
-    ) -> Result<(PatternId, String), String> {
+    ) -> Result<(PatternId, String), Error> {
         let spdx = self.canonical_spdx(raw_spdx)?;
-
         let unknown = self
-            .get_unknown(unknown_id)
-            .map_err(|e| format!("sqlite: {e}"))?
-            .ok_or_else(|| format!("unknown {:?} not found", unknown_id.to_string()))?;
+            .get_unknown(unknown_id)?
+            .ok_or_else(|| Error::UnknownNotFound {
+                id: unknown_id.to_string(),
+            })?;
         if unknown.resolved_at.is_some() {
-            return Err(format!(
-                "unknown {:?} is already resolved (by pattern {pid:?} at {at:?})",
-                unknown_id.to_string(),
-                pid = unknown
-                    .resolved_by_pattern_id
-                    .as_ref()
-                    .map(|p| p.to_string()),
-                at = unknown.resolved_at,
-            ));
+            return Err(Error::UnknownAlreadyResolved {
+                id: unknown_id.to_string(),
+            });
         }
-
         let snippet = snippet_override.unwrap_or_else(|| unknown.snippet.clone());
         if snippet.trim().is_empty() {
-            return Err(
-                "snippet is empty after defaulting; cannot create a pattern with no text"
-                    .to_string(),
-            );
+            return Err(Error::SnippetEmpty);
         }
-        self.book_curated_pattern(unknown_id, snippet, spdx, decided_by)
+        self.atomically(|| {
+            let pattern_id = self.insert_pattern(&crate::rows::NewPattern {
+                snippet_text: snippet,
+                spdx: spdx.clone(),
+                created_by: decided_by.to_string(),
+            })?;
+            self.mark_unknown_resolved(unknown_id, &pattern_id)?;
+            Ok((pattern_id, spdx))
+        })
     }
 
     /// The SPDX policy every decision about an unknown goes through:
     /// translate a loose string, refuse a blacklisted value or term,
     /// validate with strict ids, and spell the operators upper case.
-    /// Error strings are user-facing.
-    pub fn canonical_spdx(&self, raw_spdx: &str) -> Result<String, String> {
+    pub fn canonical_spdx(&self, raw_spdx: &str) -> Result<String, Error> {
         let translated = self
-            .lookup_translation(raw_spdx)
-            .map_err(|e| format!("sqlite: {e}"))?
+            .lookup_translation(raw_spdx)?
             .unwrap_or_else(|| raw_spdx.trim().to_string());
         // Term by term, before parsing: LAX would already have
         // rewritten a vague GPL into GPL-2.0-only.
-        let mut blacklisted = false;
         for term in std::iter::once(translated.as_str()).chain(license_terms(&translated)) {
-            if self.is_blacklisted(term).map_err(|e| format!("sqlite: {e}"))? {
-                blacklisted = true;
-                break;
+            if self.is_blacklisted(term)? {
+                return Err(Error::SpdxBlacklisted {
+                    value: raw_spdx.to_string(),
+                    canonical: translated.clone(),
+                });
             }
         }
-        if blacklisted {
-            return Err(format!(
-                "SPDX value {raw_spdx:?} is blacklisted (post-translation = {translated:?}); \
-                 supply a specific versioned SPDX expression -- the blacklist exists to force \
-                 the agent off vague entries (BSD, GPL, License) onto a real value."
-            ));
-        }
-        let spdx = translated;
-        if let Err(e) = spdx::Expression::parse_mode(&spdx, crate::manifest::DECLARED) {
+        if let Err(e) = spdx::Expression::parse_mode(&translated, crate::manifest::DECLARED) {
             // A bare exception id is the common stumble: exceptions
             // are not licenses, they ride WITH one.
-            if spdx::exception_id(&spdx).is_some() {
-                return Err(format!(
-                    "{spdx:?} is a license EXCEPTION, not a license; book the \
-                     granting license WITH it -- e.g. \"GPL-2.0-or-later WITH {spdx}\""
-                ));
+            if spdx::exception_id(&translated).is_some() {
+                return Err(Error::SpdxIsException { spdx: translated });
             }
-            return Err(format!("invalid SPDX expression {spdx:?}: {e}"));
+            return Err(Error::InvalidSpdx {
+                expression: translated,
+                reason: e.to_string(),
+            });
         }
-        Ok(upper_case_operators(&spdx))
-    }
-
-    fn book_curated_pattern(
-        &self,
-        unknown_id: &UnknownId,
-        snippet: String,
-        spdx: String,
-        decided_by: &str,
-    ) -> Result<(PatternId, String), String> {
-        let tx = self
-            .conn
-            .unchecked_transaction()
-            .map_err(|e| format!("sqlite: {e}"))?;
-        let pattern_id = self
-            .insert_pattern(&crate::rows::NewPattern {
-                snippet_text: snippet,
-                spdx: spdx.clone(),
-                created_by: decided_by.to_string(),
-            })
-            .map_err(|e| format!("insert pattern: {e}"))?;
-        self.mark_unknown_resolved(unknown_id, &pattern_id)
-            .map_err(|e| format!("mark unknown resolved: {e}"))?;
-        tx.commit().map_err(|e| format!("sqlite: {e}"))?;
-        Ok((pattern_id, spdx))
+        Ok(upper_case_operators(&translated))
     }
 
     /// Every unknown that hasn't been resolved yet, oldest first.
@@ -1215,20 +1180,25 @@ impl Journal {
         rationale: &str,
         model: &str,
         decided_by: &str,
-    ) -> Result<crate::rows::Opinion, String> {
+    ) -> Result<crate::rows::Opinion, Error> {
         if !(0.0..=1.0).contains(&confidence) {
-            return Err(format!("confidence {confidence} is outside 0.0..=1.0"));
+            return Err(Error::BadRequest(format!(
+                "confidence {confidence} is outside 0.0..=1.0"
+            )));
         }
         if rationale.trim().is_empty() || model.trim().is_empty() {
-            return Err("rationale and model must be non-empty".to_string());
+            return Err(Error::BadRequest(
+                "rationale and model must be non-empty".to_string(),
+            ));
         }
         let spdx = spdx.map(|s| self.canonical_spdx(s)).transpose()?;
         let unknown = self
-            .get_unknown(unknown_id)
-            .map_err(|e| format!("sqlite: {e}"))?
-            .ok_or_else(|| format!("unknown {:?} not found", unknown_id.to_string()))?;
+            .get_unknown(unknown_id)?
+            .ok_or_else(|| Error::UnknownNotFound {
+                id: unknown_id.to_string(),
+            })?;
         let id = ulid::Ulid::new().to_string();
-        let now = now_rfc3339(&self.conn).map_err(|e| e.to_string())?;
+        let now = now_rfc3339(&self.conn)?;
         self.conn
             .execute(
                 "INSERT INTO opinions (id, snippet, unknown_id, spdx, confidence, rationale, \
@@ -1245,8 +1215,7 @@ impl Journal {
                     decided_by,
                     &now,
                 ],
-            )
-            .map_err(|e| format!("sqlite: {e}"))?;
+            )?;
         Ok(crate::rows::Opinion {
             id,
             unknown_id: unknown_id.to_string(),
@@ -2138,8 +2107,8 @@ See the accompanying LICENSE file for the full text.
         let err = j
             .resolve_unknown_curation(&uid, "Libtool-exception", "sofar", None)
             .unwrap_err();
-        assert!(err.contains("EXCEPTION"), "{err}");
-        assert!(err.contains("WITH Libtool-exception"), "{err}");
+        assert!(err.to_string().contains("EXCEPTION"), "{err}");
+        assert!(err.to_string().contains("WITH Libtool-exception"), "{err}");
         // The correct compound form books fine.
         let (pid, spdx) = j
             .resolve_unknown_curation(
@@ -2160,19 +2129,19 @@ See the accompanying LICENSE file for the full text.
         j.add_blacklist_token("BSD", "sofar").unwrap();
         for vague in ["gpl", "Gpl", "(GPL)", "GPL AND MIT", "BSD OR MIT", "BSD-3-Clause AND bsd", "GPL+"] {
             let e = j.canonical_spdx(vague).unwrap_err();
-            assert!(e.contains("blacklisted"), "{vague}: {e}");
+            assert!(e.to_string().contains("blacklisted"), "{vague}: {e}");
         }
         assert_eq!(j.canonical_spdx("MIT OR Apache-2.0").unwrap(), "MIT OR Apache-2.0");
         assert_eq!(j.canonical_spdx(" MIT or Apache-2.0 ").unwrap(), "MIT OR Apache-2.0");
-        assert!(j.canonical_spdx("GPL-2.0+").unwrap_err().contains("invalid SPDX"));
+        assert!(j.canonical_spdx("GPL-2.0+").unwrap_err().to_string().contains("invalid SPDX"));
         assert_eq!(j.canonical_spdx("GPL-2.0").unwrap(), "GPL-2.0");
         assert_eq!(j.canonical_spdx("GPL-2.0-or-later").unwrap(), "GPL-2.0-or-later");
-        assert!(j.canonical_spdx("Apache 2").unwrap_err().contains("invalid SPDX"));
+        assert!(j.canonical_spdx("Apache 2").unwrap_err().to_string().contains("invalid SPDX"));
 
         let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
         let u = j.insert_unknown(&scan_id, "a.c", "x", None, None).unwrap();
-        assert!(j.resolve_unknown_curation(&u, "gpl", "sofar", None).unwrap_err().contains("blacklisted"));
-        assert!(j.file_opinion(&u, Some("BSD OR MIT"), 0.5, "r", "m", "bot").unwrap_err().contains("blacklisted"));
+        assert!(j.resolve_unknown_curation(&u, "gpl", "sofar", None).unwrap_err().to_string().contains("blacklisted"));
+        assert!(j.file_opinion(&u, Some("BSD OR MIT"), 0.5, "r", "m", "bot").unwrap_err().to_string().contains("blacklisted"));
         assert!(j.file_opinion(&u, Some("mit or apache-2.0"), 0.5, "r", "m", "bot").is_err());
     }
 
@@ -2445,7 +2414,7 @@ See the accompanying LICENSE file for the full text.
         assert!(j.file_opinion(&u, Some("MIT"), 1.5, "r", "m", "bot").is_err());
         assert!(j.file_opinion(&u, Some("MIT"), 0.5, " ", "m", "bot").is_err());
         let missing = UnknownId::from("01NOSUCHUNKNOWN0000000000");
-        assert!(j.file_opinion(&missing, Some("MIT"), 0.5, "r", "m", "bot").unwrap_err().contains("not found"));
+        assert!(j.file_opinion(&missing, Some("MIT"), 0.5, "r", "m", "bot").unwrap_err().to_string().contains("not found"));
         assert_eq!(j.file_opinion(&u, Some("MIT"), 0.5, "r", "m", "bot").unwrap().spdx.as_deref(), Some("MIT"));
     }
 

@@ -1,7 +1,5 @@
-//! Scaffold smoke tests: prove the crate builds, the library is
-//! linkable, the binary's argv-parsing paths exit cleanly, and
-//! the MCP serve loop completes a real JSON-RPC roundtrip
-//! against a temp-dir journal.
+//! The license-mcp binary: argv handling, fail-closed startup, and one
+//! JSON-RPC tool call relayed to a stub license-api socket.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -10,17 +8,6 @@ use std::process::{Command, Stdio};
 fn version_constant_is_the_baked_build_version() {
     assert_eq!(license_mcp::VERSION, version_stamp::VERSION);
     assert_ne!(license_mcp::VERSION, env!("CARGO_PKG_VERSION"));
-}
-
-#[test]
-fn error_type_displays_not_implemented_variant() {
-    // The scaffold's NotImplemented variant must format with a
-    // recognizable prefix so callers can match on the message
-    // shape while real variants are still landing.
-    let e = license_mcp::Error::NotImplemented("scan engine");
-    let msg = format!("{e}");
-    assert!(msg.contains("not implemented"), "msg = {msg}");
-    assert!(msg.contains("scan engine"), "msg = {msg}");
 }
 
 fn run(args: &[&str]) -> (i32, String, String) {

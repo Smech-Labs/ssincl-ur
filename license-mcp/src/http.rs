@@ -20,6 +20,7 @@ use dispatch_token::verify::{AuthorizationDecision, PasetoVerifier};
 use serde_json::{Value, json};
 
 use crate::aggregate::{AggregationPolicy, aggregate};
+use crate::error::Error;
 use crate::id::PatternId;
 use crate::journal::{CustomStoreSnapshot, Journal};
 use crate::model::PatternStatus;
@@ -309,18 +310,33 @@ pub fn handle_request(
 /// which is which at the call site.
 fn mcp_read(
     state: &ApiState,
-    f: impl FnOnce(&crate::journal::Journal) -> Result<Value, String>,
+    f: impl FnOnce(&crate::journal::Journal) -> Result<Value, Error>,
 ) -> HttpResponse {
     let j = state.journal();
     match f(&j) {
         Ok(v) => HttpResponse::ok(v),
-        Err(e) => HttpResponse::err(400, e),
+        Err(e) => error_response(e),
     }
+}
+
+/// The status a journal error answers with: a missing row is 404, a
+/// state conflict 409, a storage fault 500, anything else the
+/// caller's to fix.
+fn error_response(e: Error) -> HttpResponse {
+    let status = match e {
+        Error::PatternNotFound { .. }
+        | Error::UnknownNotFound { .. }
+        | Error::ExcludedSnippetNotFound { .. } => 404,
+        Error::UnknownAlreadyResolved { .. } | Error::IllegalPatternTransition { .. } => 409,
+        Error::Sqlite(_) | Error::Io { .. } | Error::JournalTooNew { .. } => 500,
+        _ => 400,
+    };
+    HttpResponse::err(status, e.to_string())
 }
 
 fn mcp_write(
     state: &ApiState,
-    f: impl FnOnce(&crate::journal::Journal) -> Result<Value, String>,
+    f: impl FnOnce(&crate::journal::Journal) -> Result<Value, Error>,
 ) -> HttpResponse {
     mcp_read(state, f)
 }
@@ -994,16 +1010,7 @@ fn unknown_resolve(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
             "unknown_id": id,
             "spdx": canonical_spdx,
         })),
-        Err(msg) => {
-            let status = if msg.contains("not found") {
-                404
-            } else if msg.contains("already resolved") {
-                409
-            } else {
-                400
-            };
-            HttpResponse::err(status, msg)
-        }
+        Err(e) => error_response(e),
     }
 }
 
@@ -1032,7 +1039,7 @@ fn unknown_opinion(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
         &claims.sub,
     ) {
         Ok(o) => HttpResponse::ok(json!({ "opinion": opinion_json(&o) })),
-        Err(msg) => HttpResponse::err(if msg.contains("not found") { 404 } else { 400 }, msg),
+        Err(e) => error_response(e),
     }
 }
 
@@ -1305,14 +1312,7 @@ fn pattern_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value
             let reference = resolve_reference_text(state, &p.spdx);
             HttpResponse::ok(pattern_detail_json(&p, &events, reference))
         }
-        Err(e) => {
-            // Not-found is a 404; an illegal transition (already
-            // retired) is a 409. The journal Error Display carries the
-            // detail either way.
-            let msg = e.to_string();
-            let status = if msg.contains("not found") { 404 } else { 409 };
-            HttpResponse::err(status, msg)
-        }
+        Err(e) => error_response(e),
     }
 }
 
@@ -2823,6 +2823,61 @@ Foundation, either version 3 of the License, or (at your option) any later versi
             &st, "POST", "/license/v1/excluded/nope/retire", Some(&tok), r#"{"reason":"obsolete"}"#,
         );
         assert_eq!(missing.status, 404, "{:?}", missing.body);
+    }
+
+    #[test]
+    fn decision_errors_map_to_status_by_kind_not_by_message() {
+        let st = state();
+        let scan_id = st
+            .journal()
+            .insert_scan(&NewScan {
+                started_at: "t0".to_string(),
+                finished_at: "t1".to_string(),
+                submission_count: 1,
+                matched_count: 0,
+                unknown_count: 1,
+            })
+            .unwrap();
+        let uid = st.journal().insert_unknown(&scan_id, "a.c", "some header", None, None).unwrap();
+        let resolve = |id: &str, spdx: &str| {
+            as_role(
+                &st,
+                "POST",
+                &format!("/license/v1/unknowns/{id}/resolve"),
+                Role::Curator,
+                &json!({ "spdx": spdx }),
+            )
+        };
+        st.journal().add_blacklist_token("not found", "sofar").unwrap();
+        assert_eq!(resolve(&uid.to_string(), "not found").status, 400);
+        assert_eq!(resolve("01NOSUCHUNKNOWN0000000000", "MIT").status, 404);
+        st.journal()
+            .conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_patterns BEFORE INSERT ON patterns \
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        assert_eq!(resolve(&uid.to_string(), "MIT").status, 500);
+        st.journal().conn().execute_batch("DROP TRIGGER fail_patterns").unwrap();
+        assert_eq!(resolve(&uid.to_string(), "MIT").status, 200);
+        assert_eq!(resolve(&uid.to_string(), "MIT").status, 409);
+
+        let opinion = |id: &str, spdx: &str| {
+            as_role(
+                &st,
+                "POST",
+                &format!("/license/v1/unknowns/{id}/opinion"),
+                Role::Curator,
+                &json!({ "spdx": spdx, "confidence": 0.5, "rationale": "r", "model": "m" }),
+            )
+        };
+        assert_eq!(opinion(&uid.to_string(), "not found").status, 400);
+        assert_eq!(opinion("01NOSUCHUNKNOWN0000000000", "MIT").status, 404);
+
+        st.journal().conn().execute_batch("DROP TABLE blacklist").unwrap();
+        let r = as_role(&st, "GET", "/license/v1/blacklist", Role::Viewer, &json!({}));
+        assert_eq!(r.status, 500, "{:?}", r.body);
     }
 
     fn as_role(st: &ApiState, method: &str, path: &str, role: Role, body: &Value) -> HttpResponse {
