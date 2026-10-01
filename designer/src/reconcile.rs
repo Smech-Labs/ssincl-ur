@@ -172,7 +172,7 @@ fn landed(root: &Path, row: &crate::rows::Promotion) -> Result<Option<String>, E
     let Some(repo) = registry_git::Repo::discover(root).map_err(git_err)? else {
         return Ok(None);
     };
-    let from = registry_git::Sha::from(row.head_before.as_str());
+    let from = registry_git::Sha::parse(&row.head_before).map_err(git_err)?;
     let found = repo
         .trailers_between(&from)
         .map_err(git_err)?
@@ -1151,6 +1151,23 @@ mod tests {
             crate::model::PromotionState::Committing
         );
         assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Promoted);
+    }
+
+    #[test]
+    fn a_head_before_that_is_not_a_sha_is_left_open() {
+        let dir = tempdir().unwrap();
+        let (j, canon, t, p) = committing_fixture(dir.path());
+        j.begin_promotions(&[(t.clone(), p)], "dev", "--output=/tmp/x").unwrap();
+
+        let set = RegistrySet::single("dev", &canon);
+        let mut outcome = ReconcileOutcome::default();
+        resume_committing_promotions(&j, &set, &mut outcome).unwrap();
+
+        assert!(outcome.resumed[0].1.starts_with("left open:"), "{:?}", outcome.resumed);
+        assert_eq!(
+            j.promotion_for_target(&t).unwrap().unwrap().state,
+            crate::model::PromotionState::Committing
+        );
     }
 
     #[test]
