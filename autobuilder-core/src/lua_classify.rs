@@ -453,6 +453,39 @@ mod tests {
     }
 
     #[test]
+    fn provides_and_conflicts_warn_while_requires_still_apply() {
+        let files = vec![regular("/usr/lib/libx.so")];
+        let src = r#"
+            emit_package("x", {"/usr/lib/libx.so"}, {
+                requires = { y = "" }, provides = { z = "" }, conflicts = { w = "" } })
+        "#;
+        let result = run_lua_classify(&script(src), &files, &[]).unwrap();
+        assert_eq!(result.subpackage_requires["x"], vec!["y".to_string()]);
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        assert!(result.warnings[0].starts_with("overrides.lua: emit_package(\"x\") declared provides/conflicts"));
+    }
+
+    #[test]
+    fn emit_license_is_captured_as_a_warning() {
+        let src = r#"emit_license("MIT", {"/a", "/b"})"#;
+        let result = run_lua_classify(&script(src), &[], &[]).unwrap();
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].contains("emit_license(\"MIT\", 2 file(s))"), "{:?}", result.warnings);
+    }
+
+    #[test]
+    fn a_runaway_script_maps_to_lua_classify_with_the_script_name() {
+        match run_lua_classify(&script("while true do end"), &[], &[]) {
+            Err(Error::LuaClassify { script, .. }) => assert_eq!(script, "overrides.lua"),
+            other => panic!("expected LuaClassify, got {other:?}"),
+        }
+        match run_lua_classify(&script("this is not lua"), &[], &[]) {
+            Err(Error::LuaClassify { script, .. }) => assert_eq!(script, "overrides.lua"),
+            other => panic!("expected LuaClassify, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn emit_warning_is_captured() {
         let src = r#"emit_warning("hello from lua")"#;
         let result = run_lua_classify(&script(src), &[], &[]).unwrap();
