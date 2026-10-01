@@ -32,6 +32,10 @@ pub struct BlessedView {
     /// `None` when nothing is blessed yet.
     pub current: Option<String>,
     pub source: String,
+    /// Set when the file exists but cannot be read, so the missing badges
+    /// are not mistaken for "nothing blessed yet".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Parse `Buildroot-<generation>.<round>`; anything else sorts last, in
@@ -54,11 +58,16 @@ pub fn load_view(path: Option<&Path>) -> BlessedView {
         };
     };
     let source = path.display().to_string();
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return BlessedView {
-            source,
-            ..Default::default()
-        };
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            let error = (e.kind() != std::io::ErrorKind::NotFound).then(|| e.to_string());
+            return BlessedView {
+                source,
+                error,
+                ..Default::default()
+            };
+        }
     };
 
     let mut named: Vec<String> = Vec::new();
@@ -91,6 +100,7 @@ pub fn load_view(path: Option<&Path>) -> BlessedView {
         current: blessed.last().cloned(),
         blessed,
         source,
+        error: None,
     }
 }
 
@@ -110,6 +120,15 @@ mod tests {
         let v = load_view(Some(&d.path().join("nope.list")));
         assert!(v.blessed.is_empty());
         assert_eq!(v.current, None);
+        assert_eq!(v.error, None);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_reported_not_read_as_empty() {
+        let d = tempfile::tempdir().unwrap();
+        let v = load_view(Some(d.path()));
+        assert!(v.blessed.is_empty());
+        assert!(v.error.is_some(), "a directory is not a readable list");
     }
 
     #[test]

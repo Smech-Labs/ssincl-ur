@@ -232,9 +232,14 @@ fn is_scratch_floor(cfg: &Topology, name: &str) -> bool {
 }
 
 fn load_base(dir: &Path, name: String, cfg: &Topology) -> FederationBaseView {
-    let meta = std::fs::read(dir.join(".federation-meta"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<FederationMeta>(&b).ok());
+    let (meta, meta_err) = match std::fs::read(dir.join(".federation-meta")) {
+        Ok(b) => match serde_json::from_slice::<FederationMeta>(&b) {
+            Ok(m) => (Some(m), None),
+            Err(e) => (None, Some(format!(".federation-meta unparseable: {e}"))),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
+        Err(e) => (None, Some(format!(".federation-meta unreadable: {e}"))),
+    };
     let synced = meta.is_some();
     let m = meta.unwrap_or_default();
     let consumers = derive_consumers(&name, cfg);
@@ -242,10 +247,12 @@ fn load_base(dir: &Path, name: String, cfg: &Topology) -> FederationBaseView {
     let configured = cfg.stage_repos.iter().find(|s| s.name == name);
     // A view dir with no `.federation-meta` is a sync that never completed
     // (the marker is written last), not a healthy base.
-    let blocked = if synced {
-        String::new()
-    } else {
-        "mirror dir exists but no completed sync (.federation-meta absent)".to_string()
+    let blocked = match (synced, meta_err) {
+        (true, _) => String::new(),
+        (false, Some(e)) => e,
+        (false, None) => {
+            "mirror dir exists but no completed sync (.federation-meta absent)".to_string()
+        }
     };
     FederationBaseView {
         name,
@@ -398,6 +405,18 @@ mod tests {
         assert!(b.blocked.contains("trust anchor not installed"), "blocked = {}", b.blocked);
         // Still shows what floors on it -- that is the blast radius.
         assert_eq!(b.consumers.iter().map(|c| c.floored_by.as_str()).collect::<Vec<_>>(), ["Base"]);
+    }
+
+    #[test]
+    fn an_unparseable_federation_meta_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("upstream");
+        std::fs::create_dir_all(up.join("Base/pkgs")).unwrap();
+        std::fs::write(up.join("Base/.federation-meta"), b"{ nope").unwrap();
+        let view = load_view(Some(&up), None, None);
+        let b = &view.bases[0];
+        assert!(!b.synced);
+        assert!(b.blocked.contains("unparseable"), "blocked = {}", b.blocked);
     }
 
     #[test]

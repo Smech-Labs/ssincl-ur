@@ -312,7 +312,9 @@ pub(crate) fn payload_sizes(pkg_meta_path: &Path) -> (u64, u64) {
             }
         }
     }
-    let sizes = parse_payload_sizes(pkg_meta_path);
+    let Some(sizes) = parse_payload_sizes(pkg_meta_path) else {
+        return (0, 0);
+    };
     if let Ok(mut cache) = SIZE_CACHE.lock() {
         if cache.len() >= SIZE_CACHE_MAX_ENTRIES {
             cache.clear();
@@ -322,13 +324,9 @@ pub(crate) fn payload_sizes(pkg_meta_path: &Path) -> (u64, u64) {
     sizes
 }
 
-fn parse_payload_sizes(pkg_meta_path: &Path) -> (u64, u64) {
-    let Ok(bytes) = std::fs::read(pkg_meta_path) else {
-        return (0, 0);
-    };
-    let Ok(m) = pkg_format::parse(&bytes) else {
-        return (0, 0);
-    };
+fn parse_payload_sizes(pkg_meta_path: &Path) -> Option<(u64, u64)> {
+    let bytes = std::fs::read(pkg_meta_path).ok()?;
+    let m = pkg_format::parse(&bytes).ok()?;
     let uncompressed = m
         .files
         .iter()
@@ -337,7 +335,7 @@ fn parse_payload_sizes(pkg_meta_path: &Path) -> (u64, u64) {
             _ => None,
         })
         .sum();
-    (m.payload.size, uncompressed)
+    Some((m.payload.size, uncompressed))
 }
 
 /// One stage repo's metadata dir + the logical name to tag rows
@@ -874,6 +872,16 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         // to the miss.
         std::fs::write(&p, VALID_PKG_META).unwrap();
         assert_eq!(payload_sizes(&p), (2907, 12445));
+    }
+
+    #[test]
+    fn payload_sizes_does_not_pin_an_unparseable_meta() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("pkg-meta");
+        let partial = &VALID_PKG_META[..VALID_PKG_META.len() / 2];
+        std::fs::write(&p, partial).unwrap();
+        assert_eq!(payload_sizes(&p), (0, 0));
+        assert!(!SIZE_CACHE.lock().unwrap().contains_key(&p));
     }
 
     #[test]
