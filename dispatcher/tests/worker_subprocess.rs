@@ -187,25 +187,7 @@ fn log_path_for_uses_state_dir_subpath() {
 
 #[test]
 fn worker_subcommand_reports_a_missing_config_by_path() {
-    // End-to-end style: invoke the runner's own binary in worker
-    // mode WITHOUT --config. The v0 worker body requires --config,
-    // so the subprocess must exit non-zero. We verify the
-    // supervisor sees the failure correctly and that the binary's
-    // error message is captured to the log.
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(_) => return,
-    };
-    let runner_bin = exe
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.join("dispatch"));
-    let Some(runner_bin) = runner_bin else {
-        return;
-    };
-    if !runner_bin.exists() {
-        return;
-    }
+    let runner_bin = PathBuf::from(env!("CARGO_BIN_EXE_dispatch"));
 
     // Point the worker at an empty re-rooted tree: the config path is fixed
     // by the deployment layout, so the failure mode is a missing file at a
