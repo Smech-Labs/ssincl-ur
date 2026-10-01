@@ -1049,6 +1049,35 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
     }
 
     #[test]
+    fn clone_and_meta_refuse_a_recipe_they_cannot_read() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let cases: [(&str, &[u8], &str); 5] = [
+            ("missing", b"", ""),
+            ("not-utf8", b"[recipe]\nname = \"\xff\"\n", "not UTF-8"),
+            ("malformed", b"[recipe\n", "parse"),
+            ("no-recipe-table", b"[build_deps]\nneeded = []\n", "[recipe]"),
+            ("no-release", b"[recipe]\nname = \"m4\"\n", "release"),
+        ];
+        for (label, body, want) in cases {
+            let src = tmp.path().join(label);
+            std::fs::create_dir_all(&src).unwrap();
+            if label != "missing" {
+                std::fs::write(src.join("recipe.toml"), body).unwrap();
+            }
+            let err = clone_recipe_with_release(&dirs, "m4", &src, 2).unwrap_err();
+            assert!(err.to_string().contains(want), "{label}: {err}");
+            if label != "no-recipe-table" && label != "no-release" {
+                assert!(set_candidate_meta(&src, Some("d"), None, None).is_err(), "{label}");
+            }
+            if label != "missing" {
+                assert_eq!(std::fs::read(src.join("recipe.toml")).unwrap(), body, "{label}");
+            }
+        }
+    }
+
+    #[test]
     fn redo_from_recipe_produces_fresh_candidate_dir_per_call() {
         let tmp = tempdir().unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
