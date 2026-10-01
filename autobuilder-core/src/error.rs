@@ -237,11 +237,6 @@ pub enum Error {
     #[error("license discovery failed: {message}")]
     LicenseDiscovery { message: String },
 
-    #[error(
-        "package metadata field {field:?} could not be resolved (no probe reported it, sources URL didn't yield it, and tree basename didn't match a known shape)"
-    )]
-    MissingPackageMetadata { field: &'static str },
-
     #[error("emit payload {path}: {message}")]
     EmitPayload { path: String, message: String },
 

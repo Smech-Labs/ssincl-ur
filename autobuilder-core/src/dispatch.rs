@@ -4,7 +4,7 @@ use std::path::Path;
 use pkg_build::{BuildPlan, Command};
 
 use crate::error::Error;
-use crate::probe::{BuildEnv, Probe};
+use crate::probe::Probe;
 
 /// One probe's build plan, paired with the probe name that produced
 /// it. The name is the dispatcher's stable identifier for error
@@ -146,34 +146,11 @@ pub fn select_winner<'a>(
         .map(|(_, p)| *p))
 }
 
-/// Collect build plans from a set of applying probes.
-///
-/// Order matches the input slice. Output is deterministic given
-/// deterministic probe implementations (the spec's reproducibility
-/// invariant).
-pub fn build_plans(
-    applying: &[&dyn Probe],
-    source_tree: &Path,
-    env: &BuildEnv,
-) -> Vec<ProbePlan> {
-    applying
-        .iter()
-        .map(|p| ProbePlan {
-            probe: p.name().to_string(),
-            plan: p.build_plan(source_tree, env),
-            // The check command is rendered in the pipeline's
-            // `collect_build_plans` (which has the recipe `[check]`
-            // override and policy); this lower-level helper has neither.
-            check_command: None,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::probe::BuildEnv;
     use pkg_build::NetMode;
-    use std::path::PathBuf;
 
     struct Stub {
         name: &'static str,
@@ -196,31 +173,6 @@ mod tests {
                 sysroot: None,
                 work_dir: None,
             }
-        }
-    }
-
-    fn env() -> BuildEnv {
-        BuildEnv {
-            extra_env: Vec::new(),
-            env_ops: Vec::new(),
-            source_date_epoch: 0,
-            pkg_name: "demo".into(),
-            pkg_version: "1.0".into(),
-            pkg_release: "1".into(),
-            arch: "x86_64".into(),
-            staging: PathBuf::from("/staging"),
-            sysroot: None,
-            probe_args: Vec::new(),
-            libdir: "lib".into(),
-            serial: false,
-            hardening: true,
-            host_source_tree: None,
-            rust_features: Vec::new(),
-            rust_no_default_features: false,
-            rustc_version: String::new(),
-            rust_crate_type: None,
-            rust_cdylib: None,
-            rust_dep_externs: std::collections::BTreeMap::new(),
         }
     }
 
@@ -291,44 +243,6 @@ mod tests {
             Err(e) => panic!("expected ProbeDuplicateName, got error {e:?}"),
             Ok(_) => panic!("expected ProbeDuplicateName, got Ok"),
         }
-    }
-
-    #[test]
-    fn build_plans_collects_one_per_applying() {
-        let probes: Vec<Box<dyn Probe>> = vec![boxed("a", true), boxed("b", true)];
-        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
-        let plans = build_plans(&applying, Path::new("/src"), &env());
-        assert_eq!(plans.len(), 2);
-        assert_eq!(plans[0].probe, "a");
-        assert_eq!(plans[1].probe, "b");
-        assert_eq!(plans[0].plan.source_tree, PathBuf::from("/src"));
-    }
-
-    #[test]
-    fn build_plans_preserves_order() {
-        let probes: Vec<Box<dyn Probe>> = vec![
-            boxed("first", true),
-            boxed("second", true),
-            boxed("third", true),
-        ];
-        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
-        let plans = build_plans(&applying, Path::new("/src"), &env());
-        let names: Vec<&str> = plans.iter().map(|p| p.probe.as_str()).collect();
-        assert_eq!(names, vec!["first", "second", "third"]);
-    }
-
-    #[test]
-    fn build_plans_passes_source_tree_through() {
-        let probes: Vec<Box<dyn Probe>> = vec![boxed("a", true)];
-        let applying = detect_applying(&probes, Path::new("/some/where")).unwrap();
-        let plans = build_plans(&applying, Path::new("/some/where"), &env());
-        assert_eq!(plans[0].plan.source_tree, PathBuf::from("/some/where"));
-    }
-
-    #[test]
-    fn build_plans_on_empty_applying_returns_empty() {
-        let plans = build_plans(&[], Path::new("/src"), &env());
-        assert!(plans.is_empty());
     }
 
     fn order(names: &[&str]) -> Vec<String> {

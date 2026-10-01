@@ -7,7 +7,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::error::Error;
-use crate::sources::{Source, SourceOrigin, SourcesToml};
+use crate::sources::{Source, SourceOrigin};
 
 /// On-disk path for the content-addressed archive cache.
 ///
@@ -143,20 +143,6 @@ fn fetch_with(
     })?;
 
     Ok(target)
-}
-
-/// Fetch every source in a `SourcesToml`. Preserves order so the
-/// caller's unpack pass mirrors the sources-file ordering.
-pub fn fetch_all(
-    sources: &SourcesToml,
-    cache_root: &Path,
-) -> Result<Vec<(Source, PathBuf)>, Error> {
-    let mut out = Vec::with_capacity(sources.sources.len());
-    for s in &sources.sources {
-        let path = fetch(s, cache_root)?;
-        out.push((s.clone(), path));
-    }
-    Ok(out)
 }
 
 /// Default cap on a single fetched body: 1 GiB. The body is
@@ -477,45 +463,6 @@ mod tests {
         }
         // The corrupt cached file must have been removed.
         assert!(!cached.exists());
-    }
-
-    #[test]
-    fn fetch_all_preserves_order_and_uses_cache() {
-        let tmp = tempdir().unwrap();
-        let a = b"alpha";
-        let b = b"beta";
-        let sha_a = sha256_hex(a);
-        let sha_b = sha256_hex(b);
-        write_bytes(&cache_path(tmp.path(), &sha_a).unwrap(), a);
-        write_bytes(&cache_path(tmp.path(), &sha_b).unwrap(), b);
-
-        let sources = SourcesToml {
-            sources: vec![
-                Source {
-                    name: "first".into(),
-                    sha256: sha_a.clone(),
-                    unpack_to: PathBuf::from("."),
-                    origin: SourceOrigin::Remote {
-                        url: "https://example.invalid/a".into(),
-                    },
-                },
-                Source {
-                    name: "second".into(),
-                    sha256: sha_b.clone(),
-                    unpack_to: PathBuf::from("vendor/b"),
-                    origin: SourceOrigin::Remote {
-                        url: "https://example.invalid/b".into(),
-                    },
-                },
-            ],
-        };
-
-        let out = fetch_all(&sources, tmp.path()).unwrap();
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0].0.name, "first");
-        assert_eq!(out[1].0.name, "second");
-        assert_eq!(out[0].1, cache_path(tmp.path(), &sha_a).unwrap());
-        assert_eq!(out[1].1, cache_path(tmp.path(), &sha_b).unwrap());
     }
 
     fn serve(conns: usize, response: Vec<u8>, hold: Duration) -> String {

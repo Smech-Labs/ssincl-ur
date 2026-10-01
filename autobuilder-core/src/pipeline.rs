@@ -170,14 +170,14 @@ impl PhaseLog {
 /// and [`detect`]: keeping it in one place guarantees a probe detected
 /// ahead of the build (e.g. by the dispatcher, to provision the build
 /// system's tool into the sysroot before assembly) can never disagree
-/// with the probe the build then runs. Returns the identity-bearing
-/// stripped prefix and the selected probe (empty when none applies).
+/// with the probe the build then runs. Returns the selected probe (empty
+/// when none applies).
 fn materialize_and_select<'p>(
     tree: &UpstreamTree,
     probes: &'p [Box<dyn Probe>],
     config: &RunConfig,
     phases: &mut PhaseLog,
-) -> Result<(Option<String>, Vec<&'p dyn Probe>), Error> {
+) -> Result<Vec<&'p dyn Probe>, Error> {
     fs::create_dir_all(&config.work_root).map_err(|source| Error::Io {
         op: "create",
         path: config.work_root.clone(),
@@ -188,10 +188,9 @@ fn materialize_and_select<'p>(
         "autobuilder-core: materializing {} source(s):",
         tree.sources.sources.len()
     );
-    let mut stripped_prefix: Option<String> = None;
     for source in &tree.sources.sources {
         let dest = config.work_root.join(&source.unpack_to);
-        let prefix = match &source.origin {
+        match &source.origin {
             SourceOrigin::Remote { url } => {
                 let archive = fetch(source, &config.cache_root)?;
                 let prefix = unpack(&archive, &dest)?;
@@ -206,7 +205,6 @@ fn materialize_and_select<'p>(
                         .map(|p| format!(" (stripped prefix {p}/)"))
                         .unwrap_or_default()
                 );
-                prefix
             }
             SourceOrigin::InTree { path } => {
                 let src_dir = tree.root.join(path);
@@ -218,15 +216,7 @@ fn materialize_and_select<'p>(
                     source.sha256,
                     dest.display()
                 );
-                None
             }
-        };
-        // Capture the prefix of the first primary source only -- it
-        // drives package identity. Secondary sources (auxiliary
-        // archives) shouldn't shadow it. In-tree sources have no
-        // stripped prefix.
-        if captures_identity_prefix(&stripped_prefix, &source.unpack_to) {
-            stripped_prefix = prefix;
         }
     }
 
@@ -278,7 +268,7 @@ fn materialize_and_select<'p>(
 
     phases.mark("probe-select");
 
-    Ok((stripped_prefix, selected))
+    Ok(selected)
 }
 
 /// Fetch, unpack, and run probe selection WITHOUT building -- return the
@@ -295,7 +285,7 @@ pub fn detect(
     config: &RunConfig,
 ) -> Result<Vec<String>, Error> {
     let mut phases = PhaseLog::new();
-    let (_prefix, selected) = materialize_and_select(tree, probes, config, &mut phases)?;
+    let selected = materialize_and_select(tree, probes, config, &mut phases)?;
     Ok(selected.iter().map(|p| p.name().to_string()).collect())
 }
 
@@ -325,8 +315,7 @@ pub fn run_with_progress(
     on_phase: Option<PhaseCb<'_>>,
 ) -> Result<BuildResult, Error> {
     let mut phases = PhaseLog::new();
-    let (stripped_prefix, selected) =
-        materialize_and_select(tree, probes, config, &mut phases)?;
+    let selected = materialize_and_select(tree, probes, config, &mut phases)?;
 
     log_patch_stage(&tree.patches, PatchStage::Build, "build");
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
@@ -346,13 +335,7 @@ pub fn run_with_progress(
     // Resolve identity up front: its N-V-R derives the per-package
     // SOURCE_DATE_EPOCH the build plans carry. Reused for the manifest
     // emit below -- no second resolve.
-    let identity = resolve_package_identity(
-        &tree.sources,
-        &tree.recipe.recipe,
-        &config.work_root,
-        stripped_prefix.as_deref(),
-        config.identity_hint.as_ref(),
-    )?;
+    let identity = resolve_package_identity(&tree.recipe.recipe, config.identity_hint.as_ref());
     let source_date_epoch = pkg_build::canonical_source_date_epoch(
         &identity.name,
         &identity.version,
@@ -887,38 +870,21 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Resolve package identity. Per-field precedence:
-///
-///   1. `RunConfig.identity_hint` (caller-supplied identity threaded
-///      in by the dispatcher). Returned as-is when set.
-///   2. The recipe's own `[recipe]` block. This is the canonical
-///      source of identity in the single-file recipe format -- name,
-///      version, release are required there, so we never have to
-///      guess.
-///
-/// The URL-parse / tree-basename fallback chain is gone: a recipe
-/// always carries identity in `[recipe]`, so there is nothing to
-/// fall back to.
-///
-/// `release` is the integer from `[recipe].release`. `arch` is
-/// `[recipe].arch` when set; otherwise `"x86_64"` (the only target
-/// the Ur Project ships today).
+/// The caller's `identity_hint` wins as-is; otherwise the recipe's required
+/// `[recipe]` block, with `arch` defaulting to `"x86_64"`.
 fn resolve_package_identity(
-    _sources: &crate::sources::SourcesToml,
     recipe: &RecipeHeader,
-    _work_root: &Path,
-    _unpacked_basename: Option<&str>,
     identity_hint: Option<&PackageIdentity>,
-) -> Result<PackageIdentity, Error> {
+) -> PackageIdentity {
     if let Some(hint) = identity_hint {
-        return Ok(hint.clone());
+        return hint.clone();
     }
-    Ok(PackageIdentity {
+    PackageIdentity {
         name: recipe.name.clone(),
         version: recipe.version.clone(),
         release: recipe.release,
         arch: recipe.arch.clone().unwrap_or_else(|| "x86_64".to_string()),
-    })
+    }
 }
 
 /// True for a filename that names a shared object (`libfoo.so`,
@@ -2922,14 +2888,6 @@ fn check_install_nonempty(outputs: &[(String, BuildOutput)]) -> Result<(), Error
     Ok(())
 }
 
-/// A source contributes the package-identity strip prefix only if no
-/// earlier source already did (`seen_prefix` is none) and it unpacks at
-/// the tree root (`unpack_to == "."`). Secondary archives that unpack
-/// into a subdir never shadow the primary source's prefix.
-fn captures_identity_prefix(seen_prefix: &Option<String>, unpack_to: &Path) -> bool {
-    seen_prefix.is_none() && unpack_to == Path::new(".")
-}
-
 /// Cross-check the authoritative `license_hint` against askalono's
 /// independent read and surface the divergences as warnings. The hint is
 /// always carried verbatim; these only flag it for review. An invalid
@@ -3407,7 +3365,6 @@ mod identity_tests {
 
     #[test]
     fn resolve_identity_hint_wins_over_recipe() {
-        let sources = crate::sources::SourcesToml::default();
         let hint = PackageIdentity {
             name: "libxcrypt".into(),
             version: "4.5.2".into(),
@@ -3415,18 +3372,14 @@ mod identity_tests {
             arch: "x86_64".into(),
         };
         let header = hdr("decoy", "9.9.9", 1, None);
-        let tmp = tempfile::tempdir().unwrap();
-        let got = resolve_package_identity(&sources, &header, tmp.path(), None, Some(&hint))
-            .unwrap();
+        let got = resolve_package_identity(&header, Some(&hint));
         assert_eq!(got, hint);
     }
 
     #[test]
     fn resolve_identity_uses_recipe_when_no_hint() {
-        let sources = crate::sources::SourcesToml::default();
         let header = hdr("gcc", "14.2.0", 3, None);
-        let tmp = tempfile::tempdir().unwrap();
-        let got = resolve_package_identity(&sources, &header, tmp.path(), None, None).unwrap();
+        let got = resolve_package_identity(&header, None);
         assert_eq!(got.name, "gcc");
         assert_eq!(got.version, "14.2.0");
         assert_eq!(got.release, 3);
@@ -3435,10 +3388,8 @@ mod identity_tests {
 
     #[test]
     fn resolve_identity_honours_arch_override_in_recipe() {
-        let sources = crate::sources::SourcesToml::default();
         let header = hdr("kernel", "6.6", 1, Some("aarch64"));
-        let tmp = tempfile::tempdir().unwrap();
-        let got = resolve_package_identity(&sources, &header, tmp.path(), None, None).unwrap();
+        let got = resolve_package_identity(&header, None);
         assert_eq!(got.arch, "aarch64");
     }
 }
@@ -5454,16 +5405,6 @@ mod mutant_coverage_tests {
         let mut hw = HashingWriter::new(Flagged(flag.clone()));
         std::io::Write::flush(&mut hw).unwrap();
         assert!(flag.get(), "flush must reach the inner writer");
-    }
-
-    #[test]
-    fn captures_identity_prefix_only_for_first_root_source() {
-        // First root source: yes.
-        assert!(captures_identity_prefix(&None, Path::new(".")));
-        // An earlier source already set the prefix: no.
-        assert!(!captures_identity_prefix(&Some("foo-1.0".into()), Path::new(".")));
-        // A secondary source unpacking into a subdir: no.
-        assert!(!captures_identity_prefix(&None, Path::new("vendor")));
     }
 
     #[test]
