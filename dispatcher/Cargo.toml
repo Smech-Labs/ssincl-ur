@@ -39,7 +39,6 @@ similar = "2"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util", "fs"] }
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
-tower = "0.5"
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
 pkg-tuf = { path = "../pkg-tuf" }
@@ -61,9 +60,9 @@ recipe-bundle = { path = "../recipe-bundle" }
 repo-search = { path = "../repo-search" }
 repo-server = { path = "../repo-server" }
 autobuilder-probes = { path = "../autobuilder-probes" }
-autobuilder-patch = { path = "../autobuilder-patch" }
 
 [dev-dependencies]
+autobuilder-patch = { path = "../autobuilder-patch" }
 tempfile = { workspace = true }
 # Test-only: forge PASETO tokens (including deliberately invalid ones)
 # to exercise the verifier wrapper. Production verification goes
