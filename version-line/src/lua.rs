@@ -58,10 +58,15 @@ fn wrap(src: &str) -> String {
 
 /// Evaluate `src` as a predicate over the version parsed from `raw`.
 /// `Ok(true)`/`Ok(false)` is on/off the series; `Err` is a snippet error.
+/// Anything but a boolean is an error: Lua truthiness made `return 0` mean
+/// "every version" and a fall-through `nil` a silent off-track.
 pub fn eval_predicate(src: &str, raw: &str) -> Result<bool, String> {
-    eval(src, raw, "__f() and 1 or 0", "predicate", |ctx| {
-        ctx.arg_integer(1).unwrap_or(0) != 0
-    })
+    let call = "(function(r) if type(r) ~= 'boolean' then return -1 end return r and 1 or 0 end)(__f())";
+    match eval(src, raw, call, "predicate", |ctx| ctx.arg_integer(1).unwrap_or(-1))? {
+        1 => Ok(true),
+        0 => Ok(false),
+        _ => Err(format!("track predicate must return true or false for {raw:?}: {src:?}")),
+    }
 }
 
 /// Evaluate `src` as a transform returning a string, over the version
@@ -276,6 +281,17 @@ mod tests {
     fn transform_with_no_value_errs_but_an_explicit_nil_is_the_string_nil() {
         assert_eq!(eval_transform("return", "1").unwrap_err(), "snippet raised an error");
         assert_eq!(eval_transform("return nil", "1").unwrap(), "nil");
+    }
+
+    #[test]
+    fn predicate_must_return_a_boolean() {
+        assert!(eval_predicate("return true", "1.0").unwrap());
+        assert!(!eval_predicate("return false", "1.0").unwrap());
+        for src in ["return", "return 0", "return v.major", "return nil", "if v.major == 21 then return true end"] {
+            let e = eval_predicate(src, "22.1").unwrap_err();
+            assert!(e.contains("must return true or false"), "{src}: {e}");
+        }
+        assert!(eval_predicate("if v.major == 21 then return true end", "21.1").unwrap());
     }
 
     #[test]
