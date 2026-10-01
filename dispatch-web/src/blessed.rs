@@ -41,6 +41,9 @@ fn wave_key(name: &str) -> Option<(u32, u32)> {
     Some((g.parse().ok()?, r.parse().ok()?))
 }
 
+/// (wave key, append position, name) for the blessed sort.
+type Keyed = (Option<(u32, u32)>, usize, String);
+
 /// Read the list. A missing file is the normal pre-first-bless state, not
 /// an error: the view comes back empty and the SPA badges nothing.
 pub fn load_view(path: Option<&Path>) -> BlessedView {
@@ -71,7 +74,7 @@ pub fn load_view(path: Option<&Path>) -> BlessedView {
 
     // Sort by (generation, round) rather than trusting append order or
     // lexical order -- "Buildroot-10.2" must not sort before "Buildroot-2.5".
-    let mut keyed: Vec<(Option<(u32, u32)>, usize, String)> = named
+    let mut keyed: Vec<Keyed> = named
         .into_iter()
         .enumerate()
         .map(|(i, n)| (wave_key(&n), i, n))

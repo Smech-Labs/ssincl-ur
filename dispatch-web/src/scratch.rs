@@ -259,12 +259,15 @@ impl Drop for RefreshGuard {
 /// which names have no entry at all (the caller must walk those before
 /// it can answer), and which entries have aged out (refreshed off the
 /// request path).
+/// (answerable now, never walked, aged out).
+type Partitioned = (HashMap<String, (i64, u64)>, Vec<String>, Vec<String>);
+
 fn partition_footprints(
     cache: &HashMap<String, FootprintEntry>,
     names: &[String],
     now: Instant,
     ttl: Duration,
-) -> (HashMap<String, (i64, u64)>, Vec<String>, Vec<String>) {
+) -> Partitioned {
     let mut ready = HashMap::new();
     let mut missing = Vec::new();
     let mut expired = Vec::new();

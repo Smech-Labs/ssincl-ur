@@ -767,13 +767,13 @@ async fn serve_upstream_events(
 /// Authenticate + authorize a Curator for an upstream curation write,
 /// returning the watch DB path. Fails closed: no verifier configured ->
 /// 503; bad/absent token -> 401/403.
-fn curate_guard(up: &LocalUpstreams, headers: &HeaderMap) -> Result<PathBuf, Response> {
+fn curate_guard(up: &LocalUpstreams, headers: &HeaderMap) -> Result<PathBuf, Box<Response>> {
     let Some(verifier) = up.verifier.as_deref() else {
-        return Err(json_error_static(
+        return Err(Box::new(json_error_static(
             StatusCode::SERVICE_UNAVAILABLE,
             "curation disabled",
             "dispatch-web was launched without --auth-verify-key-file; upstream curation writes are disabled",
-        ));
+        )));
     };
     let bearer = headers
         .get(header::AUTHORIZATION)
@@ -781,28 +781,30 @@ fn curate_guard(up: &LocalUpstreams, headers: &HeaderMap) -> Result<PathBuf, Res
         .map(str::trim)
         .filter(|b| !b.is_empty());
     let Some(bearer) = bearer else {
-        return Err(json_error_static(
+        return Err(Box::new(json_error_static(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
             "missing Authorization header",
-        ));
+        )));
     };
     let claims = match verifier.verify(bearer) {
         Ok(c) => c,
-        Err(e) => return Err(json_error(StatusCode::UNAUTHORIZED, "unauthorized", &e.to_string())),
+        Err(e) => {
+            return Err(Box::new(json_error(StatusCode::UNAUTHORIZED, "unauthorized", &e.to_string())));
+        }
     };
     match authorize(&claims, Role::Curator, None, None) {
         AuthorizationDecision::Granted => {}
         AuthorizationDecision::Denied { reason } => {
-            return Err(json_error(StatusCode::FORBIDDEN, "forbidden", &reason));
+            return Err(Box::new(json_error(StatusCode::FORBIDDEN, "forbidden", &reason)));
         }
     }
     up.db_path().ok_or_else(|| {
-        json_error_static(
+        Box::new(json_error_static(
             StatusCode::NOT_FOUND,
             "no data-dir",
             "dispatch-web was launched without a data-dir",
-        )
+        ))
     })
 }
 
@@ -814,7 +816,7 @@ async fn serve_upstream_disable(
 ) -> Response {
     let db_path = match curate_guard(&up, &headers) {
         Ok(p) => p,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match disable_upstream(&db_path, &name, body.reason.as_deref().unwrap_or("")) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
@@ -831,7 +833,7 @@ async fn serve_upstream_assign(
 ) -> Response {
     let db_path = match curate_guard(&up, &headers) {
         Ok(p) => p,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match assign_upstream(&db_path, &name, &body) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
@@ -848,7 +850,7 @@ async fn serve_upstream_track(
 ) -> Response {
     let db_path = match curate_guard(&up, &headers) {
         Ok(p) => p,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match set_track(&db_path, &name, body.track.as_deref()) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
@@ -868,7 +870,7 @@ async fn serve_upstream_regenerate(
 ) -> Response {
     let db_path = match curate_guard(&up, &headers) {
         Ok(p) => p,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match request_regenerate(&db_path, &name) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
@@ -927,23 +929,23 @@ async fn serve_local_catalog(State(lc): State<LocalCatalog>) -> Response {
 
 /// The journal, if it exists now. It is created by `designer init`, which
 /// designer-run and designer-api run as they start, often after this server.
-fn designer_journal(ld: &LocalDesigner) -> Result<&Path, Response> {
+fn designer_journal(ld: &LocalDesigner) -> Result<&Path, Box<Response>> {
     let Some(journal) = ld.journal_path.as_deref() else {
-        return Err(json_error_static(
+        return Err(Box::new(json_error_static(
             StatusCode::NOT_FOUND,
             "local designer not configured",
             "dispatch-web was launched without a data-dir and no --designer-dir override",
-        ));
+        )));
     };
     if !journal.is_file() {
-        return Err(json_error(
+        return Err(Box::new(json_error(
             StatusCode::NOT_FOUND,
             "designer journal not created yet",
             &format!(
                 "no journal at {} yet: designer-run creates it when it starts",
                 journal.display()
             ),
-        ));
+        )));
     }
     Ok(journal)
 }
@@ -951,7 +953,7 @@ fn designer_journal(ld: &LocalDesigner) -> Result<&Path, Response> {
 async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
     let journal = match designer_journal(&ld) {
         Ok(j) => j,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     match load_designer_view(journal) {
         Ok(mut v) => {
@@ -975,7 +977,7 @@ async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
 async fn serve_local_candidates(State(ld): State<LocalDesigner>) -> Response {
     let journal = match designer_journal(&ld) {
         Ok(j) => j,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     match load_designer_candidates(journal) {
         Ok(v) => json_ok(&v),
@@ -1035,7 +1037,7 @@ async fn serve_local_soname_providers(
 async fn serve_local_designer_run_index(State(ld): State<LocalDesigner>) -> Response {
     let journal = match designer_journal(&ld) {
         Ok(j) => j,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     match load_designer_run_index(journal) {
         Ok(v) => json_ok(&v),
@@ -1049,7 +1051,7 @@ async fn serve_local_designer_target(
 ) -> Response {
     let journal = match designer_journal(&ld) {
         Ok(j) => j,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     match load_designer_target_detail(journal, &id) {
         Ok(v) => json_ok(&v),
