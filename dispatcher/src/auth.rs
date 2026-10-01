@@ -2,12 +2,7 @@ use autobuilder_api::{Role, TokenClaims};
 
 use crate::Error;
 
-/// Authorization decision: granted or denied with a reason.
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub enum AuthorizationDecision {
-    Granted,
-    Denied { reason: String },
-}
+pub use dispatch_token::verify::AuthorizationDecision;
 
 /// Token verifier trait. Concrete implementation verifies PASETO v4
 /// public tokens against a long-lived verification key, then checks

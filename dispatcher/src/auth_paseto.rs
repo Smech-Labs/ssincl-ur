@@ -6,10 +6,8 @@
 //! `dispatch_token::verify` so the dispatcher and the designer HTTP
 //! API share one implementation against one key. This module is a
 //! thin adapter: it wraps the shared verifier, maps its errors onto
-//! the dispatcher's [`Error`], and bridges the shared
-//! `AuthorizationDecision` onto the dispatcher's own
-//! [`crate::auth::AuthorizationDecision`] so [`crate::AppState`] is
-//! unchanged.
+//! the dispatcher's [`Error`]; [`crate::auth::AuthorizationDecision`]
+//! is the shared type re-exported.
 //!
 //! Auth model: `docs/design/autobuilder-pipeline.md#auth-model` and
 //! `docs/design/rbac.md`.
@@ -56,12 +54,7 @@ impl TokenVerifier for PasetoTokenVerifier {
         target_registry: Option<&str>,
         target_stage_repo: Option<&str>,
     ) -> AuthorizationDecision {
-        match verify::authorize(claims, required_role, target_registry, target_stage_repo) {
-            verify::AuthorizationDecision::Granted => AuthorizationDecision::Granted,
-            verify::AuthorizationDecision::Denied { reason } => {
-                AuthorizationDecision::Denied { reason }
-            }
-        }
+        verify::authorize(claims, required_role, target_registry, target_stage_repo)
     }
 }
 
