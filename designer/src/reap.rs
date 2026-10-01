@@ -400,28 +400,9 @@ pub fn reconcile_store(
 /// at `version`/`release`, by parsing manifests rather than guessing
 /// the subpkg-nested path depth.
 pub(crate) fn nvr_in_repo(repo: &Path, name: &str, version: &str, release: i64) -> bool {
-    let name_dir = repo.join("pkgs").join(name);
-    for meta in collect_pkg_meta_files(&name_dir) {
-        if let Ok(bytes) = std::fs::read(&meta) {
-            match pkg_format::parse(&bytes) {
-                Ok(m) => {
-                    if m.package.version == version && i64::from(m.package.release) == release {
-                        return true;
-                    }
-                }
-                // A pkg-meta that fails to parse (e.g. an invalid-SPDX
-                // license shipped verbatim by the build pipeline) would
-                // otherwise be silently skipped -- making a present artifact
-                // read as "absent" and stranding every dependent on a
-                // WaitingOnTarget hold with no visible cause. Surface it.
-                Err(e) => eprintln!(
-                    "designer: WARNING skipping unparseable pkg-meta {} while resolving {name} {version}-{release}: {e}",
-                    meta.display()
-                ),
-            }
-        }
-    }
-    false
+    repo_nvrs(repo, name)
+        .iter()
+        .any(|(v, r)| v == version && i64::from(*r) == release)
 }
 
 /// True when `repo` holds a build of `name` at `version`/`release` **or newer**,
@@ -440,30 +421,32 @@ pub(crate) fn repo_has_ge(repo: &Path, name: &str, version: &str, release: i64) 
     let Ok(release) = u64::try_from(release) else {
         return false;
     };
-    let name_dir = repo.join("pkgs").join(name);
-    for meta in collect_pkg_meta_files(&name_dir) {
+    repo_nvrs(repo, name).iter().any(|(v, r)| {
+        pkg_resolve::cmp_nvr(v, (*r).into(), version, release) != std::cmp::Ordering::Less
+    })
+}
+
+/// Every version-release `repo` holds a pkg-meta for under `name`.
+///
+/// A pkg-meta that fails to parse (e.g. an invalid-SPDX license shipped
+/// verbatim by the build pipeline) would otherwise be silently skipped --
+/// making a present artifact read as "absent" and stranding every
+/// dependent on a WaitingOnTarget hold with no visible cause. Surface it.
+fn repo_nvrs(repo: &Path, name: &str) -> Vec<(String, u32)> {
+    let mut out = Vec::new();
+    for meta in collect_pkg_meta_files(&repo.join("pkgs").join(name)) {
         let Ok(bytes) = std::fs::read(&meta) else {
             continue;
         };
         match pkg_format::parse(&bytes) {
-            Ok(m) => {
-                if pkg_resolve::cmp_nvr(
-                    &m.package.version,
-                    m.package.release.into(),
-                    version,
-                    release,
-                ) != std::cmp::Ordering::Less
-                {
-                    return true;
-                }
-            }
+            Ok(m) => out.push((m.package.version, m.package.release)),
             Err(e) => eprintln!(
-                "designer: WARNING skipping unparseable pkg-meta {} while resolving {name} >= {version}-{release}: {e}",
+                "designer: WARNING skipping unparseable pkg-meta {} while resolving {name}: {e}",
                 meta.display()
             ),
         }
     }
-    false
+    out
 }
 
 fn collect_pkg_meta_files(root: &Path) -> Vec<std::path::PathBuf> {
