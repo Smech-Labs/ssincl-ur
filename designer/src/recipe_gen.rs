@@ -31,7 +31,7 @@
 
 use std::path::{Path, PathBuf};
 
-use toml_edit::{DocumentMut, Item, Table};
+use toml_edit::{DocumentMut, Item};
 use ulid::Ulid;
 
 use crate::error::Error;
@@ -144,7 +144,7 @@ pub fn fetch_and_write_stub(
         (_, VerifyMode::Gpg { pubkey_armored, sig_url }) => {
             let key_path = dirs.work.join(format!("{}-key.asc", Ulid::new()));
             std::fs::write(&key_path, pubkey_armored)?;
-            staged_pubkey_path = Some(key_path);
+            let keyring = staged_pubkey_path.insert(key_path);
             staged_pubkey_armored = Some(pubkey_armored);
             let sig_url_ref = match sig_url {
                 Some(u) => u,
@@ -155,7 +155,7 @@ pub fn fetch_and_write_stub(
             };
             pkg_fetch::Verification::GpgSig {
                 sig_url: sig_url_ref,
-                keyring: staged_pubkey_path.as_ref().unwrap(),
+                keyring,
             }
         }
         (Some(sha), _) => pkg_fetch::Verification::KnownSha256 { sha256: sha },
@@ -221,10 +221,9 @@ pub fn fetch_and_write_stub(
         _ => None,
     };
 
-    let (parsed_name, parsed_version) = parse_name_version_from_url(spec.url)
+    let (_, parsed_version) = parse_name_version_from_url(spec.url)
         .unwrap_or_else(|| (spec.name.to_string(), "0.0.0".into()));
     let version_str = spec.version.unwrap_or(&parsed_version);
-    let _ = parsed_name;
 
     let stub = StubRecipe {
         name: spec.name,
@@ -367,7 +366,6 @@ pub fn write_stub(dirs: &DataDirs, recipe: &StubRecipe<'_>) -> Result<PathBuf, E
     doc.insert("build_deps".to_string(), toml::Value::Table(build_deps));
 
     write_recipe_value(&candidate_dir, &toml::Value::Table(doc))?;
-    let _ = recipe.size;
     Ok(candidate_dir)
 }
 
@@ -409,13 +407,6 @@ fn strip_archive_ext(filename: &str) -> Option<&str> {
         }
     }
     None
-}
-
-fn recipe_root_table<'a>(
-    doc: &'a mut DocumentMut,
-    _candidate_dir: &Path,
-) -> Result<&'a mut Table, Error> {
-    Ok(doc.as_table_mut())
 }
 
 /// Replace a value while keeping its decor -- the whitespace and any
@@ -479,16 +470,7 @@ pub fn redo_from_recipe(
     src_recipe_dir: &Path,
     bump_release: bool,
 ) -> Result<(PathBuf, Option<u32>), Error> {
-    let src_recipe_path = src_recipe_dir.join("recipe.toml");
-    let bytes = std::fs::read(&src_recipe_path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("{} is not UTF-8", src_recipe_path.display()),
-    })?;
-    let mut doc: DocumentMut = text.parse().map_err(|e| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("parse {}: {e}", src_recipe_path.display()),
-    })?;
+    let mut doc = load_doc(&src_recipe_dir.join("recipe.toml"))?;
 
     let candidate_dir = make_candidate_dir(dirs, name)?;
     clone_dir_contents(src_recipe_dir, &candidate_dir)?;
@@ -516,16 +498,7 @@ pub fn clone_recipe_with_release(
     src_recipe_dir: &Path,
     release: u32,
 ) -> Result<PathBuf, Error> {
-    let src_recipe_path = src_recipe_dir.join("recipe.toml");
-    let bytes = std::fs::read(&src_recipe_path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("{} is not UTF-8", src_recipe_path.display()),
-    })?;
-    let mut doc: DocumentMut = text.parse().map_err(|e| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("parse {}: {e}", src_recipe_path.display()),
-    })?;
+    let mut doc = load_doc(&src_recipe_dir.join("recipe.toml"))?;
 
     let candidate_dir = make_candidate_dir(dirs, name)?;
     clone_dir_contents(src_recipe_dir, &candidate_dir)?;
@@ -544,8 +517,15 @@ fn set_recipe_release(
     candidate_dir: &Path,
     release: u32,
 ) -> Result<(), Error> {
-    let root = recipe_root_table(doc, candidate_dir)?;
-    let recipe = root
+    let item = release_item(doc, candidate_dir)?;
+    set_value_keeping_decor(item, release as i64);
+    Ok(())
+}
+
+/// The integer `[recipe].release` item of `doc`, refusing a recipe whose
+/// release is missing or not an integer.
+fn release_item<'a>(doc: &'a mut DocumentMut, candidate_dir: &Path) -> Result<&'a mut Item, Error> {
+    let recipe = doc
         .get_mut("recipe")
         .and_then(Item::as_table_mut)
         .ok_or_else(|| Error::ConfigInvalid {
@@ -555,7 +535,7 @@ fn set_recipe_release(
                 candidate_dir.join("recipe.toml").display()
             ),
         })?;
-    let item = recipe
+    recipe
         .get_mut("release")
         .filter(|i| i.as_integer().is_some())
         .ok_or_else(|| Error::ConfigInvalid {
@@ -564,9 +544,21 @@ fn set_recipe_release(
                 "[recipe].release in {} is missing or not an integer",
                 candidate_dir.join("recipe.toml").display()
             ),
-        })?;
-    set_value_keeping_decor(item, release as i64);
-    Ok(())
+        })
+}
+
+fn read_recipe_text(path: &Path) -> Result<String, Error> {
+    String::from_utf8(std::fs::read(path)?).map_err(|_| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("{} is not UTF-8", path.display()),
+    })
+}
+
+fn load_doc(path: &Path) -> Result<DocumentMut, Error> {
+    read_recipe_text(path)?.parse().map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("parse {}: {e}", path.display()),
+    })
 }
 
 /// Set description/homepage/summary on a cloned candidate's
@@ -583,39 +575,15 @@ pub fn set_candidate_meta(
         return Ok(());
     }
     let path = candidate_dir.join("recipe.toml");
-    let bytes = std::fs::read(&path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!("{} is not UTF-8", path.display()),
-    })?;
-    let out = crate::recipe_fmt::set_recipe_meta(text, description, homepage, summary)?;
+    let text = read_recipe_text(&path)?;
+    let out = crate::recipe_fmt::set_recipe_meta(&text, description, homepage, summary)?;
     write_atomic(&path, out.as_bytes())
 }
 
 /// Increment `[recipe].release` by one in `doc`, returning the new
 /// value.
 fn bump_recipe_release(doc: &mut DocumentMut, candidate_dir: &Path) -> Result<u32, Error> {
-    let root = recipe_root_table(doc, candidate_dir)?;
-    let recipe = root
-        .get_mut("recipe")
-        .and_then(Item::as_table_mut)
-        .ok_or_else(|| Error::ConfigInvalid {
-            field: "recipe.toml [recipe]",
-            reason: format!(
-                "[recipe] in {} is missing or not a table",
-                candidate_dir.join("recipe.toml").display()
-            ),
-        })?;
-    let item = recipe
-        .get_mut("release")
-        .filter(|i| i.as_integer().is_some())
-        .ok_or_else(|| Error::ConfigInvalid {
-            field: "recipe.toml [recipe].release",
-            reason: format!(
-                "[recipe].release in {} is missing or not an integer",
-                candidate_dir.join("recipe.toml").display()
-            ),
-        })?;
+    let item = release_item(doc, candidate_dir)?;
     let next = item
         .as_integer()
         .and_then(|r| u32::try_from(r).ok())

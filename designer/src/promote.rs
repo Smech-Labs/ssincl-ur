@@ -1366,9 +1366,6 @@ struct CandidateStore {
     present: bool,
 }
 
-/// Resolve and read it, or `None` when there is no store to read: an
-/// unconfigured data dir or a target whose closure row is gone. Both are the
-/// no-op the store-reading gates already took.
 /// Builder-identity gate: refuse a candidate whose build names a tool tree
 /// nobody can reconstruct.
 ///
@@ -1456,6 +1453,9 @@ fn builder_version_of(store: &CandidateStore, recipe: &str) -> Option<String> {
     None
 }
 
+/// Resolve and read the candidate's store, or `None` when there is none: an
+/// unconfigured data dir or a target whose closure row is gone. Both are the
+/// no-op the store-reading gates already took.
 fn candidate_store(
     journal: &Journal,
     target: &Target,
@@ -1544,14 +1544,12 @@ fn copy_recipe_tree(src: &Path, dest: &Path) -> Result<usize, Error> {
     // recipe dir that still appears in registry.toml -- breaking
     // registry load. Detect the overlap via canonical paths and treat
     // the copy as a no-op, counting the files already in place.
-    let src_canon = fs::canonicalize(src).map_err(io_err("canonicalize src", src))?;
+    if same_dir(src, dest) {
+        let mut count = 0;
+        count_files(src, &mut count)?;
+        return Ok(count);
+    }
     if dest.exists() {
-        let dest_canon = fs::canonicalize(dest).map_err(io_err("canonicalize dest", dest))?;
-        if src_canon == dest_canon || src_canon.starts_with(&dest_canon) {
-            let mut count = 0;
-            count_files(&src_canon, &mut count)?;
-            return Ok(count);
-        }
         fs::remove_dir_all(dest).map_err(io_err("remove_dir_all dest", dest))?;
     }
     if let Some(parent) = dest.parent() {
@@ -1756,29 +1754,33 @@ pub fn recipe_dir_digest(dir: &Path) -> Result<String, Error> {
         });
     }
     let mut hasher = Sha256::new();
-    fn walk(root: &Path, dir: &Path, hasher: &mut sha2::Sha256) -> Result<(), Error> {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .map_err(io_err("read_dir", dir))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(io_err("read_dir entry", dir))?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let ft = entry.file_type().map_err(io_err("file_type", &path))?;
-            if ft.is_dir() {
-                walk(root, &path, hasher)?;
-            } else if ft.is_file() {
-                let rel = path.strip_prefix(root).unwrap_or(&path);
-                hasher.update(rel.to_string_lossy().as_bytes());
-                hasher.update([0u8]);
-                hasher.update(fs::read(&path).map_err(io_err("read", &path))?);
-                hasher.update([0u8]);
-            }
-        }
-        Ok(())
-    }
-    walk(dir, dir, &mut hasher)?;
+    hash_tree(dir, dir, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Feed every regular file under `dir` to `hasher` in sorted-walk order:
+/// root-relative path, NUL, bytes, NUL.
+fn hash_tree(root: &Path, dir: &Path, hasher: &mut sha2::Sha256) -> Result<(), Error> {
+    use sha2::Digest;
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(io_err("read_dir", dir))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io_err("read_dir entry", dir))?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let ft = entry.file_type().map_err(io_err("file_type", &path))?;
+        if ft.is_dir() {
+            hash_tree(root, &path, hasher)?;
+        } else if ft.is_file() {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            hasher.update(rel.to_string_lossy().as_bytes());
+            hasher.update([0u8]);
+            hasher.update(fs::read(&path).map_err(io_err("read", &path))?);
+            hasher.update([0u8]);
+        }
+    }
+    Ok(())
 }
 
 /// Deterministic sha256 over a path-source payload: relative paths
@@ -1789,29 +1791,8 @@ pub fn recipe_dir_digest(dir: &Path) -> Result<String, Error> {
 fn path_payload_digest(payload: &Path) -> Result<String, Error> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    fn walk(root: &Path, dir: &Path, hasher: &mut sha2::Sha256) -> Result<(), Error> {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .map_err(io_err("read_dir", dir))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(io_err("read_dir entry", dir))?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let ft = entry.file_type().map_err(io_err("file_type", &path))?;
-            if ft.is_dir() {
-                walk(root, &path, hasher)?;
-            } else if ft.is_file() {
-                let rel = path.strip_prefix(root).unwrap_or(&path);
-                hasher.update(rel.to_string_lossy().as_bytes());
-                hasher.update([0u8]);
-                hasher.update(fs::read(&path).map_err(io_err("read", &path))?);
-                hasher.update([0u8]);
-            }
-        }
-        Ok(())
-    }
     if payload.is_dir() {
-        walk(payload, payload, &mut hasher)?;
+        hash_tree(payload, payload, &mut hasher)?;
     } else if payload.is_file() {
         hasher.update(fs::read(payload).map_err(io_err("read", payload))?);
     } else {
