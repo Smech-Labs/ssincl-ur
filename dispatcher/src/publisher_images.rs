@@ -30,6 +30,7 @@ pub const SIGNATURE_FILE: &str = "image.json.sig";
 pub const INDEX_FILE: &str = "index.json";
 pub const BUILDS_DIR: &str = "builds";
 pub const LATEST_LINK: &str = "latest";
+const ORPHAN_GRACE: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// One package in the artifact's resolved closure.
 ///
@@ -254,6 +255,7 @@ impl ImagePublisher {
             remove_any(&build_dir)?;
         }
         mkdirs(&build_dir)?;
+        let mut orphan_guard = RemoveOnDrop(Some(build_dir.clone()));
 
         let artifact_name = artifact_file_name(c, &req.staged_artifact);
         let dest = build_dir.join(&artifact_name);
@@ -323,6 +325,7 @@ impl ImagePublisher {
             format!("{} {} {}\n", sig.algorithm, sig.key_id, hex::encode(&sig.bytes)).as_bytes(),
         )?;
 
+        orphan_guard.0 = None;
         swap_latest(&comp_dir, &req.build_id)?;
 
         let fingerprint = closure_fingerprint(&manifest.closure);
@@ -417,6 +420,39 @@ impl ImagePublisher {
         write_atomic(&self.composition_dir(composition).join(INDEX_FILE), &body)
     }
 
+    /// Remove build dirs with no readable manifest once they are older than
+    /// [`ORPHAN_GRACE`]; younger ones may be a publish still hashing.
+    fn reap_orphans(&self, composition: &str) -> Vec<String> {
+        let builds = self.composition_dir(composition).join(BUILDS_DIR);
+        let Ok(entries) = std::fs::read_dir(&builds) else {
+            return Vec::new();
+        };
+        let latest = self.latest_build(composition);
+        let mut removed = Vec::new();
+        for e in entries.flatten() {
+            let Some(name) = e.file_name().to_str().map(str::to_owned) else { continue };
+            if latest.as_deref() == Some(name.as_str())
+                || self.read_manifest(composition, &name).is_ok()
+            {
+                continue;
+            }
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > ORPHAN_GRACE);
+            if !old {
+                continue;
+            }
+            match remove_any(&e.path()) {
+                Ok(()) => removed.push(name),
+                Err(e) => eprintln!("image reap: {e}"),
+            }
+        }
+        removed
+    }
+
     /// Reap all but the newest `keep` builds of one composition.
     ///
     /// `latest` is never reaped, even when it falls outside the window: a
@@ -426,10 +462,11 @@ impl ImagePublisher {
         let keep = keep.max(1);
         let builds = self.scan_builds(composition);
         if builds.len() <= keep {
-            return Ok(Vec::new());
+            return Ok(self.reap_orphans(composition));
         }
         let latest = self.latest_build(composition);
 
+        let orphans = self.reap_orphans(composition);
         let mut removed = Vec::new();
         for m in builds.into_iter().skip(keep) {
             if latest.as_deref() == Some(m.build_id.as_str()) {
@@ -445,7 +482,20 @@ impl ImagePublisher {
         if !removed.is_empty() {
             self.rewrite_index(composition)?;
         }
+        removed.extend(orphans);
         Ok(removed)
+    }
+}
+
+/// Removes a half-published build dir on an early return; cleared once
+/// the build is complete enough for `latest` to name it.
+struct RemoveOnDrop(Option<PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = remove_any(&p);
+        }
     }
 }
 
@@ -894,6 +944,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(idx.builds.len(), 2);
+    }
+
+    #[test]
+    fn a_failed_publish_removes_its_build_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+        let a = staged(tmp.path(), "generic-cloud.qcow2", b"img");
+        let unkeyed = HotSigningService::new();
+        assert!(pubr.publish(req(&c, "j-1", a, "2026-09-06T01:00:00Z"), &unkeyed).is_err());
+        let builds = pubr.composition_dir("generic-cloud").join(BUILDS_DIR);
+        assert!(!builds.join("j-1").exists(), "half-published build dir must go");
+    }
+
+    #[test]
+    fn reap_removes_old_manifestless_build_dirs_and_keeps_fresh_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+        let a = staged(tmp.path(), "generic-cloud.qcow2", b"img");
+        pubr.publish(req(&c, "j-1", a, "2026-09-06T01:00:00Z"), &signer()).unwrap();
+
+        let builds = pubr.composition_dir("generic-cloud").join(BUILDS_DIR);
+        let stale = builds.join("j-stale");
+        let fresh = builds.join("j-fresh");
+        for d in [&stale, &fresh] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("generic-cloud.qcow2"), b"partial").unwrap();
+        }
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::open(&stale).unwrap().set_modified(two_hours_ago).unwrap();
+
+        let removed = pubr.reap("generic-cloud", 2).unwrap();
+        assert_eq!(removed, ["j-stale"]);
+        assert!(!stale.exists());
+        assert!(fresh.exists(), "a young dir may be a publish still hashing");
+        assert!(builds.join("j-1").exists());
     }
 
     /// A composition whose recent builds all failed keeps serving its last
