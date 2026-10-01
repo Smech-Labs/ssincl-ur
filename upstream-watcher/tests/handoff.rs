@@ -124,3 +124,65 @@ fn tool_error_surfaces_as_handoff_error_with_message() {
         other => panic!("{other:?}"),
     }
 }
+
+fn tool_text(text: &str, is_error: bool) -> String {
+    let content = serde_json::json!({"content": [{"type": "text", "text": text}], "isError": is_error});
+    serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": content}).to_string()
+}
+
+fn handoff_message(err: upstream_watcher::Error) -> String {
+    match err {
+        upstream_watcher::Error::Handoff { message } => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_child_that_exits_before_answering_is_a_handoff_error() {
+    let tmp = tempdir().unwrap();
+    let h = McpHandoff::new(vec!["sh".into(), "-c".into(), "exit 1".into()]).unwrap();
+    let m = handoff_message(h.submit(&submission(tmp.path().to_path_buf())).unwrap_err());
+    assert!(m.contains("initialize"), "{m}");
+}
+
+#[test]
+fn garbage_on_stdout_is_a_handoff_error() {
+    let tmp = tempdir().unwrap();
+    let h = McpHandoff::new(vec!["sh".into(), "-c".into(), "read -r x; echo 'not json'".into()]).unwrap();
+    let m = handoff_message(h.submit(&submission(tmp.path().to_path_buf())).unwrap_err());
+    assert!(m.contains("initialize"), "{m}");
+}
+
+#[test]
+fn a_receipt_missing_fields_is_a_handoff_error() {
+    let tmp = tempdir().unwrap();
+    let h = fake_handoff(&tmp.path().join("call.json"), &tool_text(r#"{"target_id":"01T"}"#, false));
+    let m = handoff_message(h.submit(&submission(tmp.path().to_path_buf())).unwrap_err());
+    assert!(m.contains("candidate_dir"), "{m}");
+}
+
+#[test]
+fn target_info_reads_the_state_through_the_child() {
+    let tmp = tempdir().unwrap();
+    let capture = tmp.path().join("call.json");
+    let h = fake_handoff(&capture, &tool_text(r#"{"state":"proposed"}"#, false));
+    let info = h.target_info("01TGT").unwrap().unwrap();
+    assert_eq!(info.state, "proposed");
+    assert_eq!(info.release, None);
+    let v: serde_json::Value = serde_json::from_str(std::fs::read_to_string(&capture).unwrap().trim()).unwrap();
+    assert_eq!(v["params"]["name"], "target_inspect");
+    assert_eq!(v["params"]["arguments"]["id"], "01TGT");
+}
+
+#[test]
+fn resume_treats_an_already_running_closure_as_done() {
+    let tmp = tempdir().unwrap();
+    let h = fake_handoff(
+        &tmp.path().join("call.json"),
+        &tool_text(r#"closure "c" not found or not in ["paused"]"#, true),
+    );
+    h.resume_closure("c").unwrap();
+    let h = fake_handoff(&tmp.path().join("call2.json"), &tool_text("database is locked", true));
+    let m = handoff_message(h.resume_closure("c").unwrap_err());
+    assert!(m.contains("database is locked"), "{m}");
+}
