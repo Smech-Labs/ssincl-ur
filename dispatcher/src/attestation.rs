@@ -60,18 +60,11 @@ pub fn emit(
     let mut doc = body;
     doc.push_str(&render_signature(&sig, &input.attestation_pubkey));
 
-    let dir = witness_repo_root.join("attestations");
-    std::fs::create_dir_all(&dir).map_err(|e| Error::Attestation {
-        message: format!("mkdir {}: {e}", dir.display()),
-    })?;
-
-    let path = dir.join(format!("{}.toml", input.round_id));
-    let tmp = dir.join(format!("{}.toml.tmp", input.round_id));
-    std::fs::write(&tmp, doc.as_bytes()).map_err(|e| Error::Attestation {
-        message: format!("write {}: {e}", tmp.display()),
-    })?;
-    std::fs::rename(&tmp, &path).map_err(|e| Error::Attestation {
-        message: format!("rename {} -> {}: {e}", tmp.display(), path.display()),
+    let path = witness_repo_root
+        .join("attestations")
+        .join(format!("{}.toml", input.round_id));
+    repo_layout::atomic_write(&path, doc.as_bytes()).map_err(|e| Error::Attestation {
+        message: format!("write {}: {e}", path.display()),
     })?;
     Ok(path)
 }
@@ -97,7 +90,7 @@ fn render_body(input: &AttestationInput<'_>) -> String {
     kv(&mut s, "stage2_root", input.stage2_root);
 
     let mut targets: Vec<&Manifest> = input.witness_manifests.iter().collect();
-    targets.sort_by(|a, b| coord_key(a).cmp(&coord_key(b)));
+    targets.sort_by_key(|m| coord_key(m));
     for m in targets {
         s.push_str("\n[[targets]]\n");
         kv(&mut s, "name", &m.package.name);
@@ -157,6 +150,7 @@ fn esc(v: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if c < '\u{20}' || c == '\u{7f}' => out.push_str(&format!("\\u{:04X}", c as u32)),
             _ => out.push(c),
         }
     }
@@ -349,6 +343,14 @@ mod tests {
         let signer = HotSigningService::new(); // no attestation key
         let err = emit(&input(&witness, &fp, [0u8; 32]), &signer, &dir).unwrap_err();
         assert!(matches!(err, Error::Signing { .. }));
+    }
+
+    #[test]
+    fn esc_escapes_every_control_char_into_parseable_toml() {
+        let raw = "reg\u{1}x\u{7f}y\u{1b}";
+        let doc = format!("v = \"{}\"\n", esc(raw));
+        let parsed: toml::Table = toml::from_str(&doc).unwrap();
+        assert_eq!(parsed["v"].as_str(), Some(raw));
     }
 
     #[test]
