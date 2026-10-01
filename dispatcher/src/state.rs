@@ -60,18 +60,8 @@ pub struct BackoffRow {
     pub dep_fingerprint: String,
 }
 
-/// One published image build, as `composition_builds` records it.
-///
-/// The drift check's whole input: it compares a composition's current
-/// descriptor hash and resolved-closure fingerprint against the last row
-/// here, and the hold-off compares against `published_at`.
-///
-/// Kept in the state DB rather than read back out of the image store on
-/// every pass because a sweep runs every few minutes over every
-/// composition, and walking N build directories to answer "has anything
-/// changed" would make the cheap case expensive. The store's manifests
-/// stay the source of truth for what was published; this is an index over
-/// them.
+/// One published image build, as `composition_builds` records it: the drift
+/// check's index over the image store's manifests, so a sweep walks no build dirs.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct CompositionBuild {
     /// The dispatcher job id that produced it.
@@ -141,13 +131,8 @@ pub enum ImageTestInsert {
     Conflict(String),
 }
 
-/// One past attempt to compose a composition, as the failure backoff
-/// reads it.
-///
-/// `descriptor_sha256` comes from the run (`registry_sha`), not the job,
-/// because it is the *input* the attempt was made against -- which is what
-/// decides whether a failure still applies. Edit the descriptor and the
-/// old failures stop counting.
+/// One past compose attempt, for the failure backoff. `descriptor_sha256` is
+/// the run's input hash, so editing the descriptor stops old failures counting.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ComposeAttempt {
     pub job_id: String,

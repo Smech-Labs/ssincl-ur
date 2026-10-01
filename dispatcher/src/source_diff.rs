@@ -1,26 +1,9 @@
-//! Source-diff between two cached release tarballs.
+//! Source-diff between two cached release tarballs, unpacked exactly as the
+//! build pipeline does, for curator review of upstream bumps.
 //!
-//! When designer bumps a recipe `foo-1.2 -> foo-1.3`, the curator
-//! approving the proposal wants to see what upstream actually changed
-//! between the two tarballs -- the supply-chain review surface where
-//! xz-backdoor-shaped changes hide. Both tarballs are already in the
-//! dispatcher's content-addressed cache at review time; this module
-//! materializes the pair exactly as the build pipeline sees it (via
-//! `autobuilder_core::unpack`, so the pax prefix-strip and hard-link
-//! rebase agree with pipeline reality) and computes:
-//!
-//! - [`SourceDiffCache::stat`]: a cheap diffstat, always rendered.
-//! - [`SourceDiffCache::file`]: an on-demand unified diff for one path.
-//!
-//! Materialized trees are shared across calls and bounded by an LRU on
-//! the `(old, new)` sha pair so the scratch root cannot reprise the
-//! work-dir disk-full bug. The scratch root is wiped on construction:
-//! the LRU lives in memory only, so a daemon restart starts clean.
-//!
-//! A single mutex serializes all source-diff work. This is curator
-//! review traffic (a handful of requests per proposal), so the
-//! simplicity of never racing two materializations of the same pair
-//! is worth more than the lost concurrency.
+//! Materialized pairs are bounded by an in-memory LRU (the scratch root is
+//! wiped on construction), and one mutex serializes all work: this is
+//! low-volume review traffic.
 
 use std::collections::{BTreeMap, HashSet};
 use std::os::unix::ffi::OsStrExt;

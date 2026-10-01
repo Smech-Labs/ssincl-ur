@@ -54,23 +54,14 @@ impl SearchIndex {
         (repos, recipe_roots)
     }
 
-    /// Ask for a refresh. Non-blocking and cheap: it wakes
-    /// [`serve_refreshes`](Self::serve_refreshes), which does the work.
-    ///
-    /// Callers must NOT spawn `refresh` themselves. `refresh` holds the
-    /// index's `Mutex<Connection>` for the whole pass, so one detached task
-    /// per converge pass piles up unbounded blocking threads all contending
-    /// for that one lock; a single slow pass and the backlog never drains.
+    /// Ask [`serve_refreshes`](Self::serve_refreshes) for a pass. Never spawn
+    /// `refresh` directly: detached passes pile up on the connection mutex.
     pub fn request_refresh(&self) {
         self.wake.notify_one();
     }
 
-    /// Run requested refreshes, at most one at a time, until the daemon exits.
-    ///
-    /// `Notify` holds a single permit, so any number of requests arriving
-    /// during a pass coalesce into exactly one follow-up pass. That loses
-    /// nothing: a refresh is level-triggered -- it reconciles every substrate
-    /// from disk -- so one pass after the last request sees all of it.
+    /// Run requested refreshes one at a time; `Notify`'s single permit
+    /// coalesces a burst into one level-triggered follow-up pass.
     pub async fn serve_refreshes(self: Arc<Self>) {
         loop {
             self.wake.notified().await;

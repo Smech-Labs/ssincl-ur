@@ -146,21 +146,8 @@ impl LocalScheduler {
 }
 
 impl LocalScheduler {
-    /// Single-recipe registry dispatch: mint a Run with exactly one
-    /// Job for `recipe` in `registry`. No DAG walk, no closure
-    /// expansion.
-    ///
-    /// Semantics: the operator is asking for `<pkg>` to be rebuilt
-    /// against the current autobuilder ruleset. The recipe's build
-    /// dependencies are assumed already present in the registry's
-    /// stage repo (this is a rebuild, not a from-scratch build);
-    /// the worker fetches them from there as normal. Reverse-
-    /// dependency cascades are emitted by `autobuilder-rebuild`
-    /// after this Job's artifact lands, not synthesized here.
-    ///
-    /// Validation: the recipe must be a known member of the
-    /// registry's parsed manifest. Unknown recipe -> `ConfigInvalid`
-    /// (HTTP 400 at the API boundary), not `NotImplemented`.
+    /// Mint a Run with one job rebuilding `recipe` in `registry`; an unknown
+    /// recipe is `ConfigInvalid` (HTTP 400).
     fn dispatch_single_recipe(
         &self,
         registry: RegistryName,
@@ -226,15 +213,8 @@ impl LocalScheduler {
         Ok(run_id)
     }
 
-    /// Scratch dispatch: read `recipe.toml` at `recipe_path`, mint a
-    /// single-job run that publishes to `stage_repo`. No registry,
-    /// no DAG walk, no closure expansion.
-    ///
-    /// The "registry" field of the persisted `Run` carries the
-    /// sentinel value `_scratch` so the schema invariant (registry
-    /// always non-empty) holds; the worker recognises this sentinel
-    /// or, equivalently, the presence of `recipe_path` and skips the
-    /// registry-walking path.
+    /// Mint a single-job run for the recipe dir at `recipe_path`; `_scratch`
+    /// stands in for the registry so the non-empty column invariant holds.
     fn dispatch_scratch(
         &self,
         recipe_path: std::path::PathBuf,
@@ -269,9 +249,6 @@ impl LocalScheduler {
                 ),
             });
         }
-        // Validate by reading recipe.toml; fail fast if missing /
-        // malformed so the operator sees the error on dispatch, not
-        // post hoc from a failed worker.
         let recipe = autobuilder_deps::recipe_ref_from_dir(&recipe_path).map_err(|e| {
             Error::ConfigInvalid {
                 message: format!("scratch dispatch: {e}"),
@@ -460,28 +437,9 @@ impl Scheduler for LocalScheduler {
         Ok(run_id)
     }
 
-    /// Cancel a dispatched run.
-    ///
-    /// Semantics, v0:
-    ///
-    /// - Looks up the run. Returns [`Error::RunNotFound`] for unknown.
-    /// - Returns [`Error::Conflict`] if the run already has
-    ///   `finished_at` set.
-    /// - Marks every `Pending` job in the run as `Cancelled`, emits a
-    ///   `StateChange` event for each, and increments `recipes_skip`.
-    /// - For every `Running` job, SIGKILLs its in-flight worker via the
-    ///   shared harness (when one is wired -- see [`Self::with_harness`]).
-    ///   The killed worker's exit is observed by the executor's
-    ///   `wait()`, which transitions the job `Running -> Cancelled` and
-    ///   accounts for it -- so a killed running job is *not* transitioned
-    ///   or counted here, avoiding a double count and the prior
-    ///   overwrite hazard. If the harness reports no live worker (e.g.
-    ///   the daemon restarted and no executor is parked on this job),
-    ///   the job is force-transitioned to `Cancelled` here so it does
-    ///   not dangle in `Running`.
-    /// - Sets `finished_at` on the run. The executor may also stamp it
-    ///   when its loop unwinds after the kill; the later write wins and
-    ///   both are harmless.
+    /// Cancel a run: Pending jobs are cancelled and counted here; a Running
+    /// job's worker is killed and the executor's `wait()` counts it, unless no
+    /// live worker exists, in which case it is force-cancelled here.
     fn cancel_run(&self, id: &RunId) -> Result<(), Error> {
         let run = self
             .state

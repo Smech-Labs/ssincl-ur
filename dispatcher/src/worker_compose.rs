@@ -1,23 +1,5 @@
-//! The compose worker: what `dispatch worker --job <id>` does when the job
-//! is a composition.
-//!
-//! It execs `pkg compose` rather than linking the `compose-*` backends.
-//! Three reasons, in order of weight:
-//!
-//! 1. The authoritative `composition.toml` parser and its refusals stay in
-//!    one place. A second full parser in the daemon would drift, and the
-//!    failure mode of that drift is composing something other than what
-//!    `pkg compose` would have composed from the same bytes -- silently.
-//! 2. It satisfies the daemon's "subprocess work only" invariant with no
-//!    second mechanism.
-//! 3. `pkg compose` already enters a user namespace as uid 0, which
-//!    extraction needs for `chown` and setuid bits, so the daemon needs no
-//!    privilege it does not already have.
-//!
-//! The cost is version skew between the daemon and the `pkg` on disk, which
-//! is why the composing binary's version string lands in every manifest.
-//!
-//! Spec: docs/components/dispatcher.md, "Composition worker".
+//! The compose worker: execs `pkg compose` for a composition job, so the
+//! descriptor parser lives in one place. Spec: docs/components/dispatcher.md.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,16 +34,8 @@ struct PlanEntry {
     digest: String,
 }
 
-/// Resolve a descriptor's closure without composing it.
-///
-/// This is the drift signal's other half (the descriptor hash is the
-/// first), and it is deliberately the *composer's* answer rather than a
-/// resolve of the daemon's own: a drift check that disagreed with what
-/// `pkg compose` would actually install would either recompose images that
-/// have not changed or, worse, leave a changed one alone.
-///
-/// It doubles as a cheap pre-flight -- a descriptor that cannot resolve
-/// fails here, in a second, instead of after the extraction phase.
+/// Resolve a descriptor's closure without composing it: the composer's own
+/// answer, so the drift check cannot disagree with what `pkg compose` installs.
 pub fn resolve_closure(
     cfg: &ComposeConfig,
     descriptor: &Path,
@@ -114,11 +88,7 @@ pub fn resolve_closure(
         .collect())
 }
 
-/// The composing binary's version string, for the manifest's record.
-///
-/// Best-effort: a binary that will not answer `--version` still composes,
-/// and refusing the whole run over a missing provenance string would be the
-/// wrong trade.
+/// The composing binary's version string; best-effort, empty if it will not answer.
 pub fn composer_version(cfg: &ComposeConfig) -> String {
     Command::new(&cfg.pkg_binary)
         .arg("--version")
@@ -129,23 +99,12 @@ pub fn composer_version(cfg: &ComposeConfig) -> String {
         .unwrap_or_default()
 }
 
-/// What `pkg compose` writes beside the artifact when asked for reports, by
-/// suffix.
-///
-/// A naming contract rather than a glob: compose also leaves large
-/// intermediates beside its output -- a disk backend's raw image is
-/// gigabytes -- and a pattern match would publish one of those by accident.
-/// The suffixes are `pkg`'s, documented in pkg-sbom.1 and pkg-compose.1; a
-/// new one there needs a line here before it is published.
+/// Report suffixes from pkg-sbom.1; a fixed list, not a glob, so a
+/// gigabyte intermediate beside the output is never published by accident.
 const REPORT_SUFFIXES: &[&str] = &[".spdx.json", ".cdx.json", ".licenses.json"];
 
-/// Does the `pkg` on disk understand the report flags?
-///
-/// The daemon does not link the compose backends and `pkg` is distro-packaged
-/// rather than installed by `make install`, so it can lag the workspace by a
-/// lot. Passing a flag it does not know would fail the whole compose with a
-/// clap usage error -- losing the image over a report. Probed instead, and an
-/// old composer costs the reports and says so.
+/// Does the `pkg` on disk understand the report flags? A lagging distro `pkg`
+/// would fail the whole compose on an unknown flag, losing the image over a report.
 fn supports_reports(cfg: &ComposeConfig) -> bool {
     Command::new(&cfg.pkg_binary)
         .args(["compose", "--help"])
@@ -185,12 +144,7 @@ pub fn compose_descriptor(
         None => c.dir_name.clone(),
     });
 
-    // Name the composer up front. The daemon does not link the compose
-    // backends, and `pkg` is distro-packaged rather than installed by
-    // `make install`, so it can lag the workspace by a lot. When it does,
-    // the failure surfaces as a backend error from inside pkg -- which says
-    // nothing about which pkg produced it. `composed_by` records this too,
-    // but only in a manifest that a failed compose never writes.
+    // A failed compose writes no manifest, so this line is the only record of which pkg ran.
     eprintln!(
         "worker: composing {} ({}) with {} [{}] -> {}",
         c.dir_name,
@@ -203,9 +157,7 @@ pub fn compose_descriptor(
         output.display()
     );
 
-    // An image nobody can audit after the fact is the thing these exist to
-    // prevent, so the default asks for all of them -- but never at the cost
-    // of the image itself.
+    // Reports are wanted by default, but never at the cost of the image.
     let wants_reports = !cfg.sbom.is_empty() || cfg.licenses;
     let reports = wants_reports && supports_reports(cfg);
     if wants_reports && !reports {
@@ -247,8 +199,7 @@ pub fn compose_descriptor(
     }
 
     if !output.exists() {
-        // `pkg compose` exited 0 and produced nothing. Catch it here rather
-        // than let the publisher's rename fail with a bare ENOENT.
+        // Caught here rather than as the publisher's bare rename ENOENT.
         return Err(Error::Publish {
             message: format!(
                 "{} compose reported success but wrote no artifact at {}",
@@ -261,11 +212,7 @@ pub fn compose_descriptor(
     Ok(Composed { reports: report_files(&output), artifact: output })
 }
 
-/// The report sidecars that actually landed beside `artifact`.
-///
-/// Absence is not an error: a composer too old for the flags wrote none, and
-/// the warning above has already said so. Publishing the image without them
-/// beats losing the image.
+/// The report sidecars that actually landed beside `artifact`; none is not an error.
 fn report_files(artifact: &Path) -> Vec<PathBuf> {
     let Some(name) = artifact.file_name().and_then(|n| n.to_str()) else {
         return Vec::new();
@@ -278,10 +225,6 @@ fn report_files(artifact: &Path) -> Vec<PathBuf> {
 }
 
 /// Run one compose job end to end: resolve, compose, publish, record.
-///
-/// Staging lives under the image store, because the publisher *renames* the
-/// artifact into place rather than copying it and a rename cannot cross a
-/// filesystem. A 4 GiB disk image should not be written twice.
 pub fn run_compose_job(
     config: &Config,
     job: &Job,
@@ -300,10 +243,7 @@ pub fn run_compose_job(
     }
     let c = scan.get(name).ok_or_else(|| Error::CompositionUnknown(name.to_string()))?;
 
-    // The descriptor may have been edited between dispatch and here. Compose
-    // what is on disk now -- that is what the artifact will actually contain
-    // -- and let the manifest record the hash that matches those bytes,
-    // rather than the one the run was queued against.
+    // Compose what is on disk now; the manifest records the hash of those bytes.
     if c.descriptor_sha256 != run.registry_sha {
         eprintln!(
             "worker: {} descriptor changed since dispatch ({} -> {}); \
@@ -317,19 +257,7 @@ pub fn run_compose_job(
     let started_at = crate::clock::now_rfc3339();
     let staging = staging_dir(&config.images_root(), job.id.as_str());
 
-    // Staging is cleared on EVERY exit path, not just the happy one. A
-    // failed compose leaves its partial tree behind -- for an oci image
-    // that is ~100 MB, for a disk image gigabytes -- in a dot-prefixed
-    // directory the images listing deliberately filters out, so it
-    // accumulates where nobody looks. A flood of 135 failures left 135 of
-    // them.
-    //
-    // The tree is discarded rather than kept for post-mortem: it is
-    // unbounded and invisible, and the job log already carries what the
-    // composer said. On success there is little left to remove anyway --
-    // publish renames the artifact out, and what remains is `pkg compose`'s
-    // intermediate tree, which it writes beside the output and does not
-    // clean up itself.
+    // Staging is cleared on every exit path: a failed tree is gigabytes in a dot-dir nobody lists.
     let result = (|| -> Result<PublishedImage, Error> {
         let closure = resolve_closure(&config.compose, &c.path)?;
         let composed = compose_descriptor(&config.compose, c, &staging)?;
@@ -356,27 +284,14 @@ pub fn run_compose_job(
     result
 }
 
-/// Where a compose job stages its output before publication.
-///
-/// Under the image store rather than the cache work root, because the
-/// publisher renames rather than copies and a rename cannot cross a
-/// filesystem -- and `/var/cache` and `/var/lib` are routinely different
-/// mounts. The leading dot keeps it out of the composition listing, which
-/// enumerates the store's immediate children.
+/// A dot-dir under the image store, so the publisher's rename stays on one
+/// filesystem and the composition listing skips it.
 pub fn staging_dir(images_root: &Path, job_id: &str) -> PathBuf {
     images_root.join(format!(".staging-{job_id}"))
 }
 
-/// `remove_dir_all`, but for a tree a prebake trigger has made read-only.
-///
-/// The ca-trust trigger leaves its store directories 0555, and a directory
-/// without write permission cannot have its entries unlinked -- so a plain
-/// `remove_dir_all` over a composed rootfs fails partway with EACCES. Walk
-/// down restoring `u+w` on each directory before descending into it.
-///
-/// Only ever pointed at a staging tree this process created, which is why
-/// widening permissions on the way down is safe here and would not be
-/// somewhere else.
+/// `remove_dir_all` that first restores `u+w` on each directory, because a
+/// prebake trigger (ca-trust) leaves 0555 dirs in a composed staging tree.
 pub fn remove_tree(path: &Path) -> std::io::Result<()> {
     if !path.exists() {
         return Ok(());
