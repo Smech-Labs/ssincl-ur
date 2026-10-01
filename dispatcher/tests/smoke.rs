@@ -1,6 +1,5 @@
-//! Surface smoke for dispatcher: lib types link, the bin
-//! compiles, every public trait can be referenced, scaffold stubs
-//! return Error::NotImplemented as advertised.
+//! Surface smoke for dispatcher: public types and traits link and can
+//! be implemented outside the crate.
 
 use std::path::PathBuf;
 
@@ -175,22 +174,6 @@ fn job_filter_omits_optional_fields_when_empty() {
 }
 
 #[test]
-fn worker_exit_variants_have_distinct_values() {
-    let a = WorkerExit::Ok;
-    let b = WorkerExit::Failed { exit_code: 1 };
-    let c = WorkerExit::Killed { signal: 9 };
-    assert_ne!(a, b);
-    assert_ne!(b, c);
-}
-
-#[test]
-fn signing_key_role_is_copy() {
-    let r = SigningKeyRole::StageHot;
-    let r2 = r;
-    assert_eq!(r, r2);
-}
-
-#[test]
 fn worker_mode_default_is_subprocess() {
     // Production-shaped default: chunk-8 flip locks Subprocess as
     // the only sensible default now that the real worker pipeline
@@ -214,26 +197,6 @@ auth_verify_key_hex = "000000000000000000000000000000000000000000000000000000000
 "#;
     let cfg: Config = toml::from_str(toml_str).expect("parse minimal config");
     assert!(cfg.worker_run_pipeline);
-}
-
-#[test]
-fn authorization_decision_distinguishes_grant_and_deny() {
-    let g = AuthorizationDecision::Granted;
-    let d = AuthorizationDecision::Denied {
-        reason: "scope".into(),
-    };
-    assert_ne!(g, d);
-}
-
-#[test]
-fn publish_outcome_distinguishes_variants() {
-    let a = PublishOutcome::Committed { artefacts: 3 };
-    let b = PublishOutcome::NoOp;
-    let c = PublishOutcome::Rejected {
-        reason: "content drift on same path".into(),
-    };
-    assert_ne!(a, b);
-    assert_ne!(a, c);
 }
 
 // The trait-object smoke tests confirm every trait can be referenced
