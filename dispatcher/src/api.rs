@@ -414,6 +414,10 @@ fn truncate_to_newest(jobs: &mut Vec<Job>, limit: usize) {
     if jobs.len() <= limit {
         return;
     }
+    if limit == 0 {
+        jobs.clear();
+        return;
+    }
     let mut ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
     ids.sort_unstable();
     let threshold = ids[ids.len() - limit].to_string();

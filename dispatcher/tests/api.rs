@@ -434,6 +434,24 @@ async fn list_jobs_limit_keeps_newest_by_id() {
 }
 
 #[tokio::test]
+async fn list_jobs_limit_zero_is_empty_not_a_panic() {
+    for (limit, want) in [(0, 0), (5, 5)] {
+        let fx = build_fixture();
+        seed_jobs(&fx, 5);
+        let (name, value) = auth_header(Role::Viewer);
+        let req = Request::builder()
+            .uri(format!("/api/v1/jobs?limit={limit}"))
+            .header(name, value)
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send(fx.router, req).await;
+        assert_eq!(status, StatusCode::OK);
+        let jobs: Vec<Job> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(jobs.len(), want, "limit={limit}");
+    }
+}
+
+#[tokio::test]
 async fn list_jobs_under_default_limit_returns_all() {
     let fx = build_fixture();
     seed_jobs(&fx, 5);
