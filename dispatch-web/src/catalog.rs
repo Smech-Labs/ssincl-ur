@@ -233,6 +233,117 @@ mod tests {
         assert!(v.image_registries.is_empty());
     }
 
+    fn trust_root(path: &str, sha: &str) -> catalog::TrustRoot {
+        catalog::TrustRoot {
+            path: PathBuf::from(path),
+            sha256: sha.into(),
+            root_json: serde_json::from_str(
+                r#"{"_type":"root","spec_version":"1.0","version":1,"expires":"2099-01-01T00:00:00Z",
+                    "consistent_snapshot":true,"keys":{},"roles":{}}"#,
+            )
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn project_maps_every_declared_entry_field_by_field() {
+        let mut c = stub_catalog();
+        let stage = catalog::RepoName::new("Base");
+        c.stage_repos.insert(
+            stage.clone(),
+            catalog::StageRepoDecl {
+                name: stage,
+                tuf_root: trust_root("/cat/trust/base.root.json", "s1"),
+                retention_runs: 7,
+                retention_days: 30,
+            },
+        );
+        let rel = catalog::RepoName::new("Sandcastle");
+        c.release_repos.insert(
+            rel.clone(),
+            catalog::ReleaseRepoDecl {
+                name: rel,
+                url: "https://rel.invalid/".into(),
+                tuf_root: trust_root("/cat/trust/rel.root.json", "s2"),
+            },
+        );
+        let reg = catalog::RegistryName::new("common");
+        c.recipe_registries.insert(
+            reg.clone(),
+            catalog::RecipeRegistryDecl {
+                name: reg,
+                git_url: "https://git.invalid/common".into(),
+                git_ref: "main".into(),
+                shape: catalog::RegistryShape::Federated,
+                publishes_to: catalog::RepoName::new("Common"),
+                stage_max: catalog::Stage::Stage2,
+            },
+        );
+        let img = catalog::RegistryName::new("images");
+        c.image_registries.insert(
+            img.clone(),
+            catalog::ImageRegistryDecl {
+                name: img,
+                git_url: "https://git.invalid/images".into(),
+                git_ref: "v1".into(),
+                shape: catalog::RegistryShape::Local,
+                consumes: catalog::RepoSnapshotRef::new("Common@3"),
+            },
+        );
+        let v = project(&c, std::path::Path::new("/cat"), std::path::Path::new("/key"));
+        assert_eq!(
+            v.stage_repos,
+            vec![StageRepoView {
+                name: "Base".into(),
+                tuf_root_path: "/cat/trust/base.root.json".into(),
+                tuf_root_sha256: "s1".into(),
+                retention_runs: 7,
+                retention_days: 30,
+            }]
+        );
+        assert_eq!(
+            v.release_repos,
+            vec![ReleaseRepoView {
+                name: "Sandcastle".into(),
+                url: "https://rel.invalid/".into(),
+                tuf_root_path: "/cat/trust/rel.root.json".into(),
+                tuf_root_sha256: "s2".into(),
+            }]
+        );
+        assert_eq!(
+            v.recipe_registries,
+            vec![RecipeRegistryView {
+                name: "common".into(),
+                git_url: "https://git.invalid/common".into(),
+                git_ref: "main".into(),
+                shape: "federated".into(),
+                publishes_to: "Common".into(),
+                stage_max: "stage2".into(),
+            }]
+        );
+        assert_eq!(
+            v.image_registries,
+            vec![ImageRegistryView {
+                name: "images".into(),
+                git_url: "https://git.invalid/images".into(),
+                git_ref: "v1".into(),
+                shape: "local".into(),
+                consumes: "Common@3".into(),
+            }]
+        );
+        assert_eq!(v.owner_key_fingerprint, c.owner_key.as_str());
+        assert_eq!(v.source.owner_key_path, "/key");
+    }
+
+    #[test]
+    fn load_view_prefixes_a_catalog_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key_path = tmp.path().join("owner.pub.hex");
+        std::fs::write(&key_path, format!("{}\n", "11".repeat(32))).unwrap();
+        let err = load_view(tmp.path(), &key_path).unwrap_err();
+        assert!(err.starts_with("catalog validation:"), "got: {err}");
+    }
+
     #[test]
     fn load_view_rejects_nonexistent_owner_key() {
         let tmp = tempfile::tempdir().unwrap();
