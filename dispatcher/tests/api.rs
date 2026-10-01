@@ -4831,6 +4831,67 @@ async fn scratch_dispatch_into_an_out_of_scope_stage_repo_is_403() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
 }
 
+#[tokio::test]
+async fn registry_dispatch_into_an_out_of_scope_stage_repo_is_403() {
+    let scope = Scope { registries: vec!["*".into()], stage_repos: vec!["other".into()] };
+    let token = mint_token_scoped(Role::Operator, "tester", scope);
+    let (status, text) = post_job(
+        token,
+        serde_json::json!({"registry": "test", "recipe": "hello", "stage_repo": "test-stage"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+    assert!(text.contains("stage repo 'test-stage'"), "{text}");
+}
+
+#[tokio::test]
+async fn converge_all_needs_a_scope_covering_every_registry() {
+    let fx = build_fixture();
+    let narrow = mint_token_scoped(
+        Role::Operator,
+        "tester",
+        Scope { registries: vec!["other".into()], stage_repos: vec!["*".into()] },
+    );
+    let mut req = converge_request(None);
+    req.headers_mut()
+        .insert(header::AUTHORIZATION, format!("Bearer {narrow}").parse().unwrap());
+    let (status, body) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("registry 'test'"));
+
+    let listed = mint_token_scoped(
+        Role::Operator,
+        "tester",
+        Scope { registries: vec!["test".into()], stage_repos: vec!["other".into()] },
+    );
+    let mut req = converge_request(None);
+    req.headers_mut()
+        .insert(header::AUTHORIZATION, format!("Bearer {listed}").parse().unwrap());
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+}
+
+#[tokio::test]
+async fn set_primary_needs_the_promoted_repo_in_scope() {
+    let fx = build_fixture();
+    let token = mint_token_scoped(
+        Role::Admin,
+        "tester",
+        Scope { registries: vec!["test".into()], stage_repos: vec!["other".into()] },
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/layout/registries/test/primary")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"repo":"test-stage"}"#))
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    let text = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+    assert!(text.contains("stage repo 'test-stage'"), "{text}");
+}
+
 async fn patch_registry_as(token: String, name: &str) -> StatusCode {
     let fx = build_fixture();
     let req = Request::builder()

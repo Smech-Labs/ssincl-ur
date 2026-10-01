@@ -584,7 +584,7 @@ async fn submit_job(
                     "registry dispatch requires `recipe`",
                 )
             })?;
-            require_scope(&app, &claims, Some(reg.as_str()), None)?;
+            require_scope(&app, &claims, Some(reg.as_str()), req.stage_repo.as_ref().map(|s| s.as_str()))?;
             let target = format!("registry/{}", reg.as_str());
             (
                 target,
@@ -692,7 +692,7 @@ struct ConvergeRequest {
 /// blocked counts. The autonomous daemon driver runs the same pass on
 /// a timer; this is the operator/`dispatch-cli converge` entry for a
 /// manual kick or to observe the plan. Operator role; scoped to the
-/// named registry (or, for converge-all, an unscoped operator).
+/// named registry (or, for converge-all, to every configured registry).
 async fn converge(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -712,7 +712,9 @@ async fn converge(
             format!("converge/{reg}")
         }
         None => {
-            require_scope(&app, &claims, None, None)?;
+            for r in &app.topology().registries {
+                require_scope(&app, &claims, Some(r.name.as_str()), None)?;
+            }
             "converge/*".to_string()
         }
     };
@@ -2141,7 +2143,7 @@ struct SetPrimary {
 /// the sole primary realizer of the registry, demoting whatever was
 /// primary. This is the wave "promote" op; it cannot be expressed as
 /// single-repo PATCHes (both-primary and zero-primary are both invalid
-/// intermediate states). role = Admin, scoped to the registry.
+/// intermediate states). role = Admin, scoped to the registry and `repo`.
 async fn set_primary(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -2150,7 +2152,7 @@ async fn set_primary(
     Json(req): Json<SetPrimary>,
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
     let claims = require_role(&app, &headers, Role::Admin)?;
-    require_scope(&app, &claims, Some(name.as_str()), None)?;
+    require_scope(&app, &claims, Some(name.as_str()), Some(req.repo.as_str()))?;
 
     let _guard = app.layout.lock.lock().await;
     let mut candidate = app.topology().clone();
