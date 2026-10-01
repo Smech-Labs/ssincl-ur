@@ -94,15 +94,21 @@ fn pkgconfig_module_from_path(path: &str) -> Option<String> {
 /// edge in [`apply_pkgconfig_autodep`].
 fn pkgconfig_requires(pc_text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for line in pc_text.lines() {
-        let line = line.trim();
-        let rest = line
-            .strip_prefix("Requires:")
-            .or_else(|| line.strip_prefix("Requires.private:"));
-        let Some(rest) = rest else {
+    let mut logical = String::new();
+    for raw in pc_text.lines() {
+        if let Some(head) = raw.strip_suffix('\\') {
+            logical.push_str(head);
+            logical.push(' ');
+            continue;
+        }
+        logical.push_str(raw);
+        let line = std::mem::take(&mut logical);
+        let Some((key, rest)) = line.split_once(':') else {
             continue;
         };
-        out.extend(split_pc_modules(rest));
+        if matches!(key.trim(), "Requires" | "Requires.private") {
+            out.extend(split_pc_modules(rest));
+        }
     }
     out
 }
@@ -194,6 +200,12 @@ mod tests {
         );
         assert_eq!(pkgconfig_module_from_path("/usr/lib/foo/cairo.pc"), None);
         assert_eq!(pkgconfig_module_from_path("/usr/lib/pkgconfig/.pc"), None);
+    }
+
+    #[test]
+    fn requires_parsing_joins_continuations_and_tolerates_space_before_colon() {
+        let pc = "Name: x\nRequires: glib-2.0 \\\n  gio-2.0 >= 2.0\nRequires.private : zlib\nDescription: a: b\n";
+        assert_eq!(pkgconfig_requires(pc), vec!["glib-2.0", "gio-2.0", "zlib"]);
     }
 
     #[test]
