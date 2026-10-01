@@ -1146,6 +1146,9 @@ fn derive_features(
     enabled
 }
 
+const CRATES_IO_GIT: &str = "registry+https://github.com/rust-lang/crates.io-index";
+const CRATES_IO_SPARSE: &str = "sparse+https://index.crates.io/";
+
 /// Map a resolved cargo graph onto the crate-package plan. `checksums` is keyed
 /// `"<name> <version>"` (as `Cargo.lock` records them). Non-root dependencies
 /// must be registry crates -- a `git+`/`path` dep is a hard error (the same v0
@@ -1207,7 +1210,17 @@ pub fn plan_from_metadata(
             .get(id.as_str())
             .ok_or_else(|| Error::RustLock(format!("package {id:?} in resolve graph but not in packages")))?;
         let is_root = id == root;
-        let registry = pkg.source.as_deref().map(|s| s.starts_with("registry+")).unwrap_or(false);
+        let registry = match pkg.source.as_deref() {
+            Some(CRATES_IO_GIT | CRATES_IO_SPARSE) => true,
+            Some(src) if src.starts_with("registry+") || src.starts_with("sparse+") => {
+                return Err(Error::RustLock(format!(
+                    "dependency {} {} comes from registry {src:?}; only crates.io crates can be \
+                     fetched from static.crates.io",
+                    pkg.name, pkg.version
+                )));
+            }
+            _ => false,
+        };
         // A path package (source null) inside the workspace is an INTERNAL
         // crate: it ships in the app's own release tarball and builds from a
         // subdirectory of it. Anything else with a non-registry source -- a
@@ -1979,6 +1992,23 @@ mod tests {
         ]
       }
     }"#;
+
+    #[test]
+    fn only_crates_io_registry_sources_are_planned() {
+        let swap = |to: &str| {
+            let from = r#"{"name":"cfg-if","version":"1.0.4","id":"cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)","source":"registry+https://github.com/rust-lang/crates.io-index""#;
+            assert!(META.contains(from));
+            META.replace(
+                from,
+                &format!(r#"{{"name":"cfg-if","version":"1.0.4","id":"cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)","source":"{to}""#),
+            )
+        };
+        assert!(plan_from_metadata(&swap("sparse+https://index.crates.io/"), &sums()).is_ok());
+        for alt in ["registry+https://my.registry/index", "sparse+https://my.registry/index/"] {
+            let err = plan_from_metadata(&swap(alt), &sums()).unwrap_err().to_string();
+            assert!(err.contains("cfg-if 1.0.4") && err.contains(alt), "{err}");
+        }
+    }
 
     fn sums() -> BTreeMap<String, String> {
         [
