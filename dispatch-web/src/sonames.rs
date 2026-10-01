@@ -22,7 +22,7 @@
 //! surface must never do.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -103,7 +103,7 @@ struct ProvidersEntry {
     computed_at: Instant,
 }
 
-static PROVIDERS_CACHE: LazyLock<Mutex<HashMap<String, ProvidersEntry>>> =
+static PROVIDERS_CACHE: LazyLock<Mutex<HashMap<PathBuf, ProvidersEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Memoized [`closure_soname_providers`]. A miss or an aged entry is
@@ -111,8 +111,9 @@ static PROVIDERS_CACHE: LazyLock<Mutex<HashMap<String, ProvidersEntry>>> =
 /// request, and a stale answer here would name a provider that is no
 /// longer there.
 pub fn cached_closure_soname_providers(closures_root: &Path, closure: &str) -> SonameProviders {
+    let key = closures_root.join(closure);
     if let Ok(cache) = PROVIDERS_CACHE.lock() {
-        if let Some(entry) = cache.get(closure) {
+        if let Some(entry) = cache.get(&key) {
             if entry.computed_at.elapsed() < PROVIDERS_TTL {
                 return entry.value.clone();
             }
@@ -124,7 +125,7 @@ pub fn cached_closure_soname_providers(closures_root: &Path, closure: &str) -> S
             cache.clear();
         }
         cache.insert(
-            closure.to_string(),
+            key,
             ProvidersEntry { value: value.clone(), computed_at: Instant::now() },
         );
     }
@@ -135,7 +136,6 @@ pub fn cached_closure_soname_providers(closures_root: &Path, closure: &str) -> S
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::PathBuf;
 
     /// A canonical manifest with the given soname provides. Parsed from
     /// the skeleton and rendered back through pkg-format's own writer, so
@@ -288,6 +288,46 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let p = closure_soname_providers(tmp.path(), "c");
         assert_eq!(p.get("libk.so.6").map(Vec::as_slice), Some(&["kconfig".to_string()][..]));
         assert_eq!(p.len(), 1);
+    }
+
+    #[test]
+    fn the_cache_answers_a_repeat_within_the_ttl() {
+        let tmp = tempfile::tempdir().unwrap();
+        store(tmp.path(), "c", "kconfig", "lib", &meta("kconfig", "lib", &[("libk.so.6", None)]));
+        let first = cached_closure_soname_providers(tmp.path(), "c");
+        store(tmp.path(), "c", "karchive", "lib", &meta("karchive", "lib", &[("liba.so.6", None)]));
+        assert_eq!(cached_closure_soname_providers(tmp.path(), "c"), first);
+        assert_eq!(closure_soname_providers(tmp.path(), "c").len(), 2);
+    }
+
+    #[test]
+    fn two_closures_do_not_share_a_cache_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        store(tmp.path(), "one", "kconfig", "lib", &meta("kconfig", "lib", &[("libk.so.6", None)]));
+        store(tmp.path(), "two", "karchive", "lib", &meta("karchive", "lib", &[("liba.so.6", None)]));
+        let one = cached_closure_soname_providers(tmp.path(), "one");
+        let two = cached_closure_soname_providers(tmp.path(), "two");
+        assert!(one.contains_key("libk.so.6") && !one.contains_key("liba.so.6"));
+        assert!(two.contains_key("liba.so.6") && !two.contains_key("libk.so.6"));
+    }
+
+    #[test]
+    fn one_closure_name_under_two_roots_does_not_share_a_cache_entry() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        store(a.path(), "same", "kconfig", "lib", &meta("kconfig", "lib", &[("libk.so.6", None)]));
+        assert!(cached_closure_soname_providers(a.path(), "same").contains_key("libk.so.6"));
+        assert!(cached_closure_soname_providers(b.path(), "same").is_empty());
+    }
+
+    #[test]
+    fn the_prefilter_survives_non_utf8_and_truncated_input() {
+        assert!(!declares_soname_provide(&[0xff, 0xfe, 0x00]));
+        assert!(!declares_soname_provide(b""));
+        assert!(!declares_soname_provide(b"provides.sona"));
+        let mut odd = vec![0xffu8, 0xfe];
+        odd.extend_from_slice(b"[deps.provides.soname]");
+        assert!(declares_soname_provide(&odd));
     }
 
     #[test]
