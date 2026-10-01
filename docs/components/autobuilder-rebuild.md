@@ -104,10 +104,6 @@ impl AbiCap {
 pub fn classify_provides_caps(m: &Manifest) -> BTreeSet<AbiCap>;
 pub fn classify_requires_caps(m: &Manifest) -> BTreeSet<AbiCap>;
 
-/// Soname-only view, kept alongside AbiCap. Sorted output.
-pub struct Soname(pub String);
-pub fn classify_provides(m: &Manifest) -> Vec<Soname>;
-pub fn classify_requires(m: &Manifest) -> Vec<Soname>;
 
 pub struct RecipeName(pub String);
 pub struct PackageName(pub String);   // conventionally "name/subpkg"
