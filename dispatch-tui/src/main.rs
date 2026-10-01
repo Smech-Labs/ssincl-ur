@@ -236,15 +236,10 @@ fn reload(api: &dyn LayoutApi) -> ExitCode {
 /// valuable part, because it derives what is left to do rather than making an
 /// operator rediscover it one call at a time.
 fn bless_generation(api: &Uds, layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
-    let yes = rest.iter().any(|a| a == "--yes");
-    let forced_tip = parse_after(rest, "--tip").and_then(|v| v.parse::<u32>().ok());
-    let generation = match rest
-        .iter()
-        .find(|a| !a.starts_with("--") && a.parse::<u32>().is_ok())
-    {
-        Some(g) => g.parse::<u32>().expect("checked above"),
-        None => {
-            eprintln!("dispatch-tui: bless needs a generation number, e.g. `bless 5`");
+    let (generation, forced_tip, yes) = match parse_bless_args(rest) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -310,10 +305,62 @@ fn bless_generation(api: &Uds, layout: &deploy_env::Layout, rest: &[String]) -> 
     }
 }
 
-/// The value after `flag`, when the flag is present with one.
-fn parse_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-    let i = args.iter().position(|a| a == flag)?;
-    args.get(i + 1).map(String::as_str)
+/// `(generation, --tip round, --yes)`. Flags are taken out first so a
+/// `--tip` value is never read as the generation.
+fn parse_bless_args(rest: &[String]) -> Result<(u32, Option<u32>, bool), String> {
+    let mut yes = false;
+    let mut tip: Option<&str> = None;
+    let mut generation: Option<u32> = None;
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--yes" => yes = true,
+            "--tip" => {
+                let v = it.next().filter(|v| !v.starts_with("--")).ok_or_else(|| {
+                    "--tip needs a round, e.g. `--tip 5` or `--tip Buildroot-9.5`".to_string()
+                })?;
+                if tip.replace(v).is_some() {
+                    return Err("--tip given twice".to_string());
+                }
+            }
+            f if f.starts_with("--") => {}
+            g => {
+                let n = g
+                    .parse::<u32>()
+                    .map_err(|_| format!("bless takes a generation number, not '{g}'"))?;
+                if generation.replace(n).is_some() {
+                    return Err("bless takes exactly one generation".to_string());
+                }
+            }
+        }
+    }
+    let generation =
+        generation.ok_or_else(|| "bless needs a generation number, e.g. `bless 5`".to_string())?;
+    let tip = match tip {
+        None => None,
+        Some(v) => Some(tip_round(v, generation)?),
+    };
+    Ok((generation, tip, yes))
+}
+
+fn tip_round(v: &str, generation: u32) -> Result<u32, String> {
+    if let Ok(n) = v.parse::<u32>() {
+        return Ok(n);
+    }
+    let full = if v.starts_with("Buildroot-") {
+        v.to_string()
+    } else {
+        format!("Buildroot-{v}")
+    };
+    match compare::round_number(&full) {
+        Some((g, r)) if g == generation => Ok(r),
+        Some((g, _)) => Err(format!(
+            "--tip {v} is a round of generation {g}, not {generation}"
+        )),
+        None => Err(format!(
+            "--tip {v} is not a round: give its number or its name, e.g. Buildroot-{generation}.5"
+        )),
+    }
 }
 
 /// The triple-double, non-interactively.
@@ -897,5 +944,45 @@ fn need_word(n: Need) -> &'static str {
         Need::Unloaded => "unloaded",
         Need::Mirror => "mirror",
         Need::Ungated => "ungated",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_bless_args;
+
+    fn args(a: &[&str]) -> Result<(u32, Option<u32>, bool), String> {
+        parse_bless_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_tip_value_is_never_the_generation() {
+        assert_eq!(args(&["--tip", "7", "5"]), Ok((5, Some(7), false)));
+        assert_eq!(args(&["5", "--tip", "7", "--yes"]), Ok((5, Some(7), true)));
+        assert_eq!(args(&["--yes", "--yes", "5"]), Ok((5, None, true)));
+    }
+
+    #[test]
+    fn a_tip_is_named_by_number_or_by_round() {
+        assert_eq!(args(&["5", "--tip", "Buildroot-5.4"]), Ok((5, Some(4), false)));
+        assert_eq!(args(&["5", "--tip", "5.4"]), Ok((5, Some(4), false)));
+        let e = args(&["5", "--tip", "Buildroot-6.4"]).unwrap_err();
+        assert!(e.contains("generation 6"), "{e}");
+        let e = args(&["5", "--tip", "four"]).unwrap_err();
+        assert!(e.contains("not a round"), "{e}");
+    }
+
+    #[test]
+    fn a_missing_or_repeated_value_is_refused() {
+        for bad in [
+            &["5", "--tip"][..],
+            &["5", "--tip", "--yes"],
+            &["5", "--tip", "3", "--tip", "4"],
+            &["5", "6"],
+            &["five"],
+            &["--yes"],
+        ] {
+            assert!(args(bad).is_err(), "{bad:?}");
+        }
     }
 }
