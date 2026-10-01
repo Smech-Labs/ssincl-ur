@@ -522,9 +522,17 @@ fn assess_branch(
 /// `poll` dry run to show a branch flag without submitting. A
 /// history-fetch failure degrades to `None`.
 pub fn assess_bump(config: &WatchConfig, old_version: &str, new_version: &str) -> Option<BranchEvidence> {
-    let fetcher = UreqFetcher::new();
+    assess_bump_with(config, old_version, new_version, &UreqFetcher::new())
+}
+
+fn assess_bump_with(
+    config: &WatchConfig,
+    old_version: &str,
+    new_version: &str,
+    fetcher: &dyn Fetcher,
+) -> Option<BranchEvidence> {
     let history =
-        poll_history(&config.source_kind, &config.upstream_url, &fetcher).unwrap_or_default();
+        poll_history(&config.source_kind, &config.upstream_url, fetcher).unwrap_or_default();
     branch::assess(old_version, new_version, &history)
 }
 
@@ -2489,6 +2497,63 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let again =
             submit_once_store(&e, &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {}).unwrap();
         assert!(matches!(again, Outcome::Unchanged));
+    }
+
+    #[test]
+    fn a_forced_bump_submits_the_given_version_and_advances_last_seen() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let store_ = FileStore::new(&e.config.state_root);
+        let fetcher = SeqFetcher::new(&[(200, "[]")]);
+        let h = MockHandoff::new();
+        let outcome = bump_to_version_store(&e, "1.2.5", &store_, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {})
+            .unwrap();
+        assert!(matches!(outcome, Outcome::Submitted { ref observed, .. } if observed == "1.2.5"), "{outcome:?}");
+        assert_eq!(h.count(), 1);
+        assert_eq!(load(&e.config.state_root, "repo").unwrap().unwrap().last_seen, "1.2.5");
+    }
+
+    #[test]
+    fn a_forced_bump_at_or_below_the_recipe_is_already_current() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let store_ = FileStore::new(&e.config.state_root);
+        let h = MockHandoff::new();
+        for v in ["1.2.2", "1.2.1"] {
+            let outcome = bump_to_version_store(&e, v, &store_, &SeqFetcher::new(&[]), &StaticBytes(b""), &h, &mut |_| {})
+                .unwrap();
+            assert!(matches!(outcome, Outcome::AlreadyCurrent { .. }), "{outcome:?}");
+        }
+        assert_eq!(h.count(), 0);
+        assert_eq!(load(&e.config.state_root, "repo").unwrap(), None);
+    }
+
+    #[test]
+    fn a_refused_forced_bump_keeps_last_seen() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let store_ = FileStore::new(&e.config.state_root);
+        let fetcher = SeqFetcher::new(&[(200, "[]")]);
+        let h = MockHandoff::refusing();
+        let err = bump_to_version_store(&e, "1.2.5", &store_, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {})
+            .unwrap_err();
+        assert!(matches!(err, Error::Handoff { .. }), "{err:?}");
+        assert_eq!(load(&e.config.state_root, "repo").unwrap(), None);
+    }
+
+    #[test]
+    fn assess_bump_flags_a_major_cross_from_the_fetched_history() {
+        let dir = tempdir().unwrap();
+        let cfg = github_cfg(dir.path());
+        let tags: Vec<String> = (0..=5)
+            .flat_map(|p| [format!("{{\"name\": \"v2.0.{p}\"}}"), format!("{{\"name\": \"v3.0.{p}\"}}")])
+            .collect();
+        let body = format!("[{}]", tags.join(","));
+        let ev = assess_bump_with(&cfg, "2.0.5", "3.0.0", &SeqFetcher::new(&[(200, &body)])).unwrap();
+        assert_eq!(ev.suggested_track.as_deref(), Some("return v.major == 2"));
+        assert!(!ev.series_summary.is_empty());
+        let degraded = assess_bump_with(&cfg, "2.0.5", "3.0.0", &SeqFetcher::new(&[(500, "")])).unwrap();
+        assert!(degraded.series_summary.is_empty());
     }
 
     #[test]
