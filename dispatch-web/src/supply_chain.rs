@@ -75,10 +75,6 @@ use serde::Serialize;
 pub struct RepoSpec<'a> {
     pub name: &'a str,
     pub metadata_dir: &'a Path,
-    /// The repo root -- `metadata_dir`'s parent. Drift needs `pkgs/`,
-    /// `provenance/` and the recipe-bundle store, none of which are
-    /// under `metadata/`.
-    pub root: &'a Path,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -407,7 +403,11 @@ fn load_repo(
             spec.name,
             "dispatch-web has no layout, so the recipe registry root is unknown".to_string(),
         ),
-        Some(root) => drift(spec.name, spec.root, root, &manifests),
+        Some(root) => {
+            // Drift reads pkgs/, provenance/ and the bundle store beside metadata/.
+            let repo = spec.metadata_dir.parent().unwrap_or(spec.metadata_dir);
+            drift(spec.name, repo, root, &manifests)
+        }
     };
     (coherence(spec.name, &manifests), drift_view)
 }
@@ -1070,7 +1070,6 @@ mod tests {
             &RepoSpec {
                 name: "Common",
                 metadata_dir: &dir,
-                root: dir.parent().unwrap(),
             },
             None,
         );

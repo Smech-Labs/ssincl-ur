@@ -704,7 +704,7 @@ async fn time_request(req: axum::extract::Request, next: axum::middleware::Next)
 
 async fn serve_local_tests(State(lt): State<LocalTests>) -> Response {
     let Some(db) = lt.db_path.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "tests not configured",
             "dispatch-web was launched without a data-dir",
@@ -725,7 +725,7 @@ async fn serve_local_tests(State(lt): State<LocalTests>) -> Response {
 
 async fn serve_local_upstreams(State(up): State<LocalUpstreams>) -> Response {
     let Some(dir) = up.data_dir.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "upstreams not configured",
             "dispatch-web was launched without a data-dir, so it has no upstream-watch config to report",
@@ -733,7 +733,7 @@ async fn serve_local_upstreams(State(up): State<LocalUpstreams>) -> Response {
     };
     match load_upstreams(dir, upstreams_now()) {
         Ok(Some(v)) => json_ok(&v),
-        Ok(None) => json_error_static(
+        Ok(None) => json_error(
             StatusCode::NOT_FOUND,
             "no watch DB",
             "no state/upstream-watcher/upstreams.db under the data tree -- run `upstream-watcher reconcile`",
@@ -747,7 +747,7 @@ async fn serve_upstream_events(
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Response {
     let Some(dir) = up.data_dir.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "upstreams not configured",
             "dispatch-web was launched without a data-dir",
@@ -755,7 +755,7 @@ async fn serve_upstream_events(
     };
     match load_upstream_events(dir, &name) {
         Ok(Some(v)) => json_ok(&v),
-        Ok(None) => json_error_static(
+        Ok(None) => json_error(
             StatusCode::NOT_FOUND,
             "no watch DB",
             "no state/upstream-watcher/upstreams.db under the data tree",
@@ -769,7 +769,7 @@ async fn serve_upstream_events(
 /// 503; bad/absent token -> 401/403.
 fn curate_guard(up: &LocalUpstreams, headers: &HeaderMap) -> Result<PathBuf, Box<Response>> {
     let Some(verifier) = up.verifier.as_deref() else {
-        return Err(Box::new(json_error_static(
+        return Err(Box::new(json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "curation disabled",
             "dispatch-web was launched without --auth-verify-key-file; upstream curation writes are disabled",
@@ -781,7 +781,7 @@ fn curate_guard(up: &LocalUpstreams, headers: &HeaderMap) -> Result<PathBuf, Box
         .map(str::trim)
         .filter(|b| !b.is_empty());
     let Some(bearer) = bearer else {
-        return Err(Box::new(json_error_static(
+        return Err(Box::new(json_error(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
             "missing Authorization header",
@@ -800,7 +800,7 @@ fn curate_guard(up: &LocalUpstreams, headers: &HeaderMap) -> Result<PathBuf, Box
         }
     }
     up.db_path().ok_or_else(|| {
-        Box::new(json_error_static(
+        Box::new(json_error(
             StatusCode::NOT_FOUND,
             "no data-dir",
             "dispatch-web was launched without a data-dir",
@@ -885,7 +885,7 @@ async fn serve_upstream_regenerate(
 
 async fn serve_local_diskfree(State(df): State<LocalDiskFree>) -> Response {
     let Some(dir) = df.data_dir.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "disk free not configured",
             "dispatch-web was launched without a data-dir, so it has no data tree to report free space for",
@@ -899,7 +899,7 @@ async fn serve_local_diskfree(State(df): State<LocalDiskFree>) -> Response {
 
 async fn serve_local_catalog(State(lc): State<LocalCatalog>) -> Response {
     let (Some(root), Some(key)) = (lc.catalog_root.as_deref(), lc.owner_key_path.as_deref()) else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local catalog not configured",
             "dispatch-web was launched without a data-dir",
@@ -931,7 +931,7 @@ async fn serve_local_catalog(State(lc): State<LocalCatalog>) -> Response {
 /// designer-run and designer-api run as they start, often after this server.
 fn designer_journal(ld: &LocalDesigner) -> Result<&Path, Box<Response>> {
     let Some(journal) = ld.journal_path.as_deref() else {
-        return Err(Box::new(json_error_static(
+        return Err(Box::new(json_error(
             StatusCode::NOT_FOUND,
             "local designer not configured",
             "dispatch-web was launched without a data-dir and no --designer-dir override",
@@ -1010,21 +1010,21 @@ async fn serve_local_soname_providers(
     // was launched with, and answering `?closure=../../etc` with a 404
     // would tell whoever sent it that the closure merely does not exist.
     let Some(closure) = q.closure.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::BAD_REQUEST,
             "closure required",
             "pass ?closure=<name>: the provider map is per closure store",
         );
     };
     if !repo_layout::is_safe_path_component(closure) {
-        return json_error_static(
+        return json_error(
             StatusCode::BAD_REQUEST,
             "bad closure name",
             "the closure name is joined onto the closures root, so it must be a single safe path component",
         );
     }
     let Some(root) = ld.closures_root.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local designer not configured",
             "dispatch-web was launched without a data-dir, so there is no <data-dir>/designer/closures/ to read candidate manifests from",
@@ -1085,7 +1085,7 @@ async fn serve_local_search(
     Query(q): Query<SearchQuery>,
 ) -> Response {
     let Some(db) = ls.db_path.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local search not configured",
             "dispatch-web was launched without a data-dir",
@@ -1101,7 +1101,7 @@ async fn serve_local_search(
     let text = q.q.unwrap_or_default();
     let text = text.trim();
     if text.is_empty() {
-        return json_error_static(
+        return json_error(
             StatusCode::BAD_REQUEST,
             "empty query",
             "provide a non-empty ?q= search term",
@@ -1125,7 +1125,7 @@ async fn serve_local_search(
             );
             json_ok(&v)
         }
-        Err(SearchError::EmptyQuery) => json_error_static(
+        Err(SearchError::EmptyQuery) => json_error(
             StatusCode::BAD_REQUEST,
             "empty query",
             "the query tokenized to nothing; try a different term",
@@ -1142,7 +1142,7 @@ async fn serve_local_search(
 /// GET /local/images -- the published image store.
 async fn serve_local_images(State(li): State<LocalImages>) -> Response {
     let Some(root) = li.images_root.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local images not configured",
             "dispatch-web was launched without a data-dir, so there is no \
@@ -1169,7 +1169,7 @@ async fn serve_local_image_build(
     axum::extract::Path((composition, build)): axum::extract::Path<(String, String)>,
 ) -> Response {
     let Some(root) = li.images_root.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local images not configured",
             "dispatch-web was launched without a data-dir, so there is no \
@@ -1179,8 +1179,8 @@ async fn serve_local_image_build(
     // Validated before any join. Both components come straight off the URL
     // and both become path segments; `..` in either would walk out of the
     // store and hand back an arbitrary file.
-    if !is_safe_pkg_component(&composition) || !is_safe_pkg_component(&build) {
-        return json_error_static(
+    if ![&composition, &build].iter().all(|c| repo_layout::is_safe_path_component(c)) {
+        return json_error(
             StatusCode::BAD_REQUEST,
             "images",
             "composition and build must be single safe path components",
@@ -1245,7 +1245,7 @@ async fn serve_local_packages(
         };
     }
     let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local packages not configured",
             "dispatch-web was launched without a data-dir and no --stage-repo override, or no targets.json at <data-dir>/repos/<name>/metadata/ (has any stage repo been populated?)",
@@ -1307,17 +1307,11 @@ async fn serve_local_supply_chain(
                 return json_error(StatusCode::UNPROCESSABLE_ENTITY, "supply-chain", &reason);
             }
         };
-        let roots: Vec<PathBuf> = metadata_dirs
-            .iter()
-            .map(|(_, dir)| dir.parent().unwrap_or(dir).to_path_buf())
-            .collect();
         let specs: Vec<crate::supply_chain::RepoSpec> = metadata_dirs
             .iter()
-            .zip(roots.iter())
-            .map(|((name, dir), root)| crate::supply_chain::RepoSpec {
+            .map(|(name, dir)| crate::supply_chain::RepoSpec {
                 name: name.as_str(),
                 metadata_dir: dir.as_path(),
-                root: root.as_path(),
             })
             .collect();
         return json_ok(&crate::supply_chain::load_view(
@@ -1327,19 +1321,17 @@ async fn serve_local_supply_chain(
         ));
     }
     let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local supply chain not configured",
             "dispatch-web was launched without a data-dir and no --stage-repo override, so there is no stage repo to read metadata/resolve-index from",
         );
     };
     let repo_name = name_from_metadata_dir(metadata_dir);
-    let root = metadata_dir.parent().unwrap_or(metadata_dir);
     json_ok(&crate::supply_chain::load_view(
         &[crate::supply_chain::RepoSpec {
             name: &repo_name,
             metadata_dir,
-            root,
         }],
         journal,
         recipes_root.as_deref(),
@@ -1483,7 +1475,7 @@ async fn serve_local_package_contents(
     // aware) > legacy single-repo metadata_dir.parent(). The scratch
     // path is used by the designer target view to see a proposal's
     // outputs before promotion copies them into a stage repo.
-    if !is_safe_pkg_component(&name) || !is_safe_pkg_component(&version) {
+    if ![&name, &version].iter().all(|c| repo_layout::is_safe_path_component(c)) {
         return json_error(
             StatusCode::BAD_REQUEST,
             "package-contents",
@@ -1507,7 +1499,7 @@ async fn serve_local_package_contents(
             );
         }
         if lp.scratch_root.is_none() && lp.closures_root.is_none() {
-            return json_error_static(
+            return json_error(
                 StatusCode::NOT_FOUND,
                 "local scratch not configured",
                 "dispatch-web was launched without a data-dir, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
@@ -1517,7 +1509,7 @@ async fn serve_local_package_contents(
         // store, not under the per-job scratch dir, so resolve against
         // both (validated coordinate already in hand above).
         let Some(root) = lp.scratch_contents_root(job_id, &name, &version, release_n) else {
-            return json_error_static(
+            return json_error(
                 StatusCode::NOT_FOUND,
                 "local scratch not configured",
                 "no scratch root and no closure store hold this job's outputs",
@@ -1558,7 +1550,7 @@ async fn serve_local_package_contents(
         };
         p
     } else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local packages not configured",
             "dispatch-web was launched without a data-dir and no --stage-repo override, or the requested repo was not found",
@@ -1628,15 +1620,6 @@ fn is_safe_job_id(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// Server-side guard for the `{name}` / `{version}` URL path
-/// segments, which axum percent-decodes before this handler sees
-/// them. Thin wrapper over the shared traversal predicate so the
-/// raw segments cannot escape stage_root in the
-/// `pkgs/<name>/.../<version>/...` joins.
-fn is_safe_pkg_component(s: &str) -> bool {
-    repo_layout::is_safe_path_component(s)
-}
-
 #[derive(Debug, Deserialize)]
 struct ScratchQuery {
     /// Narrow the view to a single attempt's directory. The designer
@@ -1662,7 +1645,7 @@ async fn serve_local_scratch(
         // job-id-keyed, and the closure store carries no job-id, so a
         // closure-only tree has nothing to enumerate here).
         let Some(root) = ls.root.as_deref() else {
-            return json_error_static(
+            return json_error(
                 StatusCode::NOT_FOUND,
                 "local scratch not configured",
                 "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
@@ -1694,8 +1677,8 @@ async fn serve_local_scratch(
         },
         None => None,
     };
-    if per_job.as_ref().map(|v| v.totals.pkg_metas > 0).unwrap_or(false) {
-        return json_ok(&per_job.unwrap());
+    if let Some(v) = per_job.as_ref().filter(|v| v.totals.pkg_metas > 0) {
+        return json_ok(v);
     }
 
     // Closure-member fallback: a closure build's output is N-V-R-keyed
@@ -1707,7 +1690,7 @@ async fn serve_local_scratch(
         q.version.as_deref(),
         q.release.as_deref(),
     ) {
-        if !is_safe_pkg_component(name) || !is_safe_pkg_component(version) {
+        if !repo_layout::is_safe_path_component(name) || !repo_layout::is_safe_path_component(version) {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "scratch",
@@ -1729,7 +1712,7 @@ async fn serve_local_scratch(
 
     match per_job {
         Some(v) => json_ok(&v),
-        None => json_error_static(
+        None => json_error(
             StatusCode::NOT_FOUND,
             "local scratch not configured",
             "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
@@ -1748,7 +1731,7 @@ async fn serve_local_stages(State(ls): State<LocalStages>) -> Response {
     // declared stages; the repo root gives built ones plus the
     // attestation. With neither, there is nothing to project.
     if ls.catalog_root.is_none() && ls.repo_root.is_none() {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local stages not configured",
             "dispatch-web was launched without a data-dir, so it has neither a catalog nor a repo tree to derive the bootstrap stage chain from",
@@ -1768,7 +1751,7 @@ async fn serve_local_stages(State(ls): State<LocalStages>) -> Response {
 
 async fn serve_local_sets(State(ls): State<LocalSets>) -> Response {
     let Some(root) = ls.recipes_root.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local sets not configured",
             "dispatch-web was launched without a data-dir, so it has no recipes tree to read package sets from",
@@ -1783,7 +1766,7 @@ async fn serve_local_sets(State(ls): State<LocalSets>) -> Response {
 /// check: a create form needs the convention, not the inventory.
 async fn serve_local_paths(State(lp): State<LocalPaths>) -> Response {
     let Some(layout) = lp.layout.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local paths not configured",
             "dispatch-web was launched without a data-dir, so it has no layout to report",
@@ -1897,7 +1880,7 @@ fn refusal_response(kind: &str, r: Refusal) -> Response {
 
 async fn serve_local_repos(State(lr): State<LocalRepos>) -> Response {
     let Some(repo_root) = lr.repo_root.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local repos not configured",
             "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
@@ -1915,7 +1898,7 @@ async fn serve_local_repo_detail(
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Response {
     let Some(repo_root) = lr.repo_root.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local repos not configured",
             "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
@@ -1933,7 +1916,7 @@ async fn serve_local_repo_detail(
 
 async fn serve_local_runs(State(lr): State<LocalRepos>) -> Response {
     let Some(repo_root) = lr.repo_root.as_deref() else {
-        return json_error_static(
+        return json_error(
             StatusCode::NOT_FOUND,
             "local repos not configured",
             "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
@@ -1979,16 +1962,6 @@ fn json_ok<T: serde::Serialize>(v: &T) -> Response {
 }
 
 fn json_error(status: StatusCode, kind: &str, reason: &str) -> Response {
-    let body = serde_json::json!({ "error": kind, "reason": reason }).to_string();
-    (
-        status,
-        [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
-        body,
-    )
-        .into_response()
-}
-
-fn json_error_static(status: StatusCode, kind: &'static str, reason: &'static str) -> Response {
     let body = serde_json::json!({ "error": kind, "reason": reason }).to_string();
     (
         status,
@@ -2087,17 +2060,6 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn safe_pkg_component_delegates_to_shared_predicate() {
-        assert!(is_safe_pkg_component("gawk"));
-        assert!(is_safe_pkg_component("4.5.2-1+git")); // typical version forms
-        assert!(!is_safe_pkg_component(""));
-        assert!(!is_safe_pkg_component("../../etc"));
-        assert!(!is_safe_pkg_component("a/b"));
-        assert!(!is_safe_pkg_component("a\\b"));
-        assert!(!is_safe_pkg_component(".hidden"));
-    }
 
     #[test]
     fn safe_job_id_layers_charset_on_shared_predicate() {
