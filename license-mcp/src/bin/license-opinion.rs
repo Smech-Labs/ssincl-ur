@@ -8,6 +8,8 @@
 //! Submitter-gated opinion endpoint. license-api itself never calls a
 //! model, and nothing an opinion says is booked without a human.
 
+#![forbid(unsafe_code)]
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -139,12 +141,14 @@ fn run(o: &Opts) -> Result<(), String> {
     eprintln!("license-opinion: {} review item(s) without an opinion", items.len());
 
     for it in &mut items {
-        if let Ok(r) = license.call(&Call {
+        let ranked = license.call(&Call {
             method: "POST",
             path: "/license/v1/reference/rank".into(),
             body: Some(json!({ "snippet": it.snippet, "limit": 5 })),
-        }) {
-            it.candidates = r["candidates"]
+        });
+        match ranked {
+            Err(e) => eprintln!("license-opinion: rank {}: {e}", it.labels[0]),
+            Ok(r) => it.candidates = r["candidates"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -152,7 +156,7 @@ fn run(o: &Opts) -> Result<(), String> {
                 // header they crowd the real bodies off the shortlist.
                 .filter(|c| c["exception"].as_bool() != Some(true))
                 .filter_map(|c| Some((c["spdx"].as_str()?.to_string(), c["score"].as_f64()?)))
-                .collect();
+                .collect(),
         }
     }
 
@@ -229,7 +233,6 @@ fn run(o: &Opts) -> Result<(), String> {
     }
     Ok(())
 }
-
 
 const USAGE: &str = "\
 license-opinion -- advisory LLM opinions on the license review queue

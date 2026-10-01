@@ -513,12 +513,8 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
 
     let agg = aggregate(&session.report, &policy);
 
-    // Persistence triage (session surface only -- the MCP scan
-    // tool keeps its small interactive batches intact): no-signal
-    // residue is counted, never stored. And the response carries
-    // COUNTS, not unknown bodies -- a gcc-class scan emits >100k
-    // unknowns and shipping them back blew the client body cap;
-    // the review surface reads them via GET /scans/{id}.
+    // No-signal residue is counted, never stored; the response carries
+    // counts, since a gcc-class tree's unknowns overflow the body cap.
     let unknowns_total = session.report.unknowns.len();
     session
         .report
@@ -526,33 +522,15 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         .retain(crate::scan::unknown_worth_persisting);
     let unknowns_discarded = unknowns_total - session.report.unknowns.len();
 
-    // Dedup identical evidence before persisting. A gcc tree drops
-    // ~130k files carrying the byte-identical GPL header; storing
-    // the ~8 KiB snippet once per file bloated the journal to
-    // ~1 GiB for a review surface that truncates at 2000 rows
-    // anyway. Collapse by (snippet, suggested_spdx) into one
-    // representative row per distinct piece of evidence, counting
-    // the rest into `occurrences`. First-occurrence order is
-    // preserved so the persisted set stays deterministic. Keyed on
-    // a hash (not a cloned 8 KiB snippet) to avoid doubling the
-    // already-large in-memory report; a hash collision is guarded
-    // by an exact compare and simply yields an extra group, never
-    // a wrong merge.
+    // One row per distinct (notice, suggestion), in first-seen order,
+    // the rest counted into `occurrences`: a gcc tree repeats one
+    // header ~130k times. A hash collision only splits a group.
     let unknowns = &session.report.unknowns;
     let mut group_of: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
-    // (representative index, occurrences, the representative's own
-    // group_on). Carrying the key costs one small String per distinct
-    // group; recomputing it cost a `grant_key` fold over the
-    // representative's 8 KiB snippet on every hit, and the hit branch
-    // is the common case -- ~130k of a gcc tree's ~143k unknowns
-    // share one header.
+    // (representative index, occurrences, its notice key). Keyed on the
+    // notice, not the whole header, whose prose varies per file; with no
+    // notice the exact snippet keys it, so residue never fuses.
     let mut groups: Vec<(usize, i64, String)> = Vec::new();
-    // Grouped by the notice inside the header, not the header itself.
-    // Byte-identical dedup alone barely collapses a real tree: the
-    // snippet runs to 8 KiB and most of its variation is the file's own
-    // description sitting above the notice. Falls back to exact-snippet
-    // grouping when the evidence grants nothing to key on, so the
-    // no-notice residue is never fused into one bucket.
     for (i, u) in unknowns.iter().enumerate() {
         let notice = autobuilder_license::grant_key(&u.snippet);
         let group_on: &str = if notice.is_empty() { &u.snippet } else { &notice };
@@ -1185,8 +1163,6 @@ fn unknown_groups_list(state: &ApiState, limit: Option<i64>) -> HttpResponse {
 }
 
 /// First `n` chars of `s`, with an ellipsis marker when truncated.
-// Counting first and then re-walking decoded the string twice per call,
-// and `?limit=0` calls this twice for each of ~36k groups.
 fn head(s: &str, n: usize) -> String {
     match s.char_indices().nth(n) {
         Some((i, _)) => format!("{} ...", &s[..i]),
@@ -1404,9 +1380,10 @@ pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::i
             .find(|h| h.field.equiv("Authorization"))
             .map(|h| h.value.as_str().to_string());
         let mut body = String::new();
-        let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
-
-        let resp = handle_request(&state, &method, &url, auth.as_deref(), &body);
+        let resp = match std::io::Read::read_to_string(request.as_reader(), &mut body) {
+            Ok(_) => handle_request(&state, &method, &url, auth.as_deref(), &body),
+            Err(e) => HttpResponse::err(400, format!("unreadable request body: {e}")),
+        };
         uds_http::HttpResponse::json(resp.status, resp.body.to_string())
     })
     .map_err(std::io::Error::other)?;

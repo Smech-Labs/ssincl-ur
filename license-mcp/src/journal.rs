@@ -844,9 +844,8 @@ impl Journal {
     }
 
     /// Every unknown that hasn't been resolved yet, oldest first.
-    /// The curation queue in raw per-row form; the review surfaces
-    /// use [`Self::list_unresolved_groups`] instead.
-    pub fn list_unresolved_unknowns(&self) -> Result<Vec<UnknownRow>, Error> {
+    #[cfg(test)]
+    pub(crate) fn list_unresolved_unknowns(&self) -> Result<Vec<UnknownRow>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, scan_id, label, snippet, created_at, \
                     resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score, \
@@ -914,6 +913,7 @@ impl Journal {
         decided_by: &str,
         reason: &str,
     ) -> Result<(), Error> {
+        let token = token.trim();
         if reason.trim().is_empty() {
             return Err(Error::RetireReasonRequired {
                 id: token.to_string(),
@@ -1018,6 +1018,7 @@ impl Journal {
         decided_by: &str,
         reason: &str,
     ) -> Result<(), Error> {
+        let from_string = from_string.trim();
         if reason.trim().is_empty() {
             return Err(Error::RetireReasonRequired {
                 id: from_string.to_string(),
@@ -2631,7 +2632,7 @@ See the accompanying LICENSE file for the full text.
         let j = fresh();
         for empty in ["", "   ", "\t\n"] {
             let err = j.add_blacklist_token(empty, "alice").unwrap_err();
-            matches!(err, Error::BlacklistTokenEmpty);
+            assert!(matches!(err, Error::BlacklistTokenEmpty));
         }
     }
 
@@ -2663,12 +2664,14 @@ See the accompanying LICENSE file for the full text.
         j.add_blacklist_token("GPL", "alice").unwrap();
         // Empty reason -> error.
         let err = j.retire_blacklist_token("GPL", "alice", "  ").unwrap_err();
-        matches!(err, Error::RetireReasonRequired { .. });
+        assert!(matches!(err, Error::RetireReasonRequired { .. }));
         // Unknown token -> error.
         let err = j
             .retire_blacklist_token("NOSUCH", "alice", "x")
             .unwrap_err();
-        matches!(err, Error::BlacklistTokenNotFound { .. });
+        assert!(matches!(err, Error::BlacklistTokenNotFound { .. }));
+        j.retire_blacklist_token(" GPL ", "alice", "x").unwrap();
+        assert!(!j.is_blacklisted("GPL").unwrap());
     }
 
     #[test]
@@ -2708,7 +2711,7 @@ See the accompanying LICENSE file for the full text.
         let j = fresh();
         for (a, b) in [("", "x"), ("x", ""), ("   ", "x"), ("x", "  ")] {
             let err = j.add_translation(a, b, "alice").unwrap_err();
-            matches!(err, Error::TranslationEmpty);
+            assert!(matches!(err, Error::TranslationEmpty));
         }
     }
 
@@ -2747,9 +2750,11 @@ See the accompanying LICENSE file for the full text.
         let j = fresh();
         j.add_translation("GPLv3", "GPL-3.0", "alice").unwrap();
         let err = j.retire_translation("GPLv3", "alice", "  ").unwrap_err();
-        matches!(err, Error::RetireReasonRequired { .. });
+        assert!(matches!(err, Error::RetireReasonRequired { .. }));
         let err = j.retire_translation("NOPE", "alice", "x").unwrap_err();
-        matches!(err, Error::TranslationNotFound { .. });
+        assert!(matches!(err, Error::TranslationNotFound { .. }));
+        j.retire_translation(" GPLv3 ", "alice", "x").unwrap();
+        assert_eq!(j.lookup_translation("GPLv3").unwrap(), None);
     }
 
     #[test]

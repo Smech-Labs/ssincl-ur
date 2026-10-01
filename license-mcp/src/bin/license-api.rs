@@ -7,6 +7,8 @@
 //! verified token `sub`. The MCP server (`license-mcp serve`) is the
 //! agent-facing surface over the same journal; this is the human one.
 
+#![forbid(unsafe_code)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 

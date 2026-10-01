@@ -6,6 +6,8 @@
 //! the verified token sub. Shared plumbing is in [`mcp_api_client`];
 //! the tool -> endpoint table is in [`license_mcp::mcp_client`].
 
+#![forbid(unsafe_code)]
+
 use std::process::ExitCode;
 
 /// Where license-api.socket binds. A compiled-in constant, per the

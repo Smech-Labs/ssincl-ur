@@ -49,7 +49,8 @@ pub fn collect_items(scan: &Value, seen: &mut HashSet<String>) -> Vec<Item> {
             item.files += files;
             continue;
         }
-        if !u["resolved_at"].is_null() || !u["opinion"].is_null() || seen.contains(snippet) {
+        let id = u["id"].as_str().unwrap_or("");
+        if id.is_empty() || !u["resolved_at"].is_null() || !u["opinion"].is_null() || seen.contains(snippet) {
             continue;
         }
         let suggested = u["suggested_spdx"]
@@ -66,7 +67,7 @@ pub fn collect_items(scan: &Value, seen: &mut HashSet<String>) -> Vec<Item> {
             continue;
         }
         out.push(Item {
-            unknown_id: u["id"].as_str().unwrap_or("").to_string(),
+            unknown_id: id.to_string(),
             labels: vec![label.to_string()],
             files,
             snippet: snippet.to_string(),
@@ -352,6 +353,11 @@ mod tests {
         assert_eq!(items[0].suggested, Some(("MIT".into(), 0.6)));
         // A second scan carrying the same snippet asks nothing again.
         assert!(collect_items(&scan(), &mut seen).is_empty());
+        let no_id = json!({ "unknowns": [
+            { "label": "p/w.c", "resolved_at": null, "opinion": null,
+              "snippet": "/* This file is in the public domain. */" }
+        ]});
+        assert!(collect_items(&no_id, &mut HashSet::new()).is_empty());
     }
 
     #[test]

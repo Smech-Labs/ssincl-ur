@@ -1,6 +1,8 @@
 //! license-mcp: per-file license detection over a curated pattern
 //! corpus, served to agents (license-mcp) and reviewers (license-api).
 
+#![forbid(unsafe_code)]
+
 pub mod aggregate;
 mod error;
 pub mod gnu_notice;

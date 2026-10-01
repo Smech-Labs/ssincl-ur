@@ -78,12 +78,23 @@ impl Drop for Server {
 }
 
 fn get(socket: &Path, path: &str, token: Option<&str>) -> u16 {
+    request(socket, "GET", path, token, b"").0
+}
+
+fn request(socket: &Path, method: &str, path: &str, token: Option<&str>, body: &[u8]) -> (u16, String) {
     let mut s = UnixStream::connect(socket).expect("connect license-api");
     let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
-    write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n{auth}Connection: close\r\n\r\n").unwrap();
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: x\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    s.write_all(body).unwrap();
     let mut resp = String::new();
     s.read_to_string(&mut resp).unwrap();
-    resp.split_whitespace().nth(1).and_then(|c| c.parse().ok()).expect("status line")
+    let status = resp.split_whitespace().nth(1).and_then(|c| c.parse().ok()).expect("status line");
+    (status, resp)
 }
 
 #[test]
@@ -128,4 +139,8 @@ fn serve_answers_with_a_token_and_refuses_without_one() {
     assert_eq!(get(&socket, "/license/v1/corpus_stats", None), 401);
     assert_eq!(get(&socket, "/license/v1/corpus_stats", Some("v4.public.junk")), 401);
     assert_eq!(get(&socket, "/license/v1/corpus_stats", Some(&token)), 200);
+    let rank = "/license/v1/reference/rank";
+    let (status, resp) = request(&socket, "POST", rank, Some(&token), b"{\"snippet\": \"\xff\xfe\"}");
+    assert_eq!(status, 400, "{resp}");
+    assert!(resp.contains("unreadable request body"), "{resp}");
 }
