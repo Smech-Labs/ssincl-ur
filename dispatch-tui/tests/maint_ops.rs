@@ -384,3 +384,37 @@ fn resuming_a_fully_watched_repo_is_refused() {
     let quiet = states(&[watched("A", [false; 4])], &[]);
     assert!(maint::plan(&quiet, "A", Action::Resume).is_ok());
 }
+
+#[test]
+fn delete_and_detach_send_the_override_flag_they_were_given() {
+    let all = states(
+        &[repo("Seed", None, false, None), repo("A", None, false, Some("Seed"))],
+        &[],
+    );
+    let a = all.iter().find(|s| s.name == "A").unwrap();
+    for (action, force, want) in [
+        (Action::Delete, false, "delete A"),
+        (Action::Delete, true, "delete A force"),
+        (Action::Detach, true, "patch A - force"),
+    ] {
+        let p = maint::plan(&all, "A", action).unwrap();
+        let api = Fake::new();
+        maint::apply(&p, a, &api, force).unwrap();
+        assert_eq!(api.calls(), [want]);
+    }
+}
+
+#[test]
+fn a_409_is_explained_with_the_override_hint() {
+    let all = states(&[repo("A", None, false, None)], &[]);
+    let p = maint::plan(&all, "A", Action::Delete).unwrap();
+    let api = Fake::new().fail_on("delete", 0, 409);
+    let e = maint::apply(&p, &all[0], &api, false).unwrap_err().to_string();
+    assert!(e.contains("the daemon refused: delete refused by the fake"), "{e}");
+    assert!(e.contains("override forces past it"), "{e}");
+    let e = maint::apply(&p, &all[0], &api, true).unwrap_err().to_string();
+    assert!(e.contains("already sent with override=true"), "{e}");
+    let api = Fake::new().fail_on("delete", 0, 500);
+    let e = maint::apply(&p, &all[0], &api, false).unwrap_err().to_string();
+    assert!(e.contains("HTTP 500"), "{e}");
+}
