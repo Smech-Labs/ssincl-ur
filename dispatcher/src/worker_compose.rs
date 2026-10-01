@@ -773,4 +773,136 @@ exit 0"#,
         // children, does not read it as a composition.
         assert!(s.file_name().unwrap().to_str().unwrap().starts_with('.'));
     }
+
+    fn job_config(tmp: &Path, pkg: PathBuf) -> Config {
+        Config {
+            socket_path: tmp.join("api.sock"),
+            state_dir: tmp.join("state"),
+            cache_dir: tmp.join("cache"),
+            max_parallel_builds: 1,
+            worker_mode: crate::WorkerMode::Noop,
+            worker_run_pipeline: false,
+            auth_verify_key_hex: "00".repeat(32),
+            registries: Vec::new(),
+            stage_repos: Vec::new(),
+            scratch_buildroot_repo: "stage0".into(),
+            attestation_key_seed_hex: None,
+            scratch_repo_root: None,
+            license_reference_dir: None,
+            seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
+            gc: Default::default(),
+            interrupt_retry_cap: 3,
+            converge: Default::default(),
+            federation: Default::default(),
+            compose: cfg_with(pkg),
+            trust_key_dir: None,
+        }
+    }
+
+    fn compose_job(name: &str) -> (Job, Run) {
+        let job = Job {
+            id: autobuilder_api::JobId::from("j-compose"),
+            run_id: autobuilder_api::RunId::from("r-compose"),
+            recipe: autobuilder_api::RecipeName::from(name),
+            kind: autobuilder_api::JobKind::Compose,
+            state: autobuilder_api::JobState::Running,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+            version: String::new(),
+            release: 0,
+            check: None,
+        };
+        let run = Run {
+            id: autobuilder_api::RunId::from("r-compose"),
+            trigger: autobuilder_api::Trigger::Manual {
+                operator: "tester".into(),
+            },
+            mode: autobuilder_api::BuildMode::Release,
+            kind: autobuilder_api::JobKind::Compose,
+            registry: autobuilder_api::RegistryName::from("_compositions"),
+            registry_sha: "0".repeat(64),
+            stage_repo: autobuilder_api::StageRepoName::from("_images"),
+            started_at: "2026-09-30T00:00:00Z".into(),
+            finished_at: None,
+            summary: autobuilder_api::RunSummary {
+                recipes_total: 1,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: None,
+        };
+        (job, run)
+    }
+
+    fn write_composition(tmp: &Path, dir: &str, body: &str) {
+        let d = tmp.join("compositions").join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("composition.toml"), body).unwrap();
+    }
+
+    const OCI: &str = "[composition]\nname = \"container-base\"\ntype = \"oci\"\n";
+
+    const JOB_PKG: &str = r#"case "$*" in
+  --version) echo 'pkg 9.9.9'; exit 0 ;;
+  *--help*) echo '      --output <PATH>'; exit 0 ;;
+  *--dry-run*) echo '{"ok":true,"install":[{"name":"glibc","subpkg":"lib","version":"2.41","release":3,"digest":"aa"}]}'; exit 0 ;;
+esac
+for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+mkdir -p "$out.work" "$out"
+echo layer > "$out/blob"
+[ -n "$FAIL" ] && exit 1
+exit 0"#;
+
+    fn hot_signer() -> crate::signing_hot::HotSigningService {
+        crate::signing_hot::HotSigningService::new().with_image_seed([7u8; 32])
+    }
+
+    #[test]
+    fn run_compose_job_publishes_the_current_descriptor_and_clears_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_composition(tmp.path(), "container-base", OCI);
+        let cfg = job_config(tmp.path(), stub_pkg(tmp.path(), JOB_PKG));
+        let (job, run) = compose_job("container-base");
+
+        let published = run_compose_job(&cfg, &job, &run, &hot_signer()).unwrap();
+        assert_eq!(published.manifest.composed_by, "pkg 9.9.9");
+        assert_eq!(published.manifest.closure.len(), 1);
+        assert_eq!(published.manifest.closure[0].digest, "aa");
+        assert_ne!(published.manifest.composition_sha256, run.registry_sha);
+        assert!(published.build_dir.join("container-base/blob").is_file());
+        assert!(!staging_dir(&cfg.images_root(), "j-compose").exists());
+    }
+
+    #[test]
+    fn run_compose_job_clears_staging_after_a_failed_compose() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_composition(tmp.path(), "container-base", OCI);
+        let script = format!("FAIL=1\n{JOB_PKG}");
+        let cfg = job_config(tmp.path(), stub_pkg(tmp.path(), &script));
+        let (job, run) = compose_job("container-base");
+
+        let err = run_compose_job(&cfg, &job, &run, &hot_signer()).unwrap_err();
+        assert!(format!("{err}").contains("compose failed"), "{err}");
+        assert!(!staging_dir(&cfg.images_root(), "j-compose").exists());
+    }
+
+    #[test]
+    fn run_compose_job_refuses_unknown_and_invalid_compositions() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_composition(tmp.path(), "broken", "[composition\n");
+        let cfg = job_config(tmp.path(), stub_pkg(tmp.path(), JOB_PKG));
+
+        let (job, run) = compose_job("nope");
+        let err = run_compose_job(&cfg, &job, &run, &hot_signer()).unwrap_err();
+        assert!(matches!(err, Error::CompositionUnknown(ref n) if n == "nope"), "{err:?}");
+
+        let (job, run) = compose_job("broken");
+        let err = run_compose_job(&cfg, &job, &run, &hot_signer()).unwrap_err();
+        assert!(matches!(err, Error::CompositionInvalid { ref name, .. } if name == "broken"), "{err:?}");
+    }
 }
