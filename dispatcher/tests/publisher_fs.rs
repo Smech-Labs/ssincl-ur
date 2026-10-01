@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use dispatcher::{
     ArtifactRef, BuildMode, Error, FilesystemPublisher, Job, JobKind, JobState, LiveRunRecordSink,
@@ -14,8 +14,8 @@ use dispatcher::{
     StageRepoConfig, StageRepoPublisher, Topology, Trigger, retract_package_nvra,
 };
 
-fn publisher_with(name: &str, root: &PathBuf) -> FilesystemPublisher {
-    FilesystemPublisher::new([(name.to_string(), root.clone())])
+fn publisher_with(name: &str, root: &Path) -> FilesystemPublisher {
+    FilesystemPublisher::new([(name.to_string(), root.to_path_buf())])
 }
 
 fn sample_payload() -> Vec<u8> {
@@ -120,7 +120,7 @@ fn publish_layer_writes_data_and_pkg_meta() {
     let outcome = p
         .publish_layer(
             &StageRepoName::from("test"),
-            &[it.clone()],
+            std::slice::from_ref(&it),
             &RunId::from("R1"),
         )
         .expect("publish");
@@ -151,7 +151,7 @@ fn publish_layer_writes_data_and_pkg_meta() {
 #[test]
 fn publish_layer_unknown_stage_repo_errors() {
     let dir = tempfile::tempdir().unwrap();
-    let p = publisher_with("known", &dir.path().to_path_buf());
+    let p = publisher_with("known", dir.path());
     let err = p
         .publish_layer(
             &StageRepoName::from("missing"),
@@ -168,7 +168,7 @@ fn publish_layer_unknown_stage_repo_errors() {
 #[test]
 fn publish_layer_empty_returns_noop() {
     let dir = tempfile::tempdir().unwrap();
-    let p = publisher_with("test", &dir.path().to_path_buf());
+    let p = publisher_with("test", dir.path());
     let outcome = p
         .publish_layer(&StageRepoName::from("test"), &[], &RunId::from("R1"))
         .expect("publish");
@@ -178,7 +178,7 @@ fn publish_layer_empty_returns_noop() {
 #[test]
 fn payload_sha_mismatch_errors() {
     let dir = tempfile::tempdir().unwrap();
-    let p = publisher_with("test", &dir.path().to_path_buf());
+    let p = publisher_with("test", dir.path());
     let mut it = item("m4", "bin", "1.0", 1, b"x");
     it.artifact.sha256 = "0".repeat(64); // mismatch with payload's real sha
     let err = p
@@ -204,14 +204,14 @@ fn republish_same_content_is_idempotent() {
     let first = p
         .publish_layer(
             &StageRepoName::from("test"),
-            &[it.clone()],
+            std::slice::from_ref(&it),
             &RunId::from("R1"),
         )
         .expect("publish 1");
     let second = p
         .publish_layer(
             &StageRepoName::from("test"),
-            &[it.clone()],
+            std::slice::from_ref(&it),
             &RunId::from("R1"),
         )
         .expect("publish 2");
@@ -408,7 +408,7 @@ fn write_run_record_persists_toml_under_runs() {
 #[test]
 fn write_run_record_unknown_stage_repo_errors() {
     let dir = tempfile::tempdir().unwrap();
-    let p = publisher_with("test", &dir.path().to_path_buf());
+    let p = publisher_with("test", dir.path());
     let record = RunRecord {
         run: Run {
             id: RunId::from("R1"),
@@ -493,7 +493,7 @@ fn tuf_targets_contains_pkgs_path_with_sha256() {
     let it = item("m4", "bin", "1.0", 1, b"manifest-v1");
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[it.clone()],
+        std::slice::from_ref(&it),
         &RunId::from("R1"),
     )
     .unwrap();
@@ -1005,8 +1005,7 @@ fn publish_provisional_pins_writes_pointer_and_targets_it() {
         signed
             .signed
             .targets
-            .get(repo_server::PROVISIONAL_PINS_FILE)
-            .is_some()
+            .contains_key(repo_server::PROVISIONAL_PINS_FILE)
     );
 }
 

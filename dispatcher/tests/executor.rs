@@ -83,6 +83,7 @@ impl ScriptedWorker {
             .insert(recipe.to_string());
     }
 
+    #[allow(clippy::result_large_err)]
     fn lookup_recipe(&self, job_id: &JobId) -> Result<String, Error> {
         let job = self
             .state
