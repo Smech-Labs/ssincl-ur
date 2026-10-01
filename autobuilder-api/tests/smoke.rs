@@ -6,13 +6,12 @@
 use autobuilder_api::{
     API_V1, API_VERSION, ApiError, ArtifactRef, BuildMode, CheckCounts, CompositionSummary,
     ERR_BAD_REQUEST, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_NOT_IMPLEMENTED,
-    ERR_SOURCE_NOT_CACHED, ERR_UNAUTHORIZED, Error, Job, JobEvent, JobFailureKind, JobId, JobKind,
+    ERR_SOURCE_NOT_CACHED, ERR_UNAUTHORIZED, Job, JobEvent, JobFailureKind, JobId, JobKind,
     JobState, JobSubmitRequest, LogEvent, LogStream, RecipeDetail, RecipeFile, RecipeName,
     RecipeSummary, RegistryName, RegistrySummary, Role, Run, RunSummary, Scope, SourceDiffEntry,
     SourceDiffFile, SourceDiffStat, SourceDiffStatus, StageRepoIndex, StageRepoName,
     TOKEN_AUDIENCE, TokenClaims, Trigger, audit, job, job_events, job_log, jobs, registries,
     registry_recipe, registry_recipes, registry_refresh, source_diff_file, source_diff_stat,
-    stage_repo_index, stage_repo_runs,
 };
 
 fn roundtrip<T>(v: &T) -> T
@@ -63,7 +62,6 @@ fn error_codes_are_kebab_case() {
 fn paths_match_spec() {
     let jid: JobId = "01J6XYZ".into();
     let rname: RegistryName = "native".into();
-    let srname: StageRepoName = "bootstrap-stage1".into();
 
     assert_eq!(jobs(), "/api/v1/jobs");
     assert_eq!(job(&jid), "/api/v1/jobs/01J6XYZ");
@@ -73,14 +71,6 @@ fn paths_match_spec() {
     assert_eq!(
         registry_refresh(&rname),
         "/api/v1/registries/native/refresh"
-    );
-    assert_eq!(
-        stage_repo_index(&srname),
-        "/api/v1/stage-repo/bootstrap-stage1/index"
-    );
-    assert_eq!(
-        stage_repo_runs(&srname),
-        "/api/v1/stage-repo/bootstrap-stage1/runs"
     );
     assert_eq!(audit(), "/api/v1/audit");
 
@@ -418,22 +408,6 @@ fn scope_unrestricted_matches_anything() {
     assert!(s.matches_registry(""));
     assert!(s.matches_registry("x"));
     assert!(s.matches_stage_repo("y"));
-}
-
-#[test]
-fn error_display_does_not_panic() {
-    let bare = ApiError {
-        status: 500,
-        code: ERR_INTERNAL.into(),
-        message: "boom".into(),
-        details: None,
-    };
-    let e = Error::Api(bare.clone());
-    let s = e.to_string();
-    assert!(s.contains("500") && s.contains(ERR_INTERNAL) && s.contains("boom"), "{s}");
-
-    let ni = Error::NotImplemented;
-    assert_eq!(ni.to_string(), "not implemented");
 }
 
 #[test]

@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 /// Machine-readable error codes returned on the wire. Strings (not
 /// enums) so consumers in non-Rust languages can match without needing
@@ -28,19 +27,4 @@ pub struct ApiError {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
-}
-
-/// Local errors surfaced by helpers in this crate. The wire format is
-/// [`ApiError`]; this enum is the in-process shape a Rust caller works
-/// with.
-#[derive(Debug, Error)]
-pub enum Error {
-    #[error("not implemented")]
-    NotImplemented,
-
-    #[error("api error: status={}, code={}, message={}", .0.status, .0.code, .0.message)]
-    Api(ApiError),
-
-    #[error("serde: {0}")]
-    Serde(#[from] serde_json::Error),
 }

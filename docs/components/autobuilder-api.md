@@ -34,8 +34,7 @@ this crate's role is to encode it as Rust types.
 
 ## Position in architecture
 
-- **Depends on:** nothing internal. External: `serde`, `serde_json`,
-  `thiserror`.
+- **Depends on:** nothing internal. External: `serde`, `serde_json`.
 - **Depended on by:** `dispatcher` (daemon side, deserialises
   requests + serialises responses), and the future client crates
   (`dispatch-cli`, `dispatch-tui`, `dispatch-web`).
@@ -58,7 +57,7 @@ The blocks below name the load-bearing types rather than every one.
 Types delivered beyond what this section spells out: `RecipeSummary`,
 `RecipeDetail`, `RecipeFile`, `SourceDiffStatus`, `SourceDiffEntry`,
 `SourceDiffStat`, `SourceDiffFile`, `CheckCounts`, `AuditEntry`,
-`JobFailureKind`, the `Curator` role, and the `Error` enum.
+`JobFailureKind`, and the `Curator` role.
 
 ### Wire types (DTOs)
 
@@ -208,8 +207,6 @@ pub fn job_log(id: &JobId) -> String;
 pub fn job_events(id: &JobId) -> String;
 pub fn registries() -> String;
 pub fn registry_refresh(name: &RegistryName) -> String;
-pub fn stage_repo_index(name: &StageRepoName) -> String;
-pub fn stage_repo_runs(name: &StageRepoName) -> String;
 pub fn audit() -> String;
 pub fn registry_recipes(name: &RegistryName) -> String;
 pub fn registry_recipe(registry: &RegistryName, recipe: &RecipeName) -> String;

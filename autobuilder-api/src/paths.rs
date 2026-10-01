@@ -1,4 +1,4 @@
-use crate::types::{JobId, RecipeName, RegistryName, StageRepoName};
+use crate::types::{JobId, RecipeName, RegistryName};
 
 pub const API_V1: &str = "/api/v1";
 
@@ -36,14 +36,6 @@ pub fn registry_recipe(registry: &RegistryName, recipe: &RecipeName) -> String {
         registry.as_str(),
         recipe.as_str()
     )
-}
-
-pub fn stage_repo_index(name: &StageRepoName) -> String {
-    format!("{API_V1}/stage-repo/{}/index", name.as_str())
-}
-
-pub fn stage_repo_runs(name: &StageRepoName) -> String {
-    format!("{API_V1}/stage-repo/{}/runs", name.as_str())
 }
 
 pub fn audit() -> String {
