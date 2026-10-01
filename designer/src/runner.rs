@@ -2043,6 +2043,8 @@ impl Runner {
 ///     (the reproducibility gate caught build-1 != build-2;
 ///     designer's `repro-retry-serial` curated mutation then
 ///     forces `[build] serial = true` and retries)
+///   - `JobFailureKind::PostPublish` -> `AttemptVerdict::Error`
+///     (built and published; a later write failed -- not the recipe's fault)
 ///   - anything else             -> `AttemptVerdict::FailCompile`
 ///     (covers compile, sandbox, and any unclassified error)
 pub fn job_to_verdict(job: &autobuilder_api::Job) -> AttemptVerdict {
@@ -2050,6 +2052,7 @@ pub fn job_to_verdict(job: &autobuilder_api::Job) -> AttemptVerdict {
     match (job.state, job.failure_kind) {
         (JobState::Succeeded, _) => AttemptVerdict::Pass,
         (JobState::Failed, Some(JobFailureKind::Repro)) => AttemptVerdict::FailRepro,
+        (JobState::Failed, Some(JobFailureKind::PostPublish)) => AttemptVerdict::Error,
         (JobState::Failed, _) => AttemptVerdict::FailCompile,
         (JobState::Skipped, _) => AttemptVerdict::FailClassify,
         (JobState::Cancelled, _) => AttemptVerdict::Error,
@@ -5040,6 +5043,11 @@ recipe_path = "{}"
         assert_eq!(
             job_to_verdict(&mk(JobState::Failed, None)),
             AttemptVerdict::FailCompile
+        );
+        // Built and published; not a compile failure.
+        assert_eq!(
+            job_to_verdict(&mk(JobState::Failed, Some(JobFailureKind::PostPublish))),
+            AttemptVerdict::Error
         );
         // Skipped / Cancelled keep their existing mappings.
         assert_eq!(
