@@ -4805,3 +4805,42 @@ async fn image_test_build_view_counts_hosts_not_runs() {
     let ids: Vec<&str> = listed.iter().map(|r| r.run_id.as_str()).collect();
     assert_eq!(ids, vec![ITEST_RUN_B, ITEST_RUN_A]);
 }
+
+#[tokio::test]
+async fn closed_check_refuses_without_a_token() {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .uri("/api/v1/closed-check?registry=test")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn closed_check_unknown_registry_is_404() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/closed-check?registry=ghost")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn closed_check_registry_without_a_primary_repo_is_404() {
+    let fx = build_fixture();
+    fx.topology.write().unwrap().stage_repos[0].primary = false;
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/closed-check?registry=test")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(String::from_utf8_lossy(&body).contains("no primary stage repo"));
+}
