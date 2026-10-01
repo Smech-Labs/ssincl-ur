@@ -329,6 +329,36 @@ impl Daemon {
         );
         let client_listener = client_listener()?;
 
+        // Authoritative restart recovery: reconcile jobs the previous
+        // process left non-terminal and re-spawn the runs that still
+        // have pending work. Runs before any background loop starts and
+        // before we accept any request. See
+        // docs/components/dispatcher.md "Job lifecycle and restart
+        // recovery".
+        {
+            let store = self.app_state.store.clone();
+            let cap = self.config.interrupt_retry_cap;
+            let resume = tokio::task::spawn_blocking(move || {
+                reconcile_interrupted_jobs(&store, cap)
+            })
+            .await
+            .map_err(|e| Error::State {
+                message: format!("reconcile join: {e}"),
+            })??;
+            for run_id in resume {
+                eprintln!("reconcile: resuming run {}", run_id.as_str());
+                let exec = self.app_state.executor.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = exec.execute_run(&run_id) {
+                        eprintln!(
+                            "execute_run({}) failed on resume: {e}",
+                            run_id.as_str()
+                        );
+                    }
+                });
+            }
+        }
+
         // Background builder GC. Reaps stale work dirs and logs on an
         // interval so completed-but-uncollected build trees can't fill
         // the filesystem (the eager reap only covers succeeded jobs).
@@ -417,35 +447,6 @@ impl Daemon {
         if let Some(si) = self.app_state.search_index.clone() {
             tokio::spawn(si.clone().serve_refreshes());
             si.request_refresh();
-        }
-
-        // Authoritative restart recovery: reconcile jobs the previous
-        // process left non-terminal and re-spawn the runs that still
-        // have pending work. Runs before we accept any request. See
-        // docs/components/dispatcher.md "Job lifecycle and restart
-        // recovery".
-        {
-            let store = self.app_state.store.clone();
-            let cap = self.config.interrupt_retry_cap;
-            let resume = tokio::task::spawn_blocking(move || {
-                reconcile_interrupted_jobs(&store, cap)
-            })
-            .await
-            .map_err(|e| Error::State {
-                message: format!("reconcile join: {e}"),
-            })??;
-            for run_id in resume {
-                eprintln!("reconcile: resuming run {}", run_id.as_str());
-                let exec = self.app_state.executor.clone();
-                tokio::task::spawn_blocking(move || {
-                    if let Err(e) = exec.execute_run(&run_id) {
-                        eprintln!(
-                            "execute_run({}) failed on resume: {e}",
-                            run_id.as_str()
-                        );
-                    }
-                });
-            }
         }
 
         let router = routes(self.app_state.clone());
