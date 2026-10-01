@@ -81,12 +81,12 @@ pub fn mint(keys_dir: &Path, req: &Request) -> Result<Minted, Error> {
     let (role, role_name, _) = ROLES[req.role % ROLES.len()];
     let sub = req.sub.trim();
     if sub.is_empty() {
-        return Err(refused(
+        return Err(Error::refused(
             "sub is empty: name who the token is for (a person, or a host for tester)",
         ));
     }
     if role == Role::Tester && !is_host_name(sub) {
-        return Err(refused(&format!(
+        return Err(Error::refused(format!(
             "a tester token names its host, and '{sub}' is not a host name \
              (lowercase letters, digits, '.' and '-', at most 63)"
         )));
@@ -97,12 +97,12 @@ pub fn mint(keys_dir: &Path, req: &Request) -> Result<Minted, Error> {
         .parse()
         .ok()
         .filter(|d| (1..=MAX_DAYS).contains(d))
-        .ok_or_else(|| refused(&format!("days must be a number from 1 to {MAX_DAYS}")))?;
+        .ok_or_else(|| Error::refused(format!("days must be a number from 1 to {MAX_DAYS}")))?;
     let name = Some(req.name.trim()).filter(|s| !s.is_empty());
     let email = Some(req.email.trim()).filter(|s| !s.is_empty());
 
     let seed = dispatch_token::keyfile::resolve_signing_seed(keys_dir).map_err(|e| {
-        refused(&format!(
+        Error::refused(format!(
             "{e} -- the auth seed is readable by the dispatch user and root only; \
              run dispatch-tui as one of them"
         ))
@@ -131,12 +131,6 @@ pub fn mint(keys_dir: &Path, req: &Request) -> Result<Minted, Error> {
         days,
         warning,
     })
-}
-
-fn refused(reason: &str) -> Error {
-    Error::Refused {
-        reason: reason.to_string(),
-    }
 }
 
 /// The rule the image-test ingest applies to a tester token's sub:

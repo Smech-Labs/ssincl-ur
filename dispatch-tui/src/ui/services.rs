@@ -346,10 +346,6 @@ impl Services {
         let stale = sk.stale().len();
         let state = if !sk.reachable() {
             super::cell("refused", 9, term::RED, sel)
-        } else if stale > 0 {
-            // Reachable, but a client using the other path would fail. Not
-            // an outage, so not red.
-            super::cell("up", 9, term::GREEN, sel)
         } else {
             super::cell("up", 9, term::GREEN, sel)
         };

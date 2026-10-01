@@ -232,10 +232,6 @@ fn reload(api: &dyn LayoutApi) -> ExitCode {
     }
 }
 
-/// The triple-double, non-interactively.
-///
-/// Exit is the verdict, so a timer or a wave script can gate on it: zero only
-/// when both boundaries are at a fixed point over a sound floor chain.
 /// Finalize a converged generation. Dry run by default: the plan is the
 /// valuable part, because it derives what is left to do rather than making an
 /// operator rediscover it one call at a time.
@@ -320,6 +316,10 @@ fn parse_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.get(i + 1).map(String::as_str)
 }
 
+/// The triple-double, non-interactively.
+///
+/// Exit is the verdict, so a timer or a wave script can gate on it: zero only
+/// when both boundaries are at a fixed point over a sound floor chain.
 fn compare_rounds(layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
     let picks: Vec<String> = rest.iter().filter(|a| !a.starts_with("--")).cloned().collect();
     let topo = match dispatch_tui::ops::topology::read(layout) {

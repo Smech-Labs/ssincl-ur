@@ -196,11 +196,6 @@ const LINEAGE_SAMPLE: usize = 25;
 pub struct Lineage {
     /// Floors named by the sampled records, and how many named each.
     pub floors: BTreeMap<String, usize>,
-    /// Registry shas the sampled records were built at. The runbook's rule is
-    /// that every leg of a wave reads the same registry at the same sha;
-    /// empty strings (records that predate the field being populated) are not
-    /// collected, so this is silent rather than vacuously alarming.
-    pub registry_shas: BTreeSet<String>,
     pub sampled: usize,
 }
 
@@ -428,19 +423,6 @@ impl Selection {
             self.rounds[2].name.as_str(),
         ]
     }
-
-    /// What the topology alone says about the chain, before anything is read.
-    ///
-    /// Advisory only: a settled round is detached, so an absent floor here is
-    /// the normal state and says nothing. The answer comes from the rounds'
-    /// own provenance once a comparison has run; see [`Link`].
-    pub fn topology_floors(&self) -> [Option<String>; 3] {
-        [
-            self.rounds[0].floor.clone(),
-            self.rounds[1].floor.clone(),
-            self.rounds[2].floor.clone(),
-        ]
-    }
 }
 
 /// The outcome of one triple comparison.
@@ -650,9 +632,6 @@ fn read_lineage(root: &Path, metas: &[PathBuf]) -> Lineage {
             .floors
             .entry(record.buildroot.buildroot_repo)
             .or_insert(0) += 1;
-        if !record.buildroot.registry_sha.is_empty() {
-            seen.registry_shas.insert(record.buildroot.registry_sha);
-        }
     }
     seen
 }
