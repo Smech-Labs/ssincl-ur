@@ -1039,79 +1039,107 @@ pub fn watch_db(
     emit: &mut dyn FnMut(&str),
 ) -> Result<(), Error> {
     let store = DbStore::new(db);
-    let mut defaults = defaults.clone();
-    let explicit_closure = defaults.closure.clone();
-    let explicit_closures = defaults.registry_closures.clone();
-    let mut current: Option<RootSet> = None;
-    let mut scheduler = Scheduler::empty();
-    let mut last_status = String::new();
+    let mut tick = TickState::new(defaults);
     let mut next_reconcile = Instant::now();
     loop {
         if Instant::now() >= next_reconcile {
-            if let Some(set) = roots.resolve() {
-                current = Some(set);
-            }
-            let set = current.clone().unwrap_or_default();
-            let status = if set.roots.is_empty() {
-                scheduler = Scheduler::empty();
-                format!(
-                    "no registry has watch_upstream on -- idle, re-reading every {}s",
-                    reconcile_every.as_secs()
-                )
-            } else {
-                defaults.registry_closures = explicit_closures.clone();
-                for (reg, closure) in &set.registry_closures {
-                    defaults.registry_closures.entry(reg.clone()).or_insert_with(|| closure.clone());
-                }
-                defaults.closure = if explicit_closure.is_empty() {
-                    set.first_closure.clone().unwrap_or_default()
-                } else {
-                    explicit_closure.clone()
-                };
-                // Reconcile the registry, then sync the scheduler against the
-                // full watched set -- so a newly promoted recipe AND a curator
-                // assign/disable both take effect within a reconcile tick,
-                // without a restart.
-                match db.now_iso().and_then(|now| reconcile(db, &set.roots, &now)) {
-                    Ok(rep) => match watched_entries(db, &defaults) {
-                        Ok((desired, rejected)) => {
-                            record_rejected(&store, &rejected, emit);
-                            let sync = scheduler.sync(desired, Instant::now());
-                            if sync.added + sync.updated + sync.removed + rep.repointed.len() + rep.retired.len() + rep.restored.len() > 0 {
-                                emit(&format!(
-                                    "reconcile: {} scanned, {} new, {} repointed, {} retired, {} restored; scheduler +{} ~{} -{}",
-                                    rep.scanned, rep.inserted.len(), rep.repointed.len(), rep.retired.len(), rep.restored.len(),
-                                    sync.added, sync.updated, sync.removed
-                                ));
-                            }
-                            if scheduler.next_due().is_none() {
-                                "no upstreams to watch yet; reconciling until one appears".to_string()
-                            } else {
-                                String::new()
-                            }
-                        }
-                        Err(e) => format!("reconcile: rebuild entries failed: {e}"),
-                    },
-                    Err(e) => format!("reconcile failed: {e}"),
-                }
-            };
-            // Say why the service is idle once, not every tick.
-            if status != last_status {
-                if !status.is_empty() {
-                    emit(&status);
-                }
-                last_status = status;
-            }
+            reconcile_tick(db, roots, &mut tick, reconcile_every, emit);
             next_reconcile = Instant::now() + reconcile_every;
         }
-        scheduler.run_due(Instant::now(), &store, handoff, emit);
+        tick.scheduler.run_due(Instant::now(), &store, handoff, emit);
         let now = Instant::now();
-        let due = scheduler
+        let due = tick
+            .scheduler
             .next_due()
             .map_or(next_reconcile, |d| d.min(next_reconcile));
         if due > now {
             std::thread::sleep(due - now);
         }
+    }
+}
+
+/// What [`watch_db`] carries from one reconcile tick to the next.
+struct TickState {
+    defaults: ServiceDefaults,
+    explicit_closure: String,
+    explicit_closures: std::collections::BTreeMap<String, String>,
+    current: Option<RootSet>,
+    scheduler: Scheduler,
+    last_status: String,
+}
+
+impl TickState {
+    fn new(defaults: &ServiceDefaults) -> Self {
+        TickState {
+            defaults: defaults.clone(),
+            explicit_closure: defaults.closure.clone(),
+            explicit_closures: defaults.registry_closures.clone(),
+            current: None,
+            scheduler: Scheduler::empty(),
+            last_status: String::new(),
+        }
+    }
+}
+
+/// One reconcile tick: re-resolve the roots, reconcile them into the DB
+/// and sync the scheduler. Every failure is reported and retried next
+/// tick; an idle reason is emitted once, not every tick.
+fn reconcile_tick(
+    db: &Db,
+    roots: &WatchRoots,
+    t: &mut TickState,
+    reconcile_every: Duration,
+    emit: &mut dyn FnMut(&str),
+) {
+    let store = DbStore::new(db);
+    if let Some(set) = roots.resolve() {
+        t.current = Some(set);
+    }
+    let set = t.current.clone().unwrap_or_default();
+    let status = if set.roots.is_empty() {
+        t.scheduler = Scheduler::empty();
+        format!(
+            "no registry has watch_upstream on -- idle, re-reading every {}s",
+            reconcile_every.as_secs()
+        )
+    } else {
+        t.defaults.registry_closures = t.explicit_closures.clone();
+        for (reg, closure) in &set.registry_closures {
+            t.defaults.registry_closures.entry(reg.clone()).or_insert_with(|| closure.clone());
+        }
+        t.defaults.closure = if t.explicit_closure.is_empty() {
+            set.first_closure.clone().unwrap_or_default()
+        } else {
+            t.explicit_closure.clone()
+        };
+        match db.now_iso().and_then(|now| reconcile(db, &set.roots, &now)) {
+            Ok(rep) => match watched_entries(db, &t.defaults) {
+                Ok((desired, rejected)) => {
+                    record_rejected(&store, &rejected, emit);
+                    let sync = t.scheduler.sync(desired, Instant::now());
+                    if sync.added + sync.updated + sync.removed + rep.repointed.len() + rep.retired.len() + rep.restored.len() > 0 {
+                        emit(&format!(
+                            "reconcile: {} scanned, {} new, {} repointed, {} retired, {} restored; scheduler +{} ~{} -{}",
+                            rep.scanned, rep.inserted.len(), rep.repointed.len(), rep.retired.len(), rep.restored.len(),
+                            sync.added, sync.updated, sync.removed
+                        ));
+                    }
+                    if t.scheduler.next_due().is_none() {
+                        "no upstreams to watch yet; reconciling until one appears".to_string()
+                    } else {
+                        String::new()
+                    }
+                }
+                Err(e) => format!("reconcile: rebuild entries failed: {e}"),
+            },
+            Err(e) => format!("reconcile failed: {e}"),
+        }
+    };
+    if status != t.last_status {
+        if !status.is_empty() {
+            emit(&status);
+        }
+        t.last_status = status;
     }
 }
 
@@ -3291,5 +3319,108 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         // Tick two: the branch is not taken at all any more.
         let prior = store.prior_status("repo");
         assert_eq!(regenerate_reason(&e, &prior), None);
+    }
+
+    fn tick_registry(root: &std::path::Path) {
+        let d = root.join("rhash");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("recipe.toml"),
+            "[recipe]\nname=\"rhash\"\nversion=\"1.4.6\"\nrelease=1\n\n[[source]]\nurl=\"https://github.com/rhash/RHash/archive/v1.4.6.tar.gz\"\nsha256=\"0\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("registry.toml"), "[registry]\nname=\"base\"\n\n[[recipe]]\npath = \"rhash\"\n").unwrap();
+    }
+
+    fn tick_topology(path: &std::path::Path, root: &std::path::Path, watch: bool) {
+        std::fs::write(
+            path,
+            format!(
+                "[[registries]]\nname = \"base\"\nlocal_path = \"{}\"\nclosure = \"base-bumps\"\n\n\
+                 [[stage_repos]]\nrealizes = \"base\"\nprimary = true\nwatch_upstream = {watch}\n",
+                root.display()
+            ),
+        )
+        .unwrap();
+    }
+
+    fn tick_defaults(closure: &str) -> ServiceDefaults {
+        ServiceDefaults {
+            closure: closure.into(),
+            registry_closures: std::collections::BTreeMap::new(),
+            poll_interval: Duration::from_secs(3600),
+            work_root: PathBuf::from("/var/lib/uw"),
+        }
+    }
+
+    #[test]
+    fn an_empty_root_set_idles_and_says_so_once() {
+        let db = Db::open_in_memory().unwrap();
+        let mut t = TickState::new(&tick_defaults("c"));
+        let mut lines = Vec::new();
+        for _ in 0..2 {
+            reconcile_tick(&db, &WatchRoots::Fixed(Vec::new()), &mut t, Duration::from_secs(60), &mut |l| {
+                lines.push(l.to_string())
+            });
+        }
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("idle"), "{lines:?}");
+        assert!(t.scheduler.next_due().is_none());
+    }
+
+    #[test]
+    fn a_topology_tick_schedules_routes_and_survives_an_unreadable_topology() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("base");
+        tick_registry(&root);
+        let topo = dir.path().join("dispatch.toml");
+        tick_topology(&topo, &root, true);
+        let roots = WatchRoots::Topology(topo.clone());
+        let db = Db::open_in_memory().unwrap();
+        let mut t = TickState::new(&tick_defaults(""));
+        let every = Duration::from_secs(60);
+        reconcile_tick(&db, &roots, &mut t, every, &mut |_| {});
+        assert!(t.scheduler.has("rhash"));
+        assert_eq!(t.defaults.closure, "base-bumps");
+
+        std::fs::remove_file(&topo).unwrap();
+        reconcile_tick(&db, &roots, &mut t, every, &mut |_| {});
+        assert!(t.scheduler.has("rhash"), "an unreadable topology keeps the previous set");
+
+        tick_topology(&topo, &root, false);
+        let mut lines = Vec::new();
+        reconcile_tick(&db, &roots, &mut t, every, &mut |l| lines.push(l.to_string()));
+        assert!(t.scheduler.next_due().is_none());
+        assert!(lines.iter().any(|l| l.contains("idle")), "{lines:?}");
+    }
+
+    #[test]
+    fn an_explicit_closure_wins_over_the_topology_one() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("base");
+        tick_registry(&root);
+        let topo = dir.path().join("dispatch.toml");
+        tick_topology(&topo, &root, true);
+        let db = Db::open_in_memory().unwrap();
+        let mut t = TickState::new(&tick_defaults("explicit"));
+        reconcile_tick(&db, &WatchRoots::Topology(topo), &mut t, Duration::from_secs(60), &mut |_| {});
+        assert_eq!(t.defaults.closure, "explicit");
+        assert_eq!(t.defaults.registry_closures.get("base").map(String::as_str), Some("base-bumps"));
+    }
+
+    #[test]
+    fn a_failing_reconcile_is_reported_not_fatal() {
+        let dir = tempdir().unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let mut t = TickState::new(&tick_defaults("c"));
+        let mut lines = Vec::new();
+        reconcile_tick(
+            &db,
+            &WatchRoots::Fixed(vec![dir.path().join("no-registry")]),
+            &mut t,
+            Duration::from_secs(60),
+            &mut |l| lines.push(l.to_string()),
+        );
+        assert!(lines.iter().any(|l| l.starts_with("reconcile failed")), "{lines:?}");
     }
 }
