@@ -756,17 +756,19 @@ fn open_commit<'a>(
 
 impl OpenCommit<'_> {
     /// Commit the written paths, then read the blobs back out and
-    /// compare them to what is on disk.
+    /// compare them to what is on disk. A commit that fails the check
+    /// is taken back off the branch.
     fn commit(
         &self,
         journal: &Journal,
         canonical_root: &Path,
         members: &[Target],
-    ) -> Result<registry_git::Sha, Error> {
+    ) -> Result<registry_git::Sha, CommitFailure> {
         let facts = members
             .iter()
             .map(|t| commit_msg::gather(journal, t, &canonical_root.join("recipes").join(&t.name)))
-            .collect::<Result<Vec<_>, Error>>()?;
+            .collect::<Result<Vec<_>, Error>>()
+            .map_err(CommitFailure::NotLanded)?;
         let approver = format!(
             "{} <{}>",
             self.git.approver.name, self.git.approver.email
@@ -777,7 +779,7 @@ impl OpenCommit<'_> {
         // replaying a promotion from the same journal state reproduces
         // the same commit object.
         let when = registry_git::Timestamp::new(decided_at(journal, members))
-            .map_err(git_err)?;
+            .map_err(|e| CommitFailure::NotLanded(git_err(e)))?;
         let paths = as_refs(&self.paths);
         let sha = self
             .repo
@@ -789,8 +791,19 @@ impl OpenCommit<'_> {
                 &when,
                 &self.head,
             )
-            .map_err(git_err)?;
-        self.repo.verify_tree(&sha, &paths).map_err(git_err)?;
+            .map_err(|e| match e {
+                registry_git::Error::Landed { sha, reason } => CommitFailure::Landed { sha, reason },
+                e => CommitFailure::NotLanded(git_err(e)),
+            })?;
+        if let Err(verify) = self.repo.verify_tree(&sha, &paths) {
+            return Err(match self.undo(&sha) {
+                Ok(()) => CommitFailure::NotLanded(git_err(verify)),
+                Err(undo) => CommitFailure::Landed {
+                    sha,
+                    reason: format!("{verify}; taking it back failed: {undo}"),
+                },
+            });
+        }
         Ok(sha)
     }
 
@@ -799,6 +812,12 @@ impl OpenCommit<'_> {
             .undo_ref(sha, &self.head, &as_refs(&self.paths))
             .map_err(git_err)
     }
+}
+
+/// Why a promotion commit failed, and whether it is on the branch anyway.
+enum CommitFailure {
+    NotLanded(Error),
+    Landed { sha: registry_git::Sha, reason: String },
 }
 
 /// When the decision behind this promotion was taken. The latest of the
@@ -920,9 +939,22 @@ fn write_and_promote(
     // and the journal advance below is what makes it official.
     let sha = match commit.as_ref().map(|c| c.commit(journal, canonical_root, members)) {
         Some(Ok(sha)) => Some(sha),
-        Some(Err(e)) => {
+        Some(Err(CommitFailure::NotLanded(e))) => {
             ledger.roll_back();
             return Err(e);
+        }
+        // The branch holds what is on disk, so the tree stays as written
+        // and the intent rows stay for the restart reconcile to finish.
+        Some(Err(CommitFailure::Landed { sha, reason })) => {
+            ledger.discard();
+            return Err(Error::ConfigInvalid {
+                field: "promotions",
+                reason: format!(
+                    "commit {sha} landed but the promotion failed ({reason}), and the \
+                     commit could not be taken back. The canonical tree is AHEAD of the \
+                     journal; restart resolves it from the promotion intent rows."
+                ),
+            });
         }
         None => None,
     };
@@ -3004,6 +3036,40 @@ mod tests {
         )
         .unwrap();
         assert!(out.target_promoted, "the same proposal promotes once the cause is fixed");
+    }
+
+    #[test]
+    fn a_commit_that_fails_verification_is_taken_back_off_the_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_git_canonical_root(tmp.path());
+        fs::write(canon.join(".gitattributes"), "*.patch text eol=lf\n").unwrap();
+        run_git(&canon, &["add", "-A"]);
+        run_git(
+            &canon,
+            &["-c", "user.name=F", "-c", "user.email=f@x", "commit", "-qm", "attrs"],
+        );
+        let before = run_git(&canon, &["rev-parse", "HEAD"]);
+        let registry_before = fs::read(canon.join("registry.toml")).unwrap();
+        let cand = write_candidate(tmp.path(), "curl");
+        fs::write(cand.join("patches/fix-1.patch"), "--- a/x\r\n+++ b/x\r\n").unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _, _, _) = seed_journal(&j, "curl", &cand);
+        let fx = GitFixture::new();
+
+        let err = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Auto)),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("does not match what was written"), "{err}");
+        assert_eq!(run_git(&canon, &["rev-parse", "HEAD"]), before);
+        assert_eq!(fs::read(canon.join("registry.toml")).unwrap(), registry_before);
+        assert!(!canon.join("recipes/curl").exists());
+        assert_eq!(run_git(&canon, &["status", "--porcelain"]), "");
     }
 
     #[test]
