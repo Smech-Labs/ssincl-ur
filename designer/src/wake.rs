@@ -20,8 +20,6 @@
 //! 3. designer-mcp's decide-class handlers call [`wake_designer`]
 //!    after the journal write succeeds.
 
-#![allow(unsafe_code)]
-
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -49,6 +47,7 @@ extern "C" fn on_exit_signal(_: i32) {
 /// `write_pidfile`. Used by run-to-idle mode where the wake is
 /// purely an optimization (the loop already polls); for the
 /// `--watch` mode use [`install_watch_handlers`] instead.
+#[allow(unsafe_code)]
 pub fn install_sigusr1_handler() -> Result<(), Error> {
     // SAFETY: `signal(2)` with `SIG_IGN` is async-signal-safe and
     // touches only process-global state. The libc call is the
@@ -68,6 +67,7 @@ pub fn install_sigusr1_handler() -> Result<(), Error> {
 ///
 /// This supersedes [`install_sigusr1_handler`] -- callers pick one.
 /// The handlers stay installed for the lifetime of the process.
+#[allow(unsafe_code)]
 pub fn install_watch_handlers() -> Result<(), Error> {
     // SAFETY: `signal(2)` writes process-global handler state; the
     // handler fn is a plain extern "C" that only touches
@@ -147,7 +147,7 @@ pub fn write_pidfile(path: &Path) -> Result<(), Error> {
 /// empty, or malformed (so a stale-or-half-written pidfile doesn't
 /// crash the caller), and for 0, 1 and negatives, which kill(2) reads
 /// as a process group, init, or every signalable process.
-pub fn read_pidfile(path: &Path) -> Option<i32> {
+fn read_pidfile(path: &Path) -> Option<i32> {
     let bytes = std::fs::read(path).ok()?;
     let s = std::str::from_utf8(&bytes).ok()?;
     s.trim().parse::<i32>().ok().filter(|&p| p > 1)
@@ -156,6 +156,7 @@ pub fn read_pidfile(path: &Path) -> Option<i32> {
 /// Best-effort: read `<data-dir>/designer.pid`, send SIGUSR1 to
 /// that PID. Returns `true` if the kill(2) call succeeded; `false`
 /// for every failure mode (missing pidfile, stale PID, EPERM, etc.).
+#[allow(unsafe_code)]
 pub fn wake_designer(pid_path: &Path) -> bool {
     let Some(pid) = read_pidfile(pid_path) else {
         return false;
@@ -212,6 +213,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn watch_handlers_capture_real_sigusr1() {
         let _lock = test_flag_lock();
         reset_flags_for_test();

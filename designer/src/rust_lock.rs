@@ -499,7 +499,7 @@ impl CrateNames {
     }
 
     /// The canonical `[build]` table to carry forward onto `recipe_name`.
-    pub fn build_table(&self, recipe_name: &str) -> Option<&toml::Value> {
+    fn build_table(&self, recipe_name: &str) -> Option<&toml::Value> {
         self.build.get(recipe_name)
     }
 
@@ -511,7 +511,7 @@ impl CrateNames {
     /// fails the build outright. Within one version -- the epoch case, where
     /// only the release moves -- the feature set can only be under-rendered,
     /// never over-rendered, so the union is strictly corrective.
-    pub fn features_for(&self, recipe_name: &str, version: &str) -> Option<&[String]> {
+    fn features_for(&self, recipe_name: &str, version: &str) -> Option<&[String]> {
         match self.current.get(recipe_name) {
             Some((v, _)) if v == version => self.features.get(recipe_name).map(Vec::as_slice),
             _ => None,
@@ -524,7 +524,7 @@ impl CrateNames {
     /// a plain set difference is the whole test. Empty for a version the
     /// registry does not carry, and for a recipe that declares no `features`
     /// at all, whose effective set cannot be read off the recipe.
-    pub fn feature_gap(&self, recipe_name: &str, version: &str, planned: &[String]) -> Vec<String> {
+    fn feature_gap(&self, recipe_name: &str, version: &str, planned: &[String]) -> Vec<String> {
         let Some(have) = self.features_for(recipe_name, version) else {
             return Vec::new();
         };
@@ -533,7 +533,7 @@ impl CrateNames {
     }
 
     /// The canonical `[build_deps]` `(host_only, needed)` of `recipe_name`.
-    pub fn deps_of(&self, recipe_name: &str) -> (&[String], &[String]) {
+    fn deps_of(&self, recipe_name: &str) -> (&[String], &[String]) {
         self.deps.get(recipe_name).map_or((&[], &[]), |(h, n)| (h.as_slice(), n.as_slice()))
     }
 
@@ -590,7 +590,7 @@ impl CrateNames {
     /// (`rust-getrandom-0_3` next to `rust-getrandom`) rather than a new crate.
     /// Legitimate, and the single most consequential thing a reviewer wants
     /// pulled out of a 200-line plan.
-    pub fn has_other_line(&self, crate_name: &str, recipe_name: &str) -> bool {
+    fn has_other_line(&self, crate_name: &str, recipe_name: &str) -> bool {
         self.by_line.iter().any(|((c, _), n)| c == crate_name && n != recipe_name)
     }
 }
@@ -1404,7 +1404,7 @@ fn workspace_subdir(workspace_root: &str, manifest_path: &str) -> Option<Option<
 
 /// Extract crate `.crate` sha256s from a `Cargo.lock`, keyed `"<name> <version>"`.
 /// Entries without a checksum (the root/path members) are skipped.
-pub fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>, Error> {
+fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>, Error> {
     let doc: toml::Value =
         toml::from_str(lock_text).map_err(|e| Error::RustLock(format!("parse Cargo.lock: {e}")))?;
     let mut out = BTreeMap::new();
