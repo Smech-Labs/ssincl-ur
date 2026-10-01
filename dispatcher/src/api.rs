@@ -2842,8 +2842,7 @@ fn summarize_composition(
     // Assessing costs a `pkg compose --dry-run` per composition, so the
     // list view reads the sweep's last verdict instead, and falls back to
     // the free half (descriptor moved, never built) before the first pass.
-    let now = crate::compose_converge::parse_rfc3339_epoch(&crate::clock::now_rfc3339())
-        .unwrap_or(0);
+    let now = crate::clock::now_epoch();
     let verdict = if assess {
         crate::compose_converge::assess(
             &app.compose,

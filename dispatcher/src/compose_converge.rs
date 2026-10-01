@@ -403,36 +403,12 @@ pub fn converge_once(
     report
 }
 
-/// Seconds since the epoch for an RFC3339 timestamp, or `None`.
-///
-/// A hand-rolled parse of the shape [`crate::clock::now_rfc3339`] emits
-/// (`YYYY-MM-DDTHH:MM:SSZ`) rather than a date-library dependency for one
-/// subtraction. Anything else returns `None`, and the caller treats that as
-/// "do not hold off" rather than as an error.
+/// Seconds since the epoch for an RFC3339 timestamp, or `None`; the
+/// caller treats `None` as "do not hold off" rather than as an error.
 pub fn parse_rfc3339_epoch(s: &str) -> Option<i64> {
-    let b = s.as_bytes();
-    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' {
-        return None;
-    }
-    let n = |a: usize, z: usize| -> Option<i64> { s.get(a..z)?.parse().ok() };
-    let (y, mo, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
-    let (h, mi, sec) = (n(11, 13)?, n(14, 16)?, n(17, 19)?);
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
-        return None;
-    }
-    Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec)
-}
-
-/// Days since 1970-01-01 for a proleptic Gregorian date. Howard Hinnant's
-/// `days_from_civil`, which is the standard closed form and needs no table.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|t| t.unix_timestamp())
 }
 
 #[cfg(test)]
@@ -582,7 +558,7 @@ mod tests {
     /// store-backed test has to reckon "now" from the same clock -- a fixed
     /// constant would sit in the past and read every attempt as future-dated.
     fn real_now() -> i64 {
-        parse_rfc3339_epoch(&crate::clock::now_rfc3339()).unwrap()
+        crate::clock::now_epoch()
     }
 
     /// THE FLOOD. A compose that fails publishes nothing, so the store has
@@ -793,16 +769,26 @@ mod tests {
     fn rfc3339_parses_the_shape_the_clock_emits_and_rejects_others() {
         assert_eq!(parse_rfc3339_epoch("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_rfc3339_epoch("2026-09-06T12:00:00Z"), Some(NOW));
-        // A leap day, because days_from_civil is where that goes wrong.
+        assert_eq!(parse_rfc3339_epoch("2026-09-06T14:00:00+02:00"), Some(NOW));
+        assert_eq!(parse_rfc3339_epoch(&crate::clock::now_rfc3339()).map(|t| t > NOW), Some(true));
         assert_eq!(
             parse_rfc3339_epoch("2024-03-01T00:00:00Z").unwrap()
                 - parse_rfc3339_epoch("2024-02-28T00:00:00Z").unwrap(),
             2 * 86_400
         );
-        for bad in ["", "nonsense", "2026-09-06", "2026/09/06T00:00:00Z", "2026-13-06T00:00:00Z"] {
+        for bad in [
+            "",
+            "nonsense",
+            "2026-09-06",
+            "2026/09/06T00:00:00Z",
+            "2026-13-06T00:00:00Z",
+            "2026-02-31T00:00:00Z",
+            "2026-09-06T25:00:00Z",
+        ] {
             assert_eq!(parse_rfc3339_epoch(bad), None, "{bad}");
         }
     }
+
 
     fn cache_with(verdict: Verdict, at: i64) -> AssessmentCache {
         let cache = AssessmentCache::default();

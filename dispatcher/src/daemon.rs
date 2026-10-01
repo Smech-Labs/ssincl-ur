@@ -874,8 +874,7 @@ async fn compose_converge_loop(app: AppState) {
         let report = compose_converge_pass(&app).await;
         app.compose_assessments.record(
             &report,
-            crate::compose_converge::parse_rfc3339_epoch(&crate::clock::now_rfc3339())
-                .unwrap_or(0),
+            crate::clock::now_epoch(),
         );
 
         // The pass persisted Run and Job rows; nothing has executed them
@@ -950,8 +949,7 @@ async fn compose_converge_pass(app: &AppState) -> crate::compose_converge::Repor
         return crate::compose_converge::Report::default();
     }
 
-    let now = crate::compose_converge::parse_rfc3339_epoch(&crate::clock::now_rfc3339())
-        .unwrap_or(0);
+    let now = crate::clock::now_epoch();
     tokio::task::spawn_blocking(move || {
         crate::compose_converge::converge_once(
             &cfg,
