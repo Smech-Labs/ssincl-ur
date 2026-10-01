@@ -97,6 +97,9 @@ pub enum Error {
     #[error("translation from_string {from_string:?} not found")]
     TranslationNotFound { from_string: String },
 
+    #[error("journal schema {found} is newer than this binary ({supported}); upgrade license-api")]
+    JournalTooNew { found: i64, supported: i64 },
+
     #[error("fetch {url}: {reason}")]
     Fetch { url: String, reason: String },
 

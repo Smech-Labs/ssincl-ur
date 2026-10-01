@@ -37,9 +37,9 @@ use crate::store_match::TemplateStore;
 /// Highest schema version this binary knows how to apply.
 ///
 /// On `open_or_init`, the journal is migrated up to this version
-/// if it is older. A journal newer than this constant is treated
-/// as a read-only foreign artifact -- the binary refuses to
-/// downgrade-modify it. Bump in lockstep with each new migration file.
+/// if it is older. A journal newer than this constant is refused
+/// untouched ([`Error::JournalTooNew`]) -- the binary never
+/// downgrade-modifies it. Bump in lockstep with each new migration file.
 pub const SCHEMA_VERSION: i64 = 10;
 
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -1305,6 +1305,24 @@ impl Journal {
 }
 
 fn apply_migrations(conn: &Connection) -> Result<(), Error> {
+    let has_ledger: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_ledger {
+        let found: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+            [],
+            |row| row.get(0),
+        )?;
+        if found > SCHEMA_VERSION {
+            return Err(Error::JournalTooNew {
+                found,
+                supported: SCHEMA_VERSION,
+            });
+        }
+    }
     // Migration 0001 carries the schema_version table itself
     // (and uses IF NOT EXISTS) so it is safe to apply
     // unconditionally on a fresh DB. Subsequent migrations gate
@@ -1502,6 +1520,30 @@ See the accompanying LICENSE file for the full text.
     fn fresh_journal_lands_at_schema_version_one() {
         let j = fresh();
         assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn a_journal_newer_than_this_binary_is_refused_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("journal.sqlite");
+        {
+            let j = Journal::open_or_init(&path).unwrap();
+            j.conn()
+                .execute(
+                    "INSERT INTO schema_version (version, applied_at) VALUES (?1, 'x')",
+                    params![SCHEMA_VERSION + 1],
+                )
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let e = Journal::open_or_init(&path).err().expect("newer journal must be refused");
+        assert!(matches!(
+            e,
+            Error::JournalTooNew { found, supported }
+                if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+        ));
+        assert!(e.to_string().contains("upgrade license-api"), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
