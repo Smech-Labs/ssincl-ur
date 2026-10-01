@@ -282,10 +282,9 @@ fn kind(e: &FileEntry) -> &'static str {
 }
 
 fn abbrev(h: &str) -> String {
-    if h.len() > HASH_ABBREV {
-        format!("{}..", &h[..HASH_ABBREV])
-    } else {
-        h.to_string()
+    match h.get(..HASH_ABBREV) {
+        Some(head) if h.len() > HASH_ABBREV => format!("{head}.."),
+        _ => h.to_string(),
     }
 }
 
@@ -531,6 +530,15 @@ mod tests {
             gid: 0,
         });
         assert_eq!(entry_fields(&a, &b), vec!["type regular -> symlink".to_string()]);
+    }
+
+    #[test]
+    fn abbrev_never_splits_a_multibyte_char() {
+        let straddle = format!("{}\u{e9}{}", "a".repeat(HASH_ABBREV - 1), "b".repeat(8));
+        assert_eq!(abbrev(&straddle), straddle);
+        assert_eq!(abbrev("short"), "short");
+        assert_eq!(abbrev(&"c".repeat(HASH_ABBREV)), "c".repeat(HASH_ABBREV));
+        assert_eq!(abbrev(&"d".repeat(64)), format!("{}..", "d".repeat(HASH_ABBREV)));
     }
 
     #[test]
