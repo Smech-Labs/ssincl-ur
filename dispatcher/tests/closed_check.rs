@@ -188,15 +188,12 @@ fn missing_repo_is_an_error_not_a_silent_pass() {
 }
 
 fn stage_cfg(name: &str, root: PathBuf) -> dispatcher::StageRepoConfig {
-    dispatcher::StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+    dispatcher::StageRepoConfig {
         name: name.into(),
         root,
-        url: None,
         trust_root_path: PathBuf::from("/tmp/trust"),
-        retention_days: 30,
-        kind: dispatcher::StageRepoKind::Native,
-        signing_key_seed_hex: None,
-        realizes: None, primary: false,    buildroot_repo: None,     ..Default::default() }
+        ..Default::default()
+    }
 }
 
 #[test]

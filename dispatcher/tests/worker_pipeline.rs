@@ -136,31 +136,33 @@ fn build_fixture() -> Fixture {
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+        stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
-            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            retention_days: 30,
             // Default the fixture to a real signing key so the worker
             // emits a real pkg-format manifest. Individual tests that
             // need the no-key path build their own Config inline.
-            kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("33".repeat(32)),
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
+            realizes: Some("test".into()),
+            primary: true,
+            buildroot_repo: Some("Buildroot-1.5".into()),
+            ..Default::default()
+        },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
             // fast) floor for a test that never reaches the compile.
-            StageRepoConfig { watch_upstream: false, watch_cve: false, watch_bump: false, watch_malware: false, scratch_floor: false,
-            name: "Buildroot-1.5".into(),
-            root: buildroot_root.clone(),
-            url: None,
-            trust_root_path: buildroot_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
+            StageRepoConfig {
+                watch_upstream: false,
+                watch_cve: false,
+                watch_bump: false,
+                watch_malware: false,
+                name: "Buildroot-1.5".into(),
+                root: buildroot_root.clone(),
+                trust_root_path: buildroot_root.join("metadata/1.root.json"),
+                ..Default::default()
+            }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
@@ -317,15 +319,13 @@ fn demo_worker_rejects_missing_signing_key() {
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+        stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
-            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None, // <-- the test condition
-            realizes: Some("test".into()), primary: true,
+            realizes: Some("test".into()),
+            primary: true,
             buildroot_repo: Some("Buildroot-1.5".into()),
             ..Default::default()
         }],
@@ -479,28 +479,30 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+        stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
-            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("42".repeat(32)),
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
+            realizes: Some("test".into()),
+            primary: true,
+            buildroot_repo: Some("Buildroot-1.5".into()),
+            ..Default::default()
+        },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
             // fast) floor for a test that never reaches the compile.
-            StageRepoConfig { watch_upstream: false, watch_cve: false, watch_bump: false, watch_malware: false, scratch_floor: false,
-            name: "Buildroot-1.5".into(),
-            root: buildroot_root.clone(),
-            url: None,
-            trust_root_path: buildroot_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
+            StageRepoConfig {
+                watch_upstream: false,
+                watch_cve: false,
+                watch_bump: false,
+                watch_malware: false,
+                name: "Buildroot-1.5".into(),
+                root: buildroot_root.clone(),
+                trust_root_path: buildroot_root.join("metadata/1.root.json"),
+                ..Default::default()
+            }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
@@ -590,28 +592,30 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+        stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
-            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("33".repeat(32)),
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
+            realizes: Some("test".into()),
+            primary: true,
+            buildroot_repo: Some("Buildroot-1.5".into()),
+            ..Default::default()
+        },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
             // fast) floor for a test that never reaches the compile.
-            StageRepoConfig { watch_upstream: false, watch_cve: false, watch_bump: false, watch_malware: false, scratch_floor: false,
-            name: "Buildroot-1.5".into(),
-            root: buildroot_root.clone(),
-            url: None,
-            trust_root_path: buildroot_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
+            StageRepoConfig {
+                watch_upstream: false,
+                watch_cve: false,
+                watch_bump: false,
+                watch_malware: false,
+                name: "Buildroot-1.5".into(),
+                root: buildroot_root.clone(),
+                trust_root_path: buildroot_root.join("metadata/1.root.json"),
+                ..Default::default()
+            }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
@@ -668,28 +672,29 @@ fn demo_worker_real_pipeline_requires_signing_key() {
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+        stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root,
-            url: None,
             trust_root_path: tmp.path().join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
+            realizes: Some("test".into()),
+            primary: true,
+            buildroot_repo: Some("Buildroot-1.5".into()),
+            ..Default::default()
+        },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
             // fast) floor for a test that never reaches the compile.
-            StageRepoConfig { watch_upstream: false, watch_cve: false, watch_bump: false, watch_malware: false, scratch_floor: false,
-            name: "Buildroot-1.5".into(),
-            root: buildroot_root.clone(),
-            url: None,
-            trust_root_path: buildroot_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
+            StageRepoConfig {
+                watch_upstream: false,
+                watch_cve: false,
+                watch_bump: false,
+                watch_malware: false,
+                name: "Buildroot-1.5".into(),
+                root: buildroot_root.clone(),
+                trust_root_path: buildroot_root.join("metadata/1.root.json"),
+                ..Default::default()
+            }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
@@ -871,28 +876,30 @@ needed = []
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+        stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
-            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("55".repeat(32)),
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
+            realizes: Some("test".into()),
+            primary: true,
+            buildroot_repo: Some("Buildroot-1.5".into()),
+            ..Default::default()
+        },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
             // fast) floor for a test that never reaches the compile.
-            StageRepoConfig { watch_upstream: false, watch_cve: false, watch_bump: false, watch_malware: false, scratch_floor: false,
-            name: "Buildroot-1.5".into(),
-            root: buildroot_root.clone(),
-            url: None,
-            trust_root_path: buildroot_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
+            StageRepoConfig {
+                watch_upstream: false,
+                watch_cve: false,
+                watch_bump: false,
+                watch_malware: false,
+                name: "Buildroot-1.5".into(),
+                root: buildroot_root.clone(),
+                trust_root_path: buildroot_root.join("metadata/1.root.json"),
+                ..Default::default()
+            }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
@@ -1170,28 +1177,30 @@ needed = []
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+        stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
-            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("77".repeat(32)),
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
+            realizes: Some("test".into()),
+            primary: true,
+            buildroot_repo: Some("Buildroot-1.5".into()),
+            ..Default::default()
+        },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
             // fast) floor for a test that never reaches the compile.
-            StageRepoConfig { watch_upstream: false, watch_cve: false, watch_bump: false, watch_malware: false, scratch_floor: false,
-            name: "Buildroot-1.5".into(),
-            root: buildroot_root.clone(),
-            url: None,
-            trust_root_path: buildroot_root.join("metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
+            StageRepoConfig {
+                watch_upstream: false,
+                watch_cve: false,
+                watch_bump: false,
+                watch_malware: false,
+                name: "Buildroot-1.5".into(),
+                root: buildroot_root.clone(),
+                trust_root_path: buildroot_root.join("metadata/1.root.json"),
+                ..Default::default()
+            }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,

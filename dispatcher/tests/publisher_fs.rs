@@ -291,15 +291,12 @@ fn rejected_layer_does_not_partially_apply() {
 fn from_stage_repo_configs_builds_publisher() {
     use dispatcher::StageRepoConfig;
     let dir = tempfile::tempdir().unwrap();
-    let cfg = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+    let cfg = vec![StageRepoConfig {
         name: "alpha".into(),
         root: dir.path().join("alpha"),
-        url: None,
         trust_root_path: dir.path().join("alpha/metadata/1.root.json"),
-        retention_days: 30,
-        kind: dispatcher::StageRepoKind::Native,
-        signing_key_seed_hex: None,
-        realizes: None, primary: false,    buildroot_repo: None,     ..Default::default() }];
+        ..Default::default()
+    }];
     let p = FilesystemPublisher::from_stage_repo_configs(&cfg);
     let err = p
         .publish_layer(
@@ -711,24 +708,19 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let configs = vec![
-        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+        StageRepoConfig {
             name: "with-key".into(),
             root: root.join("with-key"),
-            url: None,
             trust_root_path: root.join("with-key/metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("11".repeat(32)),
-            realizes: None, primary: false,        buildroot_repo: None,         ..Default::default() },
-            StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
-            name: "without-key".into(),
-            root: root.join("without-key"),
-            url: None,
-            trust_root_path: root.join("without-key/metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: None, primary: false,        buildroot_repo: None,         ..Default::default() },
+            ..Default::default()
+        },
+            StageRepoConfig {
+                name: "without-key".into(),
+                root: root.join("without-key"),
+                trust_root_path: root.join("without-key/metadata/1.root.json"),
+                ..Default::default()
+            },
             ];
     let p = FilesystemPublisher::new(
         configs
@@ -765,15 +757,13 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
 fn with_tuf_signers_from_configs_rejects_invalid_seed() {
     use dispatcher::StageRepoConfig;
     let dir = tempfile::tempdir().unwrap();
-    let configs = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+    let configs = vec![StageRepoConfig {
         name: "bad".into(),
         root: dir.path().to_path_buf(),
-        url: None,
         trust_root_path: dir.path().join("metadata/1.root.json"),
-        retention_days: 30,
-        kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: Some("not-hex".into()),
-        realizes: None, primary: false,    buildroot_repo: None,     ..Default::default() }];
+        ..Default::default()
+    }];
     let err = FilesystemPublisher::new([("bad".to_string(), dir.path().to_path_buf())])
         .with_tuf_signers_from_configs(&configs)
         .expect_err("bad hex");

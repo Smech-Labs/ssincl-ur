@@ -469,15 +469,12 @@ fn sample_config() -> Config {
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+        stage_repos: vec![StageRepoConfig {
             name: "native".into(),
             root: PathBuf::from("/srv/stage/native"),
-            url: None,
             trust_root_path: PathBuf::from("/srv/stage/native/metadata/1.root.json"),
-            retention_days: 30,
-        kind: dispatcher::StageRepoKind::Native,
-        signing_key_seed_hex: None,
-        realizes: None, primary: false,        buildroot_repo: None,         ..Default::default() }],
+            ..Default::default()
+        }],
         scratch_buildroot_repo: "stage0".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,

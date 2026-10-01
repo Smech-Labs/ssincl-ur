@@ -258,13 +258,10 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
 /// A stage repo realizing `realizes`; `primary` marks it the registry's
 /// primary target (what a dispatch with no named repo resolves to).
 fn api_stage_repo(name: &str, root: std::path::PathBuf, realizes: &str, primary: bool) -> StageRepoConfig {
-    StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+    StageRepoConfig {
         name: name.into(),
-        url: None,
         trust_root_path: root.join("metadata/1.root.json"),
         root,
-        retention_days: 30,
-        kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: Some("ab".repeat(32)),
         realizes: Some(realizes.into()),
         primary,
@@ -728,13 +725,10 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig {
                 name: "Base".into(),
                 root: tmp.path().join("repo/Base"),
-                url: None,
                 trust_root_path: tmp.path().join("t/Base.root.json"),
-                retention_days: 30,
-                kind: dispatcher::StageRepoKind::Native,
                 signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("base".into()),
                 primary: true,
@@ -838,16 +832,9 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         topology: Arc::new(RwLock::new(Topology {
             registries,
             stage_repos: vec![StageRepoConfig {
-                watch_upstream: true,
-                watch_cve: true,
-                watch_bump: true,
-                watch_malware: true, scratch_floor: false,
                 name: "Base".into(),
                 root: tmp.path().join("repo/Base"),
-                url: None,
                 trust_root_path: tmp.path().join("t/Base.root.json"),
-                retention_days: 30,
-                kind: dispatcher::StageRepoKind::Native,
                 signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("base".into()),
                 primary: true,
@@ -957,17 +944,9 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         closure: None,
     }];
     let repo = |name: &str, primary: bool, realizes: Option<&str>| StageRepoConfig {
-        watch_upstream: true,
-        watch_cve: true,
-        watch_bump: true,
-        watch_malware: true, scratch_floor: false,
         name: name.into(),
         root: tmp.path().join("repo").join(name),
-        url: None,
         trust_root_path: tmp.path().join("t").join(format!("{name}.root.json")),
-        retention_days: 30,
-        kind: dispatcher::StageRepoKind::Native,
-        signing_key_seed_hex: None,
         realizes: realizes.map(Into::into),
         primary,
         buildroot_repo: Some("Buildroot-1.5".into()),
@@ -1115,17 +1094,9 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
         closure: None,
     }];
     let base = StageRepoConfig {
-        watch_upstream: true,
-        watch_cve: true,
-        watch_bump: true,
-        watch_malware: true, scratch_floor: false,
         name: "Base".into(),
         root: tmp.path().join("repo/Base"),
-        url: None,
         trust_root_path: tmp.path().join("t/Base.root.json"),
-        retention_days: 30,
-        kind: dispatcher::StageRepoKind::Native,
-        signing_key_seed_hex: None,
         realizes: Some("base".into()),
         primary: true,
         buildroot_repo: Some("Buildroot-1.5".into()),
@@ -1481,13 +1452,10 @@ async fn create_registry_standalone_then_realize_it() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig {
                 name: "Base".into(),
                 root: tmp.path().join("repo/Base"),
-                url: None,
                 trust_root_path: tmp.path().join("t/Base.root.json"),
-                retention_days: 30,
-                kind: dispatcher::StageRepoKind::Native,
                 signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("base".into()),
                 primary: true,
@@ -1599,13 +1567,10 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         default_mode: BuildMode::Bootstrap,
         closure: None,
     }];
-    let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+    let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig {
         name: name.into(),
         root: tmp.path().join("repo").join(name),
-        url: None,
         trust_root_path: tmp.path().join("t").join(format!("{name}.root.json")),
-        retention_days: 30,
-        kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: Some("ab".repeat(32)),
         realizes: Some("buildroot".into()),
         primary,
@@ -1737,13 +1702,10 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig {
                 name: "Buildroot-2.5".into(),
                 root: tmp.path().join("repo/Buildroot-2.5"),
-                url: None,
                 trust_root_path: tmp.path().join("t/Buildroot-2.5.root.json"),
-                retention_days: 30,
-                kind: dispatcher::StageRepoKind::Native,
                 signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("buildroot".into()),
                 primary: true,
@@ -1950,13 +1912,10 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig {
                 name: "test-stage".into(),
                 root: stage_root,
-                url: None,
                 trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
-                retention_days: 30,
-                kind: dispatcher::StageRepoKind::Native,
                 signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("test".into()),
                 primary: true,
@@ -2037,18 +1996,10 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
         topology: Arc::new(RwLock::new(Topology {
             registries,
             stage_repos: vec![StageRepoConfig {
-                watch_upstream: true,
-                watch_cve: true,
-                watch_bump: true,
-                watch_malware: true, scratch_floor: false,
                 name: "Stage".into(),
                 root: stage_root,
-                url: None,
                 trust_root_path: tmp.path().join("t/Stage.root.json"),
-                retention_days: 30,
-                kind: dispatcher::StageRepoKind::Native,
                 // Born a draft: created through the layout API, no key.
-                signing_key_seed_hex: None,
                 realizes: Some("test".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
@@ -2220,13 +2171,10 @@ async fn converge_status_reports_built_buildable_blocked() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig {
                 name: "test-stage".into(),
                 root: stage_root,
-                url: None,
                 trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
-                retention_days: 30,
-                kind: dispatcher::StageRepoKind::Native,
                 signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("test".into()),
                 primary: true,
@@ -2325,13 +2273,10 @@ async fn converge_realizes_two_repos_independently() {
         bus.clone(),
         usize::MAX,
     ));
-    let stage = |name: &str, root: std::path::PathBuf, primary: bool| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
+    let stage = |name: &str, root: std::path::PathBuf, primary: bool| StageRepoConfig {
         name: name.into(),
-        url: None,
         trust_root_path: root.join("metadata/1.root.json"),
         root,
-        retention_days: 30,
-        kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: Some("ab".repeat(32)),
         realizes: Some("test".to_string()),
         primary,
@@ -4047,18 +3992,10 @@ fn federated_fixture(base_url: &str) -> (Fixture, std::path::PathBuf) {
             watch_upstream: false,
             watch_cve: false,
             watch_bump: false,
-            watch_malware: true,
-            scratch_floor: false,
             name: "Remote".into(),
             url: Some(base_url.to_string()),
             trust_root_path: anchor.clone(),
             root: fx.state_dir.join("upstream/Remote"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: None,
-            primary: false,
-            buildroot_repo: None,
             ..Default::default()
         });
     }
