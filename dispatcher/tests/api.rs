@@ -91,12 +91,16 @@ fn mint_token(role: Role) -> String {
 }
 
 fn mint_token_for(role: Role, sub: &str) -> String {
+    mint_token_scoped(role, sub, Scope::unrestricted())
+}
+
+fn mint_token_scoped(role: Role, sub: &str, scope: Scope) -> String {
     let (sk, _) = keypair();
     let now = now_secs();
     let claims = TokenClaims {
         sub: sub.into(),
         role,
-        scope: Scope::unrestricted(),
+        scope,
         iat: now - 30,
         exp: now + 3600,
         aud: TOKEN_AUDIENCE.into(),
@@ -4843,4 +4847,71 @@ async fn closed_check_registry_without_a_primary_repo_is_404() {
     let (status, body) = send(fx.router, req).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(String::from_utf8_lossy(&body).contains("no primary stage repo"));
+}
+
+async fn post_job(token: String, mut body: serde_json::Value) -> (StatusCode, String) {
+    body["mode"] = "release".into();
+    let fx = build_fixture();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/jobs")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test]
+async fn submit_job_rejects_every_malformed_dispatch_shape() {
+    let op = || mint_token(Role::Operator);
+    for (body, needle) in [
+        (serde_json::json!({"recipe_path": "/r/foo"}), "requires `stage_repo`"),
+        (
+            serde_json::json!({"recipe_path": "/r/foo", "stage_repo": "test-stage", "recipe": "foo"}),
+            "recipe.toml",
+        ),
+        (
+            serde_json::json!({"registry": "test", "recipe": "hello", "recipe_path": "/r/foo"}),
+            "not both",
+        ),
+        (serde_json::json!({}), "either `registry` or `recipe_path`"),
+        (serde_json::json!({"registry": "test"}), "requires `recipe`"),
+    ] {
+        let (status, text) = post_job(op(), body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {text}");
+        assert!(text.contains(needle), "{body}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn scratch_dispatch_into_an_out_of_scope_stage_repo_is_403() {
+    let scope = Scope { registries: vec!["*".into()], stage_repos: vec!["other".into()] };
+    let token = mint_token_scoped(Role::Operator, "tester", scope);
+    let (status, text) =
+        post_job(token, serde_json::json!({"recipe_path": "/r/foo", "stage_repo": "test-stage"})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+}
+
+async fn patch_registry_as(token: String, name: &str) -> StatusCode {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/layout/registries/{name}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"default_mode":"bootstrap"}"#))
+        .unwrap();
+    send(fx.router, req).await.0
+}
+
+#[tokio::test]
+async fn patch_registry_needs_admin_in_scope_and_a_known_registry() {
+    assert_eq!(patch_registry_as(mint_token(Role::Viewer), "test").await, StatusCode::FORBIDDEN);
+    assert_eq!(patch_registry_as(mint_token(Role::Operator), "test").await, StatusCode::FORBIDDEN);
+    let scope = Scope { registries: vec!["other".into()], stage_repos: vec!["*".into()] };
+    let narrow = mint_token_scoped(Role::Admin, "tester", scope);
+    assert_eq!(patch_registry_as(narrow, "test").await, StatusCode::FORBIDDEN);
+    assert_eq!(patch_registry_as(mint_token(Role::Admin), "ghost").await, StatusCode::NOT_FOUND);
 }
