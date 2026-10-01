@@ -288,32 +288,33 @@ per-seed registry, so `add-seed` takes no registry argument; the
 routing key is the closure.
 
 A registry is a name plus an on-disk root (a directory holding
-`registry.toml` + a `recipes/` subtree). The mapping lives in
-`data/designer/config.toml`. The single-registry form is the
-legacy default -- the registry name is the basename of the root:
+`registry.toml` + a `recipes/` subtree). Designer does not configure
+registries or stage repos: the dispatcher topology
+(`GET /api/v1/layout`) is the only authority, and designer asks it
+while it runs. A registry or repo added, moved or deleted through the
+topology editor in dispatch-web is followed without touching
+designer's config or restarting it.
 
-```toml
-canonical_recipes_root = "data/recipes/dev"   # -> registry "dev"
-```
+`Config::registry_set_with(topology)` builds the live `RegistrySet`:
+its entries are exactly the topology's registries, each rooted at its
+`local_path`, and each publishes into its primary realizing repo
+(`realizes` + `primary`) at that repo's `root`. A closure whose registry
+has no primary repo, or names a registry the topology no longer lists,
+is refused at dispatch rather than published somewhere else. Without a
+reachable dispatcher the set is empty.
 
-The multi-registry form lists each registry explicitly and names
-the default a closure with no `registry` uses. `default_registry`
-is a top-level key, so it precedes the `[[registries]]`
-array-of-tables (a bare key after them would parse into the last
-entry):
+The default registry -- what a closure with no `registry` uses -- is
+the optional `default_registry` in `data/designer/config.toml` while
+the topology still lists it; failing that, the only registry when there
+is exactly one; otherwise there is no default, and a closure with no
+`registry` is refused rather than routed to a registry that no longer
+exists. Per-registry commit modes are `[git.registries]`, by name.
 
-```toml
-default_registry = "dev"
-
-[[registries]]
-name = "dev"
-root = "data/recipes/dev"
-
-[[registries]]
-name = "staging"
-root = "data/recipes/staging"
-stage_repo  = "Staging"   # optional: publish this registry's scratch/closure builds here
-```
+The keys that once defined registries in designer's config --
+`[[registries]]`, `canonical_recipes_root`, `canonical_registry_name`,
+`scratch_stage_repo`, `scratch_stage_repo_root` -- are retired. They
+still parse, so an old config keeps starting, but designer reports and
+ignores them.
 
 A closure's `build_deps` resolve against the floor chain of the
 repo it publishes to: the closure store, this registry's own repo,
@@ -321,41 +322,13 @@ then the deeper repos reached by transitive `buildroot_repo` edges,
 nearest-first (see [`../design/buildroot.md`](../design/buildroot.md)).
 So a dep provided by any repo the target repo floors on is not
 seeded as an unbuildable target.
-`stage_repo` is the dispatcher stage repo scratch/closure builds
-publish to; when set it overrides the global `scratch_stage_repo`
-for that registry's closures, so the dispatcher can recover the
-build's registry from its publish target and layer that repo's
-floor-chain overlays. With the dispatcher reachable, both are taken
-from the topology instead (below); the config values matter only
-offline, or for a registry with no primary repo.
 
-`Config::registry_set()` resolves either form into a `RegistrySet`
-(an empty `registries` list synthesizes a one-entry set from
-`canonical_recipes_root`, so existing single-registry deployments
-are byte-for-byte unchanged). Setting both forms is rejected as
-ambiguous, as is a duplicate or empty name or a `default_registry`
-that names no entry.
-
-The dispatcher topology (`GET /api/v1/layout`) is the authority on
-which registries exist and where their checkouts live; the config
-above is a fallback for when the dispatcher is unreachable.
-`Config::registry_set_with(topology)` builds the live set: its
-entries are exactly the topology's registries, each rooted at its
-`local_path`, and a config entry the topology does not list is
-dropped. Each registry publishes into its primary realizing repo
-(`realizes` + `primary`) at that repo's `root`, which wins over the
-config's `stage_repo` / `stage_repo_root`; a registry with no primary
-repo falls back to them, then to the global `scratch_stage_repo`. So a
-registry and repo created in the topology editor need no designer
-config at all. Per-registry `git` still comes from a config entry of
-the same name. The default is the
-first of `default_registry`, then the legacy `canonical_registry_name`
-/ `canonical_recipes_root` basename, that the topology still lists;
-failing both, the only registry when there is exactly one; otherwise
-there is no default, and a closure with no `registry` is refused
-rather than routed to a registry that no longer exists. Promotion, the post-promotion landing
-dispatch, and the startup reconcile sweep all resolve a closure's
-registry through this set; the reconcile sweep walks each
+`designer run` keeps the last topology snapshot it fetched and answers
+it while the dispatcher is unreachable, and re-runs the reconcile sweep
+whenever the registry list changes. designer-api rebuilds its registry
+view on a 5 s cache. Promotion, the post-promotion landing
+dispatch, and the reconcile sweep all resolve a closure's
+registry through the live set; the reconcile sweep walks each
 registry's `registry.toml` against only the proposed targets whose
 closure resolves to it, so a same-named recipe proposed in two
 registries is reconciled against the right one (the reconcile never
@@ -379,7 +352,8 @@ Tracked (committed to the repo):
 ```
 data/designer/
     config.toml                # attempt budgets, dispatcher endpoint,
-                               # closure parallelism limit
+                               # closure parallelism limit (no
+                               # registries: those are the topology's)
     closures/<name>/
         closure.toml           # goal spec
     proposals/<id>.toml        # recipe proposals awaiting review
@@ -729,7 +703,7 @@ copies the candidate in and then commits exactly the paths that copy
 touched, authored by the approver.
 
 Whether it does is `[git] mode` in designer's config, overridable per
-`[[registry]]`: `off` (write the tree and stop -- the default, and the
+registry under `[git.registries]`: `off` (write the tree and stop -- the default, and the
 behaviour before commits existed), `auto` (commit where the registry
 root is inside a repository), `required` (refuse the promotion where it
 is not). The live layout needs the distinction: `base` and `common` are

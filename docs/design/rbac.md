@@ -157,21 +157,19 @@ The existing `Scope` (registry + stage-repo globs) maps onto designer
 decisions at the **instance boundary**, currently checked against the
 instance's **default registry** rather than per row.
 
-A designer instance has a **default registry** and may host one or
-more registries. The mapping lives in `data/designer/config.toml`:
-the single `canonical_recipes_root` (legacy) names one registry by
-its basename, or an explicit `[[registry]]` map names several with a
-`default_registry`. `Config::registry_set().default_name()` returns
-that default (for a single-registry instance it is the only
-registry). Most journal rows -- targets, proposals, blocks,
-attempts -- carry no registry; the one exception is the
-`closures.registry` column (migration `0016`), which routes a
+A designer instance hosts the registries the dispatcher topology lists
+and may have a **default registry**: the config's `default_registry`
+while the topology lists it, else the only registry
+(`RegistrySet::default_name()`). Most journal rows -- targets,
+proposals, blocks, attempts -- carry no registry; the one exception is
+the `closures.registry` column (migration `0016`), which routes a
 closure's promotions to a specific registry within the instance (see
 [designer.md Registry routing](../components/designer.md#registry-routing)).
 
 Scope enforcement is today a **single check applied uniformly to
 every `/designer/v1/*` mutation**, regardless of decision type: the
-token's `registries` glob must match the instance's default registry.
+token's `registries` glob must match the instance's default registry,
+or, when the instance has no default, every registry it hosts.
 A curator scoped to `registries = ["dev-*"]` may operate on any
 designer instance whose default registry matches; an admin with
 `registries = ["*"]` reaches all of them.
@@ -182,7 +180,8 @@ key is the instance's default registry, checked once at the
 proxy/handler boundary.
 
 If an instance has no registry configured
-(`registry_set()` is empty -- a scratch-only instance that cannot
+(the registry set is empty -- the topology lists none, or the dispatcher
+is unreachable, so the instance cannot
 promote), registry-gated operations have no registry to match
 against; treat such an instance as requiring an unrestricted (`["*"]`)
 token, or deny promotion-class operations outright. v0 may simply
