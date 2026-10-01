@@ -184,7 +184,8 @@ fn open_rw(db_path: &Path) -> Result<Connection, String> {
     if !db_path.exists() {
         return Err("no watch DB under the data tree".into());
     }
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| e.to_string())?;
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
     Ok(conn)
@@ -410,7 +411,13 @@ pub fn load_upstream_events(data_dir: &Path, name: &str) -> Result<Option<Events
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )
     .map_err(|e| format!("open {}: {e}", db_path.display()))?;
-    let events = read_events(&conn, name).unwrap_or_default();
+    let events = match read_events(&conn, name) {
+        Ok(v) => v,
+        Err(rusqlite::Error::SqliteFailure(_, Some(m))) if m.starts_with("no such table") => {
+            Vec::new()
+        }
+        Err(e) => return Err(format!("read events from {}: {e}", db_path.display())),
+    };
     Ok(Some(EventsView {
         name: name.to_string(),
         events,
@@ -1091,6 +1098,16 @@ mod tests {
         assert_eq!(v.events[0].at, 200); // newest first
         assert_eq!(v.events[0].outcome, "submitted");
         assert!(load_upstream_events(root, "zlib").unwrap().unwrap().events.is_empty());
+    }
+
+    #[test]
+    fn a_corrupt_watch_db_is_an_error_not_an_empty_timeline() {
+        let d = tempfile::tempdir().unwrap();
+        let db_path = d.path().join("state/upstream-watcher/upstreams.db");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        std::fs::write(&db_path, vec![0x5au8; 4096]).unwrap();
+        let err = load_upstream_events(d.path(), "acl").unwrap_err();
+        assert!(err.contains("read events"), "{err}");
     }
 
     #[test]
