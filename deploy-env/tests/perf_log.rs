@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use deploy_env::{PERF_LOG_VAR, perf_log};
+use deploy_env::perf_log;
+
+const PERF_LOG_VAR: &str = "UR_PERF_LOG";
 
 fn scratch(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("deploy-env-perf-log-{}", std::process::id()));

@@ -30,21 +30,17 @@ pub const LOGDIR: &str = "/var/log/dispatcher";
 pub const RUNTIMEDIR: &str = "/run/dispatcher";
 /// Parent of the per-daemon socket directories in [`Layout::client_socket`].
 pub const RUNDIR: &str = "/run";
-/// Default config, copied into [`SYSCONFDIR`] by tmpfiles when absent.
-pub const FACTORYDIR: &str = "/usr/share/factory/etc/dispatcher";
 /// The `pkg` client's trust anchors, installed by the base system. A
 /// federated repo's pinned root is already here as `<name>.root.json`
 /// (lowercased), which is where provisioning should take it from -- fetching
 /// it from the peer would pin a root over the very channel it exists to
 /// authenticate.
 pub const PKG_TRUSTDIR: &str = "/etc/pkg";
-/// Read-only package data: the default probe policy, the recipe schema.
-pub const PKGDATADIR: &str = "/usr/share/dispatcher";
 
 /// Out-of-band sink for timing/performance lines. When set to a file path,
 /// `perf_log` appends there; when unset (the default), perf lines are
 /// dropped so the journal and build logs carry operational errors only.
-pub const PERF_LOG_VAR: &str = "UR_PERF_LOG";
+const PERF_LOG_VAR: &str = "UR_PERF_LOG";
 
 /// Append `<unix-ms> <line>` to `$UR_PERF_LOG` if set; best-effort, errors swallowed.
 pub fn perf_log(line: &str) {
@@ -125,16 +121,6 @@ impl Layout {
     pub fn pkg_trust_root(&self, repo: &str) -> PathBuf {
         self.at(PKG_TRUSTDIR)
             .join(format!("{}.root.json", repo.to_lowercase()))
-    }
-
-    /// The factory copy of a config file, which tmpfiles seeds `/etc` from.
-    pub fn factory_file(&self, file: &str) -> PathBuf {
-        self.at(FACTORYDIR).join(file)
-    }
-
-    /// Read-only package data: `/usr/share/dispatcher/<file>`.
-    pub fn pkgdata(&self, file: &str) -> PathBuf {
-        self.at(PKGDATADIR).join(file)
     }
 
     /// Durable state root: `/var/lib/dispatcher`.
@@ -317,7 +303,6 @@ mod tests {
         assert_eq!(l.socket("api"), PathBuf::from("/stage/run/dispatcher/api.sock"));
         assert_eq!(l.logs(), PathBuf::from("/stage/var/log/dispatcher/jobs"));
         assert_eq!(l.cache(), PathBuf::from("/stage/var/cache/dispatcher"));
-        assert_eq!(l.pkgdata("probes.toml"), PathBuf::from("/stage/usr/share/dispatcher/probes.toml"));
     }
 
     #[test]
@@ -366,16 +351,6 @@ mod tests {
     }
 
     #[test]
-    fn factory_is_the_only_source_of_a_fresh_etc() {
-        let l = Layout::system();
-        assert_eq!(
-            l.factory_file("dispatch.toml"),
-            PathBuf::from("/usr/share/factory/etc/dispatcher/dispatch.toml"),
-        );
-        assert_ne!(l.factory_file("dispatch.toml"), l.config_file("dispatch.toml"));
-    }
-
-    #[test]
     fn from_root_arg_none_is_the_system() {
         assert_eq!(Layout::from_root_arg(None), Layout::system());
         assert_eq!(Layout::from_root_arg(Some("/t".into())), Layout::under("/t"));
@@ -416,8 +391,6 @@ mod tests {
             l.sysconf(),
             l.config_file("dispatch.toml"),
             l.pkg_trust_root("Base"),
-            l.factory_file("dispatch.toml"),
-            l.pkgdata("probes.toml"),
             l.statedir(),
             l.topology(),
             l.state(),
@@ -442,7 +415,6 @@ mod tests {
             assert!(p.starts_with("/stage") && p != Path::new("/stage"), "{p:?} escapes the prefix");
         }
         assert_eq!(l.client_socket("designer-api"), PathBuf::from("/stage/run/designer-api/designer-api.sock"));
-        assert_eq!(l.factory_file("a"), PathBuf::from("/stage/usr/share/factory/etc/dispatcher/a"));
     }
 
     #[test]

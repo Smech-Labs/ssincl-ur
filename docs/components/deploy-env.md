@@ -38,8 +38,6 @@ pub const STATEDIR:   &str = "/var/lib/dispatcher";    // durable
 pub const CACHEDIR:   &str = "/var/cache/dispatcher";  // regenerable
 pub const LOGDIR:     &str = "/var/log/dispatcher";    // per-job build logs
 pub const RUNTIMEDIR: &str = "/run/dispatcher";        // sockets
-pub const FACTORYDIR: &str = "/usr/share/factory/etc/dispatcher";
-pub const PKGDATADIR: &str = "/usr/share/dispatcher";
 ```
 
 ## `Layout`
@@ -51,7 +49,7 @@ Layout::system()            // the installed system -- what every daemon uses
 Layout::under(prefix)       // re-root the whole tree; test harnesses only
 Layout::from_root_arg(opt)  // None -> system(), Some(p) -> under(p)
 
-config_file(f)  factory_file(f)  pkgdata(f)
+config_file(f)
 statedir()  topology()  state()  keys()  key_file(f)  component(n)
 repo()  recipes()  catalog()  bootstrap()
 cache()  sources()  work(job)  upstream_cache()
