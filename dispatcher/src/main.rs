@@ -717,12 +717,7 @@ fn serve(args: &[String]) -> Result<(), Error> {
     daemon.run()
 }
 
-/// `worker --job <id> --config <path>` subcommand body.
-///
-/// v0: dispatches to [`run_demo_worker`] which runs the demo
-/// pipeline (synthesise deterministic payload + minimal pkg-meta
-/// TOML, publish through the real FilesystemPublisher). The full
-/// build pipeline lands in follow-up chunks.
+/// `worker --job <id>` subcommand body; [`run_demo_worker`] runs the job.
 fn worker(args: &[String]) -> Result<(), Error> {
     let job_id = parse_flag(args, "--job").ok_or_else(|| Error::ConfigInvalid {
         message: "worker requires --job <id>".into(),

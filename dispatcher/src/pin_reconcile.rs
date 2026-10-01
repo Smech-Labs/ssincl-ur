@@ -378,9 +378,6 @@ pub(crate) fn built_nvrs(stage_root: &Path) -> Result<BuiltSet, Error> {
     Ok(out)
 }
 
-/// Read the pins a repo currently advertises in `provisional_pins.json`.
-/// Absent or unreadable/malformed -> an empty map, which forces a re-roll
-/// (self-healing: the reconcile rewrites a corrupt or missing pointer).
 /// The repo-level facts the pointer on disk currently advertises:
 /// `(stream, name, consumes)`. Absent or malformed -> all empty, which is what
 /// a repo that has never rolled advertises.
@@ -416,6 +413,9 @@ fn published_facts_of(
     (stream, stage_repo.as_str().to_string(), consumes)
 }
 
+/// Read the pins a repo currently advertises in `provisional_pins.json`.
+/// Absent or unreadable/malformed -> an empty map, which forces a re-roll
+/// (self-healing: the reconcile rewrites a corrupt or missing pointer).
 pub(crate) fn observed_pins(stage_root: &Path) -> PinMap {
     let bytes = match std::fs::read(stage_root.join(repo_server::PROVISIONAL_PINS_FILE)) {
         Ok(b) => b,

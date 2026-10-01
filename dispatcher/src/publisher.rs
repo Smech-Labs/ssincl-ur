@@ -42,11 +42,9 @@ pub enum PublishOutcome {
 /// for metadata roll-forward and the local filesystem for content-
 /// addressed blob writes.
 pub trait StageRepoPublisher: Send + Sync {
-    /// Publish a batch of successful artefacts. The v0 in-tree impl
+    /// Publish a batch of successful artefacts. The in-tree impl
     /// writes data blobs (content-addressed) + pkg-meta manifests
-    /// (name-addressed) with atomic rename. TUF metadata roll-forward
-    /// lands as a follow-up; until then, visibility is per-file
-    /// rather than per-call.
+    /// (name-addressed) with atomic rename.
     fn publish_layer(
         &self,
         stage_repo: &StageRepoName,

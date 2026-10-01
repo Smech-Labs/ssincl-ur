@@ -21,20 +21,8 @@ use crate::worker::{NoopWorkerHarness, WorkerHarness};
 use crate::worker_subprocess::SubprocessWorkerHarness;
 use crate::{Config, Error, Scheduler, StateStore, TokenVerifier};
 
-/// Top-level daemon handle. Owns every component the API server
-/// dispatches against: state store, scheduler, token verifier, run
-/// executor, and the worker harness wired into the executor.
-///
-/// Status: serves the HTTP+JSON API against the live state path,
-/// dispatched jobs execute via a [`NoopWorkerHarness`] (so the state
-/// machine runs through to Succeeded without invoking real builds).
-/// Real `WorkerHarness` subprocess management lands as a separate
-/// chunk.
-///
-/// v0 binds to a TCP socket -- the design doc calls for a Unix domain
-/// socket, but UDS support requires a slightly different serve loop
-/// (axum's `serve` API takes a TCP listener). The bind address is
-/// configurable; the API contract is unchanged.
+/// Top-level daemon handle: owns the state store, scheduler, token verifier,
+/// run executor and worker harness the API serves over its Unix socket.
 pub struct Daemon {
     config: Config,
     app_state: AppState,
@@ -555,12 +543,6 @@ async fn gc_sweep_loop(
     }
 }
 
-/// Periodic federated-upstream poll. Ticks every
-/// `federation.poll_interval_secs`; the first tick fires immediately so a
-/// freshly-started daemon self-populates its upstream views. Each pass runs
-/// on a blocking thread (network + filesystem) and never aborts the loop on
-/// error. A cheap `timestamp.json` version check inside `sync_all` means an
-/// unchanged upstream is a no-op.
 /// A `Config` clone with its registry/repo topology replaced by the live
 /// [`SharedTopology`] snapshot. The background reconcilers take `&Config`
 /// but only read the topology slice of it; splicing the live topology in
@@ -574,6 +556,12 @@ fn config_with_topology(base: &Config, topology: &crate::config::SharedTopology)
     cfg
 }
 
+/// Periodic federated-upstream poll. Ticks every
+/// `federation.poll_interval_secs`; the first tick fires immediately so a
+/// freshly-started daemon self-populates its upstream views. Each pass runs
+/// on a blocking thread (network + filesystem) and never aborts the loop on
+/// error. A cheap `timestamp.json` version check inside `sync_all` means an
+/// unchanged upstream is a no-op.
 async fn federation_poll_loop(
     config: Config,
     store: Arc<dyn crate::state::StateStore>,
@@ -1339,7 +1327,6 @@ struct PassPlan {
     suppressed: usize,
 }
 
-/// Plan one convergence pass: for each registry (optionally just
 /// Bootstrap closed-set pre-flight. Returns a human-readable warning
 /// when a bootstrap registry's build closure is not satisfiable from its
 /// own native outputs (some capability no recipe provides), or `None`
@@ -1436,6 +1423,7 @@ fn no_realizer_is_news_in(
     }
 }
 
+/// Plan one convergence pass: for each registry (optionally just
 /// `only`) run the planner, derive that registry's job guards (scoped
 /// to its own runs, so other registries and _scratch builds don't
 /// pollute its backoff), accumulate its built/buildable/blocked counts,
