@@ -76,3 +76,22 @@ fn missing_config_starts_and_answers_healthz() {
     stream.read_to_string(&mut reply).unwrap();
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
 }
+
+#[test]
+fn usage_names_the_socket_it_binds() {
+    let t = tempfile::tempdir().unwrap();
+    let out = Command::new(BIN).arg("--help").output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let bound = deploy_env::Layout::under(t.path()).client_socket("designer-api");
+    let bound = bound.strip_prefix(t.path()).unwrap();
+    assert!(text.contains(&format!("/{}", bound.display())), "{text}");
+    assert!(!text.contains("/run/dispatcher/designer-api.sock"), "{text}");
+}
+
+#[test]
+fn unknown_serve_flag_exits_2_with_usage() {
+    let out = Command::new(BIN).args(["serve", "--bogus"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("unknown flag") && err.contains("usage:"), "{err}");
+}

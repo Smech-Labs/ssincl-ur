@@ -282,8 +282,8 @@ usage:
         Under designer-api.socket systemd binds the socket and hands
         over the descriptor, which is how it carries
         SocketGroup=designer-client. Without the socket unit the service
-        binds /run/dispatcher/designer-api.sock for itself, reachable by
-        the dispatch user alone.
+        binds /run/designer-api/designer-api.sock for itself, with a mode
+        set by its own umask.
 
         The token verification key is <data-dir>/keys/auth.pub.hex,
         falling back to auth-dev.pub.hex.
