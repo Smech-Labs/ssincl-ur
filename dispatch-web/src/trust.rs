@@ -325,6 +325,54 @@ mod tests {
         assert_eq!(truncate("\u{e9}\u{e9}", 24), "\u{e9}\u{e9}");
     }
 
+    #[test]
+    fn load_child_reports_a_missing_file() {
+        let d = tempfile::tempdir().unwrap();
+        let err = load_child(d.path(), "snapshot.json").unwrap_err();
+        assert!(err.ends_with("snapshot.json does not exist"), "{err}");
+    }
+
+    #[test]
+    fn load_child_reports_bad_json_and_a_wrong_typed_field() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("snapshot.json"), "{ not json").unwrap();
+        let err = load_child(d.path(), "snapshot.json").unwrap_err();
+        assert!(err.starts_with("parse "), "{err}");
+        std::fs::write(
+            d.path().join("timestamp.json"),
+            r#"{"signed":{"version":"seven","expires":"x","meta":{}},"signatures":[]}"#,
+        )
+        .unwrap();
+        let err = load_child(d.path(), "timestamp.json").unwrap_err();
+        assert!(err.starts_with("parse "), "{err}");
+    }
+
+    #[test]
+    fn find_latest_root_orders_numerically_and_skips_non_numeric_names() {
+        let d = tempfile::tempdir().unwrap();
+        for f in ["2.root.json", "10.root.json", "9.root.json", "x.root.json", "root.json"] {
+            std::fs::write(d.path().join(f), "{}").unwrap();
+        }
+        assert_eq!(find_latest_root(d.path()).unwrap().0, "10.root.json");
+    }
+
+    #[test]
+    fn find_latest_root_falls_back_to_plain_root_json() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("x.root.json"), "{}").unwrap();
+        std::fs::write(d.path().join("root.json"), "{}").unwrap();
+        assert_eq!(find_latest_root(d.path()).unwrap().0, "root.json");
+    }
+
+    #[test]
+    fn find_latest_root_errors_on_an_empty_or_missing_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let err = find_latest_root(d.path()).unwrap_err();
+        assert!(err.starts_with("no <N>.root.json"), "{err}");
+        let err = find_latest_root(&d.path().join("gone")).unwrap_err();
+        assert!(err.starts_with("read_dir "), "{err}");
+    }
+
     fn write_dev_tree(dir: &Path) {
         std::fs::write(
             dir.join("1.root.json"),
