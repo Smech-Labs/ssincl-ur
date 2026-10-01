@@ -100,7 +100,7 @@ the journal, not in the recipe.
 All operations are free functions over a `rusqlite::Connection`.
 
 ```rust
-pub const SCHEMA_VERSION: i64;                       // 5
+pub const SCHEMA_VERSION: i64;                       // 6
 pub fn open_or_init(path: &Path) -> Result<Connection, Error>;
 pub fn open_in_memory() -> Result<Connection, Error>;
 
@@ -209,7 +209,7 @@ version may re-hit the same CVEs if they are not fixed, requiring a new verdict.
 ## Persistence
 
 `data/cve/journal.sqlite` -- SQLite WAL, schema versioned via the
-`schema_version` table, migrations embedded from `migrations/0001..0005`.
+`schema_version` table, migrations embedded from `migrations/0001..0006`.
 
 ```sql
 CREATE TABLE cve_groups (
@@ -251,6 +251,9 @@ CREATE TABLE cve_exposures (
 CREATE TABLE cve_line_specs  (source_name PRIMARY KEY, line_src, set_by, set_at);
 CREATE TABLE cve_pkg_aliases (source_name, alias, set_by, set_at,
                               PRIMARY KEY (source_name, alias));
+CREATE TABLE cve_bump_requests (source_name, version, last_request_at,
+                                PRIMARY KEY (source_name, version));
+                                -- cve-watcher's request log
 ```
 
 A clean scan writes a sentinel `cve_groups` row with status `Clean`, so the

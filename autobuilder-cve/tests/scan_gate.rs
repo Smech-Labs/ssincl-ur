@@ -969,7 +969,7 @@ fn concurrent_open_of_an_old_journal_migrates_once() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(versions, [1, 2, 3, 4, 5]);
+    assert_eq!(versions, [1, 2, 3, 4, 5, 6]);
 }
 
 #[test]
@@ -1028,7 +1028,7 @@ fn a_journal_from_a_newer_binary_opens_without_migrating() {
         .unwrap();
     let conn = open_or_init(&path).unwrap();
     let n: i64 = conn.query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(n, 6);
+    assert_eq!(n, 7);
 }
 
 #[test]

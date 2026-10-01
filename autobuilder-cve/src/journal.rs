@@ -28,7 +28,7 @@ use crate::{
 
 /// Highest schema version this binary applies. Bump in lockstep with
 /// each new migration file.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -36,6 +36,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/0003_applicable_count.sql")),
     (4, include_str!("../migrations/0004_line_specs.sql")),
     (5, include_str!("../migrations/0005_pkg_aliases.sql")),
+    (6, include_str!("../migrations/0006_bump_requests.sql")),
 ];
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
