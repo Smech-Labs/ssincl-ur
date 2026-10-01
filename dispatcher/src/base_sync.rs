@@ -88,12 +88,6 @@ struct FederationMeta {
 
 const FEDERATION_META: &str = ".federation-meta";
 
-fn now_rfc3339() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_default()
-}
-
 /// The content-addressed federated-base blob cache: `<cache_dir>/upstream`,
 /// matching `deploy_env::Layout::upstream_cache`.
 ///
@@ -372,7 +366,7 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
         url: url.to_string(),
         trust_root_sha256: hex::encode(sha2::Sha256::digest(&root_bytes)),
         timestamp_version,
-        synced_at: now_rfc3339(),
+        synced_at: crate::clock::now_rfc3339(),
     };
     let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| Error::BaseSync {
         message: format!("{}: encode federation meta: {e}", s.name),

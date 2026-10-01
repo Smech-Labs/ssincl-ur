@@ -774,21 +774,25 @@ impl Config {
 /// `target_repo`'s own root is excluded (the build has its own stage/store).
 /// Cycle-guarded: a self/loop floor stops the walk rather than spinning.
 pub fn floor_chain_roots(stage_repos: &[StageRepoConfig], target_repo: &str) -> Vec<PathBuf> {
+    floor_chain(stage_repos, target_repo).into_iter().map(|r| r.root.clone()).collect()
+}
+
+fn floor_chain<'a>(stage_repos: &'a [StageRepoConfig], target_repo: &str) -> Vec<&'a StageRepoConfig> {
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut cur = stage_repos
         .iter()
         .find(|s| s.name == target_repo)
-        .and_then(|s| s.buildroot_repo.clone());
+        .and_then(|s| s.buildroot_repo.as_deref());
     while let Some(name) = cur {
-        if !seen.insert(name.clone()) {
+        if !seen.insert(name) {
             break;
         }
         let Some(repo) = stage_repos.iter().find(|s| s.name == name) else {
             break;
         };
-        out.push(repo.root.clone());
-        cur = repo.buildroot_repo.clone();
+        out.push(repo);
+        cur = repo.buildroot_repo.as_deref();
     }
     out
 }
@@ -799,23 +803,7 @@ pub fn floor_chain_roots(stage_repos: &[StageRepoConfig], target_repo: &str) -> 
 /// order its own layering from the repos rather than being told it out of
 /// band). Empty for a floorless foundation repo.
 pub fn floor_chain_names(stage_repos: &[StageRepoConfig], target_repo: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    let mut cur = stage_repos
-        .iter()
-        .find(|s| s.name == target_repo)
-        .and_then(|s| s.buildroot_repo.clone());
-    while let Some(name) = cur {
-        if !seen.insert(name.clone()) {
-            break;
-        }
-        let Some(repo) = stage_repos.iter().find(|s| s.name == name) else {
-            break;
-        };
-        out.push(repo.name.clone());
-        cur = repo.buildroot_repo.clone();
-    }
-    out
+    floor_chain(stage_repos, target_repo).into_iter().map(|r| r.name.clone()).collect()
 }
 
 /// Every stage repo that realizes `registry` (its `realizes` field), from
@@ -1129,7 +1117,7 @@ impl RegistryConfig {
     }
 }
 
-fn default_mode() -> BuildMode {
+pub(crate) fn default_mode() -> BuildMode {
     BuildMode::Release
 }
 
@@ -1866,6 +1854,16 @@ mod tests {
         repos[1].buildroot_repo = Some("Base".into());
         assert_eq!(floor_chain_names(&repos, "stage-dev"), vec!["Common", "Base"]);
         assert!(floor_chain_names(&repos, "Base").is_empty(), "a floorless repo has no chain");
+    }
+
+    #[test]
+    fn floor_chain_stops_at_a_missing_floor() {
+        let mut repos = vec![stage("A", "/r/A"), stage("B", "/r/B")];
+        repos[0].buildroot_repo = Some("B".into());
+        repos[1].buildroot_repo = Some("Gone".into());
+        assert_eq!(floor_chain_roots(&repos, "A"), vec![PathBuf::from("/r/B")]);
+        assert_eq!(floor_chain_names(&repos, "A"), vec!["B"]);
+        assert!(floor_chain_names(&repos, "Unknown").is_empty());
     }
 
     #[test]

@@ -572,6 +572,29 @@ fn pkgconfig_provides_for(
     PkgconfigProvides::scan(&roots)
 }
 
+fn built_and_inputs<'a>(
+    registry: &'a Registry,
+    stage_root: &Path,
+    arch: &str,
+) -> (BTreeSet<&'a RecipeName>, Vec<PlanInput<'a>>) {
+    let built: BTreeSet<&RecipeName> = registry
+        .recipes
+        .values()
+        .filter(|r| recipe_built_at_nvr(stage_root, r.name.as_str(), &r.version, r.release, arch))
+        .map(|r| &r.name)
+        .collect();
+    let inputs: Vec<PlanInput<'a>> = registry
+        .recipes
+        .values()
+        .map(|r| PlanInput {
+            name: &r.name,
+            build_deps: &r.build_deps_needed,
+            host_deps: &r.build_deps_host_only,
+        })
+        .collect();
+    (built, inputs)
+}
+
 /// Adapter the driver calls: build the planner inputs + built-state
 /// set from a loaded `Registry` and the on-disk stage repo, then run
 /// [`plan`]. `arch` is the target architecture (e.g. "x86_64").
@@ -583,21 +606,7 @@ pub fn plan_registry(
     arch: &str,
     consumed_roots: &[PathBuf],
 ) -> ConvergencePlan {
-    let built: BTreeSet<&RecipeName> = registry
-        .recipes
-        .values()
-        .filter(|r| recipe_built_at_nvr(stage_root, r.name.as_str(), &r.version, r.release, arch))
-        .map(|r| &r.name)
-        .collect();
-    let inputs: Vec<PlanInput<'_>> = registry
-        .recipes
-        .values()
-        .map(|r| PlanInput {
-            name: &r.name,
-            build_deps: &r.build_deps_needed,
-            host_deps: &r.build_deps_host_only,
-        })
-        .collect();
+    let (built, inputs) = built_and_inputs(registry, stage_root, arch);
     let pkgconfig = pkgconfig_provides_for(&inputs, stage_root, consumed_roots);
     plan_with_available(
         &inputs,
@@ -686,21 +695,7 @@ pub fn convergence_status(
     backoff: &BackoffCfg,
     consumed_roots: &[PathBuf],
 ) -> ConvergenceStatus {
-    let built: BTreeSet<&RecipeName> = registry
-        .recipes
-        .values()
-        .filter(|r| recipe_built_at_nvr(stage_root, r.name.as_str(), &r.version, r.release, arch))
-        .map(|r| &r.name)
-        .collect();
-    let inputs: Vec<PlanInput<'_>> = registry
-        .recipes
-        .values()
-        .map(|r| PlanInput {
-            name: &r.name,
-            build_deps: &r.build_deps_needed,
-            host_deps: &r.build_deps_host_only,
-        })
-        .collect();
+    let (built, inputs) = built_and_inputs(registry, stage_root, arch);
     let pkgconfig = pkgconfig_provides_for(&inputs, stage_root, consumed_roots);
     let avail = |n: &RecipeName| available_in_consumed(consumed_roots, &pkgconfig, n);
     let plan = plan_with_available(&inputs, |n| built.contains(n), avail);

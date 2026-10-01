@@ -2581,10 +2581,6 @@ async fn create_repo(
     apply_topology(&app, candidate, &claims, "layout-create-repo", &format!("repo/{}", new.name), gate.force).await
 }
 
-fn create_default_mode() -> BuildMode {
-    BuildMode::Release
-}
-
 /// Create a registry. It may be created standalone with no realizing repo
 /// yet -- a draft, inert until a repo realizes it (validation permits a
 /// registry with zero realizers).
@@ -2593,7 +2589,7 @@ struct RegistryCreate {
     name: String,
     git_url: String,
     local_path: std::path::PathBuf,
-    #[serde(default = "create_default_mode")]
+    #[serde(default = "crate::config::default_mode")]
     default_mode: BuildMode,
     /// Explicit bump closure; omit for the default `<name>-bumps`.
     #[serde(default)]
