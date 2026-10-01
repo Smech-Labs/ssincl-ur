@@ -197,7 +197,7 @@ pub fn plan(snap: &Snapshot, repo: &str) -> Result<Plan, Error> {
 /// pipe, and never in the process's output.
 pub fn apply(plan: &Plan, api: &dyn LayoutApi) -> Result<Outcome, Error> {
     let (public, private) = pkg_sign::generate();
-    let seed_hex = hex::encode(private.to_bytes().as_slice());
+    let seed_hex = zeroize::Zeroizing::new(hex::encode(private.to_bytes().as_slice()));
 
     let tmp = plan
         .seed_path

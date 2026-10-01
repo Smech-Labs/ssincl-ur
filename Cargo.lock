@@ -1413,6 +1413,7 @@ dependencies = [
  "toml",
  "uds-http",
  "version-stamp",
+ "zeroize",
 ]
 
 [[package]]

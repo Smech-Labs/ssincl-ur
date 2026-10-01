@@ -25,6 +25,7 @@ autobuilder-api = { path = "../autobuilder-api" }
 # Seeds are minted here rather than shelling to `openssl rand`, so the
 # secret is a Zeroizing buffer that never reaches argv, a pipe or a log.
 pkg-sign = { path = "../pkg-sign" }
+zeroize = { workspace = true }
 # The verifier reads the repo tree and topology.toml directly rather than
 # asking the daemon, so it stays correct when the daemon is what is in
 # doubt. These are the formats it has to read to do that.
