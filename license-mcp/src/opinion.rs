@@ -158,7 +158,7 @@ pub fn system_prompt() -> String {
 /// Why license-api would refuse `spdx`, in one line naming the bad
 /// term, or None when it parses.
 pub fn spdx_refusal(spdx: &str) -> Option<String> {
-    let e = spdx::Expression::parse_mode(spdx, spdx::ParseMode::LAX).err()?;
+    let e = spdx::Expression::parse_mode(spdx, crate::manifest::DECLARED).err()?;
     let term = spdx.get(e.span.clone()).unwrap_or(spdx);
     Some(format!("`{term}` in `{spdx}`: {}", e.reason))
 }

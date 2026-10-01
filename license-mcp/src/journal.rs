@@ -775,7 +775,7 @@ impl Journal {
     /// The full resolve-an-unknown curation step, shared by the
     /// MCP `resolve_unknown` tool and the HTTP review surface so
     /// both enforce identical policy: translate the loose SPDX
-    /// string, refuse blacklisted values, LAX-validate, refuse
+    /// string, refuse blacklisted values, strict-validate, refuse
     /// re-resolution, seed a Candidate pattern from the snippet,
     /// and mark the unknown resolved. Error strings are
     /// user-facing.
@@ -815,17 +815,24 @@ impl Journal {
     }
 
     /// The SPDX policy every decision about an unknown goes through:
-    /// translate a loose string, refuse blacklisted values, and
-    /// LAX-validate. Error strings are user-facing.
+    /// translate a loose string, refuse a blacklisted value or term,
+    /// validate with strict ids, and spell the operators upper case.
+    /// Error strings are user-facing.
     pub fn canonical_spdx(&self, raw_spdx: &str) -> Result<String, String> {
         let translated = self
             .lookup_translation(raw_spdx)
             .map_err(|e| format!("sqlite: {e}"))?
             .unwrap_or_else(|| raw_spdx.trim().to_string());
-        if self
-            .is_blacklisted(&translated)
-            .map_err(|e| format!("sqlite: {e}"))?
-        {
+        // Term by term, before parsing: LAX would already have
+        // rewritten a vague GPL into GPL-2.0-only.
+        let mut blacklisted = false;
+        for term in std::iter::once(translated.as_str()).chain(license_terms(&translated)) {
+            if self.is_blacklisted(term).map_err(|e| format!("sqlite: {e}"))? {
+                blacklisted = true;
+                break;
+            }
+        }
+        if blacklisted {
             return Err(format!(
                 "SPDX value {raw_spdx:?} is blacklisted (post-translation = {translated:?}); \
                  supply a specific versioned SPDX expression -- the blacklist exists to force \
@@ -833,7 +840,7 @@ impl Journal {
             ));
         }
         let spdx = translated;
-        if let Err(e) = spdx::Expression::parse_mode(&spdx, spdx::ParseMode::LAX) {
+        if let Err(e) = spdx::Expression::parse_mode(&spdx, crate::manifest::DECLARED) {
             // A bare exception id is the common stumble: exceptions
             // are not licenses, they ride WITH one.
             if spdx::exception_id(&spdx).is_some() {
@@ -844,7 +851,7 @@ impl Journal {
             }
             return Err(format!("invalid SPDX expression {spdx:?}: {e}"));
         }
-        Ok(spdx)
+        Ok(upper_case_operators(&spdx))
     }
 
     fn book_curated_pattern(
@@ -886,9 +893,9 @@ impl Journal {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Add a new blacklist token. The token is matched
-    /// verbatim against post-translation SPDX submissions in
-    /// resolve_unknown. Returns an error if the token is
+    /// Add a new blacklist token. The token is matched, ignoring
+    /// case, against the post-translation SPDX submission and each
+    /// license term in it. Returns an error if the token is
     /// already present and active.
     pub fn add_blacklist_token(&self, token: &str, decided_by: &str) -> Result<(), Error> {
         let trimmed = token.trim();
@@ -977,13 +984,13 @@ impl Journal {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// `true` when `token` is an active blacklist entry.
-    /// Comparison is verbatim against trimmed inputs.
+    /// `true` when `token` is an active blacklist entry, ignoring
+    /// case; inputs are trimmed.
     pub fn is_blacklisted(&self, token: &str) -> Result<bool, Error> {
         let trimmed = token.trim();
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM blacklist \
-             WHERE token = ?1 AND retired_at IS NULL",
+             WHERE token = ?1 COLLATE NOCASE AND retired_at IS NULL",
             params![trimmed],
             |row| row.get(0),
         )?;
@@ -1087,7 +1094,8 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT to_string FROM translations \
-                 WHERE from_string = ?1 AND retired_at IS NULL",
+                 WHERE from_string = ?1 COLLATE NOCASE AND retired_at IS NULL \
+                 ORDER BY from_string = ?1 DESC, from_string LIMIT 1",
                 params![trimmed],
                 |row| row.get::<_, String>(0),
             )
@@ -1416,6 +1424,32 @@ fn apply_migration(conn: &Connection, version: i64, sql: &str) -> Result<(), Err
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// The license and exception terms of an SPDX expression as written,
+/// a trailing `+` dropped, operators and parentheses skipped.
+fn license_terms(expr: &str) -> impl Iterator<Item = &str> {
+    expr.split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+        .filter(|t| {
+            !t.is_empty()
+                && !["AND", "OR", "WITH"].iter().any(|op| t.eq_ignore_ascii_case(op))
+        })
+        .map(|t| t.strip_suffix('+').unwrap_or(t))
+}
+
+/// `expr` with `and`/`or`/`with` spelled upper case, the form every
+/// other stored expression uses.
+fn upper_case_operators(expr: &str) -> String {
+    expr.split_whitespace()
+        .map(|w| {
+            if ["AND", "OR", "WITH"].iter().any(|op| w.eq_ignore_ascii_case(op)) {
+                w.to_ascii_uppercase()
+            } else {
+                w.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The crate's single wall-clock-to-RFC3339 helper. The journal owns
@@ -2117,6 +2151,42 @@ See the accompanying LICENSE file for the full text.
             .unwrap();
         assert_eq!(spdx, "GPL-2.0-or-later WITH Libtool-exception");
         assert!(j.get_pattern(&pid).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_blacklist_catches_any_case_and_any_term_of_a_compound() {
+        let j = fresh();
+        j.add_blacklist_token("GPL", "sofar").unwrap();
+        j.add_blacklist_token("BSD", "sofar").unwrap();
+        for vague in ["gpl", "Gpl", "(GPL)", "GPL AND MIT", "BSD OR MIT", "BSD-3-Clause AND bsd", "GPL+"] {
+            let e = j.canonical_spdx(vague).unwrap_err();
+            assert!(e.contains("blacklisted"), "{vague}: {e}");
+        }
+        assert_eq!(j.canonical_spdx("MIT OR Apache-2.0").unwrap(), "MIT OR Apache-2.0");
+        assert_eq!(j.canonical_spdx(" MIT or Apache-2.0 ").unwrap(), "MIT OR Apache-2.0");
+        assert!(j.canonical_spdx("GPL-2.0+").unwrap_err().contains("invalid SPDX"));
+        assert_eq!(j.canonical_spdx("GPL-2.0").unwrap(), "GPL-2.0");
+        assert_eq!(j.canonical_spdx("GPL-2.0-or-later").unwrap(), "GPL-2.0-or-later");
+        assert!(j.canonical_spdx("Apache 2").unwrap_err().contains("invalid SPDX"));
+
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let u = j.insert_unknown(&scan_id, "a.c", "x", None, None).unwrap();
+        assert!(j.resolve_unknown_curation(&u, "gpl", "sofar", None).unwrap_err().contains("blacklisted"));
+        assert!(j.file_opinion(&u, Some("BSD OR MIT"), 0.5, "r", "m", "bot").unwrap_err().contains("blacklisted"));
+        assert!(j.file_opinion(&u, Some("mit or apache-2.0"), 0.5, "r", "m", "bot").is_err());
+    }
+
+    #[test]
+    fn a_translation_matches_any_case_and_prefers_the_exact_spelling() {
+        let j = fresh();
+        j.add_blacklist_token("GPL", "sofar").unwrap();
+        j.add_translation("GPLv2", "GPL-2.0-only", "sofar").unwrap();
+        assert_eq!(j.canonical_spdx("gplv2").unwrap(), "GPL-2.0-only");
+        j.add_translation("gplv2", "GPL-2.0-or-later", "sofar").unwrap();
+        assert_eq!(j.canonical_spdx("gplv2").unwrap(), "GPL-2.0-or-later");
+        assert_eq!(j.canonical_spdx("GPLv2").unwrap(), "GPL-2.0-only");
+        j.add_translation("Some GPL", "GPL-3.0-only", "sofar").unwrap();
+        assert_eq!(j.canonical_spdx("Some GPL").unwrap(), "GPL-3.0-only");
     }
 
     #[test]

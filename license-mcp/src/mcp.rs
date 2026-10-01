@@ -295,7 +295,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "blacklist_add",
                 "description":
-                    "Add a token to the SPDX blacklist. The token is matched verbatim against the post-translation SPDX value an agent submits to resolve_unknown. Use this to forbid vague entries (BSD, GPL, License, The, Version, etc.) and force the agent off them onto specific versioned SPDX expressions. Re-adding a previously-retired token un-retires it.",
+                    "Add a token to the SPDX blacklist. The token is matched, ignoring case, against the post-translation SPDX value an agent submits to resolve_unknown and against each license term in it. Use this to forbid vague entries (BSD, GPL, License, The, Version, etc.) and force the agent off them onto specific versioned SPDX expressions. Re-adding a previously-retired token un-retires it.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -803,7 +803,7 @@ pub(crate) fn translation_add_as(
     // `from_string` -- the whole point is that loose strings
     // get mapped onto SPDX, so the from-side IS the loose
     // form.
-    spdx::Expression::parse_mode(&to_string, spdx::ParseMode::LAX)
+    spdx::Expression::parse_mode(&to_string, crate::manifest::DECLARED)
         .map_err(|e| format!("to_string {to_string:?} is not valid SPDX: {e}"))?;
     journal
         .add_translation(&from_string, &to_string, decided_by)
