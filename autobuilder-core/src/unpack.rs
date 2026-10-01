@@ -972,6 +972,65 @@ mod tests {
     }
 
     #[test]
+    fn unpack_zip_rejects_absolute_names_and_truncated_archives() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("abs.zip");
+        write(&archive, &build_zip(&[("/etc/evil", b"x")]));
+        match unpack(&archive, &tmp.path().join("out")) {
+            Err(Error::UnpackUnsafePath { .. }) => {}
+            other => panic!("expected UnpackUnsafePath, got {other:?}"),
+        }
+        let mut bytes = build_zip(&[("a.txt", b"alpha")]);
+        bytes.truncate(bytes.len() - 10);
+        let archive = tmp.path().join("trunc.zip");
+        write(&archive, &bytes);
+        match unpack(&archive, &tmp.path().join("out2")) {
+            Err(Error::UnpackDecompress { .. }) => {}
+            other => panic!("expected UnpackDecompress, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unpack_zip_creates_directory_entries() {
+        let tmp = tempdir().unwrap();
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        w.add_directory("empty/", opts).unwrap();
+        w.start_file("d/f", opts).unwrap();
+        w.write_all(b"f").unwrap();
+        let archive = tmp.path().join("dirs.zip");
+        write(&archive, &w.finish().unwrap().into_inner());
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert!(dest.join("empty").is_dir());
+        assert_eq!(read(&dest.join("d/f")), b"f");
+    }
+
+    #[test]
+    fn unpack_tar_with_a_device_node_does_not_panic_or_create_it() {
+        let tmp = tempdir().unwrap();
+        let mut ar = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Char);
+        h.set_size(0);
+        h.set_mode(0o666);
+        h.set_device_major(1).unwrap();
+        h.set_device_minor(3).unwrap();
+        h.set_cksum();
+        ar.append_data(&mut h, "top/null", &[][..]).unwrap();
+        append_file(&mut ar, "top/f", b"x");
+        let archive = tmp.path().join("dev.tar.gz");
+        write(&archive, &gzip(&ar.into_inner().unwrap()));
+        let dest = tmp.path().join("out");
+        let res = unpack(&archive, &dest);
+        let md = fs::symlink_metadata(dest.join("null"));
+        assert!(
+            res.is_err() || md.is_err() || !std::os::unix::fs::FileTypeExt::is_char_device(&md.unwrap().file_type()),
+            "an unprivileged unpack must not materialise a device node"
+        );
+    }
+
+    #[test]
     fn unpack_zip_round_trips() {
         let tmp = tempdir().unwrap();
         let bytes = build_zip(&[("a.txt", b"alpha"), ("nested/b.txt", b"beta")]);
