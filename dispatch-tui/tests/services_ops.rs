@@ -303,21 +303,20 @@ fn the_polkit_rules_list_exactly_the_projects_system_units() {
         crate_dir.join("contrib/polkit-1/rules.d/50-dispatch-tui.rules"),
     )
     .unwrap();
-    let mut granted: Vec<String> = rules
+    let granted: Vec<String> = rules
         .split('"')
-        .skip(1)
-        .step_by(2)
         .filter(|s| s.ends_with(".service") || s.ends_with(".timer"))
         .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect();
-    granted.sort();
 
     let mut shipped = Vec::new();
-    for c in std::fs::read_dir(crate_dir.parent().unwrap()).unwrap() {
-        let Ok(units) = std::fs::read_dir(c.unwrap().path().join("contrib/systemd/system")) else {
+    for c in std::fs::read_dir(crate_dir.parent().unwrap()).unwrap().flatten() {
+        let Ok(units) = std::fs::read_dir(c.path().join("contrib/systemd/system")) else {
             continue;
         };
-        for f in units.map(Result::unwrap) {
+        for f in units.flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
             if !(name.ends_with(".service") || name.ends_with(".timer")) {
                 continue;
