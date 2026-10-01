@@ -195,11 +195,10 @@ async fn bus_lagged_subscriber_recovers() {
     bus.publish(mk(3));
 
     let first = rx.recv().await;
-    // Slow subscriber gets Lagged; subsequent recv returns the next
-    // available message after lag.
-    assert!(first.is_err() || first.is_ok(), "outcome shape ok");
-    // Next recv should yield the latest available (cursor 3) regardless
-    // of which path the lag took.
+    assert!(
+        matches!(first, Err(tokio::sync::broadcast::error::RecvError::Lagged(2))),
+        "two evicted messages surface as Lagged(2), got {first:?}"
+    );
     let next = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await;
     match next {
         Ok(Ok(m)) => assert_eq!(m.cursor, 3, "recovered to latest message"),
