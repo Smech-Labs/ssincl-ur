@@ -16,41 +16,42 @@ use std::sync::{Arc, Mutex};
 use rusqlite::Connection;
 use tokio::sync::Notify;
 
-use crate::config::{RegistryConfig, StageRepoConfig};
+use crate::config::SharedTopology;
 
 pub struct SearchIndex {
     db: Mutex<Connection>,
-    /// (repo name, repo root) for each published stage repo.
-    repos: Vec<(String, PathBuf)>,
-    /// Each registry's recipe tree (`<local_path>/recipes`).
-    recipe_roots: Vec<PathBuf>,
+    /// Read at every refresh, so layout API changes are indexed without a restart.
+    topology: SharedTopology,
     /// Refresh requests, coalesced. See [`SearchIndex::serve_refreshes`].
     wake: Notify,
 }
 
 impl SearchIndex {
-    /// Open (creating + migrating if absent) `<state_dir>/search.sqlite` and
-    /// capture the substrate roots from config.
-    pub fn open(
-        state_dir: &Path,
-        stage_repos: &[StageRepoConfig],
-        registries: &[RegistryConfig],
-    ) -> Result<Self, repo_search::Error> {
+    /// Open (creating + migrating if absent) `<state_dir>/search.sqlite`.
+    pub fn open(state_dir: &Path, topology: SharedTopology) -> Result<Self, repo_search::Error> {
         let db = repo_search::open_or_init(&state_dir.join("search.sqlite"))?;
-        let repos = stage_repos
+        Ok(Self {
+            db: Mutex::new(db),
+            topology,
+            wake: Notify::new(),
+        })
+    }
+
+    /// (repo name, repo root) per stage repo and each registry's recipe tree,
+    /// from the live topology.
+    fn substrates(&self) -> (Vec<(String, PathBuf)>, Vec<PathBuf>) {
+        let topo = self.topology.read().unwrap_or_else(|e| e.into_inner());
+        let repos = topo
+            .stage_repos
             .iter()
             .map(|s| (s.name.clone(), s.root.clone()))
             .collect();
-        let recipe_roots = registries
+        let recipe_roots = topo
+            .registries
             .iter()
             .map(|r| r.local_path.join("recipes"))
             .collect();
-        Ok(Self {
-            db: Mutex::new(db),
-            repos,
-            recipe_roots,
-            wake: Notify::new(),
-        })
+        (repos, recipe_roots)
     }
 
     /// Ask for a refresh. Non-blocking and cheap: it wakes
@@ -83,14 +84,10 @@ impl SearchIndex {
     /// Reconcile every published repo and sweep every recipe tree. Blocking,
     /// hash-gated I/O (a no-op pass is cheap); call from `spawn_blocking`.
     pub fn refresh(&self) {
-        let db = match self.db.lock() {
-            Ok(g) => g,
-            Err(e) => {
-                eprintln!("search-index: mutex poisoned: {e}");
-                return;
-            }
-        };
-        for (repo, root) in &self.repos {
+        let (repos, recipe_roots) = self.substrates();
+        // The index is a regenerable cache, so a pass that panicked must not disable it for good.
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        for (repo, root) in &repos {
             match repo_search::reconcile(&db, repo, root) {
                 Ok(s) if s.indexed + s.pruned > 0 => {
                     eprintln!(
@@ -102,7 +99,7 @@ impl SearchIndex {
                 Err(e) => eprintln!("search-index: reconcile {repo}: {e}"),
             }
         }
-        for root in &self.recipe_roots {
+        for root in &recipe_roots {
             match repo_search::sweep_recipes(&db, root) {
                 Ok(s) if s.indexed + s.pruned > 0 => eprintln!(
                     "search-index: recipes {}: {} indexed, {} pruned",
@@ -120,7 +117,12 @@ impl SearchIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{RegistryConfig, StageRepoConfig, Topology};
     use repo_search::{Kind, Query};
+
+    fn topo(stage_repos: Vec<StageRepoConfig>, registries: Vec<RegistryConfig>) -> SharedTopology {
+        Arc::new(std::sync::RwLock::new(Topology { registries, stage_repos }))
+    }
 
     fn stage_cfg(name: &str, root: PathBuf) -> StageRepoConfig {
         StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
@@ -186,12 +188,9 @@ mod tests {
         )
         .unwrap();
 
-        let si = SearchIndex::open(
-            &state_dir,
-            &[stage_cfg("stage0", stage_root)],
-            &[reg_cfg(registry)],
-        )
-        .unwrap();
+        let si =
+            SearchIndex::open(&state_dir, topo(vec![stage_cfg("stage0", stage_root)], vec![reg_cfg(registry)]))
+                .unwrap();
         si.refresh();
         // idempotent: a second pass changes nothing.
         si.refresh();
@@ -224,7 +223,7 @@ mod tests {
         write_recipe(&registry, "zlib", "1.3");
 
         let si = Arc::new(
-            SearchIndex::open(&state_dir, &[], &[reg_cfg(registry.clone())]).unwrap(),
+            SearchIndex::open(&state_dir, topo(Vec::new(), vec![reg_cfg(registry.clone())])).unwrap(),
         );
         tokio::spawn(si.clone().serve_refreshes());
 
@@ -249,7 +248,7 @@ mod tests {
         write_recipe(&registry, "zlib", "1.3");
 
         let si = Arc::new(
-            SearchIndex::open(&state_dir, &[], &[reg_cfg(registry.clone())]).unwrap(),
+            SearchIndex::open(&state_dir, topo(Vec::new(), vec![reg_cfg(registry.clone())])).unwrap(),
         );
         tokio::spawn(si.clone().serve_refreshes());
 
@@ -303,8 +302,10 @@ mod tests {
         std::fs::create_dir_all(&state_dir).unwrap();
         let si = SearchIndex::open(
             &state_dir,
-            &[stage_cfg("stage0", tmp.path().join("nope/repo"))],
-            &[reg_cfg(tmp.path().join("nope/registry"))],
+            topo(
+                vec![stage_cfg("stage0", tmp.path().join("nope/repo"))],
+                vec![reg_cfg(tmp.path().join("nope/registry"))],
+            ),
         )
         .unwrap();
         si.refresh(); // must not panic over missing substrates
@@ -313,5 +314,49 @@ mod tests {
             .query_row("SELECT count(*) FROM documents", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_repo_added_to_the_topology_after_open_is_indexed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let stage_root = tmp.path().join("repo/stage0");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        write_pkg_meta(&stage_root);
+        let topology = topo(Vec::new(), Vec::new());
+        let si = SearchIndex::open(&state_dir, topology.clone()).unwrap();
+        si.refresh();
+        topology.write().unwrap().stage_repos.push(stage_cfg("stage0", stage_root));
+        si.refresh();
+
+        let db = repo_search::open_read_only(&state_dir.join("search.sqlite")).unwrap();
+        let mut q = Query::new("libz.so.1");
+        q.kinds = vec![Kind::Provides];
+        let hits = repo_search::search(&db, &q).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].repo, "stage0");
+    }
+
+    #[test]
+    fn a_poisoned_lock_does_not_disable_the_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let registry = tmp.path().join("recipes/local");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        write_recipe(&registry, "zlib", "1.3");
+        let si = Arc::new(SearchIndex::open(&state_dir, topo(Vec::new(), vec![reg_cfg(registry)])).unwrap());
+        let poisoner = si.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = poisoner.db.lock().unwrap();
+            panic!("poison the index lock");
+        })
+        .join();
+        assert!(si.db.is_poisoned());
+        si.refresh();
+
+        let db = repo_search::open_read_only(&state_dir.join("search.sqlite")).unwrap();
+        let mut q = Query::new("zlib.example.com");
+        q.kinds = vec![Kind::SourceUrl];
+        assert_eq!(repo_search::search(&db, &q).unwrap().len(), 1);
     }
 }

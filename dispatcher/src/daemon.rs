@@ -199,8 +199,7 @@ impl Daemon {
         // disables search but never blocks the daemon from starting.
         let search_index = match crate::search_index::SearchIndex::open(
             &config.state_dir,
-            &config.stage_repos,
-            &config.registries,
+            topology.clone(),
         ) {
             Ok(si) => Some(Arc::new(si)),
             Err(e) => {
