@@ -12,6 +12,14 @@ pub enum Error {
         source: io::Error,
     },
 
+    #[error("{op} {path}: {source}")]
+    Io {
+        op: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
     #[error("parse {path}: {source}")]
     Parse {
         path: PathBuf,

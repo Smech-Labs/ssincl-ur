@@ -1,6 +1,8 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -83,6 +85,15 @@ pub fn verify(path: &Path, expected: &str) -> Result<(), Error> {
 /// past so the verify-after-download pass is the same code path
 /// used for cache validation.
 pub fn fetch(source: &Source, cache_root: &Path) -> Result<PathBuf, Error> {
+    fetch_with(source, cache_root, fetch_max_bytes(), FETCH_READ_TIMEOUT)
+}
+
+fn fetch_with(
+    source: &Source,
+    cache_root: &Path,
+    max: u64,
+    read_timeout: Duration,
+) -> Result<PathBuf, Error> {
     let target = cache_path(cache_root, &source.sha256)?;
 
     if target.exists() {
@@ -97,7 +108,8 @@ pub fn fetch(source: &Source, cache_root: &Path) -> Result<PathBuf, Error> {
     }
 
     let shard = target.parent().expect("cache_path has two parents");
-    fs::create_dir_all(shard).map_err(|source| Error::Read {
+    fs::create_dir_all(shard).map_err(|source| Error::Io {
+        op: "create",
         path: shard.to_path_buf(),
         source,
     })?;
@@ -110,14 +122,24 @@ pub fn fetch(source: &Source, cache_root: &Path) -> Result<PathBuf, Error> {
             });
         }
     };
-    let tmp = shard.join(format!("{}.partial", &source.sha256));
-    download_to(url, &tmp)?;
+    // Unique per fetch: concurrent workers sharing a cache must not truncate each other's partial.
+    let tmp = shard.join(format!(
+        "{}.{}.{}.partial",
+        source.sha256,
+        std::process::id(),
+        PARTIAL_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    download_to(url, &tmp, max, read_timeout)?;
     verify(&tmp, &source.sha256).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })?;
-    fs::rename(&tmp, &target).map_err(|src| Error::Read {
-        path: tmp.clone(),
-        source: src,
+    fs::rename(&tmp, &target).map_err(|src| {
+        let _ = fs::remove_file(&tmp);
+        Error::Io {
+            op: "rename",
+            path: tmp.clone(),
+            source: src,
+        }
     })?;
 
     Ok(target)
@@ -146,6 +168,12 @@ pub fn fetch_all(
 /// tarball runs into the hundreds of MiB -- must clear it unaided, so the
 /// floor is 1 GiB; the rarer upstream past that raises the env override.
 const DEFAULT_FETCH_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+
+// A stalled body must fail the fetch rather than hold the build slot forever; slow-but-moving links still pass.
+const FETCH_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const FETCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+static PARTIAL_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The fetch body cap, overridable via `UR_FETCH_MAX_BYTES` for the
 /// rare upstream that ships a larger source drop. 99% of packages never
@@ -189,9 +217,12 @@ fn declared_len_exceeds(content_length: Option<&str>, max: u64) -> bool {
         .is_some_and(|len| len > max)
 }
 
-fn download_to(url: &str, dest: &Path) -> Result<(), Error> {
-    let max = fetch_max_bytes();
-    let resp = ureq::get(url).call().map_err(|e| Error::FetchHttp {
+fn download_to(url: &str, dest: &Path, max: u64, read_timeout: Duration) -> Result<(), Error> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(FETCH_CONNECT_TIMEOUT)
+        .timeout_read(read_timeout)
+        .build();
+    let resp = agent.get(url).call().map_err(|e| Error::FetchHttp {
         url: url.to_string(),
         message: e.to_string(),
     })?;
@@ -206,27 +237,28 @@ fn download_to(url: &str, dest: &Path) -> Result<(), Error> {
         });
     }
     let reader = resp.into_reader();
-    let mut file = fs::File::create(dest).map_err(|source| Error::Read {
+    let mut file = fs::File::create(dest).map_err(|source| Error::Io {
+        op: "create",
         path: dest.to_path_buf(),
         source,
     })?;
-    let copied = copy_capped(reader, &mut file, max).map_err(|source| Error::Read {
-        path: dest.to_path_buf(),
-        source,
+    let copied = copy_capped(reader, &mut file, max).and_then(|n| file.flush().map(|()| n));
+    drop(file);
+    let copied = copied.map_err(|source| {
+        let _ = fs::remove_file(dest);
+        Error::Io {
+            op: "download",
+            path: dest.to_path_buf(),
+            source,
+        }
     })?;
     if copied > max {
-        // Drop the over-cap partial so it can't linger in the shard.
-        drop(file);
         let _ = fs::remove_file(dest);
         return Err(Error::FetchTooLarge {
             url: url.to_string(),
             limit: max,
         });
     }
-    file.flush().map_err(|source| Error::Read {
-        path: dest.to_path_buf(),
-        source,
-    })?;
     Ok(())
 }
 
@@ -484,5 +516,200 @@ mod tests {
         assert_eq!(out[1].0.name, "second");
         assert_eq!(out[0].1, cache_path(tmp.path(), &sha_a).unwrap());
         assert_eq!(out[1].1, cache_path(tmp.path(), &sha_b).unwrap());
+    }
+
+    fn serve(conns: usize, response: Vec<u8>, hold: Duration) -> String {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..conns {
+                let Ok((mut s, _)) = listener.accept() else { return };
+                let mut req = Vec::new();
+                let mut b = [0u8; 1];
+                while !req.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap_or(0) == 1 {
+                    req.push(b[0]);
+                }
+                let _ = s.write_all(&response);
+                std::thread::sleep(hold);
+            }
+        });
+        format!("http://127.0.0.1:{port}/src.tar.gz")
+    }
+
+    fn ok_response(body: &[u8]) -> Vec<u8> {
+        let mut r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+            .into_bytes();
+        r.extend_from_slice(body);
+        r
+    }
+
+    fn remote(sha: &str, url: String) -> Source {
+        Source {
+            name: "main".into(),
+            sha256: sha.into(),
+            unpack_to: PathBuf::from("."),
+            origin: SourceOrigin::Remote { url },
+        }
+    }
+
+    fn partials(cache: &Path) -> Vec<PathBuf> {
+        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+            for e in fs::read_dir(d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.to_string_lossy().ends_with(".partial") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(cache, &mut out);
+        out
+    }
+
+    const T: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn fetch_downloads_verifies_and_caches_without_leaving_a_partial() {
+        let tmp = tempdir().unwrap();
+        let body = b"tarball bytes";
+        let sha = sha256_hex(body);
+        let url = serve(1, ok_response(body), Duration::ZERO);
+        let p = fetch_with(&remote(&sha, url), tmp.path(), 1024, T).unwrap();
+        assert_eq!(p, cache_path(tmp.path(), &sha).unwrap());
+        assert_eq!(fs::read(&p).unwrap(), body);
+        assert!(partials(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn fetch_sha_mismatch_removes_the_partial() {
+        let tmp = tempdir().unwrap();
+        let url = serve(1, ok_response(b"evil"), Duration::ZERO);
+        let sha = sha256_hex(b"good");
+        match fetch_with(&remote(&sha, url), tmp.path(), 1024, T) {
+            Err(Error::Sha256Mismatch { .. }) => {}
+            other => panic!("expected Sha256Mismatch, got {other:?}"),
+        }
+        assert!(partials(tmp.path()).is_empty());
+        assert!(!cache_path(tmp.path(), &sha).unwrap().exists());
+    }
+
+    #[test]
+    fn fetch_rejects_a_declared_over_cap_length_before_writing() {
+        let tmp = tempdir().unwrap();
+        let url = serve(1, ok_response(&[7u8; 64]), Duration::ZERO);
+        match fetch_with(&remote(&sha256_hex(b"x"), url), tmp.path(), 16, T) {
+            Err(Error::FetchTooLarge { limit: 16, .. }) => {}
+            other => panic!("expected FetchTooLarge, got {other:?}"),
+        }
+        assert!(partials(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn fetch_removes_a_streamed_over_cap_body() {
+        let tmp = tempdir().unwrap();
+        let mut resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n40\r\n".to_vec();
+        resp.extend_from_slice(&[7u8; 64]);
+        resp.extend_from_slice(b"\r\n0\r\n\r\n");
+        let url = serve(1, resp, Duration::ZERO);
+        match fetch_with(&remote(&sha256_hex(b"x"), url), tmp.path(), 16, T) {
+            Err(Error::FetchTooLarge { limit: 16, .. }) => {}
+            other => panic!("expected FetchTooLarge, got {other:?}"),
+        }
+        assert!(partials(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn fetch_reports_an_http_error_status() {
+        let tmp = tempdir().unwrap();
+        let url = serve(
+            1,
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            Duration::ZERO,
+        );
+        match fetch_with(&remote(&sha256_hex(b"x"), url), tmp.path(), 1024, T) {
+            Err(Error::FetchHttp { message, .. }) => assert!(message.contains("404"), "{message}"),
+            other => panic!("expected FetchHttp, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fetch_refuses_an_in_tree_source() {
+        let tmp = tempdir().unwrap();
+        let src = Source {
+            name: "vendored".into(),
+            sha256: sha256_hex(b"x"),
+            unpack_to: PathBuf::from("."),
+            origin: SourceOrigin::InTree { path: PathBuf::from("vendor.tar") },
+        };
+        match fetch_with(&src, tmp.path(), 1024, T) {
+            Err(Error::SourcesLocIncomplete { name }) => assert_eq!(name, "vendored"),
+            other => panic!("expected SourcesLocIncomplete, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fetch_times_out_on_a_stalled_body_and_removes_the_partial() {
+        let tmp = tempdir().unwrap();
+        let mut resp = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n".to_vec();
+        resp.extend_from_slice(&[1u8; 10]);
+        let url = serve(1, resp, Duration::from_secs(5));
+        let started = std::time::Instant::now();
+        match fetch_with(&remote(&sha256_hex(b"x"), url), tmp.path(), 1024, Duration::from_millis(200)) {
+            Err(Error::Io { op: "download", .. }) => {}
+            other => panic!("expected a download Io error, got {other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(partials(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn fetch_truncated_body_removes_the_partial() {
+        let tmp = tempdir().unwrap();
+        let mut resp = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n".to_vec();
+        resp.extend_from_slice(&[1u8; 10]);
+        let url = serve(1, resp, Duration::ZERO);
+        assert!(fetch_with(&remote(&sha256_hex(b"x"), url), tmp.path(), 1024, T).is_err());
+        assert!(partials(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn concurrent_fetches_of_one_sha_both_succeed() {
+        let tmp = tempdir().unwrap();
+        let body = vec![9u8; 256 * 1024];
+        let sha = sha256_hex(&body);
+        let url = serve(2, ok_response(&body), Duration::ZERO);
+        let cache = tmp.path().to_path_buf();
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let (src, cache) = (remote(&sha, url.clone()), cache.clone());
+                std::thread::spawn(move || fetch_with(&src, &cache, 1 << 20, T))
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+        assert!(partials(tmp.path()).is_empty());
+        verify(&cache_path(tmp.path(), &sha).unwrap(), &sha).unwrap();
+    }
+
+    #[test]
+    fn a_failed_create_says_create_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let sha = sha256_hex(b"x");
+        let shard = cache_path(tmp.path(), &sha).unwrap().parent().unwrap().to_path_buf();
+        fs::create_dir_all(&shard).unwrap();
+        fs::set_permissions(&shard, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::File::create(shard.join("probe")).is_ok() {
+            return;
+        }
+        let url = serve(1, ok_response(b"x"), Duration::ZERO);
+        let err = fetch_with(&remote(&sha, url), tmp.path(), 1024, T).unwrap_err();
+        fs::set_permissions(&shard, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(err, Error::Io { op: "create", .. }), "{err:?}");
+        assert!(err.to_string().starts_with("create "), "{err}");
     }
 }
