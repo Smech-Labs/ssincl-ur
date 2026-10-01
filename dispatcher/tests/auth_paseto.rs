@@ -342,3 +342,93 @@ fn authorize_unrestricted_scope_matches_anything() {
         AuthorizationDecision::Granted
     ));
 }
+
+fn mint_json(secret_64: &[u8; 64], json: &str) -> String {
+    let key = Key::<64>::from(*secret_64);
+    let private = PasetoAsymmetricPrivateKey::<V4, Public>::from(key.as_slice());
+    Paseto::<V4, Public>::builder()
+        .set_payload(Payload::from(json))
+        .try_sign(&private)
+        .expect("sign")
+}
+
+fn assert_unauthorized(token: &str, why: &str) {
+    let (_, pk) = test_keypair();
+    let err = verifier(&pk).verify(token).expect_err(why);
+    assert!(matches!(err, Error::Unauthorized { .. }), "{why}: {err:?}");
+}
+
+#[test]
+fn wrong_version_or_purpose_header_rejected() {
+    let (sk, _) = test_keypair();
+    let token = mint(&sk, &fresh_claims());
+    let body = token.strip_prefix("v4.public.").expect("v4.public prefix");
+    for header in ["v4.local.", "v3.public.", "v2.public.", "v4.secret."] {
+        assert_unauthorized(&format!("{header}{body}"), header);
+    }
+}
+
+#[test]
+fn token_with_an_unexpected_footer_rejected() {
+    use rusty_paseto::core::Footer;
+    let (sk, _) = test_keypair();
+    let key = Key::<64>::from(sk);
+    let private = PasetoAsymmetricPrivateKey::<V4, Public>::from(key.as_slice());
+    let payload = serde_json::to_string(&fresh_claims()).unwrap();
+    let token = Paseto::<V4, Public>::builder()
+        .set_payload(Payload::from(payload.as_str()))
+        .set_footer(Footer::from("kid"))
+        .try_sign(&private)
+        .expect("sign");
+    assert_unauthorized(&token, "footer");
+}
+
+#[test]
+fn payload_missing_a_required_claim_or_with_an_unknown_role_rejected() {
+    let (sk, _) = test_keypair();
+    let now = now_secs();
+    let full = serde_json::to_value(fresh_claims()).unwrap();
+    for drop in ["exp", "iat", "aud", "role", "sub"] {
+        let mut v = full.clone();
+        v.as_object_mut().unwrap().remove(drop);
+        assert_unauthorized(&mint_json(&sk, &v.to_string()), drop);
+    }
+    let mut root = full.clone();
+    root["role"] = serde_json::Value::from("root");
+    assert_unauthorized(&mint_json(&sk, &root.to_string()), "role root");
+    let mut stringly = full;
+    stringly["exp"] = serde_json::Value::from((now + 3600).to_string());
+    assert_unauthorized(&mint_json(&sk, &stringly.to_string()), "string exp");
+}
+
+#[test]
+fn exp_equal_to_now_rejected() {
+    let (sk, pk) = test_keypair();
+    let now = now_secs();
+    let token = mint(&sk, &TokenClaims { exp: now, ..fresh_claims() });
+    let err = verifier(&pk).verify(&token).expect_err("exp == now");
+    assert!(
+        matches!(&err, Error::Unauthorized { message } if message.contains("expired")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn iat_at_the_skew_boundary_accepted_and_past_it_rejected() {
+    let (sk, pk) = test_keypair();
+    let now = now_secs();
+    let at = mint(&sk, &TokenClaims { iat: now + 60, ..fresh_claims() });
+    verifier(&pk).verify(&at).expect("iat == now + 60");
+    let past = mint(&sk, &TokenClaims { iat: now + 65, ..fresh_claims() });
+    let err = verifier(&pk).verify(&past).expect_err("iat beyond the skew");
+    assert!(
+        matches!(&err, Error::Unauthorized { message } if message.contains("future")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn oversized_bearer_rejected_without_panic() {
+    assert_unauthorized(&format!("Bearer v4.public.{}", "A".repeat(1 << 20)), "1 MiB body");
+    assert_unauthorized(&format!("v4.public.{}.{}", "A".repeat(86), "B".repeat(1 << 20)), "1 MiB footer");
+}
