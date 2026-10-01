@@ -1666,6 +1666,39 @@ copies or substantial portions of the Software.
     }
 
     #[test]
+    fn exclude_unknown_suppresses_the_snippet_for_later_scans() {
+        let j = fresh();
+        let uid = scan_to_one_unknown(&j);
+        let missing = call_tool(&ctx(&j), "exclude_unknown", json!({ "unknown_id": uid }));
+        assert!(parse_tool_error(&missing).contains("decided_by"));
+        let nosuch = call_tool(
+            &ctx(&j),
+            "exclude_unknown",
+            json!({ "unknown_id": "01NOPE00000000000000000000", "decided_by": "alice" }),
+        );
+        assert!(parse_tool_error(&nosuch).contains("not found"));
+
+        let out = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "exclude_unknown",
+            json!({ "unknown_id": uid, "decided_by": "alice" }),
+        ));
+        assert_eq!(out["unknown_id"], uid.as_str());
+        assert_eq!(out["cleared"], 1);
+        assert!(!out["excluded_id"].as_str().unwrap().is_empty());
+
+        let rescan = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/other.c", "bytes_base64": b64(b"int main(void) { return 0; }\n")}
+            ]}),
+        ));
+        assert!(rescan["unknowns"].as_array().unwrap().is_empty(), "{rescan}");
+        assert_eq!(rescan["per_file"][0]["source"], "excluded");
+    }
+
+    #[test]
     fn resolve_unknown_rejects_unknown_id() {
         let j = fresh();
         let result = call_tool(
