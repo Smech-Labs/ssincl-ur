@@ -476,15 +476,16 @@ fn hash_one(build_dir: &Path, p: &Path) -> Result<ArtifactFile, Error> {
         .unwrap_or(p)
         .to_string_lossy()
         .into_owned();
-    let bytes = std::fs::read(p).map_err(|e| Error::Publish {
-        message: format!("hash {}: {e}", p.display()),
-    })?;
     let mut h = Sha256::new();
-    h.update(&bytes);
+    let size = std::fs::File::open(p)
+        .and_then(|mut f| std::io::copy(&mut f, &mut h))
+        .map_err(|e| Error::Publish {
+            message: format!("hash {}: {e}", p.display()),
+        })?;
     Ok(ArtifactFile {
         path: rel,
         sha256: hex(&h.finalize()),
-        size: bytes.len() as u64,
+        size,
     })
 }
 
@@ -579,6 +580,28 @@ mod tests {
     use super::*;
     use crate::compositions::Kind;
     use crate::signing_hot::HotSigningService;
+
+    #[test]
+    fn hash_one_streams_a_multi_mib_file_and_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big.img");
+        let bytes: Vec<u8> = (0..3 * 1024 * 1024 + 7).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&big, &bytes).unwrap();
+        let f = hash_one(dir.path(), &big).unwrap();
+        assert_eq!(f.path, "big.img");
+        assert_eq!(f.size, bytes.len() as u64);
+        assert_eq!(f.sha256, hex::encode(Sha256::digest(&bytes)));
+
+        let empty = dir.path().join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        let f = hash_one(dir.path(), &empty).unwrap();
+        assert_eq!(f.size, 0);
+        assert_eq!(
+            f.sha256,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert!(hash_one(dir.path(), &dir.path().join("missing")).is_err());
+    }
 
     fn comp(name: &str, kind: Kind) -> CompositionRef {
         CompositionRef {
