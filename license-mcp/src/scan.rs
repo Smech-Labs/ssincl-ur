@@ -433,7 +433,12 @@ struct LadderInput(Option<PreparedText>);
 
 impl LadderInput {
     fn new(bytes: &[u8]) -> LadderInput {
-        LadderInput(PreparedText::from_bytes(bytes))
+        LadderInput(PreparedText::from_bytes(bytes).or_else(|| {
+            match crate::gnu_notice::decode_text(bytes) {
+                std::borrow::Cow::Owned(text) => PreparedText::from_bytes(text.as_bytes()),
+                std::borrow::Cow::Borrowed(_) => None,
+            }
+        }))
     }
 
     fn match_against(&self, store: &TemplateStore) -> StoreMatchOutcome {
@@ -823,9 +828,7 @@ fn license_document_name(label: &str) -> bool {
 /// do not. Headerless source files (the bulk of residue) fail in
 /// microseconds.
 fn has_grant_language(bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
+    let text = crate::gnu_notice::decode_text(bytes);
     // ASCII-only folding: every GRANTS needle is ASCII, and the only
     // two non-ASCII chars in Unicode whose lowering reaches ASCII are
     // U+212A KELVIN SIGN -> "k" (no needle has a `k`) and U+0130 ->
@@ -973,26 +976,11 @@ fn is_hash_comment(body: &str) -> bool {
     })
 }
 
-/// Extract up to `max_bytes` of UTF-8 from the start of
-/// `bytes`. Returns an empty string when the leading bytes are
-/// not valid UTF-8; the snippet exists to give the agent
-/// context, so an unreadable head is "no snippet" not
-/// "corrupted snippet."
+/// Up to `max_bytes` from the start of `bytes` as text (see
+/// [`crate::gnu_notice::decode_text`]): a binary file's head is its
+/// valid prefix, often empty.
 fn first_utf8_snippet(bytes: &[u8], max_bytes: usize) -> String {
-    let take = bytes.len().min(max_bytes);
-    // `valid_up_to` IS the longest valid prefix, so one decode
-    // attempt answers both cases -- a window that cut a codepoint in
-    // half, and bytes that were never text. Shrinking the window a
-    // byte at a time and re-decoding gave the same answer, but a
-    // binary file (no valid prefix at all) walked the whole 8 KiB
-    // window once per byte, and every binary file in a tree lands
-    // here.
-    match std::str::from_utf8(&bytes[..take]) {
-        Ok(s) => s.to_string(),
-        Err(e) => std::str::from_utf8(&bytes[..e.valid_up_to()])
-            .unwrap_or_default()
-            .to_string(),
-    }
+    crate::gnu_notice::decode_text(&bytes[..bytes.len().min(max_bytes)]).into_owned()
 }
 
 #[cfg(test)]
@@ -1547,13 +1535,35 @@ PROGRAM=libtool\n";
     }
 
     #[test]
-    fn first_utf8_snippet_empty_for_invalid_leading_bytes() {
-        let bytes: &[u8] = &[0xff, 0xfe, 0xfd, b'a', b'b', b'c'];
-        // The leading invalid bytes shrink the window to zero
-        // since every prefix starts with 0xff which is not the
-        // first byte of any UTF-8 sequence.
-        let snip = first_utf8_snippet(bytes, 6);
-        assert!(snip.is_empty());
+    fn first_utf8_snippet_is_empty_for_a_binary_head_and_lossy_for_8_bit_text() {
+        let binary: &[u8] = &[0xff, 0x00, 0xfd, b'a', b'b', b'c'];
+        assert!(first_utf8_snippet(binary, 6).is_empty());
+        let latin1: &[u8] = &[0xff, 0xfe, b'a', b'b', b'c'];
+        assert_eq!(first_utf8_snippet(latin1, 5), "\u{fffd}\u{fffd}abc");
+    }
+
+    #[test]
+    fn a_latin1_license_text_still_matches_and_its_evidence_survives() {
+        let mut latin1 = MIT_REAL_INSTANCE.to_vec();
+        let at = latin1.windows(7).position(|w| w == b"Example").unwrap();
+        latin1.splice(at..at + 7, b"Jos\xe9".iter().copied());
+        assert!(std::str::from_utf8(&latin1).is_err());
+        let r = scan_submissions(
+            &[sub("LICENSE", &latin1)],
+            &builtin_with_mit(),
+            &empty(),
+            &no_lookup(),
+            &HashSet::new(),
+        );
+        assert_eq!(r.per_file[0].source, DetectionSource::AskalonoBuiltin, "{:?}", r.per_file[0]);
+        assert_eq!(r.per_file[0].spdx, ["MIT"]);
+
+        let header = b"/* Copyright (c) 2001 Jos\xe9 Garc\xeda\n * Permission to frob this file is \
+granted to every frobnicator.\n */\nint x;\n";
+        let r = scan_submissions(&[sub("src/x.c", header)], &empty(), &empty(), &no_lookup(), &HashSet::new());
+        assert_eq!(r.unknowns.len(), 1);
+        assert!(r.unknowns[0].snippet.contains("Permission to frob"), "{}", r.unknowns[0].snippet);
+        assert!(crate::unknown_worth_persisting(&r.unknowns[0]));
     }
 
     #[test]

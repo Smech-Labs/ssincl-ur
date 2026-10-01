@@ -69,7 +69,7 @@ const DUAL_CUES: &[&str] = &["under either", "dual licensed", "terms of either"]
 /// Detect the GNU notice grammar in `bytes`. Returns the SPDX
 /// expression (possibly an `A OR B` dual) or None to fall through.
 pub fn detect_gnu_notice(bytes: &[u8]) -> Option<String> {
-    detect_normalized(&normalize_notice(notice_head(bytes)?))
+    detect_normalized(&normalize_notice(&notice_head(bytes)?))
 }
 
 /// [`detect_gnu_notice`] over text already run through
@@ -81,16 +81,31 @@ pub(crate) fn detect_normalized(norm: &str) -> Option<String> {
     decide(norm, &scan_gnu(norm))
 }
 
-/// The UTF-8 head a notice parser reads. Notices live in headers;
-/// 16 KiB covers ltmain.sh-class boilerplate front-loads without
-/// scanning megabyte blobs. A valid prefix before a bad byte is
-/// kept; a file that is not UTF-8 from the first byte is `None`.
-pub(crate) fn notice_head(bytes: &[u8]) -> Option<&str> {
-    let head = &bytes[..bytes.len().min(16 * 1024)];
-    match std::str::from_utf8(head) {
-        Ok(t) => Some(t),
-        Err(e) if e.valid_up_to() > 0 => std::str::from_utf8(&head[..e.valid_up_to()]).ok(),
-        Err(_) => None,
+/// The head a notice parser reads, decoded by [`decode_text`]. Notices
+/// live in headers; 16 KiB covers ltmain.sh-class boilerplate
+/// front-loads without scanning megabyte blobs.
+pub(crate) fn notice_head(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    let text = decode_text(&bytes[..bytes.len().min(16 * 1024)]);
+    (!text.is_empty()).then_some(text)
+}
+
+/// `bytes` as text. Valid UTF-8 as is; a text file in a legacy 8-bit
+/// encoding (an ISO-8859-1 author name) decoded lossily, so the notice
+/// around it still reads; a binary file (a NUL in its first 8 KiB) or
+/// a head cut mid-character down to its valid prefix.
+pub(crate) fn decode_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => std::borrow::Cow::Borrowed(s),
+        Err(e) => {
+            let binary = bytes[..bytes.len().min(8 * 1024)].contains(&0);
+            if e.error_len().is_some() && !binary {
+                String::from_utf8_lossy(bytes)
+            } else {
+                std::borrow::Cow::Borrowed(
+                    std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or_default(),
+                )
+            }
+        }
     }
 }
 
@@ -519,6 +534,21 @@ version 2 as published by the Free Software Foundation. */";
         ] {
             assert_eq!(detect_gnu_notice(text.as_bytes()), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_latin1_author_name_does_not_hide_the_notice() {
+        let latin1 = b"/*\n * Copyright (C) 1999 Jos\xe9 Garc\xeda\n *\n * This program is free software; \
+you can redistribute it and/or modify it under the terms of the GNU General Public License \
+as published by the Free Software Foundation; either version 2 of the License, or (at your \
+option) any later version.\n */\n";
+        assert_eq!(detect_gnu_notice(latin1), Some("GPL-2.0-or-later".into()));
+        let mut binary = latin1.to_vec();
+        binary[3] = 0;
+        assert_eq!(detect_gnu_notice(&binary), None);
+        assert_eq!(decode_text(b"ab\xc3"), "ab");
+        assert_eq!(decode_text(b"\xff\0abc"), "");
+        assert_eq!(decode_text(b"Jos\xe9 G"), "Jos\u{fffd} G");
     }
 
     /// Upstreams write "version 2" and "version 2.0" for the same

@@ -163,7 +163,7 @@ pub fn notice_applies(label: &str) -> bool {
 /// Read a short-form notice out of `bytes`: the SPDX expression and
 /// which reader produced it, or None to fall through.
 pub fn detect_notice(bytes: &[u8]) -> Option<(NoticeKind, String)> {
-    let norm = normalize_notice(notice_head(bytes)?);
+    let norm = normalize_notice(&notice_head(bytes)?);
     if EXCEPTION_CUES.iter().any(|cue| norm.contains(cue)) {
         return None;
     }
@@ -186,7 +186,7 @@ pub fn detect_notice(bytes: &[u8]) -> Option<(NoticeKind, String)> {
 /// or not [`detect_notice`] could settle on one answer.
 pub fn names_a_license(bytes: &[u8]) -> bool {
     let Some(head) = notice_head(bytes) else { return false };
-    let norm = normalize_notice(head);
+    let norm = normalize_notice(&head);
     let (hits, _) = cut_standard(&norm);
     let g = scan_gnu(&norm);
     !hits.is_empty() || !g.grants.is_empty() || g.unresolved || g.negated
