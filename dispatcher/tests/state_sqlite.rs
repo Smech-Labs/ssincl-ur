@@ -870,13 +870,13 @@ fn list_events_unknown_job_returns_empty() {
 
 fn make_job_in_state(store: &SqliteStateStore, job_id: &str, state: JobState) {
     let run = sample_run("R-SM");
-    // Idempotent: create once, ignore SQLite conflict on re-creation
-    // (tests are independent so this is the simplest pattern).
-    let _ = store.create_run(&run);
+    if store.get_run(&run.id).unwrap().is_none() {
+        store.create_run(&run).unwrap();
+    }
     let job = sample_job(job_id, "R-SM", "m4", JobState::Pending);
     store.create_job(&job).unwrap();
     if state != JobState::Pending {
-        let _ = store.update_job_state(&JobId::from(job_id), state).unwrap();
+        assert!(store.update_job_state(&JobId::from(job_id), state).unwrap());
     }
 }
 
