@@ -578,10 +578,7 @@ impl Config {
     /// initial config file. Uses pretty-printed output so an
     /// operator can edit it by hand.
     pub fn to_toml(&self) -> String {
-        // toml::to_string_pretty cannot fail for our shape (no
-        // raw byte fields, no map keys with non-string types).
-        // Unwrap is fine here.
-        toml::to_string_pretty(self).unwrap()
+        toml::to_string_pretty(self).expect("Config has only string keys and no float or byte fields")
     }
 
     /// Initial config text written by `designer init`. Same
