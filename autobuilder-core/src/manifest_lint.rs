@@ -410,6 +410,14 @@ pub fn compress_docs(
     merged_root: &Path,
 ) -> std::io::Result<Vec<String>> {
     let mut compressed = Vec::new();
+    let dirs: std::collections::BTreeSet<String> = subpackages
+        .values()
+        .flatten()
+        .filter_map(|fe| match fe {
+            FileEntry::Directory(d) => Some(d.path.clone()),
+            _ => None,
+        })
+        .collect();
     for files in subpackages.values_mut() {
         for fe in files.iter_mut() {
             match fe {
@@ -428,7 +436,7 @@ pub fn compress_docs(
                     r.build_id = None;
                     compressed.push(r.path.clone());
                 }
-                FileEntry::Symlink(s) if is_doc_page(&s.path) => {
+                FileEntry::Symlink(s) if is_doc_page(&s.path) && points_at_a_page(s, &dirs, merged_root) => {
                     let on_disk = merged_root.join(s.path.trim_start_matches('/'));
                     let new_target = with_gz(&s.target);
                     let gz_disk = merged_root.join(format!(
@@ -455,6 +463,34 @@ pub fn compress_docs(
 /// reach here (the caller matches only `Regular`/`Symlink`).
 fn is_doc_page(path: &str) -> bool {
     !path.ends_with(".gz") && DOC_PREFIXES.iter().any(|p| path.starts_with(p))
+}
+
+// Only a link into the doc tree that is not a directory names a page that gets (or has) a .gz.
+fn points_at_a_page(
+    s: &pkg_format::SymlinkEntry,
+    dirs: &std::collections::BTreeSet<String>,
+    merged_root: &Path,
+) -> bool {
+    let joined = if s.target.starts_with('/') {
+        s.target.clone()
+    } else {
+        let parent = s.path.rsplit_once('/').map_or("", |(p, _)| p);
+        format!("{parent}/{}", s.target)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for comp in joined.split('/') {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    let resolved = format!("/{}", parts.join("/"));
+    DOC_PREFIXES.iter().any(|p| resolved.starts_with(p))
+        && !dirs.contains(&resolved)
+        && !merged_root.join(&resolved[1..]).is_dir()
 }
 
 fn with_gz(target: &str) -> String {
@@ -940,6 +976,36 @@ mod tests {
         let tgt = std::fs::read_link(root.join("usr/share/man/man1/bar.1.gz")).unwrap();
         assert_eq!(tgt.to_str().unwrap(), "foo.1.gz");
         assert_eq!(target_of(&m, "/usr/share/man/man1/bar.1.gz"), "foo.1.gz");
+    }
+
+    #[test]
+    fn doc_symlinks_to_directories_or_outside_the_doc_tree_are_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_file(root, "usr/share/man/de/man1/x.1", b"x\n");
+        std::fs::create_dir_all(root.join("usr/share/man/man1")).unwrap();
+        std::fs::create_dir_all(root.join("usr/share/info")).unwrap();
+        std::os::unix::fs::symlink("de", root.join("usr/share/man/en")).unwrap();
+        std::os::unix::fs::symlink("../../../doc/foo/README", root.join("usr/share/man/man1/readme.1"))
+            .unwrap();
+        std::os::unix::fs::symlink("/usr/share/doc/foo/x.info", root.join("usr/share/info/x.info"))
+            .unwrap();
+        std::os::unix::fs::symlink("foo.1", root.join("usr/share/man/man1/bar.1")).unwrap();
+        let mut m = pkg(vec![
+            dir("/usr/share/man/de"),
+            link("/usr/share/man/en", "de"),
+            link("/usr/share/man/en2", "/usr/share/man/de"),
+            link("/usr/share/man/man1/readme.1", "../../../doc/foo/README"),
+            link("/usr/share/info/x.info", "/usr/share/doc/foo/x.info"),
+            link("/usr/share/man/man1/bar.1", "foo.1"),
+        ]);
+        let done = compress_docs(&mut m, root).unwrap();
+        assert_eq!(done, vec!["/usr/share/man/man1/bar.1.gz"]);
+        assert_eq!(target_of(&m, "/usr/share/man/en"), "de");
+        assert_eq!(target_of(&m, "/usr/share/man/en2"), "/usr/share/man/de");
+        assert_eq!(target_of(&m, "/usr/share/man/man1/readme.1"), "../../../doc/foo/README");
+        assert_eq!(target_of(&m, "/usr/share/info/x.info"), "/usr/share/doc/foo/x.info");
+        assert_eq!(std::fs::read_link(root.join("usr/share/man/en")).unwrap(), Path::new("de"));
     }
 
     #[test]
