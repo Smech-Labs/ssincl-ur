@@ -2845,6 +2845,16 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_method_string_is_an_invalid_request_not_an_unknown_method() {
+        let j = fresh();
+        for line in [r#"{"jsonrpc":"2.0","id":1,"method":""}"#, r#"{"jsonrpc":"2.0","id":1}"#] {
+            let v = parse_response(&handle_line(&Context::read_only(&j), line).unwrap());
+            assert_eq!(v["error"]["code"], INVALID_REQUEST, "{line}");
+            assert_eq!(v["id"], 1, "{line}");
+        }
+    }
+
+    #[test]
     fn malformed_json_yields_parse_error_envelope() {
         let j = fresh();
         let resp = handle_line(&Context::read_only(&j), "not json").unwrap();
