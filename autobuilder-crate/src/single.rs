@@ -1,8 +1,6 @@
 //! Single-crate build planning.
 //!
-//! [`crate::graph`] resolves a whole `Cargo.lock` at once -- the app-level
-//! view used to derive the crate-package set and their tokens. A *crate
-//! package build* is the other view: one crate compiled against its
+//! A *crate package build* is one crate compiled against its
 //! dependencies' already-built `.rlib`s, which are staged in the build
 //! sysroot by their own `rustlib` packages. This module turns "this crate's
 //! `Cargo.toml` + the dep artifacts present in the sysroot" into the token,
@@ -1653,10 +1651,7 @@ vcpkg = ["dep:vcpkg"]
     }
 
     #[test]
-    fn token_matches_the_graph_planner_for_the_same_inputs() {
-        // A single-crate plan and the whole-graph resolver must agree on a
-        // crate's token given identical inputs (same rustc, name, version,
-        // checksum, features, dep tokens) -- both call compute_token.
+    fn token_is_compute_token_of_the_same_inputs() {
         let m = parse_manifest(
             r#"
 [package]
