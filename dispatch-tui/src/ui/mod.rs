@@ -572,7 +572,7 @@ mod tests {
     /// gate the maintenance tab's whole reason to exist would go untested.
     pub(super) struct Fake {
         snap: RefCell<Snapshot>,
-        jobs: RefCell<Vec<InFlight>>,
+        pub jobs: RefCell<Vec<InFlight>>,
         honest_reload: bool,
         reloads: Cell<u32>,
         /// Every mutating call, as "verb name force".
@@ -1434,6 +1434,22 @@ mod maint_tab_tests {
         );
         m.key(Key::Char('y'), &api);
         assert!(m.rows.is_empty(), "{}", m.status_text());
+    }
+
+    #[test]
+    fn a_cancel_whose_runs_changed_since_the_plan_cancels_nothing() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        select(&mut m, "Buildroot-5.2");
+        m.key(Key::Char('c'), &api);
+        let mut late = api.jobs.borrow()[1].clone();
+        late.job_id = "job-3".into();
+        late.run_id = "run-3".into();
+        api.jobs.borrow_mut().push(late);
+        m.key(Key::Char('y'), &api);
+        assert!(m.status_text().contains("changed since the plan"), "{}", m.status_text());
+        assert!(api.calls.borrow().is_empty(), "{:?}", api.calls.borrow());
+        assert_eq!(api.jobs.borrow().len(), 3);
     }
 
     /// Cancelling the runs clears the gate honestly, so the same delete

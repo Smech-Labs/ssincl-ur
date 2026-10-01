@@ -164,6 +164,23 @@ impl Maint {
             return;
         };
         let force = self.armed;
+        if plan.action == Action::Cancel {
+            let planned = self.runs_of(&plan.repo);
+            if let Err(e) = self.reload_rows(api) {
+                self.armed = false;
+                self.status = Status::Bad(e.to_string());
+                return;
+            }
+            if self.runs_of(&plan.repo) != planned {
+                self.armed = false;
+                self.status = Status::Bad(format!(
+                    "the runs building into {} changed since the plan; nothing was \
+                     cancelled. Re-plan with c.",
+                    plan.repo
+                ));
+                return;
+            }
+        }
         let Some(live) = self.rows.iter().find(|s| s.name == plan.repo).cloned() else {
             self.status = Status::Bad(format!("{} is no longer in the list", plan.repo));
             return;
@@ -187,6 +204,16 @@ impl Maint {
             Err(Error::Refused { reason }) => Status::Bad(reason),
             Err(e) => Status::Bad(e.to_string()),
         };
+    }
+
+    fn runs_of(&self, repo: &str) -> Option<Vec<String>> {
+        let row = self.rows.iter().find(|s| s.name == repo)?;
+        let mut runs: Vec<String> = maint::distinct_runs(&row.in_flight)
+            .iter()
+            .map(|j| j.run_id.clone())
+            .collect();
+        runs.sort();
+        Some(runs)
     }
 
     pub fn keys(&self, cols: usize) -> String {
