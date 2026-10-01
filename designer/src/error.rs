@@ -34,6 +34,11 @@ pub enum Error {
     #[error("journal inconsistent: {0}")]
     JournalInconsistent(&'static str),
 
+    /// Migrated by a newer binary. Running on regardless would write
+    /// against tables this build does not know, so a rollback fails here.
+    #[error("{what} schema version {found} is newer than this binary supports ({supported}); refusing to open")]
+    SchemaTooNew { what: &'static str, found: i64, supported: i64 },
+
     #[error("rust-lock planner: {0}")]
     RustLock(String),
 

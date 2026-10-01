@@ -3004,6 +3004,9 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
         [],
         |row| row.get(0),
     )?;
+    if current > SCHEMA_VERSION {
+        return Err(Error::SchemaTooNew { what: "designer journal", found: current, supported: SCHEMA_VERSION });
+    }
     for (version, sql) in MIGRATIONS.iter().skip(1) {
         if *version <= current {
             continue;
@@ -3069,6 +3072,26 @@ mod tests {
 
     fn open() -> Journal {
         Journal::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn a_journal_from_a_newer_binary_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        drop(Journal::open_or_init(&path).unwrap());
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO schema_version (version, applied_at) VALUES (?1, '0')",
+                [SCHEMA_VERSION + 1],
+            )
+            .unwrap();
+        match Journal::open_or_init(&path) {
+            Err(Error::SchemaTooNew { what: "designer journal", found, supported }) => {
+                assert_eq!((found, supported), (SCHEMA_VERSION + 1, SCHEMA_VERSION));
+            }
+            other => panic!("expected SchemaTooNew, got {:?}", other.map(|_| ())),
+        }
     }
 
     #[test]
