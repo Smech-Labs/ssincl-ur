@@ -12,26 +12,6 @@ pub fn mint_viewer_token(seed_hex: &str, exp_secs: i64) -> Result<String, Error>
         .map_err(|e| Error::Server(format!("mint viewer token: {e}")))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const TEST_SEED_HEX: &str =
-        "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
-
-    #[test]
-    fn mints_a_v4_public_token() {
-        let token = mint_viewer_token(TEST_SEED_HEX, 3600).expect("mint");
-        assert!(token.starts_with("v4.public."), "got {token}");
-    }
-
-    #[test]
-    fn surfaces_seed_errors_as_server_error() {
-        let err = mint_viewer_token("zzzz", 3600).unwrap_err();
-        assert!(matches!(err, Error::Server(_)));
-    }
-}
-
 /// A viewer credential that stays valid for the life of the process.
 ///
 /// The token used to be minted once at startup and frozen into a
@@ -122,7 +102,7 @@ impl ViewerToken {
 }
 
 #[cfg(test)]
-mod renewal_tests {
+mod tests {
     use super::*;
 
     const SEED: &str = "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
@@ -154,5 +134,17 @@ mod renewal_tests {
         std::thread::sleep(std::time::Duration::from_millis(1_100));
         let second = t.bearer();
         assert_ne!(first, second, "expected a freshly minted token once due");
+    }
+
+    #[test]
+    fn mints_a_v4_public_token() {
+        let token = mint_viewer_token(SEED, 3600).expect("mint");
+        assert!(token.starts_with("v4.public."), "got {token}");
+    }
+
+    #[test]
+    fn surfaces_seed_errors_as_server_error() {
+        let err = mint_viewer_token("zzzz", 3600).unwrap_err();
+        assert!(matches!(err, Error::Server(_)));
     }
 }

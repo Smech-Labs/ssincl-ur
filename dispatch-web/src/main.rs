@@ -363,9 +363,6 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         }
     }
 
-    // Per-package tests: the dispatcher's orchestrator.db holds the check
-    // results; the designer journal (reused from local_designer above) holds
-    // curator verdicts. None until the dispatcher has run against this tree.
     // Package sets: /local/sets reads <data-dir>/recipes/<registry>/sets/*.toml
     // directly (only registries that declare a sets/ dir are loaded).
     let local_sets = LocalSets {
@@ -380,6 +377,8 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         images_root: Some(Arc::new(layout.images())),
     };
 
+    // Per-package tests: the dispatcher's orchestrator.db holds the check
+    // results; the designer journal holds curator verdicts.
     let local_tests = LocalTests {
         db_path: resolved.orchestrator_db_path.clone().map(Arc::new),
         journal_path: local_designer.journal_path.clone(),

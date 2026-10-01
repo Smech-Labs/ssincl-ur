@@ -28,6 +28,8 @@ pub const RECIPE_SCHEMA_JSON_CONTENT_TYPE: &str = "application/json; charset=utf
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// A write to the dispatcher API must go through a helper that
     /// attaches the operator's token.
     ///
@@ -250,8 +252,6 @@ mod tests {
             + start;
         &js[start..end]
     }
-
-    use super::*;
 
     /// The upstreams table sizes its columns by positional `nth-child`
     /// rules in style.css. Inserting a `th` in bundle.js without extending

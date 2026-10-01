@@ -137,7 +137,7 @@ fn prefix_match_text(query: &str) -> String {
 pub enum SearchError {
     /// The query tokenized to nothing (whitespace / punctuation only).
     EmptyQuery,
-    /// `kind=` was not one of the seven document kinds.
+    /// `kind=` was not one of the eight document kinds.
     BadKind(String),
     /// Open / query / stats failure against the index.
     Backend(String),

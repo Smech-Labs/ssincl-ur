@@ -108,14 +108,8 @@ pub enum TokenSource {
     None,
 }
 
-/// In-process viewer-token lifetime when dispatch-web mints its
-/// own from `auth.seed` / `auth-dev.seed.hex`. 24h covers an
-/// operator's working day so a fresh `dispatch-web serve` doesn't
-/// silently start returning 401s a few hours in. A real refresh
-/// loop (mint-on-demand per request, or background rotation) is
-/// the cleaner long-term fix but adds plumbing for a problem
-/// that doesn't really exist at this scale (single-operator dev
-/// workstation; the seed itself is dev-only).
+/// Lifetime of a viewer token minted in-process from the auth seed;
+/// `ViewerToken` re-mints at half life.
 const VIEWER_TOKEN_EXP_SECS: i64 = 24 * 3600;
 
 pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, Error> {
@@ -238,17 +232,10 @@ fn first_existing(paths: &[PathBuf]) -> Option<PathBuf> {
     paths.iter().find(|p| p.is_file()).cloned()
 }
 
-/// Default stage-repo `metadata/` dir for the legacy single-repo
-/// `/local/trust` and `/local/packages` pins. Prefers `Base` (the
-/// published distribution); otherwise the first repo (name-sorted)
-/// carrying published TUF metadata under `<repo_root>`. The
-/// `--stage-repo` flag overrides this. `None` when no repo has a
-/// `metadata/targets.json` yet.
-/// Base if it has published TUF metadata, else the first name-sorted repo
-/// under `repo_root` that has. Re-run per request rather than pinned at
-/// startup: a node provisioned before its first publish has no populated
-/// repo at all, and pinning `None` there left the trust view 404 until
-/// someone restarted the server.
+/// Default stage-repo `metadata/` dir for the `/local/trust` and
+/// `/local/packages` pins: `Base` if it has published TUF metadata, else
+/// the first name-sorted repo under `repo_root` that has. Resolved per
+/// request, so a node's first publish shows up without a restart.
 pub fn default_stage_metadata_dir(repo_root: &Path) -> Option<PathBuf> {
     let populated = |dir: &Path| -> Option<PathBuf> {
         let meta = dir.join("metadata");

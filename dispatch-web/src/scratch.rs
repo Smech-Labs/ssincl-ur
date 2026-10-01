@@ -200,10 +200,6 @@ fn finalise(
     }
 }
 
-/// Walk one job's directory recursively, treating any file named
-/// `pkg-meta` whose path matches `pkgs/<name>/<sub.../...>/<ver>/<rel>/<arch>/pkg-meta`
-/// as a scratch publish output. Anything else is counted in
-/// `skipped`.
 /// Per-closure on-disk footprint for the closures list: package count
 /// and summed compressed (`pkg-data` tar.zst) bytes under
 /// `<closures_root>/<closure>/store`. A closure with no published build
@@ -221,14 +217,9 @@ pub fn closure_footprint(closures_root: &Path, closure: &str) -> (i64, u64) {
     (pkgs.len() as i64, bytes)
 }
 
-/// Memoized `closure_footprint`, keyed by closure name.
-///
-/// The walk is the whole cost of `GET /local/designer`: the 2026-09-07
-/// profile measured 118 closures over 79k files, ~190k `getdents64`
-/// and 6.7s per request, re-paid on every SPA poll. There is no cheap
-/// validity key -- `closures.updated_at` does not move when a member
-/// publishes -- so entries expire on time instead. A live closure's
-/// columns can therefore trail a publish by up to the TTL.
+/// The footprint walk cost 6.7s per `GET /local/designer` (2026-09-07)
+/// and no journal column moves when a member publishes, so entries
+/// expire on time; a live closure can trail a publish by up to this.
 const FOOTPRINT_TTL: Duration = Duration::from_secs(60);
 
 /// Reaped closures leave their entry behind. The cap only exists so
@@ -335,6 +326,9 @@ pub fn closure_footprints(
     ready
 }
 
+/// Walk one job's directory recursively, treating any file named
+/// `pkg-meta` whose path matches `pkgs/<name>/<sub.../...>/<ver>/<rel>/<arch>/pkg-meta`
+/// as a scratch publish output. Anything else is counted in `skipped`.
 fn collect_pkg_metas(job_root: &Path, out: &mut Vec<ScratchPkg>, skipped: &mut u64) {
     for p in repo_layout::pkg_meta_paths(job_root).filter_map(Result::ok) {
         match read_pkg(job_root, &p) {
