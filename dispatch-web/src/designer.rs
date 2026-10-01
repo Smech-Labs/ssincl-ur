@@ -580,6 +580,14 @@ pub fn load_candidates(journal_path: &Path) -> Result<CandidateIndexView, String
     Ok(CandidateIndexView { candidates })
 }
 
+/// A recipe dir's version and release, both `None` when unreadable.
+fn recipe_vr(recipe_path: Option<&str>) -> (Option<String>, Option<u32>) {
+    match recipe_path.and_then(read_recipe_nvr) {
+        Some((v, r)) => (Some(v), Some(r)),
+        None => (None, None),
+    }
+}
+
 fn column_exists(conn: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
@@ -604,11 +612,7 @@ fn load_candidate_rows(conn: &Connection) -> rusqlite::Result<Vec<CandidateView>
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |row| {
         let recipe_path: Option<String> = row.get(5)?;
-        let (version, release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (version, release) = recipe_vr(recipe_path.as_deref());
         Ok(CandidateView {
             target_id: row.get(0)?,
             closure: row.get(1)?,
@@ -761,7 +765,7 @@ fn load_test_verdict_for_target(
     .optional()
 }
 
-fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+pub(crate) fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
         rusqlite::params![name],
@@ -852,12 +856,7 @@ fn load_license_scans_for_recipe(
     recipe_name: &str,
     recipe_path: Option<&str>,
 ) -> rusqlite::Result<Vec<LicenseScanView>> {
-    let table_exists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'license_scans'",
-        [],
-        |row| row.get(0),
-    )?;
-    if table_exists == 0 {
+    if !table_exists(conn, "license_scans")? {
         return Ok(Vec::new());
     }
     let current = recipe_path.and_then(current_source_sha_set);
@@ -1035,11 +1034,7 @@ fn load_target_row(
     let mut rows = stmt.query(rusqlite::params![target_id])?;
     if let Some(row) = rows.next()? {
         let recipe_path: Option<String> = row.get(5)?;
-        let (version, release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (version, release) = recipe_vr(recipe_path.as_deref());
         Ok(Some(TargetDetailRow {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -1088,11 +1083,7 @@ fn load_attempts_for_target(
     let rows = stmt.query_map(rusqlite::params![target_id], |row| {
         let target_name: Option<String> = row.get(11)?;
         let recipe_path: Option<String> = row.get(12)?;
-        let (target_version, target_release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
         let job_id_raw: Option<String> = row.get(4)?;
         let log_path: Option<String> = row.get(10)?;
         let job_id = job_id_raw.or_else(|| derive_job_id_from_log_path(log_path.as_deref()));
@@ -1149,11 +1140,7 @@ fn load_open_blocks_for_target(
         let target_name: Option<String> = row.get(7)?;
         let recipe_path: Option<String> = row.get(8)?;
         let closure_name: Option<String> = row.get(9)?;
-        let (target_version, target_release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
         Ok(BlockView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -1190,11 +1177,7 @@ fn load_pending_proposal_for_target(
     if let Some(row) = rows.next()? {
         let target_name: Option<String> = row.get(6)?;
         let recipe_path: Option<String> = row.get(7)?;
-        let (target_version, target_release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
         Ok(Some(ProposalView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -1233,11 +1216,7 @@ fn load_decided_proposals_for_target(
     let rows = stmt.query_map(rusqlite::params![target_id], |row| {
         let target_name: Option<String> = row.get(9)?;
         let recipe_path: Option<String> = row.get(10)?;
-        let (target_version, target_release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
         Ok(ProposalView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -1351,11 +1330,7 @@ fn load_targets_grouped(
     let rows = stmt.query_map([], |row| {
         let closure_id: String = row.get(0)?;
         let recipe_path: Option<String> = row.get(5)?;
-        let (version, release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (version, release) = recipe_vr(recipe_path.as_deref());
         let target = TargetView {
             id: row.get(1)?,
             name: row.get(2)?,
@@ -1407,11 +1382,7 @@ fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalVie
     let rows = stmt.query_map([], |row| {
         let target_name: Option<String> = row.get(6)?;
         let recipe_path: Option<String> = row.get(7)?;
-        let (target_version, target_release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
         Ok(ProposalView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -1452,11 +1423,7 @@ fn load_recent_proposal_decisions(
     let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
         let target_name: Option<String> = row.get(9)?;
         let recipe_path: Option<String> = row.get(10)?;
-        let (target_version, target_release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
         Ok(ProposalView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -1491,11 +1458,7 @@ fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
         let target_name: Option<String> = row.get(7)?;
         let recipe_path: Option<String> = row.get(8)?;
         let closure_name: Option<String> = row.get(9)?;
-        let (target_version, target_release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
         Ok(BlockView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -1526,11 +1489,7 @@ fn load_recent_attempts(conn: &Connection) -> rusqlite::Result<Vec<AttemptView>>
     let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
         let target_name: Option<String> = row.get(10)?;
         let recipe_path: Option<String> = row.get(11)?;
-        let (target_version, target_release) = recipe_path
-            .as_deref()
-            .and_then(read_recipe_nvr)
-            .map(|(v, r)| (Some(v), Some(r)))
-            .unwrap_or((None, None));
+        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
         Ok(AttemptView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -1733,6 +1692,30 @@ mod tests {
         // operator can reap it; the already-reaped one is gone.
         assert_eq!(names, vec!["active1", "dropped"]);
         assert!(v.closures.iter().all(|c| c.reaped_at.is_none()));
+    }
+
+    #[test]
+    fn recipe_vr_splits_or_blanks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("zlib");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            "[recipe]\nname = \"zlib\"\nversion = \"1.3.1\"\nrelease = 4\n",
+        )
+        .unwrap();
+        assert_eq!(recipe_vr(dir.to_str()), (Some("1.3.1".into()), Some(4)));
+        assert_eq!(recipe_vr(Some("/no/such/recipe")), (None, None));
+        assert_eq!(recipe_vr(None), (None, None));
+    }
+
+    #[test]
+    fn table_exists_sees_tables_only() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (a); CREATE VIEW v AS SELECT 1;").unwrap();
+        assert!(table_exists(&conn, "t").unwrap());
+        assert!(!table_exists(&conn, "v").unwrap());
+        assert!(!table_exists(&conn, "nope").unwrap());
     }
 
     #[test]

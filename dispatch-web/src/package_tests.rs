@@ -28,6 +28,8 @@ use std::sync::Arc;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
+use crate::designer::table_exists;
+
 /// Axum state: the orchestrator DB (check results) and, optionally, the
 /// designer journal (curator verdicts). `db_path` is `None` when dispatch-web
 /// was launched without a data-dir, or `orchestrator.db` is absent -- the
@@ -262,15 +264,6 @@ fn load_verdicts(journal_path: &Path) -> Result<HashMap<(String, String, u64), V
         map.insert((recipe, version, release), verdict);
     }
     Ok(map)
-}
-
-fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        rusqlite::params![name],
-        |row| row.get(0),
-    )?;
-    Ok(count > 0)
 }
 
 #[cfg(test)]
