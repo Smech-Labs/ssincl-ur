@@ -79,20 +79,22 @@ pub struct SyncReport {
     pub removed: usize,
 }
 
-/// A change-detection signature for a [`WatchEntry`]: its source kind
-/// (backend + addressing), api base, track, closure, and interval. Two
-/// entries with the same signature poll identically, so `sync` leaves an
+/// A change-detection signature over every [`WatchEntry`] field a poll
+/// or submit reads. Two entries with the same signature poll identically, so `sync` leaves an
 /// unchanged slot's backoff and next-due alone.
 fn entry_sig(e: &WatchEntry) -> String {
     format!(
-        "{:?}|{}|{}|{}|{}|{}|{}",
+        "{:?}|{}|{}|{}|{}|{:?}|{:?}|{}|{:?}|{}",
         e.config.source_kind,
         e.config.upstream_url,
         e.track.as_ref().map(|t| t.to_string()).unwrap_or_default(),
         e.closure,
         e.config.poll_interval.as_secs(),
-        e.pack.as_deref().unwrap_or_default(),
+        e.pack,
+        e.unpack,
         e.rust_root,
+        e.rust_member,
+        e.config.recipe_dir.display(),
     )
 }
 
@@ -2900,6 +2902,21 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let rep = s.sync(vec![only_bash], t1);
         assert_eq!(rep.removed, 1);
         assert!(!s.has("repo") && s.has("bash"));
+    }
+
+    #[test]
+    fn sync_picks_up_unpack_rust_member_and_recipe_dir_changes() {
+        let dir = tempdir().unwrap();
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(vec![entry(dir.path())], t0).unwrap();
+        let mut e = entry(dir.path());
+        e.unpack = Some("return v.raw".into());
+        assert_eq!(s.sync(vec![e.clone()], t0).updated, 1);
+        e.rust_member = Some("cli".into());
+        assert_eq!(s.sync(vec![e.clone()], t0).updated, 1);
+        e.config.recipe_dir = dir.path().join("elsewhere/repo");
+        assert_eq!(s.sync(vec![e.clone()], t0).updated, 1);
+        assert_eq!(s.sync(vec![e], t0), SyncReport::default());
     }
 
     #[test]
