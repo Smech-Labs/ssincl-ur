@@ -1878,9 +1878,10 @@ async fn serve_local_recipe_files(
         Ok(p) => p,
         Err(r) => return refusal_response("recipe-files", r),
     };
-    match load_recipe_bundle(&p) {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-files", &reason),
+    match tokio::task::spawn_blocking(move || load_recipe_bundle(&p)).await {
+        Ok(Ok(v)) => json_ok(&v),
+        Ok(Err(reason)) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-files", &reason),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "recipe-files", &e.to_string()),
     }
 }
 

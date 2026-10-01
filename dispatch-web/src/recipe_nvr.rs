@@ -167,6 +167,11 @@ fn checked_recipe_toml_path(recipe_dir: &Path) -> Result<PathBuf, String> {
 /// this is reported by size with no `text`.
 const MAX_RECIPE_FILE_BYTES: u64 = 256 * 1024;
 
+/// Walk limits, so a large tree beside recipe.toml cannot stall a worker.
+const MAX_RECIPE_FILES: usize = 512;
+const MAX_RECIPE_DEPTH: usize = 8;
+const MAX_RECIPE_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+
 /// One file inside a recipe / candidate directory, projected for
 /// the SPA's proposal inspector. `text` carries the content when
 /// the file is UTF-8 and within [`MAX_RECIPE_FILE_BYTES`];
@@ -191,6 +196,9 @@ pub struct RecipeFile {
 pub struct RecipeBundle {
     pub dir: String,
     pub files: Vec<RecipeFile>,
+    /// Set when a walk limit stopped the listing early.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// Read every regular file under `recipe_dir` (recursing into
@@ -207,8 +215,9 @@ pub fn load_recipe_bundle(recipe_dir: &Path) -> Result<RecipeBundle, String> {
             recipe_dir.display()
         ));
     }
-    let mut files = Vec::new();
-    collect_recipe_files(recipe_dir, recipe_dir, &mut files)?;
+    let mut walk = Walk::default();
+    collect_recipe_files(recipe_dir, recipe_dir, 0, &mut walk)?;
+    let Walk { mut files, truncated, .. } = walk;
     files.sort_by(|a, b| {
         recipe_file_rank(&a.name)
             .cmp(&recipe_file_rank(&b.name))
@@ -217,6 +226,7 @@ pub fn load_recipe_bundle(recipe_dir: &Path) -> Result<RecipeBundle, String> {
     Ok(RecipeBundle {
         dir: recipe_dir.display().to_string(),
         files,
+        truncated,
     })
 }
 
@@ -227,58 +237,105 @@ fn recipe_file_rank(name: &str) -> u8 {
     }
 }
 
+#[derive(Default)]
+struct Walk {
+    files: Vec<RecipeFile>,
+    inlined: u64,
+    truncated: bool,
+}
+
 fn collect_recipe_files(
     root: &Path,
     dir: &Path,
-    out: &mut Vec<RecipeFile>,
+    depth: usize,
+    walk: &mut Walk,
 ) -> Result<(), String> {
+    if depth > MAX_RECIPE_DEPTH {
+        walk.truncated = true;
+        return Ok(());
+    }
     let entries =
         std::fs::read_dir(dir).map_err(|e| format!("read dir {}: {e}", dir.display()))?;
     for entry in entries {
+        if walk.files.len() >= MAX_RECIPE_FILES {
+            walk.truncated = true;
+            return Ok(());
+        }
         let entry = entry.map_err(|e| format!("read entry under {}: {e}", dir.display()))?;
         let kind = entry
             .file_type()
             .map_err(|e| format!("stat {}: {e}", entry.path().display()))?;
         let path = entry.path();
         if kind.is_dir() {
-            collect_recipe_files(root, &path, out)?;
+            collect_recipe_files(root, &path, depth + 1, walk)?;
         } else if kind.is_file() {
-            out.push(read_recipe_file(root, &path)?);
+            let budget = MAX_RECIPE_TOTAL_BYTES.saturating_sub(walk.inlined);
+            let file = read_recipe_file(root, &path, budget.min(MAX_RECIPE_FILE_BYTES));
+            if let Some(t) = &file.text {
+                walk.inlined += t.len() as u64;
+            }
+            walk.files.push(file);
         }
         // Symlinks / specials are intentionally skipped.
     }
     Ok(())
 }
 
-fn read_recipe_file(root: &Path, path: &Path) -> Result<RecipeFile, String> {
+fn read_recipe_file(root: &Path, path: &Path, cap: u64) -> RecipeFile {
+    use std::io::Read;
     let name = path
         .strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/");
-    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let len = bytes.len() as u64;
-    if len > MAX_RECIPE_FILE_BYTES {
-        return Ok(RecipeFile {
+    let unreadable = |name: String, e: std::io::Error| RecipeFile {
+        name,
+        bytes: 0,
+        text: None,
+        note: Some(format!("unreadable: {e}")),
+    };
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => return unreadable(name, e),
+    };
+    let len = match f.metadata() {
+        Ok(m) => m.len(),
+        Err(e) => return unreadable(name, e),
+    };
+    if len > cap {
+        return RecipeFile {
             name,
             bytes: len,
             text: None,
             note: Some(format!("{len} bytes; too large to display inline")),
-        });
+        };
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    if let Err(e) = (&mut f).take(cap + 1).read_to_end(&mut bytes) {
+        return unreadable(name, e);
+    }
+    let len = bytes.len() as u64;
+    if len > cap {
+        return RecipeFile {
+            name,
+            bytes: len,
+            text: None,
+            note: Some(format!("{len} bytes; too large to display inline")),
+        };
     }
     match String::from_utf8(bytes) {
-        Ok(text) => Ok(RecipeFile {
+        Ok(text) => RecipeFile {
             name,
             bytes: len,
             text: Some(text),
             note: None,
-        }),
-        Err(_) => Ok(RecipeFile {
+        },
+        Err(_) => RecipeFile {
             name,
             bytes: len,
             text: None,
             note: Some(format!("binary file ({len} bytes)")),
-        }),
+        },
     }
 }
 
@@ -517,6 +574,102 @@ mod tests {
         assert_eq!(over.bytes, cap as u64 + 1);
         assert!(over.text.is_none(), "one byte over the cap must not inline");
         assert!(over.note.as_deref().unwrap().contains("too large"));
+    }
+
+    #[test]
+    fn a_sparse_huge_file_is_reported_by_size_unread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        write_recipe(&dir, "pkg", "1.0", 1);
+        let f = std::fs::File::create(dir.join("huge.img")).unwrap();
+        f.set_len(8 << 30).unwrap();
+
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        let huge = bundle.files.iter().find(|f| f.name == "huge.img").unwrap();
+        assert_eq!(huge.bytes, 8 << 30);
+        assert!(huge.text.is_none());
+        assert!(huge.note.as_deref().unwrap().contains("too large"));
+    }
+
+    #[test]
+    fn a_tree_past_the_file_cap_is_truncated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        write_recipe(&dir, "pkg", "1.0", 1);
+        for i in 0..MAX_RECIPE_FILES + 5 {
+            std::fs::write(dir.join(format!("f{i}")), "x").unwrap();
+        }
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        assert_eq!(bundle.files.len(), MAX_RECIPE_FILES);
+        assert!(bundle.truncated);
+        let json = serde_json::to_string(&bundle).unwrap();
+        assert!(json.contains("\"truncated\":true"), "{json}");
+    }
+
+    #[test]
+    fn a_tree_past_the_depth_cap_is_truncated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        write_recipe(&dir, "pkg", "1.0", 1);
+        let mut deep = dir.clone();
+        for i in 0..MAX_RECIPE_DEPTH + 2 {
+            deep = deep.join(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("leaf"), "x").unwrap();
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        assert!(bundle.truncated);
+        assert!(bundle.files.iter().all(|f| !f.name.ends_with("leaf")));
+    }
+
+    #[test]
+    fn a_small_tree_is_not_truncated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        write_recipe(&dir, "pkg", "1.0", 1);
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        assert!(!bundle.truncated);
+        let json = serde_json::to_string(&bundle).unwrap();
+        assert!(!json.contains("truncated"), "{json}");
+    }
+
+    #[test]
+    fn inline_text_stops_at_the_total_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        write_recipe(&dir, "pkg", "1.0", 1);
+        let n = (MAX_RECIPE_TOTAL_BYTES / MAX_RECIPE_FILE_BYTES) as usize + 2;
+        for i in 0..n {
+            std::fs::write(dir.join(format!("p{i}")), "a".repeat(MAX_RECIPE_FILE_BYTES as usize))
+                .unwrap();
+        }
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        let inlined: u64 = bundle
+            .files
+            .iter()
+            .filter_map(|f| f.text.as_ref())
+            .map(|t| t.len() as u64)
+            .sum();
+        assert!(inlined <= MAX_RECIPE_TOTAL_BYTES, "{inlined}");
+        assert!(bundle.files.iter().any(|f| f.text.is_none()));
+    }
+
+    #[test]
+    fn an_unreadable_file_is_noted_not_fatal() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        write_recipe(&dir, "pkg", "1.0", 1);
+        let locked = dir.join("locked");
+        std::fs::write(&locked, "x").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&locked).is_ok() {
+            return;
+        }
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        let f = bundle.files.iter().find(|f| f.name == "locked").unwrap();
+        assert!(f.note.as_deref().unwrap().starts_with("unreadable"), "{f:?}");
+        assert!(bundle.files.iter().any(|f| f.name == "recipe.toml"));
     }
 
     #[test]
