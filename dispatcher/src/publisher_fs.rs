@@ -50,9 +50,9 @@ pub struct FilesystemPublisher {
     /// reads the repo's identity from a signature-verified file instead of
     /// inferring it from a URL path. Absent for a repo in no stream.
     streams: BTreeMap<String, String>,
-    /// One global lock serialises every disk-touching method
-    /// across all repos. v0 acceptable; revisit when write
-    /// contention shows up in real traffic.
+    /// Serialises this instance's disk-touching methods only; workers are
+    /// separate processes, so repo-server's `.repo.lock` flock is the real
+    /// cross-process serialiser.
     write_lock: Mutex<()>,
 }
 
