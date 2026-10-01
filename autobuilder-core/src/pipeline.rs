@@ -737,15 +737,14 @@ pub fn run_with_progress(
 
     // CVE scan against the local OSV index, when a journal is configured.
     // Like the license cross-check this is informational at build time and
-    // records the hit (`NeedsReview`) in the journal; the dispatcher's
-    // `autobuilder_cve::promotion_gate()` is the hard block before a
-    // package enters a closure.
+    // records the hit (`NeedsReview`) in the journal; designer's promotion
+    // check calls `autobuilder_cve::promotion_gate()` for a version change.
     if let Some(cve_path) = &config.cve_journal_path {
         match cve_scan(cve_path, &identity) {
             Ok(Some(group)) => warnings.push(Warning::new(
                 "cve-needs-review",
                 format!(
-                    "{}-{} matches {} CVE(s) (max severity {}); promotion is blocked until reviewed via cve-mcp",
+                    "{}-{} matches {} CVE(s) (max severity {}); promoting a new version is blocked until reviewed via cve-mcp",
                     identity.name,
                     identity.version,
                     group.cve_ids.len(),
