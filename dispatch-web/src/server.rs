@@ -2681,6 +2681,84 @@ mod tests {
         assert_eq!(each_write(&up, &bearer(Role::Curator), "zlib").await, vec![StatusCode::NOT_FOUND; 4]);
     }
 
+    fn supply(repo_root: Option<Arc<PathBuf>>) -> State<LocalSupplyChain> {
+        State(LocalSupplyChain {
+            packages: lp_with_root(repo_root),
+            designer: LocalDesigner::default(),
+            paths: LocalPaths::default(),
+        })
+    }
+
+    fn repo_query(repo: Option<&str>) -> Query<PackagesQuery> {
+        Query(PackagesQuery { repo: repo.map(str::to_string), name: None })
+    }
+
+    #[tokio::test]
+    async fn supply_chain_without_a_data_dir_is_404() {
+        let r = serve_local_supply_chain(supply(None), repo_query(None)).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn supply_chain_for_a_missing_repo_is_404() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo_with_package(d.path(), "Base");
+        let r = serve_local_supply_chain(supply(arc(d.path())), repo_query(Some("Missing"))).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_json(r).await["error"], "supply-chain");
+    }
+
+    #[tokio::test]
+    async fn supply_chain_over_an_unreadable_root_is_422() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("not-a-dir");
+        std::fs::write(&file, "x").unwrap();
+        let r = serve_local_supply_chain(supply(arc(&file)), repo_query(None)).await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn supply_chain_over_a_populated_root_is_200() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo_with_package(d.path(), "Base");
+        let r = serve_local_supply_chain(supply(arc(d.path())), repo_query(Some("Base"))).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(body_json(r).await.is_object());
+    }
+
+    fn recipe_query(path: &str) -> Query<RecipeNvrQuery> {
+        Query(RecipeNvrQuery { path: path.to_string() })
+    }
+
+    #[tokio::test]
+    async fn recipe_routes_answer_bad_paths_with_json_errors() {
+        let roots = || State(RecipeRoots::default());
+        for (path, want) in [
+            ("relative/dir", StatusCode::UNPROCESSABLE_ENTITY),
+            ("/etc/../etc", StatusCode::UNPROCESSABLE_ENTITY),
+            ("/etc", StatusCode::FORBIDDEN),
+        ] {
+            let rs = [
+                ("recipe-toml", serve_local_recipe_toml(roots(), recipe_query(path)).await),
+                ("recipe-nvr", serve_local_recipe_nvr(roots(), recipe_query(path)).await),
+                ("recipe-files", serve_local_recipe_files(roots(), recipe_query(path)).await),
+            ];
+            for (kind, r) in rs {
+                assert_eq!(r.status(), want, "{kind} {path}");
+                assert_eq!(body_json(r).await["error"], kind);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reference_json_serves_the_doc_index() {
+        let r = serve_reference().await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let ct = r.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap().to_string();
+        assert!(ct.starts_with("application/json"), "{ct}");
+        assert!(body_json(r).await["docs"].is_array());
+    }
+
     #[tokio::test]
     async fn local_trust_404_names_the_configured_repo_root() {
         let d = tempfile::tempdir().unwrap();
