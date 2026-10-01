@@ -4126,6 +4126,46 @@ recipe_path = "/abs/rust-serde"
     }
 
     #[test]
+    fn finalize_mirrors_package_check_counts_into_build_metrics() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![]);
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let (cid, target) = runner.pick_next_target().unwrap().unwrap();
+        let (inflight, mut outcome) =
+            passing_inflight(&runner, &target, "/abs/path/to/m4-recipe", "01RUN0000000000000000000C");
+        outcome.version = "1.4.19".into();
+        outcome.release = 3;
+        outcome.check = Some(CheckCounts {
+            passed: 7,
+            failed: 1,
+            skipped: 2,
+            errored: 0,
+            xfailed: 4,
+            status: "failed".into(),
+            extra: [("timeouts".to_string(), 5i64)].into_iter().collect(),
+        });
+        runner.finalize_attempt(inflight, outcome).unwrap();
+        let rows = runner.journal.build_metrics_for_closure(&cid).unwrap();
+        assert_eq!(rows.len(), 1);
+        let m = &rows[0];
+        assert_eq!(
+            (m.recipe_name.as_str(), m.version.as_str(), m.release, m.arch.as_str()),
+            ("m4", "1.4.19", 3, "x86_64")
+        );
+        assert_eq!((m.passed, m.failed, m.skipped, m.errored, m.xfailed), (7, 1, 2, 0, 4));
+        assert_eq!(m.status, "failed");
+        let extra: Option<String> = runner
+            .journal
+            .conn()
+            .query_row("SELECT check_extra FROM build_metrics", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(extra.as_deref(), Some(r#"{"timeouts":5}"#));
+    }
+
+    #[test]
     fn failed_or_errored_build_of_an_abandoned_target_files_nothing() {
         let tmp = tempdir().unwrap();
         let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
