@@ -172,7 +172,6 @@ fn check_rust_name(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
         return;
     }
     let from_crates_io = sources(doc)
-        .iter()
         .filter_map(|s| str_field(s, "url"))
         .any(|u| u.contains("crates.io/crates/"));
     if from_crates_io {
@@ -185,11 +184,12 @@ fn check_rust_name(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     }
 }
 
-fn sources(doc: &toml::Value) -> Vec<&toml::Value> {
-    doc.get("source")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().collect())
-        .unwrap_or_default()
+fn sources(doc: &toml::Value) -> impl Iterator<Item = &toml::Value> {
+    doc.get("source").and_then(|v| v.as_array()).into_iter().flatten()
+}
+
+fn has_remote_source(doc: &toml::Value) -> bool {
+    sources(doc).any(|s| s.get("url").is_some())
 }
 
 fn str_field<'a>(tbl: &'a toml::Value, key: &str) -> Option<&'a str> {
@@ -265,7 +265,6 @@ fn check_version_drift(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     // Skip placeholder urls -- the `placeholder` check owns those, and
     // a "TODO" url would always (uselessly) trip drift too.
     let remote_urls: Vec<&str> = sources(doc)
-        .iter()
         .filter_map(|s| str_field(s, "url"))
         .filter(|u| !u.trim().eq_ignore_ascii_case("todo"))
         .collect();
@@ -326,8 +325,7 @@ fn check_upstream_key(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) 
             ));
         }
     }
-    let has_remote = sources(doc).iter().any(|s| s.get("url").is_some());
-    if !has_remote {
+    if !has_remote_source(doc) {
         out.push(Diagnostic::warn(
             "key-orphan",
             "upstream-key.asc is present but no [[source]] is remote (nothing to verify)"
@@ -340,8 +338,7 @@ fn check_upstream_key(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) 
 /// is in-tree -- an Ur Project-own packaging construct has no upstream
 /// project to point at (the L5/L8 in-tree-silence shape).
 fn check_homepage(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
-    let has_remote = sources(doc).iter().any(|s| s.get("url").is_some());
-    if !has_remote {
+    if !has_remote_source(doc) {
         return;
     }
     let homepage = doc
