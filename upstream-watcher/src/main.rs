@@ -684,110 +684,10 @@ impl BumpOpts {
 }
 
 fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
-    use upstream_watcher::generate::{self, GenKind};
-    let source_kind = match generate::infer(&opts.recipe_root, &opts.recipe).map_err(runtime)? {
-        GenKind::Github(repo) => SourceKind::GithubReleases { repo },
-        GenKind::CratesIo(crate_name) => SourceKind::CratesIo { crate_name },
-        GenKind::MetaCpan(distribution) => SourceKind::MetaCpan { distribution },
-        GenKind::Anitya { distro, package } => SourceKind::ReleaseMonitoringOrg {
-            distro: distro.unwrap_or_else(|| "Fedora".to_string()),
-            package,
-        },
-        GenKind::Index { .. } => {
-            return Err(Failure::Runtime(format!(
-                "recipe {:?} needs an explicit backend (directory-index); \
-                 on-demand bump only infers github / anitya / cratesio / metacpan",
-                opts.recipe
-            )));
-        }
-        GenKind::Skipped(why) => {
-            return Err(Failure::Runtime(format!("cannot bump {:?}: {why}", opts.recipe)));
-        }
-    };
-    let upstream_note = match &opts.note {
-        Some(n) => format!("{}\n{n}", source_kind.provenance()),
-        None => source_kind.provenance(),
-    };
-    let (backend, backend_param, backend_extra) = match &source_kind {
-        SourceKind::GithubReleases { repo } => ("github", repo.clone(), None),
-        SourceKind::ReleaseMonitoringOrg { distro, package } => {
-            ("anitya", package.clone(), Some(distro.clone()))
-        }
-        // Both are inferred above from the source url, so both are
-        // reachable here -- cratesio already was, and hit the unreachable!.
-        SourceKind::CratesIo { crate_name } => ("cratesio", crate_name.clone(), None),
-        SourceKind::MetaCpan { distribution } => ("metacpan", distribution.clone(), None),
-        _ => unreachable!("bump infers github / anitya / cratesio / metacpan only"),
-    };
-    let config = WatchConfig {
-        upstream_url: source_kind.default_api_base().to_string(),
-        source_kind,
-        recipe_dir: opts.recipe_root.join(&opts.recipe),
-        state_root: opts.state_root.clone(),
-        poll_interval: Duration::from_secs(0),
-    };
     // Advance the same DB state the service reads (the row may not exist
     // yet if cve-watcher bumps a recipe the backfill has not seen).
     let db = open_db(&opts.state_root)?;
-    db.insert_if_absent(&UpstreamRow::discovered(
-        opts.recipe.clone(),
-        config.recipe_dir.display().to_string(),
-        WatchState::Watched,
-        backend,
-        Some(backend_param),
-        backend_extra,
-        db.now_iso().map_err(runtime)?,
-    ))
-    .map_err(runtime)?;
-    // A bump must not silently cross a major series: openssl 3.x -> 4.x
-    // is a soname break that cascades a world rebuild, and a CVE fix
-    // (3.5.6 -> 3.6.2) lives within the current major. So unless the
-    // caller asks otherwise, pin the recipe's current major and let an
-    // off-major "latest" fall to OffTrack (surfaced, not submitted).
-    let track = match (&opts.track, opts.allow_major) {
-        (Some(t), _) => {
-            let parsed =
-                Track::parse(t).map_err(|e| Failure::Usage(format!("--track {t:?}: {e}")))?;
-            println!("track:    {parsed} (explicit)");
-            Some(parsed)
-        }
-        (None, true) => {
-            println!("track:    none (--allow-major: bumps to latest across majors)");
-            None
-        }
-        (None, false) => {
-            let current = bump::current_version(&config.recipe_dir).map_err(runtime)?;
-            match Track::pin_major(&current) {
-                Some(t) => {
-                    println!(
-                        "track:    pinned to major {t} (from current {current}); --allow-major to override"
-                    );
-                    Some(t)
-                }
-                None => {
-                    println!(
-                        "track:    none (current version {current:?} has no major to pin)"
-                    );
-                    None
-                }
-            }
-        }
-    };
-    let entry = WatchEntry {
-        name: opts.recipe.clone(),
-        closure: opts.closure.clone(),
-        upstream_note,
-        track,
-        pack: None,
-        unpack: None,
-        config,
-        origin: opts.origin.clone(),
-        cause: opts.cause.clone(),
-        // The on-demand bump (cve-watcher) targets a single recipe; rust-plan
-        // regeneration is the DB-service path only.
-        rust_root: false,
-        rust_member: None,
-    };
+    let entry = bump_entry(opts, &db)?;
     let mcp = McpHandoff::new(opts.designer_mcp.clone()).map_err(runtime)?;
     let store = DbStore::new(&db);
     let fetcher = UreqFetcher::new();
@@ -806,6 +706,104 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
     .map_err(runtime)?;
     report_outcome(outcome);
     Ok(())
+}
+
+/// The entry a bump runs with: the recipe's curated row when it has one,
+/// else the row inferred from its source url (recorded for the service).
+fn bump_entry(opts: &BumpOpts, db: &Db) -> Result<WatchEntry, Failure> {
+    let recipe_dir = opts.recipe_root.join(&opts.recipe);
+    // The curated row carries the mechanics the guess cannot: backend,
+    // pack/unpack, api_base, track. A `none` backend has none to offer.
+    let row = match db.get(&opts.recipe).map_err(runtime)?.filter(|r| r.backend != "none") {
+        Some(row) => row,
+        None => {
+            let inferred = inferred_row(opts, &recipe_dir, db)?;
+            db.insert_if_absent(&inferred).map_err(runtime)?;
+            inferred
+        }
+    };
+    let defaults = ServiceDefaults {
+        closure: opts.closure.clone(),
+        registry_closures: Default::default(),
+        poll_interval: Duration::from_secs(0),
+        work_root: opts.state_root.clone(),
+    };
+    let row = UpstreamRow { recipe_dir: recipe_dir.display().to_string(), ..row };
+    let mut entry = upstream_watcher::reconcile::watch_entry(&row, &defaults).map_err(runtime)?;
+    entry.closure = opts.closure.clone();
+    entry.origin = opts.origin.clone();
+    entry.cause = opts.cause.clone();
+    if let Some(n) = &opts.note {
+        entry.upstream_note = format!("{}\n{n}", entry.upstream_note);
+    }
+    // The on-demand bump (cve-watcher) targets a single recipe; rust-plan
+    // regeneration is the DB-service path only.
+    entry.rust_root = false;
+    entry.rust_member = None;
+    // A bump must not silently cross a major series: openssl 3.x -> 4.x
+    // is a soname break that cascades a world rebuild, and a CVE fix
+    // (3.5.6 -> 3.6.2) lives within the current major. An explicit --track
+    // wins, then the row's curated track, then a pin on the current major;
+    // an off-track target falls to OffTrack (surfaced, not submitted).
+    entry.track = match (&opts.track, entry.track.take(), opts.allow_major) {
+        (Some(t), _, _) => {
+            let parsed =
+                Track::parse(t).map_err(|e| Failure::Usage(format!("--track {t:?}: {e}")))?;
+            println!("track:    {parsed} (explicit)");
+            Some(parsed)
+        }
+        (None, Some(curated), _) => {
+            println!("track:    {curated} (curated row)");
+            Some(curated)
+        }
+        (None, None, true) => {
+            println!("track:    none (--allow-major: bumps to latest across majors)");
+            None
+        }
+        (None, None, false) => {
+            let current = bump::current_version(&recipe_dir).map_err(runtime)?;
+            match Track::pin_major(&current) {
+                Some(t) => {
+                    println!(
+                        "track:    pinned to major {t} (from current {current}); --allow-major to override"
+                    );
+                    Some(t)
+                }
+                None => {
+                    println!(
+                        "track:    none (current version {current:?} has no major to pin)"
+                    );
+                    None
+                }
+            }
+        }
+    };
+    Ok(entry)
+}
+
+/// The row a bump would watch with when no curated one exists, inferred
+/// from the recipe's source url like the backfill does.
+fn inferred_row(opts: &BumpOpts, recipe_dir: &std::path::Path, db: &Db) -> Result<UpstreamRow, Failure> {
+    use upstream_watcher::generate::{self, GenKind};
+    let (backend, param, extra) = match generate::infer(&opts.recipe_root, &opts.recipe).map_err(runtime)? {
+        GenKind::Github(repo) => ("github", repo, None),
+        GenKind::CratesIo(crate_name) => ("cratesio", crate_name, None),
+        GenKind::MetaCpan(distribution) => ("metacpan", distribution, None),
+        GenKind::Anitya { distro, package } => ("anitya", package, Some(distro.unwrap_or_else(|| "Fedora".to_string()))),
+        GenKind::Index { url, pattern } => ("index", url, pattern),
+        GenKind::Skipped(why) => {
+            return Err(Failure::Runtime(format!("cannot bump {:?}: {why}", opts.recipe)));
+        }
+    };
+    Ok(UpstreamRow::discovered(
+        opts.recipe.clone(),
+        recipe_dir.display().to_string(),
+        WatchState::Watched,
+        backend,
+        Some(param),
+        extra,
+        db.now_iso().map_err(runtime)?,
+    ))
 }
 
 fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
@@ -1601,5 +1599,69 @@ mod tests {
             Failure::Usage(m) => assert!(m.contains("mutually exclusive"), "{m}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    fn bump_opts(root: &std::path::Path, recipe: &str, url: &str, extra: &[&str]) -> BumpOpts {
+        let d = root.join(recipe);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("recipe.toml"),
+            format!("[recipe]\nname=\"{recipe}\"\nversion=\"3.46.0\"\nrelease=1\n\n[[source]]\nurl=\"{url}\"\nsha256=\"0\"\n"),
+        )
+        .unwrap();
+        let mut a: Vec<String> = [
+            "--recipe-root", root.to_str().unwrap(), "--recipe", recipe, "--closure", "c",
+            "--designer-mcp", "designer-mcp serve", "--state-root", root.to_str().unwrap(),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        a.extend(extra.iter().map(|s| s.to_string()));
+        BumpOpts::parse(&a).unwrap()
+    }
+
+    /// cve-watcher's `bump --to-version` must plan with what curation set,
+    /// not what the url guesses: sqlite's pack, its backend, its track.
+    #[test]
+    fn a_bump_uses_the_curated_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let opts = bump_opts(tmp.path(), "sqlite", "https://sqlite.org/2024/sqlite-autoconf-3460000.tar.gz", &[]);
+        let db = Db::open_in_memory().unwrap();
+        let mut row = UpstreamRow::discovered("sqlite", "/elsewhere/sqlite", WatchState::Watched, "anitya",
+            Some("sqlite".into()), Some("Fedora".into()), "t");
+        row.pack = Some("return string.format('%d%02d%02d00', v.major, v.minor, v.patch)".into());
+        row.unpack = Some("return v.major".into());
+        row.track = Some("return v.major == 3".into());
+        row.api_base = Some("https://mirror.example/api".into());
+        db.insert_if_absent(&row).unwrap();
+
+        let e = bump_entry(&opts, &db).unwrap();
+        assert!(matches!(e.config.source_kind, SourceKind::ReleaseMonitoringOrg { .. }));
+        assert_eq!(e.pack, row.pack);
+        assert_eq!(e.unpack, row.unpack);
+        assert_eq!(e.config.upstream_url, "https://mirror.example/api");
+        assert_eq!(e.track.as_ref().map(|t| t.to_string()), Some("return v.major == 3".into()));
+        assert_eq!(e.config.recipe_dir, tmp.path().join("sqlite"), "the caller's recipe root wins");
+        assert_eq!(e.closure, "c");
+
+        let explicit = bump_opts(tmp.path(), "sqlite", "https://sqlite.org/x.tar.gz", &["--track", "return true"]);
+        let e = bump_entry(&explicit, &db).unwrap();
+        assert_eq!(e.track.as_ref().map(|t| t.to_string()), Some("return true".into()));
+    }
+
+    #[test]
+    fn a_bump_with_no_row_infers_an_index_and_pins_the_major() {
+        let tmp = tempfile::tempdir().unwrap();
+        let opts = bump_opts(
+            tmp.path(),
+            "glib",
+            "https://download.gnome.org/sources/glib/3.46/glib-3.46.0.tar.xz",
+            &["--to-version", "3.46.1"],
+        );
+        let db = Db::open_in_memory().unwrap();
+        let e = bump_entry(&opts, &db).unwrap();
+        assert!(matches!(e.config.source_kind, SourceKind::FtpIndex { .. }), "{:?}", e.config.source_kind);
+        assert!(e.track.is_some(), "no curated track: the current major is pinned");
+        assert_eq!(db.get("glib").unwrap().unwrap().backend, "index", "the inferred row is recorded");
     }
 }
