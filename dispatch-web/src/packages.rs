@@ -79,6 +79,9 @@ impl LocalPackages {
         version: &str,
         release: u32,
     ) -> Option<PathBuf> {
+        if ![job_id, name, version].iter().all(|c| repo_layout::is_safe_path_component(c)) {
+            return None;
+        }
         let per_job = self.scratch_root.as_deref().map(|r| r.join(job_id));
         if let Some(ref dir) = per_job {
             if root_has_nvr(dir, name, version, release) {
@@ -894,6 +897,19 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             .join("pkg-meta");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, b"x").unwrap();
+    }
+
+    #[test]
+    fn scratch_contents_root_refuses_a_traversing_component() {
+        let lp = LocalPackages {
+            metadata_dir: None,
+            repo_root: None,
+            scratch_root: Some(Arc::new(PathBuf::from("/tmp/scratch"))),
+            closures_root: None,
+        };
+        for (j, n, v) in [("..", "a", "1"), ("a/b", "a", "1"), ("", "a", "1"), ("J", "..", "1"), ("J", "a", "x/y")] {
+            assert!(lp.scratch_contents_root(j, n, v, 1).is_none(), "{j:?} {n:?} {v:?}");
+        }
     }
 
     #[test]

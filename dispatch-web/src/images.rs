@@ -253,6 +253,11 @@ fn scan_manifests(dir: &Path, latest: Option<&str>) -> Vec<BuildView> {
 
 /// One build in full.
 pub fn load_build(root: &Path, composition: &str, build_id: &str) -> Result<BuildDetail, String> {
+    for c in [composition, build_id] {
+        if !repo_layout::is_safe_path_component(c) {
+            return Err(format!("{c:?} is not a single path component"));
+        }
+    }
     let dir = root.join(composition);
     let bdir = dir.join(BUILDS_DIR).join(build_id);
     let path = bdir.join(MANIFEST_FILE);
@@ -292,6 +297,15 @@ fn read_manifest(bdir: &Path) -> Option<Manifest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_build_refuses_a_traversing_component() {
+        let d = tempfile::tempdir().unwrap();
+        for (c, b) in [("..", "b"), ("a/b", "b"), ("", "b"), ("c", ".."), ("c", "x/y"), ("c", "")] {
+            let err = load_build(d.path(), c, b).unwrap_err();
+            assert!(err.contains("single path component"), "{c:?} {b:?}: {err}");
+        }
+    }
 
     /// A published build, written the way the store writes one.
     fn write_build(root: &Path, comp: &str, id: &str, finished: &str, signed: bool) {

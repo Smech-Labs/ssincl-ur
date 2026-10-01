@@ -112,6 +112,9 @@ pub fn load_view(scratch_root: &Path) -> Result<ScratchView, String> {
 /// (same wire shape), not an error -- the attempt may have been
 /// swept.
 pub fn load_view_for_job(scratch_root: &Path, job_id: &str) -> Result<ScratchView, String> {
+    if !repo_layout::is_safe_path_component(job_id) {
+        return Err(format!("job id {job_id:?} is not a single path component"));
+    }
     if !scratch_root.exists() {
         return Ok(finalise(scratch_root, BTreeMap::new(), 0));
     }
@@ -365,6 +368,14 @@ fn read_pkg(job_root: &Path, path: &Path) -> Option<ScratchPkg> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_view_for_job_refuses_a_traversing_job_id() {
+        let d = tempfile::tempdir().unwrap();
+        for j in ["..", "a/b", ""] {
+            assert!(load_view_for_job(d.path(), j).is_err(), "{j:?}");
+        }
+    }
 
     fn write(p: &Path, body: &[u8]) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
