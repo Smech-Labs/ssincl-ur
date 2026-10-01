@@ -255,6 +255,14 @@ impl Db {
         Ok(Self { conn })
     }
 
+    /// Run `f` in one transaction: committed on Ok, rolled back on Err.
+    pub fn transaction<T>(&self, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = f()?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     /// An ISO-8601 `now` stamp from SQLite's own clock (for `added_at`),
     /// so the crate needs no date dependency.
     pub fn now_iso(&self) -> Result<String, Error> {

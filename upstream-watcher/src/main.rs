@@ -936,6 +936,19 @@ fn many_flag(rest: &[String], name: &str) -> Vec<String> {
     out
 }
 
+/// A typo'd flag (`--tracc`) must fail, not silently drop its value.
+fn reject_unknown_flags(rest: &[String], valued: &[&str], boolean: &[&str]) -> Result<(), Failure> {
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        if valued.contains(&a.as_str()) {
+            it.next();
+        } else if a.starts_with('-') && !boolean.contains(&a.as_str()) {
+            return Err(Failure::Usage(format!("unknown flag {a:?}")));
+        }
+    }
+    Ok(())
+}
+
 fn one_flag(rest: &[String], name: &str) -> Result<Option<String>, Failure> {
     let mut it = rest.iter();
     let mut found = None;
@@ -953,6 +966,7 @@ fn one_flag(rest: &[String], name: &str) -> Result<Option<String>, Failure> {
 
 fn reconcile_cmd(args: &[String]) -> Result<(), Failure> {
     let (state_root, rest) = state_root_flag(args)?;
+    reject_unknown_flags(&rest, &["--recipe-root", "--dispatch-config"], &["--reinfer"])?;
     let mut recipe_roots: Vec<PathBuf> = many_flag(&rest, "--recipe-root").into_iter().map(PathBuf::from).collect();
     if recipe_roots.is_empty() {
         return Err(Failure::Usage(
@@ -1092,6 +1106,7 @@ fn success_age(now: u64, last_success: Option<u64>) -> String {
 
 fn list_cmd(args: &[String]) -> Result<(), Failure> {
     let (state_root, rest) = state_root_flag(args)?;
+    reject_unknown_flags(&rest, &["--state"], &["--stale"])?;
     let only = one_flag(&rest, "--state")?;
     // --stale [DAYS]: the curation triage view -- watched rows with no
     // successful check inside the window, worst first. A bare --stale
@@ -1171,6 +1186,7 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
 /// polls fine still fails.
 fn check_cmd(args: &[String]) -> Result<(), Failure> {
     let (state_root, rest) = state_root_flag(args)?;
+    reject_unknown_flags(&rest, &["--recipe"], &[])?;
     let name = one_flag(&rest, "--recipe")?
         .ok_or_else(|| Failure::Usage("check requires --recipe NAME".into()))?;
     let db = open_db(&state_root)?;
@@ -1280,6 +1296,7 @@ fn check_cmd(args: &[String]) -> Result<(), Failure> {
 
 fn disable_cmd(args: &[String]) -> Result<(), Failure> {
     let (state_root, rest) = state_root_flag(args)?;
+    reject_unknown_flags(&rest, &["--recipe", "--reason"], &[])?;
     let name = one_flag(&rest, "--recipe")?
         .ok_or_else(|| Failure::Usage("disable requires --recipe NAME".into()))?;
     let reason = one_flag(&rest, "--reason")?
@@ -1295,6 +1312,14 @@ fn disable_cmd(args: &[String]) -> Result<(), Failure> {
 
 fn assign_cmd(args: &[String]) -> Result<(), Failure> {
     let (state_root, rest) = state_root_flag(args)?;
+    reject_unknown_flags(
+        &rest,
+        &[
+            "--recipe", "--track", "--github", "--anitya", "--index", "--distro", "--pattern",
+            "--pack", "--unpack", "--rust-member",
+        ],
+        &[],
+    )?;
     let name = one_flag(&rest, "--recipe")?
         .ok_or_else(|| Failure::Usage("assign requires --recipe NAME".into()))?;
     let track = one_flag(&rest, "--track")?;
@@ -1328,9 +1353,21 @@ fn assign_cmd(args: &[String]) -> Result<(), Failure> {
     // release's root manifest is a virtual workspace, or when the member
     // directory does not follow from the recipe name.
     let rust_member = one_flag(&rest, "--rust-member")?;
+    if let Some(t) = &track {
+        upstream_watcher::Track::parse(t).map_err(|e| Failure::Usage(format!("--track {t:?}: {e}")))?;
+    }
+    if let (Some(p), "index") = (&extra, backend) {
+        upstream_watcher::validate_index_pattern(p, &param)
+            .map_err(|e| Failure::Usage(format!("--pattern: {e}")))?;
+    }
     let db = open_db(&state_root)?;
-    if db.get(&name).map_err(runtime)?.is_none() {
+    let Some(existing) = db.get(&name).map_err(runtime)? else {
         return Err(Failure::Runtime(format!("no upstream named {name:?}")));
+    };
+    if track.is_none() {
+        if let Some(old) = &existing.track {
+            eprintln!("upstream-watcher: {name}: no --track given; clearing the existing track {old:?}");
+        }
     }
     db.set_backend(&name, backend, Some(&param), extra.as_deref(), track.as_deref())
         .map_err(runtime)?;
@@ -1419,6 +1456,32 @@ mod tests {
         ]));
         assert!(matches!(r, Err(Failure::Usage(m)) if m.contains("watch_upstream")));
         assert!(!state.join("upstreams.db").exists());
+    }
+
+    #[test]
+    fn a_typod_flag_is_a_usage_error_before_any_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let s = state.to_str().unwrap();
+        for a in [
+            args(&["--recipe", "x", "--github", "o/r", "--tracc", "return true", "--state-root", s]),
+            args(&["--recipe", "x", "--github", "o/r", "--track", "return v.major ==", "--state-root", s]),
+            args(&["--recipe", "x", "--index", "https://h/", "--pattern", "x-[0-9]+", "--state-root", s]),
+        ] {
+            assert!(matches!(assign_cmd(&a), Err(Failure::Usage(_))), "{a:?}");
+        }
+        assert!(matches!(
+            disable_cmd(&args(&["--recipe", "x", "--reasn", "r", "--state-root", s])),
+            Err(Failure::Usage(_))
+        ));
+        assert!(!state.join("upstreams.db").exists());
+    }
+
+    #[test]
+    fn known_flags_and_flag_like_values_pass_the_unknown_check() {
+        let rest = args(&["--reason", "-wip", "--stale", "7"]);
+        assert!(reject_unknown_flags(&rest, &["--reason"], &["--stale"]).is_ok());
+        assert!(reject_unknown_flags(&args(&["--bogus"]), &[], &[]).is_err());
     }
 
     fn bump_args(extra: &[&str]) -> Vec<String> {

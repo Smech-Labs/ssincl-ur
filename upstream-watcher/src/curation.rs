@@ -119,6 +119,27 @@ pub fn import_curation(db: &Db, text: &str, path: &Path) -> Result<ImportReport,
         path: path.to_path_buf(),
         source,
     })?;
+    for (name, e) in &catalog {
+        let bad = |field: &str, m: String| Error::WatchFile {
+            path: path.to_path_buf(),
+            message: format!("{name} {field}: {m}"),
+        };
+        for (field, src) in [("pack", &e.pack), ("unpack", &e.unpack)] {
+            if let Some(s) = src {
+                crate::lua::validate(s).map_err(|m| bad(field, m))?;
+            }
+        }
+        if let Some(t) = &e.track {
+            crate::track::Track::parse(t).map_err(|m| bad("track", m))?;
+        }
+        if let (Some(url), Some(p)) = (&e.index, &e.pattern) {
+            crate::index::compile(p, url).map_err(|m| bad("pattern", m.to_string()))?;
+        }
+    }
+    db.transaction(|| apply_catalog(db, catalog))
+}
+
+fn apply_catalog(db: &Db, catalog: Catalog) -> Result<ImportReport, Error> {
     let mut report = ImportReport::default();
     for (name, e) in catalog {
         if db.get(&name)?.is_none() {
@@ -136,17 +157,6 @@ pub fn import_curation(db: &Db, text: &str, path: &Path) -> Result<ImportReport,
             db.set_track(&name, t)?;
         }
         if e.pack.is_some() || e.unpack.is_some() {
-            let check = |field: &str, src: &Option<String>| -> Result<(), Error> {
-                if let Some(s) = src {
-                    crate::lua::validate(s).map_err(|m| Error::WatchFile {
-                        path: path.to_path_buf(),
-                        message: format!("{name} {field}: {m}"),
-                    })?;
-                }
-                Ok(())
-            };
-            check("pack", &e.pack)?;
-            check("unpack", &e.unpack)?;
             db.set_transforms(&name, e.pack.as_deref(), e.unpack.as_deref())?;
         }
         if let Some(m) = &e.rust_member {
@@ -301,5 +311,30 @@ mod tests {
         let catalog = "[sqlite]\nanitya = \"sqlite\"\npack = \"return v.major ==\"\n";
         let err = import_curation(&db, catalog, Path::new("c.toml")).unwrap_err();
         assert!(format!("{err}").contains("pack"), "{err}");
+    }
+
+    #[test]
+    fn import_with_one_bad_entry_applies_nothing() {
+        let db = Db::open_in_memory().unwrap();
+        watched(&db, "aaa");
+        watched(&db, "zzz");
+        let before = db.get("aaa").unwrap().unwrap();
+        let catalog = "[aaa]\ngithub = \"o/aaa\"\n\n[zzz]\nanitya = \"zzz\"\ntrack = \"return v.major ==\"\n";
+        let err = import_curation(&db, catalog, Path::new("c.toml")).unwrap_err();
+        assert!(format!("{err}").contains("zzz track"), "{err}");
+        assert_eq!(db.get("aaa").unwrap().unwrap(), before);
+    }
+
+    #[test]
+    fn a_failing_apply_rolls_back_earlier_entries() {
+        let db = Db::open_in_memory().unwrap();
+        watched(&db, "aaa");
+        let before = db.get("aaa").unwrap().unwrap();
+        let r: Result<(), Error> = db.transaction(|| {
+            db.set_backend("aaa", "github", Some("o/aaa"), None, None)?;
+            Err(Error::NoWatches)
+        });
+        assert!(r.is_err());
+        assert_eq!(db.get("aaa").unwrap().unwrap(), before);
     }
 }

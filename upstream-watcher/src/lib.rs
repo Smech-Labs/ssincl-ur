@@ -56,6 +56,10 @@ pub use track::Track;
 /// assign time rather than on the next poll.
 pub use lua::validate as validate_lua;
 pub use version::NewVersion;
+/// Compile-check an index `pattern` (regex with one version capture).
+pub fn validate_index_pattern(pattern: &str, index_url: &str) -> Result<(), Error> {
+    index::compile(pattern, index_url).map(|_| ())
+}
 pub use branch::BranchEvidence;
 pub use watch::{
     Outcome, Report, Scheduler, assess_bump, bump_to_version, bump_to_version_store, observe,
