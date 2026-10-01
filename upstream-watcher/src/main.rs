@@ -59,8 +59,8 @@ without applying it. submit performs the bump for real: fetch + hash
 the new artifact, stage a bumped working copy under the state root,
 submit it to the designer via designer-mcp (e.g. --designer-mcp
 'designer-mcp serve /data/designer'), and advance last_seen. State
-lives in --state-root (default: $XDG_STATE_HOME/upstream-watcher or
-~/.local/state/upstream-watcher), keyed by the --tree directory's
+lives in --state-root (default: the deployment's live
+/var/lib/dispatcher/state/upstream-watcher), keyed by the --tree directory's
 name; never inside the tree. watch is the service: --dispatch-config
 PATH is the primary driver -- it discovers the watched registries from
 the dispatcher topology (each release-mode registry's local_path is a
@@ -892,7 +892,7 @@ fn open_db(state_root: &std::path::Path) -> Result<Db, Failure> {
     Db::open_or_init(&state_root.join("upstreams.db")).map_err(runtime)
 }
 
-/// Resolve `--state-root DIR` (or the XDG default) plus any other flags
+/// Resolve `--state-root DIR` (or the deployment default) plus any other flags
 /// the caller pulls from `extra`. Returns the leftover flags untouched.
 ///
 /// A pass-through flag consumes a following token only when that token is
@@ -1482,6 +1482,12 @@ mod tests {
         let rest = args(&["--reason", "-wip", "--stale", "7"]);
         assert!(reject_unknown_flags(&rest, &["--reason"], &["--stale"]).is_ok());
         assert!(reject_unknown_flags(&args(&["--bogus"]), &[], &[]).is_err());
+    }
+
+    #[test]
+    fn usage_names_the_deployment_state_root_not_xdg() {
+        assert!(!USAGE.contains("XDG"));
+        assert!(default_state_root().ends_with("upstream-watcher"));
     }
 
     fn bump_args(extra: &[&str]) -> Vec<String> {
