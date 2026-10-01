@@ -2953,6 +2953,12 @@ Foundation, either version 3 of the License, or (at your option) any later versi
         assert_eq!(r.status, 200, "{:?}", r.body);
         let d = as_role(&st, "GET", "/license/v1/translations", Role::Viewer, &json!({}));
         assert_eq!(d.body["count"], 0, "{:?}", d.body);
+
+        // A deprecated GNU target is stored in its current form.
+        let plus = json!({ "from_string": "GPLv2+", "to_string": "GPL-2.0+" });
+        let r = as_role(&st, "POST", "/license/v1/translations", Role::Curator, &plus);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["to_string"], "GPL-2.0-or-later", "{:?}", r.body);
     }
 
     #[test]

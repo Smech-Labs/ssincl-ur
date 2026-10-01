@@ -280,7 +280,7 @@ pub(crate) fn translation_add_as(
     decided_by: &str,
 ) -> Result<Value, Error> {
     let from_string = required(args, "from_string")?;
-    let to_string = required(args, "to_string")?;
+    let to_string = crate::journal::modern_gnu_ids(&required(args, "to_string")?);
     // Validate `to_string` as SPDX. We don't validate
     // `from_string` -- the whole point is that loose strings
     // get mapped onto SPDX, so the from-side IS the loose

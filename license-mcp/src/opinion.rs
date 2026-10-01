@@ -159,8 +159,10 @@ pub fn system_prompt() -> String {
 /// Why license-api would refuse `spdx`, in one line naming the bad
 /// term, or None when it parses.
 pub fn spdx_refusal(spdx: &str) -> Option<String> {
-    let e = spdx::Expression::parse_mode(spdx, crate::manifest::DECLARED).err()?;
-    let term = spdx.get(e.span.clone()).unwrap_or(spdx);
+    // license-api stores the modern GNU ids, so `GPL-2.0+` is not a refusal.
+    let modern = crate::journal::modern_gnu_ids(spdx);
+    let e = spdx::Expression::parse_mode(&modern, crate::manifest::DECLARED).err()?;
+    let term = modern.get(e.span.clone()).unwrap_or(&modern);
     Some(format!("`{term}` in `{spdx}`: {}", e.reason))
 }
 
@@ -540,6 +542,7 @@ mod tests {
     #[test]
     fn a_made_up_id_is_refused_with_its_term_and_retried() {
         assert_eq!(spdx_refusal("GPL-2.0-or-later WITH UBDL-exception"), None);
+        assert_eq!(spdx_refusal("GPL-2.0+ OR LGPL-2.1"), None, "license-api stores these modernized");
         let r = spdx_refusal("GPL-2.0-or-later OR UBDL-1.0").unwrap();
         assert!(r.starts_with("`UBDL-1.0` in `GPL-2.0-or-later OR UBDL-1.0`: "), "{r}");
         assert!(spdx_refusal("UBDL-exception").is_some(), "a bare exception is not a license");

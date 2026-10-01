@@ -819,6 +819,7 @@ impl Journal {
         let translated = self
             .lookup_translation(raw_spdx)?
             .unwrap_or_else(|| raw_spdx.trim().to_string());
+        let translated = modern_gnu_ids(&translated);
         // Term by term, before parsing: LAX would already have
         // rewritten a vague GPL into GPL-2.0-only.
         for term in std::iter::once(translated.as_str()).chain(license_terms(&translated)) {
@@ -1409,6 +1410,39 @@ fn license_terms(expr: &str) -> impl Iterator<Item = &str> {
 
 /// `expr` with `and`/`or`/`with` spelled upper case, the form every
 /// other stored expression uses.
+/// Rewrite the deprecated GNU ids to their current form, so a stored value
+/// never carries one: `GPL-2.0+` -> `GPL-2.0-or-later`, bare `GPL-2.0` ->
+/// `GPL-2.0-only`; likewise LGPL, AGPL and GFDL.
+pub(crate) fn modern_gnu_ids(expr: &str) -> String {
+    expr.split_whitespace()
+        .map(|w| {
+            let core = w.trim_start_matches('(').trim_end_matches(')');
+            let open = &w[..w.len() - w.trim_start_matches('(').len()];
+            let close = &w[w.trim_end_matches(')').len()..];
+            match modern_gnu_id(core) {
+                Some(id) => format!("{open}{id}{close}"),
+                None => w.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn modern_gnu_id(id: &str) -> Option<String> {
+    let (base, later) = match id.strip_suffix('+') {
+        Some(b) => (b, true),
+        None => (id, false),
+    };
+    let (family, version) = base.split_once('-')?;
+    let family = ["GPL", "LGPL", "AGPL", "GFDL"].into_iter().find(|f| f.eq_ignore_ascii_case(family))?;
+    let mut digits = version.split('.');
+    let well_formed = matches!(
+        (digits.next(), digits.next(), digits.next()),
+        (Some(a), Some(b), None) if [a, b].iter().all(|d| d.len() == 1 && d.bytes().all(|c| c.is_ascii_digit()))
+    );
+    well_formed.then(|| format!("{family}-{version}-{}", if later { "or-later" } else { "only" }))
+}
+
 fn upper_case_operators(expr: &str) -> String {
     expr.split_whitespace()
         .map(|w| {
@@ -2135,8 +2169,15 @@ See the accompanying LICENSE file for the full text.
         }
         assert_eq!(j.canonical_spdx("MIT OR Apache-2.0").unwrap(), "MIT OR Apache-2.0");
         assert_eq!(j.canonical_spdx(" MIT or Apache-2.0 ").unwrap(), "MIT OR Apache-2.0");
-        assert!(j.canonical_spdx("GPL-2.0+").unwrap_err().to_string().contains("invalid SPDX"));
-        assert_eq!(j.canonical_spdx("GPL-2.0").unwrap(), "GPL-2.0");
+        assert_eq!(j.canonical_spdx("GPL-2.0+").unwrap(), "GPL-2.0-or-later");
+        assert_eq!(j.canonical_spdx("GPL-2.0").unwrap(), "GPL-2.0-only");
+        assert_eq!(
+            j.canonical_spdx("(LGPL-2.1+ or gfdl-1.3) and MIT").unwrap(),
+            "(LGPL-2.1-or-later OR GFDL-1.3-only) AND MIT"
+        );
+        assert_eq!(j.canonical_spdx("AGPL-3.0+").unwrap(), "AGPL-3.0-or-later");
+        assert_eq!(j.canonical_spdx("GPL-2.0-only WITH Classpath-exception-2.0").unwrap(),
+            "GPL-2.0-only WITH Classpath-exception-2.0");
         assert_eq!(j.canonical_spdx("GPL-2.0-or-later").unwrap(), "GPL-2.0-or-later");
         assert!(j.canonical_spdx("Apache 2").unwrap_err().to_string().contains("invalid SPDX"));
 
