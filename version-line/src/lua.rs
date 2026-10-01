@@ -73,11 +73,10 @@ pub fn eval_predicate(src: &str, raw: &str) -> Result<bool, String> {
 /// parsed from `input`. Used for version pack (dotted -> packed) and unpack
 /// (packed -> dotted).
 pub fn eval_transform(src: &str, input: &str) -> Result<String, String> {
-    eval(src, input, "tostring(__f())", "transform", |ctx| {
-        ctx.arg_string(1)
-            .map(|b| String::from_utf8_lossy(b).into_owned())
-            .unwrap_or_default()
-    })
+    eval(src, input, "__f()", "transform", |ctx| {
+        ctx.arg_string(1).map(|b| String::from_utf8_lossy(b).into_owned())
+    })?
+    .ok_or_else(|| format!("transform must return a string or number for {input:?}: {src:?}"))
 }
 
 /// Evaluate `src` as a line projection over the version parsed from `raw`,
@@ -278,9 +277,12 @@ mod tests {
     }
 
     #[test]
-    fn transform_with_no_value_errs_but_an_explicit_nil_is_the_string_nil() {
-        assert_eq!(eval_transform("return", "1").unwrap_err(), "snippet raised an error");
-        assert_eq!(eval_transform("return nil", "1").unwrap(), "nil");
+    fn transform_must_return_a_string_or_number() {
+        for src in ["return", "return nil", "return true", "return {}"] {
+            let e = eval_transform(src, "1").unwrap_err();
+            assert!(e.contains("must return a string or number"), "{src}: {e}");
+        }
+        assert_eq!(eval_transform("return v.major * 100", "3").unwrap(), "300");
     }
 
     #[test]
