@@ -1688,33 +1688,39 @@ impl StateStore for SqliteStateStore {
             "SELECT name, git_url, local_path, default_mode, closure \
              FROM topology_registries ORDER BY ord",
         )?;
-        let registries: Vec<RegistryConfig> = rstmt
+        let registries: Vec<(RegistryConfig, String)> = rstmt
             .query_map([], |row| {
-                Ok(RegistryConfig {
-                    name: row.get(0)?,
-                    git_url: row.get(1)?,
-                    local_path: std::path::PathBuf::from(row.get::<_, String>(2)?),
-                    default_mode: parse_build_mode(&row.get::<_, String>(3)?)
-                        .unwrap_or(BuildMode::Release),
-                    closure: row.get(4)?,
-                })
+                Ok((
+                    RegistryConfig {
+                        name: row.get(0)?,
+                        git_url: row.get(1)?,
+                        local_path: std::path::PathBuf::from(row.get::<_, String>(2)?),
+                        default_mode: BuildMode::Release,
+                        closure: row.get(4)?,
+                    },
+                    row.get::<_, String>(3)?,
+                ))
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let registries = registries
+            .into_iter()
+            .map(|(r, mode)| Ok(RegistryConfig { default_mode: parse_build_mode(&mode)?, ..r }))
+            .collect::<Result<Vec<_>, Error>>()?;
         let mut sstmt = conn.prepare(
             "SELECT name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
              realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, scratch_floor, watch_malware, \
              stream, payloads \
              FROM topology_repos ORDER BY ord",
         )?;
-        let stage_repos: Vec<StageRepoConfig> = sstmt
+        let stage_repos: Vec<(StageRepoConfig, String, String)> = sstmt
             .query_map([], |row| {
-                Ok(StageRepoConfig {
+                let repo = StageRepoConfig {
                     name: row.get(0)?,
                     root: std::path::PathBuf::from(row.get::<_, String>(1)?),
                     url: row.get(2)?,
                     trust_root_path: std::path::PathBuf::from(row.get::<_, String>(3)?),
                     retention_days: row.get::<_, i64>(4)? as u32,
-                    kind: parse_stage_repo_kind(&row.get::<_, String>(5)?),
+                    kind: crate::config::StageRepoKind::Native,
                     signing_key_seed_hex: row.get(6)?,
                     realizes: row.get(7)?,
                     primary: row.get::<_, i64>(8)? != 0,
@@ -1725,10 +1731,21 @@ impl StateStore for SqliteStateStore {
                     scratch_floor: row.get::<_, i64>(13)? != 0,
                     watch_malware: row.get::<_, i64>(14)? != 0,
                     stream: row.get(15)?,
-                    payloads: parse_payload_sync(&row.get::<_, String>(16)?),
-                })
+                    payloads: crate::config::PayloadSync::Mirror,
+                };
+                Ok((repo, row.get::<_, String>(5)?, row.get::<_, String>(16)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let stage_repos = stage_repos
+            .into_iter()
+            .map(|(s, kind, payloads)| {
+                Ok(StageRepoConfig {
+                    kind: parse_stage_repo_kind(&kind)?,
+                    payloads: parse_payload_sync(&payloads)?,
+                    ..s
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
         if registries.is_empty() && stage_repos.is_empty() {
             return Ok(None);
         }
@@ -1833,11 +1850,13 @@ fn stage_repo_kind_str(k: crate::config::StageRepoKind) -> &'static str {
     }
 }
 
-fn parse_stage_repo_kind(s: &str) -> crate::config::StageRepoKind {
-    if s == "seed" {
-        crate::config::StageRepoKind::Seed
-    } else {
-        crate::config::StageRepoKind::Native
+fn parse_stage_repo_kind(s: &str) -> Result<crate::config::StageRepoKind, Error> {
+    match s {
+        "seed" => Ok(crate::config::StageRepoKind::Seed),
+        "native" => Ok(crate::config::StageRepoKind::Native),
+        other => Err(Error::State {
+            message: format!("invalid stage repo kind in db: {other}"),
+        }),
     }
 }
 
@@ -1848,11 +1867,13 @@ fn payload_sync_str(p: crate::config::PayloadSync) -> &'static str {
     }
 }
 
-fn parse_payload_sync(s: &str) -> crate::config::PayloadSync {
-    if s == "on-demand" {
-        crate::config::PayloadSync::OnDemand
-    } else {
-        crate::config::PayloadSync::Mirror
+fn parse_payload_sync(s: &str) -> Result<crate::config::PayloadSync, Error> {
+    match s {
+        "on-demand" => Ok(crate::config::PayloadSync::OnDemand),
+        "mirror" => Ok(crate::config::PayloadSync::Mirror),
+        other => Err(Error::State {
+            message: format!("invalid payloads in db: {other}"),
+        }),
     }
 }
 
@@ -1961,6 +1982,44 @@ mod tests {
         }
         let loaded = store.load_topology().unwrap().unwrap();
         assert!(loaded.stage_repos[0].stream.is_none());
+    }
+
+    #[test]
+    fn an_unknown_topology_enum_value_is_refused_not_coerced() {
+        use crate::config::{RegistryConfig, StageRepoConfig, Topology};
+        for (table, column, value, needle) in [
+            ("topology_repos", "kind", "scratch", "stage repo kind"),
+            ("topology_repos", "payloads", "lazy", "payloads"),
+            ("topology_registries", "default_mode", "debug", "build_mode"),
+        ] {
+            let store = SqliteStateStore::open_in_memory().unwrap();
+            let topo = Topology {
+                registries: vec![RegistryConfig {
+                    name: "common".into(),
+                    git_url: "file:///c".into(),
+                    local_path: "/r/c".into(),
+                    default_mode: BuildMode::Release,
+                    closure: None,
+                }],
+                stage_repos: vec![StageRepoConfig {
+                    name: "Base".into(),
+                    root: "/repo/Base".into(),
+                    ..Default::default()
+                }],
+            };
+            store.save_topology(&topo).unwrap();
+            store
+                .lock_conn()
+                .unwrap()
+                .execute(&format!("UPDATE {table} SET {column} = ?1"), [value])
+                .unwrap();
+            match store.load_topology() {
+                Err(Error::State { message }) => {
+                    assert!(message.contains(needle) && message.contains(value), "{message}")
+                }
+                other => panic!("{column}={value}: {other:?}"),
+            }
+        }
     }
 
     #[test]
