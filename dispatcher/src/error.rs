@@ -79,6 +79,9 @@ pub enum Error {
     #[error("pin unbacked: {message}")]
     PinUnbacked { message: String },
 
+    #[error("published, then failed: {message}; the packages are live, retry the job (no release bump needed)")]
+    PostPublish { message: String },
+
     #[error("reproducibility gate: {message}")]
     ReproGate { message: String },
 

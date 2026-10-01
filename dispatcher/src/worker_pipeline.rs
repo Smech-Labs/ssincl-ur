@@ -944,7 +944,9 @@ fn run_real_pipeline(
                 .map(|p| (e.sha256.clone(), p))
         })
         .collect();
-    publisher.publish_sources(publish_target, &source_blobs)?;
+    publisher
+        .publish_sources(publish_target, &source_blobs)
+        .map_err(|e| Error::PostPublish { message: format!("source archives: {e}") })?;
 
     // Pin the recipe itself (schema 5): bundle the recipe tree deterministically,
     // store it content-addressed under recipes/<sha>, and record the sha so a
@@ -1001,7 +1003,8 @@ fn run_real_pipeline(
         &stub,
         &record.output,
         &license_ref_blobs,
-    )?;
+    )
+    .map_err(|e| Error::PostPublish { message: format!("provenance record: {e}") })?;
     eprintln!(
         "worker: buildroot provenance recorded ({} input(s), {} output(s), probe [{}]) -> provenance/{} (+{} stub(s))",
         record.input.len(),
@@ -3467,6 +3470,7 @@ fn classify_pipeline_error(e: &Error) -> autobuilder_api::JobFailureKind {
         // fixable (build the pinned N-V-R first), so bucket as Compile -- a
         // novel_failure block -- not infra Other.
         Error::PinUnbacked { .. } => JobFailureKind::Compile,
+        Error::PostPublish { .. } => JobFailureKind::PostPublish,
         _ => JobFailureKind::Other,
     }
 }
@@ -5051,6 +5055,10 @@ mod tests {
         assert_eq!(
             classify_pipeline_error(&Error::PinUnbacked { message: "n".into() }),
             JobFailureKind::Compile
+        );
+        assert_eq!(
+            classify_pipeline_error(&Error::PostPublish { message: "provenance record: ENOSPC".into() }),
+            JobFailureKind::PostPublish
         );
         // Anything outside the known set flattens to Other.
         assert_eq!(

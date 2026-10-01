@@ -643,6 +643,7 @@ fn failure_kind_str(k: JobFailureKind) -> &'static str {
         JobFailureKind::Repro => "repro",
         JobFailureKind::Sandbox => "sandbox",
         JobFailureKind::Interrupted => "interrupted",
+        JobFailureKind::PostPublish => "post_publish",
         JobFailureKind::Other => "other",
     }
 }
@@ -653,6 +654,7 @@ fn parse_failure_kind(s: &str) -> Result<JobFailureKind, Error> {
         "repro" => Ok(JobFailureKind::Repro),
         "sandbox" => Ok(JobFailureKind::Sandbox),
         "interrupted" => Ok(JobFailureKind::Interrupted),
+        "post_publish" => Ok(JobFailureKind::PostPublish),
         "other" => Ok(JobFailureKind::Other),
         other => Err(Error::State {
             message: format!("invalid failure_kind in db: {other}"),
@@ -1892,6 +1894,20 @@ fn event_ts(event: &JobEvent) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_failure_kind_round_trips_through_its_db_string() {
+        for k in [
+            JobFailureKind::Compile,
+            JobFailureKind::Repro,
+            JobFailureKind::Sandbox,
+            JobFailureKind::Interrupted,
+            JobFailureKind::PostPublish,
+            JobFailureKind::Other,
+        ] {
+            assert_eq!(parse_failure_kind(failure_kind_str(k)).unwrap(), k);
+        }
+    }
 
     #[test]
     fn topology_save_load_round_trips_and_fresh_db_is_none() {
