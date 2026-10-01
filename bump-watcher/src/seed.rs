@@ -2,10 +2,7 @@
 //! A seed carries origin=abi and its capability vector, never the
 //! `abi-rebuild-of` tag, which only designer's own cascade sets.
 
-use std::io::BufReader;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex};
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -45,45 +42,17 @@ impl Designer {
     }
 
     fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-        let mut child = Command::new(&self.command[0])
-            .args(&self.command[1..])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
+        let mut cmd = Command::new(&self.command[0]);
+        cmd.args(&self.command[1..]);
+        let mut server = mcp_stdio::SpawnedClient::spawn_with_deadline(&mut cmd, self.deadline)
             .map_err(|e| format!("spawn {:?}: {e}", self.command[0]))?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("spawn {:?}: no stdio pipes", self.command[0]));
-        };
-        let child = Arc::new(Mutex::new(child));
-        let (done, finished) = channel::<()>();
-        let watchdog = {
-            let child = Arc::clone(&child);
-            let deadline = self.deadline;
-            std::thread::spawn(move || {
-                let expired = finished.recv_timeout(deadline) == Err(RecvTimeoutError::Timeout);
-                if expired {
-                    let _ = lock(&child).kill();
-                }
-                expired
-            })
-        };
-        let result = {
-            let mut client = mcp_stdio::Client::new(BufReader::new(stdout), stdin);
-            client
-                .initialize("bump-watcher", version_stamp::VERSION)
-                .map_err(|e| format!("initialize: {e}"))
-                .and_then(|_| client.tool_call(tool, args).map_err(|e| format!("{tool}: {e}")))
-        };
-        // The client is dropped: the server sees stdin EOF and exits.
-        while matches!(lock(&child).try_wait(), Ok(None)) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let _ = done.send(());
-        let expired = watchdog.join().unwrap_or(false);
+        let client = server.client();
+        let result = client
+            .initialize("bump-watcher", version_stamp::VERSION)
+            .map_err(|e| format!("initialize: {e}"))
+            .and_then(|_| client.tool_call(tool, args).map_err(|e| format!("{tool}: {e}")));
         match result {
-            Err(e) if expired => Err(format!(
+            Err(e) if server.timed_out() => Err(format!(
                 "{tool}: designer-mcp timed out after {}s ({e})",
                 self.deadline.as_secs_f32()
             )),
@@ -165,6 +134,3 @@ impl Designer {
     }
 }
 
-fn lock(child: &Mutex<Child>) -> std::sync::MutexGuard<'_, Child> {
-    child.lock().unwrap_or_else(|e| e.into_inner())
-}
