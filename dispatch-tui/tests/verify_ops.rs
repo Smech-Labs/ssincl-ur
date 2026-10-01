@@ -11,6 +11,7 @@ struct Repo {
     dir: tempfile::TempDir,
     root: PathBuf,
     signer: pkg_tuf::Signer,
+    seed: [u8; 32],
 }
 
 /// A deployment with one native repo, laid out the way repo-server does.
@@ -20,6 +21,7 @@ fn deployment(name: &str) -> Repo {
     std::fs::create_dir_all(root.join("metadata")).unwrap();
 
     let (_, private) = pkg_sign::generate();
+    let seed = *private.as_bytes();
     let signer = pkg_tuf::Signer::new(private).unwrap();
 
     let mut tuf_root = pkg_tuf::Root::new(1, "2099-01-01T00:00:00Z".to_string());
@@ -38,7 +40,12 @@ fn deployment(name: &str) -> Repo {
     )
     .unwrap();
 
-    Repo { dir, root, signer }
+    Repo {
+        dir,
+        root,
+        signer,
+        seed,
+    }
 }
 
 impl Repo {
@@ -99,6 +106,51 @@ impl Repo {
             signed_ts.to_json_bytes().unwrap(),
         )
         .unwrap();
+    }
+
+    /// A signed `<name>` manifest with a real payload blob; returns its pin for `roll`.
+    fn publish(&self, name: &str, content: &[u8], seed: [u8; 32]) -> (String, Vec<u8>) {
+        let staging = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(staging.path().join("usr/bin")).unwrap();
+        std::fs::write(staging.path().join("usr/bin").join(name), content).unwrap();
+        let file = common::regular(
+            &format!("/usr/bin/{name}"),
+            0o755,
+            sha256_hex(content),
+            content.len() as u64,
+        );
+        let mut m = common::manifest(name, "bin", "1.0", 1, String::new(), vec![file]);
+        let mut payload = Vec::new();
+        pkg_payload::write_payload(staging.path(), &m, &mut payload).unwrap();
+        m.payload.sha256 = sha256_hex(&payload);
+        m.payload.size = payload.len() as u64;
+        let blob = self.blob(&m.payload.sha256);
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, &payload).unwrap();
+        let bytes = self.sign_and_write(&mut m, seed);
+        (format!("pkgs/{name}/bin/1.0/1/x86_64/pkg-meta"), bytes)
+    }
+
+    fn sign_and_write(&self, m: &mut pkg_format::Manifest, seed: [u8; 32]) -> Vec<u8> {
+        let key = pkg_sign::PrivateKey::from_bytes(seed);
+        m.signature.public_key = pkg_sign::encode_pubkey(&key.public_key());
+        m.signature.value = pkg_sign::sign(&key, m).to_hex();
+        let bytes = pkg_format::write(m);
+        let path = self.root.join(format!(
+            "pkgs/{}/{}/{}/{}/x86_64/pkg-meta",
+            m.package.name, m.package.subpkg, m.package.version, m.package.release
+        ));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        bytes
+    }
+
+    fn blob(&self, sha: &str) -> PathBuf {
+        self.root.join("data").join(&sha[0..2]).join(&sha[2..4]).join(sha)
+    }
+
+    fn manifest(&self, key: &str) -> pkg_format::Manifest {
+        pkg_format::parse(&std::fs::read(self.root.join(key)).unwrap()).unwrap()
     }
 
     fn verify(&self, opts: Options) -> verify::Report {
@@ -415,4 +467,145 @@ fn an_unreadable_anchor_is_a_finding() {
     let d = details(&report);
     assert_eq!(d.len(), 1, "{d:?}");
     assert!(d[0].contains("trust anchor is unreadable"), "{d:?}");
+}
+
+fn contents() -> Options {
+    Options {
+        contents: true,
+        ..Options::pins()
+    }
+}
+
+#[test]
+fn a_signed_manifest_with_its_payload_verifies_clean() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let pin = repo.publish("zstd", b"zstd binary", repo.seed);
+    repo.roll(vec![pin]);
+
+    let report = repo.verify(contents());
+    assert!(report.clean(), "{:?}", details(&report));
+    assert_eq!(report.repos[0].counts.manifests, 1);
+    assert_eq!(report.repos[0].counts.payloads, 1);
+}
+
+#[test]
+fn a_manifest_signed_by_a_foreign_key_is_not_authorized() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let (_, foreign) = pkg_sign::generate();
+    let pin = repo.publish("zstd", b"zstd binary", *foreign.as_bytes());
+    repo.roll(vec![pin]);
+
+    let d = details(&repo.verify(Options::quick()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].starts_with("Manifests|pkgs/zstd/"), "{d:?}");
+    assert!(d[0].contains("a key the current root does not authorize"), "{d:?}");
+}
+
+#[test]
+fn a_tampered_manifest_does_not_verify() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let (key, _) = repo.publish("zstd", b"zstd binary", repo.seed);
+    let mut m = repo.manifest(&key);
+    m.license.spdx = "GPL-3.0-only".into();
+    let bytes = pkg_format::write(&m);
+    std::fs::write(repo.root.join(&key), &bytes).unwrap();
+    repo.roll(vec![(key, bytes)]);
+
+    let d = details(&repo.verify(Options::quick()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].contains("signature does not verify"), "{d:?}");
+}
+
+#[test]
+fn a_changed_or_missing_blob_is_a_finding() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let pin = repo.publish("zstd", b"zstd binary", repo.seed);
+    let sha = repo.manifest(&pin.0).payload.sha256;
+    repo.roll(vec![pin]);
+
+    std::fs::write(repo.blob(&sha), b"not the payload").unwrap();
+    let d = details(&repo.verify(Options::pins()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].starts_with("Payloads|"), "{d:?}");
+    assert!(d[0].contains("content hashes to"), "{d:?}");
+
+    std::fs::remove_file(repo.blob(&sha)).unwrap();
+    let d = details(&repo.verify(Options::pins()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].contains(&format!("payload {sha} is not on disk")), "{d:?}");
+}
+
+#[test]
+fn every_manifest_sharing_a_blob_is_held_to_it() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let first = repo.publish("zstd", b"zstd binary", repo.seed);
+    let mut m = repo.manifest(&first.0);
+    m.package.release = 2;
+    m.payload.size += 1;
+    let second = repo.sign_and_write(&mut m, repo.seed);
+    let second = ("pkgs/zstd/bin/1.0/2/x86_64/pkg-meta".to_string(), second);
+    repo.roll(vec![first, second]);
+
+    let d = details(&repo.verify(Options::pins()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].starts_with("Payloads|pkgs/zstd/bin/1.0/2/"), "{d:?}");
+    assert!(d[0].contains("manifest claims payload size"), "{d:?}");
+}
+
+#[test]
+fn an_interior_that_differs_from_the_manifest_is_a_contents_finding() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let first = repo.publish("zstd", b"zstd binary", repo.seed);
+    let mut m = repo.manifest(&first.0);
+    m.package.release = 2;
+    m.files = vec![common::regular("/usr/bin/zstd", 0o755, sha256_hex(b"other"), 11)];
+    let second = repo.sign_and_write(&mut m, repo.seed);
+    let second = ("pkgs/zstd/bin/1.0/2/x86_64/pkg-meta".to_string(), second);
+    repo.roll(vec![first, second]);
+
+    assert!(repo.verify(Options::pins()).clean());
+    let d = details(&repo.verify(contents()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].starts_with("Contents|pkgs/zstd/bin/1.0/2/"), "{d:?}");
+}
+
+#[test]
+fn an_expired_or_unparseable_role_expiry_is_a_finding() {
+    for (expires, want) in [
+        ("2001-01-01T00:00:00Z", "expired at 2001-01-01T00:00:00Z"),
+        ("someday", "unparseable expiry"),
+    ] {
+        let repo = deployment("Base");
+        repo.write_topology("Base");
+        repo.roll(Vec::new());
+        let p = repo.root.join("metadata/timestamp.json");
+        let mut ts = pkg_tuf::Signed::<pkg_tuf::Timestamp>::parse(&std::fs::read(&p).unwrap())
+            .unwrap()
+            .signed;
+        ts.expires = expires.to_string();
+        std::fs::write(&p, repo.signer.sign_role(ts).unwrap().to_json_bytes().unwrap()).unwrap();
+
+        let d = details(&repo.verify(Options::quick()));
+        assert!(d.iter().any(|x| x.contains(want)), "{expires}: {d:?}");
+    }
+}
+
+#[test]
+fn a_nested_unpinned_manifest_is_read_under_all() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let pin = repo.publish("zstd", b"zstd binary", repo.seed);
+    repo.roll(Vec::new());
+    assert!(repo.verify(Options::pins()).clean());
+
+    let report = repo.verify(Options::full());
+    assert!(report.clean(), "{:?}", details(&report));
+    assert_eq!(report.repos[0].counts.manifests, 1, "{}", pin.0);
+    assert_eq!(report.repos[0].counts.pinned, 0);
 }

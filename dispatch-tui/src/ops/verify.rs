@@ -922,31 +922,37 @@ fn verify_payloads(
     on: &mut dyn FnMut(Event),
 ) {
     // One blob may back many manifests -- Sandcastle/Base has 20k manifests
-    // over 6k blobs -- so hash each once and remember which manifest to
-    // blame.
-    let mut want: BTreeMap<&str, &Scoped> = BTreeMap::new();
+    // over 6k blobs -- so hash each once, then hold every owner to it.
+    let mut want: BTreeMap<&str, Vec<&Scoped>> = BTreeMap::new();
     for s in manifests {
-        want.entry(s.manifest.payload.sha256.as_str()).or_insert(s);
+        want.entry(s.manifest.payload.sha256.as_str()).or_default().push(s);
     }
     let total = want.len() as u64;
-    for (done, (sha, owner)) in want.iter().enumerate() {
+    for (done, (sha, owners)) in want.iter().enumerate() {
         on(Event::Progress {
             done: done as u64,
             total,
         });
+        let first = owners[0];
         let path = blob_path(root_dir, sha);
-        let Ok(bytes) = std::fs::read(&path) else {
-            findings.push(Finding {
-                repo: repo.to_string(),
-                stage: Stage::Payloads,
-                subject: owner.key.clone(),
-                detail: format!("payload {sha} is not on disk"),
-            });
-            continue;
+        let (got, len) = match hash_file(&path) {
+            Ok(h) => h,
+            Err(e) => {
+                findings.push(Finding {
+                    repo: repo.to_string(),
+                    stage: Stage::Payloads,
+                    subject: first.key.clone(),
+                    detail: if e.kind() == std::io::ErrorKind::NotFound {
+                        format!("payload {sha} is not on disk")
+                    } else {
+                        format!("payload {sha} is unreadable: {e}")
+                    },
+                });
+                continue;
+            }
         };
         counts.payloads += 1;
-        counts.payload_bytes += bytes.len() as u64;
-        let got = sha256_hex(&bytes);
+        counts.payload_bytes += len;
         if &got != sha {
             findings.push(Finding {
                 repo: repo.to_string(),
@@ -955,39 +961,71 @@ fn verify_payloads(
                 detail: format!(
                     "content hashes to {got}, but it is stored as {sha} and \
                      {} claims that. The bytes have changed since they were signed.",
-                    owner.key
+                    first.key
                 ),
             });
             continue;
         }
-        if owner.manifest.payload.size != bytes.len() as u64 {
-            findings.push(Finding {
-                repo: repo.to_string(),
-                stage: Stage::Payloads,
-                subject: owner.key.clone(),
-                detail: format!(
-                    "manifest claims payload size {}, blob is {}",
-                    owner.manifest.payload.size,
-                    bytes.len()
-                ),
-            });
+        for owner in owners {
+            if owner.manifest.payload.size != len {
+                findings.push(Finding {
+                    repo: repo.to_string(),
+                    stage: Stage::Payloads,
+                    subject: owner.key.clone(),
+                    detail: format!(
+                        "manifest claims payload size {}, blob is {len}",
+                        owner.manifest.payload.size
+                    ),
+                });
+            }
         }
         if contents {
-            verify_contents(&bytes, owner, repo, findings, counts);
+            let mut checked: Vec<&Vec<pkg_format::FileEntry>> = Vec::new();
+            for owner in owners {
+                if checked.contains(&&owner.manifest.files) {
+                    continue;
+                }
+                checked.push(&owner.manifest.files);
+                verify_contents(&path, owner, repo, findings, counts);
+            }
         }
     }
     on(Event::Progress { done: total, total });
 }
 
+fn hash_file(path: &Path) -> std::io::Result<(String, u64)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut len = 0u64;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        len += n as u64;
+    }
+    Ok((format!("{:x}", h.finalize()), len))
+}
+
 fn verify_contents(
-    bytes: &[u8],
+    path: &Path,
     owner: &Scoped,
     repo: &str,
     findings: &mut Vec<Finding>,
     counts: &mut Counts,
 ) {
     counts.files += owner.manifest.files.len();
-    if let Err(e) = pkg_payload::open(bytes, &owner.manifest).verify_only() {
+    let checked = std::fs::File::open(path)
+        .map_err(|e| e.to_string())
+        .and_then(|f| {
+            pkg_payload::open(std::io::BufReader::new(f), &owner.manifest)
+                .verify_only()
+                .map_err(|e| e.to_string())
+        });
+    if let Err(e) = checked {
         findings.push(Finding {
             repo: repo.to_string(),
             stage: Stage::Contents,
