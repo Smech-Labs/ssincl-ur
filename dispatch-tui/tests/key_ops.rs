@@ -207,9 +207,34 @@ fn a_seed_that_appears_between_plan_and_apply_is_not_overwritten() {
     std::fs::write(&plan.seed_path, format!("{existing}\n")).unwrap();
 
     let err = key::apply(&plan, &api).unwrap_err().to_string();
+    assert!(err.contains("appeared while this was being prepared"), "{err}");
     assert!(err.contains("Nothing was overwritten"), "{err}");
     let now = std::fs::read_to_string(&plan.seed_path).unwrap();
-    assert_eq!(now.trim(), existing, "an existing key was clobbered");
+    assert_eq!(now, format!("{existing}\n"), "an existing key was clobbered");
+    assert_eq!(entries(d.path()), ["Buildroot-5.1.seed"]);
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_seed_that_cannot_be_handed_to_its_owner_is_removed() {
+    let d = tempfile::tempdir().unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1"));
+    let mut plan = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap();
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    plan.owner = (0, 0);
+    let err = key::apply(&plan, &api).unwrap_err().to_string();
+    assert!(err.contains(".tmp."), "{err}");
+    assert!(entries(d.path()).is_empty(), "{:?}", entries(d.path()));
 }
 
 #[test]
