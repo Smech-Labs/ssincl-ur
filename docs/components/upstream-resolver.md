@@ -142,6 +142,16 @@ These are policy, not deductions:
   caller passes the strongest available path to `seed_attach_upstream`
   and only ever uses `verify="none"` with explicit operator
   pre-approval.
+- **Internal hosts are in scope, permanently.** `probe_url` and
+  `sig_inspect` fetch whatever http(s) URL they are given, including
+  LAN, private-range and loopback addresses. Recipes legitimately name
+  internal sources (the project's own tools at `ur-build.lan/dist`
+  today; a company's internal mirrors and release servers after public
+  release), and refusing private addresses would break exactly those.
+  The guard is the token and the reply shape -- status and sizes, never
+  a body -- not an address filter. Every request is bounded instead: a
+  connect timeout, an overall deadline of `http_timeout_secs`, and
+  ureq's five-hop redirect limit, so a slow server cannot hold a worker.
 
 ## URL conventions (`suggest_urls`)
 
