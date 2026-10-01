@@ -40,13 +40,6 @@ fn deployment(name: &str) -> Repo {
     )
     .unwrap();
 
-    std::fs::create_dir_all(dir.path().join("etc/dispatcher")).unwrap();
-    std::fs::write(
-        dir.path().join("var/lib/dispatcher/topology.toml"),
-        String::new(),
-    )
-    .ok();
-
     Repo { dir, root, signer }
 }
 
