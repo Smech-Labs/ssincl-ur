@@ -837,6 +837,27 @@ mod tests {
     }
 
     #[test]
+    fn a_fetched_source_with_the_wrong_digest_errors_and_leaves_no_temp_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tarball = tmp.path().join("x.tar");
+        std::fs::write(&tarball, b"not the pinned bytes").unwrap();
+        let recipe = tmp.path().join("recipe");
+        write_recipe(
+            &recipe,
+            &format!(
+                "[[source]]\nurl = \"file://{}\"\nsha256 = \"{}\"\n",
+                tarball.display(),
+                "0".repeat(64)
+            ),
+        );
+        let work = tmp.path().join("w");
+        let (result, calls) = scan_paths_after(&tmp.path().join("s.sock"), None, &recipe, &work);
+        assert!(result.unwrap_err().to_string().contains("fetch file://"));
+        assert_eq!(calls.last().unwrap().0, "/license/v1/scan/abort");
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+    }
+
+    #[test]
     fn a_missing_path_source_errors_and_aborts() {
         let tmp = tempfile::tempdir().unwrap();
         let recipe = tmp.path().join("recipe");
