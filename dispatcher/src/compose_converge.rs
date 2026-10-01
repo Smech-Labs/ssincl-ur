@@ -790,6 +790,110 @@ mod tests {
     }
 
 
+    struct FakeScheduler {
+        fail: bool,
+        calls: Mutex<usize>,
+    }
+
+    impl Scheduler for FakeScheduler {
+        fn dispatch_run(&self, _req: DispatchRequest) -> Result<RunId, Error> {
+            let mut n = self.calls.lock().unwrap();
+            *n += 1;
+            if self.fail {
+                return Err(Error::Publish { message: "scheduler down".into() });
+            }
+            Ok(RunId::from(format!("r-{n}").as_str()))
+        }
+        fn cancel_run(&self, _id: &RunId) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    fn scheduler(fail: bool) -> Arc<dyn Scheduler> {
+        Arc::new(FakeScheduler { fail, calls: Mutex::new(0) })
+    }
+
+    fn write_compositions(root: &Path, names: &[&str]) {
+        for n in names {
+            let dir = root.join(n);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("composition.toml"),
+                format!("[composition]\nname = \"{n}\"\ntype = \"disk\"\n"),
+            )
+            .unwrap();
+        }
+    }
+
+    fn assessed_names(r: &Report) -> Vec<&str> {
+        r.assessed.iter().map(|a| a.composition.as_str()).collect()
+    }
+
+    #[test]
+    fn converge_once_dispatches_within_budget_and_sorts_its_report() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_compositions(tmp.path(), &["c", "a", "b"]);
+        std::fs::create_dir_all(tmp.path().join("z")).unwrap();
+        std::fs::write(tmp.path().join("z/composition.toml"), "not toml [").unwrap();
+        let store = store_with(None);
+        let r = converge_once(
+            &no_hold_off(),
+            tmp.path(),
+            &store,
+            &scheduler(false),
+            &StubResolver::ok("f1"),
+            NOW,
+            1,
+        );
+        assert_eq!(r.dispatched.len(), 1);
+        assert_eq!(assessed_names(&r), vec!["a", "b", "c", "z"]);
+        assert_eq!(r.unresolvable, 1);
+        assert!(matches!(r.assessed[3].verdict, Verdict::Unresolvable { .. }));
+        assert!(r.assessed[..3].iter().all(|a| a.verdict == Verdict::NeverBuilt));
+    }
+
+    #[test]
+    fn converge_once_records_the_assessment_when_dispatch_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_compositions(tmp.path(), &["a", "b"]);
+        let store = store_with(None);
+        let r = converge_once(
+            &no_hold_off(),
+            tmp.path(),
+            &store,
+            &scheduler(true),
+            &StubResolver::ok("f1"),
+            NOW,
+            9,
+        );
+        assert!(r.dispatched.is_empty());
+        assert_eq!(assessed_names(&r), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn converge_once_counts_a_resolver_failure_as_unresolvable() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_compositions(tmp.path(), &["container-base"]);
+        let sha = crate::compositions::scan(tmp.path()).compositions[0].descriptor_sha256.clone();
+        let store = store_with(Some(last(&sha, "f1", "2026-09-06T11:00:00Z")));
+        let r = converge_once(
+            &no_hold_off(),
+            tmp.path(),
+            &store,
+            &scheduler(false),
+            &StubResolver::failing("pkg exploded"),
+            NOW,
+            9,
+        );
+        assert!(r.dispatched.is_empty());
+        assert_eq!(r.unresolvable, 1);
+        assert!(
+            matches!(&r.assessed[0].verdict, Verdict::Unresolvable { error } if error.contains("pkg exploded")),
+            "{:?}",
+            r.assessed
+        );
+    }
+
     fn cache_with(verdict: Verdict, at: i64) -> AssessmentCache {
         let cache = AssessmentCache::default();
         cache.record(
