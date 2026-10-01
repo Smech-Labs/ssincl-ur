@@ -2,11 +2,10 @@
 //!
 //! `GET /local/repos` -- enumerates every stage / release repo
 //! present on the dispatcher host (one immediate child directory
-//! under `<data-dir>/repo/` per repo, each carrying a TUF
+//! under `<data-dir>/repos/` per repo, each carrying a TUF
 //! `metadata/targets.json`) and projects a summary list. Scratch
-//! lives one tier below at `<data-dir>/repo/scratch/` but is not
-//! a TUF-signed repo -- it has its own `/local/scratch` endpoint
-//! and is filtered out here.
+//! publishes live under `Layout::scratch_repos()`, are not TUF-signed,
+//! and have their own `/local/scratch` endpoint.
 //!
 //! This is the entry point the SPA's `#/repos` view fans out from.
 //! Pre-multi-repo, `/local/packages` and `/local/trust` were each
@@ -22,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 /// Read-side handle threaded into the server. `repo_root` points at
 /// the parent of every per-repo directory (in trivial-startup mode
-/// that is `<data-dir>/repo/`). `None` when dispatch-web was
+/// that is `<data-dir>/repos/`). `None` when dispatch-web was
 /// launched without a data tree.
 #[derive(Clone, Default)]
 pub struct LocalRepos {

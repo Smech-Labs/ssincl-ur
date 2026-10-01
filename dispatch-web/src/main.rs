@@ -2,15 +2,12 @@
 //!
 //! Subcommands:
 //!
-//! - `serve [<data-dir>] [--listen ADDR]`
-//!     Trivial-startup path: derives socket path + viewer token
-//!     from the dispatcher data tree. An omitted <data-dir>
-//!     resolves from $UR_DATA_ROOT or
-//!     ~/.config/ur/deploy.env (unless --config/--socket
-//!     select the explicit mode).
+//! - `serve [--root DIR] [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]
+//!   [--scratch-root PATH] [--auth-verify-key-file PATH]`
+//!   Layout path: socket, viewer token and every local root come from the
+//!   deployment layout, re-rooted under `--root` when given.
 //! - `serve [--config PATH] [--listen ADDR] [--socket PATH]`
-//!     Explicit-config path: TOML config with optional flag
-//!     overrides. Pre-existing surface.
+//!   Explicit-config path: TOML config with optional flag overrides.
 //! - `check-config PATH`
 //! - `version`
 //!
@@ -80,12 +77,13 @@ fn usage(exe: &str) -> String {
     format!(
         "usage: {exe} <subcommand>\n\
          subcommands:\n  \
-           serve [<data-dir>] [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]\n  \
+           serve [--root DIR] [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]\n    \
+                 [--scratch-root PATH] [--auth-verify-key-file PATH]\n  \
            serve [--config PATH] [--listen ADDR] [--socket PATH]\n  \
            check-config PATH\n  \
            version\n\
-         an omitted <data-dir> resolves from $UR_DATA_ROOT or\n\
-         ~/.config/ur/deploy.env when neither --config nor --socket is given"
+         without --config or --socket, paths come from the deployment layout\n\
+         (re-rooted under --root DIR when given)"
     )
 }
 
@@ -262,7 +260,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
     };
 
     // Scratch root: --scratch-root <path> wins over the conventional
-    // `<data-dir>/repo/scratch/`. Either form is fine; we just need a
+    // `Layout::scratch_repos()`. Either form is fine; we just need a
     // directory to walk. None disables the endpoint.
     let scratch_root = match scratch_root_override {
         Some(p) => Some(p),
@@ -299,7 +297,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         }
     }
 
-    // Multi-repo enumeration: <data-dir>/repo/ as the parent.
+    // Multi-repo enumeration: <data-dir>/repos/ as the parent.
     // /local/repos walks each child carrying metadata/targets.json.
     // Independent of the single-repo --stage-repo override above:
     // override pins one repo for the legacy /local/trust endpoint
@@ -560,6 +558,18 @@ mod tests {
             Ok(Curation::Disabled(_)) => None,
             Err(_) => panic!("unexpected usage error"),
         }
+    }
+
+    #[test]
+    fn usage_names_every_serve_flag() {
+        let u = usage("dispatch-web");
+        for flag in [
+            "--root", "--listen", "--designer-dir", "--stage-repo", "--scratch-root",
+            "--auth-verify-key-file", "--config", "--socket",
+        ] {
+            assert!(u.contains(flag), "usage lacks {flag}: {u}");
+        }
+        assert!(!u.contains("<data-dir>"), "{u}");
     }
 
     #[test]

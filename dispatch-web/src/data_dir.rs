@@ -1,10 +1,8 @@
-//! Trivial-startup mode: `dispatch-web serve <data-dir>` derives
-//! everything else from a dispatcher data tree.
-//!
-//! Layout the dev tree (and the production shape) commits to:
+//! Layout mode: `dispatch-web serve [--root DIR]` derives everything
+//! else from the deployment layout's data tree.
 //!
 //! ```text
-//! <data-dir>/state/api.sock            -- dispatcher UDS
+//! /run/dispatcher/api.sock             -- dispatcher UDS
 //! <data-dir>/keys/viewer.token         -- pre-minted Viewer-role token (preferred)
 //! <data-dir>/keys/auth.seed            -- auth seed, written by `dispatch init`
 //! <data-dir>/keys/auth-dev.seed.hex    -- dev auth seed
@@ -14,7 +12,7 @@
 //!   1. `<data-dir>/keys/viewer.token`     -- read as-is, no mint.
 //!   2. `<data-dir>/keys/auth.seed` or
 //!      `<data-dir>/keys/auth-dev.seed.hex` -- mint a fresh Viewer
-//!      token in-process, exp 1h.
+//!      token in-process, exp 24h, renewed at half life.
 //!   3. None                               -- start without a token;
 //!      stderr warning.
 
@@ -23,7 +21,7 @@ use std::path::{Path, PathBuf};
 use crate::config::Config;
 use crate::error::Error;
 
-/// Resolved view of what `dispatch-web serve <data-dir>` should
+/// Resolved view of what `dispatch-web serve` in layout mode should
 /// run with. Carries the token inline (not via a file path) so the
 /// in-process mint case doesn't need a tempfile.
 #[derive(Debug)]
@@ -49,21 +47,21 @@ pub struct ResolvedDataDir {
     /// and an absent one reads as "nothing blessed yet".
     pub blessed_bases_path: PathBuf,
     /// designer-api Unix socket under the conventional location
-    /// `<data-dir>/state/designer-api.sock`. Always set (the route
+    /// `/run/designer-api/designer-api.sock`. Always set (the route
     /// is mounted unconditionally); a 502 surfaces if designer-api
     /// is not running, matching the dispatcher proxy.
     pub designer_api_socket: PathBuf,
     /// license-api Unix socket under the conventional location
-    /// `<data-dir>/state/license-api.sock`. Always set (the route is
+    /// `/run/license-api/license-api.sock`. Always set (the route is
     /// mounted unconditionally); a 502 surfaces if license-api is not
     /// running, same as designer-api.
     pub license_api_socket: PathBuf,
     /// cve-api Unix socket under the conventional location
-    /// `<data-dir>/state/cve-api.sock`. Always set (the route is mounted
+    /// `/run/cve-api/cve-api.sock`. Always set (the route is mounted
     /// unconditionally); a 502 surfaces if cve-api is not running, same as
     /// license-api.
     pub cve_api_socket: PathBuf,
-    /// malware-api socket at `<root>/state/malware-api.sock` -- the
+    /// malware-api socket at `/run/malware-api/malware-api.sock` -- the
     /// fourth ingest criterion's review surface.
     pub malware_api_socket: PathBuf,
     /// Scratch-publish root, `Layout::scratch_repos`. Designer / scratch dispatches

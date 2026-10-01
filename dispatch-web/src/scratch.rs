@@ -25,7 +25,7 @@ use serde::Serialize;
 
 /// Read-side handle threaded into the server. `root` is the
 /// absolute path to the dispatcher's `scratch_repo_root` (default
-/// `<data-dir>/repo/scratch/`). `None` when no scratch root was
+/// `Layout::scratch_repos()`). `None` when no scratch root was
 /// resolved (no data-dir, or no scratch directory present).
 #[derive(Clone, Default)]
 pub struct LocalScratch {
