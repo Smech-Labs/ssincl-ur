@@ -190,6 +190,32 @@ mod tests {
     }
 
     #[test]
+    fn unwritable_install_tree_surfaces_a_create_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("src");
+        let merged = tmp.path().join("merged");
+        fs::create_dir_all(source.join("gnulib")).unwrap();
+        fs::write(source.join("gnulib/COPYING"), b"MIT").unwrap();
+        fs::create_dir_all(&merged).unwrap();
+        fs::write(merged.join("usr"), b"not a dir").unwrap();
+        let report = make_report(&[("gnulib/COPYING", "MIT")]);
+        let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        match inject_license_install(&merged, &source, "hello", &report, &mut subs) {
+            Err(Error::Io { op: "create", path, .. }) => assert!(path.ends_with("pkg-licenses/hello")),
+            other => panic!("expected create Io error, got {other:?}"),
+        }
+
+        fs::remove_file(merged.join("usr")).unwrap();
+        let base = merged.join("usr/share/pkg-licenses/hello");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("gnulib"), b"collides with the subdir").unwrap();
+        match inject_license_install(&merged, &source, "hello", &report, &mut subs) {
+            Err(Error::Io { op: "create", path, .. }) => assert!(path.ends_with("hello/gnulib")),
+            other => panic!("expected create Io error, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn empty_per_file_is_noop() {
         let tmp = tempfile::tempdir().unwrap();
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
