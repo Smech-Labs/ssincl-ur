@@ -3035,8 +3035,19 @@ async fn get_composition(
         })
         .collect();
 
+    let (blocking_app, blocking_c) = (app.clone(), c.clone());
+    let summary = tokio::task::spawn_blocking(move || summarize_composition(&blocking_app, &blocking_c, true))
+        .await
+        .map_err(|e| {
+            ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL,
+                format!("assess composition: {e}"),
+            )
+        })?;
+
     Ok(Json(CompositionDetail {
-        summary: summarize_composition(&app, c, true),
+        summary,
         composition_toml,
         builds,
     }))
