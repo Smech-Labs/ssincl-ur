@@ -1132,18 +1132,20 @@ pub fn validate_topology(
 /// single statement -- the guard is never held across an `.await`.
 pub type SharedTopology = std::sync::Arc<std::sync::RwLock<Topology>>;
 
+/// The registry references no stage repo directly. Which repos
+/// realize it is declared repo-side (`StageRepoConfig::realizes`),
+/// and exactly one of those is the primary (`StageRepoConfig::primary`)
+/// -- the target when a caller names none (ad-hoc jobs, closed-check
+/// default, the floor-chain root). See [`primary_repo_for`] /
+/// [`repos_realizing_for`] and the load-time validation in
+/// [`Config::validate`].
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegistryConfig {
     pub name: String,
     pub git_url: String,
     pub local_path: PathBuf,
-    /// The registry references no stage repo directly. Which repos
-    /// realize it is declared repo-side (`StageRepoConfig::realizes`),
-    /// and exactly one of those is the primary (`StageRepoConfig::primary`)
-    /// -- the target when a caller names none (ad-hoc jobs, closed-check
-    /// default, the floor-chain root). See [`primary_repo_for`] /
-    /// [`repos_realizing_for`] and the load-time validation in
-    /// [`Config::validate`].
+    /// The build mode convergence dispatches this registry's recipes in;
+    /// `Bootstrap` also turns on the closed-set preflight.
     #[serde(default = "default_mode")]
     pub default_mode: BuildMode,
     /// The designer closure that watcher-filed candidates for THIS registry

@@ -6,17 +6,6 @@
 //! endpoint via [`require_role`]. JSON encoding/decoding is via
 //! `autobuilder-api` wire types; nothing is invented in-crate.
 //!
-//! Status:
-//!
-//! - Implemented this session: GET /api/v1/jobs (+ JobFilter via query
-//!   params), GET /api/v1/jobs/{id}, POST /api/v1/jobs, GET
-//!   /api/v1/registries, GET /api/v1/audit. All wired against the
-//!   live SqliteStateStore + LocalScheduler + PasetoTokenVerifier.
-//! - Deferred: DELETE /api/v1/jobs/{id} (depends on Scheduler
-//!   cancellation, which is stubbed), GET /api/v1/jobs/{id}/log and
-//!   /events (SSE -- needs StateStore::list_events first), POST
-//!   /api/v1/registries/{name}/refresh, /stage-repo/* passthroughs.
-//!
 //! Tests bypass the network layer entirely via `tower::ServiceExt::
 //! oneshot`. The handlers run; only the listener is mocked.
 
