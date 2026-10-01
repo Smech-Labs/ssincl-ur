@@ -215,7 +215,13 @@ fn check_patches(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) {
         .unwrap_or_default();
 
     for file in &referenced {
-        if !patches_dir.join(file).is_file() {
+        let p = Path::new(file);
+        if p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir) {
+            out.push(Diagnostic::error(
+                "patch-missing",
+                format!("[[patch]] file = {file:?} must name a blob inside patches/"),
+            ));
+        } else if !patches_dir.join(file).is_file() {
             out.push(Diagnostic::error(
                 "patch-missing",
                 format!("[[patch]] file = {file:?} has no blob at patches/{file}"),
@@ -779,6 +785,23 @@ mod tests {
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert_eq!(codes(&diags), vec!["patch-missing"]);
         assert!(diags[0].is_error());
+    }
+
+    #[test]
+    fn patch_outside_patches_dir_is_error() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("patches")).unwrap();
+        fs::write(dir.path().join("x.patch"), "diff").unwrap();
+        let outside = dir.path().join("x.patch").display().to_string();
+        for file in ["../x.patch", outside.as_str()] {
+            write_recipe(
+                dir.path(),
+                &format!("{HEADER}\n[[source]]\npath = \"source\"\n\n[[patch]]\nfile = {file:?}\nstrip = 1\nstage = \"build\"\n"),
+            );
+            let diags = lint_recipe_dir(dir.path()).unwrap();
+            assert_eq!(codes(&diags), vec!["patch-missing"], "{file}");
+            assert!(diags[0].message.contains("inside patches/"), "{file}: {diags:?}");
+        }
     }
 
     #[test]
