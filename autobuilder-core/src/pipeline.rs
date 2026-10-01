@@ -169,12 +169,6 @@ impl PhaseLog {
     }
 }
 
-/// `probes` is a caller-supplied slice rather than an internal
-/// registry: autobuilder-core owns the `Probe` trait, so depending
-/// on every probe crate to materialize a default set would invert
-/// the dependency direction and create a cycle. The runner
-/// (`dispatcher`) composes the probe set and hands it
-/// in; tests pass small stub sets directly.
 /// Fetch + unpack every source, apply pre-probe patches, and resolve the
 /// winning probe under best-probe-wins. The shared prologue of [`run`]
 /// and [`detect`]: keeping it in one place guarantees a probe detected
@@ -309,6 +303,8 @@ pub fn detect(
     Ok(selected.iter().map(|p| p.name().to_string()).collect())
 }
 
+/// `probes` is caller-supplied, not a registry: owning the `Probe` trait,
+/// this crate cannot depend on the probe crates without a cycle.
 pub fn run(
     tree: &UpstreamTree,
     probes: &[Box<dyn Probe>],
@@ -929,22 +925,6 @@ fn resolve_package_identity(
     })
 }
 
-/// Build one Manifest + one payload blob per subpackage.
-/// Scan a subpackage's shipped files for ELF soname deps. Returns
-/// `(provided, needed)`: the set of `DT_SONAME`s these files declare and
-/// the set of `DT_NEEDED`s they link. Both sorted (BTreeSet) for
-/// deterministic emit.
-///
-/// Regular ELF objects contribute provides (their `DT_SONAME`) and needs
-/// (their `DT_NEEDED`). A symlink contributes the `DT_SONAME` of the
-/// shared object it resolves to in the merged tree as a *need*: a `dev`
-/// subpackage's `libfoo.so -> libfoo.so.1` is a link-time declaration of a
-/// runtime soname, and that soname is provided by the `lib` subpackage --
-/// this is the only edge that ties `dev` to `lib`. The caller subtracts
-/// self-provided sonames, so a `lib` versioned compat symlink resolving to
-/// its own object drops out. Non-ELF files and dangling links contribute
-/// nothing. Linker scripts (e.g. glibc's text `libc.so`) are not ELF and so
-/// are not resolved here; an explicit `extra_requires` covers those.
 /// True for a filename that names a shared object (`libfoo.so`,
 /// `libfoo.so.1.2.3`, `libexpect5.45.4.so`). Gates the sonameless-object
 /// basename provide so neither a PIE executable (ET_DYN, no soname, no
@@ -962,6 +942,21 @@ fn is_shared_object_basename(name: &str) -> bool {
     stem.ends_with(".so")
 }
 
+/// Scan a subpackage's shipped files for ELF soname deps. Returns
+/// `(provided, needed)`: the set of `DT_SONAME`s these files declare and
+/// the set of `DT_NEEDED`s they link. Both sorted (BTreeSet) for
+/// deterministic emit.
+///
+/// Regular ELF objects contribute provides (their `DT_SONAME`) and needs
+/// (their `DT_NEEDED`). A symlink contributes the `DT_SONAME` of the
+/// shared object it resolves to in the merged tree as a *need*: a `dev`
+/// subpackage's `libfoo.so -> libfoo.so.1` is a link-time declaration of a
+/// runtime soname, and that soname is provided by the `lib` subpackage --
+/// this is the only edge that ties `dev` to `lib`. The caller subtracts
+/// self-provided sonames, so a `lib` versioned compat symlink resolving to
+/// its own object drops out. Non-ELF files and dangling links contribute
+/// nothing. Linker scripts (e.g. glibc's text `libc.so`) are not ELF and so
+/// are not resolved here; an explicit `extra_requires` covers those.
 fn scan_sonames(
     files: &[FileEntry],
     merged_root: &Path,
@@ -1993,6 +1988,7 @@ fn extra_requires_apply(subpkg: &str) -> bool {
     ) && !is_lang(subpkg)
 }
 
+/// Build one Manifest + one payload blob per subpackage.
 #[allow(clippy::too_many_arguments)]
 fn emit_manifests(
     identity: &PackageIdentity,
@@ -2459,16 +2455,6 @@ fn strip_leading_slash(p: &str) -> String {
     p.strip_prefix('/').unwrap_or(p).to_string()
 }
 
-/// Walk the source tree for LICENSE-style files and produce a
-/// `LicenseReport` (aggregate SPDX, per-file matches, conflicts,
-/// low-confidence list). Mapped to `Error::LicenseDiscovery` on
-/// failure; an empty source tree yields a `NOASSERTION` aggregate
-/// without erroring.
-///
-/// `pristine` is the set of source-relative paths that existed before
-/// the build ran (see [`snapshot_source_files`]). The scan is confined
-/// to it, so license files a build system replicates into an in-tree
-/// build directory or a staging install tree never reach the manifest.
 /// Drop source-tree-relative paths matching any `[build] license_scan_exclude`
 /// glob from the license-discovery allow set. Globs use the
 /// autobuilder-classify `Pattern` alphabet (`*`, `**`); an empty list returns
@@ -2495,6 +2481,16 @@ fn exclude_license_scan_paths(
         .collect()
 }
 
+/// Walk the source tree for LICENSE-style files and produce a
+/// `LicenseReport` (aggregate SPDX, per-file matches, conflicts,
+/// low-confidence list). Mapped to `Error::LicenseDiscovery` on
+/// failure; an empty source tree yields a `NOASSERTION` aggregate
+/// without erroring.
+///
+/// `pristine` is the set of source-relative paths that existed before
+/// the build ran (see [`snapshot_source_files`]). The scan is confined
+/// to it, so license files a build system replicates into an in-tree
+/// build directory or a staging install tree never reach the manifest.
 fn discover_licenses(
     source_tree: &Path,
     reference_dir: Option<&Path>,
@@ -2795,10 +2791,6 @@ fn apply_permission_overrides(
     Ok(())
 }
 
-/// Staging directories live under `work_root/staging/<probe-name>`
-/// (matching `collect_build_plans`). They are created here right
-/// before `pkg_build::run` runs, because pkg-build expects the
-/// directory to exist when it walks staging afterwards.
 /// Build a `debugsrc` request from the resolved identity, gated on the
 /// `UR_DEBUGSRC` env toggle and on strip being on (debugsrc mines the
 /// `.debug` files strip separates). Always best-effort (`required: false`):
@@ -2831,6 +2823,10 @@ fn parse_debugsrc_toggle(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim), Some("0" | "false" | "no" | "off"))
 }
 
+/// Staging directories live under `work_root/staging/<probe-name>`
+/// (matching `collect_build_plans`). They are created here right
+/// before `pkg_build::run` runs, because pkg-build expects the
+/// directory to exist when it walks staging afterwards.
 #[allow(clippy::too_many_arguments)]
 fn execute_build_plans(
     plans: Vec<ProbePlan>,
@@ -3127,18 +3123,6 @@ fn log_patch_stage(
     }
 }
 
-/// Build a `ProbePlan` for each applying probe.
-///
-/// Each probe gets a fresh `BuildEnv` whose `staging` points at
-/// `work_root/staging/<probe-name>` -- a probe-private directory
-/// where its install phase will land files.
-///
-/// `extra_env` is taken verbatim from `tree.overrides.extra_env`.
-/// `source_date_epoch` is derived from the resolved package N-V-R by
-/// the caller (`pkg_build::canonical_source_date_epoch`) and threaded
-/// in -- a non-zero, host-invariant, NVR-recoverable value; see
-/// `docs/design/build.md`. `arch` still uses the `"x86_64"` placeholder
-/// (arch selection -- RunConfig field or host detection -- is punted).
 /// A probe's `[probe_args]`, with the `[build] makefile` selection flag
 /// (`-f <name>`) prepended for the make probe. Prepended (not appended)
 /// so it precedes any recipe-supplied make args; the install phase
@@ -3160,11 +3144,6 @@ fn make_probe_args(tree: &UpstreamTree, probe: &str) -> Vec<String> {
     args
 }
 
-/// The staged Rust toolchain's identity, folded into every crate's metadata
-/// token so a `rust` recipe bump (a rustc "epoch") flips every crate's ABI --
-/// see docs/design/rustlib-capability.md. Deterministic: it is the pinned
-/// `rust` package `version-release` from the closure, not a runtime probe.
-/// Empty when no `rust` package is staged (host-toolchain builds).
 /// Whether the built package is a rustlib-only crate library: it ships a
 /// `rustlib` subpackage and no `bin`. Such a package is a compiled dependency
 /// crate (or proc-macro), never a user-facing tool, so the naming gate requires
@@ -3176,6 +3155,11 @@ fn is_rustlib_only(manifests: &[Manifest]) -> bool {
     has_rustlib && !has_bin
 }
 
+/// The staged Rust toolchain's identity, folded into every crate's metadata
+/// token so a `rust` recipe bump (a rustc "epoch") flips every crate's ABI --
+/// see docs/design/rustlib-capability.md. Deterministic: it is the pinned
+/// `rust` package `version-release` from the closure, not a runtime probe.
+/// Empty when no `rust` package is staged (host-toolchain builds).
 fn rust_toolchain_version(closure_manifests: &[Manifest]) -> String {
     closure_manifests
         .iter()
@@ -3202,6 +3186,18 @@ fn append_post_install_phases(plans: &mut [ProbePlan], snippets: &[String]) {
     }
 }
 
+/// Build a `ProbePlan` for each applying probe.
+///
+/// Each probe gets a fresh `BuildEnv` whose `staging` points at
+/// `work_root/staging/<probe-name>` -- a probe-private directory
+/// where its install phase will land files.
+///
+/// `extra_env` is taken verbatim from `tree.overrides.extra_env`.
+/// `source_date_epoch` is derived from the resolved package N-V-R by
+/// the caller (`pkg_build::canonical_source_date_epoch`) and threaded
+/// in -- a non-zero, host-invariant, NVR-recoverable value; see
+/// `docs/design/build.md`. `arch` still uses the `"x86_64"` placeholder
+/// (arch selection -- RunConfig field or host detection -- is punted).
 fn collect_build_plans(
     applying: &[&dyn Probe],
     tree: &UpstreamTree,
