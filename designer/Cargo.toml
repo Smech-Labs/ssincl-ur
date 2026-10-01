@@ -63,7 +63,8 @@ toml = { workspace = true, features = ["preserve_order"] }
 # supply-chain surface; we just need the editing API directly.
 toml_edit = "0.22"
 thiserror = { workspace = true }
-rusqlite = { workspace = true }
+# hooks: journal_query's authorizer and progress handler.
+rusqlite = { workspace = true, features = ["hooks"] }
 # Journal timestamps (now_rfc3339). Already in the workspace lock via
 # dispatcher, so this adds no new supply-chain surface.
 time = { workspace = true }

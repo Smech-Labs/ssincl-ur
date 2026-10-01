@@ -2663,16 +2663,19 @@ pub(crate) fn tool_journal_query(journal: &Journal, args: &Value) -> Result<Valu
         .map(|n| (n as usize).clamp(1, MAX_LIMIT))
         .unwrap_or(DEFAULT_LIMIT);
 
-    let mut stmt = journal
-        .conn()
-        .prepare(&sql)
-        .map_err(|e| format!("prepare: {e}"))?;
-
-    // Reject any statement that would write. sqlite's
-    // sqlite3_stmt_readonly() returns false for DDL / DML and for
-    // PRAGMAs that mutate; we surface this as a tool error so
-    // callers see a clear "read-only" message rather than a
-    // sqlite-side authorization or runtime failure.
+    let conn = journal.conn();
+    // Some PRAGMAs take effect at prepare time, so the guard goes on before the first prepare.
+    let guard = QueryGuard::install(conn)?;
+    let mut stmt = conn.prepare(&sql).map_err(|e| {
+        if guard.denied() {
+            format!(
+                "journal_query is read-only; statement would write to the journal or \
+                 change the connection (only SELECT and schema-introspection PRAGMAs run): {e}"
+            )
+        } else {
+            format!("prepare: {e}")
+        }
+    })?;
     if !stmt.readonly() {
         return Err(
             "journal_query is read-only; statement would write to the journal"
@@ -2714,6 +2717,64 @@ pub(crate) fn tool_journal_query(journal: &Journal, args: &Value) -> Result<Valu
         "truncated": truncated,
         "limit": limit,
     }))
+}
+
+const JOURNAL_QUERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// journal_query's authorizer and time budget on the shared connection, removed on drop.
+struct QueryGuard<'c> {
+    conn: &'c rusqlite::Connection,
+    denied: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl<'c> QueryGuard<'c> {
+    fn denied(&self) -> bool {
+        self.denied.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn install(conn: &'c rusqlite::Connection) -> Result<Self, String> {
+        use rusqlite::hooks::{AuthAction, Authorization};
+        const INTROSPECTION: &[&str] = &[
+            "table_info",
+            "table_xinfo",
+            "index_list",
+            "index_info",
+            "index_xinfo",
+            "foreign_key_list",
+        ];
+        let denied = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = denied.clone();
+        conn.authorizer(Some(move |ctx: rusqlite::hooks::AuthContext<'_>| match ctx.action {
+            AuthAction::Select
+            | AuthAction::Read { .. }
+            | AuthAction::Function { .. }
+            | AuthAction::Recursive => Authorization::Allow,
+            AuthAction::Pragma { pragma_name, .. }
+                if INTROSPECTION.contains(&pragma_name.to_ascii_lowercase().as_str()) =>
+            {
+                Authorization::Allow
+            }
+            _ => {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                Authorization::Deny
+            }
+        }))
+        .map_err(|e| format!("authorizer: {e}"))?;
+        let guard = QueryGuard { conn, denied };
+        let started = std::time::Instant::now();
+        conn.progress_handler(10_000, Some(move || started.elapsed() > JOURNAL_QUERY_BUDGET))
+            .map_err(|e| format!("progress handler: {e}"))?;
+        Ok(guard)
+    }
+}
+
+impl Drop for QueryGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .conn
+            .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>);
+        let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
+    }
 }
 
 fn value_ref_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
@@ -5287,6 +5348,79 @@ mod tests {
         let body = payload(&v);
         assert!(body["row_count"].as_u64().unwrap() >= 6,
             "expected >=6 columns on closures, got {}", body["row_count"]);
+    }
+
+    #[test]
+    fn journal_query_refuses_statements_that_change_the_connection() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        for sql in [
+            "ATTACH DATABASE ':memory:' AS x",
+            "DETACH DATABASE main",
+            "BEGIN",
+            "PRAGMA foreign_keys = OFF",
+            "PRAGMA writable_schema = 1",
+            "PRAGMA foreign_keys",
+            "WITH t AS (SELECT 1) DELETE FROM closures",
+        ] {
+            let v = call(&j, "journal_query", json!({ "sql": sql }));
+            assert_eq!(v["result"]["isError"], true, "{sql}: {v}");
+        }
+        let fk: i64 = j.conn().query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 1);
+        assert!(j.conn().is_autocommit());
+        let attached: i64 = j
+            .conn()
+            .query_row("SELECT count(*) FROM pragma_database_list WHERE name = 'x'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(attached, 0);
+        assert!(j.closure_by_name("stage1").unwrap().is_some());
+    }
+
+    #[test]
+    fn journal_query_reads_the_schema_through_sqlite_master_and_pragma_functions() {
+        let j = fresh();
+        for sql in [
+            "SELECT name FROM sqlite_master WHERE type = 'table'",
+            "SELECT name FROM pragma_table_info('closures')",
+        ] {
+            let v = call(&j, "journal_query", json!({ "sql": sql }));
+            assert!(payload(&v)["row_count"].as_u64().unwrap() > 0, "{sql}: {v}");
+        }
+    }
+
+    #[test]
+    fn journal_query_does_not_run_a_trailing_statement() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let _ = call(&j, "journal_query", json!({
+            "sql": "SELECT 1; DELETE FROM closures",
+        }));
+        assert!(j.closure_by_name("stage1").unwrap().is_some());
+    }
+
+    #[test]
+    fn journal_query_has_no_load_extension() {
+        let j = fresh();
+        let v = call(&j, "journal_query", json!({
+            "sql": "SELECT load_extension('/nonexistent')",
+        }));
+        assert_eq!(v["result"]["isError"], true, "{v}");
+    }
+
+    #[test]
+    fn journal_query_aborts_a_runaway_query_and_leaves_the_connection_usable() {
+        let j = fresh();
+        let started = std::time::Instant::now();
+        let v = call(&j, "journal_query", json!({
+            "sql": "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) \
+                    SELECT count(*) FROM c",
+        }));
+        assert_eq!(v["result"]["isError"], true, "{v}");
+        assert!(started.elapsed() < JOURNAL_QUERY_BUDGET * 5);
+        let _ = seed_closure(&j, "after");
+        let v = call(&j, "journal_query", json!({ "sql": "SELECT name FROM closures" }));
+        assert_eq!(payload(&v)["rows"][0], json!(["after"]));
     }
 
     #[test]
