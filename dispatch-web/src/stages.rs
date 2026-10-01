@@ -238,8 +238,7 @@ fn converged_native_base(roles: &[(String, Role)], blessed: &[String]) -> Option
     blessed
         .iter()
         .rev()
-        .find(|b| roles.iter().any(|(n, _)| n == *b))
-        .cloned()
+        .find_map(|b| roles.iter().find(|(n, _)| same_repo(b, n)).map(|(n, _)| n.clone()))
         .or_else(|| {
             buildroots()
                 .max_by_key(|(generation, round, _)| (*generation, *round))
@@ -286,12 +285,14 @@ pub fn load_view(
     roles.sort_by_key(|(_, r)| order_key(*r));
 
     let native_base = converged_native_base(&roles, blessed);
+    let names: Vec<String> = roles.iter().map(|(n, _)| n.clone()).collect();
     let links: Vec<StageLink> = roles
         .iter()
         .map(|(name, role)| {
             build_link(
                 name,
                 *role,
+                &names,
                 native_base.as_deref(),
                 repo_root,
                 blessed,
@@ -326,6 +327,7 @@ pub fn load_view(
 fn build_link(
     name: &str,
     role: Role,
+    names: &[String],
     native_base: Option<&str>,
     repo_root: Option<&Path>,
     blessed: &[String],
@@ -336,17 +338,19 @@ fn build_link(
         Role::Buildroot { generation, round } => {
             if round <= 1 {
                 if generation <= 1 {
-                    ("Seed".to_string(), Some("Seed".to_string()))
+                    let pred = sibling(names, name, "Seed");
+                    (pred.clone(), Some(pred))
                 } else {
                     // Round 1 floors on the PREVIOUS generation's blessed
                     // tip, whatever round that was. `.5` is only the
                     // fallback for a tree with no recorded bless.
-                    let pred = blessed_tip_of(blessed, generation - 1)
+                    let bare = blessed_tip_of(blessed, generation - 1)
                         .unwrap_or_else(|| format!("Buildroot-{}.5", generation - 1));
+                    let pred = sibling(names, name, &bare);
                     (pred.clone(), Some(pred))
                 }
             } else {
-                let pred = format!("Buildroot-{generation}.{}", round - 1);
+                let pred = sibling(names, name, &format!("Buildroot-{generation}.{}", round - 1));
                 (pred.clone(), Some(pred))
             }
         }
@@ -354,7 +358,10 @@ fn build_link(
             Some(nb) => (nb.to_string(), Some(nb.to_string())),
             None => ("(native base)".to_string(), None),
         },
-        Role::Common => ("Base".to_string(), Some("Base".to_string())),
+        Role::Common => {
+            let pred = sibling(names, name, "Base");
+            (pred.clone(), Some(pred))
+        }
     };
 
     let is_native_base = native_base == Some(name);
@@ -389,17 +396,49 @@ fn build_link(
         present,
         latest_run_id,
         packages,
-        blessed: blessed.iter().any(|b| b == name),
+        blessed: blessed.iter().any(|b| same_repo(b, name)),
         retired: repo_root
             .zip(declared)
             .is_some_and(|(root, d)| !d.contains(root, name)),
     }
 }
 
-/// The blessed tip recorded for one generation, if any.
+/// The blessed tip recorded for one generation, if any, as a bare name.
 fn blessed_tip_of(blessed: &[String], generation: u32) -> Option<String> {
     let prefix = format!("Buildroot-{generation}.");
-    blessed.iter().rev().find(|b| b.starts_with(&prefix)).cloned()
+    blessed
+        .iter()
+        .rev()
+        .map(|b| last_segment(b))
+        .find(|b| b.starts_with(&prefix))
+        .map(str::to_string)
+}
+
+fn last_segment(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+/// A blessed record names `repo` when equal, or when the record is bare
+/// and `repo` is the same name inside a stream.
+fn same_repo(record: &str, repo: &str) -> bool {
+    record == repo || (!record.contains('/') && last_segment(repo) == record)
+}
+
+/// The repo called `bare` in `own`'s stream when one exists, else any
+/// repo of that name, else the name qualified like `own`.
+fn sibling(names: &[String], own: &str, bare: &str) -> String {
+    let same_stream = match own.rsplit_once('/') {
+        Some((stream, _)) => format!("{stream}/{bare}"),
+        None => bare.to_string(),
+    };
+    if names.contains(&same_stream) {
+        return same_stream;
+    }
+    names
+        .iter()
+        .find(|n| last_segment(n) == bare)
+        .cloned()
+        .unwrap_or(same_stream)
 }
 
 /// Read the newest `attestations/*.toml` under `<repo_root>/<witness>`.
@@ -692,6 +731,41 @@ mod tests {
         let fp = v.fixed_point.expect("attestation present");
         assert_eq!(fp.status, "pass");
         assert!(fp.stage1_repo.is_empty());
+    }
+
+    #[test]
+    fn streamed_repos_draw_qualified_edges() {
+        let d = tempfile::tempdir().unwrap();
+        for r in [
+            "Sandcastle/Buildroot-1.1",
+            "Sandcastle/Buildroot-1.5",
+            "Sandcastle/Buildroot-2.1",
+            "Sandcastle/Buildroot-2.2",
+            "Sandcastle/Seed",
+            "Sandcastle/Base",
+            "Sandcastle/Common",
+        ] {
+            write_repo(d.path(), r, 1);
+        }
+        let blessed = ["Buildroot-1.5".to_string()];
+        let v = load_view(None, None, Some(d.path()), &blessed, None);
+        let edge = |n: &str| {
+            v.stages.iter().find(|s| s.repo_name == n).unwrap().buildroot_repo.clone().unwrap()
+        };
+        assert_eq!(edge("Sandcastle/Buildroot-1.1"), "Sandcastle/Seed");
+        assert_eq!(edge("Sandcastle/Buildroot-2.1"), "Sandcastle/Buildroot-1.5");
+        assert_eq!(edge("Sandcastle/Buildroot-2.2"), "Sandcastle/Buildroot-2.1");
+        assert_eq!(edge("Sandcastle/Common"), "Sandcastle/Base");
+        let flagged: Vec<&str> =
+            v.stages.iter().filter(|s| s.blessed).map(|s| s.repo_name.as_str()).collect();
+        assert_eq!(flagged, vec!["Sandcastle/Buildroot-1.5"]);
+    }
+
+    #[test]
+    fn blessed_tip_of_finds_a_qualified_record() {
+        let blessed = ["Sandcastle/Buildroot-4.3".to_string()];
+        assert_eq!(blessed_tip_of(&blessed, 4).as_deref(), Some("Buildroot-4.3"));
+        assert_eq!(blessed_tip_of(&blessed, 3), None);
     }
 
     #[test]
