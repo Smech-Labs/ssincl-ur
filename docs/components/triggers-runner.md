@@ -18,13 +18,14 @@ Executes triggers from `triggers-core`. Two modes:
 ## Public API surface
 
 ```rust
-pub struct Runner { pub mode: RunMode, pub root: PathBuf }  // / for online, staging dir for prebake
+pub struct Runner { pub mode: RunMode, pub root: PathBuf, /* private */ }  // / for online, staging dir for prebake
 
 pub enum RunMode { Online, Prebake }
 
 pub fn open(mode: RunMode, root: &Path) -> Runner;
 
 impl Runner {
+    pub fn with_source_date_epoch(self, secs: u64) -> Runner;  // Prebake only; see invariants
     pub fn run(&mut self, affected: &[&TriggerRule]) -> Vec<TriggerResult>;
     pub fn run_with_changes(
         &mut self,
@@ -67,7 +68,7 @@ Consumers count `is_failure()`, which is false for `Success` and `Skipped`; ther
 - No shared state between triggers.
 - Prebake runs each trigger in its own sandbox; Online runs it directly on the live system (fixed env `PATH=/usr/sbin:/usr/bin`, `HOME=/`, `LC_ALL=C`; stdin `/dev/null`; captured output; per-rule timeout; on expiry the trigger's own process group is killed, so helpers it forked stop too). The rationale for the split is in `docs/design/triggers.md`. The online exemption is keyed on the runner being rooted at `/`: an Online runner pointed at an alternate root is treated as a staged tree and stays sandboxed.
 - A confined run presents the tree at `root` as `/` (bind-mounting its `usr`, `etc`, `var` and `run`), so rule paths are canonical FHS paths and are never rewritten. `run` is bound so a staged tree reads as never-booted rather than showing the host's `/run/systemd`. Declared paths must fall under one of those subtrees -- the rest of the child's `/` is the host's -- else `PathEscape`. Absent `etc`, `var` or `run` are created empty; a tree with no `usr/`, or with any of the four a symlink or not a directory, is refused (`SysrootIncomplete`) rather than run against the host. Rule paths are resolved inside the stage, an absolute link target anchored at the stage root, and one that resolves outside the bound subtrees is a `PathEscape`.
-- Confined runs use seccomp profile `Build` (deny is fatal), no network, current uid mapped to 0, empty env. Absent read paths are dropped from the grant; write grants land on the containing directory, created if absent.
+- Confined runs use seccomp profile `Build` (deny is fatal), no network, current uid mapped to 0, empty env -- except that a Prebake runner given `with_source_date_epoch(secs)` passes exactly `SOURCE_DATE_EPOCH=secs`, so a tool that dates its output from the clock (sysusers' `/etc/shadow` last-change day) is reproducible. The value is the caller's; Online never passes it, sandboxed or not, since a live install is dated by the live clock. Absent read paths are dropped from the grant; write grants land on the containing directory, created if absent.
 - Online-only rules (`systemctl-daemon-reload`, `systemctl-daemon-reexec`, `systemd-tmpfiles`, `boot-manager-update`) are reported `Skipped` in Prebake, not run.
 - A rule whose command is not installed is `Skipped`, not a failure.
 - Every rule handed in yields at least one `TriggerResult`, including ones that do not run.

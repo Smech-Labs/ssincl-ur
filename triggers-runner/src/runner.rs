@@ -89,6 +89,7 @@ fn set_times_nofollow(path: &Path, secs: u64) {
 pub struct Runner {
     pub mode: RunMode,
     pub root: PathBuf,
+    source_date_epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,10 +157,19 @@ pub fn open(mode: RunMode, root: &Path) -> Runner {
     Runner {
         mode,
         root: root.to_path_buf(),
+        source_date_epoch: None,
     }
 }
 
 impl Runner {
+    /// Hand Prebake triggers `SOURCE_DATE_EPOCH=secs`, so a tool that dates
+    /// its output (sysusers' shadow lastchg) stops reading the clock. Ignored
+    /// Online: a live install is dated by the live clock.
+    pub fn with_source_date_epoch(mut self, secs: u64) -> Runner {
+        self.source_date_epoch = Some(secs);
+        self
+    }
+
     /// `run_with_changes` with no changed paths: parameterized rules report a skip.
     pub fn run(&mut self, affected: &[&TriggerRule]) -> Vec<TriggerResult> {
         self.run_with_changes(affected, &[])
@@ -321,7 +331,7 @@ impl Runner {
             // Both are in the child's post-bind view, where the staged
             // tree IS the root -- so `/`, not the host-side stage path.
             working_dir: PathBuf::from("/"),
-            env: Vec::new(),
+            env: self.prebake_env(),
             timeout: rule.timeout,
             hostname: None,
             sysroot: Some(self.root.clone()),
@@ -332,6 +342,15 @@ impl Runner {
             // No work_dir, so no pivot and no scratch to place.
             scratch_base: None,
         })
+    }
+
+    fn prebake_env(&self) -> Vec<(String, String)> {
+        match (self.mode, self.source_date_epoch) {
+            (RunMode::Prebake, Some(secs)) => {
+                vec![("SOURCE_DATE_EPOCH".to_string(), secs.to_string())]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Grant a read path, or drop it when absent (an absent grant is ENOENT).
@@ -1229,6 +1248,37 @@ mod tests {
         // Minimal has no rename/mkdirat/symlinkat, so every
         // temp-file-plus-rename cache regenerator died with SIGSYS.
         assert_eq!(spec.syscall_allow, SyscallProfile::Build);
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn a_prebake_spec_carries_the_given_source_date_epoch_and_nothing_else() {
+        let stage = stage_dir("sde-prebake");
+        let rule = stage_rule(vec![], vec![]);
+        let bare = open(RunMode::Prebake, &stage).build_spec(&rule).unwrap();
+        assert!(bare.env.is_empty(), "{:?}", bare.env);
+        let dated = open(RunMode::Prebake, &stage)
+            .with_source_date_epoch(1_767_225_600)
+            .build_spec(&rule)
+            .unwrap();
+        assert_eq!(
+            dated.env,
+            vec![("SOURCE_DATE_EPOCH".to_string(), "1767225600".to_string())]
+        );
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    // An Online runner at an alternate root is sandboxed too; it is still a
+    // live install and keeps the clock.
+    #[test]
+    fn an_online_spec_never_carries_a_source_date_epoch() {
+        let stage = stage_dir("sde-online");
+        let rule = stage_rule(vec![], vec![]);
+        let spec = open(RunMode::Online, &stage)
+            .with_source_date_epoch(1_767_225_600)
+            .build_spec(&rule)
+            .unwrap();
+        assert!(spec.env.is_empty(), "{:?}", spec.env);
         let _ = std::fs::remove_dir_all(&stage);
     }
 

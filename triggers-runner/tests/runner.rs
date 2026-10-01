@@ -591,3 +591,93 @@ fn tempdir_unique() -> PathBuf {
     std::fs::create_dir_all(&p).unwrap();
     p
 }
+
+/// Copy `bin` and every library `ldd` names into `stage` at the same paths,
+/// so a dynamic host tool runs inside the bound view.
+fn stage_dynamic(stage: &Path, bin: &str) -> bool {
+    let Ok(out) = StdCommand::new("ldd").arg(bin).output() else {
+        return false;
+    };
+    let mut files = vec![PathBuf::from(bin)];
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let path = line.split("=>").last().unwrap_or(line).trim();
+        let path = path.split(" (").next().unwrap_or(path).trim();
+        if path.starts_with('/') {
+            files.push(PathBuf::from(path));
+        }
+    }
+    for f in files {
+        let real = std::fs::canonicalize(&f).unwrap_or(f.clone());
+        if !real.starts_with("/usr") {
+            return false;
+        }
+        for p in [&f, &real] {
+            if !p.starts_with("/usr") {
+                continue;
+            }
+            let dst = stage.join(p.strip_prefix("/").unwrap());
+            std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+            std::fs::copy(&real, &dst).unwrap();
+        }
+    }
+    true
+}
+
+fn env_lines(r: &TriggerResult) -> Vec<String> {
+    String::from_utf8_lossy(&r.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn prebake_triggers_see_the_given_source_date_epoch() {
+    skip_unless_userns!();
+    let stage = tempdir_unique();
+    if !stage_dynamic(&stage, "/usr/bin/env") {
+        eprintln!("skipping: cannot stage /usr/bin/env");
+        return;
+    }
+    let rule = rule_for("/usr/bin/env", &[], Duration::from_secs(10));
+
+    let mut dated = open(RunMode::Prebake, &stage).with_source_date_epoch(1_767_225_600);
+    let r = results_first(&mut dated, &rule);
+    assert_eq!(
+        r.status,
+        ExecStatus::Success,
+        "{}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    assert_eq!(
+        env_lines(&r),
+        vec!["SOURCE_DATE_EPOCH=1767225600".to_string()]
+    );
+
+    let mut bare = open(RunMode::Prebake, &stage);
+    let r = results_first(&mut bare, &rule);
+    assert_eq!(
+        r.status,
+        ExecStatus::Success,
+        "{}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    assert!(env_lines(&r).is_empty(), "{:?}", env_lines(&r));
+
+    let _ = std::fs::remove_dir_all(&stage);
+}
+
+#[test]
+fn online_triggers_keep_the_clock_even_when_given_an_epoch() {
+    let mut runner = open(RunMode::Online, Path::new("/")).with_source_date_epoch(1_767_225_600);
+    let r = results_first(
+        &mut runner,
+        &rule_for("/usr/bin/env", &[], Duration::from_secs(10)),
+    );
+    assert_eq!(r.status, ExecStatus::Success);
+    let lines = env_lines(&r);
+    assert!(lines.iter().any(|l| l == "LC_ALL=C"), "{lines:?}");
+    assert!(
+        !lines.iter().any(|l| l.starts_with("SOURCE_DATE_EPOCH=")),
+        "{lines:?}"
+    );
+}
