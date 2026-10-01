@@ -877,6 +877,50 @@ mod tests {
     }
 
     #[test]
+    fn an_unchanged_upstream_is_a_no_op_until_forced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upstream = published_upstream(tmp.path(), true);
+        let cfg = federate(tmp.path(), &upstream);
+        let first = sync_all(&cfg, false).unwrap();
+        assert!(!first.repos[0].up_to_date);
+        assert!(cfg.stage_repos[0].root.join(FEDERATION_META).is_file());
+
+        let second = sync_all(&cfg, false).unwrap();
+        assert!(second.repos[0].up_to_date);
+        assert_eq!(second.repos[0].manifests, 0);
+
+        let forced = sync_all(&cfg, true).unwrap();
+        assert!(!forced.repos[0].up_to_date);
+        assert_eq!(forced.repos[0].manifests, 1);
+    }
+
+    #[test]
+    fn a_mirror_fetches_into_the_cache_and_hardlinks_the_view() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upstream = published_upstream(tmp.path(), true);
+        let mut cfg = federate(tmp.path(), &upstream);
+        cfg.stage_repos[0].payloads = PayloadSync::Mirror;
+        let sha = hex::encode(sha2::Sha256::digest(b"payload bytes"));
+
+        let first = sync_all(&cfg, false).unwrap();
+        assert!(first.failures.is_empty(), "{:?}", first.failures.first().map(|f| &f.message));
+        let r = &first.repos[0];
+        assert_eq!((r.blobs_fetched, r.blobs_reused, r.blobs_deferred), (1, 0, 0));
+        assert_eq!(r.bytes_fetched, 13);
+        assert_eq!((r.validate_missing, r.validate_orphan), (0, 0));
+        let cache_blob = autobuilder_core::cache_path(&cache_root_for(&cfg.cache_dir), &sha).unwrap();
+        let view_blob = repo_layout::data_path(&cfg.stage_repos[0].root, &sha).unwrap();
+        assert_eq!(
+            std::fs::metadata(&cache_blob).unwrap().ino(),
+            std::fs::metadata(&view_blob).unwrap().ino()
+        );
+
+        let again = sync_all(&cfg, true).unwrap();
+        let r = &again.repos[0];
+        assert_eq!((r.blobs_fetched, r.blobs_reused, r.bytes_fetched), (0, 1, 0));
+    }
+
+    #[test]
     fn an_upstream_with_no_current_manifest_is_not_recorded_as_synced() {
         let tmp = tempfile::tempdir().unwrap();
         let upstream = published_upstream(tmp.path(), false);
