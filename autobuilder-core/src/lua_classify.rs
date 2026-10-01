@@ -78,6 +78,32 @@ struct ClassifyHost {
     /// `Result` to return through the Lua FFI boundary, so the script
     /// keeps running and this is surfaced once, after the fact.
     unknown_path: Option<(String, String)>, // (package name, path)
+    bad_name: Option<(String, &'static str)>,
+}
+
+// Mirrors pkg_format's check_subpkg plus the [A-Za-z0-9._+-] component charset; the name becomes a host payload path.
+fn subpkg_name_problem(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return Some("empty");
+    }
+    if name.len() > 256 {
+        return Some("longer than 256 bytes");
+    }
+    for comp in name.split('/') {
+        if comp.is_empty() {
+            return Some("leading, trailing or doubled '/'");
+        }
+        if comp == "." || comp == ".." {
+            return Some("'.' or '..' component");
+        }
+        if !comp
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+        {
+            return Some("character outside [A-Za-z0-9._+-/]");
+        }
+    }
+    None
 }
 
 impl pkg_lua::HostApi for ClassifyHost {
@@ -90,6 +116,12 @@ impl pkg_lua::HostApi for ClassifyHost {
     }
 
     fn emit_package(&mut self, name: &str, files: &[PathBuf], deps: &Deps) {
+        if let Some(why) = subpkg_name_problem(name) {
+            if self.bad_name.is_none() {
+                self.bad_name = Some((name.to_string(), why));
+            }
+            return;
+        }
         for p in files {
             let path_str = p.to_string_lossy();
             match self.all_files.iter().find(|f| f.path() == path_str.as_ref()) {
@@ -190,6 +222,13 @@ pub fn run_lua_classify(
         .expect("no other Rc<ClassifyHost> handle outlives the sandbox that held it")
         .into_inner();
 
+    if let Some((name, reason)) = host.bad_name {
+        return Err(Error::LuaClassifyBadName {
+            script: script.name.clone(),
+            name,
+            reason,
+        });
+    }
     if let Some((name, path)) = host.unknown_path {
         return Err(Error::LuaClassifyUnknownPath {
             script: script.name.clone(),
@@ -348,6 +387,35 @@ mod tests {
             }
             other => panic!("expected LuaClassifyUnknownPath, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn emit_package_rejects_path_unsafe_names() {
+        let files = vec![regular("/usr/lib/libx.so")];
+        for lua_name in [
+            r#""../x""#,
+            r#""/abs/x""#,
+            r#""a//b""#,
+            r#""a/./b""#,
+            r#""a/""#,
+            r#""""#,
+            r#""a\nb""#,
+            r#""a b""#,
+        ] {
+            let src = format!(r#"emit_package({lua_name}, {{"/usr/lib/libx.so"}})"#);
+            match run_lua_classify(&script(&src), &files, &[]) {
+                Err(Error::LuaClassifyBadName { .. }) => {}
+                other => panic!("{lua_name}: expected LuaClassifyBadName, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn emit_package_accepts_slash_namespaced_names() {
+        let files = vec![regular("/usr/lib/libx.so")];
+        let src = r#"emit_package("lang/en_GB+x-1.0", {"/usr/lib/libx.so"})"#;
+        let result = run_lua_classify(&script(src), &files, &[]).unwrap();
+        assert_eq!(result.packages["lang/en_GB+x-1.0"].len(), 1);
     }
 
     #[test]

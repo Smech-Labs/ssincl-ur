@@ -270,4 +270,11 @@ pub enum Error {
         name: String,
         path: String,
     },
+
+    #[error("overrides.lua ({script}): emit_package({name:?}) is not a valid subpackage name: {reason}")]
+    LuaClassifyBadName {
+        script: String,
+        name: String,
+        reason: &'static str,
+    },
 }

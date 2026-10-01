@@ -2299,6 +2299,12 @@ fn emit_manifests(
         // so a random/mktemp name breaks publish with ENOENT. A
         // `lang/*` subpkg embeds a '/', so create payload_root/<dir>
         // before File::create (it does not create parent dirs).
+        if !Path::new(&manifest.package.subpkg)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(emit_err("subpackage name would escape the payload root".into()));
+        }
         let temp_path = payload_root.join(format!("{}.pkg-data", manifest.package.subpkg));
         if let Some(parent) = temp_path.parent() {
             fs::create_dir_all(parent).map_err(|e| emit_err(e.to_string()))?;
@@ -4815,6 +4821,54 @@ mod skeleton_prune_tests {
                 .map(String::as_str),
             Some("")
         );
+    }
+
+    #[test]
+    fn emit_payload_refuses_a_subpkg_name_that_escapes_the_payload_root() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("merged");
+        std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+        std::fs::write(root.join("usr/bin/x"), b"").unwrap();
+        let identity = PackageIdentity {
+            name: "x".into(),
+            version: "1".into(),
+            release: 1,
+            arch: "noarch".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        for bad in ["../../evil", "/abs/evil", "a/../../evil"] {
+            let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+            subpackages.insert(
+                bad.into(),
+                vec![FileEntry::Regular(RegularFile {
+                    path: "/usr/bin/x".into(),
+                    ..Default::default()
+                })],
+            );
+            let err = emit_manifests(
+                &identity,
+                &subpackages,
+                &licenses,
+                &std::collections::HashMap::new(),
+                &root,
+                &crate::overrides::OverridesToml::default(),
+                &BTreeSet::new(),
+                "MIT",
+                &Meta::default(),
+                &[],
+                None,
+            )
+            .unwrap_err();
+            assert!(matches!(err, Error::EmitPayload { .. }), "{bad}: {err:?}");
+        }
+        let mut names: Vec<_> = std::fs::read_dir(base.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.retain(|n| n != "merged" && n != "_payloads");
+        assert!(names.is_empty(), "nothing written beside the merged root: {names:?}");
     }
 
     #[test]
