@@ -578,4 +578,29 @@ mod tests {
         let err = unpack_archive(&bogus, &dest).unwrap_err();
         assert!(matches!(err, Error::Unpack { .. }), "{err:?}");
     }
+
+    #[test]
+    fn unpack_archive_refuses_members_that_escape_dest() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let victim = dir.path().join("victim");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&victim).unwrap();
+        std::os::unix::fs::symlink(&victim, src.join("a")).unwrap();
+        std::fs::write(src.join("x"), "1").unwrap();
+        std::fs::write(src.join("y"), "2").unwrap();
+        let evil = dir.path().join("evil.tar");
+        let tar = |extra: &[&str]| {
+            let st = Command::new("tar").current_dir(&src).args(extra).arg("-f").arg(&evil).status().unwrap();
+            assert!(st.success(), "{extra:?}");
+        };
+        tar(&["-c", "a"]);
+        tar(&["-r", "--transform", "s,^x$,a/pwned,", "x"]);
+        tar(&["-r", "--transform", "s,^y$,../dotdot,", "y"]);
+        let dest = dir.path().join("out");
+        let err = unpack_archive(&evil, &dest).unwrap_err();
+        assert!(matches!(err, Error::Unpack { .. }), "{err:?}");
+        assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0);
+        assert!(!dir.path().join("dotdot").exists());
+    }
 }
