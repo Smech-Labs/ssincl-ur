@@ -1,0 +1,229 @@
+//! The one tool table: each tool's in-process handler and its designer-api route.
+
+use mcp_api_client::{Call, RouteError, enc, get, post, query, req};
+use serde_json::Value;
+
+use super::*;
+
+type Handler = fn(&Context<'_>, &Value) -> Result<Value, String>;
+type Route = fn(&Value) -> Result<Call, RouteError>;
+
+pub(crate) struct Tool {
+    pub(crate) name: &'static str,
+    pub(crate) call: Handler,
+    /// `None`: no designer-api endpoint, so unreachable in client mode.
+    pub(crate) route: Option<Route>,
+}
+
+const V1: &str = "/designer/v1";
+
+pub(crate) fn tool(name: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|t| t.name == name)
+}
+
+pub(crate) const TOOLS: &[Tool] = &[
+    Tool {
+        name: "closure_list",
+        call: |ctx, _a| tool_closure_list(ctx),
+        route: Some(|_a| get(format!("{V1}/closures"))),
+    },
+    Tool {
+        name: "target_inspect",
+        call: |ctx, a| tool_target_inspect(ctx.journal, a),
+        route: Some(|a| get(format!("{V1}/targets/{}", enc(&req(a, "id")?)))),
+    },
+    Tool {
+        name: "block_inspect",
+        call: |ctx, a| tool_block_inspect(ctx.journal, a),
+        route: Some(|a| get(format!("{V1}/blocks/{}", enc(&req(a, "id")?)))),
+    },
+    Tool {
+        name: "closure_status",
+        call: |ctx, a| tool_closure_status(ctx.journal, a),
+        route: Some(|a| get(format!("{V1}/closures/{}", enc(&req(a, "name")?)))),
+    },
+    Tool {
+        name: "attempt_inspect",
+        call: tool_attempt_inspect,
+        route: Some(|a| get(format!("{V1}/attempts/{}", enc(&req(a, "id")?)))),
+    },
+    Tool {
+        name: "attempt_log_tail",
+        call: |ctx, a| tool_attempt_log_tail(ctx.journal, a),
+        route: Some(|a| {
+            get(format!(
+                "{V1}/attempts/{}/log{}",
+                enc(&req(a, "id")?),
+                query(a, &["bytes"])
+            ))
+        }),
+    },
+    Tool {
+        name: "proposal_list",
+        call: |ctx, a| tool_proposal_list(ctx.journal, a),
+        route: Some(|a| get(format!("{V1}/proposals{}", query(a, &["state"])))),
+    },
+    Tool {
+        name: "proposal_inspect",
+        call: tool_proposal_inspect,
+        route: Some(|a| get(format!("{V1}/proposals/{}", enc(&req(a, "id")?)))),
+    },
+    Tool {
+        name: "source_diff",
+        call: tool_source_diff,
+        route: Some(|a| {
+            get(format!(
+                "{V1}/source-diff{}",
+                query(a, &["proposal_id", "target_id", "path"])
+            ))
+        }),
+    },
+    Tool {
+        name: "closure_test_diff",
+        call: |ctx, a| tool_closure_test_diff(ctx.journal, a),
+        route: Some(|a| {
+            get(format!(
+                "{V1}/closure-test-diff{}",
+                query(a, &["baseline", "current"])
+            ))
+        }),
+    },
+    Tool {
+        name: "block_list",
+        call: |ctx, a| tool_block_list(ctx.journal, a),
+        route: Some(|a| get(format!("{V1}/blocks{}", query(a, &["state"])))),
+    },
+    Tool {
+        name: "proposal_decide",
+        call: tool_proposal_decide,
+        route: Some(|a| post(format!("{V1}/proposals/{}/decide", enc(&req(a, "id")?)), a)),
+    },
+    Tool {
+        name: "block_resolve",
+        call: tool_block_resolve,
+        route: Some(|a| post(format!("{V1}/blocks/{}/resolve", enc(&req(a, "id")?)), a)),
+    },
+    Tool {
+        name: "closure_create",
+        call: tool_closure_create,
+        route: Some(|a| post(format!("{V1}/closures/{}/create", enc(&req(a, "name")?)), a)),
+    },
+    Tool {
+        name: "closure_pause",
+        call: tool_closure_pause,
+        route: Some(|a| post(format!("{V1}/closures/{}/pause", enc(&req(a, "name")?)), a)),
+    },
+    Tool {
+        name: "closure_resume",
+        call: tool_closure_resume,
+        route: Some(|a| post(format!("{V1}/closures/{}/resume", enc(&req(a, "name")?)), a)),
+    },
+    Tool {
+        name: "closure_abandon",
+        call: tool_closure_abandon,
+        route: Some(|a| post(format!("{V1}/closures/{}/abandon", enc(&req(a, "name")?)), a)),
+    },
+    Tool {
+        name: "closure_reap",
+        call: tool_closure_reap,
+        route: Some(|a| post(format!("{V1}/closures/{}/reap", enc(&req(a, "name")?)), a)),
+    },
+    Tool {
+        name: "target_abandon",
+        call: tool_target_abandon,
+        route: Some(|a| post(format!("{V1}/targets/{}/abandon", enc(&req(a, "id")?)), a)),
+    },
+    Tool {
+        name: "target_retry",
+        call: tool_target_retry,
+        route: Some(|a| post(format!("{V1}/targets/{}/retry", enc(&req(a, "id")?)), a)),
+    },
+    Tool {
+        name: "target_revert_accept",
+        call: tool_target_revert_accept,
+        route: Some(|a| {
+            post(format!("{V1}/targets/{}/revert-accept", enc(&req(a, "id")?)), a)
+        }),
+    },
+    Tool {
+        name: "redo",
+        call: tool_redo,
+        route: Some(|a| post(format!("{V1}/recipes/redo"), a)),
+    },
+    Tool {
+        name: "candidate_submit",
+        call: tool_candidate_submit,
+        route: Some(|a| {
+            post(
+                format!("{V1}/candidates/submit"),
+                &crate::mcp_client::candidate_submit_body(a)?,
+            )
+        }),
+    },
+    Tool {
+        name: "rust_plan",
+        call: tool_rust_plan,
+        // Routable only because designer-api is reached over a unix socket, so app_dir is on its filesystem.
+        route: Some(|a| post(format!("{V1}/rust-plan"), a)),
+    },
+    Tool {
+        name: "seed_attach_upstream",
+        call: tool_seed_attach_upstream,
+        route: Some(|a| {
+            post(
+                format!("{V1}/targets/{}/attach-upstream", enc(&req(a, "target_id")?)),
+                a,
+            )
+        }),
+    },
+    Tool {
+        name: "attempt_replay",
+        call: tool_attempt_replay,
+        // Needs a dispatcher handle designer-api does not hold.
+        route: None,
+    },
+    Tool {
+        name: "journal_query",
+        call: |ctx, a| tool_journal_query(ctx.journal, a),
+        route: Some(|a| post(format!("{V1}/journal/query"), a)),
+    },
+    Tool {
+        name: "build_floor",
+        call: tool_build_floor,
+        route: Some(|a| get(format!("{V1}/build-floor{}", query(a, &["repo"])))),
+    },
+    Tool {
+        name: "recipe_lint",
+        call: |_ctx, a| tool_recipe_lint(a),
+        route: Some(|a| {
+            post(
+                format!("{V1}/recipes/lint"),
+                &crate::mcp_client::recipe_lint_body(a)?,
+            )
+        }),
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_lists_exactly_the_advertised_tools_in_order() {
+        let listed = tools_list_result();
+        let advertised: Vec<&str> = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        let table: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
+        assert_eq!(table, advertised);
+    }
+
+    #[test]
+    fn unroutable_is_exactly_the_tools_without_a_route() {
+        let none: Vec<&str> = TOOLS.iter().filter(|t| t.route.is_none()).map(|t| t.name).collect();
+        assert_eq!(none, crate::mcp_client::UNROUTABLE);
+    }
+}

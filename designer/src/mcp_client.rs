@@ -1,10 +1,10 @@
 //! designer's tool -> endpoint table.
 //!
 //! The socket, the token, the fail-closed startup and the JSON-RPC glue
-//! live in [`mcp_api_client`]; all that is component-specific is which
-//! endpoint answers which tool.
+//! live in [`mcp_api_client`]; which endpoint answers which tool is in
+//! the shared tool table, `crate::mcp::tools`.
 
-use mcp_api_client::{Call, RouteError, Surface, enc, get, post, query, req};
+use mcp_api_client::{Call, RouteError, Surface, req};
 use serde_json::{Value, json};
 
 /// Tools with no designer-api endpoint, so unreachable in client mode.
@@ -30,7 +30,7 @@ pub fn surface() -> Surface {
 /// sidecars are on the caller's disk, which the server cannot reach, so
 /// they are read here, as strictly as [`candidate_submit_body`] reads
 /// them, and sent along.
-fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
+pub(crate) fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
     if let Some(text) = a.get("text").and_then(Value::as_str) {
         return Ok(json!({ "toml": text, "source": "text" }));
     }
@@ -59,7 +59,7 @@ fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
 ///
 /// A caller that already has content (a producer running server-side)
 /// passes `files` itself and is left alone.
-fn candidate_submit_body(a: &Value) -> Result<Value, RouteError> {
+pub(crate) fn candidate_submit_body(a: &Value) -> Result<Value, RouteError> {
     let mut body = a.clone();
     if body.get("files").is_some() {
         return Ok(body);
@@ -152,72 +152,12 @@ fn recipe_dir_files(dir: &std::path::Path, tool: &str) -> Result<Vec<Value>, Rou
     Ok(out)
 }
 
-/// Map one tool call onto the endpoint that answers it. This table is
-/// the whole of what a client-mode session can reach.
+/// Map one tool call onto the endpoint that answers it, off the shared tool table.
 pub(crate) fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
-    const V1: &str = "/designer/v1";
-    match name {
-        // -- reads ------------------------------------------------
-        "closure_list" => get(format!("{V1}/closures")),
-        "closure_status" => get(format!("{V1}/closures/{}", enc(&req(a, "name")?))),
-        "proposal_list" => get(format!("{V1}/proposals{}", query(a, &["state"]))),
-        "proposal_inspect" => get(format!("{V1}/proposals/{}", enc(&req(a, "id")?))),
-        "block_list" => get(format!("{V1}/blocks{}", query(a, &["state"]))),
-        "block_inspect" => get(format!("{V1}/blocks/{}", enc(&req(a, "id")?))),
-        "target_inspect" => get(format!("{V1}/targets/{}", enc(&req(a, "id")?))),
-        "attempt_inspect" => get(format!("{V1}/attempts/{}", enc(&req(a, "id")?))),
-        "attempt_log_tail" => get(format!(
-            "{V1}/attempts/{}/log{}",
-            enc(&req(a, "id")?),
-            query(a, &["bytes"])
-        )),
-        "closure_test_diff" => get(format!(
-            "{V1}/closure-test-diff{}",
-            query(a, &["baseline", "current"])
-        )),
-        "source_diff" => get(format!(
-            "{V1}/source-diff{}",
-            query(a, &["proposal_id", "target_id", "path"])
-        )),
-        "build_floor" => get(format!("{V1}/build-floor{}", query(a, &["repo"]))),
-        "journal_query" => post(format!("{V1}/journal/query"), a),
-
-        // -- decisions --------------------------------------------
-        "proposal_decide" => post(format!("{V1}/proposals/{}/decide", enc(&req(a, "id")?)), a),
-        "block_resolve" => post(format!("{V1}/blocks/{}/resolve", enc(&req(a, "id")?)), a),
-
-        // -- closure and target control ---------------------------
-        "closure_create" => post(format!("{V1}/closures/{}/create", enc(&req(a, "name")?)), a),
-        "closure_pause" => post(format!("{V1}/closures/{}/pause", enc(&req(a, "name")?)), a),
-        "closure_resume" => post(format!("{V1}/closures/{}/resume", enc(&req(a, "name")?)), a),
-        "closure_abandon" => {
-            post(format!("{V1}/closures/{}/abandon", enc(&req(a, "name")?)), a)
-        }
-        "closure_reap" => post(format!("{V1}/closures/{}/reap", enc(&req(a, "name")?)), a),
-        "target_retry" => post(format!("{V1}/targets/{}/retry", enc(&req(a, "id")?)), a),
-        "target_abandon" => post(format!("{V1}/targets/{}/abandon", enc(&req(a, "id")?)), a),
-        "target_revert_accept" => {
-            post(format!("{V1}/targets/{}/revert-accept", enc(&req(a, "id")?)), a)
-        }
-        "seed_attach_upstream" => post(
-            format!("{V1}/targets/{}/attach-upstream", enc(&req(a, "target_id")?)),
-            a,
-        ),
-
-        // -- recipe surface ---------------------------------------
-        "redo" => post(format!("{V1}/recipes/redo"), a),
-        "recipe_lint" => post(format!("{V1}/recipes/lint"), &recipe_lint_body(a)?),
-        "candidate_submit" => post(
-            format!("{V1}/candidates/submit"),
-            &candidate_submit_body(a)?,
-        ),
-        // Routable only because designer-api is reached over a unix socket:
-        // the server reads `app_dir` off the same filesystem the caller
-        // staged it on. The endpoint fences it to the data root.
-        "rust_plan" => post(format!("{V1}/rust-plan"), a),
-
-        other if UNROUTABLE.contains(&other) => Err(RouteError::NoEndpoint),
-        _ => Err(RouteError::Unknown),
+    match crate::mcp::tool(name).map(|t| t.route) {
+        Some(Some(route)) => route(a),
+        Some(None) => Err(RouteError::NoEndpoint),
+        None => Err(RouteError::Unknown),
     }
 }
 

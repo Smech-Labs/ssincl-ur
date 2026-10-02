@@ -20,6 +20,7 @@ mod rust_plan;
 mod schema;
 mod source_diff;
 mod submit;
+mod tools;
 mod write_tools;
 #[cfg(test)]
 mod test_support;
@@ -36,6 +37,7 @@ pub(crate) use rust_plan::tool_rust_plan;
 pub(crate) use schema::tools_list_result;
 pub(crate) use source_diff::tool_source_diff;
 pub(crate) use submit::tool_candidate_submit;
+pub(crate) use tools::tool;
 pub(crate) use write_tools::{target_abandon_as, tool_target_abandon};
 use lint::tool_recipe_lint;
 use submit::tool_redo;
@@ -215,41 +217,10 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         .and_then(|v| v.as_str())
         .ok_or((INVALID_PARAMS, "missing 'name'".to_string()))?;
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-    let journal = ctx.journal;
-    let payload = match name {
-        "closure_list" => tool_closure_list(ctx),
-        "target_inspect" => tool_target_inspect(journal, &args),
-        "block_inspect" => tool_block_inspect(journal, &args),
-        "closure_status" => tool_closure_status(journal, &args),
-        "attempt_inspect" => tool_attempt_inspect(ctx, &args),
-        "attempt_log_tail" => tool_attempt_log_tail(journal, &args),
-        "proposal_list" => tool_proposal_list(journal, &args),
-        "proposal_inspect" => tool_proposal_inspect(ctx, &args),
-        "source_diff" => tool_source_diff(ctx, &args),
-        "closure_test_diff" => tool_closure_test_diff(journal, &args),
-        "block_list" => tool_block_list(journal, &args),
-        "proposal_decide" => tool_proposal_decide(ctx, &args),
-        "block_resolve" => tool_block_resolve(ctx, &args),
-        "closure_create" => tool_closure_create(ctx, &args),
-        "closure_pause" => tool_closure_pause(ctx, &args),
-        "closure_resume" => tool_closure_resume(ctx, &args),
-        "closure_abandon" => tool_closure_abandon(ctx, &args),
-        "closure_reap" => tool_closure_reap(ctx, &args),
-        "target_abandon" => tool_target_abandon(ctx, &args),
-        "target_retry" => tool_target_retry(ctx, &args),
-        "target_revert_accept" => tool_target_revert_accept(ctx, &args),
-        "redo" => tool_redo(ctx, &args),
-        "candidate_submit" => tool_candidate_submit(ctx, &args),
-        "rust_plan" => tool_rust_plan(ctx, &args),
-        "seed_attach_upstream" => tool_seed_attach_upstream(ctx, &args),
-        "attempt_replay" => tool_attempt_replay(ctx, &args),
-        "journal_query" => tool_journal_query(journal, &args),
-        "recipe_lint" => tool_recipe_lint(&args),
-        "build_floor" => tool_build_floor(ctx, &args),
-        other => {
-            return Err((METHOD_NOT_FOUND, format!("unknown tool: {other:?}")));
-        }
+    let Some(tool) = tool(name) else {
+        return Err((METHOD_NOT_FOUND, format!("unknown tool: {name:?}")));
     };
+    let payload = (tool.call)(ctx, &args);
     Ok(match payload {
         Ok(v) => json!({
             "content": [
