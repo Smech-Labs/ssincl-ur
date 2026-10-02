@@ -127,7 +127,7 @@ impl<'a> App<'a> {
         loop {
             self.verify.pump();
             self.compare.pump();
-            self.bless.pump();
+            self.bless.pump(self.api);
             self.draw()?;
             // A sweep on the worker thread has to keep being serviced, so
             // input polls rather than blocks while one is running.
@@ -248,7 +248,7 @@ impl<'a> App<'a> {
                     {
                         return Ok(());
                     }
-                    _ => self.bless.key(k, self.api),
+                    _ => self.bless.key(k),
                 }
                 continue;
             }
@@ -1902,9 +1902,10 @@ mod bless_tab_tests {
     fn planned(dir: &tempfile::TempDir) -> Bless {
         let mut b = Bless::new(deploy_env::Layout::under(dir.path()));
         b.enter();
-        b.key(Key::Char('p'), &Fake::stuck_buildroot());
+        let api = Fake::stuck_buildroot();
+        b.key(Key::Char('p'));
         for _ in 0..2000 {
-            b.pump();
+            b.pump(&api);
             if !b.running() {
                 break;
             }
@@ -1939,14 +1940,14 @@ mod bless_tab_tests {
         let mut b = planned(&d);
         assert!(!b.armed());
 
-        b.key(Key::Char('b'), &api);
+        b.key(Key::Char('b'));
         assert!(b.armed(), "b should arm the dialog");
         let p = plain(&b);
         assert!(p.contains("apply all of the above?"), "{p}");
         assert!(b.keys(100).contains("cancel"));
         assert!(api.calls.borrow().is_empty(), "arming wrote something");
 
-        b.key(Key::Char('n'), &api);
+        b.key(Key::Char('n'));
         assert!(!b.armed(), "n should close the dialog");
         assert!(api.calls.borrow().is_empty(), "cancelling wrote something");
     }
@@ -1957,10 +1958,14 @@ mod bless_tab_tests {
         let d = deployment("Buildroot-8.5\n");
         let api = Fake::stuck_buildroot();
         let mut b = planned(&d);
-        b.key(Key::Char('b'), &api);
-        b.key(Key::Char('y'), &api);
+        b.key(Key::Char('b'));
+        b.key(Key::Char('y'));
+        // The first pump only lets the banner be drawn; nothing is written yet.
+        b.pump(&api);
+        assert!(plain(&b).contains("do not interrupt"), "{}", plain(&b));
+        assert!(api.calls.borrow().is_empty(), "applied before the banner was shown");
         for _ in 0..2000 {
-            b.pump();
+            b.pump(&api);
             if !b.running() {
                 break;
             }
@@ -2000,12 +2005,11 @@ mod bless_tab_tests {
         )
         .unwrap();
 
-        let api = Fake::stuck_buildroot();
         let mut b = planned(&d);
         let p = plain(&b);
         assert!(p.contains("already blessed"), "{p}");
         assert!(!b.keys(100).contains("bless"), "{}", b.keys(100));
-        b.key(Key::Char('b'), &api);
+        b.key(Key::Char('b'));
         assert!(!b.armed(), "a blessed generation must not arm");
     }
 
@@ -2024,7 +2028,7 @@ mod bless_tab_tests {
         let mut b = planned(&d);
         let p = plain(&b);
         assert!(p.contains("has not converged"), "{p}");
-        b.key(Key::Char('b'), &Fake::stuck_buildroot());
+        b.key(Key::Char('b'));
         assert!(!b.armed(), "an unconverged wave must not arm");
     }
 }

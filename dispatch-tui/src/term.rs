@@ -64,6 +64,38 @@ impl Drop for Raw {
     }
 }
 
+/// Turns the terminal's signal keys (Ctrl-C, Ctrl-\\, Ctrl-Z) off until
+/// dropped, for a write that must not be cut in half. Best-effort: with no
+/// tty it does nothing.
+pub struct NoSignals {
+    saved: Option<libc::termios>,
+}
+
+impl NoSignals {
+    pub fn enter() -> NoSignals {
+        let fd = libc::STDIN_FILENO;
+        let mut t = MaybeUninit::<libc::termios>::uninit();
+        if unsafe { libc::tcgetattr(fd, t.as_mut_ptr()) } != 0 {
+            return NoSignals { saved: None };
+        }
+        let saved = unsafe { t.assume_init() };
+        let mut quiet = saved;
+        quiet.c_lflag &= !libc::ISIG;
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) } != 0 {
+            return NoSignals { saved: None };
+        }
+        NoSignals { saved: Some(saved) }
+    }
+}
+
+impl Drop for NoSignals {
+    fn drop(&mut self) {
+        if let Some(saved) = &self.saved {
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved) };
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Up,

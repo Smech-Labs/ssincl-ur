@@ -8,19 +8,18 @@
 //! up half-blessed, with the distribution floored on a base that no signed
 //! record says reached a fixed point.
 //!
-//! Both phases run on a worker thread. Planning compares whole repo trees and
-//! applying can spend minutes inside one `round` call, and a console that
-//! stops servicing the keyboard through either is one an operator cannot quit.
+//! Planning runs on a worker thread: it compares whole repo trees. Applying
+//! runs inline, because the API handle cannot cross threads: the console draws
+//! a "do not interrupt" frame first, then blocks (up to 30 min in `round`) with
+//! the terminal's signal keys off, so Ctrl-C cannot leave a half-restored round.
 
 use crate::client::MaintApi;
 use crate::ops::bless::{self, Done, Plan};
 use crate::ops::compare::{self, Wave};
 use crate::term;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
 type Planned = Arc<Mutex<Option<Result<Box<Plan>, String>>>>;
-type Applied = Arc<Mutex<Option<Result<Vec<Done>, String>>>>;
 
 enum Run {
     Idle,
@@ -30,11 +29,10 @@ enum Run {
     Planned(Box<Plan>),
     /// The plan is on screen and the operator has armed the write.
     Confirm(Box<Plan>),
+    /// Confirmed; the next pump runs it, after one frame has said so.
     Applying {
-        rx: Receiver<String>,
-        outcome: Applied,
-        lines: Vec<String>,
         plan: Box<Plan>,
+        shown: bool,
     },
     Applied {
         plan: Box<Plan>,
@@ -96,13 +94,13 @@ impl Bless {
         self.waves.get(self.wave).map(|w| w.generation)
     }
 
-    pub fn key(&mut self, k: term::Key, api: &dyn MaintApi) {
+    pub fn key(&mut self, k: term::Key) {
         if self.running() {
             return;
         }
         match (&self.run, k) {
             // The dialog owns y/n while it is open; nothing else does.
-            (Run::Confirm(_), term::Key::Char('y') | term::Key::Char('Y')) => self.apply(api),
+            (Run::Confirm(_), term::Key::Char('y') | term::Key::Char('Y')) => self.apply(),
             (Run::Confirm(plan), term::Key::Char('n') | term::Key::Char('N') | term::Key::Esc) => {
                 self.run = Run::Planned(plan.clone());
             }
@@ -137,37 +135,30 @@ impl Bless {
         self.run = Run::Planning { outcome };
     }
 
-    /// The write. Only reachable through the dialog.
-    fn apply(&mut self, api: &dyn MaintApi) {
+    /// The write. Only reachable through the dialog; `pump` runs it.
+    fn apply(&mut self) {
         let Run::Confirm(plan) = &self.run else {
             return;
         };
-        let plan = plan.clone();
-        let (tx, rx) = channel();
-        let outcome: Applied = Arc::new(Mutex::new(None));
-        let slot = outcome.clone();
-
-        // The API handle cannot cross the thread boundary, so the ceremony
-        // runs here and the console redraws between steps. Each step is one
-        // call; the long one is `round`, which the client gives its own
-        // deadline.
-        let done = bless::apply(api, &plan, &mut |line| {
-            let _ = tx.send(line.to_string());
-        });
-        if let Ok(mut g) = slot.lock() {
-            *g = Some(done.map_err(|e| e.to_string()));
-        }
-        drop(tx);
-        self.run = Run::Applying {
-            rx,
-            outcome,
-            lines: Vec::new(),
-            plan,
-        };
-        self.pump();
+        self.run = Run::Applying { plan: plan.clone(), shown: false };
     }
 
-    pub fn pump(&mut self) {
+    fn run_apply(&mut self, api: &dyn MaintApi) {
+        let Run::Applying { plan, .. } = std::mem::replace(&mut self.run, Run::Idle) else {
+            return;
+        };
+        let mut lines = Vec::new();
+        let done: Result<Vec<Done>, _> = {
+            let _guard = term::NoSignals::enter();
+            bless::apply(api, &plan, &mut |line| lines.push(line.to_string()))
+        };
+        self.run = match done {
+            Ok(_) => Run::Applied { plan, lines },
+            Err(e) => Run::Failed { why: e.to_string(), lines },
+        };
+    }
+
+    pub fn pump(&mut self, api: &dyn MaintApi) {
         match &mut self.run {
             Run::Planning { outcome } => {
                 let taken = outcome.lock().ok().and_then(|mut g| g.take());
@@ -182,41 +173,13 @@ impl Bless {
                     None => {}
                 }
             }
-            Run::Applying {
-                rx, lines, ..
-            } => {
-                let mut disconnected = false;
-                loop {
-                    match rx.try_recv() {
-                        Ok(l) => lines.push(l),
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => {
-                            disconnected = true;
-                            break;
-                        }
-                    }
+            Run::Applying { shown, .. } => {
+                if *shown {
+                    self.run_apply(api);
+                } else {
+                    // Let the shell draw the banner before the call blocks.
+                    *shown = true;
                 }
-                if !disconnected {
-                    return;
-                }
-                let Run::Applying {
-                    outcome,
-                    lines,
-                    plan,
-                    ..
-                } = std::mem::replace(&mut self.run, Run::Idle)
-                else {
-                    return;
-                };
-                let taken = outcome.lock().ok().and_then(|mut g| g.take());
-                self.run = match taken {
-                    Some(Ok(_)) => Run::Applied { plan, lines },
-                    Some(Err(why)) => Run::Failed { why, lines },
-                    None => Run::Failed {
-                        why: "the ceremony stopped unexpectedly".to_string(),
-                        lines,
-                    },
-                };
             }
             _ => {}
         }
@@ -356,7 +319,14 @@ impl Bless {
                     }
                 }
             }
-            Run::Applying { lines, .. } | Run::Applied { lines, .. } => {
+            Run::Applying { .. } => {
+                out.push_str(&term::section(
+                    "applying: this blocks for up to 30 min -- do not interrupt",
+                    w,
+                    term::ON_WARN,
+                ));
+            }
+            Run::Applied { lines, .. } => {
                 for l in lines.iter().rev().take(room).rev() {
                     out.push_str(&term::line(l, w));
                 }
