@@ -75,11 +75,13 @@ pub fn apply_pkgconfig_autodep(manifests: &mut [Manifest], staging_root: &Path) 
 }
 
 /// The pkg-config module a path publishes, or `None` when the path is not a
-/// `.pc` directly inside a pkgconfig dir. `/usr/lib/pkgconfig/glib-2.0.pc` ->
-/// `glib-2.0`; a `.pc` elsewhere, or a non-`.pc` file, is not a module.
+/// `.pc` directly inside `/usr/lib*/pkgconfig` or `/usr/share/pkgconfig`.
+/// A private copy elsewhere (`/usr/lib/<app>/pkgconfig`) is not on the
+/// default search path, so it provides nothing.
 fn pkgconfig_module_from_path(path: &str) -> Option<String> {
     let (dir, file) = path.rsplit_once('/')?;
-    if !dir.ends_with("/pkgconfig") {
+    let seg = dir.strip_prefix("/usr/")?.strip_suffix("/pkgconfig")?;
+    if seg != "share" && !(seg.starts_with("lib") && !seg.contains('/')) {
         return None;
     }
     let stem = file.strip_suffix(".pc")?;
@@ -200,6 +202,30 @@ mod tests {
         );
         assert_eq!(pkgconfig_module_from_path("/usr/lib/foo/cairo.pc"), None);
         assert_eq!(pkgconfig_module_from_path("/usr/lib/pkgconfig/.pc"), None);
+    }
+
+    #[test]
+    fn module_path_outside_the_search_dirs_is_not_a_module() {
+        for p in [
+            "/opt/x/pkgconfig/foo.pc",
+            "/usr/lib/gnome-boxes/pkgconfig/govf-0.1.pc",
+            "/usr/lib64/x/pkgconfig/foo.pc",
+            "/usr/local/lib/pkgconfig/foo.pc",
+            "/usr/share/x/pkgconfig/foo.pc",
+            "/usr/pkgconfig/foo.pc",
+            "/usr/lib/pkgconfig/sub/foo.pc",
+            "/pkgconfig/foo.pc",
+        ] {
+            assert_eq!(pkgconfig_module_from_path(p), None, "{p}");
+        }
+        assert_eq!(
+            pkgconfig_module_from_path("/usr/lib32/pkgconfig/foo.pc").as_deref(),
+            Some("foo")
+        );
+        let staging = TempDir::new().unwrap();
+        let mut manifests = vec![manifest("data", &["/opt/x/pkgconfig/foo.pc"])];
+        apply_pkgconfig_autodep(&mut manifests, staging.path());
+        assert!(manifests[0].deps.provides.is_empty());
     }
 
     #[test]
