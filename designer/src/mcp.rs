@@ -2296,7 +2296,7 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
     // collapses coexisting semver lines onto one name and files downgrades of
     // shared packages; the registry already knows what each line is called.
     let names = match ctx.registry_set.root_by_name(&registry) {
-        Some(root) => crate::rust_lock::CrateNames::load(root),
+        Some(root) => crate::rust_lock::CrateNames::load(root).map_err(|e| format!("rust_plan: {e}"))?,
         None => crate::rust_lock::CrateNames::empty(),
     };
     crate::rust_lock::apply_registry_names(&mut plan, &names);

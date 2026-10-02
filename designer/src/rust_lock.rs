@@ -362,31 +362,63 @@ impl CrateNames {
         Self::default()
     }
 
-    /// Index every recipe under `<registry_root>/recipes/`. A registry that
-    /// cannot be read yields an empty index rather than an error: planning
-    /// against no registry is degraded (bare names, release floor) but valid.
+    /// Index every recipe under `<registry_root>/recipes/`. A registry with no
+    /// `recipes/` yields an empty index: planning against no registry is
+    /// degraded (bare names, release floor) but valid. A `recipes/` that cannot
+    /// be read, or a recipe.toml that cannot be read, parsed or lacks
+    /// `[recipe].version`, is an error naming every such recipe -- a dropped
+    /// recipe re-plans its crate at release 1 over the canonical N-V-R. A
+    /// directory with no recipe.toml at all is not a recipe and is skipped.
     ///
     /// Crate-line naming only concerns `rust-*`, but `(version, release)` and
     /// `[build]` are indexed for every name -- the app root a plan files is a
     /// plain recipe, and without its current release a re-plan at the same
     /// version files a colliding N-V-R.
-    pub fn load(registry_root: &Path) -> Self {
+    pub fn load(registry_root: &Path) -> Result<Self, Error> {
         let mut out = Self { root: Some(registry_root.to_path_buf()), ..Self::default() };
-        let Ok(entries) = std::fs::read_dir(registry_root.join("recipes")) else {
-            return out;
+        let recipes = registry_root.join("recipes");
+        let entries = match std::fs::read_dir(&recipes) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => {
+                return Err(Error::RustLock(format!("read registry {}: {e}", recipes.display())));
+            }
         };
-        for entry in entries.flatten() {
+        let mut broken: Vec<String> = Vec::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    broken.push(format!("{}: {e}", recipes.display()));
+                    continue;
+                }
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
-            let Ok(text) = std::fs::read_to_string(entry.path().join("recipe.toml")) else {
+            let path = entry.path().join("recipe.toml");
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    broken.push(format!("{}: {e}", path.display()));
+                    continue;
+                }
+            };
+            let doc = match text.parse::<toml::Value>() {
+                Ok(d) => d,
+                Err(e) => {
+                    broken.push(format!("{}: {}", path.display(), e.message()));
+                    continue;
+                }
+            };
+            let Some(version) = doc
+                .get("recipe")
+                .and_then(|r| r.get("version"))
+                .and_then(toml::Value::as_str)
+            else {
+                broken.push(format!("{}: no [recipe].version string", path.display()));
                 continue;
             };
-            let Ok(doc) = text.parse::<toml::Value>() else {
-                continue;
-            };
-            let Some(r) = doc.get("recipe") else { continue };
-            let Some(version) = r.get("version").and_then(toml::Value::as_str) else {
-                continue;
-            };
+            let r = &doc["recipe"];
             let release = r.get("release").and_then(toml::Value::as_integer).unwrap_or(0) as u32;
             out.current.insert(name.clone(), (version.to_string(), release));
             if let Some(d) = r.get("description").and_then(toml::Value::as_str) {
@@ -457,7 +489,16 @@ impl CrateNames {
             }
             out.by_line.insert((crate_name, key), name);
         }
-        out
+        if !broken.is_empty() {
+            broken.sort();
+            return Err(Error::RustLock(format!(
+                "registry {} has {} unusable recipe(s): {}",
+                registry_root.display(),
+                broken.len(),
+                broken.join("; ")
+            )));
+        }
+        Ok(out)
     }
 
     /// The recipe name for `crate_name` at `version`. The registry wins: a line
@@ -2364,7 +2405,7 @@ mod tests {
         // version but without `sink`, classified unchanged, and futures failed
         // to compile against it.
         let td = feature_gap_registry();
-        let names = CrateNames::load(td.path());
+        let names = CrateNames::load(td.path()).unwrap();
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let diff = plan_diff(&plan, &names, false, 1, false);
         let e = |n: &str| diff.entries.iter().find(|e| e.name == n).unwrap().clone();
@@ -2394,7 +2435,7 @@ mod tests {
              [build_deps]\nneeded = [\"hashtool\"]\n",
         )
         .unwrap();
-        let names = CrateNames::load(td.path());
+        let names = CrateNames::load(td.path()).unwrap();
         let got = names.rustlib_consumers(&BTreeSet::from(["rust-sha2".to_string()]));
         assert!(got.contains("hashtool"));
         assert!(!got.contains("uses-hashtool"), "{got:?}");
@@ -2412,7 +2453,7 @@ mod tests {
              [rust]\ndefault_features = false\nfeatures = [\"alloc\", \"default\"]\n",
         )
         .unwrap();
-        let names = CrateNames::load(td.path());
+        let names = CrateNames::load(td.path()).unwrap();
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let diff = plan_diff(&plan, &names, false, 1, false);
         let cfg: Vec<_> = diff.entries.iter().filter(|e| e.name == "rust-cfg-if").collect();
@@ -2429,7 +2470,7 @@ mod tests {
              [rust]\ndefault_features = false\nfeatures = [\"std\"]\n",
         )
         .unwrap();
-        let names = CrateNames::load(td.path());
+        let names = CrateNames::load(td.path()).unwrap();
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let diff = plan_diff(&plan, &names, false, 1, false);
         assert!(diff.entries.iter().all(|e| !matches!(e.change, PlanChange::FeatureUp | PlanChange::AbiUp)));
@@ -2452,7 +2493,7 @@ mod tests {
              [rust]\ndefault_features = false\nfeatures = [\"std\"]\n",
         )
         .unwrap();
-        let names = CrateNames::load(td.path());
+        let names = CrateNames::load(td.path()).unwrap();
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let diff = plan_diff(&plan, &names, false, 1, false);
         let e = |n: &str| diff.entries.iter().find(|e| e.name == n).unwrap().clone();
@@ -2471,7 +2512,7 @@ mod tests {
         // the registry, so nothing can be linking an older hash of them.
         let td = feature_gap_registry();
         std::fs::remove_dir_all(td.path().join("recipes/rust-sha2")).unwrap();
-        let names = CrateNames::load(td.path());
+        let names = CrateNames::load(td.path()).unwrap();
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let diff = plan_diff(&plan, &names, false, 1, false);
         assert_eq!(
@@ -2488,7 +2529,7 @@ mod tests {
     #[test]
     fn write_plan_recipes_unions_a_feature_up_and_clones_an_abi_up_verbatim() {
         let td = feature_gap_registry();
-        let names = CrateNames::load(td.path());
+        let names = CrateNames::load(td.path()).unwrap();
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let out = tempfile::tempdir().unwrap();
         let (cands, _) = write_plan_recipes(&plan, out.path(), None, 1, &names, false).unwrap();
@@ -2545,7 +2586,7 @@ bin = ["polkit/bin"]
         let dir = td.path().join("recipes/rust-cfg-if");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("recipe.toml"), CANONICAL).unwrap();
-        let names = CrateNames::load(td.path());
+        let names = CrateNames::load(td.path()).unwrap();
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let out = tempfile::tempdir().unwrap();
         write_plan_recipes(&plan, out.path(), None, 1, &names, false).unwrap();
@@ -2730,7 +2771,7 @@ bin = ["polkit/bin"]
              [rust]\nfeatures = [\"fs\", \"mount\", \"process\", \"thread\"]\n",
         )
         .unwrap();
-        let names = CrateNames::load(td.path());
+        let names = CrateNames::load(td.path()).unwrap();
 
         assert_eq!(
             names.features_for("rust-rustix", "1.1.4"),
@@ -3073,7 +3114,7 @@ checksum = 7
             ("rust-getrandom-0_2", "0.2.16", 3, None),
             ("rust-serde", "1.0.228", 4, None),
         ]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let top = BTreeMap::new();
         // Each line resolves to the name the registry already uses.
         assert_eq!(names.resolve("getrandom", "0.4.2", &top), "rust-getrandom");
@@ -3082,12 +3123,48 @@ checksum = 7
     }
 
     #[test]
+    fn load_fails_naming_every_unusable_recipe() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let reg = registry(&[("rust-serde", "1.0.228", 4, None)]);
+        let recipes = reg.path().join("recipes");
+        assert!(CrateNames::load(reg.path()).is_ok());
+        std::fs::create_dir_all(recipes.join("empty-leftover/patches")).unwrap();
+        assert!(CrateNames::load(reg.path()).is_ok(), "a dir with no recipe.toml is not a recipe");
+
+        for (name, body) in [("broken", "[recipe\n"), ("noversion", "[recipe]\nname = \"noversion\"\n")] {
+            std::fs::create_dir_all(recipes.join(name)).unwrap();
+            std::fs::write(recipes.join(name).join("recipe.toml"), body).unwrap();
+        }
+        let e = CrateNames::load(reg.path()).unwrap_err().to_string();
+        assert!(e.contains("2 unusable"), "{e}");
+        assert!(e.contains(&format!("{}", recipes.join("broken/recipe.toml").display())), "{e}");
+        assert!(e.contains(&format!("{}: no [recipe].version", recipes.join("noversion/recipe.toml").display())), "{e}");
+
+        let gone = tempfile::tempdir().unwrap();
+        assert!(CrateNames::load(gone.path()).unwrap().current.is_empty(), "no recipes/ is an empty index");
+
+        if running_as_root() {
+            return;
+        }
+        let locked = registry(&[("rust-serde", "1.0.228", 4, None)]);
+        let dir = locked.path().join("recipes");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let e = CrateNames::load(locked.path()).map(|_| ()).unwrap_err().to_string();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(e.contains("read registry"), "{e}");
+    }
+
+    fn running_as_root() -> bool {
+        std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0).unwrap_or(false)
+    }
+
+    #[test]
     fn an_older_line_never_takes_a_published_bare_name() {
         // The registry publishes getrandom 0.4; a plan pinning 0.3 must NOT
         // resolve to `rust-getrandom` -- that is the downgrade-of-a-shared-
         // package bug. It mints its own line instead.
         let reg = registry(&[("rust-getrandom", "0.4.2", 4, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let top = BTreeMap::new();
         assert_eq!(names.resolve("getrandom", "0.3.3", &top), "rust-getrandom-0_3");
         assert_eq!(names.resolve("getrandom", "0.4.2", &top), "rust-getrandom");
@@ -3098,7 +3175,7 @@ checksum = 7
         // Canonical toml is 0.8; a plan on 0.9 is a DIFFERENT package, not an
         // in-place upgrade of the recipe every existing consumer links.
         let reg = registry(&[("rust-toml", "0.8.23", 4, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let top = BTreeMap::new();
         assert_eq!(names.resolve("toml", "0.9.2", &top), "rust-toml-0_9");
     }
@@ -3115,7 +3192,7 @@ checksum = 7
     #[test]
     fn release_advances_past_canonical_for_the_same_version() {
         let reg = registry(&[("rust-serde", "1.0.228", 4, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         // Same version as canonical -> must go past it, never back to the
         // caller's floor (that is the same-N-V-R / two-distinct-builds bug).
         assert_eq!(names.release_for("rust-serde", "1.0.228", 1), 5);
@@ -3135,7 +3212,7 @@ checksum = 7
             3,
             Some("license_scan_exclude = [\"src/text/licenses/**\"]"),
         )]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let carried = names.build_table("rust-spdx").expect("[build] carried forward");
         assert!(
             carried
@@ -3152,7 +3229,7 @@ checksum = 7
         // newer line, so the planned older cfg-if must land on its own name in
         // BOTH the package name and every consumer's host_only edge.
         let reg = registry(&[("rust-cfg-if", "2.0.0", 6, None), ("rust-sha2", "0.10.9", 3, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
 
@@ -3190,7 +3267,7 @@ checksum = 7
         // the newer canonical build satisfies the same requirement. Filing the
         // older one would downgrade a package 58 other crates link.
         let reg = registry(&[("rust-cfg-if", "1.0.9", 6, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
 
@@ -3215,7 +3292,7 @@ checksum = 7
     #[test]
     fn an_equal_version_is_unchanged_and_a_newer_one_is_filed() {
         let reg = registry(&[("rust-cfg-if", "1.0.4", 6, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         // Exactly the canonical version: nothing to add, and it reads as
@@ -3233,7 +3310,7 @@ checksum = 7
         // The root is the thing being packaged; a deliberate operator
         // downgrade of it is not the planner's to veto.
         let reg = registry(&[("myapp", "9.0.0", 3, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let tmp = tempfile::tempdir().unwrap();
@@ -3260,7 +3337,7 @@ checksum = 7
         // myapp-1.0.0-1 on top of the canonical build -- two distinct builds
         // at one N-V-R, which reproducibility-as-identity forbids.
         let reg = registry(&[("myapp", "1.0.0", 4, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let diff = plan_diff(&plan, &names, true, 1, false);
@@ -3287,7 +3364,7 @@ checksum = 7
         // The reviewer's single most consequential signal: this plan adds a
         // coexisting package for a crate the registry already carries.
         let reg = registry(&[("rust-cfg-if", "0.1.10", 2, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let diff = plan_diff(&plan, &names, false, 1, false);
@@ -3305,7 +3382,7 @@ checksum = 7
         // One classifier: every filed entry has a recipe on disk and every
         // unfiled one does not. A dry run cannot disagree with its apply.
         let reg = registry(&[("rust-cfg-if", "1.0.9", 6, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let tmp = tempfile::tempdir().unwrap();
@@ -3325,7 +3402,7 @@ checksum = 7
     #[test]
     fn the_release_the_diff_reports_is_the_release_that_is_written() {
         let reg = registry(&[("rust-cfg-if", "1.0.0", 6, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let tmp = tempfile::tempdir().unwrap();
@@ -3348,7 +3425,7 @@ checksum = 7
     #[test]
     fn counts_classify_every_entry_and_filed_agrees_with_them() {
         let reg = registry(&[("rust-cfg-if", "1.0.9", 6, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let diff = plan_diff(&plan, &names, false, 1, false);
@@ -3369,7 +3446,7 @@ checksum = 7
             ("rust-sha2", "0.10.9", 2, None),
             ("rust-derive_thing", "0.1.0", 1, None),
         ]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
 
@@ -3394,7 +3471,7 @@ checksum = 7
         // lock's version would be a downgrade. That crate belongs to whichever
         // lock does pin it -- rebuild_all must not reach for it.
         let reg = registry(&[("rust-cfg-if", "1.0.9", 6, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let wave = plan_diff(&plan, &names, false, 1, true);
@@ -3407,7 +3484,7 @@ checksum = 7
         // The whole point of expect_digest: the filed set can be identical
         // while what it is filed against is not.
         let plan_of = |reg: &tempfile::TempDir| {
-            let names = CrateNames::load(reg.path());
+            let names = CrateNames::load(reg.path()).unwrap();
             let mut plan = plan_from_metadata(META, &sums()).unwrap();
             apply_registry_names(&mut plan, &names);
             plan_diff(&plan, &names, false, 1, false)
@@ -3574,7 +3651,7 @@ checksum = 7
         // incompatible would otherwise mint `rust-helper-0_3` beside the
         // published `rust-helper`.
         let reg = registry(&[("rust-helper", "0.3.9", 4, None), ("rust-cfg-if", "1.0.4", 6, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         assert!(plan.packages.iter().any(|p| p.package_name == "rust-helper"));
@@ -3590,7 +3667,7 @@ checksum = 7
         // file a set that half-belongs to a release the operator did not ask
         // for -- the same reason the root is exempt.
         let reg = registry(&[("rust-helper", "0.9.0", 4, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let diff = plan_diff(&plan, &names, true, 1, false);
@@ -3700,7 +3777,7 @@ checksum = 7
         // cargo version is a placeholder. Without the stamp the hub reads as a
         // downgrade; with it, as the release it actually is.
         let reg = registry(&[("rust-tool", "0.0.9", 1, None)]);
-        let names = CrateNames::load(reg.path());
+        let names = CrateNames::load(reg.path()).unwrap();
         let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
         for p in plan.packages.iter_mut().filter(|p| p.needs_app_source()) {
             p.version = "0.0.0".into();
