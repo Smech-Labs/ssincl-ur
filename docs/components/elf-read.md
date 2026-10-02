@@ -35,6 +35,10 @@ pub fn build_id(data: &[u8]) -> Result<Option<Vec<u8>>, Error>;
 /// check).
 pub fn gnu_debuglink(data: &[u8]) -> Result<Option<DebugLink>, Error>;
 pub struct DebugLink { pub name: String, pub crc: u32 }
+/// FDO dlopen-metadata notes (owner "FDO", type 0x407c0c0a): the raw
+/// JSON payload of each, in file order; the caller parses
+/// (autobuilder-core's dlopen autodep).
+pub fn dlopen_notes(data: &[u8]) -> Result<Vec<String>, Error>;
 ```
 
 ## Consumers
