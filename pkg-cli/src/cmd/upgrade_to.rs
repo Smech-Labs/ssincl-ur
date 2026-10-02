@@ -81,25 +81,23 @@ pub fn run_at(
 
     let index = &located.index;
     let vet = |plan: &pkg_install::Plan| vet_plan(plan, index, &installed, &named);
+    // A build put these here, and nothing else asked for them: without a
+    // root, the next `pkg autoremove` would take them back out. Rooted in
+    // the same transaction that installs them.
+    let fresh: Vec<String> = located
+        .selected
+        .iter()
+        .filter(|s| !was_installed.contains(&s.id))
+        .map(|s| s.id.to_string())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let after = || -> Result<serde_json::Map<String, serde_json::Value>, Error> {
         let converged = check_converged(ctx, &target.entries)?;
-        let fresh: Vec<String> = located
-            .selected
-            .iter()
-            .filter(|s| !was_installed.contains(&s.id))
-            .map(|s| s.id.to_string())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        // A build put these here, and nothing else asked for them: without a
-        // root, the next `pkg autoremove` would take them back out.
-        if !fresh.is_empty() {
-            crate::common::roots::add_roots(ctx, &[], &fresh)?;
-        }
         let mut out = serde_json::Map::new();
         out.insert("target".into(), target_json(file, &target));
         out.insert("converged".into(), converged.into());
-        out.insert("roots_added".into(), fresh.into());
+        out.insert("roots_added".into(), fresh.clone().into());
         Ok(out)
     };
 
@@ -135,6 +133,12 @@ pub fn run_at(
             vet: Some(&vet),
             plan_fields,
             after_apply: Some(&after),
+            kind: "upgrade-to",
+            roots: pkg_state::RootsEdit {
+                add_packages: fresh.clone(),
+                ..Default::default()
+            },
+            before_commit: Default::default(),
         },
     )?;
     if !args.dry_run && !ctx.json {

@@ -442,6 +442,7 @@ pub fn ctx(
         include_subpkgs: Vec::new(),
         confirm: Default::default(),
         license: Default::default(),
+        history: Default::default(),
         assume_yes: true,
         collapse: None,
         json: false,

@@ -127,6 +127,8 @@ pub struct Ctx {
     /// machine accepts. Empty by default, and an empty policy permits
     /// everything.
     pub license: crate::common::config::LicenseConfig,
+    /// `[history]` from `--config`: what pruning keeps after a transaction.
+    pub history: pkg_state::Retention,
     /// `--yes`: skip the confirmation prompt for this invocation.
     pub assume_yes: bool,
     /// `--collapse`: how far a human listing folds a package's subpackages.
@@ -172,6 +174,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
         include_subpkgs: config.install.include_subpkgs,
         confirm: config.confirm,
         license: config.license,
+        history: config.history.retention(),
         assume_yes: cli.yes,
         collapse: cli.collapse,
         json: cli.json,

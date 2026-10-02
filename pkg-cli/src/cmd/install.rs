@@ -100,11 +100,26 @@ pub fn run_at(
     // The store hands back a reader and no size; what the progress line knows
     // about how many payloads and how big they are, it knows from here.
     super::stage_update::expect_unstaged(ctx, &plan.fetches);
+    // Record what the operator asked for as selection roots, in the same
+    // transaction: `+name` set refs and explicit package names (bare name,
+    // version stripped). This is also the "mark manual" valve -- naming an
+    // already-installed dependency promotes it to an explicit root so a
+    // later converge will not orphan it.
+    let roots = pkg_state::RootsEdit {
+        add_packages: args
+            .specs
+            .iter()
+            .filter(|s| !pkg_set::is_set_ref(s))
+            .map(|s| s.split('=').next().unwrap_or(s).to_string())
+            .collect(),
+        add_sets: expansion.set_roots.clone(),
+        ..Default::default()
+    };
     let p = verbose::phase("apply");
     let result = engine
         .apply_with(
             plan,
-            pkg_install::ApplyOptions { force: args.force, ..Default::default() },
+            crate::common::history::apply_options("install", args.force, roots),
         )
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(format!(
@@ -114,19 +129,7 @@ pub fn run_at(
     ));
     println!("{}", render_result(&result, ctx.json));
     crate::common::triggers::report(&result.triggers_run);
-    drop(engine);
-
-    // Record what the operator asked for as selection roots: `+name` set refs
-    // and explicit package names (bare name, version stripped). This is also
-    // the "mark manual" valve -- naming an already-installed dependency
-    // promotes it to an explicit root so a later converge will not orphan it.
-    let package_roots: Vec<String> = args
-        .specs
-        .iter()
-        .filter(|s| !pkg_set::is_set_ref(s))
-        .map(|s| s.split('=').next().unwrap_or(s).to_string())
-        .collect();
-    crate::common::roots::add_roots(ctx, &expansion.set_roots, &package_roots)?;
+    crate::common::history::after_commit(ctx, &result);
     Ok(())
 }
 
@@ -421,6 +424,7 @@ pub(crate) fn render_result_with(
         let mut v = serde_json::json!({
             "ok": true,
             "kind": "tx-result",
+            "seq": r.seq,
             "installed_count": r.installed.len(),
             "removed_count":   r.removed.len(),
             "needs_restart": r.needs_restart.iter().map(|n| serde_json::json!({
@@ -447,6 +451,9 @@ pub(crate) fn render_result_with(
         r.installed.len(),
         r.removed.len()
     );
+    if let Some(n) = r.seq {
+        out.push_str(&format!(" (#{n}, see `pkg history info {n}`)"));
+    }
     // A process still on the old inode keeps running the old code. This is the
     // signal that replaces the blocker an upgrade used to raise, so it has to
     // be visible or the operator simply never learns.

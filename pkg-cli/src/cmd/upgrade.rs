@@ -178,6 +178,12 @@ pub(crate) struct ApplyRun<'a> {
     /// Run after a committed transaction, before its result is printed; the
     /// fields it returns are added to the `tx-result` document.
     pub after_apply: Option<&'a AfterApplyFn<'a>>,
+    /// The history record's kind: the subcommand.
+    pub kind: &'static str,
+    /// Selection-root changes committed with the transaction.
+    pub roots: pkg_state::RootsEdit,
+    /// Handed to the apply once; see `pkg_install::ApplyOptions`.
+    pub before_commit: std::cell::Cell<Option<pkg_install::BeforeCommit>>,
 }
 
 impl Default for ApplyRun<'_> {
@@ -193,6 +199,9 @@ impl Default for ApplyRun<'_> {
             vet: None,
             plan_fields: serde_json::Map::new(),
             after_apply: None,
+            kind: "upgrade",
+            roots: pkg_state::RootsEdit::default(),
+            before_commit: std::cell::Cell::new(None),
         }
     }
 }
@@ -307,8 +316,12 @@ pub(crate) fn apply_goals_with(
         None => store,
     };
     let mut engine = open_engine(ctx, repo_idx, manifests, store, run)?;
+    let options = pkg_install::ApplyOptions {
+        before_commit: run.before_commit.take(),
+        ..crate::common::history::apply_options(run.kind, force, run.roots.clone())
+    };
     let result = engine
-        .apply_with(plan, pkg_install::ApplyOptions { force, ..Default::default() })
+        .apply_with(plan, options)
         .map_err(|e| Error::Install(e.to_string()))?;
     drop(engine);
     let after = match run.after_apply {
@@ -317,6 +330,7 @@ pub(crate) fn apply_goals_with(
     };
     println!("{}", super::install::render_result_with(&result, ctx.json, &after));
     crate::common::triggers::report(&result.triggers_run);
+    crate::common::history::after_commit(ctx, &result);
     // Only reached on a committed transaction: a dry run returned above, and a
     // failed apply short-circuited on `?`, leaving the staged bytes for the
     // retry that is about to want them.

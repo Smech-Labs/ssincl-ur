@@ -17,6 +17,49 @@ pub struct Config {
     pub confirm: super::confirm::Level,
     pub install: InstallConfig,
     pub license: LicenseConfig,
+    pub history: HistoryConfig,
+}
+
+/// `[history]` -- how far back `pkg rollback` can reach on this machine.
+/// See docs/design/history.md, "Retention".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HistoryConfig {
+    pub keep_records: usize,
+    pub keep_snapshots: usize,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        let d = pkg_state::Retention::default();
+        Self {
+            keep_records: d.keep_records,
+            keep_snapshots: d.keep_snapshots,
+        }
+    }
+}
+
+impl HistoryConfig {
+    pub fn retention(&self) -> pkg_state::Retention {
+        pkg_state::Retention {
+            keep_records: self.keep_records,
+            keep_snapshots: self.keep_snapshots,
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.keep_records == 0 || self.keep_snapshots == 0 {
+            return Err("[history] keep_records and keep_snapshots must be at least 1".into());
+        }
+        if self.keep_snapshots > self.keep_records {
+            return Err(format!(
+                "[history] keep_snapshots ({}) exceeds keep_records ({}): a snapshot \
+                 without its record cannot be reached",
+                self.keep_snapshots, self.keep_records
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -87,11 +130,16 @@ fn term_matches(pattern: &str, term: &str) -> bool {
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/pkg.toml";
 
 pub fn load(path: &Path) -> Result<Config, String> {
-    match std::fs::read_to_string(path) {
-        Ok(s) => toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    let config: Config = match std::fs::read_to_string(path) {
+        Ok(s) => toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    config
+        .history
+        .validate()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(config)
 }
 
 /// Does an `include_subpkgs` selector cover subpkg `sub`? A bare class matches
@@ -108,6 +156,25 @@ pub fn selects(selector: &str, sub: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_retention_defaults_and_bounds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pkg.toml");
+        assert_eq!(load(&path).unwrap().history.retention(), pkg_state::Retention::default());
+        std::fs::write(&path, "[history]\nkeep_records = 20\nkeep_snapshots = 5\n").unwrap();
+        let r = load(&path).unwrap().history.retention();
+        assert_eq!((r.keep_records, r.keep_snapshots), (20, 5));
+        for bad in [
+            "[history]\nkeep_records = 0\n",
+            "[history]\nkeep_snapshots = 0\n",
+            "[history]\nkeep_records = 5\nkeep_snapshots = 6\n",
+            "[history]\nkeep = 5\n",
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(load(&path).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn bare_class_matches_class_and_variants() {

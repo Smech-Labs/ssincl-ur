@@ -7,6 +7,7 @@ pub mod confirm;
 pub mod depgraph;
 pub mod full_manifests;
 pub mod glob;
+pub mod history;
 pub mod index_cache;
 pub mod index_codec;
 pub mod offline_pins;
@@ -1953,6 +1954,7 @@ mod tests {
             include_subpkgs: Vec::new(),
             confirm: crate::common::confirm::Level::default(),
             license: crate::common::config::LicenseConfig::default(),
+            history: Default::default(),
             assume_yes: false,
             collapse: None,
             json: false,

@@ -57,6 +57,7 @@ mod tests {
             include_subpkgs: Vec::new(),
             confirm: Default::default(),
             license: Default::default(),
+            history: Default::default(),
             assume_yes: false,
             collapse: None,
             json: false,

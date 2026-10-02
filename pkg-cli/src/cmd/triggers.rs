@@ -180,6 +180,7 @@ mod tests {
             include_subpkgs: Vec::new(),
             confirm: crate::common::confirm::Level::default(),
             license: crate::common::config::LicenseConfig::default(),
+            history: Default::default(),
             assume_yes: false,
             collapse: None,
             json: false,

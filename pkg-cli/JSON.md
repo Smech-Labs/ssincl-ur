@@ -577,10 +577,14 @@ written to stdout:
 {
   "ok": true,
   "kind": "tx-result",
+  "seq":             <u64> | null,
   "installed_count": <usize>,
   "removed_count":   <usize>
 }
 ```
+
+`seq` is the transaction's number in `pkg history` and `/var/log/pkg.log`;
+`null` when the transaction changed nothing and so took none.
 
 Note: stdout therefore contains two JSON documents back-to-back when an
 apply runs. Consumers should use a streaming parser or split on top-level

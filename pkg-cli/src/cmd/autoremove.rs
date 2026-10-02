@@ -98,6 +98,8 @@ pub fn sweep_at(
             noun: "orphan removal",
             rootfs,
             proc_dir,
+            kind: "autoremove",
+            roots: None,
         },
     )?;
     Ok(())

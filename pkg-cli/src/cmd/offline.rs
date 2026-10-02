@@ -493,6 +493,7 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
             keep_staged: args.keep_staged,
             // Offline by definition: the bytes are on disk already.
             prefetch: false,
+            kind: "offline-apply",
             ..Default::default()
         },
     )

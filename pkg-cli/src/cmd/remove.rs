@@ -34,50 +34,67 @@ pub fn run_at(
 
     // The root set the converge will run against once the requested drops
     // apply -- computed in memory so a dry run previews without persisting.
-    let (mut effective_roots, installed) = {
+    let (original_roots, installed) = {
         let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
         let installed = crate::common::subpkg::installed_ids(&state);
         (state.roots().clone(), installed)
     };
+    let mut effective_roots = original_roots.clone();
     for s in &set_names {
         effective_roots.remove_set(s);
     }
 
     // A named root nothing installed answers to is dropped, not refused: it is
     // the only handle on a dangling root, which a bare upgrade would reinstall.
-    let (mut pkg_roots, targets): (Vec<String>, Vec<String>) = pkg_names
+    let (pkg_roots, targets): (Vec<String>, Vec<String>) = pkg_names
         .iter()
         .cloned()
         .partition(|n| effective_roots.contains_package(n) && expand_installed(&installed, n).is_err());
-    let removed = if targets.is_empty() {
-        BTreeSet::new()
-    } else {
-        remove_packages(ctx, &args, &targets, rootfs, proc_dir)?
-    };
-    let remaining: BTreeSet<PackageId> = installed.difference(&removed).cloned().collect();
     // Every root the removal empties goes, not just the names typed: a
     // `vim/enhanced` root outliving `pkg remove vim`, or the root of a
     // dependent --cascade took, would be reinstalled by the next upgrade.
-    pkg_roots.extend(crate::common::roots::emptied_package_roots(
-        &effective_roots,
-        &removed,
-        &remaining,
-    ));
-    for p in &pkg_roots {
-        effective_roots.remove_package(p);
+    // Computed from the plan, so the drops commit with the removal.
+    let roots_for = |removed: &BTreeSet<PackageId>| {
+        let remaining: BTreeSet<PackageId> = installed.difference(removed).cloned().collect();
+        let mut drop = pkg_roots.clone();
+        drop.extend(crate::common::roots::emptied_package_roots(
+            &effective_roots,
+            removed,
+            &remaining,
+        ));
+        drop.sort();
+        drop.dedup();
+        pkg_state::RootsEdit {
+            remove_packages: drop,
+            remove_sets: set_names.clone(),
+            ..Default::default()
+        }
+    };
+    let removed = if targets.is_empty() {
+        BTreeSet::new()
+    } else {
+        remove_packages(ctx, &args, &targets, rootfs, proc_dir, &roots_for)?
+    };
+    let edit = roots_for(&removed);
+    if targets.is_empty() && !args.dry_run && !edit.is_empty() {
+        let mut state =
+            pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+        state
+            .update_roots_with(crate::common::history::context("remove"), |r| edit.apply(r))
+            .map_err(|e| Error::State(e.to_string()))?;
+        crate::common::history::prune(ctx);
     }
-
-    if !args.dry_run {
-        let dropped = crate::common::roots::drop_roots(ctx, &set_names, &pkg_roots)?;
-        for s in &set_names {
-            if !dropped.sets.contains(s) {
-                eprintln!("+{s} was not a selection root");
-            }
+    for s in &set_names {
+        if !original_roots.contains_set(s) {
+            eprintln!("+{s} was not a selection root");
         }
     }
-    if !pkg_roots.is_empty() {
+    for p in &edit.remove_packages {
+        effective_roots.remove_package(p);
+    }
+    if !edit.remove_packages.is_empty() {
         let verb = if args.dry_run { "would drop" } else { "dropped" };
-        eprintln!("{verb} selection root(s): {}", pkg_roots.join(", "));
+        eprintln!("{verb} selection root(s): {}", edit.remove_packages.join(", "));
     }
 
     // Dropping a set root can orphan its members; converge them away on the
@@ -98,6 +115,7 @@ fn remove_packages(
     names: &[String],
     rootfs: &std::path::Path,
     proc_dir: &std::path::Path,
+    roots_for: &RootsFor<'_>,
 ) -> Result<BTreeSet<PackageId>, Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let manifests: Vec<(PackageId, Manifest)> = state
@@ -129,9 +147,14 @@ fn remove_packages(
             noun: "removal",
             rootfs,
             proc_dir,
+            kind: "remove",
+            roots: Some(roots_for),
         },
     )
 }
+
+/// The selection-root changes a removal commits, given what its plan removes.
+pub(crate) type RootsFor<'a> = dyn Fn(&BTreeSet<PackageId>) -> pkg_state::RootsEdit + 'a;
 
 /// How [`apply_removal`] runs: the confirmation it asks under, and what the
 /// gc refusal calls the operation.
@@ -142,6 +165,9 @@ pub(crate) struct Removal<'a> {
     pub noun: &'a str,
     pub rootfs: &'a std::path::Path,
     pub proc_dir: &'a std::path::Path,
+    /// The history record's kind: the subcommand.
+    pub kind: &'a str,
+    pub roots: Option<&'a RootsFor<'a>>,
 }
 
 /// Plan, gate and apply a set of removal goals. Returns what the plan removes,
@@ -190,16 +216,19 @@ pub(crate) fn apply_removal(
     }
     let changes = crate::common::confirm::plan_has_changes(&plan);
     crate::common::confirm::gate(ctx, run.op, run.force, changes)?;
+    let planned: BTreeSet<PackageId> = plan.closure.remove.iter().map(|s| s.id.clone()).collect();
+    let roots = run.roots.map(|f| f(&planned)).unwrap_or_default();
     let p = verbose::phase("apply");
     let result = engine
         .apply_with(
             plan,
-            pkg_install::ApplyOptions { force: run.force, ..Default::default() },
+            crate::common::history::apply_options(run.kind, run.force, roots),
         )
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(format!("{} removed", result.removed.len()));
     println!("{}", super::install::render_result(&result, ctx.json));
     crate::common::triggers::report(&result.triggers_run);
+    crate::common::history::after_commit(ctx, &result);
     Ok(result.removed.into_iter().map(|id| PackageId::new(id.name, id.subpkg)).collect())
 }
 

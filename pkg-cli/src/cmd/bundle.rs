@@ -171,6 +171,7 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
             // A bundle is already local. Prefetching would copy its bytes into the
             // staged cache only for reclaim to drop them again.
             prefetch: false,
+            kind: "bundle-install",
             ..Default::default()
         },
     )

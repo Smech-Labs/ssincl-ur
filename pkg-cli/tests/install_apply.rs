@@ -148,3 +148,81 @@ fn autoremove_is_refused_by_a_gc_blocker_and_touches_nothing() {
     assert_eq!(w.installed(), ["kmod-foo/mod", "libfoo/bin"]);
     assert!(w.has("/usr/lib/modules/6.1/extra/foo.ko"));
 }
+
+impl World {
+    fn history(&self) -> pkg_state::History {
+        pkg_state::open_readonly(&self.state).unwrap().history().unwrap()
+    }
+
+    fn log(&self) -> Vec<String> {
+        std::fs::read_to_string(self.rootfs.join(pkg_install::LOG_PATH))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn remove(&self, names: &[&str]) {
+        let args = RemoveArgs {
+            names: names.iter().map(|s| s.to_string()).collect(),
+            dry_run: false,
+            cascade: false,
+            force: false,
+        };
+        pkg_cli::cmd::remove::run_at(&self.ctx(), args, &self.rootfs, &self.proc_dir)
+            .unwrap_or_else(|e| panic!("remove {names:?}: {e}"));
+    }
+}
+
+// The root and the packages land in one record, so a rollback onto it
+// restores both, and the log line names the same number.
+#[test]
+fn install_records_its_packages_and_root_in_one_transaction() {
+    let w = World::new();
+    w.install(&["libfoo"]);
+    let h = w.history();
+    let r = h.newest().expect("a record");
+    assert_eq!(r.seq, 1);
+    assert_eq!(r.kind, "install");
+    assert_eq!(r.roots.added, ["libfoo"]);
+    assert_eq!(r.changes.len(), 1);
+    assert!(r.command.as_deref().is_some_and(|c| !c.is_empty()));
+    assert_eq!(w.log().len(), 1);
+    assert!(w.log()[0].contains(" #1 install "), "{:?}", w.log());
+
+    w.install(&["libfoo"]);
+    assert_eq!(w.history().newest().unwrap().seq, 1, "a no-op takes no number");
+
+    w.install(&["libbar"]);
+    w.install(&["libfoo/dev=1.0.0"]);
+    let h = w.history();
+    assert_eq!(h.newest().unwrap().seq, 3);
+    assert_eq!(h.newest().unwrap().roots.added, ["libfoo/dev"]);
+    assert_eq!(w.log().len(), 3);
+}
+
+#[test]
+fn remove_drops_the_emptied_root_in_the_same_record() {
+    let w = World::new();
+    w.install(&["libfoo", "libbar"]);
+    w.remove(&["libbar"]);
+    let h = w.history();
+    let r = h.newest().unwrap();
+    assert_eq!((r.seq, r.kind.as_str()), (2, "remove"));
+    assert_eq!(r.roots.removed, ["libbar"]);
+    assert_eq!(r.changes.len(), 1);
+    assert_eq!(w.roots(), (vec![], vec!["libfoo".to_string()]));
+}
+
+#[test]
+fn removing_a_dangling_root_is_a_recorded_roots_change() {
+    let w = World::new();
+    w.install(&["libfoo"]);
+    pkg_state::open(&w.state).unwrap().update_roots(|r| r.add_package("ghost")).unwrap();
+    w.remove(&["ghost"]);
+    let h = w.history();
+    let r = h.newest().unwrap();
+    assert_eq!((r.seq, r.kind.as_str()), (3, "remove"));
+    assert_eq!(r.roots.removed, ["ghost"]);
+    assert!(r.changes.is_empty());
+}
