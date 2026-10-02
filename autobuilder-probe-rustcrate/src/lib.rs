@@ -312,11 +312,44 @@ fn cargo_feature_var(name: &str) -> String {
     format!("CARGO_FEATURE_{norm}")
 }
 
+/// What a compile links, which decides the build-script link-arg directives
+/// that reach it -- cargo's mapping. An rlib does not link, so it takes none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Linked {
+    Rlib,
+    Bin,
+    Cdylib,
+    TestHarness,
+}
+
+fn link_arg_directives(linked: Linked) -> Option<&'static str> {
+    match linked {
+        Linked::Rlib => None,
+        Linked::Bin => Some("rustc-link-arg(-bins)?"),
+        Linked::Cdylib => Some("(rustc-link-arg|rustc-cdylib-link-arg)"),
+        Linked::TestHarness => Some("rustc-link-arg"),
+    }
+}
+
+fn link_arg_awk(directives: &str) -> String {
+    format!(
+        "awk '{{ v=$0; if (sub(/^cargo::?{directives}=/,\"\",v)) {{ print \"-C\"; print \"link-arg=\" v }} }}' \"$BS/stdout\" >> \"$BS/cfg.args\"\n"
+    )
+}
+
+/// `rustc-link-arg-bin=<name>=<flag>` for one bin, into its own argfile.
+fn single_bin_link_arg_awk(name: &str, argfile: &str) -> String {
+    format!(
+        "awk -v n={} '{{ v=$0; if (sub(/^cargo::?rustc-link-arg-bin=/,\"\",v) && index(v, n \"=\") == 1) {{ print \"-C\"; print \"link-arg=\" substr(v, length(n) + 2) }} }}' \"$BS/stdout\" > {argfile}\n",
+        shq(name)
+    )
+}
+
 /// The build.rs prologue: compile the build script, run it (cargo env, cwd =
 /// manifest dir) capturing its `cargo:` directives, turn `rustc-cfg` and the
 /// native `rustc-link-search`/`-link-lib` into the `$BS/cfg.args` argfile and
 /// `rustc-env` into exports -- leaving both ready for a following rustc compile.
-/// Shared by the lib build ([`buildrs_script`]) and the post-build check, so a
+/// The link-arg directives `linked` takes land in the same argfile. Shared by the lib build ([`buildrs_script`]) and the post-build check, so a
 /// `-sys`/vendored crate's test harness links the C library its build.rs names
 /// just like the lib build does. rustc-check-cfg is ignored -- `--cap-lints=
 /// allow` silences unexpected-cfg. v0: `base_args` supplies the feature set the
@@ -330,6 +363,7 @@ fn buildrs_prologue(
     triple: &str,
     bs_path: &str,
     manifest_dir: &str,
+    linked: Linked,
 ) -> String {
     let edition = manifest.edition.as_deref().unwrap_or("2015");
     let mut s = String::new();
@@ -377,6 +411,9 @@ fn buildrs_prologue(
     // rustc bundles a static lib into the rlib and records a dynamic one for the final link.
     s.push_str("awk '/^cargo::?rustc-link-search=/ { v=$0; sub(/^cargo::?rustc-link-search=/,\"\",v); print \"-L\"; print v }' \"$BS/stdout\" >> \"$BS/cfg.args\"\n");
     s.push_str("awk '/^cargo::?rustc-link-lib=/ { v=$0; sub(/^cargo::?rustc-link-lib=/,\"\",v); print \"-l\"; print v }' \"$BS/stdout\" >> \"$BS/cfg.args\"\n");
+    if let Some(directives) = link_arg_directives(linked) {
+        s.push_str(&link_arg_awk(directives));
+    }
     s.push_str("awk '/^cargo::?rustc-env=/ { v=$0; sub(/^cargo::?rustc-env=/,\"\",v); print v }' \"$BS/stdout\" > \"$BS/env.list\"\n");
     s.push_str("while IFS= read -r kv; do export \"$kv\"; done < \"$BS/env.list\"\n");
     s
@@ -389,7 +426,8 @@ fn buildrs_prologue(
 /// consumers: `--out-dir <rustlib dir>` for a library, `-o
 /// <staging>/usr/bin/<name>` for a binary. `outs` pairs each output value with
 /// the crate root that produces it -- one entry for a library, one per
-/// `[[bin]]` target for a binary. The build script runs ONCE and its captured
+/// `[[bin]]` target for a binary, with the bin name that selects its
+/// `rustc-link-arg-bin=` flags. The build script runs ONCE and its captured
 /// cfg/link/env apply to every compile, exactly as cargo does it.
 #[allow(clippy::too_many_arguments)]
 fn buildrs_script(
@@ -400,8 +438,9 @@ fn buildrs_script(
     triple: &str,
     bs_path: &str,
     out_flag: &str,
-    outs: &[(String, String)],
+    outs: &[(String, String, Option<String>)],
     manifest_dir: &str,
+    linked: Linked,
 ) -> String {
     let mut s = buildrs_prologue(
         base_args,
@@ -411,6 +450,7 @@ fn buildrs_script(
         triple,
         bs_path,
         manifest_dir,
+        linked,
     );
     // Compile the crate with the base args + the captured cfgs/link flags.
     let base = base_args
@@ -418,10 +458,19 @@ fn buildrs_script(
         .map(|a| shq(a))
         .collect::<Vec<_>>()
         .join(" ");
-    for (out_value, crate_root) in outs {
+    for (i, (out_value, crate_root, bin)) in outs.iter().enumerate() {
+        let bin_args = match bin {
+            Some(name) => {
+                let argfile = format!("\"$BS/bin{i}.args\"");
+                s.push_str(&single_bin_link_arg_awk(name, &argfile));
+                format!(" @{argfile}")
+            }
+            None => String::new(),
+        };
         s.push_str(&format!(
-            "/usr/bin/rustc {} @\"$BS/cfg.args\" {} {} {}\n",
+            "/usr/bin/rustc {} @\"$BS/cfg.args\"{} {} {} {}\n",
             base,
+            bin_args,
             out_flag,
             shq(out_value),
             shq(crate_root),
@@ -478,7 +527,7 @@ impl RustcrateProbe {
             .arg(bindir.display().to_string());
         // One (output, crate root) pair per bin target, declared or discovered.
         // Detected on the host tree, baked as the in-sandbox path.
-        let outs: Vec<(String, String)> = plan
+        let outs: Vec<(String, String, Option<String>)> = plan
             .bins
             .iter()
             .map(|b| {
@@ -487,7 +536,11 @@ impl RustcrateProbe {
                     .path
                     .clone()
                     .unwrap_or_else(|| bin_crate_root_rel(host_src, &b.name));
-                (binpath, source_tree.join(&rel).display().to_string())
+                (
+                    binpath,
+                    source_tree.join(&rel).display().to_string(),
+                    Some(b.name.clone()),
+                )
             })
             .collect();
         // The in-sandbox crate dir: build.rs cwd + CARGO_MANIFEST_DIR + the
@@ -517,12 +570,13 @@ impl RustcrateProbe {
                     "-o",
                     &outs,
                     &manifest_dir,
+                    Linked::Bin,
                 );
                 vec![Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))]
             }
             None => outs
                 .iter()
-                .map(|(binpath, crate_root)| {
+                .map(|(binpath, crate_root, _)| {
                     Phase::Build(
                         Command::new("/usr/bin/rustc")
                             .args(plan.args.clone())
@@ -680,8 +734,9 @@ impl Probe for RustcrateProbe {
                     &triple,
                     &bs_path,
                     &out_flag,
-                    &[(out_value.clone(), crate_root.clone())],
+                    &[(out_value.clone(), crate_root.clone(), None)],
                     &manifest_dir,
+                    if is_cdylib { Linked::Cdylib } else { Linked::Rlib },
                 );
                 Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
             }
@@ -802,6 +857,7 @@ impl Probe for RustcrateProbe {
                     &triple,
                     &bs_path,
                     &manifest_dir,
+                    Linked::TestHarness,
                 );
                 format!(
                     "{prologue}{compile_str} @\"$BS/cfg.args\" -o {} {} && {run}",
@@ -1740,6 +1796,133 @@ mod tests {
             script.contains(">> \"$BS/cfg.args\""),
             "link flags must feed cfg.args: {script}"
         );
+    }
+
+    const LINK_ARG_STDOUT: &str = "cargo:rustc-link-arg=-Wl,--all\n\
+cargo::rustc-link-arg=-Wl,--two words\n\
+cargo:rustc-link-arg-bins=-Wl,--bins\n\
+cargo:rustc-link-arg-bin=tool=-Wl,--tool\n\
+cargo::rustc-link-arg-bin=toolx=-Wl,--toolx\n\
+cargo:rustc-cdylib-link-arg=-Wl,--version-script=v.map\n\
+cargo:rustc-link-arg-tests=-Wl,--tests\n\
+cargo:rustc-link-arg-examples=-Wl,--examples\n\
+cargo:rustc-link-search=/x\n\
+cargo:warning=rustc-link-arg=-Wl,--not-a-directive\n";
+
+    fn run_link_arg_awk(line: &str, argfile: &str) -> Vec<String> {
+        let bs = TempDir::new().unwrap();
+        fs::write(bs.path().join("stdout"), LINK_ARG_STDOUT).unwrap();
+        let out = run_sh(&format!("BS={}\n{line}", shq(&bs.path().display().to_string())));
+        assert!(out.status.success(), "{out:?}");
+        fs::read_to_string(bs.path().join(argfile))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn link_args(flags: &[&str]) -> Vec<String> {
+        flags.iter().flat_map(|f| ["-C".to_string(), format!("link-arg={f}")]).collect()
+    }
+
+    #[test]
+    fn link_arg_directives_map_per_linked_kind_like_cargo() {
+        assert_eq!(link_arg_directives(Linked::Rlib), None);
+        let ran = |linked| run_link_arg_awk(&link_arg_awk(link_arg_directives(linked).unwrap()), "cfg.args");
+        assert_eq!(
+            ran(Linked::Bin),
+            link_args(&["-Wl,--all", "-Wl,--two words", "-Wl,--bins"])
+        );
+        assert_eq!(
+            ran(Linked::Cdylib),
+            link_args(&["-Wl,--all", "-Wl,--two words", "-Wl,--version-script=v.map"])
+        );
+        assert_eq!(ran(Linked::TestHarness), link_args(&["-Wl,--all", "-Wl,--two words"]));
+    }
+
+    #[test]
+    fn single_bin_link_arg_takes_only_its_own_bin() {
+        let tool = run_link_arg_awk(&single_bin_link_arg_awk("tool", "\"$BS/bin0.args\""), "bin0.args");
+        assert_eq!(tool, link_args(&["-Wl,--tool"]));
+        let toolx = run_link_arg_awk(&single_bin_link_arg_awk("toolx", "\"$BS/bin0.args\""), "bin0.args");
+        assert_eq!(toolx, link_args(&["-Wl,--toolx"]));
+        let none = run_link_arg_awk(&single_bin_link_arg_awk("other", "\"$BS/bin0.args\""), "bin0.args");
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    fn buildrs_crate(extra_toml: &str) -> TempDir {
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            &format!("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n{extra_toml}"),
+        );
+        write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+        write(&td.path().join("build.rs"), "fn main() {}\n");
+        td
+    }
+
+    #[test]
+    fn an_rlib_build_takes_no_link_arg_directive() {
+        let td = buildrs_crate("");
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        let script = first_build(&RustcrateProbe.build_plan(td.path(), &env));
+        assert!(script.contains("build_script_build"), "{script}");
+        assert!(!script.contains("link-arg"), "{script}");
+    }
+
+    #[test]
+    fn a_cdylib_build_takes_link_arg_and_cdylib_link_arg() {
+        let td = buildrs_crate("");
+        let staging = TempDir::new().unwrap();
+        let mut env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        env.rust_crate_type = Some(RustCrateType::Cdylib);
+        let script = first_build(&RustcrateProbe.build_plan(td.path(), &env));
+        assert!(script.contains(&link_arg_awk(link_arg_directives(Linked::Cdylib).unwrap())), "{script}");
+        assert!(!script.contains("rustc-link-arg-bin"), "{script}");
+    }
+
+    #[test]
+    fn each_bin_compile_takes_link_arg_bins_and_its_own_link_arg_bin() {
+        let td = buildrs_crate("\n[[bin]]\nname = \"one\"\npath = \"src/one.rs\"\n\n[[bin]]\nname = \"two\"\npath = \"src/two.rs\"\n");
+        fs::remove_file(td.path().join("src/lib.rs")).unwrap();
+        write(&td.path().join("src/one.rs"), "fn main() {}\n");
+        write(&td.path().join("src/two.rs"), "fn main() {}\n");
+        let staging = TempDir::new().unwrap();
+        let mut env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        env.rust_crate_type = Some(RustCrateType::Bin);
+        let script = first_build(&RustcrateProbe.build_plan(td.path(), &env));
+        assert!(script.contains(&link_arg_awk(link_arg_directives(Linked::Bin).unwrap())), "{script}");
+        assert!(script.contains(&single_bin_link_arg_awk("one", "\"$BS/bin0.args\"")), "{script}");
+        assert!(script.contains(&single_bin_link_arg_awk("two", "\"$BS/bin1.args\"")), "{script}");
+        let compiles: Vec<&str> = script.lines().filter(|l| l.starts_with("/usr/bin/rustc") && !l.contains("build_script_build")).collect();
+        assert_eq!(compiles.len(), 2, "{script}");
+        assert!(compiles[0].contains("@\"$BS/cfg.args\" @\"$BS/bin0.args\"") && compiles[0].contains("/one'"), "{script}");
+        assert!(compiles[1].contains("@\"$BS/cfg.args\" @\"$BS/bin1.args\"") && compiles[1].contains("/two'"), "{script}");
+    }
+
+    #[test]
+    fn the_check_harness_takes_only_the_all_targets_link_arg() {
+        let td = buildrs_crate("");
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        let check = RustcrateProbe.check_command(td.path(), &env).expect("a check");
+        let script = check.args.last().unwrap();
+        assert!(script.contains(&link_arg_awk(link_arg_directives(Linked::TestHarness).unwrap())), "{script}");
+        assert!(!script.contains("-bins"), "{script}");
+        assert!(!script.contains("cdylib-link-arg"), "{script}");
     }
 
     #[test]
