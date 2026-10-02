@@ -361,7 +361,7 @@ fn walk_tar(
         };
         // Read every header fact before touching the entry mutably.
         // size() honours a pax size override; the raw header caps at 8 GiB.
-        let mode = entry.header().mode().unwrap_or(0);
+        let parsed_mode = entry.header().mode();
         let size = entry.size();
         let link_target = entry
             .link_name()
@@ -388,7 +388,8 @@ fn walk_tar(
         sink(
             label,
             EntryMeta {
-                mode,
+                mode: parsed_mode.as_ref().map_or(0, |m| *m),
+                mode_unparseable: parsed_mode.is_err(),
                 kind,
                 link_target,
                 size,
@@ -463,6 +464,7 @@ fn walk_zip(
             label,
             EntryMeta {
                 mode: mode & 0o7777,
+                mode_unparseable: false,
                 kind,
                 link_target,
                 size,
@@ -546,6 +548,7 @@ pub fn for_each_dir_entry_capped(
                     label(),
                     EntryMeta {
                         mode: 0o777,
+                        mode_unparseable: false,
                         kind: EntryKind::Symlink,
                         link_target: target,
                         size: 0,
@@ -565,6 +568,7 @@ pub fn for_each_dir_entry_capped(
                     label,
                     EntryMeta {
                         mode: md.permissions().mode() & 0o7777,
+                        mode_unparseable: false,
                         kind: EntryKind::Regular,
                         link_target: None,
                         size: md.len(),
@@ -1102,6 +1106,30 @@ mod tests {
             assert_eq!(seen[0].0.kind, kind, "mode {mode:o}");
             assert!(seen[0].1.is_empty(), "a node has no content to scan");
         }
+    }
+
+    #[test]
+    fn an_unparseable_tar_mode_is_passed_through_not_zeroed() {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut bad = tar::Header::new_gnu();
+        bad.set_size(2);
+        bad.as_old_mut().mode = *b"zzzzzzz\0";
+        bad.set_cksum();
+        builder.append_data(&mut bad, "pkg/odd", &b"hi"[..]).unwrap();
+        let mut good = tar::Header::new_gnu();
+        good.set_size(2);
+        good.set_mode(0o644);
+        good.set_cksum();
+        builder.append_data(&mut good, "pkg/ok", &b"hi"[..]).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let tarball = tmp.path().join("odd.tar");
+        std::fs::write(&tarball, builder.into_inner().unwrap()).unwrap();
+        let entries = collect_entries(&tarball, tmp.path());
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].1.mode_unparseable);
+        assert_eq!(entries[0].1.mode, 0);
+        assert!(!entries[1].1.mode_unparseable);
+        assert_eq!(entries[1].1.mode & 0o7777, 0o644);
     }
 
     #[test]
