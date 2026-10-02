@@ -92,10 +92,6 @@ impl ArchNeutral {
     pub fn matches(&self, path: &str) -> bool {
         self.patterns.iter().any(|p| p.matches(path).is_some())
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.patterns.is_empty()
-    }
 }
 
 /// Globs for arch-bound paths with no arch magic; arch detection only, never routing.
@@ -107,10 +103,6 @@ pub struct ArchSpecific {
 impl ArchSpecific {
     pub fn matches(&self, path: &str) -> bool {
         self.patterns.iter().any(|p| p.matches(path).is_some())
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.patterns.is_empty()
     }
 }
 

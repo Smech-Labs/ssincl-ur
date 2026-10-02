@@ -148,7 +148,7 @@ fn recipe_arch_neutral_adds_to_the_defaults_rather_than_replacing_them() {
 #[test]
 fn arch_neutral_defaults_to_empty_and_matches_nothing() {
     let n = ArchNeutral::default();
-    assert!(n.is_empty());
+    assert!(n.patterns.is_empty());
     assert!(!n.matches("/usr/lib/firmware/anything"));
 }
 
