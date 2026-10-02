@@ -879,7 +879,9 @@ async fn compose_converge_loop(app: AppState) {
         tokio::time::sleep(CONVERGE_EVENT_DEBOUNCE).await;
         while rx.try_recv().is_ok() {}
 
-        let report = compose_converge_pass(&app).await;
+        let Some(report) = compose_converge_pass(&app).await else {
+            continue;
+        };
         app.compose_assessments.record(
             &report,
             crate::clock::now_epoch(),
@@ -923,10 +925,8 @@ async fn compose_converge_loop(app: AppState) {
 /// The pass resolves a closure per composition by running `pkg compose
 /// --dry-run`, which is a subprocess and a filesystem walk -- neither
 /// belongs on the async runtime's threads.
-async fn compose_converge_pass(app: &AppState) -> crate::compose_converge::Report {
-    let Some(root) = app.compositions_root.clone() else {
-        return crate::compose_converge::Report::default();
-    };
+async fn compose_converge_pass(app: &AppState) -> Option<crate::compose_converge::Report> {
+    let root = app.compositions_root.clone()?;
     let cfg = app.compose.clone();
     let store = app.store.clone();
     let scheduler = app.scheduler.clone();
@@ -945,10 +945,7 @@ async fn compose_converge_pass(app: &AppState) -> crate::compose_converge::Repor
                 .count()
         })
         .unwrap_or(0);
-    let budget = cfg.max_in_flight.saturating_sub(in_flight);
-    if budget == 0 {
-        return crate::compose_converge::Report::default();
-    }
+    let budget = compose_pass_budget(cfg.max_in_flight, in_flight)?;
 
     let now = crate::clock::now_epoch();
     tokio::task::spawn_blocking(move || {
@@ -963,7 +960,14 @@ async fn compose_converge_pass(app: &AppState) -> crate::compose_converge::Repor
         )
     })
     .await
-    .unwrap_or_default()
+    .map_err(|e| eprintln!("compose-converge: pass task failed: {e}"))
+    .ok()
+}
+
+/// Compose jobs one pass may dispatch; `None` when the cap is full, and the
+/// pass is skipped rather than reported empty.
+fn compose_pass_budget(max_in_flight: usize, in_flight: usize) -> Option<usize> {
+    Some(max_in_flight.saturating_sub(in_flight)).filter(|&b| b > 0)
 }
 
 /// Poll cadence for the event republish loop. Matched to the log-tail
@@ -2251,5 +2255,13 @@ mod tests {
             store.get_job(&JobId::from("J1")).unwrap().unwrap().state,
             JobState::Succeeded
         );
+    }
+
+    #[test]
+    fn a_full_compose_cap_skips_the_pass_instead_of_reporting_it_empty() {
+        assert_eq!(compose_pass_budget(2, 2), None);
+        assert_eq!(compose_pass_budget(2, 5), None);
+        assert_eq!(compose_pass_budget(0, 0), None);
+        assert_eq!(compose_pass_budget(3, 1), Some(2));
     }
 }
