@@ -475,6 +475,72 @@ async fn list_jobs_limit_keeps_newest_by_id() {
 }
 
 #[tokio::test]
+async fn list_jobs_limit_and_registry_keep_newest_sorted_by_recipe() {
+    let fx = build_fixture();
+    for (run, registry) in [("01J6RUNA", "test"), ("01J6RUNB", "other")] {
+        let run = Run {
+            id: RunId::from(run),
+            trigger: Trigger::Scheduled,
+            mode: BuildMode::Release,
+            kind: JobKind::Build,
+            registry: RegistryName::from(registry),
+            registry_sha: "deadbeef".into(),
+            stage_repo: StageRepoName::from("test-stage"),
+            started_at: "2026-06-06T00:00:00Z".into(),
+            finished_at: None,
+            summary: RunSummary { recipes_total: 0, recipes_ok: 0, recipes_fail: 0, recipes_skip: 0 },
+            recipe_path: None,
+        };
+        fx.state.create_run(&run).unwrap();
+    }
+    for (id, run, recipe) in [
+        ("01J6JOB001", "01J6RUNA", "zeta"),
+        ("01J6JOB002", "01J6RUNB", "alpha"),
+        ("01J6JOB003", "01J6RUNA", "mid"),
+        ("01J6JOB004", "01J6RUNA", "beta"),
+        ("01J6JOB005", "01J6RUNB", "omega"),
+    ] {
+        fx.state
+            .create_job(&Job {
+                id: JobId::from(id),
+                run_id: RunId::from(run),
+                recipe: RecipeName::from(recipe),
+                kind: JobKind::Build,
+                state: JobState::Succeeded,
+                started_at: None,
+                finished_at: None,
+                duration_s: None,
+                artifacts: Vec::new(),
+                log_path: None,
+                failure_kind: None,
+                version: String::new(),
+                release: 0,
+                check: None,
+            })
+            .unwrap();
+    }
+    for (query, want) in [
+        ("limit=3", vec!["beta", "mid", "omega"]),
+        ("registry=test", vec!["beta", "mid", "zeta"]),
+        ("registry=test&limit=2", vec!["beta", "mid"]),
+        ("registry=other", vec!["alpha", "omega"]),
+        ("registry=ghost", vec![]),
+    ] {
+        let (name, value) = auth_header(Role::Viewer);
+        let req = Request::builder()
+            .uri(format!("/api/v1/jobs?{query}"))
+            .header(name, value)
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send(fx.router.clone(), req).await;
+        assert_eq!(status, StatusCode::OK, "{query}");
+        let jobs: Vec<Job> = serde_json::from_slice(&body).unwrap();
+        let recipes: Vec<&str> = jobs.iter().map(|j| j.recipe.as_str()).collect();
+        assert_eq!(recipes, want, "{query}");
+    }
+}
+
+#[tokio::test]
 async fn list_jobs_limit_zero_is_empty_not_a_panic() {
     for (limit, want) in [(0, 0), (5, 5)] {
         let fx = build_fixture();

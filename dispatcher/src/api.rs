@@ -386,31 +386,17 @@ async fn list_jobs(
         run_id: q.run_id.map(RunId::from),
         state,
         registry: q.registry.map(RegistryName::from),
+        limit: Some(q.limit.unwrap_or(JOBS_DEFAULT_LIMIT).min(JOBS_MAX_LIMIT)),
     };
-    let mut jobs = app.store.list_jobs(&filter).map_err(ApiErr::from)?;
-    truncate_to_newest(&mut jobs, q.limit.unwrap_or(JOBS_DEFAULT_LIMIT).min(JOBS_MAX_LIMIT));
+    let store = app.store.clone();
+    let mut jobs =
+        tokio::task::spawn_blocking(move || store.list_jobs(&filter).map_err(ApiErr::from))
+            .await
+            .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string()))??;
     for job in jobs.iter_mut() {
         annotate_log_path(&app, job);
     }
     Ok(Json(jobs))
-}
-
-/// Keep the `limit` newest jobs by id (ULIDs, so id order is creation
-/// order) while preserving the store's (recipe, id) response
-/// ordering for the survivors -- a whole-vec sort by id would change
-/// that contract; a threshold cut does not.
-fn truncate_to_newest(jobs: &mut Vec<Job>, limit: usize) {
-    if jobs.len() <= limit {
-        return;
-    }
-    if limit == 0 {
-        jobs.clear();
-        return;
-    }
-    let mut ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
-    ids.sort_unstable();
-    let threshold = ids[ids.len() - limit].to_string();
-    jobs.retain(|j| j.id.as_str() >= threshold.as_str());
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -947,7 +933,7 @@ async fn slots_status(
             .list_jobs(&JobFilter {
                 run_id: None,
                 state: Some(state),
-                registry: None,
+                ..JobFilter::default()
             })
             .map(|jobs| jobs.len())
     };
