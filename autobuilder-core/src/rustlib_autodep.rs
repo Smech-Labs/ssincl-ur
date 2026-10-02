@@ -79,8 +79,8 @@ pub fn apply_rustlib_autodep(
     }
 }
 
-/// The crate's executable basenames, read from `Cargo.toml`: every `[[bin]]`
-/// target name, else the package name when the manifest declares none. Empty
+/// The crate's executable basenames: every `[[bin]]` target plus the bins
+/// cargo discovers on the tree, else the package name. Empty
 /// when the manifest is missing/unparseable.
 ///
 /// The `[[bin]]` names are what matter, not the package name: pkg-cli installs
@@ -93,7 +93,7 @@ fn crate_bin_names(source_root: &Path) -> Vec<String> {
     };
     let ws = find_workspace_package(source_root);
     match parse_manifest_in_workspace(&text, ws.as_ref()) {
-        Ok(m) => m.bin_targets().into_iter().map(|(n, _)| n).collect(),
+        Ok(m) => m.discover_bins(source_root).bin_targets().into_iter().map(|(n, _)| n).collect(),
         Err(_) => Vec::new(),
     }
 }
@@ -291,6 +291,29 @@ mod tests {
         assert!(manifests[0].deps.requires.is_empty());
         assert_eq!(
             manifests[1].deps.requires.get(&Capability::rustlib("serde_derive")).map(String::as_str),
+            Some("bbbb2222bbbb2222")
+        );
+    }
+
+    #[test]
+    fn bin_requires_reach_a_discovered_src_bin_executable() {
+        let src = TempDir::new().unwrap();
+        std::fs::write(
+            src.path().join("Cargo.toml"),
+            "[package]\nname=\"tools\"\nversion=\"0.1.0\"\nedition=\"2021\"\n\n[dependencies]\nserde_derive=\"1\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(src.path().join("src/bin")).unwrap();
+        std::fs::write(src.path().join("src/bin/helper.rs"), "fn main() {}\n").unwrap();
+        let sysroot = TempDir::new().unwrap();
+        let rl = sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        std::fs::create_dir_all(&rl).unwrap();
+        std::fs::write(rl.join("libserde_derive-bbbb2222bbbb2222.rlib"), b"").unwrap();
+
+        let mut manifests = vec![manifest("bin", &["/usr/bin/helper"])];
+        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true);
+        assert_eq!(
+            manifests[0].deps.requires.get(&Capability::rustlib("serde_derive")).map(String::as_str),
             Some("bbbb2222bbbb2222")
         );
     }
