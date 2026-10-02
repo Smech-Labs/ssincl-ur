@@ -34,22 +34,14 @@ fn has_lib_target(source_tree: &Path, text: &str) -> bool {
 }
 
 /// The bin target's crate-root path relative to the crate dir, detected on the
-/// host tree. The per-name file wins over `src/main.rs`, or several bin targets
-/// would all compile that one root. The lone-candidate `src/bin` fallback is
-/// only for an implicit (no `[[bin]]`) target; anything else lands on
-/// `src/main.rs` so a missing target fails loudly in rustc.
-fn bin_crate_root_rel(host_src: &Path, bin_name: &str, implicit: bool) -> String {
+/// host tree, for a declared `[[bin]]` without a path (discovered bins carry
+/// theirs). The per-name file wins over `src/main.rs`, or several bin targets
+/// would all compile that one root; anything else lands on `src/main.rs` so a
+/// missing target fails loudly in rustc.
+fn bin_crate_root_rel(host_src: &Path, bin_name: &str) -> String {
     for named in [format!("src/bin/{bin_name}.rs"), format!("src/bin/{bin_name}/main.rs")] {
         if host_src.join(&named).is_file() {
             return named;
-        }
-    }
-    if host_src.join("src/main.rs").is_file() {
-        return "src/main.rs".to_string();
-    }
-    if implicit {
-        if let [only] = src_bin_roots(host_src).as_slice() {
-            return only.clone();
         }
     }
     "src/main.rs".to_string()
@@ -484,11 +476,8 @@ impl RustcrateProbe {
         let mkdir = Command::new("/usr/bin/mkdir")
             .arg("-p")
             .arg(bindir.display().to_string());
-        // One (output, crate root) pair per `[[bin]]` target. Crate root: an
-        // explicit `[[bin]].path`, else src/bin/<name>.rs for a lib+bin package
-        // (boot-manager, designer), else src/main.rs (cargo's default).
+        // One (output, crate root) pair per bin target, declared or discovered.
         // Detected on the host tree, baked as the in-sandbox path.
-        let implicit = manifest.bins.is_empty();
         let outs: Vec<(String, String)> = plan
             .bins
             .iter()
@@ -497,7 +486,7 @@ impl RustcrateProbe {
                 let rel = b
                     .path
                     .clone()
-                    .unwrap_or_else(|| bin_crate_root_rel(host_src, &b.name, implicit));
+                    .unwrap_or_else(|| bin_crate_root_rel(host_src, &b.name));
                 (binpath, source_tree.join(&rel).display().to_string())
             })
             .collect();
@@ -590,7 +579,7 @@ impl Probe for RustcrateProbe {
         };
         let ws = find_workspace_package(host_src);
         let manifest = match parse_manifest_in_workspace(&text, ws.as_ref()) {
-            Ok(m) => m.resolve_target(&env.arch),
+            Ok(m) => m.resolve_target(&env.arch).discover_bins(host_src),
             Err(e) => return failing_plan(source_tree, env, format!("parse Cargo.toml: {e}")),
         };
 
@@ -1171,22 +1160,10 @@ mod tests {
     #[test]
     fn bin_crate_root_prefers_the_named_src_bin_file_then_src_main() {
         let td = TempDir::new().unwrap();
-        // src/bin/<name>.rs with no src/main.rs -> the named file.
         write(&td.path().join("src/bin/boot-tool.rs"), "fn main() {}\n");
-        assert_eq!(
-            bin_crate_root_rel(td.path(), "boot-tool", false),
-            "src/bin/boot-tool.rs"
-        );
-        // The named file keeps winning once src/main.rs exists too: with
-        // several bin targets, short-circuiting on src/main.rs would compile
-        // that one crate root under every name.
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
-        assert_eq!(
-            bin_crate_root_rel(td.path(), "boot-tool", false),
-            "src/bin/boot-tool.rs"
-        );
-        // A name with no file of its own still falls back to src/main.rs.
-        assert_eq!(bin_crate_root_rel(td.path(), "other-tool", false), "src/main.rs");
+        assert_eq!(bin_crate_root_rel(td.path(), "boot-tool"), "src/bin/boot-tool.rs");
+        assert_eq!(bin_crate_root_rel(td.path(), "other-tool"), "src/main.rs");
     }
 
     #[test]
@@ -1194,21 +1171,38 @@ mod tests {
         let td = TempDir::new().unwrap();
         write(&td.path().join("src/bin/foo/main.rs"), "fn main() {}\n");
         write(&td.path().join("src/bin/bar.rs"), "fn main() {}\n");
-        assert_eq!(bin_crate_root_rel(td.path(), "foo", false), "src/bin/foo/main.rs");
-        assert_eq!(bin_crate_root_rel(td.path(), "foo", true), "src/bin/foo/main.rs");
+        assert_eq!(bin_crate_root_rel(td.path(), "foo"), "src/bin/foo/main.rs");
+        assert_eq!(bin_crate_root_rel(td.path(), "baz"), "src/main.rs");
     }
 
     #[test]
-    fn bin_crate_root_never_guesses_another_bins_file() {
+    fn discovered_bins_join_a_declared_bin() {
         let td = TempDir::new().unwrap();
-        write(&td.path().join("src/bin/bar.rs"), "fn main() {}\n");
-        // An explicit [[bin]] foo with no file must not compile bar.rs.
-        assert_eq!(bin_crate_root_rel(td.path(), "foo", false), "src/main.rs");
-        // An implicit target takes the lone candidate...
-        assert_eq!(bin_crate_root_rel(td.path(), "foo", true), "src/bin/bar.rs");
-        // ...but not one of several.
-        write(&td.path().join("src/bin/baz/main.rs"), "fn main() {}\n");
-        assert_eq!(bin_crate_root_rel(td.path(), "foo", true), "src/main.rs");
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"tool\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"tool2\"\npath = \"src/tool2.rs\"\n",
+        );
+        write(&td.path().join("src/main.rs"), "fn main() {}\n");
+        write(&td.path().join("src/tool2.rs"), "fn main() {}\n");
+        write(&td.path().join("src/bin/helper.rs"), "fn main() {}\n");
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        let compiles: Vec<String> = plan
+            .phases
+            .iter()
+            .filter_map(|p| match p {
+                Phase::Build(c) => Some(c.args.join(" ")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(compiles.len(), 3, "{compiles:?}");
+        for (bin, root) in [("tool2", "src/tool2.rs"), ("tool", "src/main.rs"), ("helper", "src/bin/helper.rs")] {
+            assert!(
+                compiles.iter().any(|c| c.contains(&format!("usr/bin/{bin} ")) && c.ends_with(root)),
+                "{bin}: {compiles:?}"
+            );
+        }
     }
 
     #[test]
