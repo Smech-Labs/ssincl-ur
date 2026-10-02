@@ -26,6 +26,10 @@ pub enum Error {
     #[error("system clock before UNIX epoch: {0}")]
     Clock(#[from] SystemTimeError),
 
+    /// A lifetime that is not positive, or runs past the end of time.
+    #[error("token lifetime must be 1..; got {exp_secs}s")]
+    Lifetime { exp_secs: i64 },
+
     #[error("encode claims: {0}")]
     Encode(#[from] serde_json::Error),
 
@@ -84,7 +88,7 @@ pub fn mint_identified(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)?
         .as_secs() as i64;
-    let mut claims = default_claims(role, sub, exp_secs, now);
+    let mut claims = default_claims(role, sub, exp_secs, now)?;
     claims.name = name.map(str::to_string);
     claims.email = email.map(str::to_string);
     mint_with_claims(seed_hex, &claims)
@@ -94,17 +98,22 @@ pub fn mint_identified(
 /// verifier with no slack still accepts a token at the issuing instant.
 const IAT_SKEW_SECS: i64 = 30;
 
-fn default_claims(role: Role, sub: &str, exp_secs: i64, now: i64) -> TokenClaims {
-    TokenClaims {
+fn default_claims(role: Role, sub: &str, exp_secs: i64, now: i64) -> Result<TokenClaims, Error> {
+    // A minted-dead token fails every verify while the caller reports it live.
+    let exp = Some(exp_secs)
+        .filter(|s| *s > 0)
+        .and_then(|s| now.checked_add(s))
+        .ok_or(Error::Lifetime { exp_secs })?;
+    Ok(TokenClaims {
         sub: sub.to_string(),
         role,
         scope: Scope::unrestricted(),
         iat: now - IAT_SKEW_SECS,
-        exp: now + exp_secs,
+        exp,
         aud: TOKEN_AUDIENCE.into(),
         name: None,
         email: None,
-    }
+    })
 }
 
 fn decode_seed(seed_hex: &str) -> Result<[u8; 32], Error> {
@@ -187,12 +196,23 @@ mod tests {
         // Pin the time arithmetic directly (PASETO output can't be
         // re-inspected here without the verify key): iat is exactly
         // IAT_SKEW_SECS before `now`, exp is exactly `now + exp_secs`.
-        let c = default_claims(Role::Viewer, "x", 60, 1_000_000);
+        let c = default_claims(Role::Viewer, "x", 60, 1_000_000).unwrap();
         assert_eq!(c.iat, 999_970);
         assert_eq!(c.exp, 1_000_060);
         // A different window must move exp, not iat.
-        let c2 = default_claims(Role::Operator, "y", 7200, 1_000_000);
+        let c2 = default_claims(Role::Operator, "y", 7200, 1_000_000).unwrap();
         assert_eq!(c2.iat, 999_970);
         assert_eq!(c2.exp, 1_007_200);
+    }
+
+    #[test]
+    fn a_dead_or_overflowing_lifetime_is_refused() {
+        for bad in [0, -5, i64::MAX] {
+            assert!(
+                matches!(default_claims(Role::Viewer, "x", bad, 1_000_000), Err(Error::Lifetime { exp_secs }) if exp_secs == bad),
+                "{bad}"
+            );
+        }
+        assert_eq!(default_claims(Role::Viewer, "x", 1, 1_000_000).unwrap().exp, 1_000_001);
     }
 }
