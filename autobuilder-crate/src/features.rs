@@ -29,8 +29,9 @@ pub struct ResolvedFeatures {
 /// - `table`: the `[features]` map, feature -> its enables list. Values are
 ///   cargo feature-edge tokens: another feature, `dep:name` (enable optional
 ///   dep, no cfg), `name` (an optional dep enabled old-style, which also
-///   defines a same-named cfg feature), `name/sub` (enable dep `name`, pass it
-///   `sub` -- we honor the enable, not the sub), `name?/sub` (weak: only feeds
+///   defines a same-named cfg feature), `name/sub` (enable dep `name` and,
+///   when optional, its same-named feature unless a `dep:name` hides it; the
+///   `sub` itself is not passed on), `name?/sub` (weak: only feeds
 ///   `sub` to `name` if `name` is already on; inert for our linkage purposes).
 /// - `optional_deps`: KEYS of the crate's optional dependencies.
 /// - `requested`: features the recipe explicitly asked for.
@@ -45,6 +46,9 @@ pub fn resolve_features(
     let mut features: BTreeSet<String> = BTreeSet::new();
     let mut enabled_deps: BTreeSet<String> = BTreeSet::new();
     let mut work: Vec<String> = Vec::new();
+    // A `dep:x` anywhere hides the implicit feature `x` (rust-lang/cargo#10788).
+    let dep_hidden: BTreeSet<&str> =
+        table.values().flatten().filter_map(|v| v.strip_prefix("dep:")).collect();
 
     // Seed `default` only when it is a real declared feature -- a crate with no
     // `[features]` table has no default, so we must not invent one.
@@ -66,6 +70,11 @@ pub fn resolve_features(
                 // not model cross-crate sub-features -- inert for linkage.
             } else if optional_deps.contains(lhs) {
                 enabled_deps.insert(lhs.to_string());
+                if table.contains_key(lhs) {
+                    work.push(lhs.to_string());
+                } else if !dep_hidden.contains(lhs) {
+                    features.insert(lhs.to_string());
+                }
             }
             continue;
         }
@@ -151,10 +160,33 @@ mod tests {
     }
 
     #[test]
-    fn slash_form_enables_the_optional_dep() {
+    fn slash_form_enables_the_optional_dep_and_its_implicit_feature() {
         let t = table(&[("full", &["tokio/net"])]);
         let r = resolve_features(&t, &set(&["tokio"]), &["full".to_string()], false);
         assert_eq!(r.enabled_deps, set(&["tokio"]));
+        assert_eq!(r.features, vec!["full", "tokio"]);
+    }
+
+    #[test]
+    fn a_dep_colon_elsewhere_hides_the_implicit_feature() {
+        let t = table(&[("full", &["tokio/net"]), ("rt", &["dep:tokio"])]);
+        let r = resolve_features(&t, &set(&["tokio"]), &["full".to_string()], false);
+        assert_eq!(r.enabled_deps, set(&["tokio"]));
+        assert_eq!(r.features, vec!["full"]);
+    }
+
+    #[test]
+    fn slash_form_activates_an_explicit_same_named_feature() {
+        let t = table(&[("full", &["tokio/net"]), ("tokio", &["dep:tokio", "rt"]), ("rt", &[])]);
+        let r = resolve_features(&t, &set(&["tokio"]), &["full".to_string()], false);
+        assert_eq!(r.features, vec!["full", "rt", "tokio"]);
+    }
+
+    #[test]
+    fn slash_form_on_a_required_dep_defines_no_feature() {
+        let t = table(&[("full", &["tokio/net"])]);
+        let r = resolve_features(&t, &BTreeSet::new(), &["full".to_string()], false);
+        assert!(r.enabled_deps.is_empty());
         assert_eq!(r.features, vec!["full"]);
     }
 
