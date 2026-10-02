@@ -3829,24 +3829,31 @@
     // write per flush -- never a reflow per line; (2) the DOM is capped
     // at MAX_LOG_LINES, trimming the oldest lines and counting them in
     // a header marker. The server already tails the replay to its last
-    // N lines and sends a `meta` event with the head it dropped; that
-    // count seeds the same marker.
+    // N lines and sends a `meta` event with the byte size of the head it
+    // dropped; the marker says that too.
     const MAX_LOG_LINES = 5000;
     let liveLines = 0;
     let hiddenCount = 0;
+    let hiddenBytes = 0;
     let trimMarker = null;
     let pending = [];
     let flushScheduled = false;
 
     function updateTrimMarker() {
-      if (hiddenCount <= 0) return;
+      if (hiddenCount <= 0 && hiddenBytes <= 0) return;
       if (!trimMarker) {
         trimMarker = h("span", { class: "log-trim" }, "");
         logBox.insertBefore(trimMarker, logBox.firstChild);
       }
-      trimMarker.textContent =
-        `[${hiddenCount.toLocaleString()} earlier line` +
-        `${hiddenCount === 1 ? "" : "s"} hidden]\n`;
+      const parts = [];
+      if (hiddenBytes > 0) parts.push(`${fmtBytes(hiddenBytes)} of earlier output`);
+      if (hiddenCount > 0) {
+        parts.push(
+          `${hiddenCount.toLocaleString()} earlier line` +
+            `${hiddenCount === 1 ? "" : "s"}`,
+        );
+      }
+      trimMarker.textContent = `[${parts.join(" + ")} hidden]\n`;
     }
 
     function trimHead(n) {
@@ -3898,8 +3905,8 @@
     logES.addEventListener("meta", (ev) => {
       try {
         const m = JSON.parse(ev.data);
-        if (m && m.skipped > 0) {
-          hiddenCount += m.skipped;
+        if (m && m.skipped_bytes > 0) {
+          hiddenBytes += m.skipped_bytes;
           updateTrimMarker();
         }
       } catch (_e) {

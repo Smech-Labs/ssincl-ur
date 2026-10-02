@@ -31,7 +31,6 @@ use axum::{
 };
 use std::convert::Infallible;
 use tokio_stream::{Stream, StreamExt as _};
-use tokio_stream::wrappers::BroadcastStream;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -43,6 +42,7 @@ use crate::scheduler::{DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
 
 mod image_tests;
+mod log_replay;
 
 /// Application state shared with every handler. All fields are
 /// reference-counted; `AppState` clones are cheap.
@@ -952,13 +952,18 @@ struct EventsQuery {
     limit: Option<usize>,
 }
 
-/// SSE stream of a job's events: replay snapshot at connect time,
-/// then live-tail any events that arrive after.
+/// SSE stream of a job's events: replay of the persisted events past
+/// `?after`, then live-tail any events that arrive after.
+///
+/// `limit` is the replay page size, not a cap: a full page is followed
+/// by the next one until a short page, so a replay never stops short
+/// of what the live filter (cursor > last replayed) would skip. A page
+/// read that fails closes the stream; the client resumes with `?after`.
 ///
 /// Subscribe-before-replay order is load-bearing: the subscriber
 /// captures any in-flight publish while we read the snapshot, so no
-/// event is dropped. The replay's max cursor de-duplicates messages
-/// that appear in both streams.
+/// event is dropped. The replay's last cursor de-duplicates messages
+/// that appear in both.
 ///
 /// Lagged broadcast subscribers (slow consumers, capacity overflow)
 /// have their `Lagged` results silently filtered; clients reconnect
@@ -981,40 +986,57 @@ async fn job_events_stream(
         ));
     }
 
-    // Subscribe FIRST. Any publish that happens before we read the
-    // replay arrives at the live receiver; the cursor-greater-than
-    // filter below de-duplicates messages that also appear in the
-    // replay snapshot.
-    let receiver = app.events.subscribe();
+    let mut receiver = app.events.subscribe();
 
-    let limit = q.limit.unwrap_or(1000).min(10_000);
-    let replay = app
+    let limit = q.limit.unwrap_or(1000).clamp(1, 10_000);
+    let first = app
         .store
         .list_events(&job_id, q.after, limit)
         .map_err(ApiErr::from)?;
-    let replay_max = replay
-        .iter()
-        .map(|(c, _)| *c)
-        .max()
-        .unwrap_or(q.after.unwrap_or(0));
 
-    let replay_stream = tokio_stream::iter(replay.into_iter().map(|(cursor, event)| {
-        Ok::<_, Infallible>(make_sse_event(cursor, &event))
-    }));
-
-    let job_id_filter = job_id.clone();
-    let live_stream = BroadcastStream::new(receiver).filter_map(move |result| match result {
-        Ok(msg) if msg.job_id == job_id_filter && msg.cursor > replay_max => {
-            Some(Ok::<_, Infallible>(make_sse_event(msg.cursor, &msg.event)))
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    let store = app.store.clone();
+    let mut replay_max = q.after.unwrap_or(0);
+    tokio::spawn(async move {
+        let mut page = first;
+        loop {
+            let full = page.len() == limit;
+            for (cursor, event) in page {
+                replay_max = cursor;
+                if tx.send(Ok(make_sse_event(cursor, &event))).await.is_err() {
+                    return;
+                }
+            }
+            if !full {
+                break;
+            }
+            let (store, job_id) = (store.clone(), job_id.clone());
+            page = match tokio::task::spawn_blocking(move || {
+                store.list_events(&job_id, Some(replay_max), limit).ok()
+            })
+            .await
+            {
+                Ok(Some(p)) => p,
+                _ => return,
+            };
         }
-        // Wrong-job messages and lagged-receiver errors are skipped.
-        // A lagged subscriber recovers via reconnect-with-?after; the
-        // stream itself stays open.
-        _ => None,
+        loop {
+            let msg = tokio::select! {
+                _ = tx.closed() => return,
+                m = receiver.recv() => m,
+            };
+            match msg {
+                Ok(m) if m.job_id == job_id && m.cursor > replay_max => {
+                    if tx.send(Ok(make_sse_event(m.cursor, &m.event))).await.is_err() {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                _ => {}
+            }
+        }
     });
-
-    let merged = replay_stream.chain(live_stream);
-    Ok(Sse::new(merged))
+    Ok(Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
 }
 
 fn make_sse_event(cursor: i64, event: &autobuilder_api::JobEvent) -> Event {
@@ -1038,22 +1060,22 @@ struct LogQuery {
     live: bool,
 }
 
-/// SSE stream of a job's captured stdout+stderr log file: replay
-/// snapshot at connect time, then live-tail any bytes that arrive
-/// after via a 200ms file-growth poll.
+/// SSE stream of a job's captured stdout+stderr log file: a bounded
+/// replay snapshot at connect time, then (with `?live=true`) a live
+/// tail via a 200ms file-growth poll.
 ///
-/// Each emitted SSE event:
+/// Each emitted SSE event has `id` = byte offset of the line start
+/// (resume with `?after=<id>`) and `data` = the line, UTF-8-lossy,
+/// trailing `\n` stripped.
 ///
-/// - id: byte offset of the start of the line (so reconnecting
-///   clients can resume with `?after=<id>`).
-/// - data: the line bytes as a UTF-8-lossy String, with any trailing
-///   `\n` stripped.
-///
-/// Replay-side emits trailing partial bytes (the worker may have
-/// died mid-line); the live-tail buffer holds partial bytes until a
-/// `\n` arrives. A consumer that sees an event at offset N from
-/// replay may later see a complete-line event at the same offset N
-/// from live-tail; the contract is "dedup by id, take latest."
+/// Replay reads at most `REPLAY_MAX_BYTES` of the file. Without
+/// `?after` it is the last `limit` lines, led by a `meta` event
+/// `{"skipped_bytes":N}` when earlier output was left out. With
+/// `?after` it is at most `limit` lines past the cursor, in order. The
+/// live tail starts at the byte just past the last line replayed, so a
+/// truncated forward replay continues without a gap. A trailing partial
+/// line is replayed only by a non-live stream; a live stream holds it
+/// back and emits it once, complete.
 async fn job_log_stream(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -1073,119 +1095,108 @@ async fn job_log_stream(
     }
 
     let path = crate::worker_subprocess::log_path_for_job(&app.state_dir, &job_id);
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => {
-            return Err(ApiErr::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ERR_INTERNAL,
-                format!("read log {}: {e}", path.display()),
-            ));
-        }
-    };
+    let limit = q.limit.unwrap_or(10_000).clamp(1, 100_000);
+    let (after, live) = (q.after, q.live);
+    let read_path = path.clone();
+    let replay = tokio::task::spawn_blocking(move || {
+        let mut f = match std::fs::File::open(&read_path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(log_replay::Replay {
+                    resume: after.unwrap_or(0),
+                    ..Default::default()
+                });
+            }
+            Err(e) => return Err(e),
+        };
+        let len = f.metadata()?.len();
+        log_replay::replay(&mut f, len, after, limit, !live, log_replay::REPLAY_MAX_BYTES)
+    })
+    .await
+    .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string()))?
+    .map_err(|e| {
+        ApiErr::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_INTERNAL,
+            format!("read log {}: {e}", path.display()),
+        )
+    })?;
 
-    let limit = q.limit.unwrap_or(10_000).min(100_000);
-
-    // Index each line's start offset. For an initial load (no resume
-    // cursor) of a file longer than `limit`, replay only the LAST
-    // `limit` lines -- a build log puts its failure at the end, and
-    // streaming the head first is what made huge logs slow to open. A
-    // resume (`after` set) keeps the head-from-cursor walk so byte
-    // offsets stay monotonic across reconnects.
-    let mut lines: Vec<(u64, &[u8])> = Vec::new();
-    let mut offset: u64 = 0;
-    for line in bytes.split_inclusive(|&b| b == b'\n') {
-        lines.push((offset, line));
-        offset += line.len() as u64;
-    }
-    let skipped = if q.after.is_none() && lines.len() > limit {
-        lines.len() - limit
-    } else {
-        0
-    };
-
-    let mut events = Vec::new();
-    // When the head was tailed away, lead with a `meta` event carrying
-    // the hidden-line count so the UI can say so. A named event never
-    // reaches the default `onmessage` log sink, so it can't be mistaken
-    // for log output.
-    if skipped > 0 {
+    let mut events = Vec::with_capacity(replay.lines.len() + 1);
+    // A named event never reaches the default `onmessage` log sink, so
+    // it can't be mistaken for log output.
+    if after.is_none() && replay.skipped_bytes > 0 {
         events.push(
             Event::default()
                 .event("meta")
-                .data(format!("{{\"skipped\":{skipped}}}")),
+                .data(format!("{{\"skipped_bytes\":{}}}", replay.skipped_bytes)),
         );
     }
-    let mut emitted = 0usize;
-    for &(line_offset, line) in &lines[skipped..] {
-        let visible = q.after.is_none_or(|c| line_offset > c);
-        if !visible {
-            continue;
-        }
-        let line_no_nl = line.strip_suffix(b"\n").unwrap_or(line);
-        let text = String::from_utf8_lossy(line_no_nl).into_owned();
-        events.push(Event::default().id(line_offset.to_string()).data(text));
-        emitted += 1;
-        if emitted >= limit {
-            break;
-        }
+    for (offset, text) in replay.lines {
+        events.push(Event::default().id(offset.to_string()).data(text));
     }
-
     let replay_stream = tokio_stream::iter(events.into_iter().map(Ok::<_, Infallible>));
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
-    if q.live {
-        // Live tail: poll the file at LIVE_TAIL_POLL_INTERVAL, emit
-        // complete (newline-terminated) lines starting from where
-        // the replay snapshot ended.
-        let live_path = path.clone();
-        let live_offset = bytes.len() as u64;
+    if live {
+        let resume = replay.resume;
         tokio::spawn(async move {
-            live_tail_task(live_path, live_offset, tx).await;
+            live_tail_task(path, resume, after, tx).await;
         });
     }
-    // When q.live is false: tx is dropped here; the receiver returns
-    // None immediately and the stream ends after replay. The chain
-    // is identical in both shapes so the return type unifies.
+    // When not live, tx is dropped here and the stream ends after the
+    // replay; the chain is identical in both shapes so the type unifies.
     let live_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
     Ok(Sse::new(replay_stream.chain(live_stream)))
 }
 
 const LIVE_TAIL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
+const LIVE_TAIL_READ_MAX: u64 = 1 << 20;
 
 /// Background task: poll a log file for new bytes and send a
-/// complete-line SSE event per `\n`-terminated line. Partial bytes
-/// (no trailing newline yet) stay in the buffer until the next
-/// poll. Exits as soon as the receiver is dropped (client disconnect),
-/// whether or not the file is still growing.
+/// complete-line SSE event per `\n`-terminated line at or after
+/// `offset`, dropping lines that start at or before `after`. Partial
+/// bytes stay buffered until their newline arrives. Reads at most
+/// `LIVE_TAIL_READ_MAX` per step and catches up without waiting for the
+/// next tick. Exits as soon as the receiver is dropped.
 async fn live_tail_task(
     path: std::path::PathBuf,
     mut offset: u64,
+    after: Option<u64>,
     tx: tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
 ) {
     let mut buf: Vec<u8> = Vec::new();
     let mut interval = tokio::time::interval(LIVE_TAIL_POLL_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut behind = false;
     loop {
-        tokio::select! {
-            _ = tx.closed() => return,
-            _ = interval.tick() => {}
+        if behind {
+            if tx.is_closed() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        } else {
+            tokio::select! {
+                _ = tx.closed() => return,
+                _ = interval.tick() => {}
+            }
         }
         let absorbed = offset.saturating_add(buf.len() as u64);
-        match read_log_from(&path, absorbed).await {
-            Ok(new) if !new.is_empty() => buf.extend_from_slice(&new),
-            _ => continue,
-        }
-
-        let (emitted, consumed) = next_complete_lines(&buf, offset);
-        if consumed == 0 {
+        let new = read_log_from(&path, absorbed, LIVE_TAIL_READ_MAX).await.unwrap_or_default();
+        behind = new.len() as u64 == LIVE_TAIL_READ_MAX;
+        if new.is_empty() {
             continue;
         }
+        buf.extend_from_slice(&new);
+
+        let (emitted, consumed) = next_complete_lines(&buf, offset);
         for (cursor, text) in emitted {
+            if after.is_some_and(|a| cursor <= a) {
+                continue;
+            }
             let ev = Event::default().id(cursor.to_string()).data(text);
             if tx.send(Ok(ev)).await.is_err() {
-                return; // client disconnected
+                return;
             }
         }
         buf.drain(..consumed);
@@ -1193,8 +1204,9 @@ async fn live_tail_task(
     }
 }
 
-/// The bytes of `path` past `from`; empty when the file has not grown.
-async fn read_log_from(path: &std::path::Path, from: u64) -> std::io::Result<Vec<u8>> {
+/// At most `max` bytes of `path` past `from`; empty when the file has
+/// not grown.
+async fn read_log_from(path: &std::path::Path, from: u64, max: u64) -> std::io::Result<Vec<u8>> {
     use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
     let mut f = tokio::fs::File::open(path).await?;
     if f.metadata().await?.len() <= from {
@@ -1202,7 +1214,7 @@ async fn read_log_from(path: &std::path::Path, from: u64) -> std::io::Result<Vec
     }
     f.seek(std::io::SeekFrom::Start(from)).await?;
     let mut out = Vec::new();
-    f.read_to_end(&mut out).await?;
+    f.take(max).read_to_end(&mut out).await?;
     Ok(out)
 }
 
@@ -1309,14 +1321,14 @@ mod tests {
         let path = d.path().join("j.log");
         std::fs::write(&path, b"old\n").unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let task = tokio::spawn(live_tail_task(path.clone(), 4, tx));
+        let task = tokio::spawn(live_tail_task(path.clone(), 4, None, tx));
         let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         f.write_all(b"new").unwrap();
         tokio::time::sleep(LIVE_TAIL_POLL_INTERVAL * 2).await;
         f.write_all(b" line\nnext\n").unwrap();
         let wait = std::time::Duration::from_secs(5);
         for _ in 0..2 {
-            tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap().unwrap();
+            let _ = tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap().unwrap();
         }
         drop(rx);
         tokio::time::timeout(wait, task).await.unwrap().unwrap();
@@ -1328,7 +1340,7 @@ mod tests {
         let path = d.path().join("j.log");
         std::fs::write(&path, b"done\n").unwrap();
         let (tx, rx) = tokio::sync::mpsc::channel(8);
-        let task = tokio::spawn(live_tail_task(path, 5, tx));
+        let task = tokio::spawn(live_tail_task(path, 5, None, tx));
         tokio::time::sleep(LIVE_TAIL_POLL_INTERVAL).await;
         drop(rx);
         tokio::time::timeout(std::time::Duration::from_secs(5), task).await.unwrap().unwrap();
@@ -1340,9 +1352,10 @@ mod tests {
         let path = d.path().join("j.log");
         std::fs::write(&path, b"0123456789").unwrap();
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        assert_eq!(rt.block_on(read_log_from(&path, 6)).unwrap(), b"6789");
-        assert!(rt.block_on(read_log_from(&path, 10)).unwrap().is_empty());
-        assert!(rt.block_on(read_log_from(&path, 99)).unwrap().is_empty());
+        assert_eq!(rt.block_on(read_log_from(&path, 6, 99)).unwrap(), b"6789");
+        assert_eq!(rt.block_on(read_log_from(&path, 2, 3)).unwrap(), b"234");
+        assert!(rt.block_on(read_log_from(&path, 10, 99)).unwrap().is_empty());
+        assert!(rt.block_on(read_log_from(&path, 99, 99)).unwrap().is_empty());
     }
 
     #[test]

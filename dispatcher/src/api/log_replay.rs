@@ -1,0 +1,273 @@
+//! Bounded replay window for `GET /jobs/{id}/log`: reads at most
+//! `max_bytes` of the log per request, never the whole file.
+
+use std::io::{Read, Seek, SeekFrom};
+
+pub(super) const REPLAY_MAX_BYTES: usize = 8 << 20;
+const FIRST_CHUNK: usize = 64 << 10;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Replay {
+    /// Tail mode only: bytes before the first replayed line.
+    pub skipped_bytes: u64,
+    /// `(start offset, text without the trailing newline)`.
+    pub lines: Vec<(u64, String)>,
+    /// Where a live tail picks up: just past the last complete line
+    /// emitted, or the start of an unemitted trailing partial line.
+    pub resume: u64,
+}
+
+pub(super) fn replay<R: Read + Seek>(
+    r: &mut R,
+    len: u64,
+    after: Option<u64>,
+    limit: usize,
+    include_partial: bool,
+    max_bytes: usize,
+) -> std::io::Result<Replay> {
+    match after {
+        None => tail(r, len, limit, include_partial, max_bytes),
+        Some(a) => forward(r, len, a, limit, include_partial, max_bytes),
+    }
+}
+
+fn text(seg: &[u8]) -> String {
+    String::from_utf8_lossy(seg.strip_suffix(b"\n").unwrap_or(seg)).into_owned()
+}
+
+fn read_at<R: Read + Seek>(r: &mut R, pos: u64, n: usize) -> std::io::Result<Vec<u8>> {
+    let mut chunk = vec![0u8; n];
+    r.seek(SeekFrom::Start(pos))?;
+    r.read_exact(&mut chunk)?;
+    Ok(chunk)
+}
+
+/// Whole lines of the window `buf` starting at file offset `pos`: a
+/// leading fragment (start unknown when `pos > 0`) is dropped, and a
+/// trailing partial line is kept only when `include_partial`.
+fn tail_lines(buf: &[u8], pos: u64, include_partial: bool) -> Vec<(u64, &[u8])> {
+    let mut out = Vec::new();
+    let mut off = pos;
+    for (i, seg) in buf.split_inclusive(|&b| b == b'\n').enumerate() {
+        let start = off;
+        off += seg.len() as u64;
+        if i == 0 && pos > 0 {
+            continue;
+        }
+        if !seg.ends_with(b"\n") && !include_partial {
+            continue;
+        }
+        out.push((start, seg));
+    }
+    out
+}
+
+fn tail<R: Read + Seek>(
+    r: &mut R,
+    len: u64,
+    limit: usize,
+    include_partial: bool,
+    max_bytes: usize,
+) -> std::io::Result<Replay> {
+    let mut pos = len;
+    let mut buf: Vec<u8> = Vec::new();
+    while pos > 0
+        && buf.len() < max_bytes
+        && tail_lines(&buf, pos, include_partial).len() < limit
+    {
+        let step = (buf.len().max(FIRST_CHUNK).min(max_bytes - buf.len()) as u64).min(pos);
+        pos -= step;
+        let mut chunk = read_at(r, pos, step as usize)?;
+        chunk.extend_from_slice(&buf);
+        buf = chunk;
+    }
+    let lines = tail_lines(&buf, pos, include_partial);
+    let keep = &lines[lines.len().saturating_sub(limit)..];
+    let resume = if include_partial || buf.ends_with(b"\n") {
+        len
+    } else {
+        match buf.iter().rposition(|&b| b == b'\n') {
+            Some(i) => pos + i as u64 + 1,
+            None if pos == 0 => 0,
+            None => len,
+        }
+    };
+    Ok(Replay {
+        skipped_bytes: keep.first().map_or(resume, |(o, _)| *o),
+        lines: keep.iter().map(|(o, s)| (*o, text(s))).collect(),
+        resume,
+    })
+}
+
+fn forward<R: Read + Seek>(
+    r: &mut R,
+    len: u64,
+    after: u64,
+    limit: usize,
+    include_partial: bool,
+    max_bytes: usize,
+) -> std::io::Result<Replay> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut newlines = 0usize;
+    let avail = len.saturating_sub(after);
+    while (buf.len() as u64) < avail && buf.len() < max_bytes && newlines <= limit {
+        let left = (avail - buf.len() as u64).min((max_bytes - buf.len()) as u64);
+        let step = (buf.len().max(FIRST_CHUNK) as u64).min(left) as usize;
+        let chunk = read_at(r, after + buf.len() as u64, step)?;
+        newlines += chunk.iter().filter(|&&b| b == b'\n').count();
+        buf.extend_from_slice(&chunk);
+    }
+    let at_eof = buf.len() as u64 == avail;
+    let mut segs = buf.split_inclusive(|&b| b == b'\n');
+    let mut out = Replay { resume: after, ..Replay::default() };
+    let Some(first) = segs.next() else {
+        return Ok(out);
+    };
+    if !first.ends_with(b"\n") {
+        return Ok(out);
+    }
+    out.resume += first.len() as u64;
+    for seg in segs {
+        if out.lines.len() >= limit {
+            break;
+        }
+        if seg.ends_with(b"\n") {
+            out.lines.push((out.resume, text(seg)));
+            out.resume += seg.len() as u64;
+        } else if include_partial && at_eof {
+            out.lines.push((out.resume, text(seg)));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    struct Counting<R> {
+        inner: R,
+        read: usize,
+    }
+
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(b)?;
+            self.read += n;
+            Ok(n)
+        }
+    }
+
+    impl<R: Seek> Seek for Counting<R> {
+        fn seek(&mut self, p: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(p)
+        }
+    }
+
+    fn run(body: &[u8], after: Option<u64>, limit: usize, partial: bool, max: usize) -> (Replay, usize) {
+        let mut c = Counting { inner: Cursor::new(body.to_vec()), read: 0 };
+        let r = replay(&mut c, body.len() as u64, after, limit, partial, max).unwrap();
+        (r, c.read)
+    }
+
+    fn numbered(n: usize) -> Vec<u8> {
+        (0..n).flat_map(|i| format!("line {i:06}\n").into_bytes()).collect()
+    }
+
+    fn texts(r: &Replay) -> Vec<&str> {
+        r.lines.iter().map(|(_, t)| t.as_str()).collect()
+    }
+
+    #[test]
+    fn tail_reads_only_a_window_of_a_big_log() {
+        let body = numbered(200_000);
+        let (r, read) = run(&body, None, 3, true, REPLAY_MAX_BYTES);
+        assert_eq!(texts(&r), ["line 199997", "line 199998", "line 199999"]);
+        assert_eq!(r.skipped_bytes, 199_997 * 12);
+        assert_eq!(r.resume, body.len() as u64);
+        assert!(read <= FIRST_CHUNK, "read {read} bytes");
+    }
+
+    #[test]
+    fn tail_byte_cap_bounds_a_large_limit() {
+        let body = numbered(200_000);
+        let (r, read) = run(&body, None, 100_000, true, 4096);
+        assert!(read <= 4096, "read {read}");
+        assert_eq!(r.lines.len(), 4096 / 12);
+        assert_eq!(r.lines.last().unwrap().1, "line 199999");
+        assert_eq!(r.skipped_bytes, r.lines[0].0);
+        assert_eq!(r.lines[0].0 % 12, 0);
+    }
+
+    #[test]
+    fn tail_small_file_has_no_skip() {
+        let (r, _) = run(b"a\nb\n", None, 10, true, REPLAY_MAX_BYTES);
+        assert_eq!(r.lines, [(0, "a".into()), (2, "b".into())]);
+        assert_eq!(r.skipped_bytes, 0);
+    }
+
+    #[test]
+    fn tail_live_holds_back_a_trailing_partial_line() {
+        let (r, _) = run(b"done\npart", None, 10, false, REPLAY_MAX_BYTES);
+        assert_eq!(texts(&r), ["done"]);
+        assert_eq!(r.resume, 5);
+        let (r, _) = run(b"part", None, 10, false, REPLAY_MAX_BYTES);
+        assert!(r.lines.is_empty());
+        assert_eq!(r.resume, 0);
+        let (r, _) = run(b"done\npart", None, 10, true, REPLAY_MAX_BYTES);
+        assert_eq!(texts(&r), ["done", "part"]);
+    }
+
+    #[test]
+    fn tail_of_an_empty_log_is_empty() {
+        let (r, read) = run(b"", None, 10, true, REPLAY_MAX_BYTES);
+        assert_eq!(r, Replay::default());
+        assert_eq!(read, 0);
+    }
+
+    #[test]
+    fn forward_skips_the_after_line_and_stops_at_limit() {
+        let body = numbered(200_000);
+        let (r, read) = run(&body, Some(12), 3, true, REPLAY_MAX_BYTES);
+        assert_eq!(texts(&r), ["line 000002", "line 000003", "line 000004"]);
+        assert_eq!(r.lines[0].0, 24);
+        assert_eq!(r.resume, 60);
+        assert!(read <= FIRST_CHUNK, "read {read}");
+    }
+
+    #[test]
+    fn forward_mid_line_cursor_skips_to_the_next_line() {
+        let (r, _) = run(b"alpha\nbeta\ngamma\n", Some(2), 10, true, REPLAY_MAX_BYTES);
+        assert_eq!(r.lines, [(6, "beta".into()), (11, "gamma".into())]);
+        assert_eq!(r.resume, 17);
+    }
+
+    #[test]
+    fn forward_byte_cap_resumes_at_the_cut_line() {
+        let body = numbered(1000);
+        let (r, read) = run(&body, Some(0), 1000, false, 100);
+        assert!(read <= 100);
+        assert_eq!(r.lines.len(), 7);
+        assert_eq!(r.resume, 96);
+    }
+
+    #[test]
+    fn forward_partial_line_only_at_eof_and_only_when_asked() {
+        let body = b"a\nb\npart";
+        let (r, _) = run(body, Some(0), 10, true, REPLAY_MAX_BYTES);
+        assert_eq!(texts(&r), ["b", "part"]);
+        let (r, _) = run(body, Some(0), 10, false, REPLAY_MAX_BYTES);
+        assert_eq!(texts(&r), ["b"]);
+        assert_eq!(r.resume, 4);
+    }
+
+    #[test]
+    fn forward_cursor_on_an_unfinished_line_resumes_there() {
+        let (r, _) = run(b"a\npart", Some(2), 10, false, REPLAY_MAX_BYTES);
+        assert!(r.lines.is_empty());
+        assert_eq!(r.resume, 2);
+        let (r, read) = run(b"a\n", Some(9), 10, false, REPLAY_MAX_BYTES);
+        assert_eq!((r.lines.len(), r.resume, read), (0, 9, 0));
+    }
+}

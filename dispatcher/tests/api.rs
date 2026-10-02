@@ -3296,27 +3296,34 @@ async fn job_events_stream_after_cursor_skips_earlier() {
 }
 
 #[tokio::test]
-async fn job_events_stream_respects_limit() {
-    let fx = build_fixture();
-    let events: Vec<JobEvent> = (0..10)
-        .map(|n| JobEvent::Diagnostic {
-            ts: format!("t{n}"),
-            message: format!("m{n}"),
-        })
-        .collect();
-    let _ = make_job_with_events(&fx.state, "m4", &events);
+async fn job_events_stream_pages_past_the_limit_without_a_gap() {
+    for (n, query) in [(10, "?limit=2"), (1500, "")] {
+        let fx = build_fixture();
+        let events: Vec<JobEvent> = (0..n)
+            .map(|i| JobEvent::Diagnostic {
+                ts: format!("t{i}"),
+                message: format!("m{i}"),
+            })
+            .collect();
+        let _ = make_job_with_events(&fx.state, "m4", &events);
 
-    let (name, value) = auth_header(Role::Viewer);
-    let req = Request::builder()
-        .uri("/api/v1/jobs/J-SSE/events?limit=2")
-        .header(name, value)
-        .body(Body::empty())
-        .unwrap();
-    let (status, body) = send(fx.router, req).await;
-    assert_eq!(status, StatusCode::OK);
-    let text = std::str::from_utf8(&body).unwrap();
-    let count = text.lines().filter(|l| l.starts_with("data:")).count();
-    assert_eq!(count, 2, "got: {text}");
+        let (name, value) = auth_header(Role::Viewer);
+        let req = Request::builder()
+            .uri(format!("/api/v1/jobs/J-SSE/events{query}"))
+            .header(name, value)
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send(fx.router, req).await;
+        assert_eq!(status, StatusCode::OK);
+        let text = std::str::from_utf8(&body).unwrap();
+        let got: Vec<String> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(|d| serde_json::from_str::<serde_json::Value>(d).unwrap()["message"].as_str().unwrap().to_string())
+            .collect();
+        let want: Vec<String> = (0..n).map(|i| format!("m{i}")).collect();
+        assert_eq!(got, want, "{query}");
+    }
 }
 
 #[tokio::test]
@@ -3572,7 +3579,7 @@ async fn job_log_respects_limit() {
         .collect();
     assert_eq!(log_lines, vec!["data: line 7", "data: line 8", "data: line 9"]);
     assert!(text.contains("event: meta"), "{text}");
-    assert!(text.contains("data: {\"skipped\":7}"), "{text}");
+    assert!(text.contains("data: {\"skipped_bytes\":49}"), "{text}");
 }
 
 #[tokio::test]
@@ -3638,6 +3645,81 @@ async fn job_log_trailing_partial_line_is_emitted() {
     let text = std::str::from_utf8(&body).unwrap();
     assert!(text.contains("data: complete"), "{text}");
     assert!(text.contains("data: partial"), "{text}");
+}
+
+async fn read_sse_until(body: Body, want: usize) -> String {
+    let mut body = body;
+    let mut text = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while text.lines().filter(|l| l.starts_with("data:")).count() < want {
+            match body.frame().await {
+                Some(Ok(f)) => {
+                    if let Ok(d) = f.into_data() {
+                        text.push_str(std::str::from_utf8(&d).unwrap());
+                    }
+                }
+                _ => break,
+            }
+        }
+    })
+    .await
+    .expect("stream stalled");
+    text
+}
+
+#[tokio::test]
+async fn job_log_live_resume_past_the_limit_has_no_gap() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let body: Vec<u8> = (0..1500)
+        .flat_map(|n| format!("line {n:04}\n").into_bytes())
+        .collect();
+    write_log(&fx.state_dir, "J-SSE", &body);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log?after=0&limit=1000&live=true")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let resp = fx.router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let text = read_sse_until(resp.into_body(), 1499).await;
+    let got: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("data: ")).collect();
+    let want: Vec<String> = (1..1500).map(|n| format!("line {n:04}")).collect();
+    assert_eq!(got, want);
+    let ids: Vec<u64> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("id: "))
+        .map(|i| i.parse().unwrap())
+        .collect();
+    assert_eq!(ids, (1..1500).map(|n| n * 10).collect::<Vec<u64>>());
+}
+
+#[tokio::test]
+async fn job_log_live_emits_a_trailing_partial_line_once_complete() {
+    use std::io::Write as _;
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    write_log(&fx.state_dir, "J-SSE", b"complete\npartial");
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log?live=true")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let resp = fx.router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(fx.state_dir.join("logs/J-SSE.log"))
+        .unwrap();
+    f.write_all(b"-done\nnext\n").unwrap();
+    let text = read_sse_until(resp.into_body(), 3).await;
+    let got: Vec<&str> = text.lines().filter(|l| l.starts_with("data:") || l.starts_with("id:")).collect();
+    assert_eq!(
+        got,
+        ["id: 0", "data: complete", "id: 9", "data: partial-done", "id: 22", "data: next"]
+    );
 }
 
 // -- POST /registries/{name}/refresh -------------------------------
