@@ -458,7 +458,7 @@ impl RunExecutor {
 /// anyway, noisily); and its worker composes through `pkg` rather than a
 /// build tree, so `work/<job-id>` is never created and reaping it is a
 /// walk to nowhere.
-fn is_scratch_class(run: &autobuilder_api::Run) -> bool {
+pub(crate) fn is_scratch_class(run: &autobuilder_api::Run) -> bool {
     run.registry.as_str() == "_scratch"
         || run.recipe_path.is_some()
         || run.kind == autobuilder_api::JobKind::Compose

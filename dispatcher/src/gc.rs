@@ -14,7 +14,8 @@
 //! Reap rules per `work/<job-id>/`:
 //!   - Pending / Running: never (the job may still be writing).
 //!   - Succeeded / Skipped: always (pure derived output; artefacts
-//!     already published).
+//!     already published), except a scratch-class run's Succeeded
+//!     tree, which is review-bound and kept like Cancelled.
 //!   - Cancelled: once older than `work_retention_days`.
 //!   - Failed: once it falls outside the most-recent
 //!     `max_kept_failures` OR is older than `work_retention_days`,
@@ -55,6 +56,9 @@ pub struct JobMeta {
     pub id: String,
     pub state: JobState,
     pub finished_at: Option<OffsetDateTime>,
+    /// The job belongs to a scratch-class run (see the executor's eager-reap
+    /// exemption); its Succeeded tree is kept for `work_retention_days`.
+    pub scratch: bool,
 }
 
 impl JobMeta {
@@ -67,6 +71,7 @@ impl JobMeta {
             id: job.id.as_str().to_string(),
             state: job.state,
             finished_at,
+            scratch: false,
         }
     }
 }
@@ -184,7 +189,8 @@ fn reap_work_dir(
         return false;
     }
     match state {
-        Some(JobState::Succeeded) | Some(JobState::Skipped) => true,
+        Some(JobState::Succeeded) => too_old || !meta.is_some_and(|m| m.scratch),
+        Some(JobState::Skipped) => true,
         Some(JobState::Cancelled) => too_old,
         Some(JobState::Failed) => too_old || !in_recent_failures,
         _ => too_old, // orphan (None); live states handled above
@@ -237,7 +243,19 @@ pub fn build_sweep_plan(
     now: OffsetDateTime,
 ) -> Result<GcPlan, Error> {
     let jobs = store.list_jobs(&JobFilter::default())?;
-    let metas: Vec<JobMeta> = jobs.iter().map(JobMeta::from_job).collect();
+    let scratch_runs: HashSet<String> = store
+        .list_all_runs()?
+        .iter()
+        .filter(|r| crate::executor::is_scratch_class(r))
+        .map(|r| r.id.as_str().to_string())
+        .collect();
+    let metas: Vec<JobMeta> = jobs
+        .iter()
+        .map(|j| JobMeta {
+            scratch: scratch_runs.contains(j.run_id.as_str()),
+            ..JobMeta::from_job(j)
+        })
+        .collect();
     let mut plan = plan_sweep(work_root, &state_dir.join("logs"), &metas, cfg, now).map_err(|e| {
         Error::State {
             message: format!("gc: read state dir {}: {e}", state_dir.display()),
@@ -272,8 +290,9 @@ struct PressureCandidate {
 /// first. A `Cancelled` build was explicitly discarded by an operator,
 /// so it is the most disposable; an orphan (no job row) is next; a
 /// `Failed` job is last, kept for post-mortem as long as the floor
-/// allows. (`Succeeded`/`Skipped` never reach here -- the normal policy
-/// already reaps them, so they are never pressure candidates.)
+/// allows. (`Skipped` and non-scratch `Succeeded` never reach here -- the
+/// normal policy already reaps them; a kept scratch `Succeeded` tree ranks
+/// with orphans.)
 fn pressure_priority(state: Option<JobState>) -> u8 {
     match state {
         Some(JobState::Cancelled) => 0,
@@ -542,6 +561,7 @@ mod tests {
             id: id.to_string(),
             state,
             finished_at: finished_days_ago.map(|d| now - Duration::days(d)),
+            scratch: false,
         }
     }
 
@@ -572,13 +592,13 @@ mod tests {
     fn running_and_pending_are_never_reaped() {
         let c = cfg();
         assert!(!reap_work_dir(
-            Some(&JobMeta { id: "j".into(), state: JobState::Running, finished_at: None }),
+            Some(&JobMeta { id: "j".into(), state: JobState::Running, finished_at: None, scratch: false }),
             false,
             999,
             &c
         ));
         assert!(!reap_work_dir(
-            Some(&JobMeta { id: "j".into(), state: JobState::Pending, finished_at: None }),
+            Some(&JobMeta { id: "j".into(), state: JobState::Pending, finished_at: None, scratch: false }),
             false,
             999,
             &c
@@ -588,14 +608,28 @@ mod tests {
     #[test]
     fn succeeded_reaped_regardless_of_age() {
         let c = cfg();
-        let m = JobMeta { id: "j".into(), state: JobState::Succeeded, finished_at: None };
+        let m = JobMeta { id: "j".into(), state: JobState::Succeeded, finished_at: None, scratch: false };
         assert!(reap_work_dir(Some(&m), false, 0, &c));
+    }
+
+    #[test]
+    fn scratch_succeeded_kept_until_retention_and_failures_unchanged() {
+        let c = cfg();
+        let scratch = JobMeta { id: "j".into(), state: JobState::Succeeded, finished_at: None, scratch: true };
+        assert!(!reap_work_dir(Some(&scratch), false, 0, &c), "1 hour old");
+        assert!(!reap_work_dir(Some(&scratch), false, 7, &c));
+        assert!(reap_work_dir(Some(&scratch), false, 8, &c), "8 days old");
+        let registry = JobMeta { scratch: false, ..scratch.clone() };
+        assert!(reap_work_dir(Some(&registry), false, 0, &c), "non-scratch goes at once");
+        let failed = JobMeta { state: JobState::Failed, ..scratch };
+        assert!(!reap_work_dir(Some(&failed), true, 7, &c), "a recent failure waits for retention");
+        assert!(reap_work_dir(Some(&failed), true, 8, &c));
     }
 
     #[test]
     fn cancelled_reaped_only_past_retention() {
         let c = cfg();
-        let m = JobMeta { id: "j".into(), state: JobState::Cancelled, finished_at: None };
+        let m = JobMeta { id: "j".into(), state: JobState::Cancelled, finished_at: None, scratch: false };
         assert!(!reap_work_dir(Some(&m), false, 7, &c));
         assert!(reap_work_dir(Some(&m), false, 8, &c));
     }
@@ -603,7 +637,7 @@ mod tests {
     #[test]
     fn failed_kept_only_when_recent_and_fresh() {
         let c = cfg();
-        let m = JobMeta { id: "j".into(), state: JobState::Failed, finished_at: None };
+        let m = JobMeta { id: "j".into(), state: JobState::Failed, finished_at: None, scratch: false };
         // recent + fresh -> kept
         assert!(!reap_work_dir(Some(&m), true, 3, &c));
         // recent but stale -> reaped (age bound trips first)
@@ -1033,5 +1067,62 @@ mod tests {
             pressured.work_dirs.iter().any(|p| p.ends_with("01ORPHAN")),
             "disk pressure must reap the orphan: {pressured:?}"
         );
+    }
+
+    #[test]
+    fn build_sweep_plan_keeps_a_fresh_scratch_success_and_reaps_a_registry_one() {
+        use autobuilder_api::{BuildMode, JobKind, RegistryName, Run, RunId, RunSummary, StageRepoName, Trigger};
+        let store = crate::SqliteStateStore::open_in_memory().expect("store");
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("logs")).unwrap();
+        for (run, registry, job) in [("R-SCR", "_scratch", "J-SCR"), ("R-REG", "native", "J-REG")] {
+            store
+                .create_run(&Run {
+                    id: RunId::from(run),
+                    trigger: Trigger::Scheduled,
+                    mode: BuildMode::Release,
+                    kind: JobKind::Build,
+                    registry: RegistryName::from(registry),
+                    registry_sha: String::new(),
+                    stage_repo: StageRepoName::from("s"),
+                    started_at: "2026-01-01T00:00:00Z".into(),
+                    finished_at: None,
+                    summary: RunSummary { recipes_total: 1, recipes_ok: 0, recipes_fail: 0, recipes_skip: 0 },
+                    recipe_path: None,
+                })
+                .unwrap();
+            store
+                .create_job(&Job {
+                    id: autobuilder_api::JobId::from(job),
+                    run_id: RunId::from(run),
+                    recipe: "r".into(),
+                    kind: JobKind::Build,
+                    state: JobState::Pending,
+                    started_at: None,
+                    finished_at: None,
+                    duration_s: None,
+                    artifacts: Vec::new(),
+                    log_path: None,
+                    failure_kind: None,
+                    version: String::new(),
+                    release: 0,
+                    check: None,
+                })
+                .unwrap();
+            let id = autobuilder_api::JobId::from(job);
+            store.update_job_state(&id, JobState::Running).unwrap();
+            store.update_job_state(&id, JobState::Succeeded).unwrap();
+            std::fs::create_dir_all(d.path().join("work").join(job)).unwrap();
+        }
+        let mut c = cfg();
+        c.min_free_bytes = 0;
+        let now = OffsetDateTime::now_utc();
+        let plan = build_sweep_plan(&store, d.path(), &d.path().join("work"), &c, now).unwrap();
+        assert!(!plan.work_dirs.iter().any(|p| p.ends_with("J-SCR")), "{plan:?}");
+        assert!(plan.work_dirs.iter().any(|p| p.ends_with("J-REG")), "{plan:?}");
+
+        let later = now + Duration::days(8);
+        let plan = build_sweep_plan(&store, d.path(), &d.path().join("work"), &c, later).unwrap();
+        assert!(plan.work_dirs.iter().any(|p| p.ends_with("J-SCR")), "{plan:?}");
     }
 }
