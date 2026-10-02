@@ -50,8 +50,9 @@ pub fn subpackage_arch(
         if arch_specific.matches(&r.path) {
             return target_arch.to_string();
         }
-        let abs = merged_root.join(r.path.trim_start_matches('/'));
-        if crate::elf::is_arch_object(&abs) {
+        if crate::pipeline::resolve_in_root(merged_root, &r.path)
+            .is_some_and(|abs| crate::elf::is_arch_object(&abs))
+        {
             return target_arch.to_string();
         }
     }
@@ -97,6 +98,23 @@ mod tests {
         }
         let arch = subpackage_arch(
             &files,
+            tmp.path(),
+            "x86_64",
+            &ArchNeutral::default(),
+            &ArchSpecific::default(),
+        );
+        assert_eq!(arch, "noarch");
+    }
+
+    #[test]
+    fn symlink_to_a_host_dir_is_never_sniffed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = tempfile::tempdir().unwrap();
+        write_file(host.path(), "libfoo.so", b"\x7fELF\x02\x01\x01\x00");
+        std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
+        std::os::unix::fs::symlink(host.path(), tmp.path().join("usr/lib64")).unwrap();
+        let arch = subpackage_arch(
+            &[reg("/usr/lib64/libfoo.so")],
             tmp.path(),
             "x86_64",
             &ArchNeutral::default(),

@@ -1120,7 +1120,7 @@ const MAX_SYMLINK_HOPS: usize = 40;
 /// `None` when a component is missing, a non-final component is not a
 /// directory, a target is not UTF-8, or more than [`MAX_SYMLINK_HOPS`]
 /// links are followed.
-fn resolve_in_root(merged_root: &Path, logical: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_in_root(merged_root: &Path, logical: &str) -> Option<PathBuf> {
     let mut pending: VecDeque<String> = logical.split('/').map(str::to_string).collect();
     let mut resolved: Vec<String> = Vec::new();
     let mut hops = 0;
@@ -2653,11 +2653,11 @@ fn merge_output_files(
                 continue;
             }
             if let FileEntry::Regular(r) = f {
-                if !arch_neutral.matches(&r.path) {
-                    let on_disk = output.staging.join(r.path.trim_start_matches('/'));
-                    if crate::elf::is_arch_object(&on_disk) {
-                        arch_objects.insert(r.path.clone());
-                    }
+                if !arch_neutral.matches(&r.path)
+                    && resolve_in_root(&output.staging, &r.path)
+                        .is_some_and(|on_disk| crate::elf::is_arch_object(&on_disk))
+                {
+                    arch_objects.insert(r.path.clone());
                 }
             }
             files.push(f.clone());
@@ -3668,6 +3668,26 @@ mod classify_outputs_tests {
         assert_eq!(bucket_of(&plugin).as_deref(), Some("lib"));
         assert_eq!(bucket_of(&aout).as_deref(), Some("data"));
         assert_eq!(bucket_of(&header).as_deref(), Some("data"));
+    }
+
+    #[test]
+    fn arch_object_sniff_never_follows_a_staging_symlink_to_the_host() {
+        let staging = tempfile::tempdir().unwrap();
+        let host = tempfile::tempdir().unwrap();
+        std::fs::write(host.path().join("blob"), b"\x7fELF\x02\x01\x01\x00").unwrap();
+        std::fs::create_dir_all(staging.path().join("usr/share")).unwrap();
+        std::os::unix::fs::symlink(host.path(), staging.path().join("usr/share/foo")).unwrap();
+        let outputs = vec![(
+            "probe".to_string(),
+            BuildOutput {
+                staging: staging.path().to_path_buf(),
+                files: vec![reg("/usr/share/foo/blob")],
+                log: Vec::new(),
+                env_hash: EnvHash([0u8; 32]),
+            },
+        )];
+        let (_, arch_objects) = merge_output_files(&outputs, &ArchNeutral::default());
+        assert!(arch_objects.is_empty());
     }
 
     /// A firmware tree staged with no recipe overrides at all: the default

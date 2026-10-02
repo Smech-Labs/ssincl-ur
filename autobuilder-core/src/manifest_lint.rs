@@ -49,7 +49,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use autobuilder_classify::Pattern;
 use flate2::{Compression, GzBuilder};
@@ -422,12 +422,13 @@ pub fn compress_docs(
         for fe in files.iter_mut() {
             match fe {
                 FileEntry::Regular(r) if is_doc_page(&r.path) => {
-                    let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+                    let Some((on_disk, gz_disk)) = doc_page_on_disk(merged_root, &r.path)
+                        .filter(|(p, _)| fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+                    else {
+                        continue;
+                    };
                     let gz = gzip_deterministic(&fs::read(&on_disk)?)?;
-                    let gz_disk = merged_root.join(format!(
-                        "{}.gz",
-                        r.path.trim_start_matches('/')
-                    ));
+                    let _ = fs::remove_file(&gz_disk);
                     fs::write(&gz_disk, &gz)?;
                     fs::remove_file(&on_disk)?;
                     r.path.push_str(".gz");
@@ -437,12 +438,12 @@ pub fn compress_docs(
                     compressed.push(r.path.clone());
                 }
                 FileEntry::Symlink(s) if is_doc_page(&s.path) && points_at_a_page(s, &dirs, merged_root) => {
-                    let on_disk = merged_root.join(s.path.trim_start_matches('/'));
+                    let Some((on_disk, gz_disk)) = doc_page_on_disk(merged_root, &s.path)
+                        .filter(|(p, _)| fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()))
+                    else {
+                        continue;
+                    };
                     let new_target = with_gz(&s.target);
-                    let gz_disk = merged_root.join(format!(
-                        "{}.gz",
-                        s.path.trim_start_matches('/')
-                    ));
                     let _ = fs::remove_file(&gz_disk);
                     std::os::unix::fs::symlink(&new_target, &gz_disk)?;
                     fs::remove_file(&on_disk)?;
@@ -456,6 +457,17 @@ pub fn compress_docs(
     }
     compressed.sort();
     Ok(compressed)
+}
+
+/// `path` and its `.gz` sibling on disk, with the parent directory resolved
+/// inside `merged_root` so neither is reached through a symlink out of it.
+fn doc_page_on_disk(merged_root: &Path, path: &str) -> Option<(PathBuf, PathBuf)> {
+    let (parent, name) = path.rsplit_once('/')?;
+    if matches!(name, "" | "." | "..") {
+        return None;
+    }
+    let dir = crate::pipeline::resolve_in_root(merged_root, parent)?;
+    Some((dir.join(name), dir.join(format!("{name}.gz"))))
 }
 
 /// A shipped path that is a doc page eligible for compression: under one
@@ -490,7 +502,7 @@ fn points_at_a_page(
     let resolved = format!("/{}", parts.join("/"));
     DOC_PREFIXES.iter().any(|p| resolved.starts_with(p))
         && !dirs.contains(&resolved)
-        && !merged_root.join(&resolved[1..]).is_dir()
+        && !crate::pipeline::resolve_in_root(merged_root, &resolved).is_some_and(|p| p.is_dir())
 }
 
 fn with_gz(target: &str) -> String {
@@ -959,6 +971,41 @@ mod tests {
         assert_eq!(r.size, gz.len() as u64);
         assert_eq!(r.sha256, format!("{:x}", Sha256::digest(&gz)));
         assert_ne!(r.size, body.len() as u64);
+    }
+
+    #[test]
+    fn doc_page_behind_a_symlink_to_a_host_dir_is_never_touched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let host = tempfile::tempdir().unwrap();
+        write_file(host.path(), "man1/foo.1", b"host page\n");
+        std::fs::create_dir_all(root.join("usr/share")).unwrap();
+        std::os::unix::fs::symlink(host.path(), root.join("usr/share/man")).unwrap();
+
+        let mut m = pkg(vec![reg("/usr/share/man/man1/foo.1")]);
+        let done = compress_docs(&mut m, root).unwrap();
+
+        assert!(done.is_empty());
+        assert_eq!(std::fs::read(host.path().join("man1/foo.1")).unwrap(), b"host page\n");
+        assert!(!host.path().join("man1/foo.1.gz").exists());
+        assert_eq!(m["data"][0].path(), "/usr/share/man/man1/foo.1");
+    }
+
+    #[test]
+    fn page_link_is_not_judged_a_directory_through_a_host_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let host = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(host.path().join("y")).unwrap();
+        std::fs::create_dir_all(root.join("usr/share/man/man1")).unwrap();
+        std::os::unix::fs::symlink(host.path(), root.join("usr/share/man/man1/hl")).unwrap();
+        std::os::unix::fs::symlink("hl/y", root.join("usr/share/man/man1/x.1")).unwrap();
+
+        let mut m = pkg(vec![link("/usr/share/man/man1/x.1", "hl/y")]);
+        let done = compress_docs(&mut m, root).unwrap();
+
+        assert_eq!(done, vec!["/usr/share/man/man1/x.1.gz"]);
+        assert!(!host.path().join("y.gz").exists());
     }
 
     #[test]
