@@ -1,0 +1,487 @@
+//! The `tools/list` result: every tool name, description and input schema.
+
+use serde_json::{Value, json};
+
+pub(crate) fn tools_list_result() -> Value {
+    json!({
+        "tools": [
+            {
+                "name": "closure_list",
+                "description":
+                    "List every closure in the journal with per-state target counts.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "target_inspect",
+                "description":
+                    "Inspect a target by ULID; returns the row plus its attempt ladder (oldest-first).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "block_inspect",
+                "description":
+                    "Inspect a block by ULID; returns the row plus a snapshot of the parent target if any.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_status",
+                "description":
+                    "Inspect one closure by name; returns the row, per-state target counts, and a digest of every open block.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string" } },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "attempt_inspect",
+                "description":
+                    "Inspect one attempt by ULID; returns every column on the row.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "attempt_log_tail",
+                "description":
+                    "Read the last `bytes` of an attempt's log file (capped at 262144). Returns the empty string when no log_path is recorded yet.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "bytes": { "type": "integer", "minimum": 1, "maximum": 262144 }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "proposal_list",
+                "description":
+                    "List proposals filtered by state ('pending', 'approved', 'rejected', 'withdrawn', or 'all'). Defaults to 'pending'.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "state": { "type": "string" } },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "proposal_inspect",
+                "description":
+                    "Inspect a proposal by ULID; returns the row plus snapshots of its target and winning attempt.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "source_diff",
+                "description":
+                    "Diff the upstream source tarball(s) between a proposal's (or target's) candidate recipe and its canonical baseline -- the version-bump supply-chain review surface where xz-backdoor-shaped changes hide (regenerated autotools goo, unexpected file moves). Provide exactly one of 'proposal_id' or 'target_id'. Without 'path', returns a per-source DIFFSTAT (file statuses incl. renames, +/- line and byte counts, binary flags) so you can triage which files merit a closer look. With 'path' (and exactly one changed source), returns that one file's unified diff. Sources are paired by [[source]] name; a source whose sha is unchanged, or that has no canonical baseline, is reported in 'notes' rather than diffed (a brand-new recipe with no canonical baseline diffs nothing). A tarball missing from the dispatcher's cache surfaces as a distinct 'source-not-cached' error (re-fetch via a rebuild), never an empty diff. Read-only. Requires the server started with a dispatcher and a canonical_recipes_root.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "proposal_id": { "type": "string" },
+                        "target_id": { "type": "string" },
+                        "path": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_test_diff",
+                "description":
+                    "Diff per-package test-suite (make check / cargo test / ctest / meson test) results between two closures, to catch recipe changes that silently broke a package's tests. Provide two closure names: 'baseline' and 'current'. Returns a per-package delta keyed by name+arch -- pass/fail/skip counts on each side, the signed change, and a 'kind' (regression = failures up or passes down; improvement = the reverse; new / removed; unchanged). 'summary' totals the regressions/improvements. Reads the local build_metrics mirror (advisory data, never a gate); a package built in only one closure shows as new/removed. Read-only. See docs/design/package-testing.md.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "baseline": { "type": "string" },
+                        "current": { "type": "string" }
+                    },
+                    "required": ["baseline", "current"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "block_list",
+                "description":
+                    "List blocks filtered by state ('open', 'resolved', 'withdrawn', or 'all'). Defaults to 'open'.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "state": { "type": "string" } },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "proposal_decide",
+                "description":
+                    "Decide a pending proposal. Over MCP, `decision` is one of 'reject' or 'withdraw' only. `reject` returns the parent target to building so designer's loop tries another mutation; `withdraw` retires the proposal without rebuilding. `approve` (promotion: canonical-tree copy + registry append + target advance to promoted) is a HUMAN-ONLY action and is NOT callable over MCP -- it lives solely on the RBAC-gated dispatch-web approval surface (Role::Curator), so no agent can land a recipe in the canonical tree. After writing the decision, designer is best-effort woken via SIGUSR1.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":       { "type": "string" },
+                        "decision": { "type": "string", "enum": ["reject", "withdraw"] },
+                        "decided_by": { "type": "string" },
+                        "note":     { "type": "string" }
+                    },
+                    "required": ["id", "decision", "decided_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "block_resolve",
+                "description":
+                    "Resolve an open block. `instruction` is one of 'retry' (operator edited code, just retry), 'try_mutation' (record the JSON/TOML in `mutation`, then retry), 'abandon' (mark target abandoned with `reason`). retry / try_mutation return the target to building; abandon moves it to abandoned. After writing the resolution, designer is best-effort woken via SIGUSR1.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":                 { "type": "string" },
+                        "instruction":        { "type": "string", "enum": ["retry", "try_mutation", "abandon"] },
+                        "resolved_by":        { "type": "string" },
+                        "mutation":           { "type": "string" },
+                        "reason":             { "type": "string" }
+                    },
+                    "required": ["id", "instruction", "resolved_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_create",
+                "description":
+                    "Create a new, empty closure. With `paused: true` (the default for mass imports) it starts in the paused state, so the runner ignores it until `closure_resume` is called -- file every target with `redo`/`candidate_submit` first, then resume once. This avoids the create-then-pause race where the runner grabs the first submitted target before the pause lands. With `paused: false` the closure starts active immediately. Either way you MUST create the closure here before filing any target into it: `redo`/`candidate_submit` no longer auto-create a missing closure -- they error pointing back at this tool. Refuses if a closure with this name already exists (abandon it first to recreate). `note` is recorded on the closure row. `registry` (optional) names the canonical registry every target in this closure promotes and lands into -- it must match a `[[registry]]` entry in the server's config; omit it to use the instance's default registry. The registry is fixed at the closure level, so a target's registry is inherited from its closure (there is no per-seed registry argument). Creating a closure files no targets; it only allocates the named container.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name":     { "type": "string" },
+                        "paused":   { "type": "boolean" },
+                        "note":     { "type": "string" },
+                        "registry": { "type": "string" }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_pause",
+                "description":
+                    "Pause an active closure. The runner skips paused closures when picking the next target.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "note": { "type": "string" }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_resume",
+                "description":
+                    "Resume a paused closure. The runner picks up its targets on the next iteration.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string" } },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_abandon",
+                "description":
+                    "Mark a closure abandoned. The `reason` is recorded on the closure row. REFUSES while the closure still holds staged (`accepted`) members: those are reviewed and built but not yet written to canonical, and abandoning would discard them silently. Flush the closure to land them, or withdraw them with `target_abandon` first; `force: true` discards them deliberately. Targets in any other state are not touched.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name":   { "type": "string" },
+                        "reason": { "type": "string" },
+                        "force":  { "type": "boolean" }
+                    },
+                    "required": ["name", "reason"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_reap",
+                "description":
+                    "Reclaim a terminal closure's on-disk iteration artifacts (per-attempt candidate recipe dirs and build logs), then stamp `reaped_at`. Refuses non-terminal closures (abandon or complete first) and closures with a building target. Journal rows are kept, so history and the failure corpus survive; this frees disk only. Idempotent.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string" } },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "target_abandon",
+                "description":
+                    "Mark one target abandoned. Resolves any open block on the target with the given `reason`; refuses to act on targets already in terminal state (abandoned / promoted).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":     { "type": "string" },
+                        "reason": { "type": "string" },
+                        "resolved_by": { "type": "string" }
+                    },
+                    "required": ["id", "reason", "resolved_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "target_retry",
+                "description":
+                    "Operator-initiated retry: any open block is resolved with 'retry'; the target returns to building so designer's loop picks it up. Refuses to act on targets in a terminal state (promoted / abandoned).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":          { "type": "string" },
+                        "resolved_by": { "type": "string" }
+                    },
+                    "required": ["id", "resolved_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "target_revert_accept",
+                "description":
+                    "Take back a staged acceptance: the target returns from `accepted` to `proposed`, its approved proposal is withdrawn, and a fresh pending proposal is filed against the same winning attempt so it re-enters review. Nothing canonical is written or unwritten -- a staged accept never reached the canonical tree. Use this, not `target_abandon`, when the accept was premature but the target should still exist: abandoning is terminal and `target_retry` then refuses, stranding the target. Refuses any state but `accepted`; `promoted` is a rollback, which this is not.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":          { "type": "string" },
+                        "reverted_by": { "type": "string" },
+                        "note":        { "type": "string" }
+                    },
+                    "required": ["id", "reverted_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "redo",
+                "description":
+                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure, which must already exist -- create it first with closure_create (paused by default); redo no longer auto-creates a missing closure and will error if you skip that step. If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). Designer is best-effort woken via SIGUSR1. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name":            { "type": "string" },
+                        "registry":        { "type": "string" },
+                        "closure":         { "type": "string" },
+                        "no_release_bump": { "type": "boolean" },
+                        "description":     { "type": "string" },
+                        "homepage":        { "type": "string" },
+                        "summary":         { "type": "string" },
+                        "origin":          { "type": "string" },
+                        "cause":           { "type": "string" }
+                    },
+                    "required": ["name", "registry", "closure"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "candidate_submit",
+                "description":
+                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). Give the recipe as EITHER `files` (recommended, and what designer-mcp sends) -- the recipe dir's contents as [{name, text}] or [{name, b64}] for non-UTF-8, relative names like \"patches/0001-x.patch\", and recipe.toml is required -- OR `recipe_path`, an absolute dir on THE SERVER'S filesystem. Exactly one. Prefer `files`: designer-api runs with ProtectHome/PrivateTmp/ProtectSystem=strict, so a `recipe_path` under /home or /tmp is invisible to it and fails as \"recipe.toml not found\" no matter how readable it is to you; only a producer running as the dispatch user can use it. designer-mcp reads `recipe_path` on the CALLER's side and converts it to `files` automatically, so callers keep passing `recipe_path`. Either way the recipe is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. The [recipe].name must match `name`. Files the clone into the named closure, which must already exist -- create it first with closure_create (paused by default); candidate_submit no longer auto-creates a missing closure and will error if you skip that step. A same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. `upstream` (optional) records free-text provenance on the target row. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "closure":     { "type": "string" },
+                        "name":        { "type": "string" },
+                        "recipe_path": { "type": "string" },
+                        "files":       { "type": "array" },
+                        "upstream":    { "type": "string" },
+                        "origin":      { "type": "string" },
+                        "cause":       { "type": "string" }
+                    },
+                    "required": ["closure", "name"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "rust_plan",
+                "description":
+                    "Plan a Rust application into a closure of compiled crate-library packages (Model R). Resolves `app_dir` (an absolute path to an unpacked app source tree with Cargo.toml + Cargo.lock) via `cargo metadata --filter-platform` at plan time -- cargo does the cross-crate feature unification and target-cfg filtering, so each dependency is planned with its exact unified feature set (dissolving manual feature-qualification). Generates one `rust-<crate>` recipe per registry dependency (dev-deps excluded; git+ deps rejected, workspace path deps planned as internal crates below). DRY RUN BY DEFAULT: without `apply=true` nothing is written, no closure is created, and the result is `changes` -- every planned crate classified against `registry` as new / new-line / version-up / release-up / downgrade / unchanged / superseded, plus a `digest`. Read it, then re-call with `apply=true` (optionally `expect_digest=<digest>`, which refuses if the registry moved since the dry run). Applying files every filed crate into `closure` in topo order and creates the closure PAUSED and pinned to `registry` if it does not exist -- so nothing builds until you call `closure_resume` (which then builds dependencies-first by topo rank). Crates the registry already carries on the same semver line at an equal-or-newer version are NOT filed (cargo's lock is a lower bound); coexisting semver lines get distinct `rust-<crate>-<maj>_<min>` names. `rebuild_all=true` overrides that skip for the equal-version case: every crate the registry carries at exactly this version is re-filed at `release+1` as `release-up` instead of `unchanged`. That is the rustc-epoch lever -- after a toolchain bump every crate's `-C metadata` ABI token is stale, but the graph stays internally consistent (each crate still requires the hashes the others still provide), so no ABI detector can see it and every N-V-R comparison is equal. Plan every app lock that shares the registry into ONE closure so a crate shared by several locks is filed once; run the largest lock first, since a later plan of a crate already filed at the same N-V-R dedups to the earlier one. `superseded` crates stay skipped even under `rebuild_all` (the registry is newer than this lock pins, so re-filing would downgrade) -- they belong to whichever lock does pin them. Dry-run it first: `rebuild_all` on a large workspace files hundreds of targets. The root binary tool is filed too when `app_url`+`app_sha256` are supplied (its source is operator-provided, not crates.io) and is exempt from the supersede skip; otherwise only the dependency libraries are planned. Path dependencies inside the app's own workspace are planned as INTERNAL crates: they share that one `app_url` tarball and carry `[build] subdir = <workspace-relative dir>` plus an explicit `[rust] crate_type`, so a workspace hub (a tool plus its sibling libraries) plans in one call. A lib+bin root splits into two packages -- the binary under its `[[bin]]` target name and `rust-<crate>` for the library half it links. `app_homepage` fills in the project URL those crates do not declare, and `app_version` stamps the release version on every package sourced from the tarball -- pass it whenever the workspace carries a placeholder `[workspace.package] version` (a project that bakes its version from the git tag does), or the whole hub classifies as a downgrade against the last release. `git+` deps, and path deps outside the workspace, are still hard errors: there is no tarball to build them from. `arch` defaults to x86_64. Recipes are generated fresh each call and cloned into candidates/; promotion into the canonical tree stays human-gated. `origin`/`cause` attribute the ROOT binary target (see candidate_submit); the dependency crates are always attributed as converger dep-expansion of the root. Requires cargo on PATH and a data dir.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "app_dir":        { "type": "string" },
+                        "closure":        { "type": "string" },
+                        "registry":       { "type": "string" },
+                        "arch":           { "type": "string" },
+                        "release":        { "type": "integer" },
+                        "app_url":        { "type": "string" },
+                        "app_sha256":     { "type": "string" },
+                        "app_homepage":   { "type": "string" },
+                        "app_version":    { "type": "string" },
+                        "upstream":       { "type": "string" },
+                        "origin":         { "type": "string" },
+                        "cause":          { "type": "string" },
+                        "apply":          { "type": "boolean" },
+                        "rebuild_all":    { "type": "boolean" },
+                        "expect_digest":  { "type": "string" },
+                        "show_unchanged": { "type": "boolean" }
+                    },
+                    "required": ["app_dir", "closure", "registry"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "seed_attach_upstream",
+                "description":
+                    "Resolve an UpstreamUrlMissing block: fetch + verify the source tarball, write a stub recipe under data/designer/candidates/<name>/<ulid>/, point target.recipe_path at it, set target.upstream to the URL, resolve the open block on the target (returning it to building), and wake designer. Refuses if the target is missing, in a terminal state, or already has a recipe_path. license_hint is required (SPDX expression) and lands verbatim in the generated recipe.toml -- there is no 'UNKNOWN' placeholder; supply a real value sourced from upstream's COPYING / LICENSE / README. verify is 'auto' (sibling .sha256 / SHA256SUMS), 'gpg' (detached signature; requires `pubkey` arg with the maintainer's ASCII-armored public key -- it lands inside the candidate dir as upstream-key.asc so re-verification is self-contained), or 'none'; when sha256 is supplied it takes precedence. sig_url defaults to <upstream_url>.sig when verify='gpg'. Over designer-api, upstream_url and sig_url must be http:// or https://. Designer-mcp must be started with a data dir.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "target_id":    { "type": "string" },
+                        "upstream_url": { "type": "string" },
+                        "decided_by":   { "type": "string" },
+                        "license_hint": { "type": "string" },
+                        "sha256":       { "type": "string" },
+                        "verify":       { "type": "string" },
+                        "pubkey":       { "type": "string" },
+                        "sig_url":      { "type": "string" },
+                        "version":      { "type": "string" },
+                        "description":  { "type": "string" }
+                    },
+                    "required": ["target_id", "upstream_url", "decided_by", "license_hint"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "attempt_replay",
+                "description":
+                    "Re-dispatch the same recipe as an existing attempt. Inserts a fresh child attempt (parent_id = the original), submits a scratch build to the dispatcher, and returns the new run_id. Does not change the target's state -- the runner's main loop isn't aware of the replayed dispatch's verdict (operator inspects via the dispatcher's own audit surface). Returns a tool error when the dispatcher isn't configured.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "journal_query",
+                "description":
+                    "Read-only SQL escape hatch over the journal. Statements that mutate (INSERT / UPDATE / DELETE / DDL / etc.) are rejected by sqlite's readonly guard. Result is { columns, rows, row_count, truncated }; rows is capped at `limit` (default 100, max 1000).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sql":   { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+                    },
+                    "required": ["sql"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "build_floor",
+                "description":
+                    "What every build already stages before its own [build_deps]: the dispatcher's curated [floor].base and the tools each winning probe adds ([probe_tools]). Check a dep here before adding it. A bare floor or probe-tool entry stages only its host subpackages (bin/data/lib), never dev or staticdev. So a tool the build only runs (autoconf, bison, perl, cmake, meson...) is already present and never goes in [build_deps] for that; but a floor package is still named when the build uses what it keeps in dev/staticdev: headers (zlib, openssl), static libs (bison liby.a, flex libfl.a), or aclocal macros an autoreconf'd tree calls (pkgconf pkg.m4, libtool ltdl.m4, gettext nls.m4, bison bison-i18n.m4). A dep adds nothing only when its `restating_adds` is empty; recipe_lint warns deps-restates-floor exactly then. Returns { buildroot_repo, wholesale, bare_entry_stages, coordinates (floor entries naming one subpackage), restating_adds: {package: subpackages naming it would add beyond the floor, an empty string = adds nothing, drop it}, probe_tools: {probe: packages}, not_in_chain (floor packages the chain lacks, if any) }; lists are space-separated. 'repo' is the stage repo a build publishes to (a non-default registry's closure); omitted means designer's scratch stage repo.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "repo": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "recipe_lint",
+                "description":
+                    "Check a recipe.toml against the canonical F1-F6 format (docs/design/recipes.md): section + key order, single-space '=', one-per-line [*_deps], comments preserved. Provide exactly one of 'text' (inline recipe.toml) or 'path' (a recipe.toml file, or a recipe dir whose recipe.toml is read). Read-only: returns { source, clean, diff, canonical } and never writes. When 'path' is given, also runs the semantic + cross-file lint and adds { diagnostics: [{severity, code, message}], lint_clean } -- missing/orphan patch blobs, version/url drift, TODO placeholders, upstream-key.asc hygiene, missing homepage/description, description content (errors gate, warnings advise). [recipe].description and summary are END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message, never in description. Cross-file checks need a directory, so 'text' input returns format fields only. Mirrors `designer lint`.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string" },
+                        "path": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        ]
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::mcp::Context;
+    use crate::mcp::test_support::*;
+
+    #[test]
+    fn every_advertised_tool_has_object_input_schema() {
+        let j = fresh();
+        let resp = handle_line(&Context::read_only(&j), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .unwrap();
+        let v = parse_response(&resp);
+        for t in v["result"]["tools"].as_array().unwrap() {
+            assert_eq!(t["inputSchema"]["type"], "object");
+        }
+    }
+
+    #[test]
+    fn tools_list_advertises_full_surface() {
+        let j = fresh();
+        let resp = handle_line(&Context::read_only(&j), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .unwrap();
+        let v = parse_response(&resp);
+        let names: Vec<&str> = v["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "closure_list",
+                "target_inspect",
+                "block_inspect",
+                "closure_status",
+                "attempt_inspect",
+                "attempt_log_tail",
+                "proposal_list",
+                "proposal_inspect",
+                "source_diff",
+                "closure_test_diff",
+                "block_list",
+                "proposal_decide",
+                "block_resolve",
+                "closure_create",
+                "closure_pause",
+                "closure_resume",
+                "closure_abandon",
+                "closure_reap",
+                "target_abandon",
+                "target_retry",
+                "target_revert_accept",
+                "redo",
+                "candidate_submit",
+                "rust_plan",
+                "seed_attach_upstream",
+                "attempt_replay",
+                "journal_query",
+                "build_floor",
+                "recipe_lint",
+            ]
+        );
+    }
+
+}
