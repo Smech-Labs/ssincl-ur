@@ -240,7 +240,9 @@ Whenever a flag variable is exported, it is **also exported under a
 The mirror was named `URLINUX_*` before the project was named. Both
 prefixes are exported for now so recipes still spelling the old name keep
 building; new recipes use `UR_*`, and the old prefix is dropped once the
-registry has been swept.
+registry has been swept. As of 2026-10-02 ten live `common` recipes still
+read `URLINUX_*`: blktrace, dnsmasq, iptraf-ng, keyutils, lshw, lua,
+mdadm, pciutils, perf, wpa_supplicant.
 
 The mirror exists for build systems that ignore the standard variable.
 A Makefile that hard-assigns `CFLAGS = ...` beats the environment, so
@@ -413,7 +415,8 @@ package's own test suite (`make check`, `ctest`, `meson test`,
 `cargo test`). It has the same shape as any other phase block (`command`,
 `args`, optional `wrapper`/`cwd`), but it is **not** listed in the
 probe's `phases` array and is therefore never part of the normal build
-plan. The autobuilder renders it on demand, after the reproducibility
+plan; the loader rejects a `phases` entry of `"check"`
+(`PolicyError::CheckInPhases`). The autobuilder renders it on demand, after the reproducibility
 gate, via `ProbePolicy::check_phase_for`, and runs it as a separate
 non-fatal stage against the built tree -- see
 [`package-testing.md`](package-testing.md). A probe with no `check` block
@@ -428,7 +431,11 @@ args    = ["check"]
 
 The recipe `[check]` table (`enabled`, `command`/`args` override) layers
 on top of this default exactly as `[probe_args]`/`[env]` layer on the
-phase commands.
+phase commands. A recipe `[check].cwd` naming an unknown variable (or an
+unterminated `${`) is not dropped: the check renders as a command that
+exits 1 with ``check not run: unknown variable `$x` in [check].cwd``, so it
+is recorded as `failed_to_run` in the check result. The check stays
+advisory; the build does not fail.
 
 The remaining probes follow the same shape; their phase maps:
 
@@ -453,6 +460,8 @@ A small, deliberately non-Turing-complete substitution. Lives in
 - `$name` or `${name}` in any `args` entry, `command`, `wrapper`,
   `cwd`, or env value is replaced by the named value.
 - `$$` is a literal `$`.
+- An unterminated `${name` (no closing `}`) is a load-time error
+  (`PolicyError::UnterminatedVar`).
 - An unknown variable name is a **load-time** error (the policy is
   validated once at pipeline start, not per-build), so a typo can
   never silently render an empty flag.
@@ -606,9 +615,11 @@ a probe renders -- and leaves the other probe crates untouched.
 impl ProbePolicy {
     /// Parsed-once reference policy (the embedded contrib/factory/probes.toml).
     pub fn builtin() -> &'static ProbePolicy;
-    /// The active policy: what a caller set, else builtin().
+    /// The active policy: what a caller set; the first read with none
+    /// set latches builtin().
     pub fn active() -> &'static ProbePolicy;
-    /// Install the per-distro policy, once per process. true if set.
+    /// Install the per-distro policy, once per process, before any
+    /// active() read. false if a policy or the latched default is in place.
     pub fn set_active(policy: ProbePolicy) -> bool;
     /// Read + validate a probes.toml from disk.
     pub fn load(path: &Path) -> Result<ProbePolicy, PolicyError>;
@@ -640,10 +651,14 @@ Flow:
   install-var filter are expressed *in the config* (`wrapper`,
   `$probe_args_vars`), so even those quirks leave the crate.
 
-`set_active` is set-once (a `OnceLock`): a daemon that also runs an
-in-process worker stays consistent, and tests never call it, so the
-global reads as `builtin()` everywhere in the suite (no cross-test
-pollution).
+`set_active` is set-once (a `OnceLock`), and the first `active()` read
+with nothing set latches `builtin()` into it, so one process never
+renders some probes under the default and later ones under the
+per-distro policy. A `set_active` after that returns `false`, and the
+dispatcher refuses to start (`ConfigInvalid`, "... was already active;
+refusing to start") rather than build under the latched default. Unit
+tests never call `set_active`, so the global reads as `builtin()`
+everywhere in the suite; a test that does runs in its own test binary.
 
 This does **not** violate autobuilder-core's "no probe-specific logic"
 rule: `ProbePolicy` is a generic, data-driven renderer keyed by the
