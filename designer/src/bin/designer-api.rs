@@ -94,6 +94,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // Resolved at the edge: resolving inside the gate let library tests write the real data root.
     let malware_journal_dir = designer::malware_scan::resolve_journal_dir_at_edge(
         config.as_ref().and_then(|c| c.malware_journal_dir.as_deref()),
+        &layout,
     );
     match &malware_journal_dir {
         Some(d) => eprintln!("designer-api: malware gate active against {}", d.display()),

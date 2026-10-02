@@ -1886,7 +1886,7 @@ fn malware_rules<I: Iterator<Item = String>>(args: I) -> ExitCode {
         i += 1;
     }
 
-    let Some(journal_dir) = designer::malware_scan::resolve_from_deploy_env() else {
+    let Some(journal_dir) = designer::malware_scan::resolve_from_deploy_env(layout()) else {
         eprintln!(
             "designer malware-rules: the malware criterion is not enabled on this host \
              (no <data-root>/malware directory)"
@@ -2093,7 +2093,7 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // The criterion is inert until its data directory exists, so a
     // sweep against a host that has not enabled it is a no-op rather
     // than a confusing wall of gaps.
-    let Some(journal_dir) = designer::malware_scan::resolve_from_deploy_env() else {
+    let Some(journal_dir) = designer::malware_scan::resolve_from_deploy_env(layout()) else {
         eprintln!(
             "designer malware-gaps: the malware criterion is not enabled on this host \
              (no <data-root>/malware directory); nothing to sweep"
@@ -2163,7 +2163,7 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     };
     let candidates = &pending.subjects;
 
-    let cache_root = designer::malware_scan::resolve_cache_root_from_deploy_env();
+    let cache_root = designer::malware_scan::resolve_cache_root_from_deploy_env(layout());
     match &cache_root {
         Some(c) => eprintln!("designer malware-gaps: reading sources from cache {}", c.display()),
         None => eprintln!("designer malware-gaps: no source cache found; sources will be fetched"),
@@ -2752,6 +2752,7 @@ fn run<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // no scan. Log the verdict either way: the failure mode was silent.
     runner.config.malware_journal_dir = designer::malware_scan::resolve_journal_dir_at_edge(
         runner.config.malware_journal_dir.as_deref(),
+        layout(),
     )
     .map(|d| {
         eprintln!("designer run: malware gate active against {}", d.display());
