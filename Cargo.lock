@@ -237,6 +237,7 @@ dependencies = [
  "autobuilder-patch",
  "autobuilder-probe-autotools",
  "autobuilder-probe-cmake",
+ "autobuilder-probes",
  "bzip2",
  "deploy-env",
  "elf-read",
