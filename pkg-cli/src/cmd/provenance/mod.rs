@@ -43,18 +43,13 @@ struct VerifiedRecord {
     signed_by: String,
 }
 
-/// Record fields become cache paths and license-corpus file names, so a
-/// record naming `..` or an absolute path is refused before anything is
-/// fetched or written.
+/// Input coordinates become cache paths, so a record naming `..` or an
+/// absolute path is refused before anything is fetched or written.
+/// pkg-format already refuses an unsafe `license_ref.spdx` at parse.
 fn validate_paths(record: &pkg_format::provenance::Record) -> Result<(), Error> {
     let unsafe_field = |what: &str, v: &str| {
         Err(prov(format!("record names an unsafe path component in {what}: {v:?}")))
     };
-    for lr in &record.license_ref {
-        if !repo_layout::is_safe_path_component(&lr.spdx) {
-            return unsafe_field("license_ref.spdx", &lr.spdx);
-        }
-    }
     for i in &record.input {
         for (what, v) in [
             ("input.repo", &i.repo),
