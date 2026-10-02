@@ -132,6 +132,26 @@ fn private_key_from_seed_hex_deterministic() {
 }
 
 #[test]
+fn private_key_from_seed_slice_matches_from_bytes() {
+    let seed: Vec<u8> = (0u8..32).collect();
+    let sk = PrivateKey::from_seed_slice(&seed).unwrap();
+    assert_eq!(sk.as_bytes().as_slice(), seed.as_slice());
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&seed);
+    assert_eq!(sk.public_key(), PrivateKey::from_bytes(arr).public_key());
+}
+
+#[test]
+fn neg_seed_slice_wrong_length() {
+    for len in [0usize, 31, 33, 64] {
+        assert!(
+            matches!(PrivateKey::from_seed_slice(&vec![0xAB; len]), Err(Error::InvalidSeedLength)),
+            "len {len}"
+        );
+    }
+}
+
+#[test]
 fn neg_seed_hex_invalid_chars() {
     let err = PrivateKey::from_seed_hex(&"zz".repeat(32)).unwrap_err();
     assert!(matches!(err, Error::InvalidSeedEncoding));

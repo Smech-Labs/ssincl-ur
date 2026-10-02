@@ -64,6 +64,15 @@ impl PrivateKey {
         Ok(PrivateKey(seed))
     }
 
+    pub fn from_seed_slice(seed: &[u8]) -> Result<PrivateKey, Error> {
+        if seed.len() != 32 {
+            return Err(Error::InvalidSeedLength);
+        }
+        let mut key = Zeroizing::new([0u8; 32]);
+        key.copy_from_slice(seed);
+        Ok(PrivateKey(key))
+    }
+
     /// Stays Zeroizing; deref explicitly to opt out.
     pub fn to_bytes(self) -> Zeroizing<[u8; 32]> {
         self.0
