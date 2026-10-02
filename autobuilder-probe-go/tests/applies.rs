@@ -7,10 +7,15 @@ fn touch(dir: &std::path::Path, name: &str) {
     fs::write(dir.join(name), b"").unwrap();
 }
 
+fn vendor_dir(dir: &std::path::Path) {
+    fs::create_dir(dir.join("vendor")).unwrap();
+}
+
 #[test]
-fn applies_with_go_mod() {
+fn applies_with_go_mod_and_vendor_dir() {
     let t = tempfile::tempdir().unwrap();
     touch(t.path(), "go.mod");
+    vendor_dir(t.path());
     assert!(probe().applies(t.path()));
 }
 
@@ -38,6 +43,7 @@ fn rejects_cargo_tree() {
 fn rejects_go_mod_as_directory() {
     let t = tempfile::tempdir().unwrap();
     fs::create_dir(t.path().join("go.mod")).unwrap();
+    vendor_dir(t.path());
     assert!(!probe().applies(t.path()));
 }
 
@@ -52,6 +58,7 @@ fn applies_when_go_mod_is_symlink_to_file() {
     let t = tempfile::tempdir().unwrap();
     touch(t.path(), "real.mod");
     std::os::unix::fs::symlink("real.mod", t.path().join("go.mod")).unwrap();
+    vendor_dir(t.path());
     assert!(probe().applies(t.path()));
 }
 
@@ -60,6 +67,7 @@ fn applies_when_go_mod_is_symlink_to_file() {
 fn rejects_dangling_go_mod_symlink() {
     let t = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink("missing.mod", t.path().join("go.mod")).unwrap();
+    vendor_dir(t.path());
     assert!(!probe().applies(t.path()));
 }
 
@@ -68,6 +76,7 @@ fn rejects_go_mod_only_in_subdirectory() {
     let t = tempfile::tempdir().unwrap();
     fs::create_dir(t.path().join("sub")).unwrap();
     touch(&t.path().join("sub"), "go.mod");
+    vendor_dir(t.path());
     assert!(!probe().applies(t.path()));
 }
 
@@ -104,10 +113,10 @@ fn applies_to_vendored_module_tree() {
 }
 
 #[test]
-fn applies_to_module_tree_without_vendor() {
+fn rejects_module_tree_without_vendor() {
     let t = tempfile::tempdir().unwrap();
     go_module_tree(t.path(), false);
-    assert!(probe().applies(t.path()));
+    assert!(!probe().applies(t.path()));
 }
 
 #[test]
@@ -123,5 +132,21 @@ fn rejects_go_work_without_root_go_mod() {
     let t = tempfile::tempdir().unwrap();
     write(t.path(), "go.work", "go 1.22\n\nuse ./a\n");
     write(t.path(), "a/go.mod", "module example.com/a\n\ngo 1.22\n");
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn rejects_go_mod_with_vendor_as_file() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "go.mod");
+    touch(t.path(), "vendor");
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn rejects_go_mod_with_vendor_only_in_subdirectory() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "go.mod");
+    fs::create_dir_all(t.path().join("sub/vendor")).unwrap();
     assert!(!probe().applies(t.path()));
 }

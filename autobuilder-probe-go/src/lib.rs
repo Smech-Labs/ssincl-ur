@@ -19,8 +19,9 @@ impl Probe for GoProbe {
         "go"
     }
 
+    // The plan builds with -mod=vendor and no network, so an unvendored module cannot build.
     fn applies(&self, source_tree: &Path) -> bool {
-        source_tree.join("go.mod").is_file()
+        source_tree.join("go.mod").is_file() && source_tree.join("vendor").is_dir()
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
