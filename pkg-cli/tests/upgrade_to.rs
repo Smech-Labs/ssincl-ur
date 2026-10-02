@@ -51,6 +51,31 @@ fn pkg_with(
     Pkg { manifest, payload }
 }
 
+/// A subpackage build at its own path, so siblings never share a file.
+fn sub_with(
+    name: &str,
+    subpkg: &str,
+    version: &str,
+    content: &str,
+    deps: impl FnOnce(&mut Manifest),
+) -> Pkg {
+    let path = format!("/usr/share/{name}/{subpkg}");
+    let mut m = manifest_with_one_file(name, version, &path, content.as_bytes());
+    m.package.subpkg = subpkg.into();
+    deps(&mut m);
+    let (manifest, payload) = build_payload(m, &path, content.as_bytes());
+    Pkg { manifest, payload }
+}
+
+fn requires_data(version: &'static str) -> impl FnOnce(&mut Manifest) {
+    move |m: &mut Manifest| {
+        let data = format!("{}/data", m.package.name);
+        m.deps
+            .requires
+            .insert(Capability::package(&data), format!("= {version}"));
+    }
+}
+
 fn provides_soname(soname: &'static str) -> impl FnOnce(&mut Manifest) {
     move |m: &mut Manifest| {
         m.deps
@@ -77,6 +102,9 @@ fn requires_soname(soname: &'static str) -> impl FnOnce(&mut Manifest) {
 /// - `extra`: installed 1.0-1, current 2.0-1, never named by a file here.
 /// - `libx` / `consumer`: installed, `consumer` needs `libx.so.1`, which only
 ///   `libx` 1.0 provides; `libx` 2.0 is current and provides `libx.so.2`.
+/// - `pair`: bin and data, current 2.0-1, 1.0-1 in history; data reproduced
+///   byte-identical across the bump, and each bin requires its own data `=`.
+/// - `gone`: current 2.0-1; its 1.0-1 had the same bytes but was never kept.
 struct World {
     _tmp: tempfile::TempDir,
     base: PathBuf,
@@ -158,6 +186,13 @@ impl World {
                     .insert(Capability::package("extra/bin"), ">= 2.0".into());
             }),
         );
+        for (v, bin) in [("1.0", "pair bin one"), ("2.0", "pair bin two")] {
+            let key = |s: &str| -> &'static str { format!("pair-{s}-{v}").leak() };
+            builds.insert(key("bin"), sub_with("pair", "bin", v, bin, requires_data(v)));
+            builds.insert(key("data"), sub_with("pair", "data", v, "pair data", |_| {}));
+        }
+        builds.insert("gone-1.0", pkg("gone", "1.0", 1, "gone"));
+        builds.insert("gone-2.0", pkg("gone", "2.0", 1, "gone"));
         let w = Self {
             _tmp: tmp,
             base,
@@ -183,6 +218,11 @@ impl World {
             "libx-2",
             "consumer-1",
             "needy-1",
+            "pair-bin-1.0",
+            "pair-data-1.0",
+            "pair-bin-2.0",
+            "pair-data-2.0",
+            "gone-2.0",
         ] {
             w.publish(&w.base, k);
         }
@@ -198,6 +238,8 @@ impl World {
                 ("libx", "2.0"),
                 ("consumer", "1.0"),
                 ("needy", "1.0"),
+                ("pair", "2.0"),
+                ("gone", "2.0"),
             ],
         );
         pin(&w.common, &[("same", "1.0")]);
@@ -689,6 +731,51 @@ fn the_applied_system_exports_every_named_digest() {
     assert!(
         upgrades(&again).is_empty() && again["install"].as_array().unwrap().is_empty(),
         "{again}"
+    );
+}
+
+#[test]
+fn a_reproduced_sibling_keeps_its_pinned_label_when_history_serves_it() {
+    let w = World::new();
+    assert_eq!(w.digest("pair-data-1.0"), w.digest("pair-data-2.0"));
+    assert_ne!(w.digest("pair-bin-1.0"), w.digest("pair-bin-2.0"));
+    let file = w.pins_file(
+        "pair.pins.toml",
+        vec![w.entry("pair-bin-1.0"), w.entry("pair-data-1.0")],
+    );
+    let plan = ok_json(&w.dry_run_json(&file, &[]));
+    assert_eq!(
+        names_in(&plan["from_history"]),
+        ["pair/bin", "pair/data"],
+        "the exact label out of history, not the current relabel: {plan}"
+    );
+
+    w.apply(&file, false).expect("converge");
+    let got = w.installed();
+    assert_eq!(got["pair/bin"], ("1.0-1".into(), w.digest("pair-bin-1.0")));
+    assert_eq!(
+        got["pair/data"],
+        ("1.0-1".into(), w.digest("pair-data-1.0")),
+        "labelled as the file names it, so bin's `= 1.0` holds"
+    );
+}
+
+#[test]
+fn a_label_no_repo_keeps_converges_on_the_current_build_with_its_digest() {
+    let w = World::new();
+    let file = w.pins_file("gone.pins.toml", vec![w.entry("gone-1.0")]);
+    let plan = ok_json(&w.dry_run_json(&file, &[]));
+    assert!(
+        plan["from_history"].as_array().unwrap().is_empty(),
+        "{plan}"
+    );
+    assert_eq!(names_in(&plan["install"]), ["gone/bin"]);
+
+    w.apply(&file, false).expect("converge");
+    assert_eq!(
+        w.installed()["gone/bin"],
+        ("2.0-1".into(), w.digest("gone-1.0")),
+        "same bytes, the label a repo still serves"
     );
 }
 

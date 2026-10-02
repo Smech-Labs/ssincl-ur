@@ -9,11 +9,13 @@
 //!
 //! The digests select; they confer nothing. Each manifest comes out of the
 //! configured chain through the same verified reads a plain upgrade uses:
-//! the current sets first, which answers every entry when the build is the
-//! repos' current state, and only for the entries still missing, the
-//! superseded history of those names. An entry no configured repo serves is
-//! refused by name -- a silent skip, or a different build of the same name,
-//! would leave the host reporting against a build it is not running.
+//! the entry's exact label from the current sets first, which answers every
+//! entry when the build is the repos' current state, then from the history
+//! of the names still missing; a build carrying the digest under another
+//! label is accepted only when no repo serves the label itself. An entry no
+//! configured repo serves is refused by name -- a silent skip, or a
+//! different build of the same name, would leave the host reporting against
+//! a build it is not running.
 //!
 //! What the file does not name is not this command's business. Installed
 //! packages outside it are neither upgraded nor removed, and a plan that
@@ -159,15 +161,20 @@ pub struct Located {
 
 /// Find the manifest behind every entry, by payload digest.
 ///
-/// The chain's current sets answer first, in precedence order, from indexes
-/// the chain build has already paid for -- so a build that equals the repos'
-/// current state costs nothing beyond what a plain upgrade costs. History is
-/// read only for the names still missing, since reading it at all is a
-/// several-MiB `archive.json` per repo plus a GET per build of each name.
+/// The exact label the file states is looked up first in the chain's current
+/// sets, in precedence order, from indexes the chain build has already paid
+/// for -- so a build that equals the repos' current state costs nothing
+/// beyond what a plain upgrade costs. History is read only for the names of
+/// entries the current sets do not hold at their exact label, since reading
+/// it at all is a several-MiB `archive.json` per repo plus a GET per build of
+/// each name.
 ///
-/// The label the file states is preferred, and the digest alone accepted:
-/// a release bump that reproduced identical bytes leaves the file's label
-/// superseded by a current one naming the same artifact.
+/// History is asked for the exact label before any digest-only match is
+/// taken, current or superseded. A release bump often reproduces identical
+/// bytes for one subpackage but not its siblings; relabelling that one onto
+/// the current N-V-R would strand a sibling's `=` require on the old version.
+/// The digest alone is accepted -- current first, then history -- only when
+/// no repo serves the label any more, as after a GC.
 pub fn locate(ctx: &Ctx, chain: &RepoChain, target: &Target) -> Result<Located, Error> {
     let p = verbose::phase(format!(
         "locate {} entr(ies) by digest",
@@ -177,18 +184,7 @@ pub fn locate(ctx: &Ctx, chain: &RepoChain, target: &Target) -> Result<Located, 
     let mut selected: Vec<Option<Selected>> = Vec::with_capacity(target.entries.len());
     let mut missing: Vec<usize> = Vec::new();
     for (i, e) in target.entries.iter().enumerate() {
-        let want = wanted(e);
-        let hit = chain
-            .repos
-            .iter()
-            .find_map(|r| r.index.exact(&want))
-            .or_else(|| {
-                chain
-                    .repos
-                    .iter()
-                    .find_map(|r| r.index.by_digest(&want.id, &want.digest))
-            });
-        match hit {
+        match chain.repos.iter().find_map(|r| r.index.exact(&wanted(e))) {
             Some(m) => selected.push(Some(adopt(&mut index, m))),
             None => {
                 selected.push(None);
@@ -213,16 +209,24 @@ pub fn locate(ctx: &Ctx, chain: &RepoChain, target: &Target) -> Result<Located, 
         let mut unserved = Vec::new();
         for &i in &missing {
             let want = wanted(&target.entries[i]);
-            match history
-                .exact(&want)
-                .or_else(|| history.by_digest(&want.id, &want.digest))
-            {
-                Some(m) => {
-                    let sel = adopt(&mut index, m);
-                    from_history.push(sel.clone());
-                    selected[i] = Some(sel);
-                }
-                None => unserved.push(&target.entries[i]),
+            let current = || {
+                chain
+                    .repos
+                    .iter()
+                    .find_map(|r| r.index.by_digest(&want.id, &want.digest))
+            };
+            if let Some(m) = history.exact(&want) {
+                let sel = adopt(&mut index, m);
+                from_history.push(sel.clone());
+                selected[i] = Some(sel);
+            } else if let Some(m) = current() {
+                selected[i] = Some(adopt(&mut index, m));
+            } else if let Some(m) = history.by_digest(&want.id, &want.digest) {
+                let sel = adopt(&mut index, m);
+                from_history.push(sel.clone());
+                selected[i] = Some(sel);
+            } else {
+                unserved.push(&target.entries[i]);
             }
         }
         p.done_with(format!("{} found", from_history.len()));
