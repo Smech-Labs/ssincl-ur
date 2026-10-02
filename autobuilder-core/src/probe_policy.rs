@@ -27,8 +27,8 @@ use crate::recipe::{EnvOps, EnvValue};
 /// without filesystem access. Also the text tmpfiles seeds into /etc.
 const DEFAULT_PROBES_TOML: &str = include_str!("../contrib/factory/probes.toml");
 
-/// The per-distro policy a caller installs, once per process. Unset
-/// means "use the built-in default".
+/// The per-distro policy a caller installs, once per process. The first
+/// `active()` read latches the built-in default.
 static ACTIVE: OnceLock<ProbePolicy> = OnceLock::new();
 
 /// Variable names the pipeline injects per build. They may be
@@ -274,20 +274,18 @@ impl ProbePolicy {
         })
     }
 
-    /// The active policy for this process: the per-distro policy a
-    /// caller installed via [`set_active`](Self::set_active), or
-    /// [`builtin`](Self::builtin) when none was set. Probes render
-    /// through this.
+    /// The active policy for this process. The first call with none set
+    /// latches the built-in default, so one process never renders under two.
     pub fn active() -> &'static ProbePolicy {
-        ACTIVE.get().unwrap_or_else(|| ProbePolicy::builtin())
+        ACTIVE.get_or_init(|| {
+            ProbePolicy::parse(DEFAULT_PROBES_TOML)
+                .expect("compiled-in default_probes.toml must parse and validate")
+        })
     }
 
-    /// Install the per-distro policy, once per process. The caller (the
-    /// dispatcher, at startup) loads `/etc/dispatcher/probes.toml` and sets
-    /// it before any build runs. Set-once: returns `true` if this call
-    /// installed it, `false` if one was already set (the first stays in
-    /// place), so a daemon that also runs an in-process worker stays
-    /// consistent.
+    /// Install the per-distro policy, once per process and before any
+    /// `active()` read. Returns `false` when a policy (an earlier set, or the
+    /// default latched by `active()`) is already in place; it stays.
     pub fn set_active(policy: ProbePolicy) -> bool {
         ACTIVE.set(policy).is_ok()
     }
