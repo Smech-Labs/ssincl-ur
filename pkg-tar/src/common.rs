@@ -15,14 +15,14 @@ pub(crate) fn sha256_of(bytes: &[u8]) -> Sha256 {
     out
 }
 
-pub(crate) fn manifest_key(m: &Manifest) -> String {
-    repo_layout::pkgs_target_key(
+pub(crate) fn manifest_key(m: &Manifest) -> Result<String, Error> {
+    Ok(repo_layout::pkgs_target_key(
         &m.package.name,
         &m.package.subpkg,
         &m.package.version,
         m.package.release.into(),
         &m.package.arch,
-    )
+    )?)
 }
 
 pub(crate) fn check_payload(

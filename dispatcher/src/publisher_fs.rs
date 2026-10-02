@@ -210,7 +210,10 @@ impl FilesystemPublisher {
                 &t.version,
                 t.release as u64,
                 &t.arch,
-            );
+            )
+            .map_err(|e| Error::Publish {
+                message: format!("provenance_stub_path: {e}"),
+            })?;
             repo_layout::atomic_write(&stub_path, stub_bytes).map_err(|e| Error::Publish {
                 message: format!("atomic_write {}: {e}", stub_path.display()),
             })?;
@@ -779,12 +782,12 @@ mod tests {
         // A stub landed beside each output's pkg-meta, pointing at the blob.
         for (sub, _) in [("bin", ()), ("lib", ())] {
             let stub_path =
-                repo_layout::provenance_stub_path(&root, "zstd", sub, "1.5.7", 13, "x86_64");
+                repo_layout::provenance_stub_path(&root, "zstd", sub, "1.5.7", 13, "x86_64").unwrap();
             assert_eq!(std::fs::read(&stub_path).unwrap(), stub, "stub for {sub}");
             // It sits in the same dir the pkg-meta would.
             assert_eq!(
                 stub_path.parent().unwrap(),
-                repo_layout::pkgs_path(&root, "zstd", sub, "1.5.7", 13, "x86_64")
+                repo_layout::pkgs_path(&root, "zstd", sub, "1.5.7", 13, "x86_64").unwrap()
                     .parent()
                     .unwrap()
             );

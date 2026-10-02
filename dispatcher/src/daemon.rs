@@ -1988,7 +1988,7 @@ mod tests {
                 value: "00".repeat(64),
             },
         };
-        let p = repo_layout::pkgs_path(repo_root, "bar", "lib", "1.0", 1, "x86_64");
+        let p = repo_layout::pkgs_path(repo_root, "bar", "lib", "1.0", 1, "x86_64").unwrap();
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, pkg_format::write(&m)).unwrap();
     }

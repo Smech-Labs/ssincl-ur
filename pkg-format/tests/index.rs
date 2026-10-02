@@ -216,7 +216,7 @@ fn canonical_order_is_target_key_order() {
 
     let mut want: Vec<String> = coords
         .iter()
-        .map(|(n, s, v, r, a)| repo_layout::pkgs_target_key(n, s, v, u64::from(*r), a))
+        .map(|(n, s, v, r, a)| repo_layout::pkgs_target_key(n, s, v, u64::from(*r), a).unwrap())
         .collect();
     want.sort();
     let got: Vec<String> = ms
@@ -229,6 +229,7 @@ fn canonical_order_is_target_key_order() {
                 m.package.release.into(),
                 &m.package.arch,
             )
+            .unwrap()
         })
         .collect();
     assert_eq!(got, want);

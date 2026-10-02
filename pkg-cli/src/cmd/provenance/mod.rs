@@ -308,14 +308,20 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
         }
 
         // Source pkg-meta (name-addressed).
-        let mp = repo_layout::pkgs_path(
+        let mp = match repo_layout::pkgs_path(
             &input_root,
             &input.name,
             &input.subpkg,
             &input.version,
             input.release as u64,
             &input.arch,
-        );
+        ) {
+            Ok(mp) => mp,
+            Err(e) => {
+                problems.push(format!("{}:{}/{} pkg-meta path: {e}", input.repo, input.name, input.subpkg));
+                continue;
+            }
+        };
         match read(&mp) {
             Ok(bytes) => {
                 let got = sha256_hex(&bytes);
@@ -650,7 +656,8 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
             &p.version,
             p.release.into(),
             &p.arch,
-        );
+        )
+        .map_err(|e| Error::Resolve(format!("{target}: {e}")))?;
         if meta.is_file() && meta.with_file_name("provenance.toml").is_file() {
             return Ok(Target {
                 root: ctx.repo_dir.clone(),
@@ -703,7 +710,8 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
             &p.version,
             p.release.into(),
             &p.arch,
-        );
+        )
+        .map_err(|e| Error::Resolve(format!("{target}: {e}")))?;
         let fetcher = Fetcher {
             tree_root: tree_root.clone(),
             base_url: base,
@@ -1171,7 +1179,7 @@ mod tests {
         payload: &str,
     ) -> (PathBuf, String) {
         let bytes = pkg_format::canonical_bytes(&signed(mani(name, subpkg, ver, rel, arch, payload)));
-        let path = repo_layout::pkgs_path(root, name, subpkg, ver, rel as u64, arch);
+        let path = repo_layout::pkgs_path(root, name, subpkg, ver, rel as u64, arch).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &bytes).unwrap();
         (path, sha256_hex(&bytes))

@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 pub enum LayoutError {
     /// Input was not a 64-char lowercase-hex sha256 string.
     InvalidSha256(String),
+    /// A pkgs/ path field that would leave its directory: `field` names
+    /// which one (`name`, `subpkg`, `version`, `arch`).
+    UnsafeComponent { field: &'static str, value: String },
 }
 
 impl std::fmt::Display for LayoutError {
@@ -14,6 +17,9 @@ impl std::fmt::Display for LayoutError {
         match self {
             LayoutError::InvalidSha256(s) => {
                 write!(f, "not a 64-char lowercase-hex sha256: {s:?}")
+            }
+            LayoutError::UnsafeComponent { field, value } => {
+                write!(f, "unsafe {field} path component: {value:?}")
             }
         }
     }
@@ -221,6 +227,10 @@ pub fn provenance_target_key(sha256: &str) -> Result<String, LayoutError> {
 /// (`lang/en\x40boldquot`). Callers that walk the directory tree
 /// to reconstruct a logical subpkg name run their findings back
 /// through [`decode_subpkg_path`].
+///
+/// Fails closed with [`LayoutError::UnsafeComponent`] when name, version
+/// or arch is not an [`is_safe_path_component`], or a `/`-separated subpkg
+/// segment is empty or begins with `.`.
 pub fn pkgs_path(
     root: &Path,
     name: &str,
@@ -228,14 +238,53 @@ pub fn pkgs_path(
     version: &str,
     release: u64,
     arch: &str,
-) -> PathBuf {
-    root.join("pkgs")
-        .join(name)
-        .join(encode_subpkg_path(subpkg))
-        .join(version)
-        .join(release.to_string())
+) -> Result<PathBuf, LayoutError> {
+    check_component("arch", arch)?;
+    Ok(pkgs_version_dir(root, name, subpkg, version, release)?
         .join(arch)
-        .join("pkg-meta")
+        .join("pkg-meta"))
+}
+
+/// Compute `<root>/pkgs/<name>/<encoded subpkg>/<ver>/<rel>`, the
+/// directory holding one arch dir per built arch. Refuses the same
+/// unsafe fields as [`pkgs_path`].
+pub fn pkgs_version_dir(
+    root: &Path,
+    name: &str,
+    subpkg: &str,
+    version: &str,
+    release: u64,
+) -> Result<PathBuf, LayoutError> {
+    check_component("name", name)?;
+    check_component("version", version)?;
+    let subpkg = encode_checked_subpkg(subpkg)?;
+    Ok(root
+        .join("pkgs")
+        .join(name)
+        .join(subpkg)
+        .join(version)
+        .join(release.to_string()))
+}
+
+fn check_component(field: &'static str, value: &str) -> Result<(), LayoutError> {
+    if is_safe_path_component(value) {
+        Ok(())
+    } else {
+        Err(LayoutError::UnsafeComponent {
+            field,
+            value: value.to_string(),
+        })
+    }
+}
+
+fn encode_checked_subpkg(subpkg: &str) -> Result<String, LayoutError> {
+    if subpkg.split('/').any(|seg| seg.is_empty() || seg.starts_with('.')) {
+        return Err(LayoutError::UnsafeComponent {
+            field: "subpkg",
+            value: subpkg.to_string(),
+        });
+    }
+    Ok(encode_subpkg_path(subpkg))
 }
 
 /// Compute the buildroot-attestation stub path beside a target's
@@ -253,8 +302,8 @@ pub fn provenance_stub_path(
     version: &str,
     release: u64,
     arch: &str,
-) -> PathBuf {
-    pkgs_path(root, name, subpkg, version, release, arch).with_file_name("provenance.toml")
+) -> Result<PathBuf, LayoutError> {
+    Ok(pkgs_path(root, name, subpkg, version, release, arch)?.with_file_name("provenance.toml"))
 }
 
 /// Compute the URL-path / `targets.json`-key form of the same
@@ -263,18 +312,22 @@ pub fn provenance_stub_path(
 /// space of TUF `targets.json`.
 ///
 /// The shape is identical to [`pkgs_path`] minus the root prefix,
-/// rendered with forward slashes regardless of host platform.
+/// rendered with forward slashes regardless of host platform, and
+/// it refuses the same unsafe fields.
 pub fn pkgs_target_key(
     name: &str,
     subpkg: &str,
     version: &str,
     release: u64,
     arch: &str,
-) -> String {
-    let subpkg = encode_subpkg_path(subpkg);
-    format!(
+) -> Result<String, LayoutError> {
+    check_component("name", name)?;
+    check_component("version", version)?;
+    check_component("arch", arch)?;
+    let subpkg = encode_checked_subpkg(subpkg)?;
+    Ok(format!(
         "pkgs/{name}/{subpkg}/{version}/{release}/{arch}/pkg-meta"
-    )
+    ))
 }
 
 /// TUF target `custom` object keys for a `pkgs/...` target: the
@@ -361,6 +414,9 @@ pub fn parse_pkgs_target_key(key: &str) -> Option<PkgsTarget> {
 /// most of them (`main`, `libs`, `devel`, `lang/en`, ...). Only
 /// names with `@`, `+`, codeset dots in unsafe positions, etc.
 /// get escaped.
+///
+/// An encoder only: it passes `..` and empty segments through, so path
+/// builders go through [`pkgs_path`] / [`pkgs_version_dir`], which refuse them.
 pub fn encode_subpkg_path(name: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(name.len());
@@ -919,8 +975,8 @@ mod tests {
 
     #[test]
     fn provenance_stub_sits_beside_pkg_meta() {
-        let meta = pkgs_path(Path::new("/srv/repo"), "gcc", "lib", "14.2.0", 3, "x86_64");
-        let stub = provenance_stub_path(Path::new("/srv/repo"), "gcc", "lib", "14.2.0", 3, "x86_64");
+        let meta = pkgs_path(Path::new("/srv/repo"), "gcc", "lib", "14.2.0", 3, "x86_64").unwrap();
+        let stub = provenance_stub_path(Path::new("/srv/repo"), "gcc", "lib", "14.2.0", 3, "x86_64").unwrap();
         assert_eq!(stub, meta.with_file_name("provenance.toml"));
         assert_eq!(stub.parent(), meta.parent());
         assert_eq!(
@@ -938,7 +994,7 @@ mod tests {
             "2.5.2",
             1,
             "noarch",
-        );
+        ).unwrap();
         assert_eq!(
             stub,
             PathBuf::from(
@@ -1125,13 +1181,67 @@ mod tests {
             "2.5.2",
             1,
             "noarch",
-        );
+        ).unwrap();
         assert_eq!(
             p,
             PathBuf::from(
                 "/srv/repo/pkgs/attr/lang/en\\x40boldquot/2.5.2/1/noarch/pkg-meta"
             )
         );
+    }
+
+    #[test]
+    fn pkgs_builders_refuse_unsafe_components() {
+        let root = Path::new("/srv/repo");
+        let cases: &[(&str, &str, &str, &str, &str)] = &[
+            ("name", "..", "lib", "1.0", "x86_64"),
+            ("name", ".", "lib", "1.0", "x86_64"),
+            ("name", "", "lib", "1.0", "x86_64"),
+            ("name", "a/b", "lib", "1.0", "x86_64"),
+            ("version", "gcc", "lib", "..", "x86_64"),
+            ("version", "gcc", "lib", ".1", "x86_64"),
+            ("arch", "gcc", "lib", "1.0", ".."),
+            ("arch", "gcc", "lib", "1.0", "x86_64/../.."),
+            ("subpkg", "gcc", "../x", "1.0", "x86_64"),
+            ("subpkg", "gcc", "/etc", "1.0", "x86_64"),
+            ("subpkg", "gcc", "a/../b", "1.0", "x86_64"),
+            ("subpkg", "gcc", "a//b", "1.0", "x86_64"),
+            ("subpkg", "gcc", "", "1.0", "x86_64"),
+            ("subpkg", "gcc", "lang/.hidden", "1.0", "x86_64"),
+            ("subpkg", "gcc", "lib/", "1.0", "x86_64"),
+        ];
+        for &(field, name, sub, ver, arch) in cases {
+            let want = Some(LayoutError::UnsafeComponent {
+                field,
+                value: match field {
+                    "name" => name,
+                    "subpkg" => sub,
+                    "version" => ver,
+                    _ => arch,
+                }
+                .to_string(),
+            });
+            assert_eq!(pkgs_path(root, name, sub, ver, 1, arch).err(), want, "{name:?} {sub:?} {ver:?} {arch:?}");
+            assert_eq!(pkgs_target_key(name, sub, ver, 1, arch).err(), want);
+            assert!(provenance_stub_path(root, name, sub, ver, 1, arch).is_err());
+        }
+    }
+
+    #[test]
+    fn pkgs_version_dir_is_pkgs_path_parent() {
+        let root = Path::new("/srv/repo");
+        let dir = pkgs_version_dir(root, "attr", "lang/en@boldquot", "2.5.2", 1).unwrap();
+        let meta = pkgs_path(root, "attr", "lang/en@boldquot", "2.5.2", 1, "noarch").unwrap();
+        assert_eq!(dir.join("noarch").join("pkg-meta"), meta);
+        assert!(pkgs_version_dir(root, "attr", "a/../b", "2.5.2", 1).is_err());
+        assert!(pkgs_version_dir(root, "..", "lib", "2.5.2", 1).is_err());
+        assert!(pkgs_version_dir(root, "attr", "lib", "..", 1).is_err());
+    }
+
+    #[test]
+    fn unsafe_component_error_names_field_and_value() {
+        let err = pkgs_target_key("gcc", "a/../b", "1.0", 1, "x86_64").unwrap_err();
+        assert_eq!(err.to_string(), "unsafe subpkg path component: \"a/../b\"");
     }
 
     #[test]
@@ -1143,7 +1253,7 @@ mod tests {
             "14.2.0",
             3,
             "x86_64",
-        );
+        ).unwrap();
         assert_eq!(
             p,
             PathBuf::from("/srv/repo/pkgs/gcc/lib/14.2.0/3/x86_64/pkg-meta")
@@ -1152,7 +1262,7 @@ mod tests {
 
     #[test]
     fn pkgs_target_key_matches_pkgs_path_minus_root() {
-        let key = pkgs_target_key("gcc", "lib", "14.2.0", 3, "x86_64");
+        let key = pkgs_target_key("gcc", "lib", "14.2.0", 3, "x86_64").unwrap();
         let path = pkgs_path(
             Path::new("/srv/repo"),
             "gcc",
@@ -1160,7 +1270,7 @@ mod tests {
             "14.2.0",
             3,
             "x86_64",
-        );
+        ).unwrap();
         let suffix = path
             .strip_prefix(Path::new("/srv/repo"))
             .unwrap()
@@ -1176,7 +1286,7 @@ mod tests {
             ("m4", "lang/bg", "1.4.19", 1, "x86_64"),
             ("attr", "lang/en@boldquot", "2.5.2", 1, "noarch"),
         ] {
-            let key = pkgs_target_key(name, sub, ver, rel, arch);
+            let key = pkgs_target_key(name, sub, ver, rel, arch).unwrap();
             let t = parse_pkgs_target_key(&key).expect("parse round-trip");
             assert_eq!(
                 t,

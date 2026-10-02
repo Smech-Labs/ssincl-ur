@@ -109,6 +109,10 @@ pub enum Error {
     #[error("decoded bundle stream exceeds {max} bytes")]
     StreamTooLarge { max: u64 },
 
+    /// A manifest's fields do not form a safe `pkgs/` key.
+    #[error("manifest key: {0}")]
+    UnsafeManifestKey(#[from] repo_layout::LayoutError),
+
     /// An extract path built from manifest fields would leave `dest`.
     #[error("refusing to extract path that would escape dest: {rel}")]
     UnsafeExtractPath { rel: String },

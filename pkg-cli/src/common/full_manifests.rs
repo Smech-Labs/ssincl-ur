@@ -47,13 +47,14 @@ impl<'a> FullManifests<'a> {
     /// hold.
     fn key(&self, selected: &Selected) -> Option<String> {
         let head = self.heads.by_digest(&selected.id, &selected.digest)?;
-        Some(repo_layout::pkgs_target_key(
+        repo_layout::pkgs_target_key(
             &selected.id.name,
             &selected.id.subpkg,
             &selected.version,
             selected.release.into(),
             &head.package.arch,
-        ))
+        )
+        .ok()
     }
 }
 

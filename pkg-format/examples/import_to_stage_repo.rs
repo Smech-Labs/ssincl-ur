@@ -97,14 +97,20 @@ fn main() -> ExitCode {
                 continue;
             }
         };
-        let pkg_meta_dst = repo_layout::pkgs_path(
+        let pkg_meta_dst = match repo_layout::pkgs_path(
             &dst,
             &m.package.name,
             &m.package.subpkg,
             &m.package.version,
             u64::from(m.package.release),
             &m.package.arch,
-        );
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                errors.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
 
         if let Err(e) = fs::create_dir_all(payload_dst.parent().unwrap()) {
             errors.push(format!("{name}: mkdir data shard: {e}"));

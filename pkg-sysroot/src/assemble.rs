@@ -664,7 +664,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
         for sub in ["bin", "lib", "dev"] {
-            let meta = repo_layout::pkgs_path(&repo, "zlib", sub, "1.3", 1, "x86_64");
+            let meta = repo_layout::pkgs_path(&repo, "zlib", sub, "1.3", 1, "x86_64").unwrap();
             fs::create_dir_all(meta.parent().unwrap()).unwrap();
             fs::write(&meta, b"x").unwrap();
         }

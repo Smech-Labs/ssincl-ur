@@ -347,7 +347,7 @@ mod tests {
         let stage = tmp.path().join("Buildroot-6.2");
         let floor = tmp.path().join("Buildroot-6.1");
         let seed = |root: &Path, subpkg: &str, rel: u64| {
-            let meta = repo_layout::pkgs_path(root, "bzip2", subpkg, "1.0.8", rel, "x86_64");
+            let meta = repo_layout::pkgs_path(root, "bzip2", subpkg, "1.0.8", rel, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         };
@@ -372,7 +372,7 @@ mod tests {
             ("lang/fr", "noarch"),
             ("lang/de", "noarch"),
         ] {
-            let meta = repo_layout::pkgs_path(root, "m4", subpkg, "1.4.19", 1, arch);
+            let meta = repo_layout::pkgs_path(root, "m4", subpkg, "1.4.19", 1, arch).unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         }
@@ -404,7 +404,7 @@ mod tests {
             ("lang/en@quot", "noarch"),
             ("lang/en_US.UTF-8", "noarch"),
         ] {
-            let meta = repo_layout::pkgs_path(root, "attr", subpkg, "2.5.2", 1, arch);
+            let meta = repo_layout::pkgs_path(root, "attr", subpkg, "2.5.2", 1, arch).unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         }
@@ -462,7 +462,7 @@ mod tests {
         let store = tmp.path().join("closure-store");
         let dev = tmp.path().join("stage-dev");
         let seed = |root: &Path, name: &str, subpkg: &str| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.0", 1, "x86_64");
+            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.0", 1, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         };
@@ -511,7 +511,7 @@ mod tests {
         let dev = tmp.path().join("stage-dev");
         let common = tmp.path().join("Common");
         let seed = |root: &Path, subpkg: &str| {
-            let meta = repo_layout::pkgs_path(root, "libusb", subpkg, "1.0.30", 1, "x86_64");
+            let meta = repo_layout::pkgs_path(root, "libusb", subpkg, "1.0.30", 1, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         };
@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn a_soft_fallback_never_shadows_a_dep_the_stage_did_rebuild() {
         let (_tmp, stage, floor) = bumped_dep_fixture();
-        let meta = repo_layout::pkgs_path(&stage, "bzip2", "dev", "1.0.8", 15, "x86_64");
+        let meta = repo_layout::pkgs_path(&stage, "bzip2", "dev", "1.0.8", 15, "x86_64").unwrap();
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"x").unwrap();
         let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
@@ -635,7 +635,7 @@ mod tests {
         let dev = tmp.path().join("stage-dev");
         let buildroot = tmp.path().join("Common");
         let seed = |root: &Path, name: &str, subpkg: &str| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, "5.8.1", 3, "x86_64");
+            let meta = repo_layout::pkgs_path(root, name, subpkg, "5.8.1", 3, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         };
@@ -672,7 +672,7 @@ mod tests {
         let overlay = tmp.path().join("stage4");
         let buildroot = tmp.path().join("stage3");
         let seed = |root: &Path, name: &str, subpkg: &str| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, "5.8.3", 9, "x86_64");
+            let meta = repo_layout::pkgs_path(root, name, subpkg, "5.8.3", 9, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         };
@@ -701,7 +701,7 @@ mod tests {
         let overlay = tmp.path().join("stage2");
         let buildroot = tmp.path().join("stage1");
         let seed = |root: &Path, name: &str, subpkg: &str| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.95.0", 9, "x86_64");
+            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.95.0", 9, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         };
@@ -729,7 +729,7 @@ mod tests {
         let overlay = tmp.path().join("stage2");
         let buildroot = tmp.path().join("stage1");
         let seed = |root: &Path, name: &str, subpkg: &str, ver: &str, rel: u64| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, ver, rel, "x86_64");
+            let meta = repo_layout::pkgs_path(root, name, subpkg, ver, rel, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         };
@@ -778,7 +778,7 @@ mod tests {
             ("lang/fr", "6.28.0", 2),
             ("lang/nl", "6.28.0", 2),
         ] {
-            let meta = repo_layout::pkgs_path(root, "knotifications", subpkg, ver, rel, "x86_64");
+            let meta = repo_layout::pkgs_path(root, "knotifications", subpkg, ver, rel, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         }
@@ -801,7 +801,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for (subpkg, rel) in [("bin", 1), ("bin", 2), ("doc", 2), ("extra", 1)] {
-            let meta = repo_layout::pkgs_path(root, "m4", subpkg, "1.4.19", rel, "x86_64");
+            let meta = repo_layout::pkgs_path(root, "m4", subpkg, "1.4.19", rel, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         }
@@ -820,10 +820,10 @@ mod tests {
         // upstream versions.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let old = repo_layout::pkgs_path(root, "m4", "doc", "1.4.19", 3, "noarch");
+        let old = repo_layout::pkgs_path(root, "m4", "doc", "1.4.19", 3, "noarch").unwrap();
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
         std::fs::write(&old, b"x").unwrap();
-        let new = repo_layout::pkgs_path(root, "m4", "bin", "1.4.20", 1, "x86_64");
+        let new = repo_layout::pkgs_path(root, "m4", "bin", "1.4.20", 1, "x86_64").unwrap();
         std::fs::create_dir_all(new.parent().unwrap()).unwrap();
         std::fs::write(&new, b"x").unwrap();
         assert_eq!(subpackages_of(root, "m4", None).unwrap(), vec!["bin".to_string()]);
@@ -838,11 +838,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for rel in [5, 6, 7, 9, 10, 11, 14, 15, 16, 18] {
-            let meta = repo_layout::pkgs_path(root, "m4", "bin", "1.4.19", rel, "x86_64");
+            let meta = repo_layout::pkgs_path(root, "m4", "bin", "1.4.19", rel, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         }
-        let extra = repo_layout::pkgs_path(root, "m4", "extra", "1.4.19", 18, "noarch");
+        let extra = repo_layout::pkgs_path(root, "m4", "extra", "1.4.19", 18, "noarch").unwrap();
         std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
         std::fs::write(&extra, b"x").unwrap();
         assert_eq!(
@@ -859,11 +859,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for ver in ["1.0~rc1", "1.0"] {
-            let meta = repo_layout::pkgs_path(root, "m4", "bin", ver, 1, "x86_64");
+            let meta = repo_layout::pkgs_path(root, "m4", "bin", ver, 1, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         }
-        let extra = repo_layout::pkgs_path(root, "m4", "extra", "1.0", 1, "noarch");
+        let extra = repo_layout::pkgs_path(root, "m4", "extra", "1.0", 1, "noarch").unwrap();
         std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
         std::fs::write(&extra, b"x").unwrap();
         assert_eq!(
@@ -880,11 +880,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for ver in ["2.9", "2.10"] {
-            let meta = repo_layout::pkgs_path(root, "lib", "bin", ver, 1, "x86_64");
+            let meta = repo_layout::pkgs_path(root, "lib", "bin", ver, 1, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         }
-        let extra = repo_layout::pkgs_path(root, "lib", "extra", "2.10", 1, "noarch");
+        let extra = repo_layout::pkgs_path(root, "lib", "extra", "2.10", 1, "noarch").unwrap();
         std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
         std::fs::write(&extra, b"x").unwrap();
         assert_eq!(
@@ -904,13 +904,13 @@ mod tests {
         let root = tmp.path();
         for (ver, rel) in [("3.5.6", 14), ("4.0.1", 1)] {
             for sub in ["lib", "dev"] {
-                let meta = repo_layout::pkgs_path(root, "openssl", sub, ver, rel, "x86_64");
+                let meta = repo_layout::pkgs_path(root, "openssl", sub, ver, rel, "x86_64").unwrap();
                 std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
                 std::fs::write(&meta, b"x").unwrap();
             }
         }
         // A subpkg present only under the higher build.
-        let only401 = repo_layout::pkgs_path(root, "openssl", "quic", "4.0.1", 1, "x86_64");
+        let only401 = repo_layout::pkgs_path(root, "openssl", "quic", "4.0.1", 1, "x86_64").unwrap();
         std::fs::create_dir_all(only401.parent().unwrap()).unwrap();
         std::fs::write(&only401, b"x").unwrap();
 
@@ -934,7 +934,7 @@ mod tests {
         // through to the next repo instead of enumerating a wrong build.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let meta = repo_layout::pkgs_path(root, "openssl", "lib", "4.0.1", 1, "x86_64");
+        let meta = repo_layout::pkgs_path(root, "openssl", "lib", "4.0.1", 1, "x86_64").unwrap();
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"x").unwrap();
         let pin = ("3.5.6".to_string(), 14u32);
@@ -958,7 +958,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for sub in ["bin", "lib", "data", "dev", "staticdev", "man", "lang/fr"] {
-            let meta = repo_layout::pkgs_path(root, "zlib", sub, "1.3", 1, "x86_64");
+            let meta = repo_layout::pkgs_path(root, "zlib", sub, "1.3", 1, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         }

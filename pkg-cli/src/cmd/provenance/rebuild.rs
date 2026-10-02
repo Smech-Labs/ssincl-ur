@@ -584,7 +584,7 @@ pub(super) fn load_published_manifest(
     root: &Path,
     out: &pkg_format::provenance::OutputRef,
 ) -> Option<pkg_format::Manifest> {
-    let mp = repo_layout::pkgs_path(root, &out.name, &out.subpkg, &out.version, out.release as u64, &out.arch);
+    let mp = repo_layout::pkgs_path(root, &out.name, &out.subpkg, &out.version, out.release as u64, &out.arch).ok()?;
     let bytes = read(&mp).ok()?;
     pkg_format::parse(&bytes).ok()
 }
@@ -731,7 +731,8 @@ pub(super) fn extract_input(
         &input.version,
         input.release as u64,
         &input.arch,
-    );
+    )
+    .map_err(|e| prov(format!("{}:{}/{} pkg-meta path: {e}", input.repo, input.name, input.subpkg)))?;
     let mbytes = read(&mp)?;
     if sha256_hex(&mbytes) != input.manifest_sha256 {
         return Err(prov(format!(

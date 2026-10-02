@@ -161,7 +161,7 @@ pub fn read_bundle_with<R: Read>(reader: R, options: &ReadOptions) -> Result<Bun
             path: path.clone(),
             source: e,
         })?;
-        let expected = manifest_key(&m);
+        let expected = manifest_key(&m)?;
         if expected != path {
             return Err(Error::ManifestPathMismatch { path, expected });
         }
@@ -316,7 +316,7 @@ impl BundleReader {
         let mut counter: u64 = 0;
 
         for m in &self.manifests {
-            let rel = manifest_key(m);
+            let rel = manifest_key(m)?;
             let bytes = pkg_format::canonical_bytes(m);
             stage_file(dest, &rel, &bytes, &mut counter, &mut guard)?;
         }

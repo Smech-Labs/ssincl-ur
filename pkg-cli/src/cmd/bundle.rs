@@ -244,14 +244,16 @@ fn sign_bundle_metadata(
             "sha256".to_string(),
             hex::encode(sha2::Sha256::digest(&bytes)),
         );
+        let key = repo_layout::pkgs_target_key(
+            &m.package.name,
+            &m.package.subpkg,
+            &m.package.version,
+            u64::from(m.package.release),
+            &m.package.arch,
+        )
+        .map_err(|e| Error::Bundle(format!("target key: {e}")))?;
         targets.targets.insert(
-            repo_layout::pkgs_target_key(
-                &m.package.name,
-                &m.package.subpkg,
-                &m.package.version,
-                u64::from(m.package.release),
-                &m.package.arch,
-            ),
+            key,
             pkg_tuf::TargetFile {
                 length: bytes.len() as u64,
                 hashes,

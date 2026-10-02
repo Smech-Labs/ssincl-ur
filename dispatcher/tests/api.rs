@@ -371,7 +371,7 @@ async fn build_floor_reports_the_expanded_base_and_probe_tools() {
     // not build-relevant, so a bare bison dep would not stage it.
     let br = fx._tmp.path().join("br");
     for (name, sub) in [("bison", "bin"), ("bison", "man"), ("zlib", "lib"), ("zlib", "dev")] {
-        let meta = repo_layout::pkgs_path(&br, name, sub, "1.0", 1, "x86_64");
+        let meta = repo_layout::pkgs_path(&br, name, sub, "1.0", 1, "x86_64").unwrap();
         fs::create_dir_all(meta.parent().unwrap()).unwrap();
         fs::write(&meta, b"x").unwrap();
     }

@@ -179,7 +179,7 @@ mod tests {
             &m.package.version,
             m.package.release as u64,
             &m.package.arch,
-        );
+        ).unwrap();
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, pkg_format::write(m)).unwrap();
     }

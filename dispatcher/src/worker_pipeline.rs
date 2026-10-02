@@ -2108,14 +2108,20 @@ fn collect_closure_manifests(
     let mut out = Vec::with_capacity(installed.len());
     for pkg in installed {
         for repo in repos {
-            let meta = repo_layout::pkgs_path(
+            let meta = match repo_layout::pkgs_path(
                 repo,
                 &pkg.name,
                 &pkg.subpkg,
                 &pkg.version,
                 pkg.release as u64,
                 &pkg.arch,
-            );
+            ) {
+                Ok(meta) => meta,
+                Err(e) => {
+                    eprintln!("worker: skipping closure manifest of {}: {e}", pkg.name);
+                    break;
+                }
+            };
             match std::fs::read(&meta) {
                 Ok(bytes) => {
                     if let Ok(m) = pkg_format::parse(&bytes) {
@@ -2141,13 +2147,14 @@ fn load_pinned_manifests(
     subpkg: &str,
     pin: &(String, u32),
 ) -> Vec<pkg_format::Manifest> {
-    let dir = repo
-        .join("pkgs")
-        .join(name)
-        .join(repo_layout::encode_subpkg_path(subpkg))
-        .join(&pin.0)
-        .join(pin.1.to_string());
     let mut out = Vec::new();
+    let dir = match repo_layout::pkgs_version_dir(repo, name, subpkg, &pin.0, u64::from(pin.1)) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("worker: skipping pinned manifests of {name}/{subpkg}: {e}");
+            return out;
+        }
+    };
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return out;
     };
@@ -3482,7 +3489,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         // Write the sample (owns /usr/share/tree-pkg) at its pkgs path.
-        let meta = repo_layout::pkgs_path(root, "tree-pkg", "bin", "0.1.0", 1, "x86_64");
+        let meta = repo_layout::pkgs_path(root, "tree-pkg", "bin", "0.1.0", 1, "x86_64").unwrap();
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, DIR_META).unwrap();
 
@@ -3508,7 +3515,7 @@ mod tests {
         let primary = tmp.path().join("dev");
         let fallback = tmp.path().join("stage0");
         // Present only in the fallback repo; the chain must find it.
-        let meta = repo_layout::pkgs_path(&fallback, "tree-pkg", "bin", "0.1.0", 1, "x86_64");
+        let meta = repo_layout::pkgs_path(&fallback, "tree-pkg", "bin", "0.1.0", 1, "x86_64").unwrap();
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, DIR_META).unwrap();
 
@@ -3544,7 +3551,7 @@ mod tests {
         let common = tmp.path().join("Common");
         let base = tmp.path().join("Base");
         let seed = |root: &Path, name: &str, subpkg: &str, rel: u64| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.3.1", rel, "x86_64");
+            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.3.1", rel, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         };
@@ -3575,7 +3582,7 @@ mod tests {
         // dep would be silently dropped. Flag it as name=v-r.
         let tmp = tempfile::tempdir().unwrap();
         let store = tmp.path().join("closure-store");
-        let meta = repo_layout::pkgs_path(&store, "openssl", "dev", "3.5.6", 1, "x86_64");
+        let meta = repo_layout::pkgs_path(&store, "openssl", "dev", "3.5.6", 1, "x86_64").unwrap();
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"x").unwrap();
 
@@ -3597,7 +3604,7 @@ mod tests {
         // newest-wins / falls through the chain.
         let tmp = tempfile::tempdir().unwrap();
         let store = tmp.path().join("closure-store");
-        let meta = repo_layout::pkgs_path(&store, "openssl", "dev", "3.5.6", 2, "x86_64");
+        let meta = repo_layout::pkgs_path(&store, "openssl", "dev", "3.5.6", 2, "x86_64").unwrap();
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"x").unwrap();
         std::fs::create_dir_all(store.join("pkgs")).unwrap();
@@ -3698,7 +3705,7 @@ mod tests {
         let overlay = tmp.path().join("overlay");
         let buildroot = tmp.path().join("buildroot");
         std::fs::create_dir_all(overlay.join("pkgs")).unwrap();
-        let meta = repo_layout::pkgs_path(&buildroot, "m4", "bin", "1.4.19", 3, "x86_64");
+        let meta = repo_layout::pkgs_path(&buildroot, "m4", "bin", "1.4.19", 3, "x86_64").unwrap();
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"x").unwrap();
 
@@ -4270,7 +4277,7 @@ mod tests {
         // m4/doc is build-irrelevant and must be filtered from the
         // wholesale floor; bin/dev survive, sorted across names.
         for (name, sub) in [("m4", "bin"), ("m4", "dev"), ("m4", "doc"), ("bzip2", "bin")] {
-            let meta = repo_layout::pkgs_path(root, name, sub, "1.0", 1, "x86_64");
+            let meta = repo_layout::pkgs_path(root, name, sub, "1.0", 1, "x86_64").unwrap();
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
         }
@@ -4288,7 +4295,7 @@ mod tests {
     }
 
     fn seed_meta(root: &Path, name: &str, sub: &str) {
-        let meta = repo_layout::pkgs_path(root, name, sub, "1.0", 1, "x86_64");
+        let meta = repo_layout::pkgs_path(root, name, sub, "1.0", 1, "x86_64").unwrap();
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"x").unwrap();
     }
@@ -4854,7 +4861,7 @@ mod tests {
             &m.package.version,
             m.package.release as u64,
             &m.package.arch,
-        );
+        ).unwrap();
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, pkg_format::write(m)).unwrap();
     }

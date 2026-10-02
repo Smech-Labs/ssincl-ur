@@ -98,14 +98,13 @@ pub fn canonical_order(manifests: &mut [Manifest]) {
 /// component tuple instead would be *a* deterministic order but not *that*
 /// one -- release 10 sorts before 9 as a string, and the two paths would
 /// hand `RepoIndex` different candidate orders for a multi-installable id.
-fn target_key(m: &Manifest) -> String {
-    repo_layout::pkgs_target_key(
-        &m.package.name,
-        &m.package.subpkg,
-        &m.package.version,
-        m.package.release.into(),
-        &m.package.arch,
-    )
+// A manifest that cannot form a key is unpublishable; it still needs a
+// total order, so it sorts first by its raw fields.
+fn target_key(m: &Manifest) -> (Option<String>, [String; 4], u32) {
+    let p = &m.package;
+    let key = repo_layout::pkgs_target_key(&p.name, &p.subpkg, &p.version, p.release.into(), &p.arch);
+    let raw = [p.name.clone(), p.subpkg.clone(), p.version.clone(), p.arch.clone()];
+    (key.ok(), raw, p.release)
 }
 
 /// How the manifest list is framed inside the blob. The frame is recorded in

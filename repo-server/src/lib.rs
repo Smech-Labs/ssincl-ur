@@ -722,7 +722,7 @@ impl Repo {
                     actual: computed,
                 });
             }
-            let pkgs_p = pkgs_path_for(root, item);
+            let pkgs_p = pkgs_path_for(root, item)?;
             if let Some(reason) = manifest_disagrees(item, &pkgs_p)? {
                 return Ok(PublishOutcome::Rejected { reason });
             }
@@ -775,7 +775,7 @@ impl Repo {
         // when absent -- byte-identity precheck happened in
         // pass 1).
         for item in items {
-            let pkgs_p = pkgs_path_for(root, item);
+            let pkgs_p = pkgs_path_for(root, item)?;
             if !pkgs_p.exists() {
                 repo_layout::atomic_write(&pkgs_p, &item.manifest_bytes).map_err(|source| {
                     Error::Io {
@@ -1722,6 +1722,8 @@ fn build_resolve_index(
 
 /// Resolve-index entries by the `pkgs/` target key they summarize. Both the
 /// builder and the validator key by this, so they cannot disagree about it.
+/// An entry that forms no key keeps its error as a key no target can match,
+/// so the validator still counts it.
 fn index_by_key(entries: Vec<Manifest>) -> BTreeMap<String, Manifest> {
     entries
         .into_iter()
@@ -1732,7 +1734,8 @@ fn index_by_key(entries: Vec<Manifest>) -> BTreeMap<String, Manifest> {
                 &m.package.version,
                 m.package.release.into(),
                 &m.package.arch,
-            );
+            )
+            .unwrap_or_else(|e| e.to_string());
             (key, m)
         })
         .collect()
@@ -1861,8 +1864,12 @@ fn manifest_disagrees(item: &PublishItem, pkgs_p: &Path) -> Result<Option<String
         source: Box::new(e),
     })?;
     let p = &m.package;
-    let theirs = repo_layout::pkgs_target_key(&p.name, &p.subpkg, &p.version, p.release.into(), &p.arch);
-    let ours = repo_layout::pkgs_target_key(&item.name, &item.subpkg, &item.version, item.release, &item.arch);
+    let ours = repo_layout::pkgs_target_key(&item.name, &item.subpkg, &item.version, item.release, &item.arch)
+        .map_err(layout_error)?;
+    let theirs = match repo_layout::pkgs_target_key(&p.name, &p.subpkg, &p.version, p.release.into(), &p.arch) {
+        Ok(k) => k,
+        Err(e) => return Ok(Some(format!("{}: the manifest's {e}", artifact_label(item)))),
+    };
     Ok(if theirs != ours {
         Some(format!("{}: the manifest is {theirs}", artifact_label(item)))
     } else if m.payload.sha256 != item.claimed_sha256 {
@@ -1872,7 +1879,7 @@ fn manifest_disagrees(item: &PublishItem, pkgs_p: &Path) -> Result<Option<String
     })
 }
 
-fn pkgs_path_for(root: &Path, item: &PublishItem) -> PathBuf {
+fn pkgs_path_for(root: &Path, item: &PublishItem) -> Result<PathBuf, Error> {
     repo_layout::pkgs_path(
         root,
         &item.name,
@@ -1881,6 +1888,20 @@ fn pkgs_path_for(root: &Path, item: &PublishItem) -> PathBuf {
         item.release,
         &item.arch,
     )
+    .map_err(layout_error)
+}
+
+fn layout_error(e: repo_layout::LayoutError) -> Error {
+    match e {
+        repo_layout::LayoutError::UnsafeComponent { field, value } => Error::UnsafePathComponent {
+            field: field.to_string(),
+            value,
+        },
+        repo_layout::LayoutError::InvalidSha256(value) => Error::UnsafePathComponent {
+            field: "sha256".to_string(),
+            value,
+        },
+    }
 }
 
 /// Exclusive cross-process advisory lock over a repo's TUF
@@ -1979,7 +2000,8 @@ fn roll_tuf_metadata(
             &item.version,
             item.release,
             &item.arch,
-        );
+        )
+        .map_err(layout_error)?;
         let length = item.manifest_bytes.len() as u64;
         let mut hashes = BTreeMap::new();
         hashes.insert("sha256".to_string(), sha256_hex(&item.manifest_bytes));

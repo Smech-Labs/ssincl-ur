@@ -18,7 +18,7 @@ pub fn write_bundle<W: Write>(
     validate_closure(closure)?;
     validate_snapshot(tuf_snapshot)?;
 
-    let entries = collect_entries(closure, tuf_snapshot);
+    let entries = collect_entries(closure, tuf_snapshot)?;
     emit_tar_zst(&entries, out)
 }
 
@@ -60,15 +60,17 @@ fn decode_payload_sha256(hex_str: &str) -> Result<Sha256, Error> {
     Ok(out)
 }
 
+type Entries<'a> = Vec<(String, Cow<'a, [u8]>)>;
+
 // Borrowed so sorting a gigabyte closure does not copy its blobs.
 fn collect_entries<'a>(
     closure: &'a Closure,
     snap: &'a TufSnapshot,
-) -> Vec<(String, Cow<'a, [u8]>)> {
-    let mut entries: Vec<(String, Cow<'a, [u8]>)> =
+) -> Result<Entries<'a>, Error> {
+    let mut entries: Entries<'a> =
         Vec::with_capacity(closure.manifests.len() + closure.data_blobs.len() + 3);
     for m in &closure.manifests {
-        entries.push((manifest_key(m), Cow::Owned(pkg_format::canonical_bytes(m))));
+        entries.push((manifest_key(m)?, Cow::Owned(pkg_format::canonical_bytes(m))));
     }
     for (key, bytes) in &closure.data_blobs {
         entries.push((
@@ -80,7 +82,7 @@ fn collect_entries<'a>(
         entries.push((path.to_string(), Cow::Borrowed(bytes)));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    entries
+    Ok(entries)
 }
 
 fn emit_tar_zst<W: Write>(entries: &[(String, Cow<'_, [u8]>)], out: W) -> Result<(), Error> {

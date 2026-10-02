@@ -248,7 +248,7 @@ fn a_roll_carries_over_what_did_not_move() {
 
     let alpha_meta = f.root().join(repo_layout::pkgs_target_key(
         "alpha", "bin", "1.0.0", 1, "x86_64",
-    ));
+    ).unwrap());
     assert!(alpha_meta.exists());
     std::fs::remove_file(&alpha_meta).unwrap();
 
@@ -280,7 +280,7 @@ fn an_unreadable_manifest_costs_its_entry_not_the_index() {
     // in a way the reuse check will notice.
     let alpha_meta = f.root().join(repo_layout::pkgs_target_key(
         "alpha", "bin", "1.0.0", 1, "x86_64",
-    ));
+    ).unwrap());
     std::fs::write(&alpha_meta, b"not toml at all").unwrap();
     std::fs::remove_file(f.root().join(RESOLVE_INDEX_FILE)).unwrap();
 
