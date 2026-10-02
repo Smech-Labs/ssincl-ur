@@ -28,6 +28,11 @@ pub enum Error {
     #[error("data dir {path:?} is missing required subdirectory {missing:?}")]
     LayoutMissing { path: PathBuf, missing: &'static str },
 
+    /// A promotion gate declined the candidate, never a server fault. Renders
+    /// as ConfigInvalid did: the SPA's parseActionError reads the gate from it.
+    #[error("config field {gate:?} is missing or invalid: {reason}")]
+    Refused { gate: &'static str, reason: String },
+
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
 
@@ -72,4 +77,24 @@ pub enum Error {
         count: usize,
         names: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn journal_inconsistent_does_not_render_as_not_implemented() {
+        let s = Error::JournalInconsistent("promote: proposal not found").to_string();
+        assert_eq!(s, "journal inconsistent: promote: proposal not found");
+    }
+
+    #[test]
+    fn refused_renders_its_gate_and_reason() {
+        let e = Error::Refused { gate: "soname-abi", reason: "accept refused: x".into() };
+        assert_eq!(
+            e.to_string(),
+            "config field \"soname-abi\" is missing or invalid: accept refused: x"
+        );
+    }
 }

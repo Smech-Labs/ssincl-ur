@@ -30,6 +30,32 @@ use similar::TextDiff;
 use crate::id::{AttemptId, ProposalId};
 use crate::journal::Journal;
 
+/// Why a diff could not be built: the addressed row is absent, or the
+/// journal failed. Serializes as its message, the shape callers always saw.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DiffError {
+    NotFound(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for DiffError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DiffError::NotFound(m) | DiffError::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+impl Serialize for DiffError {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+fn sqlite(e: crate::error::Error) -> DiffError {
+    DiffError::Failed(format!("sqlite: {e}"))
+}
+
 /// Filesystem + naming roots the diff needs. All optional: a
 /// scratch-only / unconfigured instance still returns provenance +
 /// the recipe diff against whatever canonical tree it has, degrading
@@ -243,30 +269,29 @@ pub struct ProposalInfo {
     pub decision_note: Option<String>,
 }
 
-/// Build the diff for a single attempt. Errors as a human string so
-/// the HTTP and MCP layers can surface it uniformly.
+/// Build the diff for a single attempt.
 pub fn build_attempt_diff(
     journal: &Journal,
     roots: &DiffRoots<'_>,
     attempt_id: &AttemptId,
-) -> Result<AttemptDiff, String> {
+) -> Result<AttemptDiff, DiffError> {
     let attempt = journal
         .get_attempt(attempt_id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| format!("attempt {} not found", attempt_id.as_str()))?;
+        .map_err(sqlite)?
+        .ok_or_else(|| DiffError::NotFound(format!("attempt {} not found", attempt_id.as_str())))?;
     let target = journal
         .get_target(&attempt.target_id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| format!("attempt {} has no target row", attempt_id.as_str()))?;
+        .map_err(sqlite)?
+        .ok_or_else(|| DiffError::Failed(format!("attempt {} has no target row", attempt_id.as_str())))?;
     let closure = journal
         .get_closure(&target.closure_id)
-        .map_err(|e| format!("sqlite: {e}"))?;
+        .map_err(sqlite)?;
     let closure_name = closure.as_ref().map(|c| c.name.clone()).unwrap_or_default();
 
     // Provenance: ordinal within the target's chronological attempts.
     let all = journal
         .list_attempts_for_target(&target.id)
-        .map_err(|e| format!("sqlite: {e}"))?;
+        .map_err(sqlite)?;
     let ordinal = all
         .iter()
         .position(|a| a.id == attempt.id)
@@ -352,11 +377,11 @@ pub fn build_proposal_diff(
     journal: &Journal,
     roots: &DiffRoots<'_>,
     proposal_id: &ProposalId,
-) -> Result<AttemptDiff, String> {
+) -> Result<AttemptDiff, DiffError> {
     let p = journal
         .get_proposal(proposal_id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| format!("proposal {} not found", proposal_id.as_str()))?;
+        .map_err(sqlite)?
+        .ok_or_else(|| DiffError::NotFound(format!("proposal {} not found", proposal_id.as_str())))?;
     let mut diff = build_attempt_diff(journal, roots, &p.winning_attempt_id)?;
     diff.proposal = Some(ProposalInfo {
         id: p.id,
@@ -372,7 +397,7 @@ pub fn build_proposal_diff(
 
 /// Walk `parent_id` from `attempt` back to the root, returning the
 /// chain root-first. Bounded to guard against a malformed cycle.
-fn build_chain(journal: &Journal, attempt: &crate::rows::Attempt) -> Result<Vec<ChainStep>, String> {
+fn build_chain(journal: &Journal, attempt: &crate::rows::Attempt) -> Result<Vec<ChainStep>, DiffError> {
     let mut steps: Vec<ChainStep> = Vec::new();
     let mut cur = Some(attempt.clone());
     let mut guard = 0;
@@ -390,7 +415,7 @@ fn build_chain(journal: &Journal, attempt: &crate::rows::Attempt) -> Result<Vec<
             break;
         }
         cur = match parent {
-            Some(pid) => journal.get_attempt(&pid).map_err(|e| format!("sqlite: {e}"))?,
+            Some(pid) => journal.get_attempt(&pid).map_err(sqlite)?,
             None => None,
         };
     }
@@ -1459,7 +1484,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let err = build_proposal_diff(&j, &roots_for(None, None), &ProposalId::from("01NOPE"))
             .unwrap_err();
-        assert!(err.contains("proposal 01NOPE not found"), "{err}");
+        assert_eq!(err, DiffError::NotFound("proposal 01NOPE not found".into()));
     }
 
     #[test]
@@ -1500,7 +1525,20 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let roots = roots_for(None, None);
         let err = build_attempt_diff(&j, &roots, &AttemptId::from("01NOPE")).unwrap_err();
-        assert!(err.contains("not found"), "{err}");
+        assert!(matches!(err, DiffError::NotFound(_)), "{err}");
+        assert_eq!(serde_json::to_value(&err).unwrap(), "attempt 01NOPE not found");
+    }
+
+    #[test]
+    fn an_attempt_whose_target_row_is_gone_is_a_failure_not_a_miss() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let aid = seed(&j, "zlib", tmp.path());
+        j.conn()
+            .execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM targets;")
+            .unwrap();
+        let err = build_attempt_diff(&j, &roots_for(None, None), &aid).unwrap_err();
+        assert!(matches!(err, DiffError::Failed(ref m) if m.contains("no target row")), "{err}");
     }
 
     fn reg(path: &str, mode: u32, uid: u32, gid: u32) -> pkg_format::FileEntry {

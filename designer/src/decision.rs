@@ -307,7 +307,9 @@ impl From<Error> for DecisionError {
             // in the expected state (e.g. a block already resolved by
             // the runner, or a stale double-click). That is a 400, not
             // a server fault.
-            Error::ConfigInvalid { .. } => DecisionError::BadRequest(e.to_string()),
+            Error::ConfigInvalid { .. } | Error::Refused { .. } => {
+                DecisionError::BadRequest(e.to_string())
+            }
             other => DecisionError::Internal(other.to_string()),
         }
     }
@@ -686,10 +688,9 @@ fn approve_context(
         crate::promote::resolve_registry_for_proposal(ctx.journal, &ctx.registry_set, id).map_err(
             |e| match e {
                 Error::ConfigInvalid { .. } => DecisionError::BadRequest(format!(
-                    "approve refused: {e}; either configure it in \
-                     /var/lib/dispatcher/designer/config.toml and restart, or use \
-                     decision='reject' / \
-                     'withdraw' which don't write to the canonical tree"
+                    "approve refused: {e}; either add the registry to the dispatcher \
+                     topology, or use decision='reject' / 'withdraw' which don't write \
+                     to the canonical tree"
                 )),
                 other => DecisionError::Internal(format!("promote: {other}")),
             },
@@ -789,11 +790,10 @@ pub fn preview_proposal_gates(
     let gate = resolved.abi_gate_with_siblings(ctx, &inputs);
     match crate::promote::check_promotion_gates(ctx.journal, &resolved.root, id, None, gate) {
         Ok(_) => Ok(None),
-        // Every gate refusal is a ConfigInvalid carrying its own field
-        // label. Anything else is a missing row or an IO fault -- still
-        // a reason accepting would not work, so it is reported rather
-        // than swallowed, under a label that says so.
-        Err(Error::ConfigInvalid { field, reason }) => Ok(Some(GateRefusal {
+        // A refusal is what approve answers 400 with; anything else is the
+        // fault approve answers 500 with, still reported under a label
+        // that says so rather than read as "clear".
+        Err(Error::Refused { gate: field, reason }) => Ok(Some(GateRefusal {
             field: field.to_string(),
             reason,
         })),
@@ -850,7 +850,10 @@ pub fn decide_proposal(
                 note,
                 ctx_promote,
             )
-            .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
+            .map_err(|e| match e {
+                Error::Refused { .. } => DecisionError::BadRequest(format!("promote: {e}")),
+                e => DecisionError::Internal(format!("promote: {e}")),
+            })?;
             let designer_woken = ctx.wake();
             let proposal = ctx
                 .journal
@@ -1374,6 +1377,47 @@ mod tests {
             j.get_proposal(&shell_prop).unwrap().unwrap().state,
             ProposalState::Withdrawn,
         );
+    }
+
+    #[test]
+    fn a_failed_store_reconcile_still_cascades_the_dropped_option() {
+        use rusqlite::hooks::{AuthAction, Authorization};
+        let tmp = tempfile::tempdir().unwrap();
+        let j = journal();
+        let cid = j
+            .insert_closure(&crate::rows::NewClosure { name: "dev-bumps".into(), spec_path: String::new() })
+            .unwrap();
+        let gcr = drop_member(&j, tmp.path(), &cid, "gcr", &[]);
+        let shell = drop_member(&j, tmp.path(), &cid, "gnome-shell", &["gcr"]);
+        let gcr_prop = propose_for(&j, &gcr);
+        j.advance_target_state(&gcr, TargetState::Proposed).unwrap();
+        let shell_prop = propose_for(&j, &shell);
+        j.advance_target_state(&shell, TargetState::Proposed).unwrap();
+        j.accept_proposal_advancing_target(&shell_prop, "auke", None).unwrap();
+        j.decide_proposal(&gcr_prop, ProposalState::Withdrawn, "sofar", None).unwrap();
+
+        // The second closures read is reconcile_store's lookup; refusing it
+        // fails the reconcile and nothing else.
+        let mut closure_reads = 0;
+        j.conn()
+            .authorizer(Some(move |ctx: rusqlite::hooks::AuthContext<'_>| {
+                if let AuthAction::Read { table_name: "closures", column_name: "spec_path" } = ctx.action {
+                    closure_reads += 1;
+                    if closure_reads == 2 {
+                        return Authorization::Deny;
+                    }
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let cascade =
+            drop_option_for_target(&j, Some(&dirs), &RegistrySet::default(), None, &gcr);
+        j.conn().authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> Authorization>).unwrap();
+
+        let cascade = cascade.expect("the reconcile failure is logged, the cascade still runs");
+        assert_eq!(cascade.reverted, vec!["gnome-shell".to_string()]);
+        assert_eq!(j.get_target(&shell).unwrap().unwrap().state, TargetState::Pending);
     }
 
     #[test]

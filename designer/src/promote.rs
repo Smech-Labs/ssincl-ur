@@ -52,7 +52,7 @@ use crate::model::{ProposalState, TargetState};
 /// into, by walking proposal -> target -> closure and looking the
 /// closure's `registry` column up in `set` (a `None` closure registry
 /// resolves to the set's default). Returns a `ConfigInvalid` error
-/// when the closure names a registry no config entry provides, or
+/// when the closure names a registry the topology does not list, or
 /// when nothing is configured at all -- the same "refuse, don't
 /// guess" contract the single-root path had. The promote/landing
 /// callers use the root to write into and the name for the landing
@@ -87,11 +87,11 @@ pub fn resolve_registry_for_closure(
         field: "closure.registry",
         reason: match closure_registry {
             Some(r) => format!(
-                "closure registry {r:?} names no configured [[registry]] entry; \
-                 add it to data/designer/config.toml or re-file the closure"
+                "closure registry {r:?} names no registry in the dispatcher topology; \
+                 add it there or re-file the closure"
             ),
-            None => "no canonical registry configured (set canonical_recipes_root, or \
-                     [[registry]] entries with a default_registry)"
+            None => "no canonical registry resolved: the dispatcher topology lists none, \
+                     or several and config.toml's default_registry names none of them"
                 .to_string(),
         },
     })?;
@@ -399,9 +399,15 @@ pub fn accept_or_flush<'a>(
                     .to_string(),
                 Err(undo) => format!("the approval stands: taking it back failed ({undo})"),
             };
-            return Err(Error::ConfigInvalid {
-                field: "promote",
-                reason: format!("{e}; {outcome}"),
+            return Err(match e {
+                Error::Refused { gate, reason } => Error::Refused {
+                    gate,
+                    reason: format!("{reason}; {outcome}"),
+                },
+                e => Error::ConfigInvalid {
+                    field: "promote",
+                    reason: format!("{e}; {outcome}"),
+                },
             });
         }
     };
@@ -446,8 +452,8 @@ pub fn check_promotion_gates(
         .get_proposal(proposal_id)?
         .ok_or(Error::JournalInconsistent("promote: proposal not found"))?;
     if !matches!(proposal.state, ProposalState::Pending) {
-        return Err(Error::ConfigInvalid {
-            field: "proposal.state",
+        return Err(Error::Refused {
+            gate: "proposal.state",
             reason: format!(
                 "promote: proposal is already {}; only pending proposals can be promoted",
                 proposal.state.as_str()
@@ -472,8 +478,8 @@ pub fn check_promotion_gates(
     }
     let candidate_dir = PathBuf::from(&attempt.recipe_path);
     if !candidate_dir.is_dir() {
-        return Err(Error::ConfigInvalid {
-            field: "attempt.recipe_path",
+        return Err(Error::Refused {
+            gate: "attempt.recipe_path",
             reason: format!(
                 "promote: winning attempt's recipe_path {} is not a directory",
                 candidate_dir.display()
@@ -571,8 +577,8 @@ pub fn check_promotion_gates(
             .map(|c| c.name.clone())
             .collect();
         if !pending.is_empty() {
-            return Err(Error::ConfigInvalid {
-                field: "abi-cascade",
+            return Err(Error::Refused {
+                gate: "abi-cascade",
                 reason: format!(
                     "accept refused: '{}' bumps an ABI and {} dependent(s) have not been \
                      accepted yet: {}. Review and accept each dependent's rebuild first, then \
@@ -1322,8 +1328,8 @@ fn flushed(
 ) -> Result<FlushResult, Error> {
     for t in members {
         if let Some(reason) = member_drift(journal, t)? {
-            return Err(Error::ConfigInvalid {
-                field: "attempt.recipe_digest",
+            return Err(Error::Refused {
+                gate: "attempt.recipe_digest",
                 reason: format!("'{}': {reason}", t.name),
             });
         }
@@ -1417,8 +1423,8 @@ fn refuse_on_dirty_builder(
     } else {
         format!("names builder version '{builder}'")
     };
-    Err(Error::ConfigInvalid {
-        field: "builder-identity",
+    Err(Error::Refused {
+        gate: "builder-identity",
         reason: format!(
             "accept refused: the winning build of '{name}' {named}. A `-dirty` version means the \
              builder's tree carried uncommitted changes, so nothing can check out the tool that \
@@ -1535,8 +1541,8 @@ fn copy_recipe_tree(src: &Path, dest: &Path) -> Result<usize, Error> {
     // Reasonable safeguard: the candidate directory's recipe.toml
     // must exist. Empty dirs aren't a recipe.
     if !src.join("recipe.toml").is_file() {
-        return Err(Error::ConfigInvalid {
-            field: "attempt.recipe_path",
+        return Err(Error::Refused {
+            gate: "recipe.toml",
             reason: format!(
                 "promote: candidate {} has no recipe.toml; refusing to copy",
                 src.display()
@@ -1609,8 +1615,8 @@ fn refuse_on_lint_errors(candidate_dir: &Path) -> Result<(), Error> {
     if errors.is_empty() {
         return Ok(());
     }
-    Err(Error::ConfigInvalid {
-        field: "recipe.toml",
+    Err(Error::Refused {
+        gate: "recipe.toml",
         reason: format!(
             "promote: candidate trips {} lint error(s); not promoted:\n  {}",
             errors.len(),
@@ -1637,8 +1643,8 @@ fn refuse_on_content_drift(
     if current == built {
         return Ok(());
     }
-    Err(Error::ConfigInvalid {
-        field: "attempt.recipe_digest",
+    Err(Error::Refused {
+        gate: "attempt.recipe_digest",
         reason: format!(
             "promote: the candidate has been edited since it built -- its content \
              digest ({:.12}) does not match the winning attempt's ({:.12}). The build, \
@@ -1826,8 +1832,8 @@ fn refuse_without_license_scan(
         // A row exists, but an ambiguous daemon scan still needs a
         // curator's decision before the recipe may land.
         if scan.status == crate::model::LicenseScanStatus::NeedsReview {
-            return Err(Error::ConfigInvalid {
-                field: "license_scans",
+            return Err(Error::Refused {
+                gate: "license_scans",
                 reason: format!(
                     "promote: the license scan for '{name}' needs review \
                      (reason: {}; computed aggregate: {:?}). A curator must \
@@ -1854,8 +1860,8 @@ fn refuse_without_license_scan(
             prior.len()
         )
     };
-    Err(Error::ConfigInvalid {
-        field: "license_scans",
+    Err(Error::Refused {
+        gate: "license_scans",
         reason: format!(
             "promote: no completed license scan recorded for '{name}' at its \
              current source sha-set; {hint}. Designer's runner scans sources \
@@ -1912,8 +1918,8 @@ fn refuse_without_malware_scan(
     let Err(blocked) = blocked else {
         return Ok(());
     };
-    Err(Error::ConfigInvalid {
-        field: "malware_scans",
+    Err(Error::Refused {
+        gate: "malware_scans",
         reason: match blocked {
             autobuilder_malware::PromotionBlocked::NoScan => format!(
                 "promote: no malware scan recorded for '{name}' at version \
@@ -2033,8 +2039,8 @@ fn refuse_on_unsatisfied_soname_abi(
     if unmet.is_empty() {
         return Ok(());
     }
-    Err(Error::ConfigInvalid {
-        field: "soname-abi",
+    Err(Error::Refused {
+        gate: "soname-abi",
         reason: format!(
             "accept refused: '{}' links a newer library interface than the {repo_label} stage \
              repo provides: {}. The soname major is unchanged, so this gap is invisible to the \
@@ -2077,8 +2083,8 @@ fn refuse_on_unsatisfiable_requires(
     // found" is correct when the recipe has no build here; it is exactly the
     // wrong answer when the manifests exist and would not parse.
     if candidate.present && candidate.manifests.is_empty() {
-        return Err(Error::ConfigInvalid {
-            field: "unsatisfiable-requires",
+        return Err(Error::Refused {
+            gate: "unsatisfiable-requires",
             reason: format!(
                 "accept refused: '{}' has pkg-meta in the closure store that could not be \
                  parsed, so its requires cannot be checked. A gate that passes because it \
@@ -2150,8 +2156,8 @@ fn refuse_on_unsatisfiable_requires(
     // "fix the recipe" advice would send the operator to rewrite a correct
     // recipe. Name the real cause and stop there.
     if gate.topology_unavailable {
-        return Err(Error::ConfigInvalid {
-            field: "unsatisfiable-requires",
+        return Err(Error::Refused {
+            gate: "unsatisfiable-requires",
             reason: format!(
                 "accept refused, but this is very likely a dispatcher problem rather than a \
                  recipe problem: '{}' requires {} capability(s) that nothing in the stage stack \
@@ -2168,8 +2174,8 @@ fn refuse_on_unsatisfiable_requires(
             ),
         });
     }
-    Err(Error::ConfigInvalid {
-        field: "unsatisfiable-requires",
+    Err(Error::Refused {
+        gate: "unsatisfiable-requires",
         reason: format!(
             "accept refused: '{}' requires {} capability(s) that nothing provides, so it would \
              land uninstallable: {}. Either promote a package that provides them first, or fix \
@@ -2270,8 +2276,8 @@ fn refuse_on_stranded_rustlib_consumers(
     let rest = stranded.len() - shown;
     let tail = if rest > 0 { format!(" and {rest} more") } else { String::new() };
     let hashes: Vec<String> = provides.iter().map(|(c, t)| format!("{c}@{t}")).collect();
-    Err(Error::ConfigInvalid {
-        field: "rustlib-abi",
+    Err(Error::Refused {
+        gate: "rustlib-abi",
         reason: format!(
             "accept refused: '{}' publishes {}, and {} package(s) in {repo_label} were compiled \
              against a different hash of it: {}{tail}. A rustlib require is an exact hash match, \
@@ -2370,8 +2376,8 @@ fn refuse_on_stranded_soname_consumers(
     let shown = stranded.len().min(5);
     let rest = stranded.len() - shown;
     let tail = if rest > 0 { format!(" and {rest} more") } else { String::new() };
-    Err(Error::ConfigInvalid {
-        field: "soname-drop",
+    Err(Error::Refused {
+        gate: "soname-drop",
         reason: format!(
             "accept refused: '{}' no longer provides {}, and {} package(s) in {repo_label} still \
              link it with no other provider: {}{tail}. Promoting this breaks upgrades on every \
@@ -2532,8 +2538,8 @@ fn check_required_closure_guard(candidate_dir: &Path, canonical_root: &Path) -> 
         .map(|a| a.len())
         .unwrap_or(0);
     if needed_len == 0 {
-        return Err(Error::ConfigInvalid {
-            field: "recipe.build_deps.needed",
+        return Err(Error::Refused {
+            gate: "recipe.build_deps.needed",
             reason: format!(
                 "promote: recipe declares no [build_deps].needed; a recipe must depend \
                  (transitively) on '{required}' so it builds in a hermetic sysroot and \
@@ -2846,7 +2852,7 @@ mod tests {
         // Empty set (nothing configured) -> refuse, message names the knob.
         let empty = RegistrySet::default();
         let err = resolve_registry_for_proposal(&j, &empty, &p_default).unwrap_err();
-        assert!(format!("{err}").contains("canonical_recipes_root"));
+        assert!(format!("{err}").contains("dispatcher topology lists none"), "{err}");
     }
 
     fn setup_canonical_root(root: &Path) -> PathBuf {
@@ -3354,7 +3360,7 @@ mod tests {
 
         let err = promote_proposal(&j, &canon, &dep_pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "abi-cascade");
                 assert!(reason.contains("perl"), "{reason}");
                 assert!(reason.contains("not been accepted"), "{reason}");
@@ -3578,7 +3584,7 @@ mod tests {
 
         let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "recipe.toml");
                 assert!(reason.contains("patch-missing"), "{reason}");
             }
@@ -3606,7 +3612,7 @@ mod tests {
 
         let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "license_scans");
                 assert!(reason.contains("no completed license scan"), "{reason}");
                 assert!(reason.contains("ever been recorded"), "{reason}");
@@ -3655,7 +3661,7 @@ mod tests {
 
         let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "license_scans");
                 assert!(reason.contains("needs review"), "{reason}");
                 assert!(reason.contains("noassertion"), "{reason}");
@@ -3700,7 +3706,7 @@ mod tests {
 
         let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "license_scans");
                 assert!(reason.contains("1 prior scan record(s)"), "{reason}");
                 assert!(reason.contains("stale"), "{reason}");
@@ -3979,7 +3985,7 @@ mod tests {
 
         let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
-            Error::ConfigInvalid { reason, .. } => {
+            Error::Refused { reason, .. } => {
                 assert!(reason.contains("already withdrawn"), "got: {reason}");
             }
             other => panic!("unexpected error: {other:?}"),
@@ -4024,7 +4030,7 @@ mod tests {
         let (pid, _tid, _aid, _cid) = seed_journal(&j, "empty", &empty);
         let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
-            Error::ConfigInvalid { reason, .. } => {
+            Error::Refused { reason, .. } => {
                 assert!(reason.contains("no recipe.toml"), "got: {reason}");
             }
             other => panic!("unexpected error: {other:?}"),
@@ -4259,7 +4265,7 @@ mod tests {
         };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "unsatisfiable-requires");
                 assert!(reason.contains("perl:Git::I18N"), "{reason}");
             }
@@ -4476,7 +4482,7 @@ mod tests {
         let store = store_with_builder(tmp.path(), "zstd", "0.0.28-12-gabc1234-dirty", true);
         let err = refuse_on_dirty_builder(true, "zstd", Some(&store)).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "builder-identity");
                 assert!(reason.contains("0.0.28-12-gabc1234-dirty"), "names it: {reason}");
                 assert!(reason.contains("clean, tagged tree"), "says the fix: {reason}");
@@ -4539,7 +4545,7 @@ mod tests {
         };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "unsatisfiable-requires");
                 assert!(reason.contains("could not be"), "{reason}");
             }
@@ -4599,7 +4605,7 @@ mod tests {
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "soname-abi");
                 assert!(reason.contains("libgpg-error.so.0"), "{reason}");
                 assert!(reason.contains("42.1"), "{reason}");
@@ -4670,7 +4676,7 @@ mod tests {
         let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage), upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
-        assert!(matches!(err, Error::ConfigInvalid { field, .. } if field == "soname-abi"));
+        assert!(matches!(err, Error::Refused { gate: field, .. } if field == "soname-abi"));
         assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Pending);
     }
 
@@ -4748,7 +4754,7 @@ mod tests {
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "soname-abi");
                 assert!(reason.contains("Common+Base offers no provider"), "{reason}");
                 assert!(reason.contains("into Common+Base first"), "{reason}");
@@ -4836,7 +4842,7 @@ mod tests {
         };
         let err = accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, gate).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "unsatisfiable-requires");
                 assert!(reason.contains("perl:Carp"), "{reason}");
             }
@@ -4869,7 +4875,7 @@ mod tests {
 
         let err = accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, degraded).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "unsatisfiable-requires");
                 assert!(reason.contains("dispatcher topology"), "{reason}");
                 assert!(!reason.contains("fix the recipe"), "{reason}");
@@ -4881,7 +4887,7 @@ mod tests {
         // then a genuinely floorless target, and the recipe advice is right.
         let err = accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, answered).unwrap_err();
         match err {
-            Error::ConfigInvalid { reason, .. } => {
+            Error::Refused { reason, .. } => {
                 assert!(reason.contains("fix the recipe"), "{reason}");
                 assert!(!reason.contains("dispatcher topology"), "{reason}");
             }
@@ -4927,7 +4933,7 @@ mod tests {
         // Consumer first: refused, because no provider exists anywhere yet.
         let err = accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, gate).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, .. } => assert_eq!(field, "soname-abi"),
+            Error::Refused { gate: field, .. } => assert_eq!(field, "soname-abi"),
             other => panic!("unexpected: {other:?}"),
         }
 
@@ -5030,7 +5036,7 @@ mod tests {
         let gate = AbiGate { accepted_sibling_sonames: Some(&empty), ..plain };
         let err = accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, gate).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, .. } => assert_eq!(field, "soname-abi"),
+            Error::Refused { gate: field, .. } => assert_eq!(field, "soname-abi"),
             other => panic!("unexpected: {other:?}"),
         }
     }
@@ -5578,7 +5584,7 @@ mod tests {
 
         let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "rustlib-abi");
                 assert!(reason.contains("rust-serde_json"), "{reason}");
                 assert!(reason.contains("rust-toml"), "{reason}");
@@ -5605,7 +5611,7 @@ mod tests {
         let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
-        let Error::ConfigInvalid { reason, .. } = err else { panic!() };
+        let Error::Refused { reason, .. } = err else { panic!() };
         assert!(!reason.contains("rust-serde ("), "self-link must not be listed: {reason}");
         assert!(reason.contains("rust-toml"), "{reason}");
     }
@@ -5750,7 +5756,7 @@ mod tests {
         let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, upper_roots: &[], topology_unavailable: false, malware_journal_dir: None, cve_journal: None, malware_enabled: true,
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
         let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
-        assert!(matches!(err, Error::ConfigInvalid { field: "rustlib-abi", .. }));
+        assert!(matches!(err, Error::Refused { gate: "rustlib-abi", .. }));
     }
 
     #[test]
@@ -5801,7 +5807,7 @@ mod tests {
             refuse_dirty_builder: true, rustlib_overlay: None, soname_overlay: None, resolution_index: None, accepted_siblings: None, accepted_sibling_sonames: None };
 
         let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
-        let Error::ConfigInvalid { reason, .. } = err else { panic!() };
+        let Error::Refused { reason, .. } = err else { panic!() };
         assert!(reason.contains("rust-toml"), "{reason}");
         assert!(!reason.contains("rust-serde_json"), "live sibling must be exempt: {reason}");
     }
@@ -5913,7 +5919,7 @@ mod tests {
 
         let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
         match err {
-            Error::ConfigInvalid { field, reason } => {
+            Error::Refused { gate: field, reason } => {
                 assert_eq!(field, "soname-drop");
                 assert!(reason.contains("gdm (links libaccountsservice.so.0)"), "{reason}");
                 assert!(reason.contains("--abi-override"), "{reason}");
@@ -5939,7 +5945,7 @@ mod tests {
 
         let gate = AbiGate { upper_roots: &upper, ..blind };
         let err = check_promotion_gates(&j, &canon, &pid, None, gate).unwrap_err();
-        assert!(matches!(err, Error::ConfigInvalid { field: "soname-drop", .. }), "{err:?}");
+        assert!(matches!(err, Error::Refused { gate: "soname-drop", .. }), "{err:?}");
     }
 
     #[test]
@@ -5964,7 +5970,7 @@ mod tests {
         let gate = AbiGate { cve_journal: Some(&cve), ..AbiGate::default() };
 
         let err = check_promotion_gates(&j, &canon, &pid, None, gate).unwrap_err();
-        assert!(matches!(err, Error::ConfigInvalid { field: "cve_groups", .. }), "{err:?}");
+        assert!(matches!(err, Error::Refused { gate: "cve_groups", .. }), "{err:?}");
 
         let promoted = canon.join("recipes/curl");
         fs::create_dir_all(&promoted).unwrap();

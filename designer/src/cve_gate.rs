@@ -44,8 +44,8 @@ pub fn refuse_on_cve_group(
         return Ok(());
     };
     let was = promoted_version.map_or("a first version".to_string(), |v| format!("a change from {v}"));
-    Err(Error::ConfigInvalid {
-        field: "cve_groups",
+    Err(Error::Refused {
+        gate: "cve_groups",
         reason: match blocked {
             PromotionBlocked::NoScan => format!(
                 "promote: no CVE scan recorded for '{name}' {candidate_version} ({was}). \
@@ -102,7 +102,7 @@ mod tests {
 
     fn reason(r: Result<(), Error>) -> String {
         match r {
-            Err(Error::ConfigInvalid { field: "cve_groups", reason }) => reason,
+            Err(Error::Refused { gate: "cve_groups", reason }) => reason,
             other => panic!("expected a cve_groups refusal, got {other:?}"),
         }
     }

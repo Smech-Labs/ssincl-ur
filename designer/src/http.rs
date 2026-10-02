@@ -1001,7 +1001,8 @@ fn closure_flush(state: &ApiState, claims: &TokenClaims, name: &str) -> HttpResp
                 "designer_woken": woken,
             }))
         }
-        Err(e) => HttpResponse::err(409, e.to_string()),
+        Err(e @ crate::error::Error::Refused { .. }) => HttpResponse::err(409, e.to_string()),
+        Err(e) => HttpResponse::err(500, e.to_string()),
     }
 }
 
@@ -1388,14 +1389,17 @@ fn closure_registry_for_target(journal: &Journal, target_id: &TargetId) -> Optio
     closure.registry
 }
 
-fn diff_response<T: serde::Serialize>(r: Result<T, String>) -> HttpResponse {
+fn diff_response<T: serde::Serialize>(
+    r: Result<T, crate::proposal_diff::DiffError>,
+) -> HttpResponse {
+    use crate::proposal_diff::DiffError;
     match r {
         Ok(v) => match serde_json::to_value(&v) {
             Ok(body) => HttpResponse::ok(body),
             Err(e) => HttpResponse::err(500, format!("serialize diff: {e}")),
         },
-        Err(e) if e.contains("not found") => HttpResponse::err(404, e),
-        Err(e) => HttpResponse::err(500, e),
+        Err(DiffError::NotFound(m)) => HttpResponse::err(404, m),
+        Err(DiffError::Failed(m)) => HttpResponse::err(500, m),
     }
 }
 
@@ -3561,6 +3565,54 @@ mod tests {
             actual.contains(&predicted),
             "preview said {predicted:?}, approve said {actual:?}"
         );
+    }
+
+    fn approve(st: &ApiState, pid: &str) -> HttpResponse {
+        post(st, &format!("/designer/v1/proposals/{pid}/decide"), Role::Curator, r#"{"decision":"approve"}"#)
+    }
+
+    #[test]
+    fn approve_answers_a_gate_refusal_400_a_fault_500_and_a_missing_row_404() {
+        let st = state_with_canonical("dev");
+        let (_tid, pid) = seed_pending_proposal(&st, "foo");
+        let refused = approve(&st, pid.as_str());
+        assert_eq!(refused.status, 400, "{:?}", refused.body);
+        assert!(refused.body["error"].as_str().unwrap().contains("license_scans"), "{:?}", refused.body);
+
+        assert_eq!(approve(&st, "01NOPE").status, 404);
+
+        let canon = st.registries().registry_set.root_by_name("dev").unwrap().to_path_buf();
+        std::fs::remove_dir_all(&canon).unwrap();
+        let fault = approve(&st, pid.as_str());
+        assert_eq!(fault.status, 500, "{:?}", fault.body);
+        assert!(fault.body["error"].as_str().unwrap().contains("canonical recipes root"), "{:?}", fault.body);
+        let preview = get(&st, "/designer/v1/proposal-gates", Role::Viewer);
+        assert_eq!(preview.body["gates"][0]["field"], json!("error"), "{:?}", preview.body);
+    }
+
+    #[test]
+    fn approving_an_already_decided_proposal_is_a_400() {
+        let st = state_with_canonical("dev");
+        let (_tid, pid) = seed_pending_proposal(&st, "foo");
+        let r = post(
+            &st,
+            &format!("/designer/v1/proposals/{pid}/decide"),
+            Role::Curator,
+            r#"{"decision":"reject"}"#,
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let again = approve(&st, pid.as_str());
+        assert_eq!(again.status, 400, "{:?}", again.body);
+        assert!(again.body["error"].as_str().unwrap().contains("already rejected"), "{:?}", again.body);
+    }
+
+    #[test]
+    fn a_diff_of_a_missing_row_is_404_and_a_journal_failure_500() {
+        use crate::proposal_diff::DiffError;
+        let r = diff_response::<()>(Err(DiffError::NotFound("attempt x not found".into())));
+        assert_eq!(r.status, 404);
+        let r = diff_response::<()>(Err(DiffError::Failed("sqlite: io: /x/not found".into())));
+        assert_eq!(r.status, 500);
     }
 
     /// The accept path pays for the same stage-repo walk the preview does
