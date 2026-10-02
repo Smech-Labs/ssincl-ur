@@ -178,8 +178,12 @@ The SBOM itself must reproduce byte-for-byte, or it undercuts the provenance
 story. The standard formats bake in nondeterminism that must be pinned:
 
 - SPDX `created` -> `SOURCE_DATE_EPOCH`, not wall clock.
-- SPDX `documentNamespace` / CycloneDX `serialNumber` -> derived from the
-  content hash of the closure, not a random UUID.
+- SPDX `documentNamespace` / CycloneDX `serialNumber` -> one hash shared by
+  both formats, over a length-framed encoding of the whole document model
+  (subject, name, tool name, generation context, and every component's every
+  emitted field, with dependency edges as purls), not a random UUID. Only the
+  id itself, the timestamps and the tool version stay out, so recomposing the
+  same closure keeps its id and any change to what is said changes it.
 - CycloneDX `metadata.timestamp` -> `SOURCE_DATE_EPOCH`.
 - Components canonically sorted (by purl / N-V-R) so the union is stable.
 
