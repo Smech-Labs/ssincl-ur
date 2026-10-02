@@ -1146,22 +1146,10 @@ fn remote_metadata_cached(
     let view = client
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-    Ok(optional_target(client.fetch_target_bytes(&view, key), key)?
+    Ok(client
+        .fetch_optional_target(&view, key)
+        .map_err(|e| Error::Resolve(format!("tuf: {key}: {e}")))?
         .map(|bytes| (bytes, pins::PinSource::Network)))
-}
-
-/// A target the verified view does not list is one the repo does not
-/// publish; any other failure (5xx, timeout, a hash mismatch) says nothing
-/// about what it publishes and must not be read as absence.
-pub(crate) fn optional_target(
-    r: Result<Vec<u8>, pkg_fetch_blob::Error>,
-    key: &str,
-) -> Result<Option<Vec<u8>>, Error> {
-    match r {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(pkg_fetch_blob::Error::TargetMissing { .. }) => Ok(None),
-        Err(e) => Err(Error::Resolve(format!("tuf: {key}: {e}"))),
-    }
 }
 
 /// The chain's pin maps alone, in the same precedence order [`build_chain`]
@@ -2013,15 +2001,6 @@ mod tests {
             repo::load_current_tiered(tmp.path(), false, repo::Facet::Resolve).is_err(),
             "an unreadable blessed tier is not the staged one"
         );
-    }
-
-    #[test]
-    fn only_a_target_the_view_lacks_is_absent() {
-        let missing = pkg_fetch_blob::Error::TargetMissing { key: "k".into() };
-        assert_eq!(optional_target(Err(missing), "k").unwrap(), None);
-        assert_eq!(optional_target(Ok(b"x".to_vec()), "k").unwrap(), Some(b"x".to_vec()));
-        let other = pkg_fetch_blob::Error::TargetLengthMismatch { key: "k".into(), expected: 2, actual: 1 };
-        assert!(optional_target(Err(other), "k").is_err());
     }
 
     #[test]

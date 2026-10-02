@@ -578,8 +578,9 @@ fn live_check(url: &str, root_bytes: &[u8]) -> Result<LiveCheck, Error> {
     // consume edge, permanently; only a target the repo does not list is
     // absent.
     let optional = |key: &str| {
-        crate::common::optional_target(client.fetch_target_bytes(&view, key), key)
-            .map_err(|e| Error::Repo(format!("{url}: {e}")))
+        client
+            .fetch_optional_target(&view, key)
+            .map_err(|e| Error::Repo(format!("{url}: tuf: {key}: {e}")))
     };
     let pins = optional("metadata/provisional_pins.json")?;
     let sets = optional("metadata/sets.json")?.is_some();
