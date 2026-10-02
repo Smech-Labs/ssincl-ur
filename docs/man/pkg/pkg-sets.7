@@ -105,10 +105,10 @@ the whole converge. Letting the set contribute nothing would wrongly orphan
 everything it wanted.
 .SS Where roots live
 .IR /var/lib/pkg/roots.toml ,
-written atomically and independently of the manifest transaction. A crash
-between a manifest commit and a roots write leaves only a benign skew: an
-unrooted install is a dependency, and a root naming a not-yet-installed package
-is resolved on the next converge. See
+written by the same transaction that installs or removes what the roots
+name, so a crash leaves both or neither, and
+.BR pkg-rollback (1)
+restores the roots with the packages. See
 .BR pkg-state (5).
 .SH EXAMPLES
 .SS Discovering what sets exist

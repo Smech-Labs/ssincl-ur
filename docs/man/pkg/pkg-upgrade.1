@@ -115,6 +115,22 @@ held (no repo in the chain pins these): foo/bin, foo/lib
 A repository that cannot answer for the name
 .I at all
 is a reason to hold, never to remove.
+.TP
+.B A name a local pin holds stays at its pin.
+Pins in
+.BR pkg-pins.d (5)
+sit above every repository, so the upgrade leaves the name where it is and
+says so, with both builds and the pins file:
+.IP
+.EX
+openssl held by pin at 3.5.1\-2 (Base has 3.5.2\-1) \-\- /etc/pkg/pins.d/rollback\-50.toml
+.EE
+.IP
+.B \-\-to
+refuses a file that would move a pinned name; release it with
+.B pkg unpin
+first. See
+.BR pkg-pin (1).
 .SH CONVERGING ONTO A BUILD
 .B pkg upgrade \-\-to
 .I file

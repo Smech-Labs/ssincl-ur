@@ -102,9 +102,27 @@ coordinate
 Converge follows the pin. Set
 roots are bare set names, with no
 .B +
-sigil -- the sigil is worn only where a set is referenced. Written atomically
-and independently of the manifest transaction. See
+sigil -- the sigil is worn only where a set is referenced. Written by the
+same transaction that changes the installed set, so a history record shows
+the roots that transaction left. See
 .BR pkg-sets (7).
+.TP
+.I history/
+One record per committed transaction,
+.IR <seq>.toml ,
+and the installed set and roots right after it,
+.IR <seq>.snap.toml ,
+.I <seq>
+zero-padded to eight digits. The numbers are the ones
+.BR pkg-history (1)
+lists and
+.I /var/log/pkg.log
+lines start with. Written by the commit itself, so a transaction is in
+history exactly when it is in
+.IR installed/ .
+Pruned to
+.BR pkg.toml (5)
+.BR [history] .
 .TP
 .I .lock
 The store-wide advisory lock, held with
@@ -141,10 +159,11 @@ read-only open never repairs anything; see
 .B "READING A TORN STATE"
 below.
 .PP
-A roots write and a manifest commit are deliberately not in the same
-transaction. A crash between them leaves only a benign skew: an install with no
-root recorded is a dependency, and a root naming a package that is not
-installed is resolved on the next converge.
+A transaction's roots, record and snapshot are staged beside its manifests
+and land with them: recovery that rolls a transaction forward finishes
+moving them into place, and one that rolls back restores the old
+.I roots.toml
+and drops the record.
 .SH READING A TORN STATE
 A commit renames every removed subpackage out of
 .I installed/

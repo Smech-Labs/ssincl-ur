@@ -43,15 +43,19 @@ assume.
 | [`pkg-build.1`](pkg-build.1) | `build` |
 | [`pkg-keygen.1`](pkg-keygen.1) | `keygen` |
 | [`pkg-triggers.1`](pkg-triggers.1) | `triggers run`, `triggers list` |
+| [`pkg-history.1`](pkg-history.1) | `history`, `history info`, `history export` |
+| [`pkg-rollback.1`](pkg-rollback.1) | `rollback` |
+| [`pkg-pin.1`](pkg-pin.1) | `pin`, `unpin` |
 | [`pkg-completion.1`](pkg-completion.1) | `completion` |
 
 ### Section 5 -- file formats and locations
 
 | Page | Covers |
 |---|---|
-| [`pkg.toml.5`](pkg.toml.5) | `/etc/pkg.toml` -- `confirm`, `[install] include_subpkgs`, `[license]` |
+| [`pkg.toml.5`](pkg.toml.5) | `/etc/pkg.toml` -- `confirm`, `[install] include_subpkgs`, `[license]`, `[history]` |
 | [`pkg-repos.d.5`](pkg-repos.d.5) | `/etc/pkg/repos.d/*.toml` and `/etc/pkg/*.root.json` |
-| [`pkg-state.5`](pkg-state.5) | `/var/lib/pkg/` -- installed set, staging, index, roots, lock |
+| [`pkg-pins.d.5`](pkg-pins.d.5) | `/etc/pkg/pins.d/*.toml` -- local pins above every repo |
+| [`pkg-state.5`](pkg-state.5) | `/var/lib/pkg/` -- installed set, staging, index, roots, history, lock |
 
 ### Section 7 -- concepts
 

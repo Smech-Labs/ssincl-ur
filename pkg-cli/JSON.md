@@ -606,6 +606,35 @@ manifests out of its index. `held_roots` lists selection roots the chain
 cannot expand. Both are held, never removed, and both are empty lists when
 there are none.
 
+The plan document also carries the installed names a local pin
+(`/etc/pkg/pins.d`) holds away from what the chain names:
+
+```
+  "held_by_pin": [
+    { "name": "openssl", "pinned": "3.5.1-2", "chain": "3.5.2-1" | null,
+      "repo": "Base" | null, "file": "/etc/pkg/pins.d/rollback-50.toml" }
+  ]
+```
+
+`pkg check-update --json` carries the same list under the same key.
+
+### `pkg rollback [--to N] [--transient]`
+
+The plan and `tx-result` documents of `pkg upgrade`. The plan gains:
+
+```
+{
+  ...the plan fields above...,
+  "rollback_to": <u64>,
+  "pin":         [ "<name>", ... ],
+  "unpin_files": [ "<path>", ... ]
+}
+```
+
+`pin` names what the rollback pins in `rollback-<seq>.toml` (empty under
+`--transient`); `unpin_files` are the pins files of earlier rollbacks it
+undoes, removed once it commits.
+
 ### `pkg upgrade --to <FILE>`
 
 The same two documents, with fields added and none changed, so a consumer of
@@ -653,6 +682,48 @@ A refusal (an entry no configured repo serves, a package outside the file the
 plan would change or break, a file that is neither a pins file nor an
 `image.json`) is the error envelope, exit 1, and nothing is applied. A plan
 with nothing to do is a plan document with empty lists, exit 0.
+
+## `pkg history [--package NAME] [-n N]`
+
+```
+{
+  "ok": true,
+  "kind": "history",
+  "records": [ <record>, ... ],
+  "breaks": [ <u64>, ... ],
+  "drift_since": <u64> | null
+}
+```
+
+`records` are newest first, each the history record as pkg-state stores it
+(`docs/design/history.md`, "Contents"): `seq`, `time`, `kind`, `command`,
+`user`, `sudo_user`, `state_before`, `state_after`, `change` (each
+`action` `install` | `remove` | `replace`, `name`, `subpkg`, `from` / `to`
+with `version`, `release`, `arch`, `sha256`, `variant`), `roots`, and for
+a rollback `rollback_to`, `pins_file`, `pinned`. Absent optional fields are
+omitted. `breaks` are records whose `state_before` does not follow the
+previous record; `drift_since` names the newest record when the live
+installed set is not what it left.
+
+`pkg history info N`: `{"ok": true, "kind": "history-record", "record":
+<record>, "snapshot_retained": <bool>, "break_before": <bool>}`.
+
+`pkg history export N`: `{"ok": true, "kind": "history-export", "seq": N,
+"path": "<file>", "subpkgs": <usize>}`.
+
+## `pkg pin [NAME]...` / `pkg unpin NAME... | --all`
+
+With names: `{"ok": true, "kind": "pinned" | "unpinned", "names": [...],
+"path": "<file or dir>"}`. `pkg pin` alone:
+
+```
+{
+  "ok": true,
+  "kind": "pins",
+  "pins": [ { "name": "...", "pinned": "<v>-<r>", "file": "<path>",
+              "origin": "..." | null, "chain": "<comparison>" } ]
+}
+```
 
 ## `pkg stage-update [NAMES]... [--dry-run] [--provisional] [--verify]`
 

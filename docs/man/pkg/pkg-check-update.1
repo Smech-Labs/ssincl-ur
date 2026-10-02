@@ -46,6 +46,13 @@ No repository in the chain pins the name at all. Reported, never dropped and
 never guessed at: a package that merely moved out of the chain must not look
 the same as one that is current.
 .TP
+.B held by pin
+A local pin
+.RB ( pkg-pins.d (5))
+holds the name at a build the chain has moved past. Listed with both builds
+and the pins file, and not counted as available: applying it takes
+releasing the pin, not an upgrade.
+.TP
 .B current
 The installed N-V-R equals the pin. Not printed.
 .SH THE DEFAULT TIER IS ADVISORY
@@ -137,6 +144,10 @@ no updates available
   "held": [
     { "name": "oldpkg", "installed": "1.2\-3",
       "available": null, "repo": null }
+  ],
+  "held_by_pin": [
+    { "name": "curl", "pinned": "8.16.0\-1", "chain": "8.17.0\-1",
+      "repo": "Base", "file": "/etc/pkg/pins.d/local.toml" }
   ]
 }
 .EE
@@ -150,6 +161,12 @@ or
 is null on the exact tier, and
 .B available
 is null for a held row.
+.B held_by_pin
+lists pinned names the chain has moved past;
+.B chain
+and
+.B repo
+are null when no repository pins the name any more.
 .SH EXAMPLES
 .SS Is there anything to do
 .PP

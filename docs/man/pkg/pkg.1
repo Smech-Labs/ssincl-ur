@@ -219,6 +219,12 @@ This is the normal way to configure repositories. A missing directory simply
 means no configured repositories. See
 .BR pkg-repos.d (5).
 .TP
+.BI \-\-pins\-dir " DIR"
+Directory of local pins. Default
+.IR /etc/pkg/pins.d .
+A missing directory means no local pins. See
+.BR pkg-pins.d (5).
+.TP
 .BI \-\-repo\-url " URL"
 Base URL of a remote repository. Repeatable. Combined with
 .BR \-\-tuf\-root ,
@@ -285,7 +291,20 @@ Restore an installed package's drifted files from its payload.
 .TP
 .BR pkg-triggers (1)
 Run or list the system trigger ruleset (cache and preset regeneration).
+.TP
+.BR pkg-rollback (1)
+Undo the newest transaction, or return to the state after an earlier one,
+and pin what moved.
+.TP
+.BR pkg-pin (1)
+Hold packages at their installed build, list local pins, or release them
+.RB ( "pkg unpin" ).
 .SS Inspecting
+.TP
+.BR pkg-history (1)
+The transactions this machine committed, numbered as
+.I /var/log/pkg.log
+numbers them; one in detail, or exported as a pins file.
 .TP
 .BR pkg-search (1)
 Search the chain by name, capability, or shipped file.
@@ -422,6 +441,10 @@ See
 Repository drop-ins, one file per repository. See
 .BR pkg-repos.d (5).
 .TP
+.I /etc/pkg/pins.d/*.toml
+Local pins, above every repository. See
+.BR pkg-pins.d (5).
+.TP
 .I /etc/pkg/*.root.json
 TUF trust anchors, one per remote repository, named after the repository in
 lowercase. Written by
@@ -433,9 +456,16 @@ Client state root:
 .IR installed.staging/ ,
 .IR index/ ,
 .IR roots.toml ,
+.IR history/ ,
 .IR .lock .
 See
 .BR pkg-state (5).
+.TP
+.I /var/log/pkg.log
+One line per committed transaction, starting with its time and
+.RI # number .
+See
+.BR pkg-history (1).
 .TP
 .I /var/lib/pkg/repo/
 Default single local repository, used when nothing is configured.
@@ -700,10 +730,14 @@ pkg provenance rebuild openssl
 .BR pkg-verify-sig (1),
 .BR pkg-provenance (1),
 .BR pkg-triggers (1),
+.BR pkg-history (1),
+.BR pkg-rollback (1),
+.BR pkg-pin (1),
 .BR pkg-completion (1)
 .SS File formats
 .BR pkg.toml (5),
 .BR pkg-repos.d (5),
+.BR pkg-pins.d (5),
 .BR pkg-state (5)
 .SS Concepts
 .BR pkg-chain (7),
@@ -717,6 +751,7 @@ pkg provenance rebuild openssl
 .IR docs/design/package-sets.md ,
 .IR docs/design/naming.md ,
 .IR docs/design/install.md ,
+.IR docs/design/history.md ,
 .IR docs/design/triggers.md ,
 .IR docs/design/composition.md ,
 .IR docs/design/buildroot-attestation.md ,

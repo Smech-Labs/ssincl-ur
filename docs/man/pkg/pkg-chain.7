@@ -101,6 +101,16 @@ command, which is why
 .BR pkg-repo (1)
 checks the post-change chain before writing anything.
 .SH WHERE PINS COME FROM
+Above every repository sit the local pins in
+.IR /etc/pkg/pins.d ,
+written by
+.BR pkg-pin (1)
+and
+.BR pkg-rollback (1)
+or by hand. A name pinned there resolves to that build first, which is how
+a rollback survives the next upgrade; see
+.BR pkg-pins.d (5).
+.PP
 For each repository in the chain,
 .B pkg
 reads the current pointer from the first of these that exists:

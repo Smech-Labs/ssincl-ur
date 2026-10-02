@@ -156,6 +156,21 @@ accepted, and applying the policy at install time rather than after the fact.
 Today the table is read by
 .B "pkg license \-\-check"
 alone, which reports and changes nothing.
+.SH THE [history] TABLE
+How far back
+.BR pkg-rollback (1)
+can reach on this machine. Pruned after each transaction; the newest record
+and its snapshot are always kept.
+.TP
+.BI keep_records " = " N
+Transaction records kept. Default 1000, at least 1.
+.TP
+.BI keep_snapshots " = " N
+Snapshots of the installed set kept. Default 50, at least 1, at most
+.BR keep_records .
+A rollback to a transaction whose snapshot was pruned is derived from a
+later one, as long as every record in between is kept. A snapshot is about
+100 KB per 700 installed subpackages.
 .SH EXAMPLES
 .SS A workstation that wants manual pages and headers
 .PP
