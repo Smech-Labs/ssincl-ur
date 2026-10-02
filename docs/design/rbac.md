@@ -120,6 +120,7 @@ never subject to the ownership check.
 | `closure_flush`, stage mode, `revert_staged` | curator | promotion and its undo                   |
 | `target_abandon`, `target_revert_accept` | curator | give up on, or undo, a decided target        |
 | license scan resolve               | curator  | a compliance decision                              |
+| upstream watch disable / assign / track / regenerate (dispatch-web) | curator, scoped | the row's recipe registry; a row with no registry needs `["*"]` |
 | token mint / user management / read audit | admin | privileged administration                     |
 
 The dividing line is crisp: **curators decide; submitters write
@@ -186,6 +187,12 @@ promote), registry-gated operations have no registry to match
 against; treat such an instance as requiring an unrestricted (`["*"]`)
 token, or deny promotion-class operations outright. v0 may simply
 require `["*"]` there.
+
+**Upstream curation** (dispatch-web's `/local/upstreams/{name}/*`
+writes) is scoped by the registry the row's recipe lives in -- the
+`<registry>` of its `<root>/<registry>/recipes/<name>` directory. A row
+whose directory names no registry is treated as unknown and needs an
+unrestricted token.
 
 **Known limitation (per-closure scope).** Because a single instance
 can now promote into multiple registries (one per closure), the
