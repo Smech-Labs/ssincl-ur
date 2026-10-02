@@ -218,6 +218,9 @@ pub struct PackageContentsDiff {
     /// `libcrypt.so.2` where the baseline needed `libcrypt.so.1` shows as
     /// a `-`/`+` pair. Empty when no relation changed.
     pub deps: Vec<DepRow>,
+    /// Subpackages whose pkg-meta was too large to parse on either side, so
+    /// neither `rows` nor `deps` covers them.
+    pub not_compared: Vec<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -774,6 +777,12 @@ fn build_package_contents_diff(sides: &BuildSides) -> PackageContentsDiff {
     }
 
     let deps = build_dep_rows(new_metas, base_metas);
+    let not_compared: BTreeSet<String> = new_metas
+        .iter()
+        .chain(base_metas.iter())
+        .filter(|m| m.manifest.is_none())
+        .map(|m| m.subpkg.clone())
+        .collect();
 
     PackageContentsDiff {
         new_nvr: format!("{name}-{new_v}-{new_r}"),
@@ -782,6 +791,7 @@ fn build_package_contents_diff(sides: &BuildSides) -> PackageContentsDiff {
         subpkgs_removed,
         rows,
         deps,
+        not_compared: not_compared.into_iter().collect(),
     }
 }
 
@@ -1807,6 +1817,35 @@ mod tests {
 
         // Path NVR mismatch filters out, same gate the parsed path applies.
         assert!(collect_pkg_metas(stage, "kern", "7.0", 9).is_empty());
+    }
+
+    #[test]
+    fn package_contents_diff_names_the_subpackages_it_could_not_compare() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"kern\"\nversion=\"7.0\"\nrelease=2\n");
+        let canon = tmp.path().join("canon").join("recipes").join("kern");
+        write_recipe(&canon, "[recipe]\nname=\"kern\"\nversion=\"7.0\"\nrelease=1\n");
+        let stage = tmp.path().join("stage");
+        meta_deps(&stage, "kern", "bin", "7.0", 1, "[deps.requires]\n[deps.provides]\n[deps.conflicts]");
+        meta_deps(&stage, "kern", "source", "7.0", 1, "[deps.requires]\n[deps.provides]\n[deps.conflicts]");
+        meta_deps(
+            &stage,
+            "kern",
+            "bin",
+            "7.0",
+            2,
+            "[deps.requires.soname]\n\"libc.so.6\" = \"\"\n\n[deps.provides]\n[deps.conflicts]",
+        );
+        write_oversized_meta(&stage, "kern", "source", "7.0", 2);
+
+        let sides =
+            resolve_sides(Some(&stage), None, None, None, "kern", &cand, Some(&canon)).unwrap();
+        let d = build_package_contents_diff(&sides);
+        assert_eq!(d.not_compared, vec!["source".to_string()]);
+        assert!(d.deps.iter().any(|r| r.subpkg == "bin" && r.capability == "soname:libc.so.6"), "{:?}", d.deps);
+        let wire = serde_json::to_value(&d).unwrap();
+        assert_eq!(wire["not_compared"], serde_json::json!(["source"]));
     }
 
     #[test]

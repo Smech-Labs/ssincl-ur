@@ -8794,11 +8794,18 @@
       head.appendChild(h("span", { class: "note" }, "(unchanged)"));
     }
     wrap.appendChild(head);
+    // Too large to parse: absent from the rows and deps below, not unchanged.
+    const notCompared = c.not_compared || [];
+    if (notCompared.length) {
+      wrap.appendChild(h("p", { class: "note" },
+        `not compared (pkg-meta too large to parse): ${notCompared.map((s) => `[${s}]`).join(" ")}`));
+    }
     wrap.appendChild(renderDepsDelta(c.deps || []));
 
     const rows = c.rows || [];
     if (!rows.length) {
-      wrap.appendChild(h("p", { class: "note" }, "(no file changes)"));
+      wrap.appendChild(h("p", { class: "note" },
+        notCompared.length ? "(no file changes in the compared subpackages)" : "(no file changes)"));
       return wrap;
     }
     // One printf-style monospace line per row, whole line coloured by
