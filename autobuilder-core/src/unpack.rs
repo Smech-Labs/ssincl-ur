@@ -1,7 +1,8 @@
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::Error;
 
@@ -87,25 +88,29 @@ fn unpack_with_limit(archive: &Path, dest: &Path, limit: u64) -> Result<Option<S
         source,
     })?;
     let fmt = detect_format(archive)?;
+    if fmt == ArchiveFormat::Zip {
+        unpack_zip(archive, dest, limit)?;
+        return Ok(None);
+    }
     let file = fs::File::open(archive).map_err(|source| Error::Read {
         path: archive.to_path_buf(),
         source,
     })?;
-    let tar_bytes = match fmt {
-        ArchiveFormat::TarGzip => slurp(flate2::read::GzDecoder::new(file), archive, limit)?,
+    let mut out = CappedWriter::new(io::BufWriter::new(open_spool(dest)?), limit);
+    match fmt {
+        ArchiveFormat::TarGzip => spool(flate2::read::GzDecoder::new(file), &mut out, archive)?,
         ArchiveFormat::TarZstd => {
             let dec = zstd::Decoder::new(file).map_err(|source| Error::Read {
                 path: archive.to_path_buf(),
                 source,
             })?;
-            slurp(dec, archive, limit)?
+            spool(dec, &mut out, archive)?
         }
-        ArchiveFormat::TarBzip2 => slurp(bzip2::read::BzDecoder::new(file), archive, limit)?,
+        ArchiveFormat::TarBzip2 => spool(bzip2::read::BzDecoder::new(file), &mut out, archive)?,
         ArchiveFormat::TarXz => {
             let mut buffered = io::BufReader::new(file);
-            let mut out = CappedVec::new(limit);
             match lzma_rs::xz_decompress(&mut buffered, &mut out) {
-                Ok(()) => out.into_inner(),
+                Ok(()) => {}
                 Err(_) if out.exceeded() => {
                     return Err(Error::UnpackTooLarge { path: archive.to_path_buf(), limit });
                 }
@@ -117,89 +122,124 @@ fn unpack_with_limit(archive: &Path, dest: &Path, limit: u64) -> Result<Option<S
                 }
             }
         }
-        ArchiveFormat::Zip => {
-            unpack_zip(archive, dest, limit)?;
-            return Ok(None);
-        }
-    };
-    unpack_tar(&tar_bytes, archive, dest)
+        ArchiveFormat::Zip => unreachable!(),
+    }
+    let spooled = out.into_inner().into_inner().map_err(|e| Error::Read {
+        path: dest.to_path_buf(),
+        source: e.into_error(),
+    })?;
+    unpack_tar(&spooled, archive, dest)
+}
+
+static SPOOL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+// Unlinked at once: the decompressed tar lives on dest's (disk) filesystem, not in RAM or /tmp, and nothing is left behind.
+fn open_spool(dest: &Path) -> Result<fs::File, Error> {
+    let seq = SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dest.join(format!(".unpack-spool-{}-{seq}", std::process::id()));
+    let io_err = |source| Error::Read { path: path.clone(), source };
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(io_err)?;
+    fs::remove_file(&path).map_err(io_err)?;
+    Ok(file)
 }
 
 /// A high compression ratio is the signature of a decompression bomb:
 /// real source tarballs rarely exceed ~10x, so a 100x ceiling passes
-/// every legitimate upstream while bounding the resident decompressed
-/// size. The floor keeps small archives (which can legitimately expand a
-/// lot relative to a tiny compressed size) from being clipped. Both are
-/// tunable policy.
+/// every legitimate upstream. The floor keeps small archives from being
+/// clipped; the absolute ceiling bounds the on-disk spool for a huge one.
 const MAX_DECOMPRESS_RATIO: u64 = 100;
 const MIN_DECOMPRESS_CEILING: u64 = 256 * 1024 * 1024;
+const MAX_DECOMPRESS_CEILING: u64 = 32 * 1024 * 1024 * 1024;
 
-/// Cap on the resident decompressed tar, scaled to the compressed input
-/// so it self-adjusts to package size: `max(floor, ratio * compressed)`.
+/// `min(max(floor, ratio * compressed), ceiling)`.
 fn decompress_limit(archive: &Path) -> Result<u64, Error> {
     let compressed = fs::metadata(archive)
         .map_err(|source| Error::Read { path: archive.to_path_buf(), source })?
         .len();
-    Ok(compressed
-        .saturating_mul(MAX_DECOMPRESS_RATIO)
-        .max(MIN_DECOMPRESS_CEILING))
+    Ok(limit_for(compressed))
 }
 
-/// A `Write` sink that buffers into a `Vec` but refuses to grow past
-/// `limit`, so a streaming decoder cannot balloon memory before the
-/// whole archive is resident. The over-limit write returns an io error;
-/// callers check [`exceeded`] to distinguish the cap from a real
-/// decode/IO error.
-struct CappedVec {
-    buf: Vec<u8>,
+fn limit_for(compressed: u64) -> u64 {
+    compressed
+        .saturating_mul(MAX_DECOMPRESS_RATIO)
+        .clamp(MIN_DECOMPRESS_CEILING, MAX_DECOMPRESS_CEILING)
+}
+
+/// A `Write` adapter that refuses to pass more than `limit` bytes to
+/// `inner`. The over-limit write returns an io error; callers check
+/// [`exceeded`] to distinguish the cap from a real decode/IO error.
+struct CappedWriter<W> {
+    inner: W,
+    written: u64,
     limit: u64,
     exceeded: bool,
 }
 
-impl CappedVec {
-    fn new(limit: u64) -> Self {
-        CappedVec { buf: Vec::new(), limit, exceeded: false }
+impl<W: Write> CappedWriter<W> {
+    fn new(inner: W, limit: u64) -> Self {
+        CappedWriter { inner, written: 0, limit, exceeded: false }
     }
     fn exceeded(&self) -> bool {
         self.exceeded
     }
-    fn into_inner(self) -> Vec<u8> {
-        self.buf
+    fn into_inner(self) -> W {
+        self.inner
     }
 }
 
-impl Write for CappedVec {
+impl<W: Write> Write for CappedWriter<W> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.buf.len() as u64 + data.len() as u64 > self.limit {
+        if self.written + data.len() as u64 > self.limit {
             self.exceeded = true;
             return Err(io::Error::other("decompressed size cap exceeded"));
         }
-        self.buf.extend_from_slice(data);
-        Ok(data.len())
+        let n = self.inner.write(data)?;
+        self.written += n as u64;
+        Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        self.inner.flush()
     }
 }
 
-fn slurp<R: Read>(mut reader: R, archive: &Path, limit: u64) -> Result<Vec<u8>, Error> {
-    let mut out = CappedVec::new(limit);
-    match io::copy(&mut reader, &mut out) {
-        Ok(_) => Ok(out.into_inner()),
+fn spool<R: Read, W: Write>(
+    mut reader: R,
+    out: &mut CappedWriter<W>,
+    archive: &Path,
+) -> Result<(), Error> {
+    match io::copy(&mut reader, out) {
+        Ok(_) => Ok(()),
         Err(_) if out.exceeded() => {
-            Err(Error::UnpackTooLarge { path: archive.to_path_buf(), limit })
+            Err(Error::UnpackTooLarge { path: archive.to_path_buf(), limit: out.limit })
         }
         Err(source) => Err(Error::Read { path: archive.to_path_buf(), source }),
     }
 }
 
+fn rewound<'a>(
+    spooled: &'a fs::File,
+    archive: &Path,
+) -> Result<tar::Archive<io::BufReader<&'a fs::File>>, Error> {
+    let mut f = spooled;
+    f.seek(SeekFrom::Start(0)).map_err(|source| Error::Read {
+        path: archive.to_path_buf(),
+        source,
+    })?;
+    Ok(tar::Archive::new(io::BufReader::new(spooled)))
+}
+
 fn unpack_tar(
-    bytes: &[u8],
+    spooled: &fs::File,
     archive: &Path,
     dest: &Path,
 ) -> Result<Option<String>, Error> {
-    let (strip, prefix) = detect_strip_components(bytes, archive)?;
-    let mut ar = tar::Archive::new(io::Cursor::new(bytes));
+    let (strip, prefix) = detect_strip_components(spooled, archive)?;
+    let mut ar = rewound(spooled, archive)?;
     // Hard links carry an archive-root-relative target; they must be
     // stripped and rebased onto `dest` exactly like the entry path,
     // and they may reference a member that extracts later in the
@@ -349,13 +389,13 @@ fn rebase_link_target<R: Read>(
 /// tarball whose only entry IS the top component (e.g. a single
 /// file `foo`) is left alone -- stripping would extract nothing.
 fn detect_strip_components(
-    bytes: &[u8],
+    spooled: &fs::File,
     archive: &Path,
 ) -> Result<(usize, Option<String>), Error> {
-    let mut ar = tar::Archive::new(io::Cursor::new(bytes));
+    let mut ar = rewound(spooled, archive)?;
     let mut top: Option<OsString> = None;
     let mut has_nested = false;
-    for entry in ar.entries().map_err(|source| Error::Read {
+    for entry in ar.entries_with_seek().map_err(|source| Error::Read {
         path: archive.to_path_buf(),
         source,
     })? {
@@ -693,10 +733,19 @@ mod tests {
 
     // -- decompressed-size cap (compression-bomb guard) --
 
+    fn capped(limit: u64) -> CappedWriter<Vec<u8>> {
+        CappedWriter::new(Vec::new(), limit)
+    }
+
+    fn spool_to_vec<R: Read>(r: R, archive: &Path, limit: u64) -> Result<Vec<u8>, Error> {
+        let mut out = capped(limit);
+        spool(r, &mut out, archive)?;
+        Ok(out.into_inner())
+    }
+
     #[test]
-    fn capped_vec_refuses_to_grow_past_limit() {
-        use std::io::Write;
-        let mut c = CappedVec::new(4);
+    fn capped_writer_refuses_to_grow_past_limit() {
+        let mut c = capped(4);
         assert!(!c.exceeded(), "a fresh sink has not exceeded");
         assert_eq!(c.write(b"abc").unwrap(), 3);
         assert!(!c.exceeded(), "under the limit is not exceeded");
@@ -706,56 +755,98 @@ mod tests {
     }
 
     #[test]
-    fn capped_vec_accepts_exactly_the_limit() {
-        use std::io::Write;
-        // len + data == limit is within bounds: the cap is a strict `>`.
-        let mut c = CappedVec::new(4);
+    fn capped_writer_accepts_exactly_the_limit() {
+        let mut c = capped(4);
         assert_eq!(c.write(b"abcd").unwrap(), 4);
         assert!(!c.exceeded());
         assert_eq!(c.into_inner(), b"abcd");
     }
 
     #[test]
-    fn slurp_reports_a_plain_io_error_as_read_not_too_large() {
-        // A read error that is NOT the cap must surface as Error::Read --
-        // the UnpackTooLarge arm is gated on out.exceeded(), not on any
-        // copy failure.
+    fn spool_reports_a_plain_io_error_as_read_not_too_large() {
         struct Failing;
         impl Read for Failing {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
                 Err(io::Error::new(io::ErrorKind::BrokenPipe, "boom"))
             }
         }
-        let err = slurp(Failing, Path::new("/x.tar.gz"), 1024).unwrap_err();
+        let err = spool_to_vec(Failing, Path::new("/x.tar.gz"), 1024).unwrap_err();
         assert!(matches!(err, Error::Read { .. }), "{err:?}");
     }
 
     #[test]
-    fn slurp_rejects_a_reader_larger_than_the_limit() {
+    fn spool_rejects_a_reader_larger_than_the_limit() {
         let big = vec![0u8; 1000];
-        let err = slurp(&big[..], Path::new("/x.tar.gz"), 100).unwrap_err();
+        let err = spool_to_vec(&big[..], Path::new("/x.tar.gz"), 100).unwrap_err();
         assert!(matches!(err, Error::UnpackTooLarge { limit: 100, .. }), "{err:?}");
     }
 
     #[test]
-    fn slurp_passes_a_reader_within_the_limit() {
+    fn spool_passes_a_reader_within_the_limit() {
         let data = b"hello world";
-        let out = slurp(&data[..], Path::new("/x"), 1024).unwrap();
+        let out = spool_to_vec(&data[..], Path::new("/x"), 1024).unwrap();
         assert_eq!(out, data);
     }
 
     #[test]
     fn unpack_rejects_a_gzip_bomb_via_the_cap() {
-        // A tiny gzip that expands past a forced-low cap. We can't shrink
-        // the production floor, so drive the cap through slurp directly on
-        // the gzip decoder -- the same path unpack() takes.
         let tmp = tempdir().unwrap();
         let archive = tmp.path().join("bomb.tar.gz");
         let inflated = vec![0u8; 64 * 1024];
         write(&archive, &gzip(&inflated));
         let file = std::fs::File::open(&archive).unwrap();
-        let err = slurp(flate2::read::GzDecoder::new(file), &archive, 1024).unwrap_err();
+        let err = spool_to_vec(flate2::read::GzDecoder::new(file), &archive, 1024).unwrap_err();
         assert!(matches!(err, Error::UnpackTooLarge { limit: 1024, .. }), "{err:?}");
+    }
+
+    fn dir_names(p: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(p)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_spool_is_never_left_behind() {
+        let tarball = build_tar(&[("top/a", b"A"), ("top/sub/b", b"BB")]);
+        for (name, bytes) in [("t.tar.gz", gzip(&tarball)), ("t.tar.xz", xz(&tarball))] {
+            let tmp = tempdir().unwrap();
+            let archive = tmp.path().join(name);
+            write(&archive, &bytes);
+            let dest = tmp.path().join("work");
+            assert_eq!(unpack(&archive, &dest).unwrap().as_deref(), Some("top"));
+            assert_eq!(dir_names(&dest), ["a", "sub"], "{name}");
+            assert_eq!(dir_names(tmp.path()), [name, "work"], "{name}");
+            let bomb = tmp.path().join("bomb");
+            assert!(matches!(
+                unpack_with_limit(&archive, &bomb, 16),
+                Err(Error::UnpackTooLarge { limit: 16, .. })
+            ));
+            assert!(dir_names(&bomb).is_empty(), "{name}: {:?}", dir_names(&bomb));
+        }
+    }
+
+    #[test]
+    fn open_spool_is_unlinked_and_names_never_collide() {
+        let tmp = tempdir().unwrap();
+        let mut a = open_spool(tmp.path()).unwrap();
+        let mut b = open_spool(tmp.path()).unwrap();
+        a.write_all(b"one").unwrap();
+        b.write_all(b"two").unwrap();
+        assert!(dir_names(tmp.path()).is_empty());
+        let mut s = String::new();
+        a.seek(SeekFrom::Start(0)).unwrap();
+        a.read_to_string(&mut s).unwrap();
+        assert_eq!(s, "one");
+    }
+
+    #[test]
+    fn open_spool_in_a_missing_dir_is_a_read_error() {
+        let tmp = tempdir().unwrap();
+        let err = open_spool(&tmp.path().join("nope")).unwrap_err();
+        assert!(matches!(err, Error::Read { .. }), "{err:?}");
     }
 
     fn xz(bytes: &[u8]) -> Vec<u8> {
@@ -828,6 +919,22 @@ mod tests {
         let big_size = (MIN_DECOMPRESS_CEILING / MAX_DECOMPRESS_RATIO) + 1024;
         write(&big, &vec![0u8; big_size as usize]);
         assert_eq!(decompress_limit(&big).unwrap(), big_size * MAX_DECOMPRESS_RATIO);
+    }
+
+    #[test]
+    fn decompress_limit_clamps_to_the_absolute_ceiling() {
+        assert_eq!(MAX_DECOMPRESS_CEILING, 34_359_738_368);
+        let at = MAX_DECOMPRESS_CEILING / MAX_DECOMPRESS_RATIO;
+        assert_eq!(limit_for(at), at * MAX_DECOMPRESS_RATIO);
+        assert!(at * MAX_DECOMPRESS_RATIO < MAX_DECOMPRESS_CEILING);
+        assert_eq!(limit_for(at + 1), MAX_DECOMPRESS_CEILING);
+        assert_eq!(limit_for(u64::MAX), MAX_DECOMPRESS_CEILING);
+        assert_eq!(limit_for(0), MIN_DECOMPRESS_CEILING);
+
+        let tmp = tempdir().unwrap();
+        let sparse = tmp.path().join("sparse");
+        fs::File::create(&sparse).unwrap().set_len(1 << 30).unwrap();
+        assert_eq!(decompress_limit(&sparse).unwrap(), MAX_DECOMPRESS_CEILING);
     }
 
     // -- tar.zst round-trip --
