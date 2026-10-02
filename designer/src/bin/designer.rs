@@ -2705,7 +2705,7 @@ fn run<I: Iterator<Item = String>>(args: I) -> ExitCode {
     struct PidfileGuard(std::path::PathBuf);
     impl Drop for PidfileGuard {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            designer::wake::release_pidfile(&self.0);
         }
     }
     let _guard = PidfileGuard(dirs.pid_path.clone());

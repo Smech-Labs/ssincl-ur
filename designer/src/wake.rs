@@ -15,13 +15,20 @@
 //!    anything else so a wake signal becomes a no-op rather than
 //!    terminating the process (SIGUSR1's default disposition).
 //! 2. After installing the handler, `designer run` writes its PID
-//!    to `<data-dir>/designer.pid` via [`write_pidfile`] and
-//!    removes the file on clean exit.
+//!    to `<data-dir>/designer.pid` via [`write_pidfile`], holds an
+//!    exclusive flock on it for its lifetime, and removes it on clean
+//!    exit via [`release_pidfile`].
 //! 3. designer-mcp's decide-class handlers call [`wake_designer`]
-//!    after the journal write succeeds.
+//!    after the journal write succeeds. An unlocked pidfile is stale
+//!    and is never signalled.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use crate::error::Error;
 
@@ -132,15 +139,57 @@ pub fn test_flag_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// Atomically write the current process's PID to `path` (tmp +
-/// rename). Returns the path so callers can pass it to a
-/// drop-guard for cleanup.
+fn held_pidfiles() -> std::sync::MutexGuard<'static, HashMap<PathBuf, File>> {
+    static HELD: OnceLock<Mutex<HashMap<PathBuf, File>>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+#[allow(unsafe_code)]
+fn try_flock(file: &File, op: libc::c_int) -> std::io::Result<bool> {
+    // SAFETY: flock(2) on a descriptor this File owns; no memory is shared.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), op | libc::LOCK_NB) };
+    if rc == 0 {
+        return Ok(true);
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        Ok(false)
+    } else {
+        Err(err)
+    }
+}
+
+/// Write the current PID to `path` and hold an exclusive flock on it
+/// until [`release_pidfile`] or process exit. Fails without touching
+/// the file when another live process holds the lock.
 pub fn write_pidfile(path: &Path) -> Result<(), Error> {
-    let pid = std::process::id();
-    let tmp = path.with_extension("pid.tmp");
-    std::fs::write(&tmp, format!("{pid}\n"))?;
-    std::fs::rename(&tmp, path)?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    if !try_flock(&file, libc::LOCK_EX)? {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            format!("{} is locked by a running designer", path.display()),
+        )));
+    }
+    file.set_len(0)?;
+    file.write_all(format!("{}\n", std::process::id()).as_bytes())?;
+    held_pidfiles().insert(path.to_path_buf(), file);
     Ok(())
+}
+
+/// Remove `path` and drop its lock, only if this process holds it;
+/// a pidfile owned by another designer is left alone.
+pub fn release_pidfile(path: &Path) {
+    if let Some(file) = held_pidfiles().remove(path) {
+        let _ = std::fs::remove_file(path);
+        drop(file);
+    }
 }
 
 /// Read a PID from `path`. Returns `None` if the file is missing,
@@ -153,11 +202,18 @@ fn read_pidfile(path: &Path) -> Option<i32> {
     s.trim().parse::<i32>().ok().filter(|&p| p > 1)
 }
 
-/// Best-effort: read `<data-dir>/designer.pid`, send SIGUSR1 to
-/// that PID. Returns `true` if the kill(2) call succeeded; `false`
-/// for every failure mode (missing pidfile, stale PID, EPERM, etc.).
+/// Best-effort: send SIGUSR1 to the PID in `<data-dir>/designer.pid`,
+/// but only while a designer holds its flock. Returns `true` if the
+/// kill(2) call succeeded; `false` for every failure mode (missing or
+/// unlocked pidfile, bad PID, EPERM, etc.).
 #[allow(unsafe_code)]
 pub fn wake_designer(pid_path: &Path) -> bool {
+    let Ok(file) = File::open(pid_path) else {
+        return false;
+    };
+    if try_flock(&file, libc::LOCK_SH).unwrap_or(true) {
+        return false;
+    }
     let Some(pid) = read_pidfile(pid_path) else {
         return false;
     };
@@ -199,11 +255,43 @@ mod tests {
     fn read_pidfile_rejects_pids_kill_would_broadcast() {
         let tmp = tempdir().unwrap();
         let p = tmp.path().join("designer.pid");
+        std::fs::write(&p, "").unwrap();
+        let holder = File::open(&p).unwrap();
+        assert!(try_flock(&holder, libc::LOCK_EX).unwrap());
         for bad in ["0", "-1", "1", "-42", "", "12abc", "99999999999"] {
             std::fs::write(&p, format!("{bad}\n")).unwrap();
             assert!(read_pidfile(&p).is_none(), "{bad:?} must not parse as a pid");
             assert!(!wake_designer(&p), "{bad:?} must not be signalled");
         }
+    }
+
+    #[test]
+    fn stale_unlocked_pidfile_is_not_signalled() {
+        let _lock = test_flag_lock();
+        install_sigusr1_handler().unwrap();
+        let tmp = tempdir().unwrap();
+        let p = tmp.path().join("designer.pid");
+        std::fs::write(&p, format!("{}\n", std::process::id())).unwrap();
+        assert_eq!(read_pidfile(&p), Some(std::process::id() as i32));
+        assert!(!wake_designer(&p));
+    }
+
+    #[test]
+    fn second_writer_is_refused_and_leaves_the_holder_pidfile() {
+        let tmp = tempdir().unwrap();
+        let p = tmp.path().join("designer.pid");
+        std::fs::write(&p, "4242\n").unwrap();
+        let holder = File::open(&p).unwrap();
+        assert!(try_flock(&holder, libc::LOCK_EX).unwrap());
+        assert!(write_pidfile(&p).is_err());
+        release_pidfile(&p);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "4242\n");
+        drop(holder);
+        write_pidfile(&p).unwrap();
+        assert_eq!(read_pidfile(&p), Some(std::process::id() as i32));
+        release_pidfile(&p);
+        assert!(!p.exists());
+        assert!(!wake_designer(&p));
     }
 
     #[test]
