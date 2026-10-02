@@ -52,20 +52,31 @@ Otherwise, the subpackage inherits the package-level target arch
 (today: the value of `[recipe].arch`, defaulted to `x86_64`).
 
 Detection runs on the merged staging tree the pipeline already
-materializes for `pkg-payload`. The cost is one open + 16-byte
-read per regular file in the subpackage; symlinks and directories
-are skipped.
+materializes for `pkg-payload`. The cost is one open + 64-byte
+read per regular file in the subpackage (plus one seek + 4-byte read
+for a PE file whose header lies past that window); symlinks and
+directories are skipped.
 
 ### Arch-specific magic bytes
 
-A file is arch-specific iff its first 16 bytes match one of:
+A file is arch-specific iff its leading bytes match one of:
 
 | Format | Pattern | Notes |
 |--|--|--|
 | ELF | `7F 45 4C 46` (`\x7FELF`) at offset 0 | All Linux native binaries, `.so`, `.ko`. Static archives `.a` contain ELF object members but the archive header itself is `!<arch>\n`; detection includes that variant to cover `.a` files. |
 | PE / PE32+ | `4D 5A` (`MZ`) at offset 0, plus `50 45 00 00` (`PE\0\0`) at the little-endian u32 offset stored at bytes `0x3C..0x40` | mono / wine-mono ship `.exe` and `.dll` whose machine field is arch-specific. The PE header check excludes bare DOS MZ headers (none ship in real Linux packages, but the check is cheap). |
-| a.out | First u16 (little-endian) is one of `0x0107` (OMAGIC), `0x0108` (NMAGIC), `0x010B` (ZMAGIC) | Legacy but still emitted by a handful of old toolchains. QMAGIC (`0x00CC`) is omitted -- the byte pattern is generic enough to false-positive. |
 | ar archive | `! < a r c h > \n` (`21 3C 61 72 63 68 3E 0A`) at offset 0 | Catches `.a` static archives without having to descend into ELF object members. |
+
+One predicate decides this set for both consumers: subpackage arch
+detection here, and the classifier's arch-object set that the `[elf]`
+routing rules match. A file that stamps a subpackage with the target
+arch is therefore also one the classifier keeps out of a noarch
+subpackage, and the reverse.
+
+a.out is not detected. No toolchain in the distribution emits it, and
+its magics are two-byte values (`07 01`, `08 01`, `0B 01`, `CC 00`)
+that a data file starts with by chance often enough to stamp a whole
+data package with the target arch.
 
 Out of scope: Mach-O and COFF objects without `ar` wrapping. Mach-O in
 a Linux staging tree is itself a packaging bug; if one shows up, the
@@ -98,7 +109,7 @@ flag a subpackage as arch-specific:
   Pure-MSIL-only subpackages are an explicit operator override
   (see below).
 
-The detection rule above only fires on the four magic patterns
+The detection rule above only fires on the three magic patterns
 listed; everything else (including the formats here) is treated as
 arch-neutral content.
 
