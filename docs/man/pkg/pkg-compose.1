@@ -333,14 +333,29 @@ for one row per subpackage; see
 .BR pkg (1).
 .SH JSON
 .PP
+The plan, printed before anything is fetched:
+.PP
 .EX
 {
   "ok": true,
   "kind": "compose\-plan",
   "output": "/srv/roots/console",
-  "install": [ { "name":..., "subpkg":..., "version":... } ]
+  "install": [ { "name":..., "subpkg":..., "version":...,
+                 "release":..., "digest":... } ]
 }
 .EE
+.PP
+.B \-\-dry\-run
+stops there. Otherwise, once the artifact and its sidecars are written, a
+second document follows with the same shape and
+.B kind
+.BR compose\-result :
+the closure the artifact was composed from, so a caller records what was
+installed without resolving the descriptor again.
+.I output
+is the artifact, or the device under
+.BR \-\-target .
+A failed compose emits the error envelope instead, and no result.
 .SH EXAMPLES
 .SS From a descriptor
 .PP

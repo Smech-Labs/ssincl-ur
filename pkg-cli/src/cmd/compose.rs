@@ -157,6 +157,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
     }
     let store = closure_store(ctx, &prep)?;
     let Prepared { trusted, closure, repo_idx, sbom } = prep;
+    let installed = closure.install.clone();
     let composer = compose_fhs::FhsComposer::open_at(&state_root, &args.output, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
     let p = verbose::phase("materialize");
@@ -174,6 +175,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
         println!("  pkg-state: {}", state_root.display());
     }
     crate::cmd::sbom::emit_sidecars(ctx, &args.reports, "fhs", &out.artifact, &sbom)?;
+    print_result(ctx, &installed, &args.output);
     Ok(())
 }
 
@@ -187,7 +189,7 @@ fn pins(
     reports: &ArtifactReports,
 ) -> Result<(), Error> {
     use crate::common::offline_pins::{composed_epoch, sanitize, PinsFile};
-    let Some(Prepared { trusted, sbom, .. }) = prepare(ctx, inputs, &output)? else {
+    let Some(Prepared { trusted, sbom, closure, .. }) = prepare(ctx, inputs, &output)? else {
         return Ok(());
     };
     // Nothing is extracted, so this is the only place a signature is checked.
@@ -211,6 +213,7 @@ fn pins(
         println!("composed pins: {} ({} subpkg(s))", output.display(), pins.installed.len());
     }
     crate::cmd::sbom::emit_sidecars(ctx, reports, "pins", &output, &sbom)?;
+    print_result(ctx, &closure.install, &output);
     Ok(())
 }
 
@@ -221,6 +224,7 @@ pub fn slice(ctx: &Ctx, mut args: ComposeSliceArgs) -> Result<(), Error> {
     };
     let store = closure_store(ctx, &prep)?;
     let Prepared { trusted, closure, repo_idx, sbom } = prep;
+    let installed = closure.install.clone();
     let composer = compose_slice::open(
         &args.output,
         compose_slice::SliceMode::Base,
@@ -242,6 +246,7 @@ pub fn slice(ctx: &Ctx, mut args: ComposeSliceArgs) -> Result<(), Error> {
         println!("composed slice: {}", args.output.display());
     }
     crate::cmd::sbom::emit_sidecars(ctx, &args.reports, "slice", &args.output, &sbom)?;
+    print_result(ctx, &installed, &args.output);
     Ok(())
 }
 
@@ -283,6 +288,7 @@ fn oci_shaped(
     };
     let store = closure_store(ctx, &prep)?;
     let Prepared { trusted, closure, repo_idx, sbom } = prep;
+    let installed = closure.install.clone();
     // The layout directory is the artifact, so the tree it is built from
     // cannot be the output path -- the same split the disk backend makes.
     let staging = args.output.with_extension("staging");
@@ -310,6 +316,7 @@ fn oci_shaped(
         println!("composed {what}: {}", args.output.display());
     }
     crate::cmd::sbom::emit_sidecars(ctx, &args.reports, kind, &args.output, &sbom)?;
+    print_result(ctx, &installed, &args.output);
     Ok(())
 }
 
@@ -404,6 +411,7 @@ pub fn image_with_format(
     std::fs::create_dir_all(&staging).map_err(|source| Error::Io { path: staging.clone(), source })?;
     let store = closure_store(ctx, &prep)?;
     let Prepared { trusted, closure, repo_idx, sbom } = prep;
+    let installed = closure.install.clone();
     let composer = compose_disk::open(spec, &staging, &repo_idx, &*store);
     let p = verbose::phase("materialize");
     let out = compose_core::compose(
@@ -432,6 +440,7 @@ pub fn image_with_format(
                 println!("  overridden: {r}");
             }
         }
+        print_result(ctx, &installed, &dev.path);
         return Ok(());
     }
     let output = args
@@ -468,6 +477,7 @@ pub fn image_with_format(
     // Beside the published image, not the raw intermediate: the intermediate
     // is scratch, and the pair that travels together is image + document.
     crate::cmd::sbom::emit_sidecars(ctx, &args.reports, "image", &output, &sbom)?;
+    print_result(ctx, &installed, &output);
     Ok(())
 }
 
@@ -675,26 +685,39 @@ fn guest_config(
     })
 }
 
+fn closure_document(kind: &str, install: &[pkg_resolve::Selected], output: &Path) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "kind": kind,
+        "output": output.display().to_string(),
+        // release and digest are here for the benefit of a caller
+        // fingerprinting the plan to decide whether anything moved.
+        // Without them a rebuild at the same version -- which is what a
+        // release bump produces, and the common case -- looks identical
+        // to no change at all. The digest is the payload sha256, so it
+        // moves on any rebuild whatsoever.
+        "install": install.iter().map(|s| serde_json::json!({
+            "name": s.id.name,
+            "subpkg": s.id.subpkg,
+            "version": s.version,
+            "release": s.release,
+            "digest": s.digest,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The closure the artifact at `output` was composed from, so a caller
+/// records what was installed rather than resolving a second time.
+fn print_result(ctx: &Ctx, installed: &[pkg_resolve::Selected], output: &Path) {
+    if ctx.json {
+        let v = closure_document("compose-result", installed, output);
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+    }
+}
+
 fn print_closure(c: &pkg_resolve::Closure, ctx: &Ctx, output: &Path) -> Result<(), Error> {
     if ctx.json {
-        let v = serde_json::json!({
-            "ok": true,
-            "kind": "compose-plan",
-            "output": output.display().to_string(),
-            // release and digest are here for the benefit of a caller
-            // fingerprinting the plan to decide whether anything moved.
-            // Without them a rebuild at the same version -- which is what a
-            // release bump produces, and the common case -- looks identical
-            // to no change at all. The digest is the payload sha256, so it
-            // moves on any rebuild whatsoever.
-            "install": c.install.iter().map(|s| serde_json::json!({
-                "name": s.id.name,
-                "subpkg": s.id.subpkg,
-                "version": s.version,
-                "release": s.release,
-                "digest": s.digest,
-            })).collect::<Vec<_>>(),
-        });
+        let v = closure_document("compose-plan", &c.install, output);
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
         return Ok(());
     }

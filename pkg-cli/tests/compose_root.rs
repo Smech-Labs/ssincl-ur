@@ -112,6 +112,66 @@ fn compose_root_dry_run_writes_nothing() {
     );
 }
 
+fn json_documents(stdout: &[u8]) -> Vec<serde_json::Value> {
+    serde_json::Deserializer::from_slice(stdout)
+        .into_iter::<serde_json::Value>()
+        .collect::<Result<_, _>>()
+        .expect("stdout is a sequence of JSON documents")
+}
+
+/// A real compose under --json reports the closure it installed, so a caller
+/// records that instead of resolving the descriptor a second time.
+#[test]
+fn compose_json_reports_the_installed_closure_after_the_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+
+    let content = b"hello\n";
+    let (mut manifest, payload) = build_payload(
+        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let trust_key = sign(&mut manifest);
+    write_manifest_canonical(&repo_root, &manifest);
+    write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload);
+
+    let run = |target: &std::path::Path, dry_run: bool| {
+        let mut cmd = Command::new(pkg_bin());
+        cmd.arg("--repos-dir")
+            .arg(support::empty_repos_dir())
+            .args(["--json", "--repo", repo_root.to_str().unwrap(), "compose", "root", "--output"])
+            .arg(target)
+            .args(["--closure", "hello", "--trust-key", &trust_key]);
+        if dry_run {
+            cmd.arg("--dry-run");
+        }
+        let out = cmd.output().expect("spawn pkg");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        json_documents(&out.stdout)
+    };
+
+    let plan_only = run(&tmp.path().join("dry"), true);
+    assert_eq!(plan_only.len(), 1, "{plan_only:?}");
+    assert_eq!(plan_only[0]["kind"], "compose-plan");
+
+    let target = tmp.path().join("rootfs");
+    let docs = run(&target, false);
+    assert_eq!(docs.len(), 2, "{docs:?}");
+    assert_eq!(docs[0]["kind"], "compose-plan");
+    let result = &docs[1];
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["kind"], "compose-result");
+    assert_eq!(result["output"], target.display().to_string());
+    assert_eq!(result["install"], docs[0]["install"]);
+    let entry = &result["install"][0];
+    assert_eq!(entry["name"], "hello");
+    assert_eq!(entry["version"], "1.0.0");
+    assert_eq!(entry["digest"], manifest.payload.sha256.as_str());
+    assert!(entry["subpkg"].is_string() && entry["release"].is_u64(), "{entry}");
+}
+
 #[test]
 fn a_second_oci_compose_does_not_inherit_the_first_closure() {
     let tmp = tempfile::tempdir().unwrap();

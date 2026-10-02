@@ -728,14 +728,19 @@ Plan output before composition runs (always emitted under `--json`):
   "ok": true,
   "kind": "compose-plan",
   "output": "<path>",
-  "install": [ {"name": ..., "subpkg": ..., "version": ...}, ... ]
+  "install": [ {"name": ..., "subpkg": ..., "version": ...,
+                "release": <u32>, "digest": "<payload sha256>"}, ... ]
 }
 ```
 
-`--dry-run` stops here. Without it the compose runs, and the plan document
-is the whole of stdout: success is exit 0 with the artifact (and any
-`--sbom` / `--licenses` sidecars beside it) written, failure is the error
-envelope.
+`--dry-run` stops here. Without it the compose runs; failure is the error
+envelope. Success is exit 0 with the artifact (and any `--sbom` /
+`--licenses` sidecars beside it) written, and a second document after the
+plan, the same shape with `"kind": "compose-result"`: the closure the
+artifact was composed from, so a caller records what was installed rather
+than resolving the descriptor a second time. `output` there is the artifact
+(the device under `--target`). As for an apply, stdout then holds two
+documents back-to-back.
 
 ## `pkg bundle create`
 
