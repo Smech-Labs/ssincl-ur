@@ -375,10 +375,10 @@ pub struct ConvergeConfig {
     /// not re-burn the box.
     #[serde(default = "default_converge_retry_base_secs")]
     pub retry_base_secs: u64,
-    /// Consecutive same-input failures after which a recipe is
-    /// suppressed permanently (no further auto-retry) until its inputs
-    /// change or an operator rebuilds. Low by default -- "self-healing"
-    /// must not decay into "silently retrying forever".
+    /// Automatic retries after the first attempt: a recipe gets 1 + N
+    /// same-input attempts, then is suppressed (no further auto-retry)
+    /// until its inputs change or an operator rebuilds. Low by default --
+    /// "self-healing" must not decay into "silently retrying forever".
     #[serde(default = "default_converge_max_auto_retries")]
     pub max_auto_retries: u32,
 }
@@ -468,10 +468,10 @@ pub struct ComposeConfig {
     /// Without this a composition that cannot compose has no brake at all.
     #[serde(default = "default_compose_retry_base_secs")]
     pub retry_base_secs: u64,
-    /// Consecutive failures against the same descriptor after which the
-    /// sweep stops retrying, until the descriptor changes or an operator
-    /// composes by hand. Low, because "self-healing" must not decay into
-    /// "retrying forever".
+    /// Automatic retries after the first attempt: a composition gets 1 + N
+    /// attempts against the same descriptor, then the sweep stops until the
+    /// descriptor changes or an operator composes by hand. Low, because
+    /// "self-healing" must not decay into "retrying forever".
     #[serde(default = "default_compose_max_auto_retries")]
     pub max_auto_retries: u32,
     /// Builds kept per composition before the sweep reaps the oldest.

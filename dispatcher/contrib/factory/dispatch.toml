@@ -76,7 +76,8 @@ sweep_interval_secs = 3600
 # max_in_flight = 4
 # arch = "x86_64"
 # A same-input failure retries after retry_base_secs, doubling with each
-# consecutive failure, and is suppressed for good after max_auto_retries:
+# consecutive failure; max_auto_retries counts retries after the first
+# attempt (1 + N attempts), then the recipe is suppressed for good:
 # self-healing must not decay into retrying forever.
 # retry_base_secs = 3600
 # max_auto_retries = 3
@@ -102,6 +103,7 @@ sweep_interval_secs = 3600
 # hold_off_secs = 3600
 # A failing composition backs off on its own clock, since hold_off_secs is
 # keyed on the last published build and a failure never produces one.
+# max_auto_retries counts retries after the first attempt (1 + N attempts).
 # retry_base_secs = 3600
 # max_auto_retries = 3
 # Builds kept per composition, not globally: artifacts differ by two orders

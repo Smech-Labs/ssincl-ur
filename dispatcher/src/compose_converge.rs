@@ -44,7 +44,7 @@ pub enum Verdict {
     /// window has not elapsed. Distinct from HeldOff: that spaces out
     /// successes, this spaces out failures.
     Backoff { seconds_remaining: u64, failures: u32 },
-    /// Consecutive failures against this descriptor hit
+    /// Consecutive failures against this descriptor exceeded
     /// `max_auto_retries`. The sweep stops on its own; editing the
     /// descriptor or composing by hand starts it again.
     Suppressed { failures: u32 },
@@ -214,7 +214,7 @@ pub fn assess(
     // the closure resolve below.
     let failures = consecutive_failures(store, &c.dir_name, &c.descriptor_sha256)?;
     if failures.count > 0 {
-        if failures.count >= cfg.max_auto_retries {
+        if failures.count > cfg.max_auto_retries {
             return Ok(Verdict::Suppressed { failures: failures.count });
         }
         if let Some(remaining) = failures.backoff_remaining(cfg, now_epoch) {
@@ -605,15 +605,34 @@ mod tests {
             ("d1", FAILED, "2020-01-01T00:00:00Z"),
             ("d1", FAILED, "2020-01-01T00:00:00Z"),
             ("d1", FAILED, "2020-01-01T00:00:00Z"),
+            ("d1", FAILED, "2020-01-01T00:00:00Z"),
         ]);
         // Long past any backoff window, and still not dispatched.
         let v = assess(&cfg, &comp("container-base", "d1"), &s, &StubResolver::ok("f1"), real_now())
             .unwrap();
         match v {
-            Verdict::Suppressed { failures } => assert_eq!(failures, 3),
+            Verdict::Suppressed { failures } => assert_eq!(failures, 4),
             other => panic!("{other:?}"),
         }
         assert!(!v.wants_dispatch());
+    }
+
+    /// `max_auto_retries` counts retries after the first attempt, the same
+    /// cutoff convergence applies: 3 allows four attempts in all.
+    #[test]
+    fn max_auto_retries_counts_retries_after_the_first_attempt() {
+        let cfg = ComposeConfig { max_auto_retries: 3, ..ComposeConfig::default() };
+        let s = store_with_attempts(&[
+            ("d1", FAILED, "2020-01-01T00:00:00Z"),
+            ("d1", FAILED, "2020-01-01T00:00:00Z"),
+            ("d1", FAILED, "2020-01-01T00:00:00Z"),
+        ]);
+        let v = assess(&cfg, &comp("container-base", "d1"), &s, &StubResolver::ok("f1"), real_now())
+            .unwrap();
+        assert!(
+            matches!(v, Verdict::Backoff { failures: 3, .. }),
+            "three failures leave the third retry, waiting on its backoff: {v:?}"
+        );
     }
 
     /// Editing the descriptor is the way out of a suppression: those
