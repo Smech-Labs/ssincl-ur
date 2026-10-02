@@ -77,18 +77,11 @@ pub struct Config {
     /// [`WorkerHarness`]: crate::worker::WorkerHarness
     #[serde(default)]
     pub worker_mode: WorkerMode,
-    /// Whether the worker invokes
-    /// [`autobuilder_core::pipeline::run`] for real (fetch +
-    /// unpack + patches + probes + build + classify + manifest
-    /// emit + signing, gated by the reproducibility check) or
-    /// falls through to the demo's `synthesize_artifact`.
-    ///
-    /// Default `true`: production. The escape hatch (`false`)
-    /// exists so operators and tests can exercise the worker
-    /// supervision, IPC, and publish plumbing without a real
-    /// fetch+build -- useful when validating queue, audit, and
-    /// stage-repo behaviour against a recipe whose sources are
-    /// unreachable or expensive.
+    /// Whether the worker runs [`autobuilder_core::pipeline::run`] (fetch,
+    /// build, repro gate, sign, publish). Default true. false makes every
+    /// build job fail with 'worker pipeline disabled (worker_run_pipeline =
+    /// false)' without building or publishing anything; compose jobs are
+    /// unaffected.
     #[serde(default = "default_worker_run_pipeline")]
     pub worker_run_pipeline: bool,
     /// One entry per recipe registry the daemon knows about.
