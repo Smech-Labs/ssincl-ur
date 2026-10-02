@@ -2250,16 +2250,7 @@ fn emit_manifests(
                         }
                         requires.entry(Capability::perlapi(v.clone())).or_default();
                     }
-                    // Perl module requires. Elided when this subpackage
-                    // ships the module itself -- a distribution's own
-                    // internal `use` of a sibling .pm is not an edge out of
-                    // the package. A `use` of a module in a DIFFERENT
-                    // subpackage is kept: that is a real edge, and the one
-                    // an XS distribution's split most often creates.
                     for m in &perlmod_requires {
-                        if perlmod_provides.contains(m) {
-                            continue;
-                        }
                         requires.entry(Capability::perl(m.clone())).or_default();
                     }
                     // Implicit bin/lib -> data edge: the non-code payload
