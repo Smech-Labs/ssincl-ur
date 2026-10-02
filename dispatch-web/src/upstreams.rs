@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dispatch_token::verify::PasetoVerifier;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 /// Axum state: the data-dir holding `state/upstream-watcher/upstreams.db`,
@@ -62,6 +62,18 @@ pub struct AssignBody {
 /// Curator opt-out: mark `name` disabled with a reason. `Ok(false)`
 /// when no such row (-> 404). Opens RW with a busy timeout so it does
 /// not collide with the watcher service's status writes (WAL).
+/// The registry `name`'s recipe lives in, for scoping a curation write.
+/// `None` when there is no such row or its recipe_dir names no registry.
+pub fn row_registry(db_path: &Path, name: &str) -> Result<Option<String>, String> {
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let dir: Option<String> = conn
+        .query_row("SELECT recipe_dir FROM upstreams WHERE name = ?1", params![name], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(dir.as_deref().and_then(registry_of))
+}
+
 pub fn disable_upstream(db_path: &Path, name: &str, reason: &str) -> Result<bool, String> {
     let conn = open_rw(db_path)?;
     let n = conn

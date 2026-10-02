@@ -734,7 +734,9 @@ async fn serve_upstream_events(
 /// Authenticate + authorize a Curator for an upstream curation write,
 /// returning the watch DB path. Fails closed: no verifier configured ->
 /// 503; bad/absent token -> 401/403.
-fn curate_guard(up: &LocalUpstreams, headers: &HeaderMap) -> Result<PathBuf, Box<Response>> {
+/// Curator, scoped to the registry of the row being written (rbac.md). A row
+/// whose registry cannot be told needs an unrestricted token.
+fn curate_guard(up: &LocalUpstreams, headers: &HeaderMap, name: &str) -> Result<PathBuf, Box<Response>> {
     let Some(verifier) = up.verifier.as_deref() else {
         return Err(Box::new(json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -760,19 +762,23 @@ fn curate_guard(up: &LocalUpstreams, headers: &HeaderMap) -> Result<PathBuf, Box
             return Err(Box::new(json_error(StatusCode::UNAUTHORIZED, "unauthorized", &e.to_string())));
         }
     };
-    match authorize(&claims, Role::Curator, None, None) {
-        AuthorizationDecision::Granted => {}
-        AuthorizationDecision::Denied { reason } => {
-            return Err(Box::new(json_error(StatusCode::FORBIDDEN, "forbidden", &reason)));
-        }
-    }
-    up.db_path().ok_or_else(|| {
+    let db_path = up.db_path().ok_or_else(|| {
         Box::new(json_error(
             StatusCode::NOT_FOUND,
             "no data-dir",
             "dispatch-web was launched without a data-dir",
         ))
-    })
+    })?;
+    let registry = crate::upstreams::row_registry(&db_path, name)
+        .map_err(|e| Box::new(json_error(StatusCode::UNPROCESSABLE_ENTITY, "upstream", &e)))?;
+    // Only "*" matches a name no registry can have.
+    let target = registry.as_deref().unwrap_or("(unknown registry)");
+    match authorize(&claims, Role::Curator, Some(target), None) {
+        AuthorizationDecision::Granted => Ok(db_path),
+        AuthorizationDecision::Denied { reason } => {
+            Err(Box::new(json_error(StatusCode::FORBIDDEN, "forbidden", &reason)))
+        }
+    }
 }
 
 async fn serve_upstream_disable(
@@ -781,7 +787,7 @@ async fn serve_upstream_disable(
     axum::extract::Path(name): axum::extract::Path<String>,
     axum::Json(body): axum::Json<DisableBody>,
 ) -> Response {
-    let db_path = match curate_guard(&up, &headers) {
+    let db_path = match curate_guard(&up, &headers, &name) {
         Ok(p) => p,
         Err(r) => return *r,
     };
@@ -798,7 +804,7 @@ async fn serve_upstream_assign(
     axum::extract::Path(name): axum::extract::Path<String>,
     axum::Json(body): axum::Json<AssignBody>,
 ) -> Response {
-    let db_path = match curate_guard(&up, &headers) {
+    let db_path = match curate_guard(&up, &headers, &name) {
         Ok(p) => p,
         Err(r) => return *r,
     };
@@ -815,7 +821,7 @@ async fn serve_upstream_track(
     axum::extract::Path(name): axum::extract::Path<String>,
     axum::Json(body): axum::Json<TrackBody>,
 ) -> Response {
-    let db_path = match curate_guard(&up, &headers) {
+    let db_path = match curate_guard(&up, &headers, &name) {
         Ok(p) => p,
         Err(r) => return *r,
     };
@@ -835,7 +841,7 @@ async fn serve_upstream_regenerate(
     headers: HeaderMap,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Response {
-    let db_path = match curate_guard(&up, &headers) {
+    let db_path = match curate_guard(&up, &headers, &name) {
         Ok(p) => p,
         Err(r) => return *r,
     };
@@ -2598,6 +2604,46 @@ mod tests {
         assert_eq!(state, "watched", "assign re-watches after disable");
         assert_eq!(track.as_deref(), Some("return true"));
         assert_eq!(regen, 1);
+    }
+
+    fn scoped(registries: &[&str]) -> HeaderMap {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let claims = autobuilder_api::TokenClaims {
+            sub: "tester".into(),
+            role: Role::Curator,
+            scope: autobuilder_api::Scope {
+                registries: registries.iter().map(|r| r.to_string()).collect(),
+                stage_repos: vec!["*".into()],
+            },
+            iat: now - 30,
+            exp: now + 600,
+            aud: autobuilder_api::TOKEN_AUDIENCE.into(),
+            name: None,
+            email: None,
+        };
+        auth_header(&format!("Bearer {}", dispatch_token::mint_with_claims(CURATE_SEED, &claims).unwrap()))
+    }
+
+    /// A Curator scoped to one registry curates only that registry's rows; a
+    /// row whose registry cannot be told needs an unrestricted token.
+    #[tokio::test]
+    async fn curation_honours_the_tokens_registry_scope() {
+        let d = tempfile::tempdir().unwrap();
+        let db = watch_db(d.path());
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute(
+                "INSERT INTO upstreams (name, state, backend, backend_param, recipe_dir, added_at) \
+                 VALUES ('acl', 'watched', 'github', 'x/acl', '/reg/common/recipes/acl', 'now')",
+                [],
+            )
+            .unwrap();
+        let up = curation(Some(d.path()), true);
+        assert_eq!(each_write(&up, &scoped(&["base"]), "acl").await, vec![StatusCode::FORBIDDEN; 4]);
+        assert_eq!(each_write(&up, &scoped(&["common"]), "acl").await, vec![StatusCode::NO_CONTENT; 4]);
+        // zlib's recipe_dir (/r/zlib) names no registry.
+        assert_eq!(each_write(&up, &scoped(&["common"]), "zlib").await, vec![StatusCode::FORBIDDEN; 4]);
+        assert_eq!(each_write(&up, &scoped(&["*"]), "zlib").await, vec![StatusCode::NO_CONTENT; 4]);
     }
 
     #[tokio::test]
