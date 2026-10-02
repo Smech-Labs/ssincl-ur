@@ -1109,7 +1109,7 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
 ///             and remove the corresponding pkg-meta files from
 ///             disk. Re-signs targets/snapshot/timestamp.
 fn stage_repo(args: &[String]) -> Result<(), Error> {
-    match args.get(2).map(String::as_str).unwrap_or("") {
+    match args.get(2).map(String::as_str).filter(|a| !a.starts_with('-')).unwrap_or("") {
         "retract" => stage_repo_retract(args),
         "" => Err(Error::ConfigInvalid {
             message: "stage-repo requires a subcommand (retract)".into(),
