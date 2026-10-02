@@ -23,6 +23,8 @@ use std::sync::Arc;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 
+use crate::topology::Topology;
+
 /// Read-side handle threaded into the server. `journal_path` is
 /// the absolute path to `<designer-dir>/journal.sqlite`. `None`
 /// when no `--designer-dir` was supplied and the conventional
@@ -34,6 +36,9 @@ pub struct LocalDesigner {
     /// to compute each closure's on-disk footprint for the closures
     /// list. `None` disables the pkgs/disk columns (they render blank).
     pub closures_root: Option<Arc<PathBuf>>,
+    /// The dispatcher's `topology.toml`, which the layout API rewrites on
+    /// every edit: the registry list and each registry's recipe tree.
+    pub topology_path: Option<Arc<PathBuf>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -309,10 +314,10 @@ pub struct TargetDetailView {
     pub decided_proposals: Vec<ProposalView>,
     /// `"new"` when no canonical recipe dir exists for this target's
     /// name, `"update"` when one does -- same classification designer's
-    /// `proposal_diff` uses, resolved from the `canonical_recipes_root`
-    /// in the designer `config.toml` next to the journal. `None` when
-    /// that config (or the key) is unreadable; the SPA then keeps the
-    /// review diff collapsed instead of guessing.
+    /// `proposal_diff` uses, resolved through the registry's `local_path`
+    /// in the dispatcher topology. `None` when the registry is unknown or
+    /// not listed; the SPA then keeps the review diff collapsed instead of
+    /// guessing.
     pub recipe_kind: Option<String>,
     /// Every `license_scans` row recorded for this target's recipe
     /// name, newest first. Usually one row; version bumps leave the
@@ -635,6 +640,7 @@ fn load_candidate_rows(conn: &Connection) -> rusqlite::Result<Vec<CandidateView>
 /// "<phase>: <e>" framing the top-level [`load_view`] uses.
 pub fn load_target_detail(
     journal_path: &Path,
+    topology_path: Option<&Path>,
     target_id: &str,
 ) -> Result<TargetDetailView, String> {
     if !journal_path.is_file() {
@@ -664,14 +670,15 @@ pub fn load_target_detail(
         .map_err(|e| format!("pending proposal: {e}"))?;
     let decided_proposals = load_decided_proposals_for_target(&conn, target_id)
         .map_err(|e| format!("decided proposals: {e}"))?;
-    let test_registry = baseline_registry(&conn, journal_path, &closure_id);
-    let recipe_kind = classify_recipe_kind(journal_path, &target.name, test_registry.as_deref());
+    let topology = crate::topology::read(topology_path);
+    let test_registry = baseline_registry(&conn, journal_path, &topology, &closure_id);
+    let recipe_kind = classify_recipe_kind(&topology, &target.name, test_registry.as_deref());
     let license_scans =
         load_license_scans_for_recipe(&conn, &target.name, target.recipe_path.as_deref())
             .map_err(|e| format!("license scans: {e}"))?;
     let source_diffs =
         resolve_source_diffs(
-            journal_path,
+            &topology,
             &target.name,
             target.recipe_path.as_deref(),
             test_registry.as_deref(),
@@ -679,7 +686,7 @@ pub fn load_target_detail(
     let candidate_check = load_candidate_build_metric(&conn, &closure_id, &target.name)
         .map_err(|e| format!("candidate check: {e}"))?;
     let canonical_test_nvr =
-        canonical_recipe_nvr(journal_path, &target.name, test_registry.as_deref());
+        canonical_recipe_nvr(&topology, &target.name, test_registry.as_deref());
     let test_verdict = load_test_verdict_for_target(&conn, &target.id)
         .map_err(|e| format!("test verdict: {e}"))?;
 
@@ -776,14 +783,14 @@ pub(crate) fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bo
 
 /// The canonical recipe's current `(version, release)` -- the baseline
 /// N-V-R for the test diff. Mirrors designer `proposal_diff::read_recipe_nvr`
-/// against `<canonical_recipes_root>/recipes/<name>/recipe.toml`. `None`
-/// for a new recipe (no canonical dir) or unresolvable config.
+/// against `<registry local_path>/recipes/<name>/recipe.toml`. `None`
+/// for a new recipe (no canonical dir) or an unresolvable registry.
 fn canonical_recipe_nvr(
-    journal_path: &Path,
+    topology: &Topology,
     target_name: &str,
     registry: Option<&str>,
 ) -> Option<CanonicalNvr> {
-    let recipe = canonical_recipes_root(journal_path, registry)?
+    let recipe = canonical_recipes_root(topology, registry)?
         .join("recipes")
         .join(target_name)
         .join("recipe.toml");
@@ -797,15 +804,18 @@ fn canonical_recipe_nvr(
 
 /// The registry (== repo, 1:1) a closure's promotions land in, for the
 /// dispatcher baseline query. The closure's explicit `registry` column
-/// wins; otherwise the instance default from the designer `config.toml`
-/// (`default_registry`, then `canonical_registry_name`, then the basename
-/// of `canonical_recipes_root`) -- mirroring designer's resolution order.
-/// `None` leaves the SPA's baseline query unfiltered.
-fn baseline_registry(conn: &Connection, journal_path: &Path, closure_id: &str) -> Option<String> {
+/// wins; otherwise the instance default, resolved the way designer
+/// resolves it. `None` leaves the SPA's baseline query unfiltered.
+fn baseline_registry(
+    conn: &Connection,
+    journal_path: &Path,
+    topology: &Topology,
+    closure_id: &str,
+) -> Option<String> {
     if let Ok(Some(r)) = closure_registry(conn, closure_id) {
         return Some(r);
     }
-    default_registry_name(journal_path)
+    default_registry_name(journal_path, topology)
 }
 
 fn closure_registry(conn: &Connection, closure_id: &str) -> rusqlite::Result<Option<String>> {
@@ -828,24 +838,20 @@ fn closure_registry(conn: &Connection, closure_id: &str) -> rusqlite::Result<Opt
     .map(Option::flatten)
 }
 
-fn default_registry_name(journal_path: &Path) -> Option<String> {
-    let config_path = journal_path.parent()?.join("config.toml");
-    let doc: toml::Value = std::fs::read_to_string(config_path).ok()?.parse().ok()?;
-    let from = |k: &str| {
-        doc.get(k)
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    from("default_registry")
-        .or_else(|| from("canonical_registry_name"))
-        .or_else(|| {
-            let root = doc.get("canonical_recipes_root")?.as_str()?;
-            Path::new(root)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(str::to_string)
-        })
+/// Designer's default: its `default_registry` while the topology still
+/// lists it, else the topology's only registry. Registries themselves are
+/// no longer designer config, so nothing else in its `config.toml` counts.
+fn default_registry_name(journal_path: &Path, topology: &Topology) -> Option<String> {
+    let preferred = journal_path
+        .parent()
+        .and_then(|d| std::fs::read_to_string(d.join("config.toml")).ok())
+        .and_then(|t| t.parse::<toml::Value>().ok())
+        .and_then(|doc| doc.get("default_registry")?.as_str().map(str::to_string))
+        .filter(|name| topology.registries.iter().any(|r| &r.name == name));
+    preferred.or_else(|| match topology.registries.as_slice() {
+        [only] => Some(only.name.clone()),
+        _ => None,
+    })
 }
 
 /// All scan verdicts recorded under this recipe name, newest first.
@@ -913,39 +919,23 @@ fn current_source_sha_set(recipe_path: &str) -> Option<String> {
     Some(shas.join(","))
 }
 
-/// The canonical recipe root for `registry` from the designer `config.toml`
-/// beside the journal. The legacy single-registry key answers only when no
-/// registry is named or no `[[registries]]` exist, so an unknown name never
-/// diffs against another stream's tree.
-fn canonical_recipes_root(journal_path: &Path, registry: Option<&str>) -> Option<PathBuf> {
-    let config_path = journal_path.parent()?.join("config.toml");
-    let text = std::fs::read_to_string(config_path).ok()?;
-    let doc: toml::Value = text.parse().ok()?;
-    if let Some(name) = registry
-        && let Some(entries) = doc.get("registries").and_then(|r| r.as_array())
-        && !entries.is_empty()
-    {
-        let hit = entries.iter().find(|e| {
-            e.get("name").and_then(|n| n.as_str()) == Some(name)
-        });
-        return hit
-            .and_then(|e| e.get("root"))
-            .and_then(|r| r.as_str())
-            .map(PathBuf::from);
-    }
-    Some(PathBuf::from(doc.get("canonical_recipes_root")?.as_str()?))
+/// The canonical recipe root for `registry`, from the dispatcher topology.
+/// No registry means no answer: guessing would diff against another
+/// stream's tree.
+fn canonical_recipes_root(topology: &Topology, registry: Option<&str>) -> Option<PathBuf> {
+    topology.registry_root(registry?)
 }
 
 /// Mirror designer `proposal_diff`'s new-vs-update classification:
-/// `"update"` iff `<canonical_recipes_root>/recipes/<name>` is a
+/// `"update"` iff `<registry local_path>/recipes/<name>` is a
 /// directory. `None` (unknown) when the canonical root is unresolvable
 /// rather than defaulting either way.
 fn classify_recipe_kind(
-    journal_path: &Path,
+    topology: &Topology,
     target_name: &str,
     registry: Option<&str>,
 ) -> Option<String> {
-    let dir = canonical_recipes_root(journal_path, registry)?
+    let dir = canonical_recipes_root(topology, registry)?
         .join("recipes")
         .join(target_name);
     Some(if dir.is_dir() { "update".into() } else { "new".into() })
@@ -987,7 +977,7 @@ fn remote_sources(recipe_dir: &Path) -> Vec<(String, String)> {
 /// target has no candidate recipe, no canonical baseline (a new
 /// recipe), or no remote sources changed.
 fn resolve_source_diffs(
-    journal_path: &Path,
+    topology: &Topology,
     target_name: &str,
     recipe_path: Option<&str>,
     registry: Option<&str>,
@@ -999,7 +989,7 @@ fn resolve_source_diffs(
     if new_sources.is_empty() {
         return Vec::new();
     }
-    let Some(root) = canonical_recipes_root(journal_path, registry) else {
+    let Some(root) = canonical_recipes_root(topology, registry) else {
         return Vec::new();
     };
     let canonical_dir = root.join("recipes").join(target_name);
@@ -2220,7 +2210,7 @@ release = 1
 
     #[test]
     fn load_target_detail_rejects_missing_journal() {
-        let err = load_target_detail(Path::new("/nonexistent/journal.sqlite"), "anything")
+        let err = load_target_detail(Path::new("/nonexistent/journal.sqlite"), None, "anything")
             .unwrap_err();
         assert!(err.contains("does not exist"), "got: {err}");
     }
@@ -2228,7 +2218,7 @@ release = 1
     #[test]
     fn load_target_detail_rejects_unknown_target() {
         let (_tmp, p) = empty_target_detail_journal();
-        let err = load_target_detail(&p, "01J-NOT-PRESENT").unwrap_err();
+        let err = load_target_detail(&p, Some(&topology_beside(&p)), "01J-NOT-PRESENT").unwrap_err();
         assert!(
             err.starts_with("target not found:"),
             "expected 'target not found:' prefix, got: {err}"
@@ -2248,7 +2238,7 @@ release = 1
             )
             .unwrap();
         }
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         assert_eq!(v.target.id, "t1");
         assert_eq!(v.target.name, "patch");
         assert_eq!(v.target.state, "pending");
@@ -2274,31 +2264,35 @@ release = 1
         assert!(v.test_verdict.is_none());
     }
 
-    /// A config that has moved to `[[registries]]` sets no
-    /// `canonical_recipes_root`, so reading only that key resolved to None and
-    /// every target rendered as a brand-new package with no baseline.
+    fn topology_toml(registries: &[(&str, &str)]) -> String {
+        registries
+            .iter()
+            .map(|(n, p)| format!("[[registries]]\nname = {n:?}\nlocal_path = {p:?}\n"))
+            .collect()
+    }
+
+    fn topology(registries: &[(&str, &str)]) -> Topology {
+        toml::from_str(&topology_toml(registries)).unwrap()
+    }
+
+    /// The topology file the dispatcher would keep beside this journal.
+    fn topology_beside(journal: &Path) -> PathBuf {
+        journal.with_file_name("topology.toml")
+    }
+
+    fn write_topology(journal: &Path, registries: &[(&str, &str)]) {
+        std::fs::write(topology_beside(journal), topology_toml(registries)).unwrap();
+    }
+
     #[test]
-    fn canonical_root_resolves_through_the_multi_registry_form() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(
-            d.path().join("config.toml"),
-            r#"
-[[registries]]
-name = "base"
-root = "/srv/recipes/base"
-[[registries]]
-name = "common"
-root = "/srv/recipes/common"
-"#,
-        )
-        .unwrap();
-        let journal = d.path().join("journal.sqlite");
+    fn canonical_root_resolves_through_the_topology() {
+        let t = topology(&[("base", "/srv/recipes/base"), ("common", "/srv/recipes/common")]);
         assert_eq!(
-            canonical_recipes_root(&journal, Some("common")),
+            canonical_recipes_root(&t, Some("common")),
             Some(PathBuf::from("/srv/recipes/common"))
         );
         assert_eq!(
-            canonical_recipes_root(&journal, Some("base")),
+            canonical_recipes_root(&t, Some("base")),
             Some(PathBuf::from("/srv/recipes/base"))
         );
     }
@@ -2309,80 +2303,62 @@ root = "/srv/recipes/common"
     /// plausible.
     #[test]
     fn canonical_root_keeps_two_streams_apart() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(
-            d.path().join("config.toml"),
-            r#"
-[[registries]]
-name = "sandcastle-common"
-root = "/srv/recipes/sandcastle-common"
-[[registries]]
-name = "khufu-common"
-root = "/srv/recipes/khufu-common"
-"#,
-        )
-        .unwrap();
-        let journal = d.path().join("journal.sqlite");
+        let t = topology(&[
+            ("sandcastle-common", "/srv/recipes/sandcastle-common"),
+            ("khufu-common", "/srv/recipes/khufu-common"),
+        ]);
         assert_eq!(
-            canonical_recipes_root(&journal, Some("khufu-common")),
+            canonical_recipes_root(&t, Some("khufu-common")),
             Some(PathBuf::from("/srv/recipes/khufu-common"))
         );
         assert_ne!(
-            canonical_recipes_root(&journal, Some("khufu-common")),
-            canonical_recipes_root(&journal, Some("sandcastle-common"))
+            canonical_recipes_root(&t, Some("khufu-common")),
+            canonical_recipes_root(&t, Some("sandcastle-common"))
         );
     }
 
-    /// An unknown registry must not silently fall back to some other stream's
-    /// tree. With no single-registry key set there is no answer, and None is
-    /// the honest one.
+    /// A registry deleted through the layout API must stop resolving at once,
+    /// not keep diffing against the tree it left behind.
     #[test]
-    fn canonical_root_has_no_answer_for_an_unknown_registry() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(
-            d.path().join("config.toml"),
-            "[[registries]]\nname = \"base\"\nroot = \"/srv/recipes/base\"\n",
-        )
-        .unwrap();
-        let journal = d.path().join("journal.sqlite");
-        assert_eq!(canonical_recipes_root(&journal, Some("nope")), None);
+    fn canonical_root_has_no_answer_for_an_unlisted_or_unnamed_registry() {
+        let t = topology(&[("base", "/srv/recipes/base")]);
+        assert_eq!(canonical_recipes_root(&t, Some("nope")), None);
+        assert_eq!(canonical_recipes_root(&t, None), None);
     }
 
     #[test]
-    fn canonical_root_does_not_fall_back_to_the_legacy_key_for_an_unknown_registry() {
+    fn default_registry_follows_designers_resolution() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(
-            d.path().join("config.toml"),
-            "canonical_recipes_root = \"/srv/recipes/legacy\"\n\
-             [[registries]]\nname = \"base\"\nroot = \"/srv/recipes/base\"\n",
-        )
-        .unwrap();
         let journal = d.path().join("journal.sqlite");
-        assert_eq!(canonical_recipes_root(&journal, Some("nope")), None);
+        let three = topology(&[("base", "/b"), ("common", "/c"), ("buildroot", "/r")]);
+        let one = topology(&[("base", "/b")]);
+
+        assert_eq!(default_registry_name(&journal, &three), None, "no preference, many registries");
+        assert_eq!(default_registry_name(&journal, &one).as_deref(), Some("base"));
+
+        std::fs::write(d.path().join("config.toml"), "default_registry = \"common\"\n").unwrap();
+        assert_eq!(default_registry_name(&journal, &three).as_deref(), Some("common"));
         assert_eq!(
-            canonical_recipes_root(&journal, None),
-            Some(PathBuf::from("/srv/recipes/legacy"))
+            default_registry_name(&journal, &one).as_deref(),
+            Some("base"),
+            "a preference the topology no longer lists does not count"
         );
     }
 
-    /// The single-registry key still answers when it is the only thing set.
+    /// Retired designer keys must not resurrect a registry the topology lacks.
     #[test]
-    fn canonical_root_still_honours_the_single_registry_key() {
+    fn retired_designer_registry_keys_are_ignored() {
         let d = tempfile::tempdir().unwrap();
+        let journal = d.path().join("journal.sqlite");
         std::fs::write(
             d.path().join("config.toml"),
-            "canonical_recipes_root = \"/srv/recipes/base\"\n",
+            "canonical_recipes_root = \"/srv/legacy\"\ncanonical_registry_name = \"legacy\"\n\
+             [[registries]]\nname = \"old\"\nroot = \"/srv/old\"\n",
         )
         .unwrap();
-        let journal = d.path().join("journal.sqlite");
-        assert_eq!(
-            canonical_recipes_root(&journal, None),
-            Some(PathBuf::from("/srv/recipes/base"))
-        );
-        assert_eq!(
-            canonical_recipes_root(&journal, Some("base")),
-            Some(PathBuf::from("/srv/recipes/base"))
-        );
+        let t = topology(&[("base", "/b"), ("common", "/c")]);
+        assert_eq!(default_registry_name(&journal, &t), None);
+        assert_eq!(canonical_recipes_root(&t, Some("old")), None);
     }
 
     /// build_metrics per migration 0015, pared to the columns
@@ -2433,7 +2409,7 @@ root = "/srv/recipes/khufu-common"
             .unwrap();
         }
         // The newest build_metric (by recorded_at) is the candidate.
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         let cand = v.candidate_check.expect("candidate check present");
         assert_eq!(cand.version, "5.2");
         assert_eq!(cand.release, 7);
@@ -2441,8 +2417,8 @@ root = "/srv/recipes/khufu-common"
         assert_eq!(cand.failed, 3);
         assert_eq!(cand.status, "ran");
 
-        // Baseline N-V-R + registry come from the canonical recipe and
-        // the designer config.
+        // Baseline N-V-R + registry come from the canonical recipe, the
+        // topology and designer's default_registry.
         let canon = tmp.path().join("canon");
         std::fs::create_dir_all(canon.join("recipes").join("bash")).unwrap();
         std::fs::write(
@@ -2450,15 +2426,9 @@ root = "/srv/recipes/khufu-common"
             "[recipe]\nversion = \"5.2\"\nrelease = 6\n",
         )
         .unwrap();
-        std::fs::write(
-            tmp.path().join("config.toml"),
-            format!(
-                "canonical_recipes_root = {:?}\ndefault_registry = \"dev\"\n",
-                canon.display().to_string()
-            ),
-        )
-        .unwrap();
-        let v = load_target_detail(&p, "t1").unwrap();
+        write_topology(&p, &[("dev", canon.to_str().unwrap()), ("edge", "/x/edge")]);
+        std::fs::write(tmp.path().join("config.toml"), "default_registry = \"dev\"\n").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         let nvr = v.canonical_test_nvr.expect("baseline nvr present");
         assert_eq!(nvr.version, "5.2");
         assert_eq!(nvr.release, 6);
@@ -2483,11 +2453,11 @@ root = "/srv/recipes/khufu-common"
         // config default is 'dev', but the closure's explicit 'edge' wins.
         std::fs::write(
             tmp.path().join("config.toml"),
-            "canonical_recipes_root = \"/x/dev\"\ndefault_registry = \"dev\"\n",
+            "default_registry = \"dev\"\n",
         )
         .unwrap();
         assert_eq!(
-            load_target_detail(&p, "t1").unwrap().test_registry.as_deref(),
+            load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap().test_registry.as_deref(),
             Some("edge")
         );
     }
@@ -2509,7 +2479,7 @@ root = "/srv/recipes/khufu-common"
             .unwrap();
         }
         // Newest by rowid wins.
-        let verdict = load_target_detail(&p, "t1").unwrap().test_verdict.expect("verdict");
+        let verdict = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap().test_verdict.expect("verdict");
         assert_eq!(verdict.id, "v1");
         assert_eq!(verdict.status, "Rejected");
         assert_eq!(verdict.rationale, "final");
@@ -2559,7 +2529,7 @@ root = "/srv/recipes/khufu-common"
             )
             .unwrap();
         }
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         let ids: Vec<&str> = v.license_scans.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, vec!["ls2", "ls1"], "this recipe only, newest first");
         let s = &v.license_scans[0];
@@ -2612,7 +2582,7 @@ root = "/srv/recipes/khufu-common"
             )
             .unwrap();
         }
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         assert_eq!(v.license_scans[0].id, "ls1");
         assert_eq!(v.license_scans[0].matches_sources, Some(true));
         assert_eq!(v.license_scans[1].matches_sources, Some(false));
@@ -2654,7 +2624,7 @@ root = "/srv/recipes/khufu-common"
             )
             .unwrap();
         }
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         assert_eq!(v.license_scans[0].matches_sources, None);
     }
 
@@ -2758,7 +2728,7 @@ root = "/srv/recipes/khufu-common"
             )
             .unwrap();
         }
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         let ids: Vec<&str> = v.attempts.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -2831,7 +2801,7 @@ root = "/srv/recipes/khufu-common"
             ))
             .unwrap();
         }
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         let vr: Vec<(&str, Option<u32>)> = v
             .attempts
             .iter()
@@ -2868,7 +2838,7 @@ root = "/srv/recipes/khufu-common"
             ))
             .unwrap();
         }
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         assert_eq!(v.attempts[0].target_name.as_deref(), Some("glibmm"));
         assert_eq!(v.attempts[0].target_version, None);
         assert_eq!(v.attempts[0].target_release, None);
@@ -2902,7 +2872,7 @@ root = "/srv/recipes/khufu-common"
             ))
             .unwrap();
         }
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         let pending = v.pending_proposal.unwrap();
         assert_eq!(pending.id, "p-new");
         assert_eq!(pending.target_release, Some(2));
@@ -2916,10 +2886,10 @@ root = "/srv/recipes/khufu-common"
     }
 
     #[test]
-    fn load_target_detail_classifies_recipe_kind_from_designer_config() {
+    fn load_target_detail_classifies_recipe_kind_through_the_topology() {
         // recipe_kind mirrors designer proposal_diff: "update" iff
-        // <canonical_recipes_root>/recipes/<name> exists, "new"
-        // otherwise, None when no config.toml sits next to the journal.
+        // <registry local_path>/recipes/<name> exists, "new" otherwise,
+        // None when the topology names no registry for the target.
         let (tmp, p) = empty_target_detail_journal();
         {
             let conn = Connection::open(&p).unwrap();
@@ -2931,26 +2901,22 @@ root = "/srv/recipes/khufu-common"
             .unwrap();
         }
         assert_eq!(
-            load_target_detail(&p, "t1").unwrap().recipe_kind,
+            load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap().recipe_kind,
             None,
-            "no config.toml next to the journal -> unknown"
+            "no topology -> unknown"
         );
 
         let canon = tmp.path().join("canon");
-        std::fs::write(
-            tmp.path().join("config.toml"),
-            format!("canonical_recipes_root = {:?}\n", canon.display().to_string()),
-        )
-        .unwrap();
+        write_topology(&p, &[("base", canon.to_str().unwrap())]);
         assert_eq!(
-            load_target_detail(&p, "t1").unwrap().recipe_kind.as_deref(),
+            load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap().recipe_kind.as_deref(),
             Some("new"),
             "configured root but no recipes/patch dir -> new"
         );
 
         std::fs::create_dir_all(canon.join("recipes").join("patch")).unwrap();
         assert_eq!(
-            load_target_detail(&p, "t1").unwrap().recipe_kind.as_deref(),
+            load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap().recipe_kind.as_deref(),
             Some("update"),
             "recipes/patch exists in the canonical tree -> update"
         );
@@ -2982,15 +2948,11 @@ root = "/srv/recipes/khufu-common"
             .unwrap();
         }
         let canon = tmp.path().join("canon");
-        std::fs::write(
-            tmp.path().join("config.toml"),
-            format!("canonical_recipes_root = {:?}\n", canon.display().to_string()),
-        )
-        .unwrap();
+        write_topology(&p, &[("base", canon.to_str().unwrap())]);
 
         // No canonical baseline yet -> new recipe, nothing to diff.
         assert!(
-            load_target_detail(&p, "t1").unwrap().source_diffs.is_empty(),
+            load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap().source_diffs.is_empty(),
             "new recipe has no baseline source to diff"
         );
 
@@ -3001,7 +2963,7 @@ root = "/srv/recipes/khufu-common"
             recipe("2.7", &old),
         )
         .unwrap();
-        let diffs = load_target_detail(&p, "t1").unwrap().source_diffs;
+        let diffs = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap().source_diffs;
         assert_eq!(diffs.len(), 1);
         assert_eq!(diffs[0].name, "main");
         assert_eq!(diffs[0].old_sha, old);
@@ -3014,7 +2976,7 @@ root = "/srv/recipes/khufu-common"
         )
         .unwrap();
         assert!(
-            load_target_detail(&p, "t1").unwrap().source_diffs.is_empty(),
+            load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap().source_diffs.is_empty(),
             "unchanged source sha is not a diff"
         );
     }
@@ -3035,7 +2997,7 @@ root = "/srv/recipes/khufu-common"
             )
             .unwrap();
         }
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         let pending = v.pending_proposal.expect("pending proposal");
         assert_eq!(pending.id, "p2");
         assert_eq!(pending.state, "pending");
@@ -3061,7 +3023,7 @@ root = "/srv/recipes/khufu-common"
             )
             .unwrap();
         }
-        let v = load_target_detail(&p, "t1").unwrap();
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         assert_eq!(v.open_blocks.len(), 1, "only b-open survives the filter");
         assert_eq!(v.open_blocks[0].id, "b-open");
         assert_eq!(v.open_blocks[0].state, "open");

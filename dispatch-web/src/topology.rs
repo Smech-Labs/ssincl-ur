@@ -20,7 +20,27 @@ pub struct Topology {
     #[serde(default, alias = "default_buildroot_repo")]
     pub scratch_buildroot_repo: String,
     #[serde(default)]
+    pub registries: Vec<Registry>,
+    #[serde(default)]
     pub stage_repos: Vec<StageRepo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Registry {
+    pub name: String,
+    #[serde(default)]
+    pub local_path: String,
+}
+
+impl Topology {
+    /// The recipe tree of registry `name`; `None` for a registry the daemon
+    /// does not list, so a dropped registry never resolves to a stale tree.
+    pub fn registry_root(&self, name: &str) -> Option<PathBuf> {
+        self.registries
+            .iter()
+            .find(|r| r.name == name && !r.local_path.is_empty())
+            .map(|r| PathBuf::from(&r.local_path))
+    }
 }
 
 #[derive(Debug, Deserialize)]

@@ -1026,7 +1026,7 @@ async fn serve_local_designer_target(
         Ok(j) => j,
         Err(resp) => return *resp,
     };
-    match load_designer_target_detail(journal, &id) {
+    match load_designer_target_detail(journal, ld.topology_path.as_deref().map(|p| p.as_path()), &id) {
         Ok(v) => json_ok(&v),
         Err(reason) if reason.starts_with("target not found:") => {
             json_error(StatusCode::NOT_FOUND, "designer-target", &reason)
@@ -2428,7 +2428,7 @@ mod tests {
     #[tokio::test]
     async fn designer_target_without_journal_is_404() {
         let r = serve_local_designer_target(
-            State(LocalDesigner { journal_path: None, closures_root: None }),
+            State(LocalDesigner { journal_path: None, ..Default::default() }),
             axum::extract::Path("t1".into()),
         )
         .await;
@@ -2440,7 +2440,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = designer_journal_with_empty_targets(d.path());
         let r = serve_local_designer_target(
-            State(LocalDesigner { journal_path: arc(&p), closures_root: None }),
+            State(LocalDesigner { journal_path: arc(&p), ..Default::default() }),
             axum::extract::Path("nonesuch".into()),
         )
         .await;
@@ -2453,7 +2453,7 @@ mod tests {
         let p = d.path().join("not-a-db.sqlite");
         std::fs::write(&p, "this is not a sqlite database").unwrap();
         let r = serve_local_designer_target(
-            State(LocalDesigner { journal_path: arc(&p), closures_root: None }),
+            State(LocalDesigner { journal_path: arc(&p), ..Default::default() }),
             axum::extract::Path("anything".into()),
         )
         .await;

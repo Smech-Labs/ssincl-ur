@@ -247,6 +247,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
     let local_designer = LocalDesigner {
         journal_path: designer_journal_path.map(Arc::new),
         closures_root: resolved.closures_root.clone().map(Arc::new),
+        topology_path: resolved.topology_path.clone().map(Arc::new),
     };
     match local_designer.journal_path.as_deref() {
         Some(p) => {
