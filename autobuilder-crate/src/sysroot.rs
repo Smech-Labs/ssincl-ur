@@ -465,6 +465,86 @@ mod tests {
     }
 
     #[test]
+    fn of_two_stubs_the_first_sorted_name_stays() {
+        let td = TempDir::new().unwrap();
+        let stub = ar_with_members(&[("lib.rmeta", b"stub")]);
+        fs::write(td.path().join("liblibc-aaaa1111aaaa1111.rlib"), &stub).unwrap();
+        fs::write(td.path().join("liblibc-bbbb2222bbbb2222.rlib"), &stub).unwrap();
+        assert_eq!(scan_staged_deps(td.path())["libc"].token, "aaaa1111aaaa1111");
+    }
+
+    #[test]
+    fn an_equal_sized_rmeta_does_not_mark_a_stub() {
+        let td = TempDir::new().unwrap();
+        let full = ar_with_members(&[("x.o", b"objects")]);
+        let p = td.path().join("libx-aaaa1111aaaa1111.rlib");
+        fs::write(&p, &full).unwrap();
+        fs::write(p.with_extension("rmeta"), vec![0u8; full.len()]).unwrap();
+        assert!(rlib_is_linkable(&p));
+        fs::write(p.with_extension("rmeta"), vec![0u8; full.len() + 1]).unwrap();
+        assert!(!rlib_is_linkable(&p));
+    }
+
+    #[test]
+    fn eight_bytes_of_non_archive_are_linkable() {
+        assert!(rlib_carries_objects_of(b"12345678"));
+    }
+
+    #[test]
+    fn odd_sized_members_are_padded_to_the_next_header() {
+        assert!(!rlib_carries_objects_of(&ar_with_members(&[
+            ("lib.rmeta", b"abcde"),
+            ("other.rmeta", b"x"),
+        ])));
+        assert!(rlib_carries_objects_of(&ar_with_members(&[("lib.rmeta", b"abcde"), ("x.o", b"x")])));
+    }
+
+    #[test]
+    fn an_odd_sized_long_name_table_is_padded() {
+        let mut ar = b"!<arch>\n".to_vec();
+        ar.extend_from_slice(raw_header("//", "11").as_bytes());
+        ar.extend_from_slice(b"lib.rmeta/\n\n");
+        ar.extend_from_slice(raw_header("/0", "4").as_bytes());
+        ar.extend_from_slice(b"stub");
+        assert!(!rlib_carries_objects_of(&ar));
+    }
+
+    #[test]
+    fn a_truncated_even_long_name_table_is_linkable() {
+        let mut ar = b"!<arch>\n".to_vec();
+        ar.extend_from_slice(raw_header("//", "100").as_bytes());
+        ar.extend_from_slice(b"short");
+        assert!(rlib_carries_objects_of(&ar));
+    }
+
+    struct Flaky(Vec<std::io::Result<u8>>);
+
+    impl std::io::Read for Flaky {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            self.0.remove(0).map(|b| {
+                buf[0] = b;
+                1
+            })
+        }
+    }
+
+    #[test]
+    fn read_full_retries_interrupted_and_fails_on_other_errors() {
+        let interrupted = || Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        let mut buf = [0u8; 2];
+        let mut r = Flaky(vec![Ok(b'a'), interrupted(), Ok(b'b')]);
+        assert_eq!(read_full(&mut r, &mut buf), Some(2));
+        assert_eq!(&buf, b"ab");
+        let mut r = Flaky(vec![Err(std::io::Error::other("x")), Ok(b'a'), Ok(b'b')]);
+        assert_eq!(read_full(&mut r, &mut buf), None);
+        let mut r = Flaky(vec![Ok(b'z')]);
+        assert_eq!(read_full(&mut r, &mut buf), Some(1));
+    }
+
+    #[test]
     fn rustlib_dirs_are_exact() {
         assert_eq!(
             rustlib_lib_dir(Path::new("/stage"), "x86_64-unknown-linux-gnu"),
