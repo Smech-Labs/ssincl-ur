@@ -85,7 +85,8 @@ depended on by `pkg-build`. Rationale:
 A deliberate split, matching the two distinct jobs:
 
 - **Read the build-id Rust-native.** `pkg-strip` parses
-  `.note.gnu.build-id` with the `object` crate -- a cheap,
+  `.note.gnu.build-id` through `elf-read` (the shared ELF reader on
+  the `object` crate) -- a cheap,
   well-audited read we need anyway for the debug-tree layout and
   for the manifest field. No external process for this.
 - **Separate debug data with `eu-strip`.** The actual
