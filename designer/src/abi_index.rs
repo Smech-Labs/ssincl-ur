@@ -1228,16 +1228,11 @@ impl ResolutionIndex {
     }
 }
 
-/// Whether `recipe` has pkg-meta files under `root` that none of the readers
-/// could parse.
-///
-/// The gates treat "no manifests" as "nothing to check", which is right when
-/// a recipe simply has no build in the store. It is badly wrong when the
-/// manifests are there but unreadable: the check then passes for the one
-/// reason it must not, silence. Callers that refuse on a missing capability
-/// use this to tell the two apart.
-pub fn manifests_unreadable(root: &Path, recipe: &str) -> bool {
-    manifests_present(root, recipe) && latest_manifests(root, recipe).is_empty()
+/// Whether `recipe` has pkg-meta files under `root` although `latest` (its
+/// [`latest_manifests`]) parsed none: "unreadable", which a gate must refuse
+/// on, as opposed to "no build", which it may pass.
+pub fn manifests_unreadable(root: &Path, recipe: &str, latest: &[Manifest]) -> bool {
+    latest.is_empty() && manifests_present(root, recipe)
 }
 
 /// The capability requires of `recipe`'s latest build under `root`, as
@@ -2129,6 +2124,17 @@ mod tests {
         write_pins_toml(r, &[("gnupg", "2.5.20", 1)]);
         let floors = latest_soname_floors(r, "gnupg");
         assert_eq!(floors.get("libgpg-error.so.0"), Some(&"42.1".to_string()));
+    }
+
+    #[test]
+    fn unreadable_is_present_but_unparsed_never_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(!manifests_unreadable(root, "zlib", &latest_manifests(root, "zlib")), "no build");
+        let dir = root.join("pkgs/zlib/lib/1.3/1/x86_64");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pkg-meta"), "not a pkg-meta\n").unwrap();
+        assert!(manifests_unreadable(root, "zlib", &latest_manifests(root, "zlib")));
     }
 }
 

@@ -533,6 +533,7 @@ pub fn check_promotion_gates(
     // interface gap is invisible to the capability graph until dev catches
     // up. See docs/design/abi-rebuild.md.
     let candidate = candidate_store(journal, &target, &gate)?;
+    refuse_on_unreadable_manifests(&target.name, candidate.as_ref())?;
     // Builder-identity gate: refuse a build produced by a tool tree nobody
     // can reconstruct, so reproducibility-as-recovery stays available for
     // what lands. See docs/design/buildroot-attestation.md.
@@ -1369,10 +1370,8 @@ fn flushed(
 struct CandidateStore {
     root: PathBuf,
     manifests: Vec<pkg_format::Manifest>,
-    /// Pkg-metas exist for this recipe, whether or not any of them parsed.
-    /// With an empty `manifests` that is "present but unreadable", which a
-    /// gate must refuse on rather than read as "nothing required".
-    present: bool,
+    /// Pkg-metas exist for this recipe but none parsed.
+    unreadable: bool,
 }
 
 /// Builder-identity gate: refuse a candidate whose build names a tool tree
@@ -1477,11 +1476,32 @@ fn candidate_store(
         return Ok(None);
     };
     let root = dirs.closure_store(&closure.name);
+    let manifests = crate::abi_index::latest_manifests(&root, &target.name);
     Ok(Some(CandidateStore {
-        manifests: crate::abi_index::latest_manifests(&root, &target.name),
-        present: crate::abi_index::manifests_present(&root, &target.name),
+        unreadable: crate::abi_index::manifests_unreadable(&root, &target.name, &manifests),
+        manifests,
         root,
     }))
+}
+
+/// Every store-reading gate below reads "no manifests" as "no build, nothing
+/// to check"; refuse first when they exist and will not parse.
+fn refuse_on_unreadable_manifests(
+    name: &str,
+    candidate: Option<&CandidateStore>,
+) -> Result<(), Error> {
+    match candidate {
+        Some(c) if c.unreadable => Err(Error::Refused {
+            gate: "unreadable-manifests",
+            reason: format!(
+                "accept refused: '{name}' has pkg-meta in the closure store ({}) but none of \
+                 it parses, so the ABI, requires and builder gates cannot read the build. This \
+                 is not a missing build; re-run the build to regenerate the manifests.",
+                c.root.join("pkgs").join(name).display()
+            ),
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// Soname interfaces provided by the targets already `Accepted` in this
@@ -2164,21 +2184,6 @@ fn refuse_on_unsatisfiable_requires(
         return Ok(());
     };
     let store = &candidate.root;
-    // An unreadable store is not an empty one. Skipping on "no requires
-    // found" is correct when the recipe has no build here; it is exactly the
-    // wrong answer when the manifests exist and would not parse.
-    if candidate.present && candidate.manifests.is_empty() {
-        return Err(Error::Refused {
-            gate: "unsatisfiable-requires",
-            reason: format!(
-                "accept refused: '{}' has pkg-meta in the closure store that could not be \
-                 parsed, so its requires cannot be checked. A gate that passes because it \
-                 could not read anything is not a gate. Re-run the build to regenerate the \
-                 manifests.",
-                target.name,
-            ),
-        });
-    }
     let wanted = crate::abi_index::resolvable_requires_of(&candidate.manifests);
     if wanted.is_empty() {
         return Ok(());
@@ -4704,7 +4709,7 @@ mod tests {
         }
         CandidateStore {
             manifests: Vec::new(),
-            present: true,
+            unreadable: false,
             root,
         }
     }
@@ -4781,19 +4786,27 @@ mod tests {
             .closure_store("stage1")
             .join("pkgs/gnupg/bin/2.5.20/1/x86_64/pkg-meta");
         fs::write(&meta, "this is not a pkg-meta\n").unwrap();
-        let gate = AbiGate {
-            data_dirs: Some(&dirs),
-            stage_roots: std::slice::from_ref(&stage),
-            ..Default::default()
-        };
-        let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
-        match err {
-            Error::Refused { gate: field, reason } => {
-                assert_eq!(field, "unsatisfiable-requires");
-                assert!(reason.contains("could not be"), "{reason}");
+        // Refused with no stage roots too: not only the requires gate reads it.
+        for stage_roots in [std::slice::from_ref(&stage), &[]] {
+            let gate = AbiGate { data_dirs: Some(&dirs), stage_roots, ..Default::default() };
+            let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
+            match err {
+                Error::Refused { gate: field, reason } => {
+                    assert_eq!(field, "unreadable-manifests");
+                    assert!(reason.contains("none of it parses"), "{reason}");
+                    assert!(reason.contains("not a missing build"), "{reason}");
+                }
+                other => panic!("unexpected: {other:?}"),
             }
-            other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_store_without_a_build_passes_the_unreadable_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let none = CandidateStore { root: tmp.path().to_path_buf(), manifests: Vec::new(), unreadable: false };
+        refuse_on_unreadable_manifests("zlib", Some(&none)).unwrap();
+        refuse_on_unreadable_manifests("zlib", None).unwrap();
     }
 
     /// An unpopulated stage stack means "no repo yet", not "nothing exists".
