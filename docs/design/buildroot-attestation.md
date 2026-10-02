@@ -494,6 +494,8 @@ to `<spdx>.txt` in a scratch corpus directory, and passes that directory
 as the build's license-reference corpus. These texts are DAG *leaves* --
 plain data, not the output of another build -- like the pinned seed bytes.
 `[[license_ref]]` rows sort by `spdx` in the canonical (signed) body.
+Since `spdx` becomes a file name, `parse_record` refuses a record whose
+`spdx` is empty, starts with `.`, or contains `/`, `\`, or NUL.
 
 **Back-compat.** Schema-1 records carry no `[[license_ref]]`. Their
 payloads still reproduce from the pinned `[[input]]` set; only the
