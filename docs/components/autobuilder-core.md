@@ -169,6 +169,12 @@ model.
 - Classify pass divides staging output into subpackages by path-glob rules.
 - License discovery via askalono produces aggregate + per-file SPDX.
 - Output manifests are deterministic given the same inputs (reproducibility).
+- Path confinement: every merged-tree path the pipeline opens for a scan
+  (soname, shebang, perl, arch detection, manifest lint) or rewrites
+  (staging-leak symlink repair, doc-page compression) is resolved component
+  by component inside `merged_root` with chroot semantics -- absolute
+  symlink targets are re-rooted at `merged_root`, `..` clamps at it, at most
+  40 symlink hops -- so no scan or rewrite reaches a host file.
 - **libdir comes from the assembled sysroot, not from probe defaults.**
   `BuildEnv.libdir` is populated by `detect_libdir(sysroot)` once
   per pipeline run (lib64 if `<sysroot>/usr/lib64` is a real dir,
