@@ -233,64 +233,14 @@ onto generation N" is the honest promise. Real atomic rollback is what slices
 and images are for; see `install.md` on FHS trading atomicity for
 compatibility.
 
-### The local transaction ledger
+### The local transaction ledger and local pins
 
-Not built yet. `pkg-state` records what IS installed, never what WAS: its
-`plan.toml` journal is crash recovery only, carries no timestamp, outcome or
-digests, and is gone once the transaction settles. So "undo my last
-transaction" is unanswerable locally. Reverting a package is already
-expressible (`pkg_resolve::Goal::Converge`), but converging needs a point to
-converge onto, and after a commit nothing on the machine remembers which
-digests were installed an hour ago.
-
-Shape, when it is built:
-
-- Append-only, one bounded, prunable record per committed transaction: the
-  transaction id, wall-clock time, and the (id, digest) pairs on both sides
-  of every add, remove and replacement.
-- Digests, not N-V-Rs. Two repos can publish the same N-V-R with different
-  payloads, so an N-V-R does not identify what was installed.
-- Pruning sets how far back a local revert can reach, so retention is a
-  policy knob that must agree with the revert horizon above, not an
-  implementation detail.
-- It is not a rollback engine. The ledger answers what was installed;
-  deciding to go back is `pkg-cli`'s call and applying it is `pkg-install`'s,
-  through the same plan/apply path as any other transaction.
-
-Holds have the same gap: nothing persists one, so `pkg_resolve::Goal::Hold`
-has no durable source. Whether holds belong in the state root or in
-`/etc/pkg` beside the repo config is open.
-
-### Local pin overrides (proposed)
-
-Every pin in the chain is producer-side. The operator can order repos and
-disable them, but cannot say "for this one name, I decide", which is why a
-revert does not stick. Reverting itself works -- `pkg install foo=<N-V-R>`
-resolves through the history index, and `Goal::Converge` is directionless --
-but the next `pkg upgrade` converges the package back onto its repo pin,
-silently, because from the chain's point of view nothing unusual happened. A
-revert that quietly evaporates on the next update is worse than a refused one.
-
-The proposed mechanism is a local pin source, `/etc/pkg/pins.d/*.toml`,
-sitting above every configured repo in the chain's precedence order. It is not
-a new concept, just first-repo-that-pins-wins with the operator at the top: an
-entry names a package and the exact artifact it must be, and the chain stops
-there, so `pkg upgrade` leaves it alone by ordinary precedence rather than by a
-special case. Entries pin by digest, not N-V-R, for the reason above.
-
-It supersedes wiring up `Goal::Hold`: a hold says "do not touch this", an
-override says "this is what it must be", survives the package leaving every
-repo, and needs no new vocabulary. A hold is an override at the installed
-digest.
-
-Two things it must get right:
-
-- **Never silently fail to hold.** A revert either takes the override or says
-  it will not stick. A `--transient` revert ("does the older build fix my
-  bug?") is legitimate, but asked for, never the default.
-- **Stay loud afterwards.** An override is how a machine stops receiving
-  security fixes for a package while every command reports success. Anything
-  answering "is this system current?" reports overridden-below-current as its
-  own outcome, ideally cross-checked against the CVE feed. That is the
-  standard `versionlock` failure mode, and a reporting problem rather than a
-  mechanism problem.
+Specified in [`history.md`](history.md). Every committed transaction gets a
+local sequence number, a record of what changed (by digest, on both sides),
+and a snapshot of the installed set and selection roots; `/var/log/pkg.log`
+carries one line per transaction. `pkg rollback` converges onto a snapshot,
+and by default pins what it moved in `/etc/pkg/pins.d`, a local pin source at
+the top of the chain, so the next `pkg upgrade` does not quietly undo it. A
+hold is a pin at the installed build, which gives `pkg_resolve::Goal::Hold`
+its durable source. Local retention is the local revert horizon and must agree
+with the repo-side one above.

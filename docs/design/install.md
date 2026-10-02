@@ -71,7 +71,7 @@ Minimal guarantees on FHS install:
 - File-level install into `/usr` is best-effort with backup of replaced files.
 - For real atomic rollback, the answer is **"use slices."** Compose to a slice and stack it.
 
-This is honest positioning: FHS install mode trades atomicity for compatibility. If you want bulletproof rollback, the slice composition target gives it.
+This is honest positioning: FHS install mode trades atomicity for compatibility. If you want bulletproof rollback, the slice composition target gives it. FHS install still gets a best-effort `pkg rollback` onto any recorded transaction ([`history.md`](history.md)): it converges the packages back, not the system state triggers and services built on them.
 
 ### A path that changes type
 
@@ -142,6 +142,11 @@ Plain transactional file layout under `/var/lib/pkg/installed/<name>/`:
 - A path-->-package index built in memory from `installed/` on every open; nothing about it is persisted.
 
 No DB engine. Greppable, auditable, recoverable by walking the directory.
+
+The store also remembers what it did: each committed transaction leaves a
+numbered record and a snapshot under `/var/lib/pkg/history/`, and one line in
+`/var/log/pkg.log` carrying the same number. That is what `pkg history` reads
+and `pkg rollback` converges onto; see [`history.md`](history.md).
 
 ### One state root, everywhere
 

@@ -57,6 +57,13 @@ pkg bundle create  --output <path>.pkgtar --tuf-dir <dir> [--closure <spec>...]
 pkg bundle install <bundle>.pkgtar [--spec <spec>]... [--full-closure]
                                    # installs onto this system
 
+pkg history [--package <name>] [-n <N>]    # committed transactions, newest first
+pkg history info <seq>                     # one transaction: changes, roots, pins
+pkg history export <seq> [--output <f>]    # its snapshot as a pins file
+pkg rollback [--to <seq>] [--transient]    # undo the newest transaction, or return to <seq>
+pkg pin [<name>...]                        # hold at the installed build; no names: list
+pkg unpin <name>... | --all
+
 pkg offline export-pins                    # air-gapped: -> <hostname>.pins.toml
 pkg offline bundle-create --pins <file>    # connected:  -> <hostname>.pkgtar
 pkg offline upgrade <bundle>               # air-gapped: converge
@@ -99,6 +106,8 @@ The configured repos are ordered into a **chain**, highest precedence first:
 1. **Repos' own attested `consumes` edges** (`metadata/provisional_pins.json`, see `docs/design/repo.md`) win. A repo that states its own position outranks whatever the local config guesses.
 2. **`consumes` in the config file** orders repos that publish no edge.
 3. **`priority`** (descending) orders repos that no edge relates.
+
+**Local pins sit above the whole chain.** `/etc/pkg/pins.d/*.toml` is a pin source ranked above every configured repo and every pin tier, `--provisional` included; see "History, rollback and local pins" below.
 
 A consumed repo can never outrank its consumer, regardless of priority. Dangling edges, cycles, duplicate names, `url` without `tuf_root`, `url` together with `path`, and `path` together with `tuf_root` (a path repo is read unverified, so an anchor there would promise a check that never runs) are refused rather than silently ordered.
 
@@ -215,6 +224,20 @@ pkg build <recipe-dir> --out <repo-dir> [--with <spec>]... [--trust-key <hex>]..
 - **Using the output means chaining it.** A `repos.d` drop-in with `path = "<repo-dir>"`, above the distro repos and `consumes` the one it builds on, makes `install`, `compose` and `bundle create` resolve through it like any repo -- its payloads read locally, the rest fetched from the chain. A `.pkgtar` of a local build needs no drop-in: `pkg bundle create --from-repo-dir <repo-dir> --output <file>` puts the repo on top of the configured chain for that one command and reads its roots from `<repo-dir>/metadata`. The bundle's own TUF metadata is signed at bundle time with the build key (or `--sign-key`) and lists every manifest the bundle carries, so a bundle spanning the chain installs with its dependencies visible; copying the source repo's `targets.json` instead would leave them unlisted. With no `--closure`, the roots are everything the output repo currently ships -- every pkg-meta its signed `targets.json` lists, every subpkg -- so the unit of "what goes in the bundle" is the repo dir; leaving something out means building into a separate one. **A bundle carries what it names and nothing else**; `--full-closure` adds what those packages need at runtime from the rest of the chain, for a bundle that must install where none of it exists. The default is the other way because handing over a 40 KB package should not ship the distribution's libc behind it. Each root must resolve through the chain to exactly the build `targets.json` signs -- the pkg-meta digest, not the N-V-R, since two repos routinely carry one N-V-R with different bytes -- and is refused by name when the repo is not in the chain or a higher repo shadows it. Dependencies come from the rest of the chain, because a bundle is a closure and the output repo alone cannot supply the libc its packages need.
 - **Scratch lives on disk, not `/tmp`.** Sysroot, source cache and build tree go under `$XDG_CACHE_HOME/pkg/build/<name>-<version>-<release>` unless `--work` names another place. They are removed after a successful build unless `--keep`, and kept after a failed one so it can be inspected. Because removal takes the whole tree, a `--work` directory must not exist, be empty, or be one pkg made (it carries a `.pkg-work` marker); anything else is refused before it is touched.
 
+## History, rollback and local pins
+
+Specification: [`docs/design/history.md`](../design/history.md). The CLI-facing rules:
+
+- **Every mutating command passes its context down.** `kind` is the subcommand (`install`, `remove`, `autoremove`, `upgrade`, `upgrade-to`, `rollback`, `bundle-install`, `offline-apply`, `roots`), `command` the argv as invoked, `user` and `sudo_user` from the uid and `SUDO_USER`. Root changes go into the transaction through `ApplyOptions.roots`, not through a separate `update_roots` afterwards. The completion line names the record: `committed #48`.
+- **pkg-cli prunes, nobody else does.** After each transaction it commits, it prunes history to `[history] keep_records` / `keep_snapshots` from `pkg.toml(5)` (defaults 1000 / 50).
+- **`history` is unprivileged and read-only.** It reads through `open_readonly`, renders times in local time (records are UTC), flags a broken `state_before`/`state_after` chain where it sits, and flags a live state that differs from the newest record. `--package` filters to records touching a name. `export` renders a snapshot as an offline `PinsFile` (current chain and signer keys filled in from this system), consumable by `upgrade --to` and `offline bundle-create`.
+- **`rollback` is one exact converge.** Target: the state before the newest record, or after `--to <seq>`. Leaves every target entry at its digest, removes every subpackage the target does not name, sets the roots to the target's. Builds are found as `upgrade --to` finds them; a target entry no configured repo serves refuses the whole rollback by name before anything changes. Live state not matching the newest record refuses too. Prompts at the `destructive` confirm level, honours `--dry-run` and `--force` (removal blockers only). The output says once that files are reverted and system state (triggers, migrated data) is not.
+- **`rollback` pins by default.** Every name whose target build differs from the chain's current pin is written to `/etc/pkg/pins.d/rollback-<seq>.toml` from `ApplyOptions.before_commit`, `<seq>` being the rollback's own record. `--transient` writes nothing and reports how many names the next `upgrade` will move forward again. A rollback to before an earlier rollback removes that rollback's pins file and says so. Any other pin that conflicts with the target refuses the rollback, naming it.
+- **pins.d is read with the chain.** One name, one pin across all files, else refused naming both. A `rollback-<seq>.toml` whose record says it never committed is ignored with a warning, and deleted by the next writer. A pin decides the build of an installed name; it does not install, root or keep anything. A pinned name whose build no configured repo serves is held and reported, never unpinned.
+- **Nothing walks past a pin, not even `--force`.** `install name=<nvr>`, `upgrade --to` and `rollback` refuse to move a pinned name off its pin, naming the pins file. `unpin` is the way through.
+- **Pins are loud.** `upgrade` and `check-update` report every pinned name whose chain build differs as `held by pin`, with both labels and the file; those do not count toward `check-update`'s exit 100. `list` marks pinned names. `pin` with no names lists each pin, its file, origin, and how it compares with the chain.
+- **`pin <name>` holds at the installed build** into `/etc/pkg/pins.d/local.toml`, all installed subpackages' digests recorded. A name not installed is refused. `unpin` removes a name's entry wherever it is and deletes a file it empties.
+
 ## Offline updates
 
 `pkg offline` updates a system with no route to a repository, as a round trip on removable media: the air-gapped system exports its pins, a connected system turns those into a delta bundle, and the first applies it. Full specification in [`docs/design/offline-update.md`](../design/offline-update.md); the CLI-facing rules:
@@ -264,6 +287,7 @@ Artifact builds (`compose`, `bundle create`) read the repo's current set through
 - [ ] `install` / `remove` / `upgrade` / `search` / `query` work end-to-end.
 - [ ] `compose slice` works.
 - [ ] `bundle create` produces a `.pkgtar`; `bundle install` installs one onto the system, recorded so `remove` and `autoremove` see it.
+- [ ] `history` / `rollback` / `pin` per `docs/design/history.md`: a rollback converges exactly, survives the next `upgrade` through its pins, and `--transient` does not.
 - [ ] `offline` round-trips: an air-gapped system's pins become a delta bundle that converges it.
 - [ ] All subcommands have snapshot tests.
 - [ ] Coverage >=85% (presentation logic; most coverage lives in libraries).

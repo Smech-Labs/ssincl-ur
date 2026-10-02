@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Installed-state file layout and management. Each installed package is represented by its stripped `.pkg-meta` in `/var/lib/pkg/installed/<name>/<subpkg>/`. Transactional renames provide commit semantics without a database engine. The path -> package index is built in memory from `installed/` on every open; nothing about it is persisted.
+Installed-state file layout, management and history. Each installed package is represented by its stripped `.pkg-meta` in `/var/lib/pkg/installed/<name>/<subpkg>/`. Transactional renames provide commit semantics without a database engine. The path -> package index is built in memory from `installed/` on every open; nothing about it is persisted.
 
 ## Position in architecture
 
@@ -21,6 +21,8 @@ Everything lives under one state root (`/var/lib/pkg/` on a real system):
 <root>/installed/<name>/<subpkg>/manifest.toml   the stripped .pkg-meta
 <root>/installed.staging/<txn-id>/               a transaction in flight
 <root>/roots.toml                                explicitly-requested packages
+<root>/history/<seq>.toml                        one record per committed transaction
+<root>/history/<seq>.snap.toml                   installed set + roots after <seq>
 <root>/.lock                                     store-wide advisory lock, 0600
 ```
 
@@ -71,7 +73,53 @@ impl State {
     /// stderr) until any other process holding it finishes, then recovers
     /// any orphaned transaction and reloads the installed set from disk.
     pub fn begin_transaction(&mut self) -> Result<Transaction<'_>, Error>;
+
+    /// The history records and snapshots. Read-only, lock-free like
+    /// `open_readonly`; see docs/design/history.md.
+    pub fn history(&self) -> Result<History, Error>;
+
+    /// Drop the oldest records and snapshots beyond the bounds, under the
+    /// store lock. Never drops the newest record or its snapshot.
+    pub fn prune_history(&mut self, keep: Retention) -> Result<PruneReport, Error>;
 }
+
+/// Who and what a transaction is; written into its record verbatim.
+pub struct TxnContext {
+    pub kind: String,                 // "apply" by default
+    pub time: i64,                    // unix seconds, recorded as UTC
+    pub command: Option<String>,
+    pub user: Option<String>,
+    pub sudo_user: Option<String>,
+    pub rollback_to: Option<u64>,
+    pub pins_file: Option<String>,
+    pub pinned: Vec<String>,
+}
+
+/// Root changes to apply to the roots re-read under the lock.
+pub struct RootsEdit {
+    pub add_packages: Vec<String>,
+    pub remove_packages: Vec<String>,
+    pub add_sets: Vec<String>,
+    pub remove_sets: Vec<String>,
+    pub replace: Option<Roots>,       // rollback: set the roots outright
+}
+
+pub struct History { /* records and snapshots under <root>/history/ */ }
+impl History {
+    pub fn records(&self) -> impl Iterator<Item = &Record>;   // newest first
+    pub fn record(&self, seq: u64) -> Option<&Record>;
+    pub fn newest(&self) -> Option<&Record>;
+    /// The installed set and roots right after `seq`: its snapshot when
+    /// retained, otherwise derived backwards from the next retained
+    /// snapshot through the intervening records, digest-checked per step.
+    pub fn state_after(&self, seq: u64) -> Result<Snapshot, Error>;
+    /// The state right before `seq`: `state_after(seq)` with `seq`
+    /// undone. Answers "undo my first recorded transaction" too.
+    pub fn state_before(&self, seq: u64) -> Result<Snapshot, Error>;
+}
+
+/// The live installed set's digest, as records carry it.
+pub fn state_digest<'a>(installed: impl IntoIterator<Item = &'a Manifest>) -> String;
 
 /// The selection roots: what the operator explicitly asked for. A root
 /// records intent, never a frozen expansion -- a package root is a bare
@@ -116,7 +164,14 @@ impl Transaction<'_> {
     pub fn staged_adds(&self) -> impl Iterator<Item = (&PackageId, &Manifest)>;
     pub fn staged_removes(&self) -> impl Iterator<Item = &PackageId>;
     pub fn state(&self) -> &State;
-    pub fn commit(self) -> Result<(), Error>;      // renames manifests into place
+    /// The sequence number this transaction's record will carry if it
+    /// commits a change. Allocated at begin, under the lock.
+    pub fn seq(&self) -> u64;
+    pub fn set_context(&mut self, ctx: TxnContext);
+    pub fn edit_roots(&mut self, edit: RootsEdit);
+    /// Renames manifests, roots, record and snapshot into place. `Ok(None)`
+    /// when nothing changed: no record, no number consumed.
+    pub fn commit(self) -> Result<Option<u64>, Error>;
     pub fn rollback(self) -> Result<(), Error>;    // removes the staged dir
 }
 ```
@@ -188,12 +243,31 @@ impl Transaction<'_> {
   the same transaction is still allowed: that is how a package legitimately
   moves from one side of the split to the other.
 - **Selection roots are read-modify-written under the store lock.** `roots()`
-  is a snapshot taken at `open`; `update_roots` re-reads `roots.toml` inside
-  the lock before applying its mutation. Reading a snapshot and writing the
-  whole value back loses a concurrent writer's root, and an unrooted package
-  looks like a dependency to the next orphan sweep. Roots stay independent of
-  the manifest transaction: a crash between a commit and a roots write leaves
-  only benign skew, which converge reconciles.
+  is a snapshot taken at `open`; `update_roots` and `Transaction::edit_roots`
+  re-read `roots.toml` inside the lock before applying their mutation.
+  Reading a snapshot and writing the whole value back loses a concurrent
+  writer's root, and an unrooted package looks like a dependency to the next
+  orphan sweep.
+- **Roots commit with the manifests.** A transaction's roots edit is staged
+  in its directory and renamed into place by the same commit, with the old
+  `roots.toml` parked in `backup/`. A history record has to show the roots
+  the transaction left, and a rollback restores them, so the old "benign
+  skew" between a manifest commit and a later roots write is gone.
+  `update_roots` is a transaction with no manifest changes, recorded with
+  kind `roots` when it changed something.
+- **History is exactly the committed transactions.** The record and the
+  snapshot are written into the staging directory before the `applied`
+  marker and renamed into `history/` as the transaction settles; recovery
+  that rolls forward finishes those renames, recovery that rolls back drops
+  them. A transaction that changes neither manifests nor roots writes no
+  record and consumes no number. Sequence numbers are one more than the
+  highest record present, allocated at `begin_transaction` under the lock,
+  and pruning never removes the newest record, so they never go backwards.
+  A number allocated to a transaction that then rolled back is handed to the
+  next one.
+- **Records chain by digest.** Each record carries `state_before` and
+  `state_after`; history readers report a break rather than paper over it,
+  and `state_after`/`state_before` derivations refuse across one.
 - The path index is in memory only, rebuilt by walking `installed/` on every open; nothing about it is written to disk.
 - Stripped `.pkg-meta` is byte-identical to what was published in the repo.
 
@@ -212,6 +286,15 @@ impl Transaction<'_> {
   lock rather than interleave.
 - **Index rebuild:** the index built on open from `installed/` answers `owner_of` for every file of every installed manifest.
 - **Property-based:** random sequences of install/remove preserve invariants (no orphaned files, no dangling owners).
+- **History:** every committed transaction leaves one record and one
+  snapshot; a SIGKILL at each commit point leaves history and `installed/`
+  in agreement after recovery; `state_after(n)` derived through records
+  equals the retained snapshot it replaces; a no-op commit consumes no
+  number; pruning never removes the newest record; a hand edit to
+  `installed/` shows as a chain break. Proptest over random transaction
+  sequences: `state_before(newest)` always equals the state before it.
+- **Fuzz:** record and snapshot parsing join the existing `plan_read` and
+  `roots_load` harnesses.
 
 ## Acceptance criteria for MVP
 

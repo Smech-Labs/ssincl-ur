@@ -153,6 +153,25 @@ pub struct ApplyOptions {
     /// boundary is still fsynced on its own, since `syncfs` on the
     /// target root does not reach another filesystem.
     pub sync: SyncPolicy,
+
+    /// Who and what this transaction is, for its history record and its
+    /// `/var/log/pkg.log` line ([`docs/design/history.md`](../design/history.md)).
+    /// The default is `kind = "apply"` with no command or user, timed by
+    /// `SOURCE_DATE_EPOCH` when set and the wall clock otherwise. A
+    /// composer passes `kind = "compose"` and the compose epoch.
+    pub context: pkg_state::TxnContext,
+
+    /// Selection-root changes that commit with this transaction, not after
+    /// it. Applied to the roots pkg-state re-reads under its lock, so a
+    /// concurrent roots writer is not lost. Empty for a composer.
+    pub roots: pkg_state::RootsEdit,
+
+    /// Run after the payloads are promoted and the transaction is begun,
+    /// immediately before the commit, with the sequence number the commit
+    /// will record. An `Err` rolls the transaction back. Intended consumer:
+    /// `pkg rollback`, which writes `/etc/pkg/pins.d/rollback-<seq>.toml`
+    /// here so a committed rollback is never left without its pins.
+    pub before_commit: Option<Box<dyn FnOnce(u64) -> Result<(), String>>>,
 }
 
 #[derive(Default)]
@@ -163,6 +182,11 @@ pub enum SyncPolicy {
 }
 
 pub struct TxResult {
+    /// The history record this transaction wrote; `None` when it changed
+    /// nothing and so took no number.
+    pub seq: Option<u64>,
+    /// The `pkg.log` append (or backfill) failed. The transaction stands.
+    pub log_failure: Option<String>,
     pub installed: Vec<PackageId>,
     pub removed: Vec<PackageId>,
     pub triggers_run: Vec<TriggerResult>,
@@ -278,6 +302,18 @@ two-phase-install contract.
 - **A directory an incoming manifest lists takes its mode**, even when it
   already exists; unlisted and shared directories keep theirs.
 - Triggers run after commit; trigger failures are surfaced as warnings but don't roll back.
+- **Every commit is history.** The commit carries `ApplyOptions.context`
+  and `ApplyOptions.roots`, so pkg-state writes the record, snapshot and
+  roots in the same transaction as the manifests. `TxResult.seq` is the
+  record's number, `None` only when the transaction changed nothing.
+- **One `pkg.log` line per committed transaction**, appended to
+  `<rootfs>/var/log/pkg.log` after the commit, in the format
+  [`history.md`](../design/history.md) "The log" fixes. Before appending,
+  apply backfills every record newer than the `#seq` on the log's last
+  line, so a crash between commit and append costs no line. An absent or
+  empty log starts fresh, never replays history. A failed append is
+  `TxResult.log_failure`, a warning, and the transaction stands. The log is
+  written only while pkg-state's store lock is held.
 - `--force` (via `apply_with` + `ApplyOptions { force: true }`) is the only way to override GC blockers; overridden blockers are recorded on `TxResult.overridden_blockers`, never silenced.
 - **`--force` spans both phases.** It is one operator flag with one meaning (["The one override"](../design/install.md)), and the two phases refuse for different reasons: resolution refuses over the dependency graph, apply refuses over live GC state. A caller passing `ApplyOptions { force }` must pass the same `PlanOptions { force }`, or the operator gets a refusal their flag was supposed to cover. Both halves report what they overrode -- `Plan.relaxed` before the prompt, `TxResult.overridden_blockers` after the fact.
 
@@ -298,6 +334,12 @@ two-phase-install contract.
   for a staying and an unowned symlink.
 - **Image integration** (ur-test): real install/remove/upgrade on a published image.
 - **Crash recovery:** SIGKILL at every transition point; verify state recovers to a coherent point.
+- **History and log:** each apply leaves exactly one record and one log
+  line with matching `#seq`; a no-op apply leaves neither; a roots edit
+  lands in the record and in `roots.toml` together; a crash between commit
+  and append is backfilled by the next apply, in order; an absent log is not
+  backfilled from history; a `before_commit` error rolls back and leaves no
+  record.
 - **Property-based:** random goal sequences, upgrades and downgrades included, over a shared directory and a directory alias: the whole rootfs equals the installed manifests, and `owner_of` stays consistent.
 
 ## Acceptance criteria for MVP
