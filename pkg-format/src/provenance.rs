@@ -92,8 +92,20 @@ pub struct SourceEntry {
 /// scratch corpus. See `docs/design/buildroot-attestation.md`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LicenseRef {
+    #[serde(deserialize_with = "safe_spdx")]
     pub spdx: String,
     pub sha256: String,
+}
+
+/// `spdx` names a file in a verifier's scratch corpus.
+fn safe_spdx<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = String::deserialize(d)?;
+    if v.is_empty() || v.starts_with('.') || v.contains(['/', '\\', '\0']) {
+        return Err(serde::de::Error::custom(format!(
+            "license_ref.spdx names an unsafe path component: {v:?}"
+        )));
+    }
+    Ok(v)
 }
 
 /// The `[buildroot]` header: identity + assembly facts. Policy fields
@@ -597,6 +609,23 @@ mod tests {
         let bare_body = String::from_utf8(bare.canonical_bytes()).unwrap();
         assert!(!bare_body.contains("license_ref"), "{bare_body}");
         assert!(parse_record(&bare_body).unwrap().license_ref.is_empty());
+    }
+
+    #[test]
+    fn license_ref_spdx_that_is_not_a_safe_path_component_is_refused() {
+        for bad in ["", ".", "..", "../x", "/abs", "a/b", ".hidden", "a\\b", "a\0b"] {
+            let mut r = record(vec![], vec![output("lib")]);
+            r.license_ref = vec![LicenseRef { spdx: bad.into(), sha256: "c".repeat(64) }];
+            let body = String::from_utf8(r.canonical_bytes()).unwrap();
+            let e = parse_record(&body).unwrap_err().to_string();
+            assert!(e.contains("license_ref.spdx names an unsafe path component"), "{bad:?}: {e}");
+        }
+        for ok in ["MIT", "LicenseRef-foo", "GPL-2.0-or-later", "bzip2-1.0.6"] {
+            let mut r = record(vec![], vec![output("lib")]);
+            r.license_ref = vec![LicenseRef { spdx: ok.into(), sha256: "c".repeat(64) }];
+            let body = String::from_utf8(r.canonical_bytes()).unwrap();
+            assert_eq!(parse_record(&body).unwrap().license_ref[0].spdx, ok);
+        }
     }
 
     #[test]
