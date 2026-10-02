@@ -1,17 +1,15 @@
 //! Integration tests for [`run_demo_worker`]. Builds a tempdir
-//! containing a TOML config, a fixture recipe registry, an empty
-//! state directory + initialised SQLite store with one run + one
-//! job, then drives `run_demo_worker` and asserts the synthetic
-//! artifact appears at the right on-disk path.
+//! deployment (config, topology, keys), a fixture recipe registry and a
+//! SQLite store with one run + one job, then drives `run_demo_worker`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dispatcher::{
-    ArtifactRef, BuildMode, Config, DemoWorkerArgs, Error, Job, JobId, JobKind, JobState, RecipeName,
+    BuildMode, Config, DemoWorkerArgs, Error, Job, JobId, JobKind, JobState, RecipeName,
     RegistryConfig, RegistryName, Run, RunId, RunSummary, SqliteStateStore, StageRepoConfig,
-    StageRepoName, StateStore, Trigger, WorkerMode, default_probes, pkg_meta_path,
+    StageRepoName, StateStore, Trigger, WorkerMode, default_probes,
     run_demo_worker,
 };
 
@@ -127,7 +125,7 @@ fn build_fixture() -> Fixture {
         compose: Default::default(),
         seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
         worker_mode: WorkerMode::Noop,
-        worker_run_pipeline: false,
+        worker_run_pipeline: true,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
             name: "test".into(),
@@ -225,134 +223,27 @@ fn seed_run_and_job(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe
 }
 
 #[test]
-fn demo_worker_publishes_pkg_format_manifest() {
+fn a_disabled_worker_pipeline_fails_the_job_and_publishes_nothing() {
     let fx = build_fixture();
+    let cfg_path = fx.layout.config_file("dispatch.toml");
+    let mut cfg: toml::Value = toml::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["worker_run_pipeline"] = toml::Value::Boolean(false);
+    fs::write(&cfg_path, toml::to_string(&cfg).unwrap()).unwrap();
     seed_run_and_job(&fx.state, "R1", "J1", "m4");
-
-    run_demo_worker(DemoWorkerArgs {
-        job_id: "J1".into(),
-        layout: fx.layout.clone(),
-    })
-    .expect("worker");
-
-    // Payload bytes are unchanged (still synthesised) but on-disk
-    // shape is now content-addressed via the manifest's payload.sha256
-    // not a fixed string.
-    let payload = b"ur-demo-build:m4/1.4.21\n";
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(payload);
-    let expected_payload_sha = hex::encode(h.finalize());
-
-    let data = repo_layout::data_path(&fx.stage_repo_root, &expected_payload_sha).unwrap();
-    assert!(data.exists(), "data blob missing at {data:?}");
-    assert_eq!(fs::read(&data).unwrap(), payload);
-
-    let artifact = ArtifactRef {
-        name: "m4".into(),
-        subpkg: "bin".into(),
-        version: "1.4.21".into(),
-        release: 1,
-        arch: "x86_64".into(),
-        sha256: expected_payload_sha.clone(),
-    };
-    let meta_path = pkg_meta_path(&fx.stage_repo_root, &artifact);
-    assert!(meta_path.exists(), "pkg-meta missing at {meta_path:?}");
-
-    // pkg-format::parse round-trips the manifest cleanly.
-    let manifest_bytes = fs::read(&meta_path).unwrap();
-    let manifest = pkg_format::parse(&manifest_bytes).expect("pkg-format parses");
-    assert_eq!(manifest.package.name, "m4");
-    assert_eq!(manifest.package.subpkg, "bin");
-    assert_eq!(manifest.package.version, "1.4.21");
-    assert_eq!(manifest.package.release, 1);
-    assert_eq!(manifest.package.arch, "x86_64");
-    assert_eq!(manifest.payload.sha256, expected_payload_sha);
-    assert_eq!(manifest.payload.size, payload.len() as u64);
-    assert_eq!(manifest.payload.algorithm, "tar.zst");
-
-    // Signature verifies against its embedded public key.
-    let pubkey = pkg_sign::decode_pubkey(&manifest.signature.public_key).unwrap();
-    let sig = pkg_sign::Signature::from_hex(&manifest.signature.value).unwrap();
-    pkg_sign::verify(&pubkey, &manifest, &sig).expect("signature verifies");
-
-    // Regression: the worker writes the published ArtifactRef back
-    // to the job's persisted state so dispatch-web (and any other
-    // get_job consumer) can read the n-v-r the build produced.
-    // Until 2026-05-20 Job.artifacts stayed [] after a successful
-    // publish; the UI then had no way to render "name-version-
-    // release" labels and fell through to bare recipe names.
-    let stored = fx.state.get_job(&JobId::from("J1")).unwrap().unwrap();
-    assert_eq!(stored.artifacts, vec![artifact]);
-}
-
-#[test]
-fn demo_worker_rejects_missing_signing_key() {
-    let tmp = tempfile::tempdir().unwrap();
-    let registry_path = tmp.path().join("registry");
-    fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
-    // The store must live where the layout puts it: the worker resolves
-    // its own state dir from the layout, and the two have to agree.
-    let state_dir = deploy_env::Layout::under(tmp.path()).state();
-    fs::create_dir_all(&state_dir).unwrap();
-    let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let stage_repo_root = tmp.path().join("stage/test");
-    fs::create_dir_all(&stage_repo_root).unwrap();
-    let buildroot_root = tmp.path().join("stage/Buildroot-1.5");
-    fs::create_dir_all(buildroot_root.join("pkgs")).unwrap();
-
-    let cfg = Config {
-        socket_path: tmp.path().join("api.sock"),
-        state_dir: state_dir.clone(),
-        cache_dir: state_dir.join("cache"),
-        max_parallel_builds: 1,
-        compose: Default::default(),
-        seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
-        worker_mode: WorkerMode::Noop,
-        worker_run_pipeline: false,
-        auth_verify_key_hex: "ab".repeat(32),
-        registries: vec![RegistryConfig {
-            name: "test".into(),
-            git_url: "https://example.invalid/test".into(),
-            local_path: registry_path,
-            default_mode: BuildMode::Release,
-            closure: None,
-        }],
-        stage_repos: vec![StageRepoConfig {
-            name: "test".into(),
-            root: stage_repo_root.clone(),
-            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            signing_key_seed_hex: None, // <-- the test condition
-            realizes: Some("test".into()),
-            primary: true,
-            buildroot_repo: Some("Buildroot-1.5".into()),
-            ..Default::default()
-        }, StageRepoConfig {
-            name: "Buildroot-1.5".into(),
-            root: tmp.path().join("Buildroot-1.5"),
-            trust_root_path: tmp.path().join("Buildroot-1.5.root.json"),
-            ..Default::default()
-        }],
-        scratch_buildroot_repo: "stage0".into(),
-        attestation_key_seed_hex: None,
-        scratch_repo_root: None,
-        license_reference_dir: None,
-        gc: Default::default(),
-        interrupt_retry_cap: 3,
-        converge: Default::default(),
-        federation: Default::default(),
-        trust_key_dir: None,
-    };
-    let layout = write_deployment(tmp.path(), &cfg);
-    seed_run_and_job(&state, "R1", "J1", "m4");
 
     let err = run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        layout,
+        layout: fx.layout.clone(),
     })
-    .expect_err("missing signing key");
-    assert!(matches!(&err, Error::ConfigInvalid { message } if message.contains("signing_key_seed_hex")), "{err:?}");
+    .expect_err("a disabled pipeline must fail the job");
+    assert!(
+        matches!(&err, Error::ConfigInvalid { message }
+                 if message.contains("worker pipeline disabled (worker_run_pipeline = false)")),
+        "{err:?}"
+    );
+    assert_eq!(fs::read_dir(&fx.stage_repo_root).unwrap().count(), 0, "the stage repo stays empty");
+    let job = fx.state.get_job(&JobId::from("J1")).unwrap().unwrap();
+    assert!(job.artifacts.is_empty());
 }
 
 #[test]
@@ -432,127 +323,6 @@ fn demo_worker_unknown_stage_repo_errors() {
         matches!(&err, Error::StageRepoUnknown(s) if s == "missing"),
         "{err:?}"
     );
-}
-
-#[test]
-fn demo_worker_idempotent_on_repeated_run() {
-    let fx = build_fixture();
-    seed_run_and_job(&fx.state, "R1", "J1", "m4");
-
-    let args = DemoWorkerArgs {
-        job_id: "J1".into(),
-        layout: fx.layout.clone(),
-    };
-    run_demo_worker(args.clone()).expect("first run");
-    // Second run with same inputs is idempotent: synthesised bytes
-    // are deterministic, so the publisher sees an already-present
-    // pkg-meta with matching content -> committed (idempotent).
-    run_demo_worker(args).expect("second run idempotent");
-}
-
-#[test]
-fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
-    let tmp = tempfile::tempdir().unwrap();
-    let registry_path = tmp.path().join("registry");
-    fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
-
-    // The store must live where the layout puts it: the worker resolves
-    // its own state dir from the layout, and the two have to agree.
-    let state_dir = deploy_env::Layout::under(tmp.path()).state();
-    fs::create_dir_all(&state_dir).unwrap();
-    let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let stage_repo_root = tmp.path().join("stage/test");
-    fs::create_dir_all(&stage_repo_root).unwrap();
-    let buildroot_root = tmp.path().join("stage/Buildroot-1.5");
-    fs::create_dir_all(buildroot_root.join("pkgs")).unwrap();
-
-    let cfg = Config {
-        socket_path: tmp.path().join("api.sock"),
-        state_dir: state_dir.clone(),
-        cache_dir: state_dir.join("cache"),
-        max_parallel_builds: 1,
-        compose: Default::default(),
-        seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
-        worker_mode: WorkerMode::Noop,
-        worker_run_pipeline: false,
-        auth_verify_key_hex: "ab".repeat(32),
-        registries: vec![RegistryConfig {
-            name: "test".into(),
-            git_url: "https://example.invalid/test".into(),
-            local_path: registry_path,
-            default_mode: BuildMode::Release,
-            closure: None,
-        }],
-        stage_repos: vec![StageRepoConfig {
-            name: "test".into(),
-            root: stage_repo_root.clone(),
-            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            signing_key_seed_hex: Some("42".repeat(32)),
-            realizes: Some("test".into()),
-            primary: true,
-            buildroot_repo: Some("Buildroot-1.5".into()),
-            ..Default::default()
-        },
-            // The floor the target names must exist: assembly fails closed
-            // now rather than silently skipping and letting the build fall
-            // through to the host toolchain. An empty repo is a valid (and
-            // fast) floor for a test that never reaches the compile.
-            StageRepoConfig {
-                watch_upstream: false,
-                watch_cve: false,
-                watch_bump: false,
-                watch_malware: false,
-                name: "Buildroot-1.5".into(),
-                root: buildroot_root.clone(),
-                trust_root_path: buildroot_root.join("metadata/1.root.json"),
-                ..Default::default()
-            }],
-            scratch_buildroot_repo: "Buildroot-1.5".into(),
-        attestation_key_seed_hex: None,
-        scratch_repo_root: None,
-        license_reference_dir: None,
-        gc: Default::default(),
-        interrupt_retry_cap: 3,
-        converge: Default::default(),
-        federation: Default::default(),
-        trust_key_dir: None,
-    };
-    let layout = write_deployment(tmp.path(), &cfg);
-
-    seed_run_and_job(&state, "R1", "J1", "m4");
-
-    run_demo_worker(DemoWorkerArgs {
-        job_id: "J1".into(),
-        layout: layout.clone(),
-    })
-    .expect("worker");
-
-    // root.json bootstrapped + self-verifies.
-    let root_bytes = fs::read(stage_repo_root.join("metadata/1.root.json")).unwrap();
-    let root = pkg_tuf::verify_root(&root_bytes, None).expect("root self-verify");
-
-    // Each role-file verifies against the root.
-    let targets_bytes = fs::read(stage_repo_root.join("metadata/targets.json")).unwrap();
-    let snapshot_bytes = fs::read(stage_repo_root.join("metadata/snapshot.json")).unwrap();
-    let timestamp_bytes = fs::read(stage_repo_root.join("metadata/timestamp.json")).unwrap();
-    let signed_targets: pkg_tuf::Signed<pkg_tuf::Targets> =
-        pkg_tuf::Signed::parse(&targets_bytes).unwrap();
-    let signed_snapshot: pkg_tuf::Signed<pkg_tuf::Snapshot> =
-        pkg_tuf::Signed::parse(&snapshot_bytes).unwrap();
-    let signed_timestamp: pkg_tuf::Signed<pkg_tuf::Timestamp> =
-        pkg_tuf::Signed::parse(&timestamp_bytes).unwrap();
-    assert_eq!(pkg_tuf::verify_role(&root, &signed_targets).unwrap(), 1);
-    assert_eq!(pkg_tuf::verify_role(&root, &signed_snapshot).unwrap(), 1);
-    assert_eq!(pkg_tuf::verify_role(&root, &signed_timestamp).unwrap(), 1);
-
-    // The current set contains the synthetic m4 pkg-meta entry. It lives in
-    // current.json, which targets.json hash-pins; targets.json itself carries
-    // no pkg-meta.
-    let key = "pkgs/m4/bin/1.4.21/1/x86_64/pkg-meta";
-    let current_json = fs::read(stage_repo_root.join(pkg_tuf::CURRENT_TARGET_KEY)).ok();
-    let current = pkg_tuf::current_set(&signed_targets.signed, current_json.as_deref()).unwrap();
-    assert!(current.contains_key(key));
 }
 
 #[test]
@@ -1280,111 +1050,6 @@ fn walkdir(root: &Path) -> Vec<PathBuf> {
         }
     }
     out
-}
-
-/// Seed a Run + Job pair representing a scratch (designer) dispatch:
-/// `recipe_path` is set to the registry recipe directory, and the
-/// registry name is the `_scratch` sentinel that the worker honours.
-fn seed_scratch_run_and_job(
-    state: &SqliteStateStore,
-    run_id: &str,
-    job_id: &str,
-    recipe: &str,
-    recipe_path: &Path,
-) {
-    let run = Run {
-        id: RunId::from(run_id),
-        trigger: Trigger::Manual {
-            operator: "tester".into(),
-        },
-        mode: BuildMode::Release,
-        kind: JobKind::Build,
-        registry: RegistryName::from("_scratch"),
-        registry_sha: "".into(),
-        stage_repo: StageRepoName::from("test"),
-        started_at: "2026-05-20T00:00:00Z".into(),
-        finished_at: None,
-        summary: RunSummary {
-            recipes_total: 1,
-            recipes_ok: 0,
-            recipes_fail: 0,
-            recipes_skip: 0,
-        },
-        recipe_path: Some(recipe_path.display().to_string()),
-    };
-    state.create_run(&run).unwrap();
-    let job = Job {
-        id: JobId::from(job_id),
-        run_id: run.id.clone(),
-        recipe: RecipeName::from(recipe),
-        kind: JobKind::Build,
-        state: JobState::Running,
-        started_at: None,
-        finished_at: None,
-        duration_s: None,
-        artifacts: Vec::new(),
-        log_path: None,
-        failure_kind: None,
-        version: String::new(),
-        release: 0,
-        check: None,
-    };
-    state.create_job(&job).unwrap();
-}
-
-/// Scratch dispatch (designer attempt) must publish into a per-attempt
-/// directory, never touching the canonical stage repo's content or TUF
-/// metadata. Two scratch builds at the same n-v-r live in separate
-/// `<scratch_repo_root>/<job-id>/` namespaces and cannot collide.
-#[test]
-fn scratch_dispatch_publishes_per_attempt_and_skips_canonical_stage_repo() {
-    let fx = build_fixture();
-    let recipe_dir = fx._tmp.path().join("registry").join("recipes").join("m4");
-    seed_scratch_run_and_job(&fx.state, "RS", "JS", "m4", &recipe_dir);
-
-    run_demo_worker(DemoWorkerArgs {
-        job_id: "JS".into(),
-        layout: fx.layout.clone(),
-    })
-    .expect("scratch worker");
-
-    // Canonical stage repo must not have received any pkg-meta or TUF
-    // metadata from a scratch build.
-    let canonical_pkgs = fx.stage_repo_root.join("pkgs");
-    if canonical_pkgs.exists() {
-        let after = walkdir(&canonical_pkgs);
-        assert!(
-            after.is_empty(),
-            "scratch publish leaked into canonical stage repo: {after:?}",
-        );
-    }
-    let canonical_metadata = fx.stage_repo_root.join("metadata");
-    assert!(
-        !canonical_metadata.exists(),
-        "scratch publish must not write TUF metadata to canonical stage repo",
-    );
-
-    let scratch_root = fx.layout.scratch_repos().join("JS");
-    assert!(
-        scratch_root.exists(),
-        "scratch publish target missing at {scratch_root:?}",
-    );
-    let scratch_files = walkdir(&scratch_root);
-    let has_pkg_meta = scratch_files
-        .iter()
-        .any(|p| p.file_name().and_then(|s| s.to_str()) == Some("pkg-meta"));
-    assert!(
-        has_pkg_meta,
-        "scratch publish should drop at least one pkg-meta file under {scratch_root:?}, \
-         found {scratch_files:?}",
-    );
-    let has_tuf_metadata = scratch_files
-        .iter()
-        .any(|p| p.iter().any(|c| c == std::ffi::OsStr::new("metadata")));
-    assert!(
-        !has_tuf_metadata,
-        "scratch publish must not emit TUF metadata; found {scratch_files:?}",
-    );
 }
 
 #[test]

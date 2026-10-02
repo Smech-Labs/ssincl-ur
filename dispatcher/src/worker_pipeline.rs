@@ -8,8 +8,8 @@
 //! repeats the build in a fresh work_root as the reproducibility gate
 //! ([`Error::ReproGate`] before publish), signs, and hands each emitted
 //! (manifest, payload) pair to the [`FilesystemPublisher`]. A build that
-//! emits no artefacts is an error. `worker_run_pipeline = false` publishes
-//! a synthesised demo payload instead and exists for tests.
+//! emits no artefacts is an error. `worker_run_pipeline = false` fails
+//! every build job without building or publishing anything.
 //!
 //! [`worker`]: crate::main
 //! [`SubprocessWorkerHarness`]: crate::worker_subprocess::SubprocessWorkerHarness
@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 use crate::Error;
 use crate::clock::now_rfc3339;
 use crate::config::{RegistryConfig, StageRepoConfig, load_config};
-use crate::publisher::{PublishItem, StageRepoPublisher};
+use crate::publisher::StageRepoPublisher;
 use crate::publisher_fs::FilesystemPublisher;
 use crate::state::StateStore;
 use crate::state_sqlite::SqliteStateStore;
@@ -154,6 +154,15 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     // through it.
     if job.kind == autobuilder_api::JobKind::Compose {
         return run_compose(&cfg, &job, &run);
+    }
+
+    if !cfg.worker_run_pipeline {
+        return Err(Error::ConfigInvalid {
+            message: format!(
+                "worker pipeline disabled (worker_run_pipeline = false); job {} not built",
+                args.job_id
+            ),
+        });
     }
 
     // Two paths into the worker -- both yield an owned RecipeRef:
@@ -286,129 +295,70 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         closure_store.as_deref(),
     )?;
 
-    // If the real autobuilder-core pipeline is enabled, run it and
-    // publish every (manifest, payload) the build emits. A run
-    // that produces 0 artefacts is a hard error: it almost always
-    // means no probe matched the recipe's source tree, and
-    // pretending it succeeded by emitting a synthesized empty
-    // manifest masked real bugs (recipes silently building empty
-    // pkg-meta). If a future test needs the synthesis path, it
-    // sets `worker_run_pipeline = false` explicitly.
-    if cfg.worker_run_pipeline {
-        let published = run_real_pipeline(
-            &cfg.state_dir,
-            &cfg.work_root(),
-            &cfg.sandbox_scratch_root(),
-            &args.job_id,
-            recipe_ref,
-            stage_cfg,
-            &cfg.stage_repos,
-            &buildroot_repo_name,
-            run.registry.as_str(),
-            &run.registry_sha,
-            &publisher,
-            &publish_target,
-            &job.run_id,
-            cfg.license_reference_dir.as_deref(),
-            cfg.seccomp_deny_action,
-            closure_store.as_deref(),
-            &buildroot_cfg,
-            &store,
-            &dep_pins,
-            pins_soft,
-            &consumed_repos,
-            &crate::base_sync::cache_root_for(&cfg.cache_dir),
-        )
-        .inspect_err(|e| {
-            // Classify before propagating so the executor's
-            // transition to JobState::Failed lands on a row
-            // that already carries the failure_kind. Designer
-            // reads this to distinguish FailRepro from
-            // FailCompile.
-            let kind = classify_pipeline_error(e);
-            let _ = store.set_job_failure_kind(&job_id, kind);
-        })?;
-        if !published.is_empty() {
-            eprintln!(
-                "worker: real pipeline published {} artefact(s) to {}:",
-                published.len(),
-                publish_target.as_str(),
-            );
-            for a in &published {
-                eprintln!(
-                    "worker:   published {}/{} {}-{}.{} (sha256 {})",
-                    a.name,
-                    a.subpkg,
-                    a.version,
-                    a.release,
-                    a.arch,
-                    &a.sha256[..16],
-                );
-            }
-            store.update_job_artifacts(&job_id, &published)?;
-            return Ok(());
-        }
-        return Err(Error::Publish {
-            message: format!(
-                "no probe applied to {} source tree -- pipeline produced 0 artefacts. \
-                 The recipe needs a build-system marker that one of the registered \
-                 probes recognizes (Makefile, configure, CMakeLists.txt, meson.build, \
-                 Cargo.toml, etc.). See docs/components/autobuilder-probes.md.",
-                recipe_ref.name.as_str()
-            ),
-        });
-    }
-
-    let (artifact, manifest_bytes, payload_bytes) = build_manifest_and_payload(
-        recipe_ref.name.as_str(),
-        &recipe_ref.version,
+    // A run that produces 0 artefacts is a hard error: it almost always
+    // means no probe matched the recipe's source tree.
+    let published = run_real_pipeline(
+        &cfg.state_dir,
+        &cfg.work_root(),
+        &cfg.sandbox_scratch_root(),
+        &args.job_id,
+        recipe_ref,
         stage_cfg,
-    )?;
-
-    // v0 stand-in for the reproducibility gate: build twice and
-    // assert byte-equality. Deterministic by construction
-    // (canonical_bytes + Ed25519 over the same input -> same bytes);
-    // this exercises the gate-shape without doing a real build.
-    let (_a2, m2, p2) = build_manifest_and_payload(
-        recipe_ref.name.as_str(),
-        &recipe_ref.version,
-        stage_cfg,
-    )?;
-    if manifest_bytes != m2 || payload_bytes != p2 {
-        return Err(Error::Publish {
-            message: "reproducibility gate (v0 demo) saw byte divergence -- bug".into(),
-        });
-    }
-
-    // PublishItem now carries the payload as a file path (streamed into
-    // the content-addressed blob). Spill the demo bytes to a scratch
-    // file under state_dir, removed once publish_layer has read it.
-    let payload_path = cfg
-        .state_dir
-        .join(format!("synth-payload-{}.pkg-data", job_id.as_str()));
-    std::fs::write(&payload_path, &payload_bytes).map_err(|e| Error::Publish {
-        message: format!("write synth payload {}: {e}", payload_path.display()),
+        &cfg.stage_repos,
+        &buildroot_repo_name,
+        run.registry.as_str(),
+        &run.registry_sha,
+        &publisher,
+        &publish_target,
+        &job.run_id,
+        cfg.license_reference_dir.as_deref(),
+        cfg.seccomp_deny_action,
+        closure_store.as_deref(),
+        &buildroot_cfg,
+        &store,
+        &dep_pins,
+        pins_soft,
+        &consumed_repos,
+        &crate::base_sync::cache_root_for(&cfg.cache_dir),
+    )
+    .inspect_err(|e| {
+        // Classify before propagating so the executor's
+        // transition to JobState::Failed lands on a row
+        // that already carries the failure_kind. Designer
+        // reads this to distinguish FailRepro from
+        // FailCompile.
+        let kind = classify_pipeline_error(e);
+        let _ = store.set_job_failure_kind(&job_id, kind);
     })?;
-    let item = PublishItem {
-        manifest_bytes,
-        payload_path: payload_path.clone(),
-        artifact: artifact.clone(),
-    };
-    let outcome = publisher.publish_layer(&publish_target, &[item], &job.run_id)?;
-    let _ = std::fs::remove_file(&payload_path);
-    publisher
-        .publish_provisional_pins(&publish_target, &dep_pins, &published_nvrs(std::slice::from_ref(&artifact)))
-        .map_err(|e| Error::Publish {
-            message: format!("synth provisional pins: {e}"),
-        })?;
-    eprintln!(
-        "worker: publish outcome = {outcome:?} (target {})",
-        publish_target.as_str(),
-    );
-    publish_outcome_to_count("synthesis-path", outcome, 1)?;
-    store.update_job_artifacts(&job_id, std::slice::from_ref(&artifact))?;
-
-    Ok(())
+    if !published.is_empty() {
+        eprintln!(
+            "worker: real pipeline published {} artefact(s) to {}:",
+            published.len(),
+            publish_target.as_str(),
+        );
+        for a in &published {
+            eprintln!(
+                "worker:   published {}/{} {}-{}.{} (sha256 {})",
+                a.name,
+                a.subpkg,
+                a.version,
+                a.release,
+                a.arch,
+                &a.sha256[..16],
+            );
+        }
+        store.update_job_artifacts(&job_id, &published)?;
+        return Ok(());
+    }
+    Err(Error::Publish {
+        message: format!(
+            "no probe applied to {} source tree -- pipeline produced 0 artefacts. \
+             The recipe needs a build-system marker that one of the registered \
+             probes recognizes (Makefile, configure, CMakeLists.txt, meson.build, \
+             Cargo.toml, etc.). See docs/components/autobuilder-probes.md.",
+            recipe_ref.name.as_str()
+        ),
+    })
 }
 
 /// Construct the publisher + target StageRepoName for one job.
@@ -459,93 +409,6 @@ fn make_publish_target(
         .with_floor_chain_edges(&cfg.stage_repos)
         .with_tuf_signers_from_configs(&cfg.stage_repos)?;
     Ok((publisher, canonical_stage_repo.clone()))
-}
-
-/// Build a (artifact_ref, canonical_manifest_bytes, payload_bytes)
-/// triple for a recipe. The payload is still a synthesised byte-
-/// string (real sources-fetch is the next chunk); the manifest is
-/// the real [`pkg_format::Manifest`] wire format, signed with the
-/// stage repo's signing key via [`pkg_sign::sign`].
-///
-/// Errors:
-/// - [`Error::ConfigInvalid`] if the stage repo has no
-///   `signing_key_seed_hex` (manifest signing is mandatory for the
-///   real pkg-format path; v0 demos must opt in).
-/// - [`Error::ConfigInvalid`] if the seed isn't valid hex / 32 bytes.
-fn build_manifest_and_payload(
-    name: &str,
-    version: &str,
-    stage_cfg: &StageRepoConfig,
-) -> Result<(ArtifactRef, Vec<u8>, Vec<u8>), Error> {
-    let seed_hex = stage_cfg
-        .signing_key_seed_hex
-        .as_ref()
-        .ok_or_else(|| Error::ConfigInvalid {
-            message: format!(
-                "stage repo '{}' has no signing_key_seed_hex; \
-                 worker manifest signing requires one",
-                stage_cfg.name
-            ),
-        })?;
-    let privkey = privkey_from_config(stage_cfg, seed_hex)?;
-    let pubkey_hex = pkg_sign::encode_pubkey(&privkey.public_key());
-
-    let payload_bytes = format!("ur-demo-build:{name}/{version}\n").into_bytes();
-    let payload_sha256 = sha256_hex(&payload_bytes);
-
-    let mut manifest = pkg_format::Manifest {
-        meta: Default::default(),
-        package: pkg_format::PackageHeader {
-            name: name.to_string(),
-            subpkg: "bin".to_string(),
-            version: version.to_string(),
-            release: 1,
-            arch: "x86_64".to_string(),
-        },
-        payload: pkg_format::PayloadRef {
-            algorithm: "tar.zst".to_string(),
-            sha256: payload_sha256.clone(),
-            size: payload_bytes.len() as u64,
-        },
-        deps: pkg_format::Deps {
-            requires: BTreeMap::new(),
-            provides: BTreeMap::new(),
-            conflicts: BTreeMap::new(),
-        },
-        multi_installable: pkg_format::MultiInstallable { enabled: false },
-        drops: pkg_format::Drops::default(),
-        license: pkg_format::License {
-            // 0BSD: trivially permissive placeholder. Real
-            // autobuilder-license discovery replaces this.
-            spdx: "0BSD".to_string(),
-            files: Vec::new(),
-        },
-        files: Vec::new(),
-        signature: pkg_format::Signature {
-            algorithm: pkg_sign::ALGORITHM.to_string(),
-            public_key: pubkey_hex,
-            // Placeholder; pkg_sign::signing_bytes clears this field
-            // before signing, and we overwrite with the real hex
-            // immediately below.
-            value: "0".repeat(128),
-        },
-    };
-
-    let signature = pkg_sign::sign(&privkey, &manifest);
-    manifest.signature.value = signature.to_hex();
-
-    let manifest_bytes = pkg_format::canonical_bytes(&manifest);
-
-    let artifact = ArtifactRef {
-        name: name.to_string(),
-        subpkg: "bin".to_string(),
-        version: version.to_string(),
-        release: 1,
-        arch: "x86_64".to_string(),
-        sha256: payload_sha256,
-    };
-
-    Ok((artifact, manifest_bytes, payload_bytes))
 }
 
 /// Invoke `autobuilder_core::pipeline::run` end-to-end against the
@@ -771,9 +634,9 @@ fn run_real_pipeline(
     // work_root and require byte-for-byte equality of canonical
     // manifests + payload bytes. cache_root is shared (content-
     // addressed; the second fetch is a hash-verified cache hit),
-    // but unpack + patches + build replay from scratch. Always-on
-    // for symmetry with the v0 synthesise path's gate; a config
-    // flag to opt out lands when the doubled cost actually bites.
+    // but unpack + patches + build replay from scratch. Always-on;
+    // a config flag to opt out lands when the doubled cost actually
+    // bites.
     let second_target = job_work.join("build-2");
     std::fs::create_dir_all(&second_target).map_err(|e| Error::Publish {
         message: format!("mkdir {}: {e}", second_target.display()),
@@ -3850,83 +3713,158 @@ mod tests {
 
     #[test]
     fn publish_outcome_rejected_context_propagates() {
-        // The synthesis-path call site labels its errors so an
-        // operator reading logs can tell which worker path
-        // produced the rejection.
         use crate::publisher::PublishOutcome;
         let r = publish_outcome_to_count(
-            "synthesis-path",
+            "real-pipeline",
             PublishOutcome::Rejected { reason: "whatever".into() },
             1,
         );
         match r.unwrap_err() {
             Error::Publish { message } => {
-                assert!(message.starts_with("synthesis-path"), "got: {message}");
+                assert!(message.starts_with("real-pipeline"), "got: {message}");
             }
             other => panic!("expected Error::Publish, got {other:?}"),
         }
     }
 
-    #[test]
-    fn build_is_deterministic() {
-        let cfg = test_stage_cfg(&"11".repeat(32));
-        let (a1, m1, p1) = build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
-        let (a2, m2, p2) = build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
-        assert_eq!(a1, a2);
-        assert_eq!(m1, m2);
-        assert_eq!(p1, p2);
+    fn publish_cfg(tmp: &Path) -> crate::config::Config {
+        let root = tmp.join("stage/test");
+        crate::config::Config {
+            socket_path: tmp.join("api.sock"),
+            state_dir: tmp.join("state"),
+            cache_dir: tmp.join("cache"),
+            max_parallel_builds: 1,
+            worker_mode: crate::WorkerMode::Noop,
+            worker_run_pipeline: true,
+            auth_verify_key_hex: "00".repeat(32),
+            registries: Vec::new(),
+            stage_repos: vec![StageRepoConfig {
+                root: root.clone(),
+                trust_root_path: root.join("metadata/1.root.json"),
+                ..test_stage_cfg(&"42".repeat(32))
+            }],
+            scratch_buildroot_repo: "stage0".into(),
+            attestation_key_seed_hex: None,
+            scratch_repo_root: Some(tmp.join("scratch")),
+            license_reference_dir: None,
+            seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
+            gc: Default::default(),
+            interrupt_retry_cap: 3,
+            converge: Default::default(),
+            federation: Default::default(),
+            compose: Default::default(),
+            trust_key_dir: None,
+        }
+    }
+
+    fn fixture_item(dir: &Path) -> crate::publisher::PublishItem {
+        let payload = b"fixture payload\n";
+        let payload_path = dir.join("fixture.pkg-data");
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(&payload_path, payload).unwrap();
+        let privkey = pkg_sign::PrivateKey::from_seed_hex(&"42".repeat(32)).unwrap();
+        let mut manifest = manifest_for("m4", "1.4.21");
+        manifest.payload = pkg_format::PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: sha256_hex(payload),
+            size: payload.len() as u64,
+        };
+        manifest.signature.public_key = pkg_sign::encode_pubkey(&privkey.public_key());
+        manifest.signature.value = pkg_sign::sign(&privkey, &manifest).to_hex();
+        crate::publisher::PublishItem {
+            manifest_bytes: pkg_format::canonical_bytes(&manifest),
+            payload_path,
+            artifact: ArtifactRef {
+                name: "m4".into(),
+                subpkg: "bin".into(),
+                version: "1.4.21".into(),
+                release: 1,
+                arch: "x86_64".into(),
+                sha256: sha256_hex(payload),
+            },
+        }
+    }
+
+    fn pkg_metas(root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.file_name().is_some_and(|n| n == "pkg-meta") {
+                    out.push(p);
+                }
+            }
+        }
+        out
     }
 
     #[test]
-    fn build_differs_across_recipes() {
-        let cfg = test_stage_cfg(&"11".repeat(32));
-        let (a1, _, _) = build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
-        let (a2, _, _) = build_manifest_and_payload("make", "4.4.1", &cfg).unwrap();
-        assert_ne!(a1.sha256, a2.sha256);
+    fn a_canonical_target_publishes_a_verifiable_tuf_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = publish_cfg(tmp.path());
+        let canonical = autobuilder_api::StageRepoName::from("test");
+        let (publisher, target) = make_publish_target(&cfg, "J1", &canonical, false, None).unwrap();
+        assert_eq!(target, canonical);
+        let item = fixture_item(&tmp.path().join("in"));
+        let rolled = vec![item.artifact.clone()];
+        let outcome = publisher
+            .publish_layer(&target, &[item], &autobuilder_api::RunId::from("R1"))
+            .unwrap();
+        assert_eq!(publish_outcome_to_count("t", outcome, 1).unwrap(), 1);
+        publisher
+            .publish_provisional_pins(
+                &target,
+                &BTreeMap::from([("m4".to_string(), ("1.4.21".to_string(), 1))]),
+                &published_nvrs(&rolled),
+            )
+            .unwrap();
+
+        let meta = tmp.path().join("stage/test/metadata");
+        let root = pkg_tuf::verify_root(&std::fs::read(meta.join("1.root.json")).unwrap(), None).unwrap();
+        let targets: pkg_tuf::Signed<pkg_tuf::Targets> =
+            pkg_tuf::Signed::parse(&std::fs::read(meta.join("targets.json")).unwrap()).unwrap();
+        assert_eq!(pkg_tuf::verify_role(&root, &targets).unwrap(), 1);
+        let current_json = std::fs::read(tmp.path().join("stage/test").join(pkg_tuf::CURRENT_TARGET_KEY)).ok();
+        let current = pkg_tuf::current_set(&targets.signed, current_json.as_deref()).unwrap();
+        assert!(current.contains_key("pkgs/m4/bin/1.4.21/1/x86_64/pkg-meta"), "{:?}", current.keys());
     }
 
     #[test]
-    fn build_rejects_missing_signing_key() {
-        let mut cfg = test_stage_cfg(&"11".repeat(32));
-        cfg.signing_key_seed_hex = None;
-        let err =
-            build_manifest_and_payload("m4", "1.4.21", &cfg).expect_err("missing key");
-        assert!(matches!(err, Error::ConfigInvalid { .. }), "{err:?}");
+    fn a_scratch_target_publishes_per_job_and_never_touches_the_canonical_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = publish_cfg(tmp.path());
+        let canonical = autobuilder_api::StageRepoName::from("test");
+        let (publisher, target) = make_publish_target(&cfg, "JS", &canonical, true, None).unwrap();
+        assert_eq!(target.as_str(), "scratch:JS");
+        publisher
+            .publish_layer(&target, &[fixture_item(&tmp.path().join("in"))], &autobuilder_api::RunId::from("RS"))
+            .unwrap();
+
+        let scratch = tmp.path().join("scratch/JS");
+        assert_eq!(pkg_metas(&scratch).len(), 1, "the pkg-meta lands under the job's scratch dir");
+        assert!(!scratch.join("metadata").exists(), "a scratch publish rolls no TUF metadata");
+        assert!(!tmp.path().join("stage/test").exists(), "the canonical repo is untouched");
     }
 
     #[test]
-    fn build_rejects_bad_seed_hex() {
-        let cfg = test_stage_cfg("not-hex");
-        let err = build_manifest_and_payload("m4", "1.4.21", &cfg).expect_err("bad");
-        assert!(matches!(err, Error::ConfigInvalid { .. }), "{err:?}");
-    }
-
-    #[test]
-    fn manifest_parses_via_pkg_format() {
-        let cfg = test_stage_cfg(&"11".repeat(32));
-        let (_, manifest_bytes, _) =
-            build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
-        let parsed = pkg_format::parse(&manifest_bytes).expect("pkg-format parses");
-        assert_eq!(parsed.package.name, "m4");
-        assert_eq!(parsed.package.subpkg, "bin");
-        assert_eq!(parsed.package.version, "1.4.21");
-        assert_eq!(parsed.package.release, 1);
-        assert_eq!(parsed.package.arch, "x86_64");
-        assert_eq!(parsed.payload.algorithm, "tar.zst");
-        assert!(parsed.files.is_empty());
-    }
-
-    #[test]
-    fn manifest_signature_verifies() {
-        let seed = "11".repeat(32);
-        let cfg = test_stage_cfg(&seed);
-        let (_, manifest_bytes, _) =
-            build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
-        let parsed = pkg_format::parse(&manifest_bytes).unwrap();
-        let pubkey =
-            pkg_sign::decode_pubkey(&parsed.signature.public_key).unwrap();
-        let sig = pkg_sign::Signature::from_hex(&parsed.signature.value).unwrap();
-        pkg_sign::verify(&pubkey, &parsed, &sig).expect("signature verifies");
+    fn a_closure_store_target_publishes_into_the_store_without_tuf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = publish_cfg(tmp.path());
+        let store = tmp.path().join("closure");
+        let canonical = autobuilder_api::StageRepoName::from("test");
+        let (publisher, target) =
+            make_publish_target(&cfg, "JC", &canonical, true, Some(&store)).unwrap();
+        assert_eq!(target.as_str(), "closure-store");
+        publisher
+            .publish_layer(&target, &[fixture_item(&tmp.path().join("in"))], &autobuilder_api::RunId::from("RC"))
+            .unwrap();
+        assert_eq!(pkg_metas(&store).len(), 1);
+        assert!(!store.join("metadata").exists());
+        assert!(!tmp.path().join("scratch").exists());
+        assert!(!tmp.path().join("stage/test").exists());
     }
 
     fn manifest_for(name: &str, version: &str) -> pkg_format::Manifest {
