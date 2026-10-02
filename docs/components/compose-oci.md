@@ -10,18 +10,16 @@ Produces an OCI-spec-compliant container image from a package closure or a stack
 ## Position in architecture
 
 - **Depends on:** compose-core (the `Composer` pipeline, `extract_closure`, `record_installed`, `run_prebake_triggers`), pkg-install (`PayloadStore`), pkg-resolve (`RepoIndex`); externals `tar`, `sha2`, `serde_json`. compose-slice is not a dependency: `Merged` needs nothing from it, and `PerSlice` would bring it back. triggers-runner is reached only through compose-core.
-- **Depended on by:** pkg-cli (`pkg compose oci` and the `[oci]` composition descriptor route). repo-server does not consume it; there is no registry hosting.
+- **Depended on by:** pkg-cli (`pkg compose oci` and the `[oci]` composition descriptor route). repo-server does not consume it.
+
+Registry distribution is out of scope: this crate writes an image, it does not push one. Distribution happens on the remote end, by the repo server (mirror).
 
 ## Public API surface
 
 ```rust
 pub enum OciLayout { PerSlice, Merged }
-pub struct RegistryRef(pub String);            // placeholder, never read
-pub struct OciImage { pub path: PathBuf }      // image-layout directory
 
 pub struct OciComposer<'r, 's> {
-    pub layout: OciLayout,
-    pub registry_target: Option<RegistryRef>,  // unread
     pub spec: ImageSpec,
     /* staging_dir, output, payload seam */
 }
@@ -37,16 +35,13 @@ pub fn oci_arch(machine: &str) -> &str;        // x86_64 -> amd64, aarch64 -> ar
 pub fn read_layer_digest(root: &Path) -> Result<String, Error>;
 pub struct Blob { pub digest: String, pub size: u64 }
 
-pub fn write_image(image: &OciImage, dest: &Path) -> Result<(), Error>;  // deterministic tar of the layout (oci-archive)
-pub fn push(image: &OciImage, registry: &RegistryRef) -> Result<(), Error>;  // always Error::Unimplemented
-
 pub mod bundle {
     pub struct BundleSpec { args, env, cwd, hostname, terminal, rootless }
     pub fn unpack(image_root: &Path, layer_digest: &str, bundle: &Path, spec: &BundleSpec)
         -> Result<PathBuf, Error>;             // image layout -> runtime bundle (config.json + rootfs/)
 }
 
-pub enum Error { Unimplemented, UnsupportedLayout, Io, Json,
+pub enum Error { UnsupportedLayout, Io, Json,
                  OutputInsideStaging, NonUtf8Path }
 pub use pkg_install::PayloadStore;
 pub use pkg_resolve::RepoIndex;
@@ -54,7 +49,7 @@ pub use pkg_resolve::RepoIndex;
 
 `open_at` replaces the planned `open(layout)`: a closure carries manifest references, not payload bytes, so extraction needs the `repo` + `PayloadStore` seam that compose-slice and compose-fhs use. `finalize` writes an OCI image-layout directory (`oci-layout`, `index.json`, `blobs/sha256/`) at `output`.
 
-Not implemented: `PerSlice` layout (refused at `open_at` with `Error::UnsupportedLayout`), `push`, and any use of `registry_target`.
+Not implemented: `PerSlice` layout (refused at `open_at` with `Error::UnsupportedLayout`).
 
 ## Key invariants
 
@@ -71,7 +66,7 @@ Not implemented: `PerSlice` layout (refused at `open_at` with `Error::Unsupporte
 
 - **Unit:** layout selection, manifest emission, layer ordering.
 - **Spec conformance:** structural checks of the layout (blob digests, descriptor resolution, diff_id). No OCI validator (skopeo, oci-image-tool) is packaged -- both are Go.
-- **Integration:** run the image under a real OCI runtime; verify the container starts and expected files are present. crun stands in for podman (Go, unpackageable here); podman shells out to the same runtime. `tests/runtime.rs` is gated on `COMPOSE_OCI_IMAGE` and `COMPOSE_OCI_CRUN` and skips without them.
+- **Integration:** run the image under a real OCI runtime; verify the container starts and expected files are present. crun stands in for podman (Go, unpackageable here); podman shells out to the same runtime. `tests/runtime.rs` is `#[ignore]`d; run it with `COMPOSE_OCI_IMAGE=<image layout> cargo test -p compose-oci --test runtime -- --ignored` (`COMPOSE_OCI_CRUN` overrides `crun` on PATH). Under `--ignored` a missing `COMPOSE_OCI_IMAGE` fails the tests rather than skipping them.
 
 ## Acceptance criteria for MVP
 
