@@ -12,6 +12,7 @@
 //! `docs/design/autobuilder.md` (pipeline semantics).
 
 mod arch_detect;
+mod cargo_manifest;
 mod check_detect;
 mod check_parse;
 mod dispatch;
@@ -37,6 +38,7 @@ mod unpack;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 
+pub use cargo_manifest::cargo_package_manifest;
 pub use check_parse::{CheckResult, CheckStatus};
 pub use dispatch::detect_applying;
 pub use error::Error;

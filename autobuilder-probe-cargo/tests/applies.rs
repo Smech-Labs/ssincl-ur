@@ -266,3 +266,12 @@ fn declines_a_non_utf8_manifest() {
     write_src(t.path(), "main.rs", "fn main() {}\n");
     assert!(!probe().applies(t.path()));
 }
+
+#[test]
+fn applies_to_a_manifest_behind_a_bom() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "Cargo.toml", "\u{feff}[package]\nname = \"x\"\nversion = \"0.1.0\"\n");
+    write(t.path(), "Cargo.lock", "version = 4\n");
+    write_src(t.path(), "main.rs", "fn main() {}\n");
+    assert!(probe().applies(t.path()));
+}

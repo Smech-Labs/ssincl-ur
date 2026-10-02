@@ -7,7 +7,9 @@
 use std::fs;
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, Probe, ProbePolicy, RustCrateType, intree_content_digest};
+use autobuilder_core::{
+    BuildEnv, Probe, ProbePolicy, RustCrateType, cargo_package_manifest, intree_content_digest,
+};
 use autobuilder_crate::{
     CargoManifest, DepArtifact, PlanOptions, find_workspace_package, insandbox_rustlib_lib_dir,
     parse_manifest_in_workspace, plan_bin_crate_with_externs, plan_single_crate_with_externs,
@@ -21,11 +23,6 @@ pub struct RustcrateProbe;
 
 pub fn probe() -> RustcrateProbe {
     RustcrateProbe
-}
-
-fn has_package_block(text: &str) -> bool {
-    text.lines()
-        .any(|l| l.trim_start().starts_with("[package]"))
 }
 
 fn has_lib_target(source_tree: &Path, text: &str) -> bool {
@@ -619,7 +616,7 @@ impl Probe for RustcrateProbe {
         // Any cargo crate: a pure library (rustcrate is the sole applicant, so
         // it wins) or a binary (the cargo probe also applies and wins by
         // precedence, unless a recipe prefers rustcrate -- the Model R opt-in).
-        has_package_block(&text)
+        cargo_package_manifest(&text).is_some()
             && (has_lib_target(source_tree, &text) || produces_binary(source_tree, &text))
     }
 
@@ -927,6 +924,27 @@ mod tests {
         );
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
         assert!(RustcrateProbe.applies(td.path()));
+    }
+
+    #[test]
+    fn applies_to_a_spaced_package_header_and_one_behind_a_bom() {
+        for toml in ["[ package ]\nname = \"t\"\nversion = \"1\"\n", "\u{feff}[package]\nname = \"t\"\nversion = \"1\"\n"] {
+            let td = TempDir::new().unwrap();
+            write(&td.path().join("Cargo.toml"), toml);
+            write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+            assert!(RustcrateProbe.applies(td.path()), "{toml:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_package_only_in_a_comment_or_string() {
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "# [package]\n[workspace]\nmembers = [\"a\"]\nnote = \"\"\"\n[package]\n\"\"\"\n",
+        );
+        write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+        assert!(!RustcrateProbe.applies(td.path()));
     }
 
     #[test]

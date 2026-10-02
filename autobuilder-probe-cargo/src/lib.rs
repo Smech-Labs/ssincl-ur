@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy, cargo_package_manifest};
 use pkg_build::BuildPlan;
 use toml::{Table, Value};
 
@@ -100,8 +100,8 @@ impl Probe for CargoProbe {
         let Ok(text) = fs::read_to_string(source_tree.join("Cargo.toml")) else {
             return false;
         };
-        text.parse::<Table>()
-            .is_ok_and(|manifest| produces_binary(source_tree, &manifest))
+        cargo_package_manifest(&text)
+            .is_some_and(|manifest| produces_binary(source_tree, &manifest))
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
