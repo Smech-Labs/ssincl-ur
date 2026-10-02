@@ -740,6 +740,33 @@ fn target_missing_from_view_surfaces_clearly() {
 }
 
 #[test]
+fn an_optional_target_is_absent_only_when_the_view_does_not_list_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_retries(0)
+        .with_retry_backoff(std::time::Duration::ZERO);
+    let view = client.refresh().unwrap();
+
+    let ghost = client.fetch_optional_target(&view, "pkgs/ghost/bin/1.0.0/1/x86_64/pkg-meta");
+    assert!(matches!(ghost, Ok(None)), "{ghost:?}");
+    server.take_hits();
+    let listed = client.fetch_optional_target(&view, pkg_fetch_blob::CURRENT_TARGET_KEY).unwrap();
+    assert_eq!(listed, Some(client.fetch_target_bytes(&view, pkg_fetch_blob::CURRENT_TARGET_KEY).unwrap()));
+
+    for url in server.take_hits() {
+        server.fail_with(&url, 503, false);
+    }
+    let failed = client.fetch_optional_target(&view, pkg_fetch_blob::CURRENT_TARGET_KEY);
+    assert!(failed.is_err(), "a 503 on a listed target is not absence: {failed:?}");
+}
+
+#[test]
 fn open_target_accepts_a_body_exactly_at_the_size_cap() {
     // cap == target.length must be allowed: the check is `cap >
     // target_max_bytes`, so an off-by-one to `>=`/`==` would reject a

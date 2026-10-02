@@ -1027,6 +1027,17 @@ impl TufClient {
         self.fetch_target_entry(key, target)
     }
 
+    /// [`Self::fetch_target_bytes`] for a target a repo may not publish:
+    /// `None` only when the verified view does not list `key`. A listed
+    /// target that fails to fetch is an error, never absence.
+    pub fn fetch_optional_target(&self, view: &TufView, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        match self.fetch_target_bytes(view, key) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(Error::TargetMissing { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The pooled agent for this client. See [`TufClient::agent`].
     fn agent(&self) -> &ureq::Agent {
         self.agent
