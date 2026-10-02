@@ -46,7 +46,8 @@ seccomp_deny_action = "softgap"
 
 # Directory of SPDX reference texts (<id>.txt, the `make license-corpus`
 # set license-api loads) extending the bundled license-template corpus
-# during the pipeline's licence discovery. Unset = bundled corpus only.
+# during the pipeline's licence discovery. Unset = bundled corpus only;
+# set but unreadable or empty fails the build.
 # license_reference_dir = "/var/lib/dispatcher/license-corpus"
 
 [gc]
