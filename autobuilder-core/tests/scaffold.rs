@@ -1377,3 +1377,265 @@ fn probe_trait_object_safe_and_usable() {
     assert_eq!(plan.source_tree, tmp.path());
     assert_eq!(plan.phases.len(), 1);
 }
+
+fn base_config(work_root: PathBuf, cache_root: PathBuf) -> RunConfig {
+    RunConfig {
+        work_root,
+        cache_root,
+        scratch_base: None,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        seccomp: autobuilder_core::SeccompDenyAction::Fatal,
+        strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
+        cve_journal_path: None,
+        debugsrc: None,
+    }
+}
+
+const CARGO_RUNNER: &str = "runner = \"cargo\"";
+
+struct CheckingProbe {
+    script: &'static str,
+}
+
+impl Probe for CheckingProbe {
+    fn name(&self) -> &str {
+        "p_check"
+    }
+    fn applies(&self, _src: &Path) -> bool {
+        true
+    }
+    fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
+        InstallingProbe { name: "p_check", install_to: "usr/bin/marker" }.build_plan(source_tree, env)
+    }
+    fn check_command(&self, _source_tree: &Path, _env: &BuildEnv) -> Option<Command> {
+        Some(Command::new("/bin/sh").arg("-c").arg(self.script))
+    }
+}
+
+fn run_with_check(tmp: &Path, script: &'static str, check_section: &str) -> BuildResult {
+    let work_root = tmp.join("work");
+    let tree_root = tmp.join("tree");
+    let cache_root = tmp.join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write_recipe_at(&tree_root, "hello", "1.0.0", &sha, None, &format!("\n[check]\n{check_section}\n"));
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(CheckingProbe { script })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    run(&tree, &probes, &base_config(work_root, cache_root), None).expect("run should succeed")
+}
+
+#[test]
+fn run_check_classifies_a_passing_suite() {
+    let tmp = tempdir().unwrap();
+    let result = run_with_check(
+        tmp.path(),
+        "echo 'test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out'",
+        CARGO_RUNNER,
+    );
+    let planned = result.check.expect("a probe check command yields a planned check");
+    assert_eq!(planned.probe, "p_check");
+    assert_eq!(planned.runner, "cargo");
+    let r = autobuilder_core::run_check(&planned, Some(std::time::Duration::from_secs(60))).unwrap();
+    assert_eq!(r.status, autobuilder_core::CheckStatus::Ran);
+    assert_eq!((r.passed, r.failed, r.skipped), (3, 0, 1));
+}
+
+#[test]
+fn run_check_records_a_crashing_suite_without_erroring() {
+    let tmp = tempdir().unwrap();
+    let result = run_with_check(tmp.path(), "echo boom >&2; exit 3", CARGO_RUNNER);
+    let planned = result.check.unwrap();
+    let r = autobuilder_core::run_check(&planned, Some(std::time::Duration::from_secs(60))).unwrap();
+    assert_eq!(r.status, autobuilder_core::CheckStatus::FailedToRun);
+    assert_eq!(r.passed, 0);
+}
+
+#[test]
+fn run_check_launch_failure_is_a_build_failed_error() {
+    let tmp = tempdir().unwrap();
+    let result = run_with_check(tmp.path(), "true", CARGO_RUNNER);
+    let mut planned = result.check.unwrap();
+    planned.plan.work_dir = Some(tmp.path().join("no-such-build-tree"));
+    match autobuilder_core::run_check(&planned, Some(std::time::Duration::from_secs(60))) {
+        Err(Error::BuildFailed { probe, message }) => {
+            assert_eq!(probe, "p_check");
+            assert!(message.starts_with("check launch failed: "), "{message}");
+        }
+        other => panic!("expected BuildFailed, got {other:?}"),
+    }
+}
+
+#[test]
+fn run_with_check_disabled_plans_no_check() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write_recipe_at(&tree_root, "hello", "1.0.0", &sha, None, "\n[check]\nenabled = false\n");
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(CheckingProbe { script: "true" })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let result = run(&tree, &probes, &base_config(work_root, cache_root), None).unwrap();
+    assert!(result.check.is_none());
+}
+
+fn seed_osv_hit(journal: &Path, pkg: &str) {
+    let conn = autobuilder_cve::open_or_init(journal).unwrap();
+    conn.execute(
+        "INSERT INTO osv_vuln
+         (osv_id, cve_aliases, pkg_name, ecosystem, introduced, fixed, severity,
+          cvss_score, summary, \"references\", refreshed_at)
+         VALUES ('OSV-1','CVE-2026-0001',?1,'Debian','0.1.0','9.0.0','CVSS:3.1',
+                 9.8,'rce','[]','2026-06-15T00:00:00.000Z')",
+        rusqlite::params![pkg],
+    )
+    .unwrap();
+}
+
+#[test]
+fn run_flags_a_cve_hit_for_review() {
+    let tmp = tempdir().unwrap();
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let journal = tmp.path().join("journal.sqlite");
+    seed_osv_hit(&journal, "hello");
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let mut config = base_config(tmp.path().join("work"), cache_root);
+    config.cve_journal_path = Some(journal);
+    let result = run(&tree, &probes, &config, None).unwrap();
+    let w = result
+        .warnings
+        .iter()
+        .find(|w| w.kind == "cve-needs-review")
+        .expect("in-range version must raise cve-needs-review");
+    assert!(w.message.starts_with("hello-1.0.0 matches 1 CVE(s)"), "{}", w.message);
+    assert!(!result.warnings.iter().any(|w| w.kind == "cve-scan-failed"));
+}
+
+#[test]
+fn run_with_a_clean_cve_journal_warns_nothing() {
+    let tmp = tempdir().unwrap();
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let journal = tmp.path().join("journal.sqlite");
+    seed_osv_hit(&journal, "someone-else");
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let mut config = base_config(tmp.path().join("work"), cache_root);
+    config.cve_journal_path = Some(journal);
+    let result = run(&tree, &probes, &config, None).unwrap();
+    assert!(!result.warnings.iter().any(|w| w.kind.starts_with("cve-")), "{:?}", result.warnings);
+}
+
+#[test]
+fn run_reports_an_unopenable_cve_journal_as_a_warning() {
+    let tmp = tempdir().unwrap();
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let journal = tmp.path().join("journal-is-a-dir");
+    fs::create_dir_all(&journal).unwrap();
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let mut config = base_config(tmp.path().join("work"), cache_root);
+    config.cve_journal_path = Some(journal.clone());
+    let result = run(&tree, &probes, &config, None).expect("a CVE scan failure never fails the build");
+    let w = result.warnings.iter().find(|w| w.kind == "cve-scan-failed").unwrap();
+    assert!(w.message.contains(&journal.display().to_string()), "{}", w.message);
+}
+
+#[test]
+fn run_identity_hint_wins_over_the_recipe() {
+    let tmp = tempdir().unwrap();
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let mut config = base_config(tmp.path().join("work"), cache_root);
+    config.identity_hint = Some(autobuilder_core::PackageIdentity {
+        name: "hinted".into(),
+        version: "2.0".into(),
+        release: 7,
+        arch: "x86_64".into(),
+    });
+    let result = run(&tree, &probes, &config, None).unwrap();
+    for m in &result.manifests {
+        assert_eq!(m.package.name, "hinted");
+        assert_eq!(m.package.version, "2.0");
+        assert_eq!(m.package.release, 7);
+    }
+}
+
+#[test]
+fn run_materializes_an_in_tree_source() {
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    write(&tree_root.join("source/payload.txt"), "in-tree\n");
+    write(
+        &tree_root.join("recipe.toml"),
+        r#"[recipe]
+name = "hello"
+version = "1.0.0"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+path = "source"
+"#,
+    );
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let work_root = tmp.path().join("work");
+    let result = run(&tree, &probes, &base_config(work_root.clone(), tmp.path().join("cache")), None)
+        .unwrap();
+    assert!(!result.manifests.is_empty());
+    assert_eq!(fs::read_to_string(work_root.join("payload.txt")).unwrap(), "in-tree\n");
+}
+
+#[test]
+fn run_refuses_a_rustlib_only_package_without_the_rust_prefix() {
+    let tmp = tempdir().unwrap();
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libhello-0123456789abcdef.rlib",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    match run(&tree, &probes, &base_config(tmp.path().join("work"), cache_root), None) {
+        Err(Error::RustlibPackageNaming { name }) => assert_eq!(name, "hello"),
+        other => panic!("expected RustlibPackageNaming, got {other:?}"),
+    }
+}
+
+#[test]
+fn run_recipe_check_command_overrides_the_probe_default() {
+    let tmp = tempdir().unwrap();
+    let result = run_with_check(
+        tmp.path(),
+        "exit 9",
+        r#"runner = "cargo"
+command = "/bin/sh"
+args = ["-c", "echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'"]"#,
+    );
+    let planned = result.check.unwrap();
+    let r = autobuilder_core::run_check(&planned, Some(std::time::Duration::from_secs(60))).unwrap();
+    assert_eq!(r.status, autobuilder_core::CheckStatus::Ran, "{r:?}");
+    assert_eq!(r.passed, 2);
+}

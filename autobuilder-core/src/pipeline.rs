@@ -4411,6 +4411,21 @@ mod soname_autodep_tests {
         // No closure token and no sysroot -> no floor (exact-soname behaviour).
         assert_eq!(abi_floor_for("libgpg-error.so.0", &[], None), None);
     }
+
+    #[test]
+    fn abi_floor_skips_a_tokenless_provider_and_an_unversioned_realname() {
+        let dir = tempfile::tempdir().unwrap();
+        let sysroot = dir.path();
+        let tokenless = provider_with_abi("libz", "libz.so.1", None);
+        place(sysroot, "usr/lib/libz.so.1", &lib("libz.so.1", &[]));
+        assert_eq!(abi_floor_for("libz.so.1", std::slice::from_ref(&tokenless), Some(sysroot)), None);
+        place(sysroot, "usr/lib64/libz-real.so", &lib("libz.so.1", &[]));
+        place_symlink(sysroot, "usr/lib64/libz.so.1", "libz-real.so");
+        assert_eq!(abi_floor_for("libz.so.1", &[tokenless], Some(sysroot)), None);
+        place(sysroot, "usr/lib/libq.so.2.7", &lib("libq.so.2", &[]));
+        place_symlink(sysroot, "usr/lib/libq.so.2", "libq.so.2.7");
+        assert_eq!(abi_floor_for("libq.so.2", &[], Some(sysroot)).as_deref(), Some("7"));
+    }
 }
 
 #[cfg(test)]
@@ -5636,6 +5651,10 @@ mod mutant_coverage_tests {
         // Hint matches the detected aggregate, nothing low/conflicting.
         assert!(license_warnings("MIT", &mk("MIT", vec![], vec![])).is_empty());
 
+        let invalid = license_warnings("MIT AND (", &mk("NOASSERTION", vec![], vec![]));
+        assert!(has(&invalid, "license-hint-invalid-spdx"));
+        assert!(!has(&license_warnings("MIT", &mk("NOASSERTION", vec![], vec![])), "license-hint-invalid-spdx"));
+
         // Detected differs from the hint (and is not NOASSERTION).
         let diverge = license_warnings("MIT", &mk("GPL-3.0-only", vec![], vec![]));
         assert!(has(&diverge, "license-aggregate-divergence"));
@@ -5904,6 +5923,80 @@ mod perlapi_autodep_tests {
     }
 
     #[test]
+    fn emit_wires_interp_and_perl_edges_with_self_elision() {
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        let put = |rel: &str, body: &[u8]| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        put("usr/bin/tool", b"#!/usr/bin/perl\nuse Other::Mod;\nuse Own::Mod;\n");
+        put("usr/share/doc/foo/example", b"#!/usr/bin/python3\n");
+        put("usr/lib/perl5/vendor_perl/5.40/Own/Mod.pm", b"package Own::Mod;\n1;\n");
+        put("usr/lib/perl5/site_perl/5.40/Core/Thing.pm", b"package Core::Thing;\n1;\n");
+        std::fs::create_dir_all(root.join("usr/lib/perl5/5.40")).unwrap();
+        let staged = |path: &str, mode: u32| {
+            let size = std::fs::metadata(root.join(&path[1..])).unwrap().len();
+            FileEntry::Regular(RegularFile { path: path.to_string(), mode, size, ..Default::default() })
+        };
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subpackages.insert("bin".into(), vec![staged("/usr/bin/tool", 0o755)]);
+        subpackages.insert("doc".into(), vec![staged("/usr/share/doc/foo/example", 0o755)]);
+        subpackages.insert(
+            "data".into(),
+            vec![staged("/usr/lib/perl5/vendor_perl/5.40/Own/Mod.pm", 0o644)],
+        );
+        subpackages.insert(
+            "perlcore".into(),
+            vec![
+                dir("/usr/lib/perl5/5.40"),
+                staged("/usr/lib/perl5/site_perl/5.40/Core/Thing.pm", 0o644),
+            ],
+        );
+        let identity = PackageIdentity {
+            name: "foo".into(),
+            version: "1.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
+        let (manifests, _) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &std::collections::HashMap::new(),
+            root,
+            &crate::overrides::OverridesToml::default(),
+            &BTreeSet::new(),
+            "MIT",
+            &Meta::default(),
+            &[],
+            None,
+        )
+        .unwrap();
+        let sub = |s: &str| manifests.iter().find(|m| m.package.subpkg == s).unwrap();
+
+        let bin = &sub("bin").deps.requires;
+        assert!(bin.contains_key(&Capability::interp("/usr/bin/perl")), "{bin:?}");
+        assert!(bin.contains_key(&Capability::perl("Other::Mod")), "{bin:?}");
+        assert!(!bin.contains_key(&Capability::perl("Own::Mod")), "{bin:?}");
+
+        let doc = &sub("doc").deps.requires;
+        assert!(!doc.contains_key(&Capability::interp("/usr/bin/python3")), "{doc:?}");
+
+        let data = &sub("data").deps;
+        assert!(data.requires.contains_key(&Capability::perlapi("5.40")), "{:?}", data.requires);
+        assert!(data.provides.contains_key(&Capability::perl("Own::Mod")));
+
+        let core = &sub("perlcore").deps;
+        assert!(core.provides.contains_key(&Capability::perlapi("5.40")), "{:?}", core.provides);
+        assert!(!core.requires.contains_key(&Capability::perlapi("5.40")), "{:?}", core.requires);
+    }
+
+    #[test]
     fn version_shape_rejects_sibling_directory_names() {
         assert!(is_perl_version("5.44.0"));
         assert!(is_perl_version("5.44"));
@@ -6028,6 +6121,32 @@ mod perl_module_autodep_tests {
         );
         // -norequire declares inheritance WITHOUT loading; no edge.
         assert!(perl_use_targets("use parent -norequire, 'Foo::Bar';\n").is_empty());
+    }
+
+    #[test]
+    fn unresolvable_regular_entries_are_skipped_by_every_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::os::unix::fs::symlink("/nonexistent-host-dir", root.join("usr")).unwrap();
+        let files = vec![FileEntry::Regular(RegularFile {
+            path: "/usr/lib/perl5/5.44.0/Gone.pm".into(),
+            mode: 0o755,
+            ..Default::default()
+        })];
+        assert!(scan_shebangs(&files, root).is_empty());
+        let (p, r) = scan_perl_modules(&files, root, &BTreeSet::new());
+        assert_eq!(v(p), vec!["Gone"]);
+        assert!(r.is_empty());
+        assert_eq!(scan_sonames(&files, root), (BTreeSet::new(), BTreeSet::new()));
+        assert_eq!(realname_for_soname("libx.so.1", &files, root), None);
+    }
+
+    #[test]
+    fn edge_shapes_parse_without_inventing_names() {
+        assert!(perl_use_targets("use $dynamic;\nuse ;\n").is_empty());
+        assert_eq!(v(perl_use_targets("use parent 'Foo::Bar'")), vec!["Foo::Bar"]);
+        assert_eq!(perl_module_name("/usr/lib/perl5/site_perl/notaversion/Foo.pm"), None);
+        assert_eq!(perl_module_name("/usr/lib/perl5/5.44.0/x86_64-linux-thread-multi"), None);
     }
 
     /// `require` is the conditional, runtime form; its dominant idiom is
