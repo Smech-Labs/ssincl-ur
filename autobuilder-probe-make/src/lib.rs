@@ -27,6 +27,9 @@ const FOREIGN_MARKERS: &[&str] = &[
     "go.mod",
 ];
 
+/// GNU make's lookup order; bare `make` reads only the first that exists.
+const MAKEFILE_NAMES: &[&str] = &["GNUmakefile", "makefile", "Makefile"];
+
 /// Deep enough for real fragment layouts, shallow enough to bound the work.
 const MAX_INCLUDE_DEPTH: usize = 4;
 
@@ -289,10 +292,13 @@ impl Probe for MakeProbe {
     }
 
     fn applies(&self, source_tree: &Path) -> bool {
-        let makefile = source_tree.join("Makefile");
-        if !makefile.is_file() {
+        let Some(makefile) = MAKEFILE_NAMES
+            .iter()
+            .map(|name| source_tree.join(name))
+            .find(|path| path.is_file())
+        else {
             return false;
-        }
+        };
         for marker in FOREIGN_MARKERS {
             if source_tree.join(marker).is_file() {
                 return false;

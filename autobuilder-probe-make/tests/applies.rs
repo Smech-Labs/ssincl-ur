@@ -295,13 +295,41 @@ fn a_symlinked_makefile_is_read() {
     assert!(probe().applies(td.path()));
 }
 
-// Only `Makefile` is inspected today; see FIXES F4.
 #[test]
-fn other_makefile_names_are_not_selected() {
+fn other_makefile_names_are_selected() {
     for name in ["GNUmakefile", "makefile"] {
         let td = tree(&[(name, "install:\n\t@true\n")]);
+        assert!(probe().applies(td.path()), "{name}");
+        let td = tree(&[(name, "all:\n\t@true\n")]);
         assert!(!probe().applies(td.path()), "{name}");
     }
+}
+
+#[test]
+fn gnumakefile_is_read_before_a_stub_makefile() {
+    let td = tree(&[
+        ("GNUmakefile", "install:\n\t@true\n"),
+        ("Makefile", "all:\n\t@true\n"),
+    ]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn only_the_first_makefile_make_would_read_is_scanned() {
+    let td = tree(&[
+        ("GNUmakefile", "all:\n\t@true\n"),
+        ("makefile", "install:\n\t@true\n"),
+        ("Makefile", "install:\n\t@true\n"),
+    ]);
+    assert!(!probe().applies(td.path()));
+    let td = tree(&[("makefile", "all:\n\t@true\n"), ("Makefile", "install:\n\t@true\n")]);
+    assert!(!probe().applies(td.path()));
+}
+
+#[test]
+fn a_foreign_marker_backs_off_a_gnumakefile_tree() {
+    let td = tree(&[("GNUmakefile", "install:\n\t@true\n"), ("configure", "")]);
+    assert!(!probe().applies(td.path()));
 }
 
 #[test]

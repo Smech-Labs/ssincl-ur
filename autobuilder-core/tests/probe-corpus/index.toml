@@ -666,7 +666,6 @@ live_probe = "make"
 makefile = "Makefile.custom"
 applying = ["make"]
 winner = "make"
-pending = "make"
 note = "GNUmakefile only, no Makefile; its include of $(MK_) is computed, so the scan fails open"
 
 [[case]]
