@@ -5,9 +5,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pkg_format::Manifest;
 
-use crate::journal::{APPLIED_MARKER, PLAN_FILE, Plan, PlanEntry, check_id, write_applied_marker};
+use crate::history::{self, TxnContext};
+use crate::journal::{
+    APPLIED_MARKER, PLAN_FILE, Plan, PlanEntry, RootsPlan, check_id, write_applied_marker,
+};
 use crate::lock::StoreLock;
-use crate::{Error, MANIFEST_FILE, PackageId, State};
+use crate::{Error, MANIFEST_FILE, PackageId, ROOTS_FILE, Roots, RootsEdit, State};
+
+pub(crate) const STAGED_HISTORY: &str = "history";
+pub(crate) const STAGED_ROOTS: &str = "roots.toml";
 
 const ALIAS_OCCUPIED: &str =
     "a package with a different subpkg/variant split already occupies its directory";
@@ -19,6 +25,10 @@ pub struct Transaction<'a> {
     txn_dir: PathBuf,
     adds: BTreeMap<PackageId, Manifest>,
     removes: BTreeSet<PackageId>,
+    seq: u64,
+    context: TxnContext,
+    roots_before: Roots,
+    roots_after: Roots,
     finished: bool,
     /// Held for the whole transaction so no concurrent `State::open` can
     /// mistake this txn dir for an orphan and roll it back mid-commit, and
@@ -32,8 +42,10 @@ impl<'a> Transaction<'a> {
         let lock = StoreLock::acquire(&state.lock_path())?;
         // Under the lock every txn dir is an orphan. Left for the next open,
         // its rollback would land on top of what this transaction commits.
-        crate::state::recover_orphan_txns(&state.staging_dir(), &state.installed_dir())?;
+        crate::state::recover_orphan_txns(state.root())?;
         state.reload_locked()?;
+        let seq = history::next_seq(state.root())?;
+        let roots_before = Roots::load(&state.root().join(ROOTS_FILE))?;
         let n = TXN_COUNTER.fetch_add(1, Ordering::Relaxed);
         let txn_dir = state
             .staging_dir()
@@ -44,9 +56,33 @@ impl<'a> Transaction<'a> {
             txn_dir,
             adds: BTreeMap::new(),
             removes: BTreeSet::new(),
+            seq,
+            context: TxnContext::default(),
+            roots_after: roots_before.clone(),
+            roots_before,
             finished: false,
             _lock: lock,
         })
+    }
+
+    /// The number this transaction's record carries if it commits a change.
+    /// Allocated at begin, under the lock, so nothing else can take it.
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    pub fn set_context(&mut self, ctx: TxnContext) {
+        self.context = ctx;
+    }
+
+    /// The roots this transaction leaves, starting from what `roots.toml`
+    /// held when the lock was taken.
+    pub fn roots_mut(&mut self) -> &mut Roots {
+        &mut self.roots_after
+    }
+
+    pub fn edit_roots(&mut self, edit: &RootsEdit) {
+        edit.apply(&mut self.roots_after);
     }
 
     pub fn add(&mut self, manifest: Manifest) -> Result<(), Error> {
@@ -155,7 +191,10 @@ impl<'a> Transaction<'a> {
         self.state
     }
 
-    pub fn commit(mut self) -> Result<(), Error> {
+    /// `Ok(Some(seq))` names the record written; `Ok(None)` means the
+    /// transaction changed nothing and consumed no number.
+    pub fn commit(mut self) -> Result<Option<u64>, Error> {
+        let root = self.state.root().to_path_buf();
         let installed = self.state.installed_dir();
         let backup_root = self.txn_dir.join("backup");
 
@@ -182,6 +221,33 @@ impl<'a> Transaction<'a> {
             displaced.push(id.clone());
         }
 
+        let Some((record, snapshot)) = history::build(
+            self.seq,
+            &self.context,
+            self.state.manifests_map(),
+            &self.adds,
+            &self.removes,
+            &self.roots_before,
+            &self.roots_after,
+        ) else {
+            fs::remove_dir_all(&self.txn_dir).map_err(|e| Error::io(&self.txn_dir, e))?;
+            self.finished = true;
+            return Ok(None);
+        };
+        history::write_staged(&self.txn_dir.join(STAGED_HISTORY), &record, &snapshot)?;
+
+        let roots_path = root.join(ROOTS_FILE);
+        let roots_plan = if self.roots_after == self.roots_before {
+            None
+        } else {
+            let staged = self.txn_dir.join(STAGED_ROOTS);
+            repo_layout::atomic_write(&staged, self.roots_after.to_toml()?.as_bytes())
+                .map_err(|e| Error::io(&staged, e))?;
+            Some(RootsPlan {
+                existed: crate::state::present(&roots_path)?,
+            })
+        };
+
         // Without a plan, recovery cannot tell a landed add from what was there.
         let plan = Plan {
             adds: self.adds.keys().map(PlanEntry::from).collect(),
@@ -191,6 +257,7 @@ impl<'a> Transaction<'a> {
                 .chain(displaced.iter())
                 .map(PlanEntry::from)
                 .collect(),
+            roots: roots_plan,
         };
         plan.write_durably(&self.txn_dir.join(PLAN_FILE))?;
 
@@ -248,6 +315,22 @@ impl<'a> Transaction<'a> {
                 record(&mut dirs_to_fsync, target);
             }
 
+            // Last, so an interrupted commit's roots are judged by whether
+            // the old file reached backup/, as the manifests are.
+            if let Some(rp) = &plan.roots {
+                if rp.existed {
+                    fs::create_dir_all(&backup_root).map_err(|e| Error::io(&backup_root, e))?;
+                    let to = backup_root.join(ROOTS_FILE);
+                    fs::rename(&roots_path, &to).map_err(|e| Error::io(&roots_path, e))?;
+                    dirs_to_fsync.insert(backup_root.clone());
+                }
+                maybe_fail_at("roots-before-rename-in")?;
+                let from = self.txn_dir.join(STAGED_ROOTS);
+                fs::rename(&from, &roots_path).map_err(|e| Error::io(&roots_path, e))?;
+                dirs_to_fsync.insert(self.txn_dir.clone());
+                dirs_to_fsync.insert(root.clone());
+            }
+
             // Without this, a successful commit can be lost on crash: the file
             // contents are durable (atomic_write fsyncs the staged manifest)
             // but the commit renames here are directory metadata changes in
@@ -261,7 +344,7 @@ impl<'a> Transaction<'a> {
 
         // Every failure above is before the applied marker.
         if let Err(e) = apply {
-            self.roll_back_inline(&installed, &plan);
+            self.roll_back_inline(&root, &plan);
             return Err(e);
         }
 
@@ -279,7 +362,7 @@ impl<'a> Transaction<'a> {
                 Err(e) => e.kind() == std::io::ErrorKind::NotFound,
             };
             if unmarked && fsync_dir(&self.txn_dir).is_ok() {
-                self.roll_back_inline(&installed, &plan);
+                self.roll_back_inline(&root, &plan);
             }
             return Err(e);
         }
@@ -288,16 +371,23 @@ impl<'a> Transaction<'a> {
 
         let removed: Vec<PackageId> = self.removes.iter().cloned().collect();
         let added: Vec<_> = std::mem::take(&mut self.adds).into_iter().collect();
-        self.state.apply_committed(added, removed);
+        let roots = std::mem::take(&mut self.roots_after);
+        self.state.apply_committed(added, removed, roots);
 
-        let _ = crate::state::retire_txn_dir(&self.txn_dir);
-        Ok(())
+        maybe_crash_at("after-marker-before-history");
+
+        // Committed whatever happens here. A failed settle leaves the txn
+        // dir, applied, for the next open to finish moving the record.
+        if history::settle(&self.txn_dir.join(STAGED_HISTORY), &root).is_ok() {
+            let _ = crate::state::retire_txn_dir(&self.txn_dir);
+        }
+        Ok(Some(self.seq))
     }
 
     // Put disk back at pre-commit so an Err from commit means that in-process
     // too. If this fails, the txn dir stays and the next open recovers it.
-    fn roll_back_inline(&self, installed: &Path, plan: &Plan) {
-        if crate::state::roll_back_per_plan(&self.txn_dir, installed, plan).is_ok() {
+    fn roll_back_inline(&self, root: &Path, plan: &Plan) {
+        if crate::state::roll_back_per_plan(&self.txn_dir, root, plan).is_ok() {
             let _ = crate::state::retire_txn_dir(&self.txn_dir);
         }
     }

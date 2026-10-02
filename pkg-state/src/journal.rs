@@ -15,6 +15,16 @@ pub(crate) struct Plan {
     pub adds: Vec<PlanEntry>,
     #[serde(default, rename = "remove")]
     pub removes: Vec<PlanEntry>,
+    /// Set when the transaction replaces `roots.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roots: Option<RootsPlan>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RootsPlan {
+    /// Whether a `roots.toml` existed to back up. Without one, rolling
+    /// back means removing whatever the commit put there.
+    pub existed: bool,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -15,12 +15,24 @@ pub fn record_installed(staging: &Path, closure: &Closure, repo: &RepoIndex) -> 
     let (root, mut state) = open_state(staging)?;
     let state_err = state_err::<pkg_state::Error>(&root);
     let mut txn = state.begin_transaction().map_err(state_err)?;
+    txn.set_context(compose_context());
     for sel in install_side(closure) {
         let manifest =
             repo_manifest(repo, sel).ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
         txn.add(manifest.clone()).map_err(state_err)?;
     }
-    txn.commit().map_err(state_err)
+    txn.commit().map(drop).map_err(state_err)
+}
+
+/// The history context for anything a composer commits. The image carries
+/// the record, so it is timed like the image's other stamps and names no
+/// build-host user or command (docs/design/history.md).
+pub fn compose_context() -> pkg_state::TxnContext {
+    let mut ctx = pkg_state::TxnContext::new("compose");
+    if std::env::var_os("SOURCE_DATE_EPOCH").is_none() {
+        ctx.time = crate::PREBAKE_SOURCE_DATE_EPOCH as i64;
+    }
+    ctx
 }
 
 /// Merged, not replaced: a second call against the same tree only adds.
@@ -31,7 +43,7 @@ pub fn record_roots(staging: &Path, roots: &Roots) -> Result<(), Error> {
     let (root, mut state) = open_state(staging)?;
     let state_err = state_err::<pkg_state::Error>(&root);
     state
-        .update_roots(|r| {
+        .update_roots_with(compose_context(), |r| {
             for s in roots.sets() {
                 r.add_set(s);
             }
@@ -67,6 +79,18 @@ mod tests {
     #[test]
     fn the_state_dir_is_where_the_client_looks() {
         assert_eq!(STATE_DIR, "var/lib/pkg");
+    }
+
+    // A wall clock or the builder's login in the image's history would make
+    // two composes of one closure differ.
+    #[test]
+    fn a_compose_records_no_host_identity_and_no_wall_clock() {
+        let ctx = compose_context();
+        assert_eq!(ctx.kind, "compose");
+        assert_eq!((ctx.user, ctx.sudo_user, ctx.command), (None, None, None));
+        if std::env::var_os("SOURCE_DATE_EPOCH").is_none() {
+            assert_eq!(ctx.time, crate::PREBAKE_SOURCE_DATE_EPOCH as i64);
+        }
     }
 
     /// Read back through pkg-state, the same reader the guest's `pkg` uses, so

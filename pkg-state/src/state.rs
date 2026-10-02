@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 
 use pkg_format::Manifest;
 
+use crate::history::{HISTORY_DIR, History, PruneReport, Retention, TxnContext};
 use crate::index::PathIndex;
 use crate::journal::{APPLIED_MARKER, PLAN_FILE, Plan};
 use crate::lock::StoreLock;
 use crate::roots::Roots;
-use crate::transaction::{Transaction, fsync_dir};
+use crate::transaction::{STAGED_HISTORY, Transaction, fsync_dir};
 use crate::{
     Error, INSTALLED_DIR, LOCK_FILE, MANIFEST_FILE, PackageId, ROOTS_FILE, STAGING_DIR,
 };
@@ -27,8 +28,13 @@ impl State {
         check_same_filesystem(&root.join(INSTALLED_DIR), &root.join(STAGING_DIR))?;
 
         let _lock = StoreLock::acquire(&root.join(LOCK_FILE))?;
-        recover_orphan_txns(&root.join(STAGING_DIR), &root.join(INSTALLED_DIR))?;
-        Self::assemble(root, load_all(&root.join(INSTALLED_DIR))?)
+        recover_orphan_txns(root)?;
+        let roots = Roots::load(&root.join(ROOTS_FILE))?;
+        Ok(Self::assemble(
+            root,
+            load_all(&root.join(INSTALLED_DIR))?,
+            roots,
+        ))
     }
 
     /// Open for reading without the lock and without writing anything. The
@@ -42,9 +48,10 @@ impl State {
             }
             let before = staging_stamp(&staging)?;
             let mut manifests = load_all(&root.join(INSTALLED_DIR))?;
-            overlay_pre_commit(&staging, &mut manifests)?;
+            let roots = Roots::load(&root.join(ROOTS_FILE))?;
+            let roots = overlay_pre_commit(&staging, &mut manifests)?.unwrap_or(roots);
             if staging_stamp(&staging)? == before {
-                return Self::assemble(root, manifests);
+                return Ok(Self::assemble(root, manifests, roots));
             }
         }
         Err(Error::io(
@@ -56,15 +63,14 @@ impl State {
         ))
     }
 
-    fn assemble(root: &Path, manifests: BTreeMap<PackageId, Manifest>) -> Result<Self, Error> {
+    fn assemble(root: &Path, manifests: BTreeMap<PackageId, Manifest>, roots: Roots) -> Self {
         let index = PathIndex::build(&manifests);
-        let roots = Roots::load(&root.join(ROOTS_FILE))?;
-        Ok(Self {
+        Self {
             root: root.to_path_buf(),
             manifests,
             index,
             roots,
-        })
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -92,25 +98,50 @@ impl State {
     }
 
     /// Read-modify-write the selection roots under the store lock; `f` sees
-    /// roots re-read inside the lock. Deadlocks if a `Transaction` is live on
-    /// the same store through another `State`: flock is not recursive.
+    /// roots re-read inside the lock. A change is a transaction of kind
+    /// `roots` with its own history record. Deadlocks if a `Transaction` is
+    /// live on the same store through another `State`: flock is not
+    /// recursive.
     pub fn update_roots<T>(&mut self, f: impl FnOnce(&mut Roots) -> T) -> Result<T, Error> {
-        let _lock = StoreLock::acquire(&self.lock_path())?;
-        let path = self.root.join(ROOTS_FILE);
-        let before = Roots::load(&path)?;
-        let mut roots = before.clone();
-        let out = f(&mut roots);
-        if roots != before {
-            repo_layout::atomic_write(&path, &roots.to_toml()?.into_bytes())
-                .map_err(|e| Error::io(&path, e))?;
-            fsync_dir(&self.root)?;
-        }
-        self.roots = roots;
+        self.update_roots_with(TxnContext::new("roots"), f)
+    }
+
+    pub fn update_roots_with<T>(
+        &mut self,
+        ctx: TxnContext,
+        f: impl FnOnce(&mut Roots) -> T,
+    ) -> Result<T, Error> {
+        let mut txn = self.begin_transaction()?;
+        txn.set_context(ctx);
+        let out = f(txn.roots_mut());
+        txn.commit()?;
         Ok(out)
     }
 
     pub fn begin_transaction(&mut self) -> Result<Transaction<'_>, Error> {
         Transaction::begin(self)
+    }
+
+    /// The history records and snapshots, including any a crashed writer
+    /// committed but did not yet move into `history/`. Takes no lock.
+    pub fn history(&self) -> Result<History, Error> {
+        let mut dirs = vec![self.root.join(HISTORY_DIR)];
+        for txn in txn_dirs(&self.staging_dir())? {
+            if matches!(classify_txn(&txn)?, TxnState::Applied) {
+                dirs.push(txn.join(STAGED_HISTORY));
+            }
+        }
+        History::load(dirs.iter().map(PathBuf::as_path))
+    }
+
+    /// Drop the oldest records and snapshots beyond `keep`, under the store
+    /// lock. Never drops the newest record or its snapshot.
+    pub fn prune_history(&mut self, keep: Retention) -> Result<PruneReport, Error> {
+        crate::history::prune(&self.root, &self.lock_path(), keep)
+    }
+
+    pub(crate) fn manifests_map(&self) -> &BTreeMap<PackageId, Manifest> {
+        &self.manifests
     }
 
     pub(crate) fn installed_dir(&self) -> PathBuf {
@@ -137,6 +168,7 @@ impl State {
         &mut self,
         added: Vec<(PackageId, Manifest)>,
         removed: Vec<PackageId>,
+        roots: Roots,
     ) {
         for id in &removed {
             self.manifests.remove(id);
@@ -145,6 +177,7 @@ impl State {
             self.manifests.insert(id, m);
         }
         self.index = PathIndex::build(&self.manifests);
+        self.roots = roots;
     }
 }
 
@@ -216,9 +249,9 @@ fn load_all(installed: &Path) -> Result<BTreeMap<PackageId, Manifest>, Error> {
 }
 
 // Resolve every txn dir a dead writer left, per `TxnState`.
-pub(crate) fn recover_orphan_txns(staging: &Path, installed: &Path) -> Result<(), Error> {
-    for txn_dir in txn_dirs(staging)? {
-        recover_one(&txn_dir, installed)?;
+pub(crate) fn recover_orphan_txns(root: &Path) -> Result<(), Error> {
+    for txn_dir in txn_dirs(&root.join(STAGING_DIR))? {
+        recover_one(&txn_dir, root)?;
     }
     Ok(())
 }
@@ -280,6 +313,11 @@ enum PreCommitStep {
     /// A planned remove whose rename-out completed: the pre-commit
     /// manifest is the copy sitting in the transaction's backup dir.
     RestoreBackup { id: PackageId, backup: PathBuf },
+    /// The old `roots.toml` reached backup/; it is the pre-commit one.
+    RestoreRoots(PathBuf),
+    /// There was no `roots.toml` before; whatever is there now is the
+    /// commit's.
+    DropRoots,
 }
 
 // The decision table for an interrupted transaction, in one place. The
@@ -326,12 +364,22 @@ fn pre_commit_steps(txn_dir: &Path, plan: &Plan) -> Result<Vec<PreCommitStep>, E
     for (id, backup) in restores {
         steps.push(PreCommitStep::RestoreBackup { id, backup });
     }
+    // The old file goes out before the new one comes in, so with no
+    // backup the new one has not landed and the live file is the old one.
+    if let Some(rp) = &plan.roots {
+        let backup = backup_root.join(ROOTS_FILE);
+        if !rp.existed {
+            steps.push(PreCommitStep::DropRoots);
+        } else if present(&backup)? {
+            steps.push(PreCommitStep::RestoreRoots(backup));
+        }
+    }
     Ok(steps)
 }
 
 // Recovery acts on absence, so only ENOENT may mean absent: an EIO read as
 // "no plan" would discard the only copy of a removed package's manifest.
-fn present(path: &Path) -> Result<bool, Error> {
+pub(crate) fn present(path: &Path) -> Result<bool, Error> {
     match fs::metadata(path) {
         Ok(m) => Ok(m.is_file()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -339,18 +387,17 @@ fn present(path: &Path) -> Result<bool, Error> {
     }
 }
 
-fn recover_one(txn_dir: &Path, installed: &Path) -> Result<(), Error> {
-    if let TxnState::Interrupted(plan) = classify_txn(txn_dir)? {
-        roll_back_per_plan(txn_dir, installed, &plan)?;
+fn recover_one(txn_dir: &Path, root: &Path) -> Result<(), Error> {
+    match classify_txn(txn_dir)? {
+        TxnState::Applied => crate::history::settle(&txn_dir.join(STAGED_HISTORY), root)?,
+        TxnState::Interrupted(plan) => roll_back_per_plan(txn_dir, root, &plan)?,
+        TxnState::NotStarted => {}
     }
     retire_txn_dir(txn_dir)
 }
 
-pub(crate) fn roll_back_per_plan(
-    txn_dir: &Path,
-    installed: &Path,
-    plan: &Plan,
-) -> Result<(), Error> {
+pub(crate) fn roll_back_per_plan(txn_dir: &Path, root: &Path, plan: &Plan) -> Result<(), Error> {
+    let installed = &root.join(INSTALLED_DIR);
     for step in pre_commit_steps(txn_dir, plan)? {
         match step {
             // Only the manifest the add staged, and the directory once it
@@ -387,6 +434,19 @@ pub(crate) fn roll_back_per_plan(
                 fs::rename(&from, &to).map_err(|e| Error::io(&from, e))?;
                 fsync_dir(&target)?;
             }
+            PreCommitStep::RestoreRoots(backup) => {
+                let to = root.join(ROOTS_FILE);
+                fs::rename(&backup, &to).map_err(|e| Error::io(&backup, e))?;
+                fsync_dir(root)?;
+            }
+            PreCommitStep::DropRoots => {
+                let path = root.join(ROOTS_FILE);
+                match fs::remove_file(&path) {
+                    Ok(()) => fsync_dir(root)?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(Error::io(&path, e)),
+                }
+            }
         }
     }
     Ok(())
@@ -405,10 +465,13 @@ pub(crate) fn roll_back_per_plan(
 // no signal is the defect this path exists to close. A staging dir that is
 // simply absent is not an error -- it means the store has never been
 // written to, and a reader must not create it.
+//
+// Returns the pre-commit roots when an interrupted transaction moved them.
 fn overlay_pre_commit(
     staging: &Path,
     manifests: &mut BTreeMap<PackageId, Manifest>,
-) -> Result<(), Error> {
+) -> Result<Option<Roots>, Error> {
+    let mut roots = None;
     for txn_dir in txn_dirs(staging)? {
         let TxnState::Interrupted(plan) = classify_txn(&txn_dir)? else {
             continue;
@@ -421,10 +484,12 @@ fn overlay_pre_commit(
                 PreCommitStep::RestoreBackup { backup, .. } => {
                     walk_subpkgs(&backup, manifests)?;
                 }
+                PreCommitStep::RestoreRoots(backup) => roots = Some(Roots::load(&backup)?),
+                PreCommitStep::DropRoots => roots = Some(Roots::default()),
             }
         }
     }
-    Ok(())
+    Ok(roots)
 }
 
 // remove_dir_all unlinks in readdir order, so a crash part way can leave a
@@ -568,9 +633,7 @@ mod tests {
     #[test]
     fn recover_orphan_txns_is_noop_for_missing_staging_dir() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let missing = tmp.path().join("nonexistent");
-        let installed = tmp.path().join("installed-stub");
-        recover_orphan_txns(&missing, &installed).expect("missing staging dir is a no-op");
+        recover_orphan_txns(tmp.path()).expect("missing staging dir is a no-op");
     }
 
     #[test]
@@ -591,10 +654,8 @@ mod tests {
         // staging path that exists but is not a directory must error, not
         // be treated like a missing (never-used) staging area.
         let tmp = tempfile::TempDir::new().unwrap();
-        let not_a_dir = tmp.path().join("staging-is-a-file");
-        fs::write(&not_a_dir, b"x").unwrap();
-        let installed = tmp.path().join("installed-stub");
-        let err = recover_orphan_txns(&not_a_dir, &installed)
+        fs::write(tmp.path().join(STAGING_DIR), b"x").unwrap();
+        let err = recover_orphan_txns(tmp.path())
             .expect_err("non-NotFound read_dir error must propagate");
         assert!(matches!(err, Error::Io { .. }), "{err:?}");
     }

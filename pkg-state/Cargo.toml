@@ -29,7 +29,9 @@ required-features = ["crash-points"]
 pkg-format = { path = "../pkg-format" }
 repo-layout = { path = "../repo-layout" }
 rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
+sbom-core = { path = "../sbom-core" }
 serde = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 

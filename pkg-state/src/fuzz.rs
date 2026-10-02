@@ -39,6 +39,21 @@ pub fn roots_load(bytes: &[u8]) -> bool {
     true
 }
 
+/// `pkg history` parses every record and a snapshot on each run, and a
+/// snapshot must reproduce its own digest to be used at all.
+pub fn history_parse(bytes: &[u8]) -> bool {
+    let path = Path::new("00000001.toml");
+    let record = crate::history::parse_toml::<crate::Record>(path, bytes).is_ok();
+    let snapshot = crate::history::parse_toml::<crate::Snapshot>(path, bytes)
+        .map(|s| {
+            let text = toml::to_string(&s).expect("parsed snapshot serializes");
+            let again: crate::Snapshot = toml::from_str(&text).expect("and loads back");
+            assert_eq!(s, again, "snapshot did not round-trip");
+        })
+        .is_ok();
+    record || snapshot
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +65,10 @@ mod tests {
         assert!(!plan_read(b"\xff"));
         assert!(roots_load(b"packages = [\"gcc\"]\nsets = [\"dev\"]\n"));
         assert!(!roots_load(b"packages = 3\n"));
+        assert!(history_parse(
+            b"schema = 1\nseq = 1\nstate = \"sha256:x\"\n[[installed]]\nname = \"a\"\n\
+              subpkg = \"bin\"\nversion = \"1\"\nrelease = 1\narch = \"x\"\nsha256 = \"y\"\n"
+        ));
+        assert!(!history_parse(b"seq = \"one\"\n"));
     }
 }

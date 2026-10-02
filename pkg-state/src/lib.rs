@@ -1,11 +1,12 @@
-//! Transactional metadata store for installed packages. No transaction ledger
-//! or holds yet; see docs/design/downgrades.md.
+//! Transactional metadata store for installed packages, with a history
+//! record per committed transaction; see docs/design/history.md.
 
 #![forbid(unsafe_code)]
 
 mod error;
 #[cfg(feature = "fuzz")]
 pub mod fuzz;
+mod history;
 mod id;
 mod index;
 mod journal;
@@ -15,6 +16,10 @@ mod state;
 mod transaction;
 
 pub use error::Error;
+pub use history::{
+    Action, Build, Change, Entry, History, PruneReport, Record, Retention, RootsDelta, RootsEdit,
+    Snapshot, TxnContext, state_digest,
+};
 pub use id::PackageId;
 pub use roots::Roots;
 pub use state::State;

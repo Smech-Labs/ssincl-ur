@@ -19,6 +19,8 @@
 //        upgrade-then-commit  -- remove "preinstalled:bin" AND add it
 //                                back at 2.0.0, still single-instance:
 //                                one id on both sides of the commit
+//        rooted-add-then-commit -- add "crash-test:bin" and make
+//                                "crash-test" a root in one transaction
 //        mode-change-then-commit -- remove single-instance
 //                                "preinstalled:bin" AND add it back as a
 //                                multi-installable 2.0.0-1, in one
@@ -138,6 +140,11 @@ fn main() {
             m.package.version = "2.0.0".into();
             m.multi_installable.enabled = true;
             txn.add(m).expect("add");
+            txn.commit().expect("commit");
+        }
+        "rooted-add-then-commit" => {
+            txn.add(manifest("crash-test", "bin")).expect("add");
+            txn.roots_mut().add_package("crash-test");
             txn.commit().expect("commit");
         }
         other => panic!("unknown mode: {other}"),

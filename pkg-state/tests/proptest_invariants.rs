@@ -202,9 +202,31 @@ proptest! {
         let mut shadow: BTreeMap<PackageId, Manifest> = BTreeMap::new();
 
         for ops in &txns {
+            let before = pkg_state::state_digest(shadow.values());
             let gone = apply(&mut state, ops, &mut shadow);
             check_live(&state, &shadow, &gone);
             check_store(tmp.path(), &shadow);
+            let after = pkg_state::state_digest(shadow.values());
+            let h = state.history().unwrap();
+            match h.newest() {
+                Some(r) if after != before => {
+                    prop_assert_eq!(&r.state_before, &before);
+                    prop_assert_eq!(&r.state_after, &after);
+                }
+                Some(r) => prop_assert_eq!(&r.state_after, &after),
+                None => prop_assert_eq!(&before, &after),
+            }
+        }
+
+        // Every state must be reachable by walking back from the newest
+        // snapshot alone.
+        state
+            .prune_history(pkg_state::Retention { keep_records: usize::MAX, keep_snapshots: 1 })
+            .unwrap();
+        let h = state.history().unwrap();
+        for r in h.records() {
+            prop_assert_eq!(&h.state_after(r.seq).unwrap().state, &r.state_after);
+            prop_assert_eq!(&h.state_before(r.seq).unwrap().state, &r.state_before);
         }
 
         let reader = State::open_readonly(tmp.path()).expect("readable without the lock");

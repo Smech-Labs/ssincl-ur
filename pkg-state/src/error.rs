@@ -52,6 +52,9 @@ pub enum Error {
         attempted: String,
     },
 
+    #[error("cannot reconstruct the state after #{seq}: {reason}")]
+    HistoryUnreachable { seq: u64, reason: String },
+
     // Refused at the boundary rather than at commit: a plan naming an id
     // that recovery's validator rejects would brick State::open forever.
     #[error("package {id} cannot be tracked in the state store: {reason}")]

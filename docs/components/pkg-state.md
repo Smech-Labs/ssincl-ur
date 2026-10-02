@@ -68,6 +68,9 @@ impl State {
     /// own lock. Within one `State` the borrow checker prevents it; across
     /// two `State` instances on one root it is the caller's contract.
     pub fn update_roots<T>(&mut self, f: impl FnOnce(&mut Roots) -> T) -> Result<T, Error>;
+    /// The same, recorded under `ctx` rather than as kind `roots`.
+    pub fn update_roots_with<T>(&mut self, ctx: TxnContext, f: impl FnOnce(&mut Roots) -> T)
+        -> Result<T, Error>;
 
     /// Fallible: it acquires the store lock, blocking (with a note on
     /// stderr) until any other process holding it finishes, then recovers
@@ -109,6 +112,10 @@ impl History {
     pub fn records(&self) -> impl Iterator<Item = &Record>;   // newest first
     pub fn record(&self, seq: u64) -> Option<&Record>;
     pub fn newest(&self) -> Option<&Record>;
+    pub fn has_snapshot(&self, seq: u64) -> bool;
+    pub fn snapshot(&self, seq: u64) -> Result<Option<Snapshot>, Error>;
+    /// Records whose `state_before` is not the previous `state_after`.
+    pub fn breaks(&self) -> Vec<u64>;
     /// The installed set and roots right after `seq`: its snapshot when
     /// retained, otherwise derived backwards from the next retained
     /// snapshot through the intervening records, digest-checked per step.
@@ -168,7 +175,8 @@ impl Transaction<'_> {
     /// commits a change. Allocated at begin, under the lock.
     pub fn seq(&self) -> u64;
     pub fn set_context(&mut self, ctx: TxnContext);
-    pub fn edit_roots(&mut self, edit: RootsEdit);
+    pub fn roots_mut(&mut self) -> &mut Roots;          // re-read under the lock
+    pub fn edit_roots(&mut self, edit: &RootsEdit);
     /// Renames manifests, roots, record and snapshot into place. `Ok(None)`
     /// when nothing changed: no record, no number consumed.
     pub fn commit(self) -> Result<Option<u64>, Error>;
