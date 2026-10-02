@@ -22,7 +22,7 @@ pub type Sha256 = [u8; 32];
 pub struct Closure { pub manifests: Vec<Manifest>, pub data_blobs: HashMap<Sha256, Vec<u8>> }
 pub struct TufSnapshot { pub targets: Vec<u8>, pub snapshot: Vec<u8>, pub timestamp: Vec<u8> }
 
-pub fn write_bundle<W: Write>(closure: &Closure, tuf_snapshot: &TufSnapshot, out: W) -> Result<(), Error>;
+pub fn write_bundle<W: Write>(closure: &Closure, tuf_snapshot: &TufSnapshot, out: W) -> Result<(), Error>;  // flushes `out`; a flush error is Io
 
 pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader, Error>;
 pub fn read_bundle_with<R: Read>(reader: R, options: &ReadOptions) -> Result<BundleReader, Error>;
