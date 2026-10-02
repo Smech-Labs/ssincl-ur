@@ -190,11 +190,15 @@ pub fn ensure_floor(
 /// primitive [`run_sysusers`](crate::worker_pipeline) relies on.
 /// `--preserve=mode` keeps the 0000 bits in the clone.
 pub fn clone_tree(tree: &Path, dest: &Path) -> Result<(), Error> {
-    mkdir_p(dest)?;
     let cp = std::env::var("UR_FLOOR_CP").unwrap_or_else(|_| "cp".to_string());
+    clone_tree_with(&cp, tree, dest)
+}
+
+fn clone_tree_with(cp: &str, tree: &Path, dest: &Path) -> Result<(), Error> {
+    mkdir_p(dest)?;
     let out = std::process::Command::new("unshare")
         .arg("--map-root-user")
-        .arg(&cp)
+        .arg(cp)
         .arg("-dR")
         .arg("--preserve=mode,timestamps,links")
         .arg("--reflink=auto")
@@ -303,10 +307,11 @@ fn mark_used(entry: &Path) {
 /// clone, so a template handed out since the last window is never a reap
 /// candidate.
 fn retention_secs() -> u64 {
-    std::env::var("UR_FLOOR_RETENTION_S")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(12 * 3600)
+    retention_from(std::env::var("UR_FLOOR_RETENTION_S").ok().as_deref())
+}
+
+fn retention_from(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.parse::<u64>().ok()).unwrap_or(12 * 3600)
 }
 
 /// Best-effort removal of floor templates other than `keep` not handed
@@ -774,5 +779,132 @@ mod tests {
         assert!(floor_root.join("current").is_dir(), "current is never reaped");
         assert!(floor_root.join("fresh").is_dir(), "recent other key kept");
         assert!(!floor_root.join("old").exists(), "stale other key reaped");
+    }
+
+    fn counting_prepare(calls: &std::sync::atomic::AtomicUsize) -> impl Fn() -> Result<(), Error> + '_ {
+        move || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn build_dirs(floor_root: &Path) -> Vec<String> {
+        fs::read_dir(floor_root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".build-"))
+            .collect()
+    }
+
+    #[test]
+    fn ensure_floor_cold_miss_builds_once_then_hits_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let buildroot = tmp.path().join("stage0");
+        fs::create_dir_all(buildroot.join("pkgs")).unwrap();
+        let cache = tmp.path().join("cache");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let prepare = counting_prepare(&calls);
+
+        let first = ensure_floor(&cache, &[&buildroot], &[], &prepare).unwrap();
+        let key = content_key(&[&buildroot], &[]).unwrap();
+        let entry = cache.join("floor").join(&key);
+        assert_eq!(first.tree, entry.join("tree"));
+        assert!(entry.join("meta.json").is_file(), "the cold path publishes meta.json");
+        assert!(first.installed.is_empty());
+
+        let second = ensure_floor(&cache, &[&buildroot], &[], &prepare).unwrap();
+        assert_eq!(second.tree, first.tree);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "prepare runs only on the miss");
+        assert!(build_dirs(&cache.join("floor")).is_empty(), "no .build- dir is left behind");
+    }
+
+    #[test]
+    fn ensure_floor_serializes_concurrent_cold_builders_on_one_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let buildroot = tmp.path().join("stage0");
+        fs::create_dir_all(buildroot.join("pkgs")).unwrap();
+        let cache = tmp.path().join("cache");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let barrier = std::sync::Barrier::new(2);
+
+        let trees: Vec<PathBuf> = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..2)
+                .map(|_| {
+                    s.spawn(|| {
+                        let prepare = || {
+                            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                            Ok(())
+                        };
+                        barrier.wait();
+                        ensure_floor(&cache, &[&buildroot], &[], &prepare).unwrap().tree
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        assert_eq!(trees[0], trees[1]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "one builder extracts, the other waits");
+    }
+
+    #[test]
+    fn ensure_floor_returns_the_winner_when_its_entry_already_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let buildroot = tmp.path().join("stage0");
+        fs::create_dir_all(buildroot.join("pkgs")).unwrap();
+        let cache = tmp.path().join("cache");
+        let entry = cache.join("floor").join(content_key(&[&buildroot], &[]).unwrap());
+        let winner = FloorMeta { bytes: 99, pending: Vec::new(), installed: Vec::new() };
+        let prepare = || {
+            fs::create_dir_all(entry.join("tree")).unwrap();
+            fs::write(entry.join("tree/winner"), b"w").unwrap();
+            fs::write(entry.join("meta.json"), serde_json::to_vec(&winner).unwrap()).unwrap();
+            Ok(())
+        };
+
+        let floor = ensure_floor(&cache, &[&buildroot], &[], &prepare).unwrap();
+        assert_eq!(floor.bytes, 99, "the pre-existing winner is returned");
+        assert!(entry.join("tree/winner").is_file(), "the winner's tree is untouched");
+        assert!(build_dirs(&cache.join("floor")).is_empty(), "the losing build dir is removed");
+    }
+
+    #[test]
+    fn ensure_floor_propagates_a_prepare_error_and_publishes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let buildroot = tmp.path().join("stage0");
+        fs::create_dir_all(buildroot.join("pkgs")).unwrap();
+        let cache = tmp.path().join("cache");
+        let err = ensure_floor(&cache, &[&buildroot], &[], &|| Err(publish("fetch failed".into())))
+            .err()
+            .expect("prepare error");
+        assert!(err.to_string().contains("fetch failed"), "{err}");
+        let entry = cache.join("floor").join(content_key(&[&buildroot], &[]).unwrap());
+        assert!(!entry.exists());
+    }
+
+    #[test]
+    fn retention_falls_back_to_twelve_hours_on_garbage() {
+        assert_eq!(retention_from(None), 12 * 3600);
+        assert_eq!(retention_from(Some("soon")), 12 * 3600);
+        assert_eq!(retention_from(Some("-5")), 12 * 3600);
+        assert_eq!(retention_from(Some("60")), 60);
+    }
+
+    #[test]
+    fn clone_tree_reports_a_failing_copy_binary() {
+        if std::process::Command::new("unshare").arg("--version").output().is_err() {
+            eprintln!("skipping: unshare not on PATH");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("tree");
+        fs::create_dir_all(&src).unwrap();
+        let err = clone_tree_with("/bin/false", &src, &tmp.path().join("dest"))
+            .expect_err("a failing cp fails the clone");
+        assert!(
+            matches!(&err, Error::Publish { message } if message.contains("/bin/false floor clone")),
+            "{err:?}"
+        );
     }
 }
