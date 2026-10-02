@@ -173,8 +173,136 @@ fn validate_track(track: Option<&str>) -> Result<Option<&str>, String> {
     if src.is_empty() {
         return Err("track predicate is empty; send null to clear it".into());
     }
-    version_line::validate(src).map_err(|e| format!("track predicate {src:?}: {e}"))?;
+    version_line::Track::parse(src)?;
     Ok(Some(src))
+}
+
+/// Body of the read-only track preview: the draft predicate.
+#[derive(Debug, Deserialize)]
+pub struct TrackCheckBody {
+    pub track: String,
+}
+
+/// What a draft track would decide for a row, for the editor to show
+/// while it is typed. `error` is a parse error; nothing else is filled.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct TrackCheck {
+    pub error: Option<String>,
+    /// Every `pkgversion` name, with the published version the watcher
+    /// would read for it.
+    pub refs: Vec<TrackRef>,
+    /// The row's known versions, each run through the predicate.
+    pub samples: Vec<TrackSample>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct TrackRef {
+    pub name: String,
+    pub version: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct TrackSample {
+    /// `current` (the recipe), `last seen`, `available`.
+    pub label: String,
+    pub version: String,
+    pub on_track: Option<bool>,
+    pub error: Option<String>,
+}
+
+/// Evaluate a draft track for `name` without storing it. `Ok(None)` when
+/// no such row (-> 404).
+pub fn check_track(db_path: &Path, name: &str, src: &str) -> Result<Option<TrackCheck>, String> {
+    let conn = open_ro(db_path)?;
+    let row = conn
+        .query_row(
+            "SELECT recipe_dir, last_seen, available FROM upstreams WHERE name = ?1",
+            params![name],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((recipe_dir, last_seen, available)) = row else {
+        return Ok(None);
+    };
+    let track = match version_line::Track::parse(src) {
+        Ok(t) => t,
+        Err(e) => {
+            return Ok(Some(TrackCheck {
+                error: Some(e),
+                refs: Vec::new(),
+                samples: Vec::new(),
+            }));
+        }
+    };
+    let published: std::collections::BTreeMap<String, Result<String, String>> = track
+        .references()
+        .iter()
+        .map(|n| (n.clone(), published_version(&conn, n)))
+        .collect();
+    let refs = published
+        .iter()
+        .map(|(n, v)| TrackRef {
+            name: n.clone(),
+            version: v.as_ref().ok().cloned(),
+            error: v.as_ref().err().cloned(),
+        })
+        .collect();
+    let mut samples: Vec<TrackSample> = Vec::new();
+    let current = current_version(&recipe_dir);
+    let known = [("current", Some(current)), ("last seen", last_seen), ("available", available)];
+    for (label, version) in known {
+        let Some(version) = version.filter(|v| v != "-") else { continue };
+        if samples.iter().any(|s| s.version == version) {
+            continue;
+        }
+        let lookup = |n: &str| published.get(n).cloned().unwrap_or_else(|| Err("not resolved".into()));
+        let (on_track, error) = match track.matches_with(&version, &lookup) {
+            Ok(b) => (Some(b), None),
+            Err(e) => (None, Some(e)),
+        };
+        samples.push(TrackSample {
+            label: label.to_string(),
+            version,
+            on_track,
+            error,
+        });
+    }
+    Ok(Some(TrackCheck {
+        error: None,
+        refs,
+        samples,
+    }))
+}
+
+/// The watcher's `reconcile::published_version`, read the same way: the
+/// recipe's canonical version through its watch-DB row.
+fn published_version(conn: &Connection, name: &str) -> Result<String, String> {
+    const RETIRE_REASON: &str = "auto-retired: recipe not in any registry";
+    let row = conn
+        .query_row(
+            "SELECT recipe_dir, disable_reason FROM upstreams WHERE name = ?1",
+            params![name],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match row {
+        None => Err("no recipe of that name in any registry".into()),
+        Some((_, Some(reason))) if reason == RETIRE_REASON => Err("the recipe left every registry".into()),
+        Some((dir, _)) => match current_version(&dir) {
+            v if v == "-" => Err(format!("cannot read {dir}/recipe.toml")),
+            v => Ok(v),
+        },
+    }
+}
+
+fn open_ro(db_path: &Path) -> Result<Connection, String> {
+    if !db_path.exists() {
+        return Err("no watch DB under the data tree".into());
+    }
+    Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())
 }
 
 /// Curator request: re-emit `name`'s in-flight bump candidate. Sets the
@@ -976,6 +1104,59 @@ mod tests {
         assert!(zlib.track.is_none());
         assert_eq!(zlib.backend_kind, "github");
         assert_eq!(zlib.backend_param.as_deref(), Some("madler/zlib"));
+    }
+
+    fn planted(conn: &Connection, root: &Path, name: &str, version: &str, reason: Option<&str>) {
+        let dir = root.join("recipes").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("recipe.toml"), format!("[recipe]\nname=\"{name}\"\nversion=\"{version}\"\nrelease=1\n")).unwrap();
+        insert(conn, name, "watched", "github", Some("o/r"), None, reason, None, None, None, None, None);
+        conn.execute("UPDATE upstreams SET recipe_dir = ?2 WHERE name = ?1", params![name, dir.display().to_string()])
+            .unwrap();
+    }
+
+    #[test]
+    fn check_track_runs_a_draft_against_the_row_and_its_pkgversion_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = db(d.path());
+        planted(&conn, d.path(), "llvm", "21.1.8", None);
+        planted(&conn, d.path(), "spirv", "21.1.11", None);
+        planted(&conn, d.path(), "gone", "1.0", Some("auto-retired: recipe not in any registry"));
+        conn.execute(
+            "UPDATE upstreams SET last_seen = 'v23.1.2', available = '23.1.2' WHERE name = 'spirv'",
+            [],
+        )
+        .unwrap();
+        let path = db_file(d.path());
+
+        let c = check_track(&path, "spirv", "return v.major == pkgversion(\"llvm\").major").unwrap().unwrap();
+        assert_eq!(c.error, None);
+        assert_eq!(c.refs, vec![TrackRef { name: "llvm".into(), version: Some("21.1.8".into()), error: None }]);
+        let verdicts: Vec<_> = c.samples.iter().map(|s| (s.label.as_str(), s.version.as_str(), s.on_track)).collect();
+        assert_eq!(
+            verdicts,
+            vec![("current", "21.1.11", Some(true)), ("last seen", "v23.1.2", Some(false)), ("available", "23.1.2", Some(false))]
+        );
+
+        let c = check_track(&path, "spirv", "return pkgversion('gone').major == 1 or pkgversion('nosuch')").unwrap().unwrap();
+        assert_eq!(c.refs[0].error.as_deref(), Some("the recipe left every registry"));
+        assert_eq!(c.refs[1].error.as_deref(), Some("no recipe of that name in any registry"));
+        assert!(c.samples.iter().all(|s| s.on_track.is_none() && s.error.as_deref().unwrap().contains("left every registry")));
+
+        let c = check_track(&path, "spirv", "return v.major ==").unwrap().unwrap();
+        assert!(c.error.is_some() && c.samples.is_empty());
+        let c = check_track(&path, "spirv", "return pkgversion(x).major == 1").unwrap().unwrap();
+        assert!(c.error.unwrap().contains("literal recipe name"));
+        assert_eq!(check_track(&path, "nosuch", "return true").unwrap(), None);
+    }
+
+    #[test]
+    fn set_track_refuses_a_non_literal_pkgversion() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = db(d.path());
+        planted(&conn, d.path(), "spirv", "21.1.11", None);
+        let e = set_track(&db_file(d.path()), "spirv", Some("return pkgversion(n).major == 1")).unwrap_err();
+        assert!(e.contains("literal recipe name"), "{e}");
     }
 
     #[test]

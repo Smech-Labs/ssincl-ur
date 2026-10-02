@@ -408,6 +408,9 @@
   // `derive(values)` makes a field read-only and recomputed from the other
   // fields on every keystroke: for a value that is not the operator's to
   // choose, showing it live beats asking for it and beats hiding it.
+  // `live(values)` is an async check shown under the field, re-run
+  // (debounced) as the form changes; it resolves to a node, a string, or
+  // null for nothing. Only the newest call's answer is painted.
   // Enter submits from a text input; required fields block submit
   // until non-blank.
   function modalForm(opts) {
@@ -441,6 +444,22 @@
             if (field.autofill && !e.touched && list.length) {
               e.set(chipText(list[Math.min(e.choice, list.length - 1)]));
             }
+          }
+          if (e.liveEl && e.shown) {
+            clearTimeout(e.liveTimer);
+            const seq = ++e.liveSeq;
+            const snapshot = Object.assign({}, values, { [field.key]: e.get() });
+            e.liveTimer = setTimeout(async () => {
+              let out;
+              try {
+                out = await field.live(snapshot);
+              } catch (err) {
+                out = h("span", { class: "s-failed" }, String(err.message || err));
+              }
+              if (seq !== e.liveSeq) return;
+              clear(e.liveEl);
+              if (out) e.liveEl.appendChild(typeof out === "string" ? document.createTextNode(out) : out);
+            }, 250);
           }
           if (field.derive) {
             const next = field.derive(values);
@@ -478,7 +497,7 @@
       };
       for (const field of opts.fields) {
         const wrap = h("div", { class: "modal-field" });
-        const entry = { field, shown: true, wrap, owned: false, touched: false, choice: 0 };
+        const entry = { field, shown: true, wrap, owned: false, touched: false, choice: 0, liveSeq: 0 };
         if (field.label) wrap.appendChild(h("label", null, field.label));
         // A hint may be a fixed node or, when what the field means depends on
         // a knob above it, a function of the form's values.
@@ -587,6 +606,10 @@
             recompute();
           });
           wrap.appendChild(input);
+          if (field.live) {
+            entry.liveEl = h("div", { class: "field-hint live" });
+            wrap.appendChild(entry.liveEl);
+          }
         }
         entries.push(entry);
         shell.body.appendChild(wrap);
@@ -16555,7 +16578,16 @@
         { key: "backend", label: "Backend", value: backendKind, required: true, canned: ["anitya", "github", "index"] },
         { key: "value", label: "Package / owner/repo / index URL", value: row.backend_param || name, required: true },
         { key: "pattern", label: "Filename regex (index only)", value: row.regex || "", placeholder: `${name}-([0-9.]+)\\.tar\\.xz`, mono: true },
-        { key: "track", label: "Version track (optional, Lua predicate)", value: row.track || "", placeholder: "return v.minor % 2 == 0", mono: true },
+        {
+          key: "track",
+          label: "Version track (optional, Lua predicate)",
+          value: row.track || "",
+          placeholder: 'return v.minor % 2 == 0\n-- or follow another recipe:\n-- return v.major == pkgversion("llvm").major',
+          mono: true,
+          kind: "textarea",
+          rows: 4,
+          live: (values) => trackCheckNode(name, values.track),
+        },
       ],
     });
     if (v === null) return false;
@@ -16577,6 +16609,28 @@
     }
     if (v.track && v.track.trim()) body.track = v.track.trim();
     await apiPost(`/local/upstreams/${encodeURIComponent(name)}/assign`, body);
+  }
+
+  // The editor's live verdict on a draft track: each pkgversion it reads
+  // and what it decides for the row's known versions. Read-only endpoint.
+  async function trackCheckNode(name, src) {
+    if (!src || !src.trim()) return "no track: every newer upstream version is proposed";
+    const r = await apiPost(`/local/upstreams/${encodeURIComponent(name)}/track/check`, { track: src });
+    if (r.error) return h("span", { class: "s-failed" }, r.error);
+    const lines = [];
+    for (const ref of r.refs) {
+      lines.push(
+        ref.error
+          ? h("div", { class: "s-failed mono" }, `pkgversion("${ref.name}"): ${ref.error}`)
+          : h("div", { class: "mono" }, `pkgversion("${ref.name}") = ${ref.version}`),
+      );
+    }
+    for (const s of r.samples) {
+      const verdict = s.error ? s.error : s.on_track ? "on track" : "off track";
+      const cls = s.error ? "s-failed" : s.on_track ? "s-succeeded" : "up-behind";
+      lines.push(h("div", null, h("span", { class: "mono" }, `${s.label} ${s.version}: `), h("span", { class: cls }, verdict)));
+    }
+    return lines.length ? h("div", null, lines) : "no known versions to try";
   }
 
   // Curator write: ask the watcher to re-emit this recipe's in-flight bump
@@ -16609,7 +16663,7 @@
     const shell = dialogShell(u.name, () => {});
     const meta = [["state", u.state], ["backend", u.backend]];
     if (u.regex) meta.push(["regex", u.regex]);
-    meta.push(["track", u.track || "(none)"]);
+    meta.push(["track", u.track ? h("span", { class: "mono pre-wrap" }, u.track) : "(none)"]);
     meta.push(["version", u.available ? `${u.current} -> ${u.available}` : u.current]);
     meta.push(["behind", u.behind_age || "-"]);
     meta.push(["last poll", u.outcome]);

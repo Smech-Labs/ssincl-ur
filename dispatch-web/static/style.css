@@ -482,6 +482,10 @@ nav a:hover { text-decoration: underline; }
   margin: 0 0 3px;
 }
 
+/* A live check's verdict sits under its input, not above it like a hint. */
+.modal-field .field-hint.live { margin: 3px 0 0; font-size: 12px; min-height: 1.4em; }
+.pre-wrap { white-space: pre-wrap; }
+
 /* Staged edits: the right column stacks the inspector over the pending list. */
 .topo-side { flex: 0 0 300px; display: flex; flex-direction: column; gap: 10px; }
 .topo-inspector { flex: none; }

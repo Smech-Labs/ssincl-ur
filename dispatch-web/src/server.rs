@@ -21,8 +21,9 @@ use crate::images::LocalImages;
 use crate::config::Config;
 use crate::diskfree::{LocalDiskFree, load_diskfree};
 use crate::upstreams::{
-    AssignBody, DisableBody, LocalUpstreams, TrackBody, assign_upstream, disable_upstream,
-    request_regenerate, set_track, load_upstream_events, load_upstreams, now_unix as upstreams_now,
+    AssignBody, DisableBody, LocalUpstreams, TrackBody, TrackCheckBody, assign_upstream, check_track,
+    disable_upstream, request_regenerate, set_track, load_upstream_events, load_upstreams,
+    now_unix as upstreams_now,
 };
 use crate::designer::{
     LocalDesigner, load_candidates as load_designer_candidates,
@@ -549,6 +550,7 @@ fn router(
         .route("/local/upstreams/{name}/disable", post(serve_upstream_disable))
         .route("/local/upstreams/{name}/assign", post(serve_upstream_assign))
         .route("/local/upstreams/{name}/track", post(serve_upstream_track))
+        .route("/local/upstreams/{name}/track/check", post(serve_upstream_track_check))
         .route(
             "/local/upstreams/{name}/regenerate",
             post(serve_upstream_regenerate),
@@ -812,6 +814,23 @@ async fn serve_upstream_assign(
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
         Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "assign", &e),
+    }
+}
+
+/// Read-only: what a draft track would decide for this row. No token --
+/// it writes nothing, and the Lua runs in the capped sandbox.
+async fn serve_upstream_track_check(
+    State(up): State<LocalUpstreams>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    axum::Json(body): axum::Json<TrackCheckBody>,
+) -> Response {
+    let Some(db_path) = up.db_path() else {
+        return json_error(StatusCode::NOT_FOUND, "no data-dir", "dispatch-web was launched without a data-dir");
+    };
+    match check_track(&db_path, &name, &body.track) {
+        Ok(Some(v)) => json_ok(&v),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
+        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "track", &e),
     }
 }
 
