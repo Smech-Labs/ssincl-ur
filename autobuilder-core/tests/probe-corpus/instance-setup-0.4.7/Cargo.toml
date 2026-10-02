@@ -1,0 +1,35 @@
+[package]
+name = "instance-setup"
+version = "0.4.7"
+edition = "2024"
+rust-version = "1.85"
+description = "Reads instance configuration from a cloud config-drive and pours it into systemd credentials"
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "instance-setup"
+path = "src/main.rs"
+
+[dependencies]
+# Tiny arg parser; the option set is ucd's and does not justify clap in a
+# binary that runs as root before sysusers. Same call ca-trust and flagger made.
+lexopt = "0.3"
+# YAML cloud-config, hand-mapped against the AST -- see docs/DESIGN.md section
+# 2. Chosen over saphyr and serde_yaml_ng on measured lock-closure cost. The
+# default `encoding` feature only serves YamlDecoder and adds encoding_rs.
+yaml-rust2 = { version = "0.11", default-features = false }
+# Hand-mapped from Value, no serde derive: serde_derive would put a syn 3 line
+# beside the distro's syn 2 and a proc-macro into the closure (DESIGN.md 2).
+serde_json = "1"
+# mount(2), renameat, fsync; tempfile's `persist` does not fsync.
+rustix = { version = "1", features = ["fs", "mount", "process"] }
+
+[profile.release]
+# Reproducibility and size: no debug paths baked in, one codegen unit.
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

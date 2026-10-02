@@ -1,0 +1,30 @@
+[package]
+name = "ca-trust"
+version = "1.2.6"
+edition = "2024"
+rust-version = "1.85"
+description = "Atomic orchestrator that consolidates per-CA anchors into a TLS trust store via p11-kit"
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "ca-trust"
+path = "src/main.rs"
+
+[dependencies]
+# Content addressing of the output tree. No async, no clap, no TLS crate:
+# this binary emits no crypto. Each dep is signature surface -- keep it minimal.
+sha2 = "0.10"
+# Atomic dir ops, fsync, renameat on opened dir fds.
+rustix = { version = "1", features = ["fs", "process"] }
+# Tiny arg parser; two subcommands do not justify clap in a security-sensitive binary.
+lexopt = "0.3"
+
+[profile.release]
+# Reproducibility and size: no debug paths baked in, one codegen unit.
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

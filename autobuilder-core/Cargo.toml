@@ -54,3 +54,4 @@ rusqlite = { workspace = true }
 elf-read = { path = "../elf-read", features = ["fixtures"] }
 autobuilder-probe-autotools = { path = "../autobuilder-probe-autotools" }
 autobuilder-probe-cmake = { path = "../autobuilder-probe-cmake" }
+autobuilder-probes = { path = "../autobuilder-probes" }

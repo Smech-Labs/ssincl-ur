@@ -1,0 +1,62 @@
+[package]
+name = "live-install"
+version = "0.1.29"
+edition = "2024"
+rust-version = "1.85"
+description = "The installer on the live medium: which disks are safe to write to, the seed the installed system provisions itself from, and the GTK4 window that drives pkg compose onto the chosen disk."
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+readme = "README.md"
+publish = false
+
+[lib]
+
+[[bin]]
+name = "live-install"
+path = "src/main.rs"
+
+# The window, apart so that live-install links no GTK: a console-only medium
+# installs the bin subpackage and never pulls the toolkit.
+[[bin]]
+name = "live-install-gui"
+path = "src/gui/main.rs"
+required-features = ["gui"]
+
+[features]
+# The GUI is default. It was not, while this crate lived in the ur-project
+# workspace, so that `cargo build --workspace` stayed green on a machine with
+# no gtk4 development files -- a rationale that died with the move to its own
+# repository, where the GUI is the entire point of the package.
+#
+# It also has to be default to be packaged at all. rust_plan resolves an app
+# through `cargo metadata`, which walks the DEFAULT feature set: with gui
+# behind a non-default flag, cargo reports 33 crates and no gtk4 anywhere in
+# the graph, so the generated recipe would carry no rustlib edge to
+# rust-gtk4 or rust-libadwaita and the package would ship an installer that
+# cannot draw a window.
+#
+# `--no-default-features` still builds the library and the probe CLI alone,
+# which is what a machine without gtk4 wants.
+default = ["gui"]
+gui = ["dep:gtk4", "dep:libadwaita"]
+
+[dependencies]
+libc = { version = "0.2", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+thiserror = "2"
+# Pinned to the versions packaged as rust-gtk4 0.9.6 and rust-libadwaita
+# 0.7.1, with the feature sets those recipes build: the reachable API ceiling
+# is GTK 4.14 / libadwaita 1.6 even though the libraries on the medium are
+# newer. Unpinning would compile against API the packaged build does not have.
+gtk4 = { version = "=0.9.6", features = ["v4_14"], optional = true }
+libadwaita = { version = "=0.7.1", features = ["v1_6"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

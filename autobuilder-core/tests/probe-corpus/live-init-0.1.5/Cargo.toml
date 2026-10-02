@@ -1,0 +1,28 @@
+[package]
+name = "live-init"
+version = "0.1.5"
+edition = "2024"
+rust-version = "1.85"
+description = "Module-free initramfs init for Ur Project live images: mounts a compressed erofs root read-only, overlays a writable persistence partition on top, and switch_roots into it."
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+readme = "README.md"
+publish = false
+
+[lib]
+
+[[bin]]
+name = "live-init"
+path = "src/main.rs"
+
+[dependencies]
+libc = { version = "0.2", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+libc = { version = "0.2", default-features = false, features = ["std"] }
+tempfile = "3"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,1514 @@
+# Shared real-manifest probe corpus (tests/probe_corpus.rs).
+#
+# Each tree is the build-system skeleton of a source tarball the live farm
+# built: marker files whose content a probe reads are verbatim upstream bytes
+# (Makefile and its literal includes, Cargo.toml, pyproject.toml,
+# package.json, go.mod, gradle files); files a probe only tests for existence
+# (configure, CMakeLists.txt, meson.build, Cargo.lock, setup.py, Makefile.PL,
+# src/lib.rs, vendor/modules.txt, ...) are empty placeholders; yarn.lock keeps
+# only its first four lines. Upstream licenses apply to the verbatim files;
+# source_url and source_sha256 name the tarball each came from.
+#
+# live_probe / live_applying: the farm's choice for that tarball (build log
+# "probe selected:" line, else the provenance winning_probe of the newest
+# release). live_applying is post-override, so it includes a forced make.
+# preferred / disabled / makefile / crate_type / subdir: the recipe's
+# overrides, replayed through autobuilder_core::detect.
+# applying: raw applies() of every default probe at the build root.
+# winner: detect()'s selection, "none" when nothing applies.
+# pending = "<probe>": expectation of a probe change not yet landed; run by
+# the ignored corpus_pending_<probe> test instead of the default one.
+
+[[case]]
+package = "sed"
+version = "4.10"
+tree = "sed-4.10"
+source_sha256 = "b8e72182b2ec96a3574e2998c47b7aaa64cc20ce000d8e9ac313cc07cecf28c7"
+source_url = "https://ftp.gnu.org/gnu/sed/sed-4.10.tar.xz"
+live_probe = "autotools"
+applying = ["autotools"]
+winner = "autotools"
+
+[[case]]
+package = "grep"
+version = "3.12"
+tree = "grep-3.12"
+source_sha256 = "2649b27c0e90e632eadcd757be06c6e9a4f48d941de51e7c0f83ff76408a07b9"
+source_url = "https://ftp.gnu.org/gnu/grep/grep-3.12.tar.xz"
+live_probe = "autotools"
+applying = ["autotools"]
+winner = "autotools"
+
+[[case]]
+package = "xz"
+version = "5.8.4"
+tree = "xz-5.8.4"
+source_sha256 = "0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9"
+source_url = "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz"
+live_probe = "autotools"
+disabled = ["cmake"]
+applying = ["autotools", "cmake"]
+winner = "autotools"
+
+[[case]]
+package = "parted"
+version = "3.8"
+tree = "parted-3.8"
+source_sha256 = "a2b7811f47b0ddb1f7b1d0aa456f7c1270da70708ce231c2fe054c7199eafa63"
+source_url = "https://ftp.gnu.org/gnu/parted/parted-3.8.tar.xz"
+live_probe = "autotools"
+applying = ["autotools"]
+winner = "autotools"
+
+[[case]]
+package = "libtasn1"
+version = "4.21.0"
+tree = "libtasn1-4.21.0"
+source_sha256 = "1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87"
+source_url = "https://ftp.gnu.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz"
+live_probe = "autotools"
+applying = ["autotools"]
+winner = "autotools"
+
+[[case]]
+package = "bash-completion"
+version = "2.18.0"
+tree = "bash-completion-2.18.0"
+source_sha256 = "88bcf85124f77f74f2f2f8bcd16ac4382d807a827ede742a64940c7116aea33f"
+source_url = "https://github.com/scop/bash-completion/releases/download/2.18.0/bash-completion-2.18.0.tar.xz"
+live_probe = "autotools"
+applying = ["autotools"]
+winner = "autotools"
+pending = "pep517"
+note = "pyproject.toml carries only tool config next to an autotools tree"
+
+[[case]]
+package = "acl"
+version = "2.4.0"
+tree = "acl-2.4.0"
+source_sha256 = "e661131456d2708a01c614a0f400e11d7d1bfaeb6f3e74b75bb980b72f0161a3"
+source_url = "https://download.savannah.nongnu.org/releases/acl/acl-2.4.0.tar.xz"
+live_probe = "autotools"
+applying = ["autotools"]
+winner = "autotools"
+
+[[case]]
+package = "bc"
+version = "1.08.2"
+tree = "bc-1.08.2"
+source_sha256 = "ae470fec429775653e042015edc928d07c8c3b2fc59765172a330d3d87785f86"
+source_url = "https://ftp.gnu.org/gnu/bc/bc-1.08.2.tar.gz"
+live_probe = "autotools"
+applying = ["autotools"]
+winner = "autotools"
+
+[[case]]
+package = "cpio"
+version = "2.15"
+tree = "cpio-2.15"
+source_sha256 = "937610b97c329a1ec9268553fb780037bcfff0dcffe9725ebc4fd9c1aa9075db"
+source_url = "https://ftp.gnu.org/gnu/cpio/cpio-2.15.tar.bz2"
+live_probe = "autotools"
+live_applying = ["autotools"]
+applying = ["autotools"]
+winner = "autotools"
+
+[[case]]
+package = "attr"
+version = "2.6.0"
+tree = "attr-2.6.0"
+source_sha256 = "6c8a2148a7b85043b68492bce43316b0e2e214fc4e628c7ede078e76e216330b"
+source_url = "https://download.savannah.nongnu.org/releases/attr/attr-2.6.0.tar.xz"
+live_probe = "autotools"
+applying = ["autotools"]
+winner = "autotools"
+
+[[case]]
+package = "c-ares"
+version = "1.34.8"
+tree = "c-ares-1.34.8"
+source_sha256 = "c222b6d681096f9444d2c4863d2c1174019e27cacca0a4a5c114d36dd7d7bf78"
+source_url = "https://github.com/c-ares/c-ares/releases/download/v1.34.8/c-ares-1.34.8.tar.gz"
+live_probe = "autotools"
+disabled = ["meson", "cmake"]
+applying = ["autotools", "cmake"]
+winner = "autotools"
+
+[[case]]
+package = "check"
+version = "0.15.2"
+tree = "check-0.15.2"
+source_sha256 = "a8de4e0bacfb4d76dd1c618ded263523b53b85d92a146d8835eb1a52932fa20a"
+source_url = "https://github.com/libcheck/check/releases/download/0.15.2/check-0.15.2.tar.gz"
+live_probe = "autotools"
+disabled = ["cmake"]
+applying = ["autotools", "cmake"]
+winner = "autotools"
+
+[[case]]
+package = "libwebp"
+version = "1.6.0"
+tree = "libwebp-1.6.0"
+source_sha256 = "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564"
+source_url = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz"
+live_probe = "autotools"
+disabled = ["cmake"]
+applying = ["autotools", "cmake"]
+winner = "autotools"
+note = "build.gradle of an Android library (no application plugin): gradle declines"
+
+[[case]]
+package = "qemu"
+version = "11.1.2"
+tree = "qemu-11.1.2"
+source_sha256 = "731b5681e4bb18be313231579b8efd0296c5b015fa36dc533874b639ba838016"
+source_url = "https://download.qemu.org/qemu-11.1.2.tar.xz"
+live_probe = "autotools"
+live_applying = ["autotools", "meson"]
+preferred = "autotools"
+applying = ["autotools", "meson"]
+winner = "autotools"
+
+[[case]]
+package = "sg3_utils"
+version = "1.49"
+tree = "sg3_utils-1.49"
+source_sha256 = "4215e7876e786dcdbf5ae14a7c0b9549b7817cdf6f5ce0debe1d1674e0d1c900"
+source_url = "https://sg.danny.cz/sg/p/sg3_utils-1.49.tar.xz"
+live_probe = "autotools"
+live_applying = ["autotools", "cmake"]
+preferred = "autotools"
+applying = ["autotools", "cmake"]
+winner = "autotools"
+
+[[case]]
+package = "libpng"
+version = "1.6.59"
+tree = "libpng-1.6.59"
+source_sha256 = "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5"
+source_url = "https://deb.debian.org/debian/pool/main/libp/libpng1.6/libpng1.6_1.6.59.orig.tar.gz"
+live_probe = "cmake"
+live_applying = ["autotools", "cmake"]
+applying = ["autotools", "cmake"]
+winner = "cmake"
+
+[[case]]
+package = "llvm"
+version = "21.1.8"
+tree = "llvm-21.1.8"
+source_sha256 = "d9022ddadb40a15015f6b27e6549a7144704ded8828ba036ffe4b8165707de21"
+source_url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/llvm-21.1.8.src.tar.xz"
+live_probe = "cmake"
+live_applying = ["autotools", "cmake"]
+applying = ["autotools", "cmake"]
+winner = "cmake"
+
+[[case]]
+package = "flac"
+version = "1.5.0"
+tree = "flac-1.5.0"
+source_sha256 = "f2c1c76592a82ffff8413ba3c4a1299b6c7ab06c734dee03fd88630485c2b920"
+source_url = "https://downloads.xiph.org/releases/flac/flac-1.5.0.tar.xz"
+live_probe = "cmake"
+preferred = "cmake"
+applying = ["autotools", "cmake"]
+winner = "cmake"
+
+[[case]]
+package = "abseil-cpp"
+version = "20260817.0"
+tree = "abseil-cpp-20260817.0"
+source_sha256 = "f7e05179df39c45434cad433f5783840bb3788ef322976f9138bc6b72b3a107d"
+source_url = "https://github.com/abseil/abseil-cpp/releases/download/20260817.0/abseil-cpp-20260817.0.tar.gz"
+live_probe = "cmake"
+applying = ["cmake"]
+winner = "cmake"
+
+[[case]]
+package = "boost"
+version = "1.92.0"
+tree = "boost-1.92.0"
+source_sha256 = "f51707c27359a0df0cac1beada86de31bb5eed5e8285592dadec384df99c2984"
+source_url = "https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.tar.gz"
+live_probe = "cmake"
+applying = ["cmake"]
+winner = "cmake"
+
+[[case]]
+package = "brotli"
+version = "1.2.0"
+tree = "brotli-1.2.0"
+source_sha256 = "816c96e8e8f193b40151dad7e8ff37b1221d019dbcb9c35cd3fadbfe6477dfec"
+source_url = "https://github.com/google/brotli/archive/refs/tags/v1.2.0.tar.gz"
+live_probe = "cmake"
+applying = ["cmake", "setuptools"]
+winner = "cmake"
+
+[[case]]
+package = "btop"
+version = "1.4.7"
+tree = "btop-1.4.7"
+source_sha256 = "933de2e4d1b2211a638be463eb6e8616891bfba73aef5d38060bd8319baeefc6"
+source_url = "https://github.com/aristocratos/btop/archive/refs/tags/v1.4.7.tar.gz"
+live_probe = "cmake"
+applying = ["cmake"]
+winner = "cmake"
+
+[[case]]
+package = "ccache"
+version = "4.14.1"
+tree = "ccache-4.14.1"
+source_sha256 = "dfd2b9e446b2cf68e83e21b25317d8f868de6f1b246c7e99e04d07f4e1b0b97e"
+source_url = "https://github.com/ccache/ccache/releases/download/v4.14.1/ccache-4.14.1.tar.gz"
+live_probe = "cmake"
+live_applying = ["cmake"]
+applying = ["cmake"]
+winner = "cmake"
+
+[[case]]
+package = "double-conversion"
+version = "3.4.0"
+tree = "double-conversion-3.4.0"
+source_sha256 = "42fd4d980ea86426e457b24bdfa835a6f5ad9517ddb01cdb42b99ab9c8dd5dc9"
+source_url = "https://github.com/google/double-conversion/archive/refs/tags/v3.4.0.tar.gz"
+live_probe = "cmake"
+applying = ["cmake"]
+winner = "cmake"
+
+[[case]]
+package = "fdk-aac"
+version = "2.0.3"
+tree = "fdk-aac-2.0.3"
+source_sha256 = "e25671cd96b10bad896aa42ab91a695a9e573395262baed4e4a2ff178d6a3a78"
+source_url = "https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v2.0.3.tar.gz"
+live_probe = "cmake"
+applying = ["autotools", "cmake"]
+winner = "cmake"
+
+[[case]]
+package = "highway"
+version = "1.4.0"
+tree = "highway-1.4.0"
+source_sha256 = "36f672ab48ddb3c8555e9e89e16fe400cd7d16c6eb455a1a3d0c146a63ababdc"
+source_url = "https://github.com/google/highway/releases/download/1.4.0/highway-1.4.0.tar.gz"
+live_probe = "cmake"
+preferred = "cmake"
+applying = ["cmake", "meson"]
+winner = "cmake"
+
+[[case]]
+package = "SDL2"
+version = "2.32.10"
+tree = "SDL2-2.32.10"
+source_sha256 = "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165"
+source_url = "https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz"
+live_probe = "cmake"
+applying = ["autotools", "cmake"]
+winner = "cmake"
+
+[[case]]
+package = "cmake"
+version = "4.4.3"
+tree = "cmake-4.4.3"
+source_sha256 = "c46400618b4f1f2b43507f24fb22f3ae830c3416cf23b776e16e1d413aa892f0"
+source_url = "https://github.com/Kitware/CMake/releases/download/v4.4.3/cmake-4.4.3.tar.gz"
+live_probe = "cmake"
+applying = ["autotools", "cmake"]
+winner = "cmake"
+
+[[case]]
+package = "catch2"
+version = "3.16.0"
+tree = "catch2-3.16.0"
+source_sha256 = "0957cae5821b17ce07f0833aaa52b5137643a8382203221f363a8303c109af34"
+source_url = "https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.0.tar.gz"
+live_probe = "meson"
+applying = ["cmake", "meson"]
+winner = "meson"
+
+[[case]]
+package = "gtk4"
+version = "4.24.1"
+tree = "gtk4-4.24.1"
+source_sha256 = "e98abe720e16129c8c0f50761dee0a2e9ae2478055e31018f6cf977fcf6513e9"
+source_url = "https://download.gnome.org/sources/gtk/4.24/gtk-4.24.1.tar.xz"
+live_probe = "meson"
+live_applying = ["meson"]
+applying = ["meson"]
+winner = "meson"
+
+[[case]]
+package = "glib"
+version = "2.90.0"
+tree = "glib-2.90.0"
+source_sha256 = "17d15cac2af80a33271127408e0abc2748eb297c595c2a26409e81e14e7d1b8f"
+source_url = "https://download.gnome.org/sources/glib/2.90/glib-2.90.0.tar.xz"
+live_probe = "meson"
+applying = ["meson"]
+winner = "meson"
+
+[[case]]
+package = "cairo"
+version = "1.18.4"
+tree = "cairo-1.18.4"
+source_sha256 = "445ed8208a6e4823de1226a74ca319d3600e83f6369f99b14265006599c32ccb"
+source_url = "https://deb.debian.org/debian/pool/main/c/cairo/cairo_1.18.4.orig.tar.xz"
+live_probe = "meson"
+applying = ["meson"]
+winner = "meson"
+
+[[case]]
+package = "harfbuzz"
+version = "14.5.1"
+tree = "harfbuzz-14.5.1"
+source_sha256 = "7e2fa4e8c7c98e8d8140671f5772542afaaa6acccfbd746506886b6d85f7f8d6"
+source_url = "https://github.com/harfbuzz/harfbuzz/releases/download/14.5.1/harfbuzz-14.5.1.tar.xz"
+live_probe = "meson"
+live_applying = ["cmake", "meson"]
+applying = ["cmake", "meson"]
+winner = "meson"
+
+[[case]]
+package = "util-linux"
+version = "2.42.4"
+tree = "util-linux-2.42.4"
+source_sha256 = "fbd62a100ab7bb8746ba0661255c3c48185b1e9021507c624da01fbc696330ec"
+source_url = "https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.4.tar.xz"
+live_probe = "meson"
+live_applying = ["autotools", "meson"]
+applying = ["autotools", "meson"]
+winner = "meson"
+
+[[case]]
+package = "xorg-server"
+version = "21.1.24"
+tree = "xorg-server-21.1.24"
+source_sha256 = "d01ccd7ba48ec9d6815aeef5fb408d0c307ab6be21d20ff0b54b11f1c2b8a075"
+source_url = "https://deb.debian.org/debian/pool/main/x/xorg-server/xorg-server_21.1.24.orig.tar.gz"
+live_probe = "meson"
+live_applying = ["autotools", "meson"]
+applying = ["autotools", "meson"]
+winner = "meson"
+
+[[case]]
+package = "nvme-cli"
+version = "3.1"
+tree = "nvme-cli-3.1"
+source_sha256 = "8a6879f1f2af53743c03a8f77f247261306300d3f3b0edfd242c5f646bdfdccb"
+source_url = "https://github.com/linux-nvme/nvme-cli/archive/refs/tags/v3.1.tar.gz"
+live_probe = "meson"
+live_applying = ["meson", "pep517"]
+applying = ["meson", "pep517"]
+winner = "meson"
+
+[[case]]
+package = "dtc"
+version = "1.8.1"
+tree = "dtc-1.8.1"
+source_sha256 = "23526015a6f1550e0541a53fe7acea1b5a11e3697cdf3a3bdc076abc38f6045d"
+source_url = "https://www.kernel.org/pub/software/utils/dtc/dtc-1.8.1.tar.xz"
+live_probe = "meson"
+applying = ["meson", "pep517"]
+winner = "meson"
+
+[[case]]
+package = "libnvme"
+version = "1.16.2"
+tree = "libnvme-1.16.2"
+source_sha256 = "1d850d5a871559abf641d6e6b63bb86047e4cb26f3ad144597c2c64b3cff7231"
+source_url = "https://github.com/linux-nvme/libnvme/archive/refs/tags/v1.16.2.tar.gz"
+live_probe = "meson"
+applying = ["meson", "pep517"]
+winner = "meson"
+
+[[case]]
+package = "pycairo"
+version = "1.29.1"
+tree = "pycairo-1.29.1"
+source_sha256 = "4fbd26b4af24c9787d84cf5448e34eb8dca064b732479aaecd03109520eebd5f"
+source_url = "https://github.com/pygobject/pycairo/releases/download/v1.29.1/pycairo-1.29.1.tar.gz"
+live_probe = "meson"
+applying = ["meson", "pep517"]
+winner = "meson"
+
+[[case]]
+package = "pygobject"
+version = "3.58.0"
+tree = "pygobject-3.58.0"
+source_sha256 = "45068697de3ffe46840ca369705f23118b34db4f7deb63f6eff079a6734ddcca"
+source_url = "https://download.gnome.org/sources/pygobject/3.58/pygobject-3.58.0.tar.gz"
+live_probe = "meson"
+applying = ["meson", "pep517"]
+winner = "meson"
+
+[[case]]
+package = "blueprint-compiler"
+version = "0.22.2"
+tree = "blueprint-compiler-0.22.2"
+source_sha256 = "231d72efbac931c235ac3e022fe94982095c20d88721d9a8dcf60152f2017e07"
+source_url = "https://download.gnome.org/sources/blueprint-compiler/0.22/blueprint-compiler-0.22.2.tar.xz"
+live_probe = "meson"
+preferred = "meson"
+disabled = ["pep517", "setuptools"]
+applying = ["meson", "pep517"]
+winner = "meson"
+
+[[case]]
+package = "gtk-vnc"
+version = "1.5.0"
+tree = "gtk-vnc-1.5.0"
+source_sha256 = "c0beb4747528ad931da43acc567c6a0190f7fc624465571ed9ccece02c34dd23"
+source_url = "https://download.gnome.org/sources/gtk-vnc/1.5/gtk-vnc-1.5.0.tar.xz"
+live_probe = "meson"
+applying = ["meson"]
+winner = "meson"
+
+[[case]]
+package = "conmon"
+version = "2.2.1"
+tree = "conmon-2.2.1"
+source_sha256 = "814fb5979a3a4b8576b1f901e606b482bebb41cb7e57926e6d5765ee786b96d3"
+source_url = "https://github.com/containers/conmon/archive/v2.2.1/conmon-2.2.1.tar.gz"
+live_probe = "meson"
+applying = ["meson"]
+winner = "meson"
+
+[[case]]
+package = "dbus-broker"
+version = "37"
+tree = "dbus-broker-37"
+source_sha256 = "f819a8db8795fa08c767612e3823fd594694a0990f2543ecf35d6a1a6bf2ab5b"
+source_url = "https://github.com/bus1/dbus-broker/releases/download/v37/dbus-broker-37.tar.xz"
+live_probe = "meson"
+applying = ["meson"]
+winner = "meson"
+
+[[case]]
+package = "freetype"
+version = "2.14.3"
+tree = "freetype-2.14.3"
+source_sha256 = "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f"
+source_url = "https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz"
+live_probe = "meson"
+applying = ["autotools", "cmake", "meson"]
+winner = "meson"
+
+[[case]]
+package = "fontconfig"
+version = "2.17.1"
+tree = "fontconfig-2.17.1"
+source_sha256 = "f07504cef87f171ee1748352e2df9b9f125352f620fa0d03a9284306ea2c40a4"
+source_url = "https://deb.debian.org/debian/pool/main/f/fontconfig/fontconfig_2.17.1.orig.tar.gz"
+live_probe = "meson"
+applying = ["autotools", "meson", "rustcrate"]
+winner = "meson"
+
+[[case]]
+package = "cryptsetup"
+version = "2.8.8"
+tree = "cryptsetup-2.8.8"
+source_sha256 = "3acfa685f2dd7fcc832e0b77bc7093aa7da554a51ce8dafbb4138eaa854eee35"
+source_url = "https://mirrors.kernel.org/pub/linux/utils/cryptsetup/v2.8/cryptsetup-2.8.8.tar.xz"
+live_probe = "meson"
+applying = ["autotools", "meson"]
+winner = "meson"
+
+[[case]]
+package = "git"
+version = "2.56.0"
+tree = "git-2.56.0"
+source_sha256 = "26c56c296b38c0695b26fa95f475f1d01704d2d38e73465ca30b0b2f5dc789d3"
+source_url = "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.0.tar.xz"
+live_probe = "meson"
+live_applying = ["autotools", "meson", "rustcrate"]
+disabled = ["cargo"]
+applying = ["autotools", "meson", "rustcrate"]
+winner = "meson"
+note = "Cargo.toml with [package] and src/lib.rs beside configure and meson.build; meson wins over rustcrate"
+
+[[case]]
+package = "atop"
+version = "2.13.0"
+tree = "atop-2.13.0"
+source_sha256 = "ea182f84c9f52ca922e5af4f17dff97ff424400a4f2f92393317a6af66e6a874"
+source_url = "https://www.atoptool.nl/download/atop-2.13.0.tar.gz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "blktrace"
+version = "1.3.0"
+tree = "blktrace-1.3.0"
+source_sha256 = "d6deda03862de2bd1b1b9fba729bbb862d9bca795e6aa7f7ca86b656811a70d6"
+source_url = "http://brick.kernel.dk/snaps/blktrace-1.3.0.tar.bz2"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "dmidecode"
+version = "3.7"
+tree = "dmidecode-3.7"
+source_sha256 = "2c3aed12c85a1e6a9410d406d5e417c455466dc1bc7c89278bb32cf7cad91e8a"
+source_url = "https://download.savannah.gnu.org/releases/dmidecode/dmidecode-3.7.tar.xz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "iw"
+version = "6.17"
+tree = "iw-6.17"
+source_sha256 = "7d182e498289ab39b257da6780d562e415377107f50358ee5b55b8cfe40b1e33"
+source_url = "https://www.kernel.org/pub/software/network/iw/iw-6.17.tar.xz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "lz4"
+version = "1.10.0"
+tree = "lz4-1.10.0"
+source_sha256 = "537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b"
+source_url = "https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "mdadm"
+version = "4.4"
+tree = "mdadm-4.4"
+source_sha256 = "9b488f35ed153df99924b5fe41eed380e8512de8f18a118628cacdd681b1d573"
+source_url = "https://mirrors.kernel.org/pub/linux/utils/raid/mdadm/mdadm-4.4.tar.xz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "libcap"
+version = "2.78"
+tree = "libcap-2.78"
+source_sha256 = "0d621e562fd932ccf67b9660fb018e468a683d7b827541df27813228c996bb11"
+source_url = "https://www.kernel.org/pub/linux/libs/security/linux-privs/libcap2/libcap-2.78.tar.xz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "hdparm"
+version = "9.65"
+tree = "hdparm-9.65"
+source_sha256 = "d14929f910d060932e717e9382425d47c2e7144235a53713d55a94f7de535a4b"
+source_url = "https://downloads.sourceforge.net/project/hdparm/hdparm/hdparm-9.65.tar.gz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "dos2unix"
+version = "7.5.7"
+tree = "dos2unix-7.5.7"
+source_sha256 = "669ee27120ae71589f638fe3a167d6ea54f8633f5ab1b282551bd7a7c9510dfa"
+source_url = "https://downloads.sourceforge.net/project/dos2unix/dos2unix/7.5.7/dos2unix-7.5.7.tar.gz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "zstd"
+version = "1.5.7"
+tree = "zstd-1.5.7"
+source_sha256 = "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"
+source_url = "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "xxhash"
+version = "0.8.4"
+tree = "xxhash-0.8.4"
+source_sha256 = "5738270935e7c3d38a79b3adf7c9692566ce7895a25f67de43ad52ab504acd32"
+source_url = "https://github.com/Cyan4973/xxHash/archive/refs/tags/v0.8.4.tar.gz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "pciutils"
+version = "3.15.0"
+tree = "pciutils-3.15.0"
+source_sha256 = "c02940f430841ecf158d5d9a50007afc4d5353c8678a2455003ca0b2c4e9f5ff"
+source_url = "https://mirrors.edge.kernel.org/pub/software/utils/pciutils/pciutils-3.15.0.tar.xz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "traceroute"
+version = "2.1.6"
+tree = "traceroute-2.1.6"
+source_sha256 = "9ccef9cdb9d7a98ff7fbf93f79ebd0e48881664b525c4b232a0fcec7dcb9db5e"
+source_url = "https://downloads.sourceforge.net/project/traceroute/traceroute/traceroute-2.1.6/traceroute-2.1.6.tar.gz"
+live_probe = "make"
+applying = ["make"]
+winner = "make"
+
+[[case]]
+package = "man-pages"
+version = "6.19"
+tree = "man-pages-6.19"
+source_sha256 = "88a7c42ad2e03d8b96dc72d95e451f2d875ff0f43103a8eb8ac8242133bdcb05"
+source_url = "https://mirrors.edge.kernel.org/pub/linux/docs/man-pages/man-pages-6.19.tar.xz"
+live_probe = "make"
+makefile = "Makefile.custom"
+applying = ["make"]
+winner = "make"
+pending = "make"
+note = "GNUmakefile only, no Makefile; its include of $(MK_) is computed, so the scan fails open"
+
+[[case]]
+package = "lpeg"
+version = "1.1.0"
+tree = "lpeg-1.1.0"
+source_sha256 = "4b155d67d2246c1ffa7ad7bc466c1ea899bbc40fef0257cc9c03cecbaed4352a"
+source_url = "https://www.inf.puc-rio.br/~roberto/lpeg/lpeg-1.1.0.tar.gz"
+live_probe = "make"
+makefile = "Makefile.custom"
+applying = []
+winner = "make"
+note = "lowercase makefile without an install rule; make applies only through [build] makefile"
+
+[[case]]
+package = "hack-fonts"
+version = "3.003"
+tree = "hack-fonts-3.003"
+source_sha256 = "3c6f1a20e86744077e83c9bacf879a5b13f659f1c07e9c5c57d6efc3cbe66c07"
+source_url = "https://github.com/source-foundry/Hack/archive/refs/tags/v3.003.tar.gz"
+live_probe = "make"
+live_applying = ["make"]
+makefile = "Makefile.custom"
+applying = []
+winner = "make"
+
+[[case]]
+package = "typescript"
+version = "6.0.2"
+tree = "typescript-6.0.2"
+source_sha256 = "0ae5c188a2f5db22df72fe5e74dcbc122afb52031a86dbac33e78a86db39c65e"
+source_url = "https://registry.npmjs.org/typescript/-/typescript-6.0.2.tgz"
+live_probe = "make"
+preferred = "make"
+disabled = ["npm", "yarn"]
+makefile = "Makefile.custom"
+applying = []
+winner = "make"
+
+[[case]]
+package = "source-code-pro-fonts"
+version = "2.042"
+tree = "source-code-pro-fonts-2.042"
+source_sha256 = "19d2c07eff0d91927c47a482c38e591ba855664fc65440006fb65d0157841249"
+source_url = "https://github.com/adobe-fonts/source-code-pro/archive/refs/tags/2.042R-u/1.062R-i/1.026R-vf.tar.gz"
+live_probe = "make"
+live_applying = ["make"]
+makefile = "Makefile.custom"
+applying = []
+winner = "make"
+
+[[case]]
+package = "cups"
+version = "2.4.19"
+tree = "cups-2.4.19"
+source_sha256 = "820984b12a67f98705785aae2dd1347fe0ac097828001d4583ff64574aed6389"
+source_url = "https://github.com/OpenPrinting/cups/releases/download/v2.4.19/cups-2.4.19-source.tar.gz"
+live_probe = "make"
+live_applying = ["autotools", "make"]
+makefile = "Makefile"
+applying = ["autotools"]
+winner = "make"
+
+[[case]]
+package = "hwdata"
+version = "0.412"
+tree = "hwdata-0.412"
+source_sha256 = "f0c64cd7e31d70a5fb3a52e53ab50a61e74c0421a6381eaa45114eec3bde5fe7"
+source_url = "https://github.com/vcrhonek/hwdata/archive/refs/tags/v0.412.tar.gz"
+live_probe = "make"
+live_applying = ["autotools", "make"]
+makefile = "Makefile"
+applying = ["autotools"]
+winner = "make"
+
+[[case]]
+package = "entr"
+version = "5.9"
+tree = "entr-5.9"
+source_sha256 = "0ef2ce7db728167844a91904944cd07c7ccc6fd3041b849cad861224d106a845"
+source_url = "https://eradman.com/entrproject/code/entr-5.9.tar.gz"
+live_probe = "make"
+live_applying = ["autotools", "make"]
+makefile = "Makefile.linux"
+applying = ["autotools"]
+winner = "make"
+
+[[case]]
+package = "cmus"
+version = "2.12.0"
+tree = "cmus-2.12.0"
+source_sha256 = "44b96cd5f84b0d84c33097c48454232d5e6a19cd33b9b6503ba9c13b6686bfc7"
+source_url = "https://github.com/cmus/cmus/archive/refs/tags/v2.12.0.tar.gz"
+live_probe = "make"
+live_applying = ["autotools", "make"]
+preferred = "make"
+makefile = "Makefile.custom"
+applying = ["autotools"]
+winner = "make"
+
+[[case]]
+package = "espeak-ng"
+version = "1.52.0"
+tree = "espeak-ng-1.52.0"
+source_sha256 = "bb4338102ff3b49a81423da8a1a158b420124b055b60fa76cfb4b18677130a23"
+source_url = "https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz"
+live_probe = "make"
+live_applying = ["autotools", "cmake", "make"]
+makefile = "Makefile.custom"
+applying = ["autotools", "cmake"]
+winner = "make"
+
+[[case]]
+package = "nethogs"
+version = "0.9.0"
+tree = "nethogs-0.9.0"
+source_sha256 = "5961bef2155c05695d2fe7e79aa11194981b5afd1cad9bf1f259c7f30d5487c3"
+source_url = "https://github.com/raboof/nethogs/archive/refs/tags/v0.9.0.tar.gz"
+live_probe = "make"
+live_applying = ["meson", "pep517", "make"]
+makefile = "Makefile"
+applying = ["meson", "pep517"]
+winner = "make"
+
+[[case]]
+package = "podman"
+version = "6.1.3"
+tree = "podman-6.1.3"
+source_sha256 = "6253aee14e573f747ca77e5a83a0df4ef9c2f609604f56715070ed06b6f9ddd8"
+source_url = "https://github.com/podman-container-tools/podman/archive/v6.1.3/podman-6.1.3.tar.gz"
+live_probe = "make"
+live_applying = ["go", "pep517", "make"]
+preferred = "make"
+makefile = "Makefile.custom"
+applying = ["go"]
+winner = "make"
+pending = "pep517"
+note = "pyproject.toml carries only [tool.black]; go.mod with vendor/, built by a patch-supplied Makefile.custom"
+
+[[case]]
+package = "cryptography"
+version = "50.0.2"
+tree = "cryptography-50.0.2"
+source_sha256 = "7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5"
+source_url = "https://files.pythonhosted.org/packages/source/c/cryptography/cryptography-50.0.2.tar.gz"
+live_probe = "make"
+live_applying = ["pep517", "make"]
+preferred = "make"
+makefile = "Makefile.custom"
+applying = ["pep517"]
+winner = "make"
+note = "workspace-root Cargo.toml: rustcrate declines; built by a patch-supplied Makefile.custom"
+
+[[case]]
+package = "rust"
+version = "1.98.1"
+tree = "rust-1.98.1"
+source_sha256 = "be1816e7f6c40abb90245ad6e024bed2a7e88d7dda4561e4d5470207df616b9f"
+source_url = "https://static.rust-lang.org/dist/rustc-1.98.1-src.tar.xz"
+live_probe = "make"
+disabled = ["cargo", "autotools"]
+makefile = "rust-build.mk"
+applying = ["autotools", "yarn"]
+winner = "make"
+note = "workspace-root Cargo.toml (no [package]): cargo and rustcrate decline; classic v1 yarn.lock (truncated to its header here)"
+
+[[case]]
+package = "umoci"
+version = "0.6.0"
+tree = "umoci-0.6.0"
+source_sha256 = "8fca9947afe42c86468be9eb87e74269cb7ae2c292c2008212bd197c4c88aeec"
+source_url = "https://github.com/opencontainers/umoci/releases/download/v0.6.0/umoci.tar.xz"
+live_probe = "go"
+applying = ["go"]
+winner = "go"
+
+[[case]]
+package = "distro"
+version = "1.9.0"
+tree = "distro-1.9.0"
+source_sha256 = "2fa77c6fd8940f116ee1d6b94a2f90b13b5ea8d019b98bc8bafdcabcdd9bdbed"
+source_url = "https://files.pythonhosted.org/packages/source/d/distro/distro-1.9.0.tar.gz"
+live_probe = "pep517"
+applying = ["make", "pep517"]
+winner = "pep517"
+
+[[case]]
+package = "glances"
+version = "4.5.7"
+tree = "glances-4.5.7"
+source_sha256 = "3d344cd3b4ac14b08116aeb691d32c30366b4e555d87d45b693030f41404d26e"
+source_url = "https://github.com/nicolargo/glances/archive/v4.5.7/glances-4.5.7.tar.gz"
+live_probe = "pep517"
+applying = ["make", "pep517"]
+winner = "pep517"
+
+[[case]]
+package = "psutil"
+version = "7.2.2"
+tree = "psutil-7.2.2"
+source_sha256 = "38f406bf21acc67e45f414b7980463b2e6e6270ba3616ffd41995d997078cbe6"
+source_url = "https://github.com/giampaolo/psutil/archive/release-7.2.2/psutil-7.2.2.tar.gz"
+live_probe = "pep517"
+applying = ["make", "pep517"]
+winner = "pep517"
+
+[[case]]
+package = "pyyaml"
+version = "6.0.3"
+tree = "pyyaml-6.0.3"
+source_sha256 = "d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f"
+source_url = "https://files.pythonhosted.org/packages/source/p/pyyaml/pyyaml-6.0.3.tar.gz"
+live_probe = "pep517"
+applying = ["make", "pep517"]
+winner = "pep517"
+
+[[case]]
+package = "trove-classifiers"
+version = "2026.9.21.13"
+tree = "trove-classifiers-2026.9.21.13"
+source_sha256 = "0a9ebc8d4e2f3e8a22848c5258033035bec17a3012ac3fea16dbaa764489eb71"
+source_url = "https://files.pythonhosted.org/packages/source/t/trove-classifiers/trove_classifiers-2026.9.21.13.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "acme"
+version = "5.8.0"
+tree = "acme-5.8.0"
+source_sha256 = "44c4edb53acdd3fa8402cb29c78a6d1bd2005d777a4d2fcd12663bbc3c147b34"
+source_url = "https://files.pythonhosted.org/packages/source/a/acme/acme-5.8.0.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "certifi"
+version = "2026.7.22"
+tree = "certifi-2026.7.22"
+source_sha256 = "741e2c3b351ddf169a738da9f2c048608ff7f2c5cc02f1ebc6b118bb090d5d55"
+source_url = "https://files.pythonhosted.org/packages/source/c/certifi/certifi-2026.7.22.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "cffi"
+version = "2.1.1"
+tree = "cffi-2.1.1"
+source_sha256 = "dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be"
+source_url = "https://files.pythonhosted.org/packages/source/c/cffi/cffi-2.1.1.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "flit_core"
+version = "4.1.0"
+tree = "flit_core-4.1.0"
+source_sha256 = "62e12b63ead8335b37f59fabb977c7167fe476dafb5e41785dfa8c9aff843bc6"
+source_url = "https://pypi.io/packages/source/f/flit_core/flit_core-4.1.0.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "hatchling"
+version = "1.32.4"
+tree = "hatchling-1.32.4"
+source_sha256 = "c4468f73144c054d2aab4ef0f0378c43b9878bf07f8ffd6b79690e970d375f07"
+source_url = "https://files.pythonhosted.org/packages/source/h/hatchling/hatchling-1.32.4.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "poetry-core"
+version = "2.5.0"
+tree = "poetry-core-2.5.0"
+source_sha256 = "81d04c9253b19d0604718268d781867c8f7b2128e5b25bbf1e84141eec6b89c4"
+source_url = "https://files.pythonhosted.org/packages/source/p/poetry-core/poetry_core-2.5.0.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "requests"
+version = "2.34.2"
+tree = "requests-2.34.2"
+source_sha256 = "f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed"
+source_url = "https://files.pythonhosted.org/packages/source/r/requests/requests-2.34.2.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "setuptools-scm"
+version = "10.3.4"
+tree = "setuptools-scm-10.3.4"
+source_sha256 = "a69f28bfc245608781205e912faae437c2b2165773afa4e7b979d77447a69dd2"
+source_url = "https://files.pythonhosted.org/packages/source/s/setuptools-scm/setuptools_scm-10.3.4.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "wheel"
+version = "0.48.0"
+tree = "wheel-0.48.0"
+source_sha256 = "94800765601e9171bf5d58d066e640662842bcedcbab982b2c90787a2c987322"
+source_url = "https://files.pythonhosted.org/packages/source/w/wheel/wheel-0.48.0.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "urllib3"
+version = "2.8.0"
+tree = "urllib3-2.8.0"
+source_sha256 = "63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63"
+source_url = "https://files.pythonhosted.org/packages/source/u/urllib3/urllib3-2.8.0.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+
+[[case]]
+package = "pyopenssl"
+version = "26.4.0"
+tree = "pyopenssl-26.4.0"
+source_sha256 = "28dfcce0162b9211413e26dfbfdf1d24317fbeba18fc93c12400a1856b2a0bc7"
+source_url = "https://files.pythonhosted.org/packages/source/p/pyopenssl/pyopenssl-26.4.0.tar.gz"
+live_probe = "pep517"
+applying = ["pep517"]
+winner = "pep517"
+note = "tool-only pyproject.toml (coverage/mypy/ruff config) beside setup.py: the planned pep517 tool-only decline would leave no probe, since setuptools declines whenever pyproject.toml exists"
+
+[[case]]
+package = "configargparse"
+version = "1.8.0"
+tree = "configargparse-1.8.0"
+source_sha256 = "22a417f4d7b00149f0af82ef7c491f8ecc4b1d5454633fd319b386f5eb806f92"
+source_url = "https://files.pythonhosted.org/packages/source/c/configargparse/configargparse-1.8.0.tar.gz"
+live_probe = "setuptools"
+live_applying = ["setuptools"]
+applying = ["setuptools"]
+winner = "setuptools"
+
+[[case]]
+package = "six"
+version = "1.17.0"
+tree = "six-1.17.0"
+source_sha256 = "ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81"
+source_url = "https://files.pythonhosted.org/packages/source/s/six/six-1.17.0.tar.gz"
+live_probe = "setuptools"
+applying = ["setuptools"]
+winner = "setuptools"
+
+[[case]]
+package = "parsedatetime"
+version = "2.6"
+tree = "parsedatetime-2.6"
+source_sha256 = "4cb368fbb18a0b7231f4d76119165451c8d2e35951455dfee97c62a87b04d455"
+source_url = "https://files.pythonhosted.org/packages/source/p/parsedatetime/parsedatetime-2.6.tar.gz"
+live_probe = "setuptools"
+applying = ["setuptools"]
+winner = "setuptools"
+
+[[case]]
+package = "perl-Class-Inspector"
+version = "1.36"
+tree = "perl-Class-Inspector-1.36"
+source_sha256 = "cc295d23a472687c24489d58226ead23b9fdc2588e522f0b5f0747741700694e"
+source_url = "https://cpan.metacpan.org/authors/id/P/PL/PLICEASE/Class-Inspector-1.36.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-File-HomeDir"
+version = "1.006"
+tree = "perl-File-HomeDir-1.006"
+source_sha256 = "593737c62df0f6dab5d4122e0b4476417945bb6262c33eedc009665ef1548852"
+source_url = "https://cpan.metacpan.org/authors/id/R/RE/REHSACK/File-HomeDir-1.006.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-File-ShareDir"
+version = "1.118"
+tree = "perl-File-ShareDir-1.118"
+source_sha256 = "3bb2a20ba35df958dc0a4f2306fc05d903d8b8c4de3c8beefce17739d281c958"
+source_url = "https://cpan.metacpan.org/authors/id/R/RE/REHSACK/File-ShareDir-1.118.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-File-ShareDir-Install"
+version = "0.14"
+tree = "perl-File-ShareDir-Install-0.14"
+source_sha256 = "8f9533b198f2d4a9a5288cbc7d224f7679ad05a7a8573745599789428bc5aea0"
+source_url = "https://cpan.metacpan.org/authors/id/E/ET/ETHER/File-ShareDir-Install-0.14.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-File-Which"
+version = "1.27"
+tree = "perl-File-Which-1.27"
+source_sha256 = "3201f1a60e3f16484082e6045c896842261fc345de9fb2e620fd2a2c7af3a93a"
+source_url = "https://cpan.metacpan.org/authors/id/P/PL/PLICEASE/File-Which-1.27.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-IPC-Run"
+version = "20260402.0"
+tree = "perl-IPC-Run-20260402.0"
+source_sha256 = "d6a326a8b1ffb19495dea4ff5a09ef138bf3562ab1b069d3fb7efbc77b9f6aca"
+source_url = "https://cpan.metacpan.org/authors/id/T/TO/TODDR/IPC-Run-20260402.0.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-MIME-Base32"
+version = "1.303"
+tree = "perl-MIME-Base32-1.303"
+source_sha256 = "ab21fa99130e33a0aff6cdb596f647e5e565d207d634ba2ef06bdbef50424e99"
+source_url = "https://cpan.metacpan.org/authors/id/R/RE/REHSACK/MIME-Base32-1.303.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-Parse-Yapp"
+version = "1.21"
+tree = "perl-Parse-Yapp-1.21"
+source_sha256 = "3810e998308fba2e0f4f26043035032b027ce51ce5c8a52a8b8e340ca65f13e5"
+source_url = "https://cpan.metacpan.org/authors/id/W/WB/WBRASWELL/Parse-Yapp-1.21.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-Time-Duration"
+version = "1.21"
+tree = "perl-Time-Duration-1.21"
+source_sha256 = "fe340eba8765f9263694674e5dff14833443e19865e5ff427bbd79b7b5f8a9b8"
+source_url = "https://cpan.metacpan.org/authors/id/N/NE/NEILB/Time-Duration-1.21.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-TimeDate"
+version = "2.35"
+tree = "perl-TimeDate-2.35"
+source_sha256 = "baddd0306ae2e86e9ec28d3de5439e514643e80b3735e43bd0fbb426d73304de"
+source_url = "https://cpan.metacpan.org/authors/id/A/AT/ATOOMIC/TimeDate-2.35.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-URI"
+version = "5.37"
+tree = "perl-URI-5.37"
+source_sha256 = "5a8750ddd8ee743d7cc89bebdd542a9b78a34023164ebe19dea0c248e121c21e"
+source_url = "https://cpan.metacpan.org/authors/id/O/OA/OALDERS/URI-5.37.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "perl-XML-Parser"
+version = "2.59"
+tree = "perl-XML-Parser-2.59"
+source_sha256 = "a358fd7c49f5e27717a644a9102bd21dc7fc25a415983279c59b1580e2b62a58"
+source_url = "https://cpan.metacpan.org/authors/id/T/TO/TODDR/XML-Parser-2.59.tar.gz"
+live_probe = "perl"
+applying = ["perl"]
+winner = "perl"
+
+[[case]]
+package = "rust-cfg-if"
+version = "1.0.4"
+tree = "rust-cfg-if-1.0.4"
+source_sha256 = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
+source_url = "https://static.crates.io/crates/cfg-if/cfg-if-1.0.4.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-proc-macro2"
+version = "1.0.106"
+tree = "rust-proc-macro2-1.0.106"
+source_sha256 = "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934"
+source_url = "https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.106.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-serde_derive"
+version = "1.0.228"
+tree = "rust-serde_derive-1.0.228"
+source_sha256 = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
+source_url = "https://static.crates.io/crates/serde_derive/serde_derive-1.0.228.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-bzip2-sys"
+version = "0.1.13+1.0.8"
+tree = "rust-bzip2-sys-0.1.13+1.0.8"
+source_sha256 = "225bff33b2141874fe80d71e07d6eec4f85c5c216453dd96388240f96e1acc14"
+source_url = "https://static.crates.io/crates/bzip2-sys/bzip2-sys-0.1.13+1.0.8.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+note = "no src/lib.rs; the [lib] table names the crate root"
+
+[[case]]
+package = "rust-serde_derive_internals"
+version = "0.29.1"
+tree = "rust-serde_derive_internals-0.29.1"
+source_sha256 = "18d26a20a969b9e3fdf2fc2d9f21eda6c40e2de84c9408bb5d3b05d499aae711"
+source_url = "https://static.crates.io/crates/serde_derive_internals/serde_derive_internals-0.29.1.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-ring"
+version = "0.17.14"
+tree = "rust-ring-0.17.14"
+source_sha256 = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
+source_url = "https://static.crates.io/crates/ring/ring-0.17.14.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-tokio"
+version = "1.52.3"
+tree = "rust-tokio-1.52.3"
+source_sha256 = "8fc7f01b389ac15039e4dc9531aa973a135d7a4135281b12d7c1bc79fd57fffe"
+source_url = "https://static.crates.io/crates/tokio/tokio-1.52.3.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-syn"
+version = "2.0.117"
+tree = "rust-syn-2.0.117"
+source_sha256 = "e665b8803e7b1d2a727f4023456bbbbe74da67099c585258af0ad9c5013b9b99"
+source_url = "https://static.crates.io/crates/syn/syn-2.0.117.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-openssl-sys"
+version = "0.9.117"
+tree = "rust-openssl-sys-0.9.117"
+source_sha256 = "b47e7e6bb2c38cd930d25a23b40fa52e068c10e85f3e03a7f5ba5aaca5713695"
+source_url = "https://static.crates.io/crates/openssl-sys/openssl-sys-0.9.117.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-zip"
+version = "2.4.2"
+tree = "rust-zip-2.4.2"
+source_sha256 = "fabe6324e908f85a1c52063ce7aa26b68dcb7eb6dbc83a2d148403c9bc3eba50"
+source_url = "https://static.crates.io/crates/zip/zip-2.4.2.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-nom"
+version = "8.0.0"
+tree = "rust-nom-8.0.0"
+source_sha256 = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
+source_url = "https://static.crates.io/crates/nom/nom-8.0.0.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-time"
+version = "0.3.47"
+tree = "rust-time-0.3.47"
+source_sha256 = "743bd48c283afc0388f9b8827b976905fb217ad9e647fae3a379a9283c4def2c"
+source_url = "https://static.crates.io/crates/time/time-0.3.47.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "cbindgen"
+version = "0.29.4"
+tree = "cbindgen-0.29.4"
+source_sha256 = "2ecb53484c9c167ba674026b656d8a27d7657a58e6066aa902bfb1a4aa00ae20"
+source_url = "https://static.crates.io/crates/cbindgen/cbindgen-0.29.4.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["cargo", "rustcrate"]
+winner = "rustcrate"
+note = "lib+bin crate with Cargo.lock: cargo applies, preferred = rustcrate wins"
+
+[[case]]
+package = "rust-cbindgen"
+version = "0.29.4"
+tree = "cbindgen-0.29.4"
+source_sha256 = "2ecb53484c9c167ba674026b656d8a27d7657a58e6066aa902bfb1a4aa00ae20"
+source_url = "https://static.crates.io/crates/cbindgen/cbindgen-0.29.4.crate"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+crate_type = "lib"
+applying = ["cargo", "rustcrate"]
+winner = "rustcrate"
+note = "crate_type = lib drops cargo from selection (filter_lib_recipe); applies() still claims it"
+
+[[case]]
+package = "mandown"
+version = "1.1.1"
+tree = "mandown-1.1.1"
+source_sha256 = "66ecfea548766885861386391fa3f0a5dee74e4eb4cd5941d965a2ce69f73c25"
+source_url = "https://static.crates.io/crates/mandown/1.1.1/download"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+applying = ["cargo", "rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "live-install"
+version = "0.1.29"
+tree = "live-install-0.1.29"
+source_sha256 = "154de3456946459a5d0381ce6eba14b3723ba098e060cc15b7207bcbcf818887"
+source_url = "https://code.foo-projects.org/sofar/live-install/archive/0.1.29.tar.gz"
+live_probe = "rustcrate"
+live_applying = ["cargo", "rustcrate"]
+preferred = "rustcrate"
+applying = ["cargo", "rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-cryptography-x509"
+version = "50.0.1"
+tree = "cryptography-50.0.1"
+source_sha256 = "5dd9bda1c12b4162f6ff568eeb5e0ff956c28d14406e875cfe8a63a2d414ff20"
+source_url = "https://files.pythonhosted.org/packages/source/c/cryptography/cryptography-50.0.1.tar.gz"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+crate_type = "lib"
+subdir = "src/rust/cryptography-x509"
+applying = ["rustcrate"]
+winner = "rustcrate"
+note = "workspace member under [build] subdir; the root Cargo.toml is the workspace"
+
+[[case]]
+package = "rust-cryptography-rust"
+version = "50.0.1"
+tree = "cryptography-50.0.1"
+source_sha256 = "5dd9bda1c12b4162f6ff568eeb5e0ff956c28d14406e875cfe8a63a2d414ff20"
+source_url = "https://files.pythonhosted.org/packages/source/c/cryptography/cryptography-50.0.1.tar.gz"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+crate_type = "cdylib"
+subdir = "src/rust"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "librsvg"
+version = "2.58.5"
+tree = "librsvg-2.58.5"
+source_sha256 = "224233a0e347d38c415f15a49f0e0885313e3ecc18f3192055f9304dd2f3a27a"
+source_url = "https://download.gnome.org/sources/librsvg/2.58/librsvg-2.58.5.tar.xz"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+crate_type = "cdylib"
+subdir = "librsvg-c"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "rust-librsvg"
+version = "2.58.5"
+tree = "librsvg-2.58.5"
+source_sha256 = "224233a0e347d38c415f15a49f0e0885313e3ecc18f3192055f9304dd2f3a27a"
+source_url = "https://download.gnome.org/sources/librsvg/2.58/librsvg-2.58.5.tar.xz"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+crate_type = "lib"
+subdir = "rsvg"
+applying = ["rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "ca-trust"
+version = "1.2.6"
+tree = "ca-trust-1.2.6"
+source_sha256 = "3764f17b1c32cd8884a38e1d2312f291f3ee3487b6fae0f2532d2eb2e67483fe"
+source_url = "https://code.foo-projects.org/sofar/ca-trust/archive/1.2.6.tar.gz"
+live_probe = "rustcrate"
+live_applying = ["cargo", "rustcrate"]
+preferred = "rustcrate"
+applying = ["cargo", "rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "flagger"
+version = "0.1.3"
+tree = "flagger-0.1.3"
+source_sha256 = "d6732526c29ef5c5473f7e5e00cf59616c8ef89bb57426cbd5cc3ad8c58536c0"
+source_url = "https://code.foo-projects.org/sofar/flagger/archive/0.1.3.tar.gz"
+live_probe = "rustcrate"
+live_applying = ["cargo", "rustcrate"]
+preferred = "rustcrate"
+crate_type = "bin"
+applying = ["cargo", "rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "instance-setup"
+version = "0.4.7"
+tree = "instance-setup-0.4.7"
+source_sha256 = "f009a101a2316cfb312c34629317baf34340c1f36f51f3122c8c60fa3ec1d336"
+source_url = "https://code.foo-projects.org/sofar/instance-setup/archive/0.4.7.tar.gz"
+live_probe = "rustcrate"
+live_applying = ["cargo", "rustcrate"]
+preferred = "rustcrate"
+crate_type = "bin"
+applying = ["cargo", "rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "live-init"
+version = "0.1.5"
+tree = "live-init-0.1.5"
+source_sha256 = "bccb67ab89386feb4d9fe4c6c001c6e09bb1d4c99733f116d22cfc2447b7b008"
+source_url = "https://code.foo-projects.org/sofar/live-init/archive/0.1.5.tar.gz"
+live_probe = "rustcrate"
+live_applying = ["cargo", "rustcrate"]
+preferred = "rustcrate"
+applying = ["cargo", "rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "nodejs"
+version = "24.20.0"
+tree = "nodejs-24.20.0"
+source_sha256 = "2732fc3f588dd335cd6779c06864f7cd424bb1b5ff9a1743059a66c54f9ca4a1"
+source_url = "https://nodejs.org/dist/v24.20.0/node-v24.20.0.tar.xz"
+live_probe = "make"
+preferred = "make"
+disabled = ["autotools", "pep517", "setuptools", "cmake", "meson", "cargo", "go", "gradle", "maven", "yarn", "npm"]
+makefile = "Makefile.custom"
+applying = ["autotools"]
+winner = "make"
+pending = "pep517"
+note = "pyproject.toml carries only [tool.ruff]; pep517 applies to it until the tool-only decline lands"
+
+[[case]]
+package = "containers-common"
+version = "0.69.2"
+tree = "containers-common-0.69.2"
+source_sha256 = "76ac2130ee222adf0dca4551ae79637e6c4ece9dc024bcbe166dfca1e20b87dd"
+source_url = "https://github.com/containers/container-libs/archive/refs/tags/common/v0.69.2.tar.gz"
+live_probe = "make"
+preferred = "make"
+makefile = "Makefile.custom"
+applying = []
+winner = "make"
+note = "vendor/ without go.mod; the Makefile has no install rule, so make applies only through [build] makefile"
+
+[[case]]
+package = "ca-trust"
+version = "1.0.0"
+tree = "ca-trust-1.0.0"
+source_sha256 = "4aa53c98322dc22440ed6215c356066cc98de4810fda586712728a1bfa2b7db8"
+source_url = "https://code.foo-projects.org/sofar/ca-trust/archive/1.0.0.tar.gz"
+live_probe = "cargo"
+note = "built before the recipe preferred rustcrate; source_url follows the forge archive pattern of later releases"
+applying = ["cargo", "rustcrate"]
+winner = "cargo"
+
+[[case]]
+package = "loupe"
+version = "48.2"
+tree = "loupe-48.2"
+source_sha256 = "53521d75715d100bbea73472b503af5b9db5f254eb751701eae111095f582784"
+source_url = "https://download.gnome.org/sources/loupe/48/loupe-48.2.tar.xz"
+live_probe = "rustcrate"
+preferred = "rustcrate"
+crate_type = "bin"
+note = "meson.build beside a Cargo.lock bin crate: cargo outranks meson, preferred = rustcrate wins"
+applying = ["cargo", "meson", "rustcrate"]
+winner = "rustcrate"
+
+[[case]]
+package = "tree-sitter"
+version = "0.26.11"
+tree = "tree-sitter-0.26.11"
+source_sha256 = "1bab01ed21464f3272665b9c60e39ee79f68da1333e80b23f2c9356569d06971"
+source_url = "https://github.com/tree-sitter/tree-sitter/archive/refs/tags/v0.26.11.tar.gz"
+live_probe = "cmake"
+note = "workspace-root Cargo.toml and Cargo.lock beside CMakeLists.txt: cargo and rustcrate decline"
+applying = ["cmake"]
+winner = "cmake"
+
+[[case]]
+package = "ruby"
+version = "4.0.6"
+tree = "ruby-4.0.6"
+source_sha256 = "9c9d121fe3314ea7c801e690b9de981d2b9d12d7849db99c27482468a541ba0a"
+source_url = "https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.6.tar.xz"
+live_probe = "autotools"
+applying = ["autotools", "rustcrate"]
+winner = "autotools"
+note = "Cargo.toml with [package] beside configure: rustcrate applies, autotools outranks it"
