@@ -453,8 +453,8 @@ fn cascade_does_not_unblock_running_process() {
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     let pair: BTreeSet<PackageId> = [PackageId::new("foo", "lib")].into_iter().collect();
     let blocked = scanner.check_removable_set(&state, &pair);
-    match blocked.get(&PackageId::new("foo", "lib")) {
-        Some(RemoveBlocker::RunningProcessHolds { .. }) => {}
+    match blocked.get(&PackageId::new("foo", "lib")).map(Vec::as_slice) {
+        Some([RemoveBlocker::RunningProcessHolds { .. }]) => {}
         other => panic!("expected RunningProcessHolds, got {other:?}"),
     }
 }
@@ -786,4 +786,65 @@ fn fails_closed_when_a_retained_regular_file_is_a_directory_on_disk() {
         matches!(&err, RemoveBlocker::ScanUnavailable { what } if what.contains("/usr/bin/bar")),
         "expected ScanUnavailable naming the directory, got {err:?}"
     );
+}
+
+/// A loaded module (which an upgrade may forgive) must not hide the soname
+/// a retained binary still needs: every reason is reported.
+#[test]
+fn a_module_reason_does_not_hide_a_soname_reason() {
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(rootfs.path(), "/usr/lib/modules/6.7.0/extra/drv.ko", b"\0");
+    place_file(rootfs.path(), "/usr/lib/libdrv.so.1", &build_elf64(Some("libdrv.so.1"), &[]));
+    install(
+        &mut state,
+        manifest(
+            "drv",
+            "lib",
+            "1.0",
+            vec![regular("/usr/lib/modules/6.7.0/extra/drv.ko"), regular("/usr/lib/libdrv.so.1")],
+        ),
+    );
+    place_file(rootfs.path(), "/usr/bin/tool", &build_elf64(None, &["libdrv.so.1"]));
+    install(&mut state, manifest("tool", "bin", "1.0", vec![regular("/usr/bin/tool")]));
+    write_proc_modules(proc_dir.path(), &["drv"]);
+
+    let set: BTreeSet<PackageId> = [PackageId::new("drv", "lib")].into_iter().collect();
+    let reasons = Scanner::new(rootfs.path(), proc_dir.path())
+        .check_removable_set(&state, &set)
+        .remove(&PackageId::new("drv", "lib"))
+        .expect("blocked");
+    assert!(reasons.iter().any(|r| matches!(r, RemoveBlocker::KernelModuleHolds { .. })), "{reasons:?}");
+    assert!(
+        reasons.iter().any(|r| matches!(r, RemoveBlocker::InstalledBinaryNeeds { soname, .. } if soname == "libdrv.so.1")),
+        "{reasons:?}"
+    );
+}
+
+/// A concrete reason must not hide a failed /proc walk: an unverifiable
+/// live state still fails closed if the concrete reason is forgiven.
+#[test]
+fn a_concrete_reason_does_not_hide_a_failed_proc_walk() {
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let not_proc = tempdir().unwrap();
+    let proc_file = not_proc.path().join("proc");
+    std::fs::write(&proc_file, b"not a directory").unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(rootfs.path(), "/usr/lib/libx.so.1", &build_elf64(Some("libx.so.1"), &[]));
+    install(&mut state, manifest("x", "lib", "1.0", vec![regular("/usr/lib/libx.so.1")]));
+    place_file(rootfs.path(), "/usr/bin/user", &build_elf64(None, &["libx.so.1"]));
+    install(&mut state, manifest("user", "bin", "1.0", vec![regular("/usr/bin/user")]));
+
+    let set: BTreeSet<PackageId> = [PackageId::new("x", "lib")].into_iter().collect();
+    let reasons = Scanner::new(rootfs.path(), &proc_file)
+        .check_removable_set(&state, &set)
+        .remove(&PackageId::new("x", "lib"))
+        .expect("blocked");
+    assert!(matches!(reasons.first(), Some(RemoveBlocker::InstalledBinaryNeeds { .. })), "{reasons:?}");
+    assert!(reasons.iter().any(|r| matches!(r, RemoveBlocker::ScanUnavailable { .. })), "{reasons:?}");
 }

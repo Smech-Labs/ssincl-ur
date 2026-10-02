@@ -711,7 +711,7 @@ fn upgrade_surfaces_needs_restart_for_pinned_processes() {
     // overridden_blockers, and needs_restart still populates from
     // the pre-commit /proc scan.
     let (state_root, rootfs, proc_dir) = dirs_for_engine();
-    let v1_bytes = b"\x7fELF\x02\x01\x01\x00mock-v1";
+    let v1_bytes: &[u8] = &elf_read::fixtures::build_elf64(Some("libfoo.so.1"), &[]);
     let lib_path = "/usr/lib/libfoo.so.1";
     pre_install(
         state_root.path(),
@@ -735,7 +735,7 @@ fn upgrade_surfaces_needs_restart_for_pinned_processes() {
     .unwrap();
 
     // Build a v2 payload to drive the upgrade.
-    let v2_bytes = b"\x7fELF\x02\x01\x01\x00mock-v2";
+    let v2_bytes: &[u8] = &elf_read::fixtures::build_elf64(Some("libfoo.so.1"), &["libc.so.6"]);
     let (v2_manifest, v2_payload) = build_payload(
         manifest_with_one_file("foo", "2.0.0", lib_path, v2_bytes),
         lib_path,
@@ -796,7 +796,7 @@ fn upgrade_proceeds_when_old_lib_held_by_running_process() {
     // see remove_blocked_by_running_process below; there the file really
     // does go away.
     let (state_root, rootfs, proc_dir) = dirs_for_engine();
-    let v1_bytes = b"\x7fELF\x02\x01\x01\x00mock-v1";
+    let v1_bytes: &[u8] = &elf_read::fixtures::build_elf64(Some("libpinned.so.1"), &[]);
     let lib_path = "/usr/lib/libpinned.so.1";
     pre_install(
         state_root.path(),
@@ -817,7 +817,7 @@ fn upgrade_proceeds_when_old_lib_held_by_running_process() {
     )
     .unwrap();
 
-    let v2_bytes = b"\x7fELF\x02\x01\x01\x00mock-v2";
+    let v2_bytes: &[u8] = &elf_read::fixtures::build_elf64(Some("libpinned.so.1"), &["libc.so.6"]);
     let (v2_manifest, v2_payload) = build_payload(
         manifest_with_one_file("pinned", "2.0.0", lib_path, v2_bytes),
         lib_path,
@@ -1239,7 +1239,9 @@ fn plan_from_closure_runs_gc_scan() {
     // safety net for the online path.
     let (state_root, rootfs, proc_dir) = dirs_for_engine();
     let lib_path = "/usr/lib/libpin.so.1";
-    let content: &[u8] = b"\x7fELF\x02\x01\x01\x00mock";
+    // A real ELF: a library pkg-gc cannot read a soname from fails closed.
+    let content_elf = elf_read::fixtures::build_elf64(Some("libpin.so.1"), &[]);
+    let content: &[u8] = &content_elf;
     let installed_manifest = manifest_with_one_file("pin", "1.0.0", lib_path, content);
     pre_install(
         state_root.path(),
@@ -1304,7 +1306,8 @@ fn plan_from_closure_runs_gc_scan() {
 fn removal_is_not_blocked_when_the_post_state_still_supplies_it() {
     let (state_root, rootfs, proc_dir) = dirs_for_engine();
     let so = "/usr/lib/libtaken.so.1";
-    let bytes = b"\x7fELF\x02\x01\x01\x00mock-so";
+    let bytes_elf = elf_read::fixtures::build_elf64(Some("libtaken.so.1"), &[]);
+    let bytes: &[u8] = &bytes_elf;
 
     // The outgoing package: owns the path and provides the soname.
     let mut old = manifest_with_one_file("oldlib", "1.0.0", so, bytes);
@@ -2143,4 +2146,65 @@ fn an_upgrade_renaming_a_mapped_library_does_not_block() {
         "{:?}",
         plan.gc_checks
     );
+}
+
+/// A module whose .ko survives the upgrade is forgiven as needs_reboot, but
+/// that must not hide a soname the same upgrade drops while a retained
+/// binary still needs it (docs/design/install.md, "Replacement is not
+/// removal"). pkg-gc used to report only its first reason, the module.
+#[test]
+fn a_forgiven_module_does_not_hide_a_dropped_soname() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let ko = "/usr/lib/modules/7.1.5-stable/extra/drv.ko";
+    let lib = "/usr/lib/libdrv.so.1";
+    let lib_bytes = elf_read::fixtures::build_elf64(Some("libdrv.so.1"), &[]);
+    std::fs::create_dir_all(rootfs.path().join("usr/lib")).unwrap();
+    std::fs::write(rootfs.path().join(lib.trim_start_matches('/')), &lib_bytes).unwrap();
+    let mut v1 = manifest_with_one_file("drv", "1.0.0", ko, b"module v1");
+    v1.files.push(pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+        path: lib.into(),
+        mode: 0o755,
+        sha256: common::sha256_hex(&lib_bytes),
+        size: lib_bytes.len() as u64,
+        ..Default::default()
+    }));
+    pre_install(state_root.path(), rootfs.path(), ko, b"module v1", v1);
+    let consumer = elf_read::fixtures::build_elf64(None, &["libdrv.so.1"]);
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/bin/consumer",
+        &consumer,
+        manifest_with_one_file("consumer", "1.0.0", "/usr/bin/consumer", &consumer),
+    );
+    std::fs::write(proc_dir.path().join("modules"), "drv 16384 0 - Live 0xff\n").unwrap();
+
+    // v2 keeps the .ko at the same path and no longer ships the library.
+    let (v2, payload) = build_payload(manifest_with_one_file("drv", "2.0.0", ko, b"module v2"), ko, b"module v2");
+    let store = MapStore::new();
+    store.insert(v2.payload.sha256.clone(), payload);
+    let repo = RepoIndex::from_manifests([v2.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine.plan(&[Goal::Converge(Selected::from_manifest(&v2))]).unwrap();
+    assert!(
+        plan.gc_checks.iter().any(
+            |b| matches!(&b.reason, BlockerReason::InstalledBinaryNeeds { soname, .. } if soname == "libdrv.so.1")
+        ),
+        "{:?}",
+        plan.gc_checks
+    );
+    assert!(
+        !plan.gc_checks.iter().any(|b| matches!(b.reason, BlockerReason::KernelModuleHolds { .. })),
+        "the surviving .ko is forgiven: {:?}",
+        plan.gc_checks
+    );
+    assert!(matches!(engine.apply(plan), Err(Error::Blocked(_))));
+    assert!(rootfs.path().join(lib.trim_start_matches('/')).exists(), "nothing was removed");
 }

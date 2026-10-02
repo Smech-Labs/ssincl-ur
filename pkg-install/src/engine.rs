@@ -696,17 +696,21 @@ impl<'r, 's> Engine<'r, 's> {
         // versioned file, which nearly every library release renames, and the
         // process keeps its inode. A dropped soname a retained binary needs is
         // not exempt (docs/design/install.md, "Replacement is not removal").
+        // Every reason is judged on its own: forgiving one (a module whose
+        // .ko survives) must not let another (a dropped soname) through.
         let mut scan = RemovalScan::default();
-        for (package, reason) in raw {
-            let replaced_not_removed = upgrade_old_candidates.contains(&package)
-                && matches!(reason, pkg_gc::RemoveBlocker::RunningProcessHolds { .. });
-            if replaced_not_removed || still_supplied(&package, &reason) {
-                if let pkg_gc::RemoveBlocker::KernelModuleHolds { module, path } = reason {
-                    scan.needs_reboot.push(NeedsReboot { module, path });
+        for (package, reasons) in raw {
+            for reason in reasons {
+                let replaced_not_removed = upgrade_old_candidates.contains(&package)
+                    && matches!(reason, pkg_gc::RemoveBlocker::RunningProcessHolds { .. });
+                if replaced_not_removed || still_supplied(&package, &reason) {
+                    if let pkg_gc::RemoveBlocker::KernelModuleHolds { module, path } = reason {
+                        scan.needs_reboot.push(NeedsReboot { module, path });
+                    }
+                    continue;
                 }
-                continue;
+                scan.blockers.push(RemoveBlocker { package: package.clone(), reason });
             }
-            scan.blockers.push(RemoveBlocker { package, reason });
         }
         scan
     }

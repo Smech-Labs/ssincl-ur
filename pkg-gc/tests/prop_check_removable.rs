@@ -27,7 +27,7 @@ fn bin_path(pkg: usize, k: usize) -> String {
     format!("/usr/bin/p{pkg}-{k}")
 }
 
-fn run(pkgs: &[Pkg], candidates: &BTreeSet<usize>) -> BTreeMap<PackageId, RemoveBlocker> {
+fn run(pkgs: &[Pkg], candidates: &BTreeSet<usize>) -> BTreeMap<PackageId, Vec<RemoveBlocker>> {
     let pkg_root = tempdir().unwrap();
     let rootfs = tempdir().unwrap();
     let proc_dir = tempdir().unwrap();
@@ -62,18 +62,29 @@ fn check_against_model(pkgs: &[Pkg], candidates: &BTreeSet<usize>) {
         if held {
             want.insert(id(c));
         }
-        let Some(blocker) = blocked.get(&id(c)) else { continue };
-        let RemoveBlocker::InstalledBinaryNeeds { binary, soname: s } = blocker else {
-            panic!("unexpected blocker for p{c}: {blocker:?}");
-        };
-        assert!(provided.contains(s), "p{c} blamed for {s}, which it does not provide");
-        let real = (0..pkgs.len()).filter(|o| !candidates.contains(o)).any(|o| {
-            pkgs[o].bins.iter().enumerate().any(|(k, needs)| {
-                bin_path(o, k) == binary.to_str().unwrap()
-                    && needs.iter().any(|n| soname(*n) == *s)
-            })
-        });
-        assert!(real, "p{c} blamed on {binary:?} needing {s}, which no retained binary does");
+        let Some(blockers) = blocked.get(&id(c)) else { continue };
+        let mut blamed = BTreeSet::new();
+        for blocker in blockers {
+            let RemoveBlocker::InstalledBinaryNeeds { binary, soname: s } = blocker else {
+                panic!("unexpected blocker for p{c}: {blocker:?}");
+            };
+            assert!(provided.contains(s), "p{c} blamed for {s}, which it does not provide");
+            let real = (0..pkgs.len()).filter(|o| !candidates.contains(o)).any(|o| {
+                pkgs[o].bins.iter().enumerate().any(|(k, needs)| {
+                    bin_path(o, k) == binary.to_str().unwrap()
+                        && needs.iter().any(|n| soname(*n) == *s)
+                })
+            });
+            assert!(real, "p{c} blamed on {binary:?} needing {s}, which no retained binary does");
+            blamed.insert(s.clone());
+        }
+        // Every needed soname is reported, not just the first one found.
+        let needed: BTreeSet<String> = (0..pkgs.len())
+            .filter(|o| !candidates.contains(o))
+            .flat_map(|o| pkgs[o].bins.iter().flatten().map(|s| soname(*s)))
+            .filter(|s| provided.contains(s))
+            .collect();
+        assert_eq!(blamed, needed, "p{c}: every needed soname must be named");
     }
     let got: BTreeSet<PackageId> = blocked.keys().cloned().collect();
     assert_eq!(got, want);

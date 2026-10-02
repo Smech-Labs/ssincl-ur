@@ -78,7 +78,7 @@ impl Scanner {
     ) -> Result<(), RemoveBlocker> {
         let single: BTreeSet<PackageId> = std::iter::once(candidate.clone()).collect();
         match self.check_removable_set(state, &single).remove(candidate) {
-            Some(blocker) => Err(blocker),
+            Some(reasons) => Err(reasons.into_iter().next().expect("a blocked entry is never empty")),
             None => Ok(()),
         }
     }
@@ -86,12 +86,14 @@ impl Scanner {
     /// Checks every candidate as if all of `candidates` are removed together:
     /// a DT_NEEDED reference from a package that is itself being removed does
     /// not count as a blocker. Returns the subset that remains blocked, mapped
-    /// to the first reason found. Empty map -> all candidates removable.
+    /// to EVERY reason found (never empty): a caller that forgives some kinds
+    /// of reason must still see the rest. Concrete reasons come first, a
+    /// failed scan after them. Empty map -> all candidates removable.
     pub fn check_removable_set(
         &self,
         state: &State,
         candidates: &BTreeSet<PackageId>,
-    ) -> BTreeMap<PackageId, RemoveBlocker> {
+    ) -> BTreeMap<PackageId, Vec<RemoveBlocker>> {
         let binary_scan = self.collect_binary_needs(state, candidates);
         let mut module_scan = None;
         let mut proc_scan = None;
@@ -99,21 +101,18 @@ impl Scanner {
         for id in candidates {
             let Some(manifest) = state.get(id) else { continue };
             let sonames = sonames_provided(self, manifest);
-            // Concrete evidence first. The fail-closed markers below are a
-            // fallback for "we could not prove this is unheld", so they must
-            // never displace a blocker that can actually name the holder.
-            let blocker = self
-                .module_blocker(manifest, &mut module_scan)
-                .or_else(|| {
-                    sonames
-                        .as_ref()
-                        .ok()
-                        .and_then(|s| binary_blocker(s, &binary_scan))
-                })
-                .or_else(|| self.process_blocker(manifest, &mut proc_scan))
-                .or_else(|| scan_gap(&sonames, &binary_scan));
-            if let Some(b) = blocker {
-                out.insert(id.clone(), b);
+            let mut reasons = self.module_blockers(manifest, &mut module_scan);
+            if let Ok(s) = &sonames {
+                reasons.extend(binary_blockers(s, &binary_scan));
+            }
+            reasons.extend(self.process_blockers(manifest, &mut proc_scan));
+            reasons.extend(scan_gap(&sonames, &binary_scan));
+            // Concrete evidence first, so a caller showing one reason names a
+            // holder; a failed scan still rides along and is never dropped.
+            reasons.sort_by_key(|r| matches!(r, RemoveBlocker::ScanUnavailable { .. }));
+            reasons.dedup();
+            if !reasons.is_empty() {
+                out.insert(id.clone(), reasons);
             }
         }
         out
@@ -161,11 +160,11 @@ impl Scanner {
         scan
     }
 
-    fn module_blocker(
+    fn module_blockers(
         &self,
         manifest: &Manifest,
         scan: &mut LazyScan<BTreeSet<String>>,
-    ) -> Option<RemoveBlocker> {
+    ) -> Vec<RemoveBlocker> {
         let modules: Vec<(String, PathBuf)> = crate::regular_files(manifest)
             .filter(|r| r.path.ends_with(".ko") || r.path.contains(".ko."))
             .filter_map(|r| {
@@ -176,21 +175,17 @@ impl Scanner {
             })
             .collect();
         if modules.is_empty() {
-            return None;
+            return Vec::new();
         }
         let loaded = match scan.get_or_insert_with(|| self.loaded_modules()) {
             Ok(l) => l,
-            Err(blocker) => return Some(blocker.clone()),
+            Err(blocker) => return vec![blocker.clone()],
         };
-        for (name, path) in &modules {
-            if loaded.contains(name) {
-                return Some(RemoveBlocker::KernelModuleHolds {
-                    module: name.clone(),
-                    path: path.clone(),
-                });
-            }
-        }
-        None
+        modules
+            .into_iter()
+            .filter(|(name, _)| loaded.contains(name))
+            .map(|(module, path)| RemoveBlocker::KernelModuleHolds { module, path })
+            .collect()
     }
 
     fn walk_proc(&self) -> Result<Vec<proc_maps::ProcEntry>, RemoveBlocker> {
@@ -206,37 +201,35 @@ impl Scanner {
             })
     }
 
-    fn process_blocker(
+    /// One holder per mapped path: forgiveness is decided per path.
+    fn process_blockers(
         &self,
         manifest: &Manifest,
         scan: &mut LazyScan<Vec<proc_maps::ProcEntry>>,
-    ) -> Option<RemoveBlocker> {
+    ) -> Vec<RemoveBlocker> {
         let candidate_paths: BTreeSet<PathBuf> =
             crate::regular_files(manifest).map(|r| PathBuf::from(&r.path)).collect();
         if candidate_paths.is_empty() {
-            return None;
+            return Vec::new();
         }
         let entries = match scan.get_or_insert_with(|| self.walk_proc()) {
             Ok(e) => e,
-            Err(blocker) => return Some(blocker.clone()),
+            Err(blocker) => return vec![blocker.clone()],
         };
+        let mut held: BTreeMap<&PathBuf, i32> = BTreeMap::new();
         for entry in entries {
-            for mapped in &entry.mapped_paths {
-                if candidate_paths.contains(mapped) {
-                    return Some(RemoveBlocker::RunningProcessHolds {
-                        pid: entry.pid,
-                        mapped_path: mapped.clone(),
-                    });
-                }
+            for mapped in entry.mapped_paths.iter().filter(|m| candidate_paths.contains(*m)) {
+                held.entry(mapped).or_insert(entry.pid);
             }
         }
-        None
+        held.into_iter()
+            .map(|(mapped_path, pid)| RemoveBlocker::RunningProcessHolds { pid, mapped_path: mapped_path.clone() })
+            .collect()
     }
 }
 
 /// A live-kernel-state read shared across one `check_removable_set`. Taken
-/// at most once, and only if some candidate gets as far as needing it -- a
-/// set settled entirely by DT_NEEDED evidence never touches /proc at all.
+/// at most once, and only if some candidate ships a file it can answer for.
 type LazyScan<T> = Option<Result<T, RemoveBlocker>>;
 
 /// One retained-package binary and the sonames it DT_NEEDs. Collected
@@ -256,21 +249,18 @@ struct BinaryScan {
     incomplete: Option<RemoveBlocker>,
 }
 
-fn binary_blocker(
-    candidate_sonames: &BTreeSet<String>,
-    binary_scan: &BinaryScan,
-) -> Option<RemoveBlocker> {
+/// One needing binary per soname: forgiveness is decided per soname.
+fn binary_blockers(candidate_sonames: &BTreeSet<String>, binary_scan: &BinaryScan) -> Vec<RemoveBlocker> {
+    let mut by_soname: BTreeMap<&str, &PathBuf> = BTreeMap::new();
     for need in &binary_scan.needs {
-        for needed in &need.needed {
-            if candidate_sonames.contains(needed.as_str()) {
-                return Some(RemoveBlocker::InstalledBinaryNeeds {
-                    binary: need.binary.clone(),
-                    soname: needed.clone(),
-                });
-            }
+        for needed in need.needed.iter().filter(|n| candidate_sonames.contains(n.as_str())) {
+            by_soname.entry(needed.as_str()).or_insert(&need.binary);
         }
     }
-    None
+    by_soname
+        .into_iter()
+        .map(|(soname, binary)| RemoveBlocker::InstalledBinaryNeeds { binary: binary.clone(), soname: soname.to_string() })
+        .collect()
 }
 
 /// The fail-closed fallback: nothing concrete holds the candidate, but was
