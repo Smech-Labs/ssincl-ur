@@ -43,6 +43,7 @@ pub struct BuildResult {
     pub payloads: Vec<(PathBuf, PathBuf)>,  // (canonical path, on-disk temp file) per .pkg-data;
                                             // payloads stream to disk during emit, not buffered in RAM
     pub warnings: Vec<Warning>,
+    pub license_refs: Vec<UsedLicenseRef>,  // operator SPDX reference texts used, pinned into [[license_ref]]
     pub check: Option<CheckPlanned>,        // pre-rendered package check; run() does NOT execute it
 }
 
@@ -132,6 +133,13 @@ model.
 
 - Remote sources fetched once, hash-verified before unpack; in-tree
   sources copied from the recipe, content-digested for identity.
+- Unpack decompresses a tar archive into an unlinked spool file created
+  inside the destination directory (on the work root's filesystem, never
+  RAM or `/tmp`), then walks the spool twice: once to detect a common
+  top-level directory to strip, once to extract. The spool has no name
+  during extraction and is reclaimed when unpack returns. The decompressed
+  size is capped at `min(max(256 MiB, 100 x compressed), 32 GiB)`; zip
+  entries share the same total cap. Exceeding it is `UnpackTooLarge`.
 - Best-probe-wins: when several probes `applies()`, only the
   highest-precedence one runs and the rest are ignored (since 2026-06-02;
   there is no blanket overlap-is-error). Precedence is the `order` key in
@@ -166,6 +174,8 @@ model.
 
 - **Unit:** per-stage logic.
 - **Integration:** end-to-end against >=10 representative upstream projects (autotools, cmake, meson, cargo, multi-source, polyglot).
+  The real-build corpus tests are `#[ignore]`; an `--ignored` run fails,
+  not skips, when a required tool or corpus tarball is missing.
 - **Reproducibility:** running the autobuilder twice on the same inputs produces byte-identical outputs.
 - **Probe selection:** when several probes apply, the highest-precedence one wins; `[probes]` preferred/disabled overrides resolve.
 
