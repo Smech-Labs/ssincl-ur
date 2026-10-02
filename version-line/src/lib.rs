@@ -12,7 +12,9 @@
 //! - the Lua substrate ([`validate`], [`eval_predicate`], [`eval_transform`],
 //!   [`eval_line`]) over a `v` table, plus [`Track`] (bump membership) and
 //!   [`line_key`] (branch projection). Every snippet is a pure function of
-//!   one version, so it can never destabilize the shared ordering.
+//!   its inputs -- one version, and for a predicate the published versions
+//!   its `pkgversion` literals name ([`pkg_refs`]) -- so it can never
+//!   destabilize the shared ordering.
 //!
 //! Deliberately NOT here: `upstream-watcher`'s pre-release-*unorderable*
 //! `Version`/`latest_of` ordering, which is a different contract (it skips
@@ -27,6 +29,6 @@ mod track;
 
 pub use compare::{compare, in_range};
 pub use line::{DEFAULT_LINE, LineAtom, LineKey, line_key};
-pub use lua::{eval_line, eval_predicate, eval_transform, validate};
+pub use lua::{eval_line, eval_predicate, eval_predicate_with, eval_transform, pkg_refs, validate};
 pub use normalize::{TagTemplate, normalize};
 pub use track::Track;

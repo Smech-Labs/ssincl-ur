@@ -9,6 +9,7 @@
 //!   - `return v.major == 21`                   -- stay on LLVM 21
 //!   - `return v.major == 7 and v.minor == 0`   -- stay on the 7.0 line
 //!   - `return v.minor % 2 == 0`                -- GnuPG stable-on-even-minor
+//!   - `return v.major == pkgversion("llvm").major` -- follow published LLVM
 
 use std::fmt;
 
@@ -16,6 +17,7 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
     src: String,
+    refs: Vec<String>,
 }
 
 impl Track {
@@ -24,7 +26,11 @@ impl Track {
     pub fn parse(src: &str) -> Result<Self, String> {
         let src = src.trim();
         crate::lua::validate(src).map_err(|e| format!("track predicate {src:?}: {e}"))?;
-        Ok(Self { src: src.to_string() })
+        let refs = crate::lua::pkg_refs(src).map_err(|e| format!("track predicate {src:?}: {e}"))?;
+        Ok(Self {
+            src: src.to_string(),
+            refs,
+        })
     }
 
     /// A track that pins only the major component of `version`, derived
@@ -34,7 +40,10 @@ impl Track {
     pub fn pin_major(version: &str) -> Option<Track> {
         let dotted = crate::normalize(version);
         let major = dotted.split('.').next()?.parse::<u64>().ok()?;
-        Some(Track { src: format!("return v.major == {major}") })
+        Some(Track {
+            src: format!("return v.major == {major}"),
+            refs: Vec::new(),
+        })
     }
 
     /// Does `raw` (a tag or version as observed upstream) fall on this
@@ -42,6 +51,17 @@ impl Track {
     /// `v` table is built, and the predicate is evaluated.
     pub fn matches(&self, raw: &str) -> Result<bool, String> {
         crate::lua::eval_predicate(&self.src, raw)
+    }
+
+    /// [`Track::matches`] with `pkgversion` bound to `published` (recipe
+    /// name -> its published version, or why there is none).
+    pub fn matches_with(&self, raw: &str, published: &dyn Fn(&str) -> Result<String, String>) -> Result<bool, String> {
+        crate::lua::eval_predicate_with(&self.src, raw, published)
+    }
+
+    /// The recipes this predicate reads through `pkgversion`.
+    pub fn references(&self) -> &[String] {
+        &self.refs
     }
 
     /// The predicate source, for persistence.
@@ -102,6 +122,18 @@ mod tests {
         assert!(Track::pin_major("nodigits").is_none());
         assert_eq!(Track::pin_major("v3.1").unwrap().as_str(), "return v.major == 3");
         assert!(Track::pin_major("99999999999999999999.1").is_none());
+    }
+
+    #[test]
+    fn a_track_follows_another_recipe_and_names_it() {
+        let t = Track::parse("return v.major == pkgversion(\"llvm\").major").unwrap();
+        assert_eq!(t.references(), ["llvm".to_string()]);
+        let llvm = |n: &str| if n == "llvm" { Ok("21.1.8".to_string()) } else { Err("unknown".to_string()) };
+        assert!(t.matches_with("21.1.9", &llvm).unwrap());
+        assert!(!t.matches_with("23.1.2", &llvm).unwrap());
+        assert!(t.matches("21.1.9").is_err(), "no published versions bound");
+        assert!(Track::parse("return v.major == pkgversion(n).major").is_err());
+        assert!(Track::pin_major("3.1").unwrap().references().is_empty());
     }
 
     #[test]
