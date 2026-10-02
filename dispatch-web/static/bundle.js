@@ -1897,9 +1897,10 @@
     await Promise.all(
       registries.map(async (reg) => {
         try {
-          const recipes = await api(
+          const listing = await api(
             `/api/v1/registries/${encodeURIComponent(reg.name)}/recipes`,
           );
+          const recipes = listing && listing.recipes;
           if (!Array.isArray(recipes)) return;
           for (const r of recipes) {
             if (r && r.name && r.version && r.release != null) {
@@ -4351,14 +4352,20 @@
       const want = (query && query.get("reg")) || "";
       const active = names.includes(want) ? want : "";
       const targets = active ? [active] : names;
+      // A recipe.toml that will not parse comes back as a problem row
+      // beside the good recipes rather than failing the registry.
       const lists = await Promise.all(
         targets.map((n) =>
           api(`/api/v1/registries/${encodeURIComponent(n)}/recipes`)
-            .then((rs) => (rs || []).map((r) => ({ ...r, _registry: n })))
-            .catch(() => []),
+            .then((l) => ({
+              recipes: ((l && l.recipes) || []).map((r) => ({ ...r, _registry: n })),
+              problems: ((l && l.problems) || []).map((p) => ({ ...p, _registry: n })),
+            }))
+            .catch(() => ({ recipes: [], problems: [] })),
         ),
       );
-      const recipes = lists.flat();
+      const recipes = lists.flatMap((l) => l.recipes);
+      const problems = lists.flatMap((l) => l.problems);
       clear(slot);
       if (!regs || regs.length === 0) {
         slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
@@ -4367,6 +4374,22 @@
       slot.appendChild(renderRegistrySelect(regs, active));
       const meta = active && regs.find((r) => r.name === active);
       if (meta) slot.appendChild(renderRegistryMeta(meta));
+      if (problems.length) {
+        slot.appendChild(
+          h(
+            "div",
+            { class: "err" },
+            h("p", null, `${problems.length} recipe${problems.length === 1 ? "" : "s"} failed to parse:`),
+            h(
+              "ul",
+              null,
+              ...problems.map((p) =>
+                h("li", null, `${active ? "" : `${p._registry}/`}${p.recipe}: ${p.error}`),
+              ),
+            ),
+          ),
+        );
+      }
       slot.appendChild(
         renderRecipesTable(active, recipes, { showRegistry: !active }),
       );

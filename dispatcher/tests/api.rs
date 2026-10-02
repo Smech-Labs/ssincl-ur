@@ -2734,7 +2734,9 @@ async fn list_registry_recipes_returns_summaries() {
         .unwrap();
     let (status, body) = send(fx.router, req).await;
     assert_eq!(status, StatusCode::OK);
-    let recipes: Vec<RecipeSummary> = serde_json::from_slice(&body).unwrap();
+    let recipes: Vec<RecipeSummary> =
+        serde_json::from_value(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["recipes"].clone())
+            .unwrap();
     assert_eq!(recipes.len(), 2);
     let m4 = recipes.iter().find(|r| r.name == RecipeName::from("m4")).unwrap();
     assert_eq!(m4.version, "1.4.21");
@@ -2746,29 +2748,11 @@ async fn list_registry_recipes_returns_summaries() {
 }
 
 #[tokio::test]
-async fn list_registry_recipes_rejects_recipe_with_missing_license() {
-    // A recipe whose recipe.toml has no license_hint must not
-    // appear in the listing. The dispatcher surfaces this as a
-    // 500 with a message naming the offending file so an
-    // operator (or the web UI) can find and fix it. Mirrors the
-    // hard-required constraint in
-    // autobuilder_deps::recipe_ref_from_dir; a stub without a
-    // license cannot quietly sit in a registry.
-    let tmp = tempfile::tempdir().unwrap();
-    let registry_path = tmp.path().join("registry");
-    fs::create_dir_all(&registry_path).unwrap();
+async fn list_registry_recipes_reports_a_bad_recipe_beside_the_good_ones() {
+    let fx = build_fixture();
+    let recipes_dir = fx._tmp.path().join("registry").join("recipes");
     write(
-        &registry_path.join("registry.toml"),
-        r#"[registry]
-name = "test"
-
-[[recipe]]
-path = "recipes/nolicense"
-"#,
-    );
-    let dir = registry_path.join("recipes/nolicense");
-    write(
-        &dir.join("recipe.toml"),
+        &recipes_dir.join("nolicense/recipe.toml"),
         &format!(
             r#"[recipe]
 name = "nolicense"
@@ -2783,76 +2767,37 @@ unpack_to = "."
 "#
         ),
     );
-
-    let state_dir = tmp.path().join("state");
-    fs::create_dir_all(&state_dir).unwrap();
-    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "test".into(),
-        git_url: "https://example.invalid/test".into(),
-        local_path: registry_path,
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
-    let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];
-    let scheduler = Arc::new(LocalScheduler::new(
-        registries.clone(),
-        stage_repos.clone(),
-        store.clone() as Arc<dyn StateStore>,
-    ));
-    let (_, pk) = keypair();
-    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
-    let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(RunExecutor::new(
-        store.clone() as Arc<dyn StateStore>,
-        Arc::new(NoopWorkerHarness),
-        bus.clone(),
-        usize::MAX,
-    ));
-    let app_state = AppState {
-        store: store.clone() as Arc<dyn StateStore>,
-        scheduler,
-        verifier,
-        executor,
-        events: bus,
-        topology: Arc::new(RwLock::new(Topology { registries, stage_repos })),
-        layout: Arc::new(LayoutControl::new(None)),
-        converge: Default::default(),
-        compose: Default::default(),
-        compositions_root: None,
-        compose_assessments: Default::default(),
-        images_root: None,
-        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
-        attestation_key_seed_hex: None,
-        search_index: None,
-        trust_key_dir: None,
-        sysconf_dir: None,
-        state_dir,
-    };
-    let router = routes(app_state);
+    write(&recipes_dir.join("aaa-garbled/recipe.toml"), "[recipe\n");
+    fs::create_dir_all(recipes_dir.join("no-recipe-toml")).unwrap();
 
     let (name, value) = auth_header(Role::Viewer);
     let req = Request::builder()
         .uri("/api/v1/registries/test/recipes")
+        .header(&name, &value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let recipes: Vec<RecipeSummary> = serde_json::from_value(v["recipes"].clone()).unwrap();
+    let names: Vec<&str> = recipes.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["m4", "make"]);
+    let problems = v["problems"].as_array().unwrap();
+    let bad: Vec<&str> = problems.iter().map(|p| p["recipe"].as_str().unwrap()).collect();
+    assert_eq!(bad, ["aaa-garbled", "nolicense"]);
+    assert!(
+        problems[1]["error"].as_str().unwrap().contains("license"),
+        "{problems:?}"
+    );
+
+    let req = Request::builder()
+        .uri("/api/v1/registries")
         .header(name, value)
         .body(Body::empty())
         .unwrap();
-    let (status, body) = send(router, req).await;
-    assert_eq!(
-        status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "body: {}",
-        String::from_utf8_lossy(&body)
-    );
-    let body_str = String::from_utf8_lossy(&body);
-    assert!(
-        body_str.contains("license_hint") || body_str.contains("license"),
-        "expected error to mention license; got: {body_str}"
-    );
-    assert!(
-        body_str.contains("nolicense/recipe.toml"),
-        "expected error to name the offending file; got: {body_str}"
-    );
+    let (_, body) = send(fx.router, req).await;
+    let summaries: Vec<RegistrySummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(summaries[0].recipes_total as usize, recipes.len() + problems.len());
 }
 
 #[tokio::test]
@@ -2931,7 +2876,9 @@ async fn recipe_without_patch_blocks_reports_no_patches() {
         .unwrap();
     let (status, body) = send(fx.router.clone(), req).await;
     assert_eq!(status, StatusCode::OK);
-    let recipes: Vec<RecipeSummary> = serde_json::from_slice(&body).unwrap();
+    let recipes: Vec<RecipeSummary> =
+        serde_json::from_value(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["recipes"].clone())
+            .unwrap();
     let m4 = recipes.iter().find(|r| r.name == RecipeName::from("m4")).unwrap();
     assert!(!m4.has_patches);
 
@@ -2968,7 +2915,9 @@ async fn recipe_patch_array_surfaces_filenames() {
         .unwrap();
     let (status, body) = send(fx.router.clone(), req).await;
     assert_eq!(status, StatusCode::OK);
-    let recipes: Vec<RecipeSummary> = serde_json::from_slice(&body).unwrap();
+    let recipes: Vec<RecipeSummary> =
+        serde_json::from_value(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["recipes"].clone())
+            .unwrap();
     let m4 = recipes.iter().find(|r| r.name == RecipeName::from("m4")).unwrap();
     assert!(m4.has_patches);
 

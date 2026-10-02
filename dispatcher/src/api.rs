@@ -3146,11 +3146,25 @@ async fn list_registries(
     Ok(Json(out))
 }
 
+/// A recipe directory whose `recipe.toml` would not read or parse,
+/// listed beside the good ones instead of failing the whole listing.
+#[derive(Debug, Serialize)]
+struct RecipeProblem {
+    recipe: String,
+    error: String,
+}
+
+#[derive(Debug, Serialize)]
+struct RecipeListing {
+    recipes: Vec<RecipeSummary>,
+    problems: Vec<RecipeProblem>,
+}
+
 async fn list_registry_recipes(
     State(app): State<AppState>,
     headers: HeaderMap,
     Path(name): Path<String>,
-) -> Result<Json<Vec<RecipeSummary>>, ApiErr> {
+) -> Result<Json<RecipeListing>, ApiErr> {
     let claims = require_role(&app, &headers, Role::Viewer)?;
     require_scope(&app, &claims, Some(name.as_str()), None)?;
     let cfg = registry_by_name(&app, &name)?;
@@ -3163,8 +3177,8 @@ async fn list_registry_recipes(
                 ERR_INTERNAL,
                 format!("list recipes: {e}"),
             )
-        })??;
-    out.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+        })?;
+    out.recipes.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
     Ok(Json(out))
 }
 
@@ -3376,58 +3390,48 @@ fn parse_recipe_canonical(
     autobuilder_core::parse_recipe_text(toml_str, recipe_dir).map_err(|e| e.to_string())
 }
 
-/// Cheap recipe count for the registries list: number of subdirs of
-/// `<local_path>/recipes/` that hold a `recipe.toml`. Skips the full
-/// parse `scan_registry_recipes` does -- in the healthy case (every
-/// recipe.toml parses) the two agree; this avoids parsing the whole
-/// tree just to render a column.
-fn count_registry_recipes(local_path: &std::path::Path) -> u32 {
-    let recipes_dir = local_path.join("recipes");
-    let Ok(entries) = std::fs::read_dir(&recipes_dir) else {
-        return 0;
+/// Recipe directories under `<local_path>/recipes/`: every subdir
+/// holding a `recipe.toml` file, sorted by name.
+fn recipe_dirs(local_path: &std::path::Path) -> Vec<(String, std::path::PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(local_path.join("recipes")) else {
+        return Vec::new();
     };
-    let mut n: u32 = 0;
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        if entry.path().join("recipe.toml").is_file() {
-            n += 1;
-        }
-    }
-    n
+    let mut out: Vec<(String, std::path::PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(_, dir)| dir.join("recipe.toml").is_file())
+        .collect();
+    out.sort();
+    out
 }
 
-fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSummary>, ApiErr> {
-    let recipes_dir = local_path.join("recipes");
-    let entries = match std::fs::read_dir(&recipes_dir) {
-        Ok(e) => e,
-        // No recipes dir -> empty list, not an error. The registry
-        // is still "valid" but empty.
-        Err(_) => return Ok(Vec::new()),
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let dir = entry.path();
-        let recipe_toml_path = dir.join("recipe.toml");
-        let Ok(content) = std::fs::read_to_string(&recipe_toml_path) else {
-            continue;
+/// Cheap recipe count for the registries list, without the full parse:
+/// always `recipes + problems` of the listing.
+fn count_registry_recipes(local_path: &std::path::Path) -> u32 {
+    u32::try_from(recipe_dirs(local_path).len()).unwrap_or(u32::MAX)
+}
+
+fn scan_registry_recipes(local_path: &std::path::Path) -> RecipeListing {
+    let mut out = RecipeListing { recipes: Vec::new(), problems: Vec::new() };
+    for (dir_name, dir) in recipe_dirs(local_path) {
+        let parsed = std::fs::read_to_string(dir.join("recipe.toml"))
+            .map_err(|e| format!("read recipe.toml: {e}"))
+            .and_then(|content| {
+                parse_recipe_canonical(&content, &dir).map(|p| (p, content))
+            });
+        let (parsed, content) = match parsed {
+            Ok(v) => v,
+            Err(error) => {
+                out.problems.push(RecipeProblem { recipe: dir_name, error });
+                continue;
+            }
         };
-        let parsed = parse_recipe_canonical(&content, &dir).map_err(|reason| {
-            ApiErr::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ERR_INTERNAL,
-                format!("{}: {reason}", recipe_toml_path.display()),
-            )
-        })?;
         let has_patches = !read_patch_filenames(&content).is_empty();
         // The canonical header carries description as a (possibly
         // empty) String; the wire summary keeps Option semantics.
         let description = Some(parsed.recipe.description).filter(|d| !d.is_empty());
-        out.push(RecipeSummary {
+        out.recipes.push(RecipeSummary {
             name: RecipeName::from(parsed.recipe.name.as_str()),
             version: parsed.recipe.version,
             release: parsed.recipe.release,
@@ -3437,7 +3441,7 @@ fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSumma
             has_patches,
         });
     }
-    Ok(out)
+    out
 }
 
 #[derive(Debug, Default, Deserialize)]
