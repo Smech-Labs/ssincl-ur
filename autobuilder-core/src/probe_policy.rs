@@ -63,8 +63,10 @@ pub enum PolicyError {
     UnterminatedVar(String),
     #[error("probe `{probe}` lists phase `{phase}` with no matching [probe.{probe}.{phase}] table")]
     MissingPhaseTable { probe: String, phase: String },
-    #[error("probe `{probe}` has an unknown phase kind `{phase}` (configure|build|install|check)")]
+    #[error("probe `{probe}` has an unknown phase kind `{phase}` (configure|build|install)")]
     UnknownPhase { probe: String, phase: String },
+    #[error("probe `{0}` lists `check` in phases; the suite belongs in [probe.{0}.check] alone, run post-gate")]
+    CheckInPhases(String),
     #[error("[order] entry must be a non-empty probe name")]
     OrderNameEmpty,
     #[error("[order] lists probe `{0}` more than once")]
@@ -213,7 +215,6 @@ enum PhaseKind {
     Configure,
     Build,
     Install,
-    Check,
 }
 
 impl PhaseKind {
@@ -222,7 +223,6 @@ impl PhaseKind {
             "configure" => Some(PhaseKind::Configure),
             "build" => Some(PhaseKind::Build),
             "install" => Some(PhaseKind::Install),
-            "check" => Some(PhaseKind::Check),
             _ => None,
         }
     }
@@ -231,7 +231,6 @@ impl PhaseKind {
             PhaseKind::Configure => Phase::Configure(cmd),
             PhaseKind::Build => Phase::Build(cmd),
             PhaseKind::Install => Phase::Install(cmd),
-            PhaseKind::Check => Phase::Check(cmd),
         }
     }
 }
@@ -243,10 +242,7 @@ struct ProbeSpec {
     inject_link: bool,
     inject_rustflags: bool,
     env: Vec<(String, String)>,
-    // The package check suite command, rendered on demand by
-    // `check_phase_for` -- deliberately NOT part of `phases` (it runs as
-    // a separate, non-fatal post-gate stage, not in the build plan). See
-    // docs/design/package-testing.md.
+    // Never in `phases`: the suite runs post-gate and must not fail the build.
     check: Option<RawPhase>,
 }
 
@@ -380,6 +376,9 @@ impl ProbePolicy {
         for (name, rp) in raw.probe {
             let mut phases = Vec::with_capacity(rp.phases.len());
             for ph in &rp.phases {
+                if ph == "check" {
+                    return Err(PolicyError::CheckInPhases(name));
+                }
                 let kind = PhaseKind::parse(ph).ok_or_else(|| PolicyError::UnknownPhase {
                     probe: name.clone(),
                     phase: ph.clone(),
@@ -388,7 +387,6 @@ impl ProbePolicy {
                     PhaseKind::Configure => rp.configure.clone(),
                     PhaseKind::Build => rp.build.clone(),
                     PhaseKind::Install => rp.install.clone(),
-                    PhaseKind::Check => rp.check.clone(),
                 }
                 .ok_or_else(|| PolicyError::MissingPhaseTable {
                     probe: name.clone(),
@@ -405,11 +403,6 @@ impl ProbePolicy {
                     inject_link: rp.inject_link,
                     inject_rustflags: rp.inject_rustflags,
                     env: rp.env.into_iter().map(|e| (e.key, e.value)).collect(),
-                    // Retained whether or not "check" is in `phases`: the
-                    // check stage is rendered on demand, not built into the
-                    // plan. A `[probe.x.check]` table with "check" listed in
-                    // phases would still wrap into the fatal loop above; the
-                    // policy convention is to omit it from `phases`.
                     check: rp.check,
                 },
             );
@@ -1457,50 +1450,23 @@ args = ["$jobs_flag"]
     }
 
     #[test]
-    fn check_phase_parses_and_wraps_to_phase_check() {
-        use crate::probe::BuildEnv;
-        use std::path::PathBuf;
-        let policy = ProbePolicy::parse(
+    fn check_in_phases_is_rejected() {
+        let r = ProbePolicy::parse(
             r#"
 schema_version = 1
 order = ["demo"]
 [tuning]
 jobs = 4
 [probe.demo]
-phases = ["check"]
+phases = ["build", "check"]
+[probe.demo.build]
+command = "/usr/bin/make"
 [probe.demo.check]
 command = "/usr/bin/make"
 args = ["check"]
 "#,
-        )
-        .expect("a check phase must parse");
-        let env = BuildEnv {
-            extra_env: vec![],
-            env_ops: vec![],
-            source_date_epoch: 0,
-            pkg_name: "demo".into(),
-            pkg_version: "1.0".into(),
-            pkg_release: "1".into(),
-            arch: "x86_64".into(),
-            staging: PathBuf::from("/staging"),
-            sysroot: None,
-            probe_args: vec![],
-            libdir: "lib".into(),
-            serial: false,
-            hardening: false,
-            host_source_tree: None,
-            rust_features: Vec::new(),
-            rust_no_default_features: false,
-            rustc_version: String::new(),
-            rust_crate_type: None,
-            rust_cdylib: None,
-            rust_dep_externs: std::collections::BTreeMap::new(),
-        };
-        let plan = policy.build_plan_for("demo", &PathBuf::from("/src"), &env);
-        assert!(
-            plan.phases.iter().any(|p| matches!(p, Phase::Check(_))),
-            "the check phase must wrap to Phase::Check"
         );
+        assert!(matches!(r, Err(PolicyError::CheckInPhases(p)) if p == "demo"));
     }
 
     fn check_env() -> crate::probe::BuildEnv {
