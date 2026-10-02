@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 
 use autobuilder_api::JobState;
 use autobuilder_deps::{RecipeName, Registry};
-use repo_layout::pkgs_path;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -397,34 +396,67 @@ pub fn recipe_built_at_nvr(
     release: u64,
     arch: &str,
 ) -> bool {
-    let pkgs_dir = stage_root.join("pkgs").join(name);
-    let Ok(entries) = std::fs::read_dir(&pkgs_dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let subpkg = entry.file_name();
-        let Some(subpkg) = subpkg.to_str() else {
+    // A recipe's subpackages may be the target arch (compiled
+    // payloads) or `noarch` (pure data/dirs/scripts -- filesystem,
+    // os-release, sysusers, ...). Either at the current N-V-R means
+    // this recipe has been built; checking only the target arch
+    // would never see a noarch package as built and the convergence
+    // loop would re-dispatch it forever.
+    !pkg_metas_at_nvr(stage_root, name, version, release, arch).is_empty()
+}
+
+/// Subpackage depth bound for the walk under `pkgs/<name>/`; logical
+/// names are one or two segments today (`bin`, `lang/en`).
+const MAX_SUBPKG_SEGMENTS: usize = 4;
+
+/// Every `pkg-meta` of `name` at `version`/`release` for `arch` or
+/// `noarch`, as `(logical subpkg, arch, path)`. A directory carrying the
+/// `<version>/<release>` coordinate is a subpackage leaf; any other is a
+/// namespace segment (`lang/` above `lang/en`) and is descended. An
+/// undecodable directory is skipped.
+fn pkg_metas_at_nvr<'a>(
+    stage_root: &Path,
+    name: &str,
+    version: &str,
+    release: u64,
+    arch: &'a str,
+) -> Vec<(String, &'a str, PathBuf)> {
+    let mut out = Vec::new();
+    if ![name, version, arch].iter().all(|c| repo_layout::is_safe_path_component(c)) {
+        return out;
+    }
+    let base = stage_root.join("pkgs").join(name);
+    let release = release.to_string();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(base.clone(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        // A recipe's subpackages may be the target arch (compiled
-        // payloads) or `noarch` (pure data/dirs/scripts -- filesystem,
-        // os-release, sysusers, ...). Either at the current N-V-R means
-        // this recipe has been built; checking only the target arch
-        // would never see a noarch package as built and the convergence
-        // loop would re-dispatch it forever.
-        for a in [arch, "noarch"] {
-            let Ok(meta) = pkgs_path(stage_root, name, subpkg, version, release, a) else {
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 continue;
-            };
-            if meta.is_file() {
-                return true;
+            }
+            let sub = entry.path();
+            let leaf = sub.join(version).join(&release);
+            if leaf.is_dir() {
+                let Some(encoded) = sub.strip_prefix(&base).ok().and_then(|r| r.to_str()) else {
+                    continue;
+                };
+                let Ok(logical) = repo_layout::decode_subpkg_path(encoded) else {
+                    continue;
+                };
+                for a in [arch, "noarch"] {
+                    let meta = leaf.join(a).join("pkg-meta");
+                    if meta.is_file() {
+                        out.push((logical.clone(), a, meta));
+                    }
+                }
+            } else if depth + 1 < MAX_SUBPKG_SEGMENTS {
+                stack.push((sub, depth + 1));
             }
         }
     }
-    false
+    out
 }
 
 /// Whether some build of `name` exists in `root` -- any subpackage at
@@ -835,27 +867,11 @@ fn pkgmeta_lines(
     arch: &str,
 ) -> Vec<String> {
     let mut out = Vec::new();
-    let pkgs_dir = stage_root.join("pkgs").join(name);
-    let Ok(entries) = std::fs::read_dir(&pkgs_dir) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let subpkg = entry.file_name();
-        let Some(subpkg) = subpkg.to_str() else {
-            continue;
-        };
-        for a in [arch, "noarch"] {
-            let Ok(meta) = pkgs_path(stage_root, name, subpkg, version, release, a) else {
-                continue;
-            };
-            if let Ok(bytes) = std::fs::read(&meta) {
-                let mut h = Sha256::new();
-                h.update(&bytes);
-                out.push(format!("{subpkg}\0{a}\0{}", hex::encode(h.finalize())));
-            }
+    for (subpkg, a, meta) in pkg_metas_at_nvr(stage_root, name, version, release, arch) {
+        if let Ok(bytes) = std::fs::read(&meta) {
+            let mut h = Sha256::new();
+            h.update(&bytes);
+            out.push(format!("{subpkg}\0{a}\0{}", hex::encode(h.finalize())));
         }
     }
     out
@@ -1196,6 +1212,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use repo_layout::pkgs_path;
 
     fn names(v: &[&str]) -> Vec<RecipeName> {
         v.iter().map(|s| RecipeName::from(*s)).collect()
@@ -1826,6 +1843,43 @@ mod tests {
         let missing = closure_fingerprint(&closure, &nvr_missing, root, "x86_64");
         assert_ne!(missing, after);
         assert_eq!(missing, closure_fingerprint(&closure, &nvr_missing, root, "x86_64"));
+    }
+
+    fn put_meta(root: &Path, name: &str, subpkg: &str, arch: &str, bytes: &[u8]) -> PathBuf {
+        let meta = pkgs_path(root, name, subpkg, "1.0", 1, arch).unwrap();
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, bytes).unwrap();
+        meta
+    }
+
+    #[test]
+    fn built_state_sees_nested_and_escaped_subpackages() {
+        let tmp = tempfile::tempdir().unwrap();
+        put_meta(tmp.path(), "nm", "lang/en", "noarch", b"x");
+        assert!(recipe_built_at_nvr(tmp.path(), "nm", "1.0", 1, "x86_64"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        put_meta(tmp.path(), "tool", "x+y", "x86_64", b"x");
+        assert!(recipe_built_at_nvr(tmp.path(), "tool", "1.0", 1, "x86_64"));
+        assert!(!recipe_built_at_nvr(tmp.path(), "tool", "1.0", 2, "x86_64"));
+    }
+
+    #[test]
+    fn pkgmeta_lines_hash_nested_and_escaped_subpackages_by_logical_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put_meta(root, "nm", "bin", "x86_64", b"a");
+        let lang = put_meta(root, "nm", "lang/sr@latin", "noarch", b"b");
+        let mut lines = pkgmeta_lines(root, "nm", "1.0", 1, "x86_64");
+        lines.sort();
+        let subs: Vec<&str> = lines.iter().map(|l| l.split('\0').next().unwrap()).collect();
+        assert_eq!(subs, vec!["bin", "lang/sr@latin"]);
+
+        let closure: BTreeSet<RecipeName> = [RecipeName::from("nm")].into_iter().collect();
+        let nvr = |_: &RecipeName| Some(("1.0".to_string(), 1u64));
+        let before = closure_fingerprint(&closure, &nvr, root, "x86_64");
+        std::fs::write(&lang, b"c").unwrap();
+        assert_ne!(before, closure_fingerprint(&closure, &nvr, root, "x86_64"));
     }
 
     #[test]
