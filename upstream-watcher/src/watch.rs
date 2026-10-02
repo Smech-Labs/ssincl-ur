@@ -1247,6 +1247,24 @@ fn poll_once_unpacked(
                 .collect::<Result<Vec<_>, _>>()?;
             newest_on_track(all, track, published)?
         }
+        // A single-latest backend whose newest is off track (a pkgversion pin
+        // held behind upstream's next major): rank its history instead, so a
+        // patch release on the held series is still proposed.
+        (_, Some(track)) => {
+            let latest = poll_source(&config.source_kind, &config.upstream_url, &config.recipe_dir, fetcher)?
+                .map(|v| unpacked(unpack, v))
+                .transpose()?;
+            match latest {
+                Some(v) if !on_track(track, published, &v.raw)? => {
+                    let history = poll_history(&config.source_kind, &config.upstream_url, fetcher)?
+                        .into_iter()
+                        .map(|raw| unpacked(unpack, NewVersion { raw, artifact_url: String::new() }))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Some(newest_kept(&history, track, published)?.unwrap_or(v))
+                }
+                other => other,
+            }
+        }
         _ => poll_source(&config.source_kind, &config.upstream_url, &config.recipe_dir, fetcher)?
             .map(|v| unpacked(unpack, v))
             .transpose()?,
@@ -1270,17 +1288,32 @@ fn newest_on_track(
     track: &version_line::Track,
     published: &Published,
 ) -> Result<Option<NewVersion>, Error> {
+    if let Some(kept) = newest_kept(&all, track, published)? {
+        return Ok(Some(kept));
+    }
+    let pick = latest_of(all.iter().map(|v| v.raw.as_str()));
+    Ok(pick.and_then(|p| all.iter().find(|v| v.raw == p).cloned()))
+}
+
+/// The newest candidate the track keeps, if any.
+fn newest_kept(
+    all: &[NewVersion],
+    track: &version_line::Track,
+    published: &Published,
+) -> Result<Option<NewVersion>, Error> {
     let mut kept = Vec::new();
-    for v in &all {
-        let on = crate::entry::track_matches(track, published, &v.raw).map_err(|message| Error::Track {
-            message: format!("{track:?} on {}: {message}", v.raw),
-        })?;
-        if on {
+    for v in all {
+        if on_track(track, published, &v.raw)? {
             kept.push(v.raw.as_str());
         }
     }
-    let pick = latest_of(kept).or_else(|| latest_of(all.iter().map(|v| v.raw.as_str())));
-    Ok(pick.and_then(|p| all.iter().find(|v| v.raw == p).cloned()))
+    Ok(latest_of(kept).and_then(|p| all.iter().find(|v| v.raw == p).cloned()))
+}
+
+fn on_track(track: &version_line::Track, published: &Published, raw: &str) -> Result<bool, Error> {
+    crate::entry::track_matches(track, published, raw).map_err(|message| Error::Track {
+        message: format!("{track:?} on {raw}: {message}"),
+    })
 }
 
 /// A packed version is one undivided numeric run (`2602`); a dotted one
@@ -2281,8 +2314,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let dir = tempdir().unwrap();
         let mut e = entry(dir.path());
         e.track = Some(crate::Track::parse("return v.minor % 2 == 0").unwrap());
-        // Observed an odd-minor (development) release.
-        let fetcher = SeqFetcher::new(&[(200, &release("v1.3.0"))]);
+        // Observed an odd-minor (development) release; the tag history has nothing on track either.
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.3.0")), (200, "[]")]);
         let h = MockHandoff::new();
         let mut lines = Vec::new();
         let outcome = submit_once_with(&e, &fetcher, &StaticBytes(b""), &h, &mut |l| {
@@ -2308,7 +2341,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         e.track = Some(crate::Track::parse("local q = pkgversion('qtbase') return v.major == q.major and v.minor == q.minor").unwrap());
         e.published.insert("qtbase".into(), Ok("1.3.2".into()));
         let h = MockHandoff::new();
-        let ahead = SeqFetcher::new(&[(200, &release("v1.4.0"))]);
+        let ahead = SeqFetcher::new(&[(200, &release("v1.4.0")), (200, "[]")]);
         let outcome = submit_once_with(&e, &ahead, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
         assert!(matches!(outcome, Outcome::OffTrack { .. }), "{outcome:?}");
         assert_eq!(h.count(), 0);
@@ -2322,6 +2355,33 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let unknown = SeqFetcher::new(&[(200, &release("v1.5.0"))]);
         let err = submit_once_with(&e, &unknown, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap_err();
         assert!(err.to_string().contains("no recipe of that name"), "{err}");
+    }
+
+    #[test]
+    fn an_off_track_newest_falls_back_to_the_newest_on_track_release_in_history() {
+        let dir = tempdir().unwrap();
+        let mut e = entry(dir.path());
+        e.track = Some(crate::Track::parse("return v.minor == 2").unwrap());
+        let tags = r#"[{"name":"v1.4.0"},{"name":"v1.2.5-rc1"},{"name":"v1.2.5"},{"name":"v1.2.4"},{"name":"v1.3.1"}]"#;
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.4.0")), (200, tags)]);
+        let h = MockHandoff::new();
+        let outcome = submit_once_with(&e, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
+        match outcome {
+            Outcome::Submitted { observed, .. } => assert_eq!(observed, "v1.2.5"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(h.count(), 1);
+    }
+
+    #[test]
+    fn an_on_track_newest_never_reads_the_history() {
+        let dir = tempdir().unwrap();
+        let mut e = entry(dir.path());
+        e.track = Some(crate::Track::parse("return v.minor == 2").unwrap());
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.9"))]);
+        let h = MockHandoff::new();
+        let outcome = submit_once_with(&e, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Outcome::Submitted { .. }), "{outcome:?}");
     }
 
     #[test]
