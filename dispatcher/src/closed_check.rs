@@ -68,11 +68,9 @@ impl ClosureResolver for RepoManifestResolver {
         let mut out: Vec<ManifestRef> = Vec::new();
         // One install goal per non-debug subpackage the repo carries for
         // this source name (the worker installs a dep's full subpackage
-        // set, minus debug, into the sysroot). Resolution is best-effort
-        // per subpackage: a subpackage whose closure is unsatisfiable in
-        // this repo is skipped rather than failing the whole check, so a
-        // partial buildroot can't spuriously block a round. The
-        // fixed-point check is the definitive arbiter regardless.
+        // set, minus debug, into the sysroot). A subpackage whose closure
+        // does not resolve becomes an escape below rather than failing
+        // the whole check, so every such subpackage is named at once.
         for id in self.index.ids() {
             if id.name != name.as_str() || id.subpkg == "debug" || id.subpkg == "debugsrc" {
                 continue;
@@ -94,20 +92,23 @@ impl ClosureResolver for RepoManifestResolver {
                     }
                 }
                 Err(e) => {
-                    // An unsatisfiable closure means the registry cannot
-                    // supply this build-dep without the seed. Surface the
-                    // missing capability as a synthetic escape -- it names
-                    // no recipe, so check_closed flags it.
-                    if let Some(missing) = unsatisfiable_capability(&e) {
-                        let key = (missing.clone(), "<unresolved>".to_string(), String::new());
-                        if seen.insert(key) {
-                            out.push(ManifestRef {
-                                name: missing,
-                                subpackage: "<unresolved>".to_string(),
-                                version: String::new(),
-                                release: 0,
-                            });
-                        }
+                    // A synthetic escape names no recipe, so check_closed
+                    // flags it: a missing capability is what only the seed
+                    // could supply; any other failure is a closure this
+                    // repo cannot install at all. The text is `;`-free
+                    // because the escape list is joined on "; ".
+                    let (name, subpackage) = match unsatisfiable_capability(&e) {
+                        Some(missing) => (missing, "<unresolved>"),
+                        None => (format!("{id} ({e})").replace(';', ","), "<unresolvable>"),
+                    };
+                    let key = (name.clone(), subpackage.to_string(), String::new());
+                    if seen.insert(key) {
+                        out.push(ManifestRef {
+                            name,
+                            subpackage: subpackage.to_string(),
+                            version: String::new(),
+                            release: 0,
+                        });
                     }
                 }
             }
@@ -551,6 +552,61 @@ mod tests {
         assert!(!report.closed);
         assert_eq!(report.escape_count, report.escapes.len());
         assert!(report.escapes.iter().any(|e| e.contains("bar")), "{:?}", report.escapes);
+    }
+
+    fn write_registry(root: &Path, recipes: &[(&str, &[&str])]) {
+        let mut reg = String::from("[registry]\nname = \"x\"\n");
+        for (name, needed) in recipes {
+            reg.push_str(&format!("\n[[recipe]]\npath = \"recipes/{name}\"\n"));
+            let d = root.join("recipes").join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let needed: Vec<String> = needed.iter().map(|n| format!("\"{n}\"")).collect();
+            std::fs::write(
+                d.join("recipe.toml"),
+                format!(
+                    "[recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = 1\n\
+                     license_hint = \"MIT\"\n\n[[source]]\nname = \"main\"\n\
+                     url = \"https://example.invalid/{name}.tar.gz\"\n\
+                     sha256 = \"{}\"\nunpack_to = \".\"\n\n[build_deps]\nneeded = [{}]\n",
+                    "0".repeat(64),
+                    needed.join(", ")
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::write(root.join("registry.toml"), reg).unwrap();
+    }
+
+    #[test]
+    fn a_conflicting_closure_is_an_escape_not_a_skip() {
+        let regdir = tempfile::tempdir().unwrap();
+        write_registry(
+            regdir.path(),
+            &[("foo", &["bar"]), ("bar", &[]), ("baz", &[]), ("qux", &[])],
+        );
+        let registry = autobuilder_deps::load(regdir.path()).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        write_pkg_meta(out.path(), &mani("bar", "bin", &["libbaz.so.1", "libqux.so.1"], &[]));
+        write_pkg_meta(out.path(), &mani("baz", "lib", &[], &["libbaz.so.1"]));
+        let mut qux = mani("qux", "lib", &[], &["libqux.so.1"]);
+        qux.deps.conflicts.insert(Capability::soname("libbaz.so.1"), String::new());
+        write_pkg_meta(out.path(), &qux);
+
+        let repos = vec![stage_cfg("native", out.path().to_path_buf())];
+        let report = report_round_closed(&registry, &repos, "native").unwrap();
+        assert!(!report.closed, "{report:?}");
+        assert_eq!(report.escape_count, report.escapes.len());
+        assert!(
+            report.escapes.iter().any(|e| e.starts_with("foo -> bar/bin (") && e.contains("/<unresolvable>")),
+            "{:?}",
+            report.escapes
+        );
+
+        let mut ok = mani("qux", "lib", &[], &["libqux.so.1"]);
+        ok.package.release = 2;
+        write_pkg_meta(out.path(), &ok);
+        std::fs::remove_dir_all(out.path().join("pkgs/qux/lib/1.0/1")).unwrap();
+        assert!(report_round_closed(&registry, &repos, "native").unwrap().closed);
     }
 
     #[test]
