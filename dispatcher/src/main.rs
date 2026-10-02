@@ -686,8 +686,15 @@ fn activate_probe_policy(layout: &deploy_env::Layout) -> Result<(), Error> {
             autobuilder_core::ProbePolicy::load(&probes).map_err(|e| Error::ConfigInvalid {
                 message: format!("probes.toml: {e}"),
             })?;
-        // Set-once; a second call (serve then in-process worker) is a no-op.
-        autobuilder_core::ProbePolicy::set_active(policy);
+        if !autobuilder_core::ProbePolicy::set_active(policy) {
+            return Err(Error::ConfigInvalid {
+                message: format!(
+                    "probes.toml: {} was not installed because probe policy {} was already active; refusing to start",
+                    probes.display(),
+                    autobuilder_core::ProbePolicy::active().fingerprint()
+                ),
+            });
+        }
         probes.display().to_string()
     } else {
         "builtin default".to_string()
@@ -1329,6 +1336,22 @@ mod tests {
             out.removed_target_keys,
             vec!["pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta".to_string()]
         );
+    }
+
+    // The only test in this binary that touches the process-global policy.
+    #[test]
+    fn activate_probe_policy_installs_once_and_refuses_a_second_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = deploy_env::Layout::under(tmp.path());
+        std::fs::create_dir_all(layout.sysconf()).unwrap();
+        let policy = autobuilder_core::ProbePolicy::builtin()
+            .source_text()
+            .replace("\njobs = 4\n", "\njobs = 3\n");
+        std::fs::write(layout.config_file("probes.toml"), &policy).unwrap();
+        activate_probe_policy(&layout).unwrap();
+        assert_eq!(autobuilder_core::ProbePolicy::active().jobs(), 3);
+        let err = activate_probe_policy(&layout).unwrap_err().to_string();
+        assert!(err.contains("already active; refusing to start"), "{err}");
     }
 
     #[test]
