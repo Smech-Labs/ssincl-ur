@@ -560,6 +560,35 @@ fn config_with_topology(base: &Config, topology: &crate::config::SharedTopology)
     cfg
 }
 
+/// Logs every failed base on every tick (silence would read as health) and audits
+/// each advanced view as "upstream-fetch" by the synthetic "daemon" subject.
+fn record_sync_report(report: &crate::base_sync::SyncReport, store: &dyn crate::state::StateStore) {
+    for f in &report.failures {
+        eprintln!("federation: {} sync FAILED ({}): {}", f.name, f.url, f.message);
+    }
+    for r in report.repos.iter().filter(|r| !r.up_to_date) {
+        eprintln!(
+            "federation: {} v{} synced ({} blob(s) fetched {}, {} reused, {} on demand)",
+            r.name,
+            r.timestamp_version,
+            r.blobs_fetched,
+            crate::gc::fmt_bytes(r.bytes_fetched),
+            r.blobs_reused,
+            r.blobs_deferred,
+        );
+        let entry = crate::state::AuditEntry {
+            ts: crate::clock::now_rfc3339(),
+            subject: "daemon".to_string(),
+            action: "upstream-fetch".to_string(),
+            target: format!("upstream/{}@v{}", r.name, r.timestamp_version),
+            token_claims_hash: String::new(),
+        };
+        if let Err(e) = store.audit_append(&entry) {
+            eprintln!("federation: audit append failed: {e}");
+        }
+    }
+}
+
 /// Periodic federated-upstream poll. Ticks every
 /// `federation.poll_interval_secs`; the first tick fires immediately so a
 /// freshly-started daemon self-populates its upstream views. Each pass runs
@@ -580,42 +609,7 @@ async fn federation_poll_loop(
         let outcome =
             tokio::task::spawn_blocking(move || crate::base_sync::sync_all(&cfg, false)).await;
         match outcome {
-            Ok(Ok(report)) => {
-                // Per-base failures do not abort the pass (see sync_all), so
-                // report each one every tick: an un-anchored base stays broken
-                // until an operator acts, and silence would read as health.
-                for f in &report.failures {
-                    eprintln!("federation: {} sync FAILED ({}): {}", f.name, f.url, f.message);
-                }
-                for r in &report.repos {
-                    if r.up_to_date {
-                        continue;
-                    }
-                    eprintln!(
-                        "federation: {} v{} synced ({} blob(s) fetched {}, {} reused, {} on demand)",
-                        r.name,
-                        r.timestamp_version,
-                        r.blobs_fetched,
-                        crate::gc::fmt_bytes(r.bytes_fetched),
-                        r.blobs_reused,
-                        r.blobs_deferred,
-                    );
-                    // Audit the upstream fetch. A background loop has no
-                    // token, so use a synthetic "daemon" subject (empty
-                    // claims hash). Non-fatal: an audit write failure must
-                    // not kill the poll.
-                    let entry = crate::state::AuditEntry {
-                        ts: crate::clock::now_rfc3339(),
-                        subject: "daemon".to_string(),
-                        action: "upstream-fetch".to_string(),
-                        target: format!("upstream/{}@v{}", r.name, r.timestamp_version),
-                        token_claims_hash: String::new(),
-                    };
-                    if let Err(e) = store.audit_append(&entry) {
-                        eprintln!("federation: audit append failed: {e}");
-                    }
-                }
-            }
+            Ok(Ok(report)) => record_sync_report(&report, store.as_ref()),
             Ok(Err(e)) => eprintln!("federation: poll failed: {e}"),
             Err(e) => eprintln!("federation: poll task join error: {e}"),
         }
@@ -1791,6 +1785,43 @@ mod tests {
 
     fn store() -> Arc<dyn StateStore> {
         Arc::new(SqliteStateStore::open_in_memory().expect("in-memory"))
+    }
+
+    fn sync_repo(name: &str, version: u64, up_to_date: bool) -> crate::base_sync::RepoSyncReport {
+        crate::base_sync::RepoSyncReport {
+            name: name.into(),
+            url: format!("https://example.invalid/{name}"),
+            manifests: 0,
+            blobs_fetched: 0,
+            blobs_reused: 0,
+            blobs_deferred: 0,
+            skipped: 0,
+            bytes_fetched: 0,
+            validate_missing: 0,
+            validate_orphan: 0,
+            timestamp_version: version,
+            up_to_date,
+        }
+    }
+
+    #[test]
+    fn record_sync_report_audits_only_advanced_views() {
+        let store = store();
+        let report = crate::base_sync::SyncReport {
+            repos: vec![sync_repo("Base", 7, false), sync_repo("Common", 3, true)],
+            failures: vec![crate::base_sync::RepoSyncFailure {
+                name: "Broken".into(),
+                url: "https://example.invalid/Broken".into(),
+                message: "unreachable".into(),
+            }],
+        };
+        record_sync_report(&report, store.as_ref());
+        let audit = store.audit_tail(10).expect("audit tail");
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].subject, "daemon");
+        assert_eq!(audit[0].action, "upstream-fetch");
+        assert_eq!(audit[0].target, "upstream/Base@v7");
+        assert!(audit[0].token_claims_hash.is_empty());
     }
 
     fn make_run(store: &Arc<dyn StateStore>, id: &str, finished: bool) {
