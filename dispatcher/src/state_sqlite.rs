@@ -332,6 +332,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE runs DROP COLUMN layers_total;
      ALTER TABLE runs DROP COLUMN layers_done;
      ALTER TABLE jobs DROP COLUMN layer;",
+    // v23: N-V-R lookups (latest_check_result) and compose-attempt lookups
+    // (recent_compose_attempts) no longer scan the append-only jobs table.
+    "CREATE INDEX idx_jobs_nvr ON jobs(recipe, version, release);
+     CREATE INDEX idx_jobs_kind_recipe ON jobs(kind, recipe, id);",
 ];
 
 impl SqliteStateStore {
@@ -2061,6 +2065,29 @@ mod tests {
     }
 
     #[test]
+    fn nvr_and_compose_attempt_lookups_use_the_v23_indexes() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        let conn = store.lock_conn().unwrap();
+        let plan = |sql: &str| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(3)).unwrap();
+            rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("\n")
+        };
+        let nvr = plan(
+            "SELECT j.id FROM jobs j JOIN runs r ON r.id = j.run_id \
+             WHERE j.recipe = 'a' AND j.version = '1' AND j.release = 1 \
+               AND j.check_status IS NOT NULL ORDER BY j.id DESC LIMIT 1",
+        );
+        assert!(nvr.contains("idx_jobs_nvr"), "{nvr}");
+        let compose = plan(
+            "SELECT j.id FROM jobs j JOIN runs r ON r.id = j.run_id \
+             WHERE j.kind = 'compose' AND j.recipe = 'a' ORDER BY j.id DESC LIMIT 5",
+        );
+        assert!(compose.contains("idx_jobs_kind_recipe"), "{compose}");
+        assert!(!compose.contains("TEMP B-TREE"), "{compose}");
+    }
+
+    #[test]
     fn migration_is_idempotent_across_opens() {
         // Open against a real temp directory; close; reopen; expect
         // no migration to run a second time.
@@ -2099,7 +2126,7 @@ mod tests {
             .unwrap();
         }
         let store = SqliteStateStore::open(dir.path()).expect("migrate");
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap() as usize, MIGRATIONS.len());
         let run = store.get_run(&RunId::from("r21")).unwrap().unwrap();
         assert_eq!(run.summary.recipes_ok, 1);
         let job = store.get_job(&JobId::from("j21")).unwrap().unwrap();
