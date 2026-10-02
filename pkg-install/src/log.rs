@@ -7,7 +7,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use pkg_state::{Action, Record};
+use pkg_state::Record;
 
 pub const LOG_PATH: &str = "var/log/pkg.log";
 
@@ -63,37 +63,16 @@ fn seq_of(line: &str) -> Option<u64> {
 }
 
 pub(crate) fn line(r: &Record) -> String {
-    let count = |a: Action| r.changes.iter().filter(|c| c.action == a).count();
-    let mut parts: Vec<String> = Vec::new();
-    for (n, what) in [
-        (count(Action::Install), "installed"),
-        (count(Action::Replace), "replaced"),
-        (count(Action::Remove), "removed"),
-    ] {
-        if n > 0 {
-            parts.push(format!("{n} {what}"));
-        }
-    }
-    let roots = |n: usize, what: &str| match n {
-        0 => None,
-        1 => Some(format!("1 root {what}")),
-        n => Some(format!("{n} roots {what}")),
-    };
-    parts.extend(roots(r.roots.added.len() + r.roots.added_sets.len(), "added"));
-    parts.extend(roots(r.roots.removed.len() + r.roots.removed_sets.len(), "removed"));
-    if !r.pinned.is_empty() {
-        parts.push(format!("{} pinned", r.pinned.len()));
-    }
-
     let mut out = format!("{} #{} {}", escape(&r.time), r.seq, escape(&r.kind));
-    if let Some(who) = r.sudo_user.as_ref().or(r.user.as_ref()) {
+    if let Some(who) = r.who() {
         out.push(' ');
         out.push_str(&escape(who));
     }
     out.push(':');
-    if !parts.is_empty() {
+    let summary = r.summary();
+    if !summary.is_empty() {
         out.push(' ');
-        out.push_str(&parts.join(", "));
+        out.push_str(&summary);
     }
     if let Some(cmd) = &r.command {
         out.push_str(" -- ");
@@ -121,7 +100,7 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pkg_state::{Build, Change, RootsDelta};
+    use pkg_state::{Action, Build, Change, RootsDelta};
 
     fn record(seq: u64) -> Record {
         let b = |v: &str| Build {

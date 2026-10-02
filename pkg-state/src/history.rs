@@ -231,6 +231,41 @@ pub struct Record {
     pub roots: RootsDelta,
 }
 
+impl Record {
+    /// "3 installed, 12 replaced, 1 removed, 1 root added, 2 pinned", zero
+    /// counts left out: the one wording the log and `pkg history` share.
+    pub fn summary(&self) -> String {
+        let count = |a: Action| self.changes.iter().filter(|c| c.action == a).count();
+        let mut parts: Vec<String> = Vec::new();
+        for (n, what) in [
+            (count(Action::Install), "installed"),
+            (count(Action::Replace), "replaced"),
+            (count(Action::Remove), "removed"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{n} {what}"));
+            }
+        }
+        let roots = |n: usize, what: &str| match n {
+            0 => None,
+            1 => Some(format!("1 root {what}")),
+            n => Some(format!("{n} roots {what}")),
+        };
+        let r = &self.roots;
+        parts.extend(roots(r.added.len() + r.added_sets.len(), "added"));
+        parts.extend(roots(r.removed.len() + r.removed_sets.len(), "removed"));
+        if !self.pinned.is_empty() {
+            parts.push(format!("{} pinned", self.pinned.len()));
+        }
+        parts.join(", ")
+    }
+
+    /// Who ran it: the sudo caller when there was one.
+    pub fn who(&self) -> Option<&str> {
+        self.sudo_user.as_deref().or(self.user.as_deref())
+    }
+}
+
 /// One installed subpackage in a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
