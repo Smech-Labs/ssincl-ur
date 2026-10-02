@@ -67,10 +67,15 @@ pub struct CargoManifest {
     /// dir. `None` means cargo's default (`src/lib.rs`). Resolve with
     /// `crate_root_rel`.
     pub lib_path: Option<String>,
-    /// Every `[[bin]]` target, in manifest order. Empty means the manifest
-    /// declares none, which is cargo's default of one bin named for the
-    /// package. Read it through [`CargoManifest::bin_targets`].
+    /// Every `[[bin]]` target, in manifest order. Read it through
+    /// [`CargoManifest::bin_targets`].
     pub bins: Vec<BinTarget>,
+    /// `[package].autobins`. `None` is cargo's default: discover, except in
+    /// edition 2015 when any `[[bin]]` is declared.
+    pub autobins: Option<bool>,
+    /// Bins found on the source tree by [`CargoManifest::discover_bins`]:
+    /// `src/main.rs` and `src/bin/*`, each with its path set.
+    pub inferred_bins: Vec<BinTarget>,
     /// `[features]` -- feature name -> the features/deps it enables. Drives the
     /// `--cfg feature="X"` set and which optional deps link (see `features`).
     pub features: BTreeMap<String, Vec<String>>,
@@ -109,19 +114,65 @@ impl CargoManifest {
         self.lib_path.as_deref().unwrap_or("src/lib.rs")
     }
 
-    /// Every executable this package builds, as (name, explicit `[[bin]].path`).
-    /// A manifest declaring no `[[bin]]` yields cargo's default: one bin named
-    /// for the package. Cargo builds *all* of a package's bin targets, and so
-    /// do we -- the producer stack packs several per crate (designer ships
-    /// designer, designer-mcp and designer-api).
+    /// Every executable this package builds, as (name, crate root path): the
+    /// declared `[[bin]]` targets, then the [`discover_bins`] ones whose name
+    /// and path no declared target claims, as cargo unions them. Nothing at
+    /// all yields one bin named for the package with no path.
+    ///
+    /// [`discover_bins`]: CargoManifest::discover_bins
     pub fn bin_targets(&self) -> Vec<(String, Option<String>)> {
-        if self.bins.is_empty() {
-            return vec![(self.name.clone(), None)];
-        }
-        self.bins
+        let mut out: Vec<(String, Option<String>)> = self
+            .bins
             .iter()
             .map(|b| (b.name.clone().unwrap_or_else(|| self.name.clone()), b.path.clone()))
-            .collect()
+            .collect();
+        let edition_2015 = matches!(self.edition.as_deref(), None | Some("2015"));
+        let autodiscover = self.autobins.unwrap_or(self.bins.is_empty() || !edition_2015);
+        if autodiscover {
+            for b in &self.inferred_bins {
+                let name = b.name.clone().unwrap_or_else(|| self.name.clone());
+                let path = b.path.as_deref().map(normalize_rel);
+                let claimed = out.iter().any(|(n, p)| {
+                    *n == name || (path.is_some() && p.as_deref().map(normalize_rel) == path)
+                });
+                if !claimed {
+                    out.push((name, b.path.clone()));
+                }
+            }
+        }
+        if out.is_empty() {
+            out.push((self.name.clone(), None));
+        }
+        out
+    }
+
+    /// This manifest with `inferred_bins` read from the crate dir: a
+    /// `src/main.rs` named for the package, then `src/bin/<name>.rs` and
+    /// `src/bin/<name>/main.rs` in name order.
+    pub fn discover_bins(&self, crate_dir: &Path) -> CargoManifest {
+        let mut found: Vec<BinTarget> = Vec::new();
+        if crate_dir.join("src/main.rs").is_file() {
+            found.push(BinTarget { name: Some(self.name.clone()), path: Some("src/main.rs".into()) });
+        }
+        let mut sub: Vec<BinTarget> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(crate_dir.join("src/bin")) {
+            for e in entries.flatten() {
+                let Ok(file) = e.file_name().into_string() else { continue };
+                let path = e.path();
+                if let Some(stem) = file.strip_suffix(".rs").filter(|_| path.is_file()) {
+                    sub.push(BinTarget { name: Some(stem.into()), path: Some(format!("src/bin/{file}")) });
+                } else if path.join("main.rs").is_file() {
+                    sub.push(BinTarget { name: Some(file.clone()), path: Some(format!("src/bin/{file}/main.rs")) });
+                }
+            }
+        }
+        sub.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
+        for b in sub {
+            if !found.iter().any(|f| f.name == b.name) {
+                found.push(b);
+            }
+        }
+        CargoManifest { inferred_bins: found, ..self.clone() }
     }
 
     /// Fold the `[target.<spec>]` deps whose condition holds for `arch` into
@@ -178,6 +229,10 @@ pub struct SingleCratePlan {
     pub provide: (Capability, ProvideAttrs),
     /// `rustlib:<dep>` requires, each at the dep's exact token.
     pub requires: Vec<(Capability, String)>,
+}
+
+fn normalize_rel(p: &str) -> &str {
+    p.trim_start_matches("./")
 }
 
 /// rustc's crate identifier: hyphens become underscores.
@@ -603,10 +658,13 @@ pub fn plan_bin_crate_with_externs(
 pub struct WorkspacePackage {
     pub version: Option<String>,
     pub edition: Option<String>,
+    /// `[workspace.dependencies]` key -> its `package =` rename, for the
+    /// renamed entries only.
+    pub dep_packages: BTreeMap<String, String>,
 }
 
-/// Parse `[workspace.package]` from a workspace-root `Cargo.toml`. `None` when
-/// the text is not a workspace root (no `[workspace.package]` table).
+/// Parse `[workspace.package]` and the `[workspace.dependencies]` renames from
+/// a workspace-root `Cargo.toml`. `None` when it carries neither table.
 pub fn parse_workspace_package(text: &str) -> Option<WorkspacePackage> {
     #[derive(Deserialize)]
     struct Raw {
@@ -615,8 +673,10 @@ pub fn parse_workspace_package(text: &str) -> Option<WorkspacePackage> {
     #[derive(Deserialize)]
     struct Ws {
         package: Option<Pkg>,
+        #[serde(default)]
+        dependencies: Option<BTreeMap<String, toml::Value>>,
     }
-    #[derive(Deserialize)]
+    #[derive(Deserialize, Default)]
     struct Pkg {
         #[serde(default)]
         version: Option<String>,
@@ -624,12 +684,22 @@ pub fn parse_workspace_package(text: &str) -> Option<WorkspacePackage> {
         edition: Option<String>,
     }
     let raw: Raw = toml::from_str(text).ok()?;
-    let pkg = raw.workspace?.package?;
-    Some(WorkspacePackage { version: pkg.version, edition: pkg.edition })
+    let ws = raw.workspace?;
+    if ws.package.is_none() && ws.dependencies.is_none() {
+        return None;
+    }
+    let pkg = ws.package.unwrap_or_default();
+    let dep_packages = ws
+        .dependencies
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, v.get("package")?.as_str()?.to_string())))
+        .collect();
+    Some(WorkspacePackage { version: pkg.version, edition: pkg.edition, dep_packages })
 }
 
 /// Walk up from `start_dir` looking for the `Cargo.toml` that carries
-/// `[workspace.package]` -- the workspace root a member crate inherits from,
+/// `[workspace.package]` or `[workspace.dependencies]` -- the workspace root a member crate inherits from,
 /// exactly as cargo resolves it. `None` when no ancestor is a workspace root
 /// (a standalone crates.io crate), in which case its manifest must be
 /// self-contained.
@@ -704,6 +774,8 @@ pub fn parse_manifest_in_workspace(
         build: Option<BuildField>,
         #[serde(default)]
         links: Option<String>,
+        #[serde(default)]
+        autobins: Option<bool>,
     }
     // `[package].build` is either a path string or `false` (disable the default
     // build.rs). Anything else is treated as "no explicit script".
@@ -739,23 +811,31 @@ pub fn parse_manifest_in_workspace(
             package: Option<String>,
             #[serde(default)]
             optional: bool,
+            #[serde(default)]
+            workspace: bool,
         },
     }
 
-    fn to_deps(raw: BTreeMap<String, RawDep>) -> Vec<CargoDep> {
+    let ws_renames = ws.map(|w| &w.dep_packages);
+    let to_deps = |raw: BTreeMap<String, RawDep>| -> Vec<CargoDep> {
         raw.into_iter()
             .map(|(key, d)| match d {
                 RawDep::Version(_) => {
                     CargoDep { crate_name: key.clone(), key, optional: false }
                 }
-                RawDep::Table { package, optional } => CargoDep {
-                    crate_name: package.unwrap_or_else(|| key.clone()),
-                    key,
-                    optional,
-                },
+                RawDep::Table { package, optional, workspace } => {
+                    let inherited = workspace
+                        .then(|| ws_renames.and_then(|r| r.get(&key)).cloned())
+                        .flatten();
+                    CargoDep {
+                        crate_name: package.or(inherited).unwrap_or_else(|| key.clone()),
+                        key,
+                        optional,
+                    }
+                }
             })
             .collect()
-    }
+    };
 
     let raw: Raw = toml::from_str(text).map_err(|e| Error::Manifest(e.to_string()))?;
     let deps = to_deps(raw.dependencies);
@@ -802,6 +882,8 @@ pub fn parse_manifest_in_workspace(
             .into_iter()
             .map(|b| BinTarget { name: b.name, path: b.path })
             .collect(),
+        autobins: raw.package.autobins,
+        inferred_bins: Vec::new(),
         features: raw.features,
         target_deps,
     })
@@ -867,6 +949,7 @@ mod tests {
         let ws = WorkspacePackage {
             version: Some("0.0.0".into()),
             edition: Some("2024".into()),
+            ..Default::default()
         };
         let m = parse_manifest_in_workspace(
             "[package]\nname = \"repo-layout\"\nversion.workspace = true\nedition.workspace = true\n\n[dependencies]\n",
@@ -897,6 +980,7 @@ mod tests {
         let ws = WorkspacePackage {
             version: Some("9.9.9".into()),
             edition: Some("2015".into()),
+            ..Default::default()
         };
         let m = parse_manifest_in_workspace(
             "[package]\nname = \"x\"\nversion = \"1.2.3\"\nedition = \"2021\"\n",
@@ -1366,6 +1450,168 @@ only-aarch64 = "1"
             m.bin_targets(),
             vec![("my-tool".to_string(), Some("src/other.rs".to_string()))]
         );
+    }
+
+    fn tree(files: &[&str]) -> tempfile::TempDir {
+        let td = tempfile::TempDir::new().unwrap();
+        for f in files {
+            let p = td.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "fn main() {}\n").unwrap();
+        }
+        td
+    }
+
+    fn names(m: &CargoManifest) -> Vec<(String, Option<String>)> {
+        m.bin_targets()
+    }
+
+    fn bin(n: &str, p: &str) -> (String, Option<String>) {
+        (n.to_string(), Some(p.to_string()))
+    }
+
+    #[test]
+    fn src_main_and_a_declared_bin_both_build() {
+        let td = tree(&["src/main.rs", "src/tool2.rs"]);
+        let m = parse_manifest(
+            "[package]\nname = \"tool\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"tool2\"\npath = \"src/tool2.rs\"\n",
+        )
+        .unwrap()
+        .discover_bins(td.path());
+        assert_eq!(names(&m), vec![bin("tool2", "src/tool2.rs"), bin("tool", "src/main.rs")]);
+        let plan = plan_bin_crate(&m, &avail(&[]), &[], true, &opts()).unwrap();
+        assert_eq!(plan.bins.len(), 2);
+        assert_eq!(plan.bins[1], PlannedBin { name: "tool".into(), path: Some("src/main.rs".into()) });
+    }
+
+    #[test]
+    fn src_bin_files_and_dirs_are_discovered_in_name_order() {
+        let td = tree(&["src/main.rs", "src/bin/zed.rs", "src/bin/alpha/main.rs", "src/bin/notes.txt", "src/bin/empty/lib.rs"]);
+        let m = parse_manifest("[package]\nname = \"pkg\"\nversion = \"1.0.0\"\nedition = \"2021\"\n")
+            .unwrap()
+            .discover_bins(td.path());
+        assert_eq!(
+            names(&m),
+            vec![bin("pkg", "src/main.rs"), bin("alpha", "src/bin/alpha/main.rs"), bin("zed", "src/bin/zed.rs")]
+        );
+    }
+
+    #[test]
+    fn a_lone_src_bin_file_is_named_for_its_file() {
+        let td = tree(&["src/bin/only.rs"]);
+        let m = parse_manifest("[package]\nname = \"pkg\"\nversion = \"1.0.0\"\nedition = \"2021\"\n")
+            .unwrap()
+            .discover_bins(td.path());
+        assert_eq!(names(&m), vec![bin("only", "src/bin/only.rs")]);
+    }
+
+    #[test]
+    fn a_declared_bin_wins_over_a_discovered_one_by_name_or_path() {
+        let td = tree(&["src/main.rs", "src/bin/designer.rs", "src/bin/extra.rs"]);
+        let m = parse_manifest(
+            "[package]\nname = \"designer\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"designer\"\n\n[[bin]]\nname = \"renamed\"\npath = \"./src/bin/extra.rs\"\n",
+        )
+        .unwrap()
+        .discover_bins(td.path());
+        assert_eq!(
+            names(&m),
+            vec![("designer".to_string(), None), bin("renamed", "./src/bin/extra.rs")]
+        );
+    }
+
+    #[test]
+    fn autobins_false_keeps_only_declared_bins() {
+        let td = tree(&["src/main.rs", "src/bin/b.rs"]);
+        let m = parse_manifest(
+            "[package]\nname = \"p\"\nversion = \"1.0.0\"\nedition = \"2021\"\nautobins = false\n\n[[bin]]\nname = \"a\"\npath = \"src/a.rs\"\n",
+        )
+        .unwrap();
+        assert_eq!(m.autobins, Some(false));
+        assert_eq!(names(&m.discover_bins(td.path())), vec![bin("a", "src/a.rs")]);
+        let none = parse_manifest("[package]\nname = \"p\"\nversion = \"1.0.0\"\nautobins = false\n")
+            .unwrap()
+            .discover_bins(td.path());
+        assert_eq!(names(&none), vec![("p".to_string(), None)]);
+        let on = parse_manifest(
+            "[package]\nname = \"p\"\nversion = \"1.0.0\"\nautobins = true\n\n[[bin]]\nname = \"a\"\npath = \"src/a.rs\"\n",
+        )
+        .unwrap()
+        .discover_bins(td.path());
+        assert_eq!(names(&on), vec![bin("a", "src/a.rs"), bin("p", "src/main.rs"), bin("b", "src/bin/b.rs")]);
+    }
+
+    #[test]
+    fn edition_2015_with_declared_bins_does_not_discover() {
+        let td = tree(&["src/main.rs", "src/bin/b.rs"]);
+        let declared = "[[bin]]\nname = \"a\"\npath = \"src/a.rs\"\n";
+        for ed in ["", "edition = \"2015\"\n"] {
+            let m = parse_manifest(&format!("[package]\nname = \"p\"\nversion = \"1.0.0\"\n{ed}\n{declared}"))
+                .unwrap()
+                .discover_bins(td.path());
+            assert_eq!(names(&m), vec![bin("a", "src/a.rs")], "{ed}");
+        }
+        let undeclared = parse_manifest("[package]\nname = \"p\"\nversion = \"1.0.0\"\n")
+            .unwrap()
+            .discover_bins(td.path());
+        assert_eq!(names(&undeclared), vec![bin("p", "src/main.rs"), bin("b", "src/bin/b.rs")]);
+    }
+
+    #[test]
+    fn bin_discovery_leaves_the_lib_token_and_args_alone() {
+        let td = tree(&["src/main.rs", "src/bin/x.rs"]);
+        let a = avail(&[("serde", "aaaa"), ("cfg_if", "bbbb"), ("autocfg", "cccc")]);
+        let plain = golden_manifest("");
+        let found = plain.discover_bins(td.path());
+        assert_eq!(found.inferred_bins.len(), 2);
+        let p1 = plan_single_crate(&plain, &a, "1.90.0", Some("ff"), &[], true, &opts()).unwrap();
+        let p2 = plan_single_crate(&found, &a, "1.90.0", Some("ff"), &[], true, &opts()).unwrap();
+        assert_eq!(p1, p2);
+    }
+
+    #[test]
+    fn workspace_dep_picks_up_the_workspace_package_rename() {
+        let ws = parse_workspace_package(
+            "[workspace]\nmembers = [\"a\"]\n\n[workspace.dependencies]\npki-types = { version = \"1\", package = \"rustls-pki-types\" }\nserde = \"1\"\nlog = { version = \"0.4\" }\n",
+        )
+        .unwrap();
+        assert_eq!(ws.version, None);
+        assert_eq!(
+            ws.dep_packages,
+            BTreeMap::from([("pki-types".to_string(), "rustls-pki-types".to_string())])
+        );
+        let text = "[package]\nname = \"a\"\nversion = \"1.0.0\"\n\n[dependencies]\npki-types = { workspace = true }\nserde = { workspace = true, optional = true }\n\n[build-dependencies]\npki-types = { workspace = true }\n";
+        let m = parse_manifest_in_workspace(text, Some(&ws)).unwrap();
+        assert_eq!(
+            m.deps,
+            vec![
+                CargoDep { key: "pki-types".into(), crate_name: "rustls-pki-types".into(), optional: false },
+                CargoDep { key: "serde".into(), crate_name: "serde".into(), optional: true },
+            ]
+        );
+        assert_eq!(m.build_deps[0].crate_name, "rustls-pki-types");
+        let plan = plan_single_crate(&m, &avail(&[("rustls_pki_types", "abab")]), "1.90.0", None, &[], true, &opts()).unwrap();
+        assert!(plan.args.iter().any(|a| a.ends_with("pki_types=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustls_pki_types-abab.rlib")));
+        let local = parse_manifest_in_workspace(
+            "[package]\nname = \"a\"\nversion = \"1.0.0\"\n\n[dependencies]\npki-types = { version = \"1\" }\n",
+            Some(&ws),
+        )
+        .unwrap();
+        assert_eq!(local.deps[0].crate_name, "pki-types");
+    }
+
+    #[test]
+    fn find_workspace_package_walks_up_to_a_dependencies_only_root() {
+        let td = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            td.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"m\"]\n\n[workspace.dependencies]\nfoo = { version = \"1\", package = \"bar\" }\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(td.path().join("m")).unwrap();
+        std::fs::write(td.path().join("m/Cargo.toml"), "[package]\nname = \"m\"\nversion = \"1.0.0\"\n").unwrap();
+        let ws = find_workspace_package(&td.path().join("m")).unwrap();
+        assert_eq!(ws.dep_packages.get("foo").map(String::as_str), Some("bar"));
+        assert!(parse_workspace_package("[workspace]\nmembers = []\n").is_none());
     }
 
     #[test]
