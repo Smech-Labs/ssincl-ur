@@ -979,6 +979,48 @@ fn scan_sonames(
     (provided, needed)
 }
 
+/// The candidate sonames of every `required`/`recommended` FDO dlopen-note
+/// entry in this subpackage's ELF objects. Detached debug files keep their
+/// note sections, so they are skipped like rustlib artifacts.
+fn scan_dlopen(files: &[FileEntry], merged_root: &Path) -> BTreeSet<Vec<String>> {
+    let mut groups = BTreeSet::new();
+    for entry in files {
+        let FileEntry::Regular(r) = entry else {
+            continue;
+        };
+        if r.path.starts_with("/usr/lib/rustlib/") || r.path.starts_with("/usr/lib/debug/") {
+            continue;
+        }
+        let Some(on_disk) = resolve_in_root(merged_root, &r.path) else {
+            continue;
+        };
+        for json in crate::elf::read_dlopen_notes(&on_disk) {
+            match crate::dlopen_autodep::hard_groups(&json) {
+                Ok(found) => groups.extend(found),
+                Err(e) => eprintln!(
+                    "autobuilder-core: dlopen-scan: {}: unparseable note: {e}",
+                    r.path
+                ),
+            }
+        }
+    }
+    groups
+}
+
+/// Whether the build closure carries `soname`: a closure manifest provides
+/// it, or the sysroot has it under a library dir.
+fn soname_in_closure(soname: &str, closure_manifests: &[Manifest], sysroot: Option<&Path>) -> bool {
+    let cap = Capability::soname(soname);
+    if closure_manifests.iter().any(|m| m.deps.provides.contains_key(&cap)) {
+        return true;
+    }
+    sysroot.is_some_and(|root| {
+        ["usr/lib64", "usr/lib"]
+            .iter()
+            .any(|dir| resolve_in_root(root, &format!("/{dir}/{soname}")).is_some())
+    })
+}
+
 /// The on-disk realname basename for a provided soname, found within this
 /// subpackage's own files. Primary: the regular ELF object whose `DT_SONAME`
 /// is `soname` but whose basename differs -- the versioned realname (e.g.
@@ -2083,6 +2125,7 @@ fn emit_manifests(
         // `soname` require, minus the sonames this subpackage provides
         // itself. Non-ELF files contribute nothing.
         let (provided_sonames, needed_sonames) = scan_sonames(files, merged_root);
+        let dlopen_groups = scan_dlopen(files, merged_root);
         // libtool interface token per provided soname (the realname suffix),
         // derived from the original file list before the skeleton prune.
         let provided_abi: BTreeMap<String, Option<String>> = provided_sonames
@@ -2228,6 +2271,25 @@ fn emit_manifests(
                                     .map(|a| format!(">={a}"))
                                     .unwrap_or_default()
                             });
+                    }
+                    for group in &dlopen_groups {
+                        use crate::dlopen_autodep::{Choice, choose};
+                        match choose(group, &provided_sonames, |s| {
+                            soname_in_closure(s, closure_manifests, sysroot)
+                        }) {
+                            Choice::SelfProvided => {}
+                            Choice::Require(soname) => {
+                                requires.entry(Capability::soname(soname)).or_insert_with(|| {
+                                    abi_floor_for(soname, closure_manifests, sysroot)
+                                        .map(|a| format!(">={a}"))
+                                        .unwrap_or_default()
+                                });
+                            }
+                            Choice::Unresolved => eprintln!(
+                                "autobuilder-core: dlopen-scan: {}/{subpkg}: no build-closure provider for any of {group:?}; not required",
+                                identity.name
+                            ),
+                        }
                     }
                     // Shebang interpreter requires. No self-provide
                     // elision: a package shebanging an interpreter it ships
@@ -4436,6 +4498,159 @@ mod soname_autodep_tests {
         place(sysroot, "usr/lib/libq.so.2.7", &lib("libq.so.2", &[]));
         place_symlink(sysroot, "usr/lib/libq.so.2", "libq.so.2.7");
         assert_eq!(abi_floor_for("libq.so.2", &[], Some(sysroot)).as_deref(), Some("7"));
+    }
+}
+
+#[cfg(test)]
+mod dlopen_autodep_tests {
+    use super::*;
+    use elf_read::fixtures::build_elf64_dlopen;
+    use pkg_format::RegularFile;
+
+    const NOTE: &str = r#"[
+        {"feature":"crypto","priority":"recommended","soname":["libcrypto.so.4","libcrypto.so.3"]},
+        {"feature":"tls","priority":"suggested","soname":["libgnutls.so.30"]},
+        {"feature":"self","priority":"required","soname":["libown.so.1"]},
+        {"feature":"gone","priority":"required","soname":["libgone.so.9"]}
+    ]"#;
+
+    fn reg(path: &str) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.to_string(),
+            ..Default::default()
+        })
+    }
+
+    fn place(root: &Path, rel: &str, bytes: &[u8]) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    fn provider(name: &str, soname: &str, abi: Option<&str>) -> Manifest {
+        let mut m = Manifest {
+            meta: Meta::default(),
+            package: PackageHeader {
+                name: name.to_string(),
+                subpkg: "lib".to_string(),
+                version: "1".to_string(),
+                release: 1,
+                arch: "x86_64".to_string(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".to_string(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License {
+                spdx: "MIT".to_string(),
+                files: vec![],
+            },
+            files: vec![],
+            signature: placeholder_signature(),
+        };
+        m.deps.provides.insert(
+            Capability::soname(soname),
+            ProvideAttrs {
+                abi: abi.map(str::to_string),
+            },
+        );
+        m
+    }
+
+    #[test]
+    fn scan_collects_hard_groups_and_skips_debug_rustlib_and_non_elf() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let elf = build_elf64_dlopen(&[NOTE, "not json"]);
+        place(root, "usr/bin/tool", &elf);
+        place(root, "usr/lib/debug/usr/bin/tool.debug", &build_elf64_dlopen(&[r#"[{"soname":["libdbg.so.1"]}]"#]));
+        place(root, "usr/lib/rustlib/x/libm.so", &build_elf64_dlopen(&[r#"[{"soname":["librs.so.1"]}]"#]));
+        place(root, "usr/share/doc/README", b"hello");
+        let files = vec![
+            reg("/usr/bin/tool"),
+            reg("/usr/lib/debug/usr/bin/tool.debug"),
+            reg("/usr/lib/rustlib/x/libm.so"),
+            reg("/usr/share/doc/README"),
+            reg("/usr/bin/missing"),
+        ];
+        let groups: Vec<Vec<String>> = scan_dlopen(&files, root).into_iter().collect();
+        assert_eq!(
+            groups,
+            vec![
+                vec!["libcrypto.so.4".to_string(), "libcrypto.so.3".to_string()],
+                vec!["libgone.so.9".to_string()],
+                vec!["libown.so.1".to_string()],
+            ]
+        );
+    }
+
+    #[test]
+    fn closure_lookup_reads_manifests_then_sysroot() {
+        let dir = tempfile::tempdir().unwrap();
+        let sysroot = dir.path();
+        place(sysroot, "usr/lib64/libz.so.1", b"");
+        let closure = [provider("openssl", "libcrypto.so.3", None)];
+        assert!(soname_in_closure("libcrypto.so.3", &closure, None));
+        assert!(soname_in_closure("libz.so.1", &[], Some(sysroot)));
+        assert!(!soname_in_closure("libz.so.1", &[], None));
+        assert!(!soname_in_closure("libcrypto.so.4", &closure, Some(sysroot)));
+    }
+
+    #[test]
+    fn emit_requires_the_closure_candidate_and_never_suggested_or_self() {
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        place(root, "usr/bin/tool", &build_elf64_dlopen(&[NOTE]));
+        place(root, "usr/lib/libown.so.1", &elf_read::fixtures::build_elf64(Some("libown.so.1"), &[]));
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        let sized = |path: &str| {
+            let size = std::fs::metadata(root.join(&path[1..])).unwrap().len();
+            FileEntry::Regular(RegularFile {
+                path: path.to_string(),
+                size,
+                ..Default::default()
+            })
+        };
+        subpackages.insert("bin".into(), vec![sized("/usr/bin/tool"), sized("/usr/lib/libown.so.1")]);
+        let identity = PackageIdentity {
+            name: "tool".into(),
+            version: "1".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
+        let closure = [
+            provider("openssl", "libcrypto.so.3", Some("3.5")),
+            provider("gnutls", "libgnutls.so.30", None),
+        ];
+        let (manifests, _) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &std::collections::HashMap::new(),
+            root,
+            &crate::overrides::OverridesToml::default(),
+            &BTreeSet::new(),
+            "MIT",
+            &Meta::default(),
+            &closure,
+            None,
+        )
+        .unwrap();
+        let sonames: Vec<(String, String)> = manifests[0]
+            .deps
+            .requires
+            .iter()
+            .filter(|(c, _)| **c == Capability::soname(c.name.clone()))
+            .map(|(c, v)| (c.name.clone(), v.clone()))
+            .collect();
+        assert_eq!(sonames, vec![("libcrypto.so.3".to_string(), ">=3.5".to_string())]);
     }
 }
 

@@ -63,14 +63,41 @@ pub fn is_arch_object(path: &Path) -> bool {
 /// The 4-byte magic check happens before any full read: a non-ELF file
 /// costs one open and a 4-byte read, never a whole-file slurp.
 pub fn read_elf_deps(path: &Path) -> Option<ElfDeps> {
+    let buf = read_elf_image(path, "soname-scan")?;
+    match elf_read::dynamic_deps(&buf) {
+        Ok(deps) => Some(deps),
+        Err(e) => {
+            eprintln!(
+                "autobuilder-core: soname-scan: malformed ELF {}: {e}",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// An ELF object's FDO dlopen-metadata payloads, raw JSON. Empty for a
+/// missing, unreadable, non-ELF or malformed file, with the same
+/// log-and-skip policy as [`read_elf_deps`].
+pub fn read_dlopen_notes(path: &Path) -> Vec<String> {
+    let Some(buf) = read_elf_image(path, "dlopen-scan") else {
+        return Vec::new();
+    };
+    elf_read::dlopen_notes(&buf).unwrap_or_else(|e| {
+        eprintln!(
+            "autobuilder-core: dlopen-scan: malformed ELF {}: {e}",
+            path.display()
+        );
+        Vec::new()
+    })
+}
+
+fn read_elf_image(path: &Path, label: &str) -> Option<Vec<u8>> {
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
-            eprintln!(
-                "autobuilder-core: soname-scan: read {}: {e}",
-                path.display()
-            );
+            eprintln!("autobuilder-core: {label}: read {}: {e}", path.display());
             return None;
         }
     };
@@ -83,10 +110,7 @@ pub fn read_elf_deps(path: &Path) -> Option<ElfDeps> {
         Ok(true) => {}
         Ok(false) => return None,
         Err(e) => {
-            eprintln!(
-                "autobuilder-core: soname-scan: read {}: {e}",
-                path.display()
-            );
+            eprintln!("autobuilder-core: {label}: read {}: {e}", path.display());
             return None;
         }
     }
@@ -94,22 +118,10 @@ pub fn read_elf_deps(path: &Path) -> Option<ElfDeps> {
     // magic and read the rest so the full image parses without a seek.
     let mut buf = b"\x7fELF".to_vec();
     if let Err(e) = f.read_to_end(&mut buf) {
-        eprintln!(
-            "autobuilder-core: soname-scan: read {}: {e}",
-            path.display()
-        );
+        eprintln!("autobuilder-core: {label}: read {}: {e}", path.display());
         return None;
     }
-    match elf_read::dynamic_deps(&buf) {
-        Ok(deps) => Some(deps),
-        Err(e) => {
-            eprintln!(
-                "autobuilder-core: soname-scan: malformed ELF {}: {e}",
-                path.display()
-            );
-            None
-        }
-    }
+    Some(buf)
 }
 
 #[cfg(test)]

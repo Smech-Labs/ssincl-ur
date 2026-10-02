@@ -16,6 +16,7 @@ mod cargo_manifest;
 mod check_detect;
 mod check_parse;
 mod dispatch;
+mod dlopen_autodep;
 mod elf;
 mod error;
 mod fetch;
