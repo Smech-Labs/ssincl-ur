@@ -30,4 +30,4 @@ pub use sysroot::{
     insandbox_rustlib_lib_dir, parse_rlib_filename, rustlib_lib_dir, scan_staged_deps,
     target_triple,
 };
-pub use token::compute_token;
+pub use token::{TOKEN_FORMAT, compute_token};

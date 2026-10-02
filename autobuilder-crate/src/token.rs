@@ -10,9 +10,13 @@
 
 use sha2::{Digest, Sha256};
 
+/// Bumped whenever the token's inputs change meaning (2: build-dep tokens,
+/// cargo's implicit `x/sub` feature, rustc's full cfg facts).
+pub const TOKEN_FORMAT: &str = "2";
+
 /// Compute a crate's ABI token from its canonical inputs. `dep_tokens` are the
-/// already-computed tokens of the crate's direct dependencies; the caller must
-/// pass them (any order -- they are sorted here for determinism). Returns 16
+/// already-computed tokens of the crate's direct dependencies, build-deps
+/// tagged `build:<token>`; any order -- they are sorted here for determinism. Returns 16
 /// lowercase hex chars, matching rustc's on-disk metadata-hash width.
 pub fn compute_token(
     rustc_version: &str,
@@ -25,6 +29,7 @@ pub fn compute_token(
     let mut h = Sha256::new();
     // Length-prefixed, domain-separated framing so no two distinct input sets
     // can serialize to the same byte stream.
+    field(&mut h, b"format", TOKEN_FORMAT.as_bytes());
     field(&mut h, b"rustc", rustc_version.as_bytes());
     // opt-level changes the SVH, so it must change the rlib filename too.
     field(&mut h, b"optlevel", crate::plan::OPT_LEVEL.as_bytes());
@@ -111,6 +116,20 @@ mod tests {
         assert_ne!(ab_c, a_bc);
     }
 
+    #[test]
+    fn token_format_is_part_of_the_token() {
+        let seen = compute_token("1.90.0", "serde", "1.0.200", Some("cafe"), &[], &[]);
+        let mut h = sha2::Sha256::new();
+        field(&mut h, b"rustc", b"1.90.0");
+        field(&mut h, b"optlevel", crate::plan::OPT_LEVEL.as_bytes());
+        field(&mut h, b"name", b"serde");
+        field(&mut h, b"version", b"1.0.200");
+        field(&mut h, b"checksum", b"cafe");
+        count(&mut h, b"features", 0);
+        count(&mut h, b"deps", 0);
+        assert_ne!(seen, hex::encode(&h.finalize()[..8]), "format 1 framing must not reproduce a format 2 token");
+    }
+
     /// The optimization level is a codegen input, so it must be part of the
     /// ABI token: otherwise a rebuild at a different level reuses the same
     /// `lib<ident>-<token>.rlib` filename with different content and a
@@ -125,6 +144,7 @@ mod tests {
         );
         // And the policy really is folded in -- hashing without it differs.
         let mut h = sha2::Sha256::new();
+        field(&mut h, b"format", TOKEN_FORMAT.as_bytes());
         field(&mut h, b"rustc", b"1.90.0");
         field(&mut h, b"name", b"serde");
         field(&mut h, b"version", b"1.0.200");

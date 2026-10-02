@@ -427,7 +427,13 @@ pub fn plan_single_crate_with_externs(
         extern_names,
     )?;
 
-    let dep_tokens: Vec<String> = linked.iter().map(|d| d.artifact.token.clone()).collect();
+    // Build-deps shape what the build script emits; tagged so a dep moving
+    // between tables changes the token.
+    let dep_tokens: Vec<String> = linked
+        .iter()
+        .map(|d| d.artifact.token.clone())
+        .chain(build_linked.iter().map(|d| format!("build:{}", d.artifact.token)))
+        .collect();
     let token = compute_token(
         rustc_version,
         &manifest.name,
@@ -914,11 +920,11 @@ mod tests {
         let lib = plan_single_crate(&golden_manifest(""), &a, "1.90.0", Some("ff"), &req, true, &opts()).unwrap();
         let pm = plan_single_crate(&golden_manifest("\n[lib]\nproc-macro = true\n"), &a, "1.90.0", None, &[], false, &opts()).unwrap();
         let bin = plan_bin_crate(&golden_manifest(""), &a, &req, true, &opts()).unwrap();
-        assert_eq!(format!("{:?}", lib.args), r#"["--crate-name", "my_crate", "--crate-type", "lib", "-C", "opt-level=2", "--cap-lints", "allow", "--emit", "metadata,link", "--edition", "2021", "-C", "metadata=7d05f42c715c01ba", "-C", "extra-filename=-7d05f42c715c01ba", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--cfg", "feature=\"default\"", "--cfg", "feature=\"extra\"", "--cfg", "feature=\"std\"", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib", "--extern", "serde=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-aaaa.rlib"]"#);
+        assert_eq!(format!("{:?}", lib.args), r#"["--crate-name", "my_crate", "--crate-type", "lib", "-C", "opt-level=2", "--cap-lints", "allow", "--emit", "metadata,link", "--edition", "2021", "-C", "metadata=67ca21293cb02072", "-C", "extra-filename=-67ca21293cb02072", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--cfg", "feature=\"default\"", "--cfg", "feature=\"extra\"", "--cfg", "feature=\"std\"", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib", "--extern", "serde=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-aaaa.rlib"]"#);
         assert_eq!(format!("{:?}", lib.test_args), r#"["--test", "--crate-name", "my_crate", "-C", "opt-level=2", "--cap-lints", "allow", "--edition", "2021", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--cfg", "feature=\"default\"", "--cfg", "feature=\"extra\"", "--cfg", "feature=\"std\"", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib", "--extern", "serde=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-aaaa.rlib"]"#);
         assert_eq!(format!("{:?}", lib.build_script_args), r#"["-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--extern", "autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-cccc.rlib"]"#);
         assert_eq!(format!("{:?}", lib.requires), r#"[(Capability { namespace: Namespace("rustlib"), name: "cfg_if" }, "bbbb"), (Capability { namespace: Namespace("rustlib"), name: "serde" }, "aaaa")]"#);
-        assert_eq!(format!("{:?}", pm.args), r#"["--crate-name", "my_crate", "--crate-type", "proc-macro", "-C", "opt-level=2", "--cap-lints", "allow", "--emit", "metadata,link", "--edition", "2021", "-C", "metadata=d89ab90755d9fa8f", "-C", "extra-filename=-d89ab90755d9fa8f", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--extern", "proc_macro", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib"]"#);
+        assert_eq!(format!("{:?}", pm.args), r#"["--crate-name", "my_crate", "--crate-type", "proc-macro", "-C", "opt-level=2", "--cap-lints", "allow", "--emit", "metadata,link", "--edition", "2021", "-C", "metadata=ded112c18c3d4797", "-C", "extra-filename=-ded112c18c3d4797", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--extern", "proc_macro", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib"]"#);
         assert_eq!(format!("{:?}", pm.test_args), r#"["--test", "--crate-name", "my_crate", "-C", "opt-level=2", "--cap-lints", "allow", "--edition", "2021", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--extern", "proc_macro", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib"]"#);
         assert_eq!(format!("{:?}", pm.build_script_args), r#"["-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--extern", "autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-cccc.rlib"]"#);
         assert_eq!(format!("{:?}", bin.args), r#"["--crate-name", "my_crate", "--crate-type", "bin", "--cap-lints", "allow", "-C", "opt-level=2", "--edition", "2021", "--remap-path-prefix", "/build=.", "-L", "dependency=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib", "--cfg", "feature=\"default\"", "--cfg", "feature=\"extra\"", "--cfg", "feature=\"std\"", "--extern", "cfg_if=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-bbbb.rlib", "--extern", "serde=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-aaaa.rlib", "--extern", "my_crate=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libmy_crate-dddd.rlib"]"#);
@@ -1920,5 +1926,21 @@ version = "2.0.0"
         let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", Some("beef"), &[], true, &opts()).unwrap();
         let direct = crate::compute_token("1.90.0", "leaf", "2.0.0", Some("beef"), &[], &[]);
         assert_eq!(plan.token, direct);
+    }
+
+    #[test]
+    fn build_dep_tokens_feed_the_token_tagged() {
+        let with = |table: &str| {
+            parse_manifest(&format!("[package]\nname = \"c\"\nversion = \"1.0.0\"\n\n[{table}]\ncc = \"1\"\n")).unwrap()
+        };
+        let plan = |m: &CargoManifest, tok: &str| {
+            plan_single_crate(m, &avail(&[("cc", tok)]), "1.90.0", None, &[], true, &opts()).unwrap()
+        };
+        let build = with("build-dependencies");
+        let a = plan(&build, "aaaa");
+        assert_eq!(a.token, crate::compute_token("1.90.0", "c", "1.0.0", None, &[], &["build:aaaa".into()]));
+        assert_ne!(a.token, plan(&build, "bbbb").token, "a rebuilt build-dep must change the token");
+        assert_ne!(a.token, plan(&with("dependencies"), "aaaa").token, "moving a dep between tables must change the token");
+        assert!(a.requires.is_empty(), "build-deps stay out of the rustlib requires");
     }
 }
