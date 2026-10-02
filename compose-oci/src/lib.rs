@@ -38,17 +38,6 @@ pub enum OciArtifact {
     RootfsTarGz,
 }
 
-/// A target registry; a placeholder until `push` exists.
-#[derive(Debug, Clone)]
-pub struct RegistryRef(pub String);
-
-/// Handle to a composed OCI image.
-#[derive(Debug)]
-pub struct OciImage {
-    /// The image-layout directory.
-    pub path: PathBuf,
-}
-
 struct Seam<'r, 's> {
     repo: &'r RepoIndex,
     store: &'s dyn PayloadStore,
@@ -56,8 +45,6 @@ struct Seam<'r, 's> {
 
 /// OCI composer. Drives the pipeline via the [`Composer`] trait.
 pub struct OciComposer<'r, 's> {
-    pub layout: OciLayout,
-    pub registry_target: Option<RegistryRef>,
     /// How the image runs: architecture, command, environment, labels.
     pub spec: ImageSpec,
     pub artifact: OciArtifact,
@@ -85,8 +72,6 @@ pub fn open_at<'r, 's>(
         });
     }
     Ok(OciComposer {
-        layout,
-        registry_target: None,
         spec: ImageSpec::default(),
         artifact: OciArtifact::default(),
         staging_dir: staging_dir.to_path_buf(),
@@ -123,8 +108,6 @@ fn resolved(p: &Path) -> PathBuf {
 impl std::fmt::Debug for OciComposer<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OciComposer")
-            .field("layout", &self.layout)
-            .field("registry_target", &self.registry_target)
             .field("spec", &self.spec)
             .field("artifact", &self.artifact)
             .field("staging_dir", &self.staging_dir)
@@ -200,14 +183,4 @@ impl OciComposer<'_, '_> {
             triggers: TriggerResults::default(),
         })
     }
-}
-
-/// Write an [`OciImage`] to `dest` as a deterministic tar (`oci-archive`).
-pub fn write_image(image: &OciImage, dest: &Path) -> Result<(), Error> {
-    layer::write_layer(&image.path, dest).map(|_| ())
-}
-
-/// Push a composed [`OciImage`] to a registry.
-pub fn push(_image: &OciImage, _registry: &RegistryRef) -> Result<(), Error> {
-    Err(Error::Unimplemented("push"))
 }

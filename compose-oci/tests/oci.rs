@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use compose_core::{TriggerMode, compose};
-use compose_oci::{OciArtifact, OciImage, OciLayout, RepoIndex, open_at, write_image};
+use compose_oci::{OciArtifact, OciLayout, RepoIndex, open_at};
 use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
@@ -350,20 +350,6 @@ fn unpack_produces_a_runtime_bundle_with_config_and_rootfs() {
         0o755,
         "the executable bit has to survive the round trip or nothing runs"
     );
-}
-
-#[test]
-fn write_image_tars_the_layout_reproducibly() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let (la, _) = compose_fixture(a.path());
-    let (lb, _) = compose_fixture(b.path());
-
-    let ta = a.path().join("image.tar");
-    let tb = b.path().join("image.tar");
-    write_image(&OciImage { path: la }, &ta).unwrap();
-    write_image(&OciImage { path: lb }, &tb).unwrap();
-    assert_eq!(std::fs::read(&ta).unwrap(), std::fs::read(&tb).unwrap());
 }
 
 #[test]
@@ -872,17 +858,7 @@ fn the_composer_debug_shows_its_paths_and_knobs() {
     let c = open_at(&tmp.path().join("stage"), &out, OciLayout::Merged, &repo, &store).unwrap();
     assert_eq!(c.output_path(), out);
     let dbg = format!("{c:?}");
-    for needle in ["OciComposer", "Merged", "ImageLayout", "stage", "o.oci", "latest"] {
+    for needle in ["OciComposer", "ImageLayout", "stage", "o.oci", "latest"] {
         assert!(dbg.contains(needle), "{dbg} lacks {needle}");
     }
-}
-
-#[test]
-fn push_is_not_implemented() {
-    let err = compose_oci::push(
-        &OciImage { path: "/x".into() },
-        &compose_oci::RegistryRef("example.org/x".into()),
-    )
-    .unwrap_err();
-    assert!(matches!(err, compose_oci::Error::Unimplemented("push")), "got {err}");
 }

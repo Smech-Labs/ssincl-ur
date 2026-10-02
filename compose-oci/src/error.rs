@@ -5,10 +5,6 @@ use thiserror::Error;
 /// OCI-composer errors; boxed into `compose_core::Error::Backend` in the pipeline.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// The operation exists in the surface but is not implemented.
-    #[error("compose-oci: {0} not implemented yet (scaffold)")]
-    Unimplemented(&'static str),
-
     /// `PerSlice` needs built slices, which a flat closure does not carry.
     #[error("compose-oci: the {0:?} layout is not implemented; use OciLayout::Merged")]
     UnsupportedLayout(crate::OciLayout),
@@ -75,7 +71,6 @@ mod tests {
     fn every_variant_names_what_failed() {
         let json = serde_json::from_slice::<u8>(b"x").unwrap_err();
         let cases = [
-            (Error::Unimplemented("push"), "push"),
             (Error::UnsupportedLayout(crate::OciLayout::PerSlice), "PerSlice"),
             (Error::io("/stage/x", std::io::Error::other("boom")), "/stage/x: boom"),
             (Error::json("image index", json), "encoding image index"),
