@@ -84,6 +84,9 @@ truncated to 16 lowercase hex characters. It is passed to rustc as
 `lib<ident>-<token>.rlib` and rides in `rustlib:<ident> (abi=<token>)`.
 Inputs, in order:
 
+- `format`: `TOKEN_FORMAT` (`2`), bumped whenever an input changes
+  meaning; format 2 is the build-dep, implicit-feature and cfg-facts change
+  below, merged with a rustc epoch wave so it costs no extra rebuild.
 - `rustc`: the staged toolchain's version-release (`BuildEnv.rustc_version`),
   so a rustc epoch flips every token.
 - `optlevel`: `plan::OPT_LEVEL` (`2`).
@@ -91,11 +94,18 @@ Inputs, in order:
 - `checksum`: the probe passes `intree_content_digest` of the source tree
   plus `+edition=<edition>`.
 - `features`: the resolved `--cfg feature=` set, sorted.
-- `deps`: the tokens of the linked `[dependencies]`, sorted. A token is a
-  Merkle hash: a dependency's change ripples into every dependent.
+- `deps`: the tokens of the linked `[dependencies]`, plus those of the
+  linked `[build-dependencies]` as `build:<token>`, sorted. A token is a
+  Merkle hash: a dependency's change ripples into every dependent, and a
+  rebuilt build-dep (which shapes the build script's output) or a dep moving
+  between tables changes it too.
 
-Not inputs: `[build-dependencies]` (see F4 below), target cfg facts beyond
-their effect on which deps link, bin targets, the extern import names and
+Build-deps feed the token but not the `rustlib:` requires: a consumer links
+the crate's rlib, never its build script, so staging them downstream or
+gating their promotion on every crate that build-depends on them would buy
+nothing.
+
+Not inputs: target cfg facts beyond their effect on which deps link, bin targets, the extern import names and
 the build script's output. `autobuilder-core` calls the planner with an
 empty `rustc_version` and no checksum; it reads only `requires`, never the
 token.
@@ -107,15 +117,22 @@ token.
   `default_features`), plus the recipe's `[rust] features`, expanded over
   the crate's own `[features]` table. `dep:x` enables optional dep `x`
   without a cfg; a bare `x` naming an optional dep enables it and defines
-  feature `x`; `x/sub` enables optional dep `x`; `x?/sub` is inert. A
+  feature `x`; `x/sub` enables optional dep `x` and feature `x` (the
+  declared one, else the implicit one unless a `dep:x` anywhere hides it);
+  `x?/sub` is inert. A
   sub-feature is never passed to the dependency: each dependency package is
   built with its own recipe's selection.
 - Optional deps link only when a resolved feature enables them, from
   `[dependencies]` and `[build-dependencies]` alike. A dep that must link
   and is not staged is `Error::NotStaged`.
 - `[target.<spec>]` deps are folded in by `resolve_target(arch)` against
-  `facts_for(arch)`: target_arch/os/family/env/vendor/pointer_width/endian
-  and the `unix`/`windows` idents. Unknown keys and idents are false. The
+  `facts_for(arch)`. For x86_64 that is a static copy of `rustc --print cfg
+  --target x86_64-unknown-linux-gnu -C opt-level=2` (multi-valued:
+  `target_has_atomic`, `target_feature`, `panic = "unwind"`, `target_abi`;
+  no `debug_assertions` at opt-level 2, no `target_thread_local`, which
+  stable rustc does not print), and a test diffs it against the live rustc.
+  Other arches get the linux-gnu base keys and `unix`. Unknown keys and
+  idents are false. The
   evaluator terminates on malformed input and caps nesting at 64.
 
 ## Bin targets
@@ -146,18 +163,5 @@ takes its `package =` rename from `[workspace.dependencies]`.
 
 ## Known gaps
 
-On branch `autobuilder-crate-abi-v2`, to merge with the next rustc epoch
-wave (each changes tokens or dependency selection for real packages):
-
-- **F2:** an `x/sub` edge on optional dep `x` does not define the implicit
-  feature `x` (cargo does unless some entry uses `dep:x`).
-- **F3:** `facts_for` is single-valued and lacks `target_has_atomic`,
-  `target_feature`, `panic`, `target_thread_local` and `debug_assertions`,
-  so `cfg(not(target_has_atomic = "ptr"))` deps link spuriously on x86_64.
-- **F4:** build-dependency tokens are not folded into the token, so a
-  bumped build-dep that changes the build script's output keeps the
-  consumer's token.
-
-Open beyond those: no cross-crate feature unification, x86_64 only, and the
-build script's `rustc-cfg` output never reaches dependency selection
-(as in cargo).
+No cross-crate feature unification, x86_64 only, and the build script's
+`rustc-cfg` output never reaches dependency selection (as in cargo).
