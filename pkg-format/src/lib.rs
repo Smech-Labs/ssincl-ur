@@ -19,6 +19,7 @@ pub mod spdx;
 mod validate;
 
 pub use error::Error;
+pub use validate::{check_name, check_subpkg};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {

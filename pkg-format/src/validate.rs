@@ -1,6 +1,6 @@
 use crate::Error;
 
-pub(crate) fn check_name(field: &'static str, s: &str) -> Result<(), Error> {
+pub fn check_name(field: &'static str, s: &str) -> Result<(), Error> {
     if s.is_empty() {
         return Err(Error::InvalidPackageField {
             field,
@@ -31,7 +31,7 @@ pub(crate) fn check_name(field: &'static str, s: &str) -> Result<(), Error> {
 /// - `/` is the namespace separator -- no leading/trailing/double
 ///   `/`, and no `.` / `..` as a component,
 /// - max 256 bytes (a sanity cap so a runaway name can't blow paths).
-pub(crate) fn check_subpkg(s: &str) -> Result<(), Error> {
+pub fn check_subpkg(s: &str) -> Result<(), Error> {
     if s.is_empty() {
         return Err(Error::InvalidPackageField {
             field: "subpkg",
