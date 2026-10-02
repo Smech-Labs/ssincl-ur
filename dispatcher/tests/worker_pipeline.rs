@@ -1,6 +1,7 @@
 //! Integration tests for [`run_demo_worker`]. Builds a tempdir
-//! deployment (config, topology, keys), a fixture recipe registry and a
-//! SQLite store with one run + one job, then drives `run_demo_worker`.
+//! deployment (config, topology, keys), a fixture recipe registry, a
+//! fixture buildroot carrying a minimal filesystem package, and a SQLite
+//! store with one run + one job, then drives `run_demo_worker`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,7 +116,7 @@ fn build_fixture() -> Fixture {
     let stage_repo_root = tmp.path().join("stage").join("test");
     fs::create_dir_all(&stage_repo_root).unwrap();
     let buildroot_root = tmp.path().join("stage").join("Buildroot-1.5");
-    fs::create_dir_all(buildroot_root.join("pkgs")).unwrap();
+    publish_filesystem_floor(&buildroot_root);
 
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
@@ -222,6 +223,91 @@ fn seed_run_and_job(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe
     state.create_job(&job).unwrap();
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Publish `filesystem/data`, the least a floor needs to assemble: the NSS
+/// tables and a sysusers.d snippet systemd-sysusers materializes from.
+fn publish_filesystem_floor(buildroot: &Path) {
+    use std::io::Write;
+    let files: [(&str, &[u8]); 3] = [
+        ("etc/group", b"root:x:0:\n"),
+        ("etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n"),
+        ("usr/lib/sysusers.d/filesystem.conf", b"g tty 5 - -\n"),
+    ];
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        for (rel, body) in files {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_mode(0o644);
+            h.set_size(body.len() as u64);
+            h.set_mtime(0);
+            h.set_uid(0);
+            h.set_gid(0);
+            builder.append_data(&mut h, rel, body).unwrap();
+        }
+        builder.finish().unwrap();
+    }
+    let mut encoder = zstd::Encoder::new(Vec::new(), 0).unwrap();
+    encoder.write_all(&tar_bytes).unwrap();
+    let payload = encoder.finish().unwrap();
+
+    let manifest = pkg_format::Manifest {
+        meta: Default::default(),
+        package: pkg_format::PackageHeader {
+            name: "filesystem".into(),
+            subpkg: "data".into(),
+            version: "1.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: pkg_format::PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: sha256_hex(&payload),
+            size: payload.len() as u64,
+        },
+        deps: pkg_format::Deps {
+            requires: Default::default(),
+            provides: Default::default(),
+            conflicts: Default::default(),
+        },
+        multi_installable: pkg_format::MultiInstallable { enabled: false },
+        drops: Default::default(),
+        license: pkg_format::License { spdx: "0BSD".into(), files: Vec::new() },
+        files: files
+            .iter()
+            .map(|(rel, body)| {
+                pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+                    path: format!("/{rel}"),
+                    mode: 0o644,
+                    sha256: sha256_hex(body),
+                    size: body.len() as u64,
+                    uid: 0,
+                    gid: 0,
+                    build_id: None,
+                })
+            })
+            .collect(),
+        signature: pkg_format::Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    };
+    let blob = repo_layout::data_path(buildroot, &manifest.payload.sha256).unwrap();
+    fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    fs::write(&blob, &payload).unwrap();
+    let meta = buildroot
+        .join("pkgs/filesystem")
+        .join(repo_layout::encode_subpkg_path("data"))
+        .join("1.0/1/x86_64/pkg-meta");
+    write(&meta, std::str::from_utf8(&pkg_format::write(&manifest)).unwrap());
+}
+
 #[test]
 fn a_disabled_worker_pipeline_fails_the_job_and_publishes_nothing() {
     let fx = build_fixture();
@@ -326,11 +412,6 @@ fn demo_worker_unknown_stage_repo_errors() {
 }
 
 #[test]
-#[ignore = "needs a floor fixture that ships /etc/passwd. These asserted on \
-diagnostics reached only because a missing buildroot repo used to skip sysroot \
-assembly silently; assembly now fails closed, so the fixture's empty floor dies \
-at materialize_sysusers instead. Restoring them means publishing a minimal \
-filesystem package into the fixture buildroot, not a config tweak."]
 fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
     // worker_run_pipeline=true with a recipe pointing at
     // example.invalid: autobuilder_core::pipeline::run's fetch
@@ -348,7 +429,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
     let stage_repo_root = tmp.path().join("stage/test");
     fs::create_dir_all(&stage_repo_root).unwrap();
     let buildroot_root = tmp.path().join("stage/Buildroot-1.5");
-    fs::create_dir_all(buildroot_root.join("pkgs")).unwrap();
+    publish_filesystem_floor(&buildroot_root);
 
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
@@ -428,7 +509,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
     let stage_repo_root = tmp.path().join("stage/test");
     fs::create_dir_all(&stage_repo_root).unwrap();
     let buildroot_root = tmp.path().join("stage/Buildroot-1.5");
-    fs::create_dir_all(buildroot_root.join("pkgs")).unwrap();
+    publish_filesystem_floor(&buildroot_root);
 
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
@@ -549,11 +630,6 @@ fn default_probes_have_no_duplicate_names() {
 /// fallback is the third pillar of the recipe-driven build story
 /// (alongside the make probe and required_in_closure enforcement).
 #[test]
-#[ignore = "needs a floor fixture that ships /etc/passwd. These asserted on \
-diagnostics reached only because a missing buildroot repo used to skip sysroot \
-assembly silently; assembly now fails closed, so the fixture's empty floor dies \
-at materialize_sysusers instead. Restoring them means publishing a minimal \
-filesystem package into the fixture buildroot, not a config tweak."]
 fn demo_worker_real_pipeline_errors_when_no_probe_applies() {
     use std::io::Write;
     use tar::{Builder, Header};
@@ -632,7 +708,7 @@ needed = []
     let stage_repo_root = tmp.path().join("stage/test");
     fs::create_dir_all(&stage_repo_root).unwrap();
     let buildroot_root = tmp.path().join("stage/Buildroot-1.5");
-    fs::create_dir_all(buildroot_root.join("pkgs")).unwrap();
+    publish_filesystem_floor(&buildroot_root);
 
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
@@ -762,19 +838,33 @@ fn demo_worker_unknown_registry_errors() {
     );
 }
 
-fn which(prog: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(prog);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+/// The buildroot the cc+make end-to-end build floors on. The sandbox sees
+/// only the assembled floor, never the host's /usr, so the toolchain has to
+/// come from a real buildroot repo (pkgs/ + data/), named by
+/// DISPATCHER_E2E_BUILDROOT. Without one the test skips loudly;
+/// DISPATCHER_REQUIRE_TOOLCHAIN=1 turns the skip into a failure.
+fn toolchain_buildroot() -> Option<PathBuf> {
+    let root = std::env::var_os("DISPATCHER_E2E_BUILDROOT").map(PathBuf::from);
+    let missing: Vec<&str> = match &root {
+        None => vec!["DISPATCHER_E2E_BUILDROOT"],
+        Some(r) => ["bash", "make", "gcc"]
+            .into_iter()
+            .filter(|n| !r.join("pkgs").join(n).is_dir())
+            .collect(),
+    };
+    if missing.is_empty() {
+        return root;
     }
+    let msg = format!(
+        "skipping the cc+make end-to-end build: set DISPATCHER_E2E_BUILDROOT to a buildroot \
+         repo carrying bash, make and gcc (missing: {})",
+        missing.join(", ")
+    );
+    if std::env::var("DISPATCHER_REQUIRE_TOOLCHAIN").as_deref() == Ok("1") {
+        panic!("{msg} -- DISPATCHER_REQUIRE_TOOLCHAIN=1 requires it");
+    }
+    eprintln!("{msg}");
     None
-}
-
-fn host_has_build_toolchain() -> bool {
-    ["cc", "sh", "make"].iter().all(|t| which(t).is_some())
 }
 
 fn hello_autotools_tar_zst() -> Vec<u8> {
@@ -869,16 +959,12 @@ int main(void) {
 }
 
 #[test]
-#[ignore = "runs real cc+make under pkg-sandbox; opt in via --ignored"]
 fn real_pipeline_builds_hello_autotools_end_to_end() {
     use sha2::{Digest, Sha256};
 
-    if !host_has_build_toolchain() {
-        eprintln!(
-            "skipping: host lacks cc/sh/make on PATH (no point running the live build test)"
-        );
+    let Some(toolchain_root) = toolchain_buildroot() else {
         return;
-    }
+    };
 
     let tmp = tempfile::tempdir().unwrap();
 
@@ -932,8 +1018,7 @@ needed = []
 
     let stage_repo_root = tmp.path().join("stage/test");
     fs::create_dir_all(&stage_repo_root).unwrap();
-    let buildroot_root = tmp.path().join("stage/Buildroot-1.5");
-    fs::create_dir_all(buildroot_root.join("pkgs")).unwrap();
+    let buildroot_root = toolchain_root;
 
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
@@ -1052,6 +1137,56 @@ fn walkdir(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Seed a Run + Job pair representing a scratch (designer) dispatch:
+/// `recipe_path` is set to the registry recipe directory, and the
+/// registry name is the `_scratch` sentinel that the worker honours.
+fn seed_scratch_run_and_job(
+    state: &SqliteStateStore,
+    run_id: &str,
+    job_id: &str,
+    recipe: &str,
+    recipe_path: &Path,
+) {
+    let run = Run {
+        id: RunId::from(run_id),
+        trigger: Trigger::Manual {
+            operator: "tester".into(),
+        },
+        mode: BuildMode::Release,
+        kind: JobKind::Build,
+        registry: RegistryName::from("_scratch"),
+        registry_sha: "".into(),
+        stage_repo: StageRepoName::from("test"),
+        started_at: "2026-05-20T00:00:00Z".into(),
+        finished_at: None,
+        summary: RunSummary {
+            recipes_total: 1,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+        recipe_path: Some(recipe_path.display().to_string()),
+    };
+    state.create_run(&run).unwrap();
+    let job = Job {
+        id: JobId::from(job_id),
+        run_id: run.id.clone(),
+        recipe: RecipeName::from(recipe),
+        kind: JobKind::Build,
+        state: JobState::Running,
+        started_at: None,
+        finished_at: None,
+        duration_s: None,
+        artifacts: Vec::new(),
+        log_path: None,
+        failure_kind: None,
+        version: String::new(),
+        release: 0,
+        check: None,
+    };
+    state.create_job(&job).unwrap();
+}
+
 #[test]
 fn real_pipeline_refuses_to_build_without_its_floor() {
     let fx = build_fixture();
@@ -1086,4 +1221,35 @@ fn real_pipeline_refuses_to_build_without_its_floor() {
         "{err:?}"
     );
     assert!(!fx.stage_repo_root.join("pkgs").exists(), "nothing was published");
+}
+
+#[test]
+fn a_closure_build_dep_pinned_ahead_of_any_build_is_refused() {
+    let fx = build_fixture();
+    let root = fx._tmp.path();
+    let recipe = root.join("scratch-recipe");
+    write(&recipe.join("source/Makefile"), "all:\n");
+    write(
+        &recipe.join("recipe.toml"),
+        "[recipe]\nname = \"app\"\nversion = \"1.0\"\nrelease = 1\n\
+         license_hint = \"MIT\"\n\n[[source]]\npath = \"source\"\n\n\
+         [build_deps]\nneeded = [\"filesystem\"]\n",
+    );
+    let store = root.join("closure-store");
+    write(&store.join("pins.toml"), "[pins]\nfilesystem = \"9.9-1\"\n");
+    seed_scratch_run_and_job(&fx.state, "RW", "JW", "app", &recipe);
+    fx.state
+        .set_run_closure_store(&RunId::from("RW"), &store.display().to_string())
+        .unwrap();
+
+    let err = run_demo_worker(DemoWorkerArgs {
+        job_id: "JW".into(),
+        layout: fx.layout.clone(),
+    })
+    .expect_err("a hard pin no repo backs must refuse the build");
+    assert!(
+        matches!(&err, Error::PinUnbacked { message } if message.contains("filesystem=9.9-1")),
+        "{err:?}"
+    );
+    assert!(!store.join("pkgs").exists(), "nothing was published into the closure store");
 }
