@@ -2,7 +2,7 @@
 
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +58,7 @@ fn scan_for_install(
     };
 
     let mut includes = Vec::new();
+    let mut vars = Vars::default();
     for raw in text.lines() {
         // Tab-indented lines are recipe shell text, not rule grammar.
         if raw.starts_with('\t') {
@@ -67,7 +68,8 @@ fn scan_for_install(
         if line.trim().is_empty() {
             continue;
         }
-        match classify(line.trim()) {
+        vars.observe(line.trim());
+        match classify(line.trim(), &vars) {
             Line::DeclaresInstall | Line::Unresolvable => return true,
             Line::Include(paths) => includes.extend(paths),
             Line::Other => {}
@@ -94,7 +96,135 @@ enum Line {
     Other,
 }
 
-fn classify(line: &str) -> Line {
+/// Simple variables of one Makefile, as known at the current line; `None` is a value we cannot settle.
+#[derive(Default)]
+struct Vars {
+    values: BTreeMap<String, Option<String>>,
+    cond_depth: usize,
+    in_define: bool,
+    computed_name_seen: bool,
+}
+
+const MAX_EXPANSION_DEPTH: usize = 8;
+
+impl Vars {
+    fn observe(&mut self, line: &str) {
+        let word = line.split_whitespace().next().unwrap_or("");
+        if self.in_define {
+            if word == "endef" {
+                self.in_define = false;
+            }
+            return;
+        }
+        match word {
+            "ifdef" | "ifndef" | "ifeq" | "ifneq" => {
+                self.cond_depth += 1;
+                return;
+            }
+            "endif" => {
+                self.cond_depth = self.cond_depth.saturating_sub(1);
+                return;
+            }
+            "define" => {
+                self.in_define = true;
+                if let Some(name) = line.split_whitespace().nth(1) {
+                    self.poison(name);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let Some((name, op, value)) = parse_assignment(line) else {
+            return;
+        };
+        let words: Vec<&str> = name.split_whitespace().collect();
+        let (name, qualified) = match words.as_slice() {
+            [n] => (*n, false),
+            [q, .., n] if matches!(*q, "export" | "override" | "private" | "unexport") => (*n, true),
+            _ => return,
+        };
+        if name.contains('$') {
+            self.computed_name_seen = true;
+            return;
+        }
+        let value = match op {
+            _ if qualified || self.cond_depth > 0 || value.ends_with('\\') => None,
+            "=" => Some(value.to_string()),
+            ":=" | "::=" => Some(self.expand(value, 0)),
+            _ => None,
+        };
+        self.values.insert(name.to_string(), value);
+    }
+
+    fn poison(&mut self, name: &str) {
+        self.values.insert(name.to_string(), None);
+    }
+
+    fn lookup(&self, name: &str) -> Option<&str> {
+        if self.computed_name_seen {
+            return None;
+        }
+        self.values.get(name)?.as_deref()
+    }
+
+    /// Unresolvable references are left in place, so a `$` in the result means "unknown".
+    fn expand(&self, text: &str, depth: usize) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(pos) = rest.find('$') {
+            out.push_str(&rest[..pos]);
+            let after = &rest[pos..];
+            let Some((reference, name)) = variable_reference(after) else {
+                out.push('$');
+                rest = &after[1..];
+                continue;
+            };
+            match self.lookup(name) {
+                Some(value) if depth < MAX_EXPANSION_DEPTH => {
+                    out.push_str(&self.expand(value, depth + 1));
+                }
+                _ => out.push_str(reference),
+            }
+            rest = &after[reference.len()..];
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+/// `$(NAME)` or `${NAME}` with a plain name; functions and substitution refs are not.
+fn variable_reference(text: &str) -> Option<(&str, &str)> {
+    let close = match text.as_bytes().get(1)? {
+        b'(' => ')',
+        b'{' => '}',
+        _ => return None,
+    };
+    let end = text.find(close)?;
+    let name = &text[2..end];
+    let plain = !name.is_empty()
+        && !name.contains(|c: char| c.is_whitespace() || "$:,=()%{}".contains(c));
+    plain.then(|| (&text[..=end], name))
+}
+
+fn parse_assignment(line: &str) -> Option<(&str, &str, &str)> {
+    let eq = line.find('=')?;
+    let head = &line[..eq];
+    let op_start = head
+        .trim_end_matches(':')
+        .strip_suffix(['+', '?', '!'])
+        .map_or_else(|| head.trim_end_matches(':').len(), str::len);
+    // A colon before the operator makes this a rule (target-specific variable), not an assignment.
+    if line[..op_start].contains(':') {
+        return None;
+    }
+    let name = line[..op_start].trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, &line[op_start..=eq], line[eq + 1..].trim()))
+}
+
+fn classify(line: &str, vars: &Vars) -> Line {
     if let Some(rest) = include_body(line) {
         // A computed or globbed include path is not resolvable here.
         if rest.contains('$') || rest.contains('*') || rest.contains('?') {
@@ -114,6 +244,7 @@ fn classify(line: &str) -> Line {
     if targets.contains('=') {
         return Line::Other;
     }
+    let targets = vars.expand(targets, 0);
     if targets.contains('$') {
         return Line::Unresolvable;
     }
@@ -126,13 +257,14 @@ fn classify(line: &str) -> Line {
         return Line::Unresolvable;
     }
     // A phony install with no recipe still resolves; make just does nothing.
-    if names.next() == Some(".PHONY")
-        && prereqs
-            .trim_start_matches(':')
-            .split_whitespace()
-            .any(|t| t == "install")
-    {
-        return Line::DeclaresInstall;
+    if names.next() == Some(".PHONY") {
+        let phony = vars.expand(prereqs.trim_start_matches(':'), 0);
+        if phony.split_whitespace().any(|t| t == "install") {
+            return Line::DeclaresInstall;
+        }
+        if phony.contains('$') {
+            return Line::Unresolvable;
+        }
     }
     Line::Other
 }

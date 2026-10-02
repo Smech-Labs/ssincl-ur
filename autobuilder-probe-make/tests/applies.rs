@@ -292,3 +292,66 @@ fn an_include_of_a_device_fails_open_without_reading_it() {
     let td = tree(&[("Makefile", "include /dev/zero\nall:\n\t@true\n")]);
     assert!(probe().applies(td.path()));
 }
+
+#[test]
+fn a_target_named_by_a_known_variable_is_expanded() {
+    let rows: &[(&str, bool)] = &[
+        ("BIN = prog\nOBJS = a.o\n$(BIN): $(OBJS)\n\tcc -o $@ $^\n", false),
+        ("BIN := prog\n${BIN}:\n\t@true\n", false),
+        ("BIN ::= prog\n$(BIN):\n\t@true\n", false),
+        ("T = install\n$(T): x\n\t@true\n", true),
+        ("T := inst\n$(T)all:\n\t@true\n", true),
+        ("A = install\nT = $(A)\n$(T):\n\t@true\n", true),
+        ("T = $(A)\nA = install\n$(T):\n\t@true\n", true),
+        ("A = prog\nT := $(A)\nA = install\n$(T):\n\t@true\n", false),
+        ("T = all install\n$(T):\n\t@true\n", true),
+        ("T = install\nT = prog\n$(T):\n\t@true\n", false),
+        ("PHONY = all install\n.PHONY: $(PHONY)\n", true),
+        ("PHONY = all clean\n.PHONY: $(PHONY)\nall:\n\t@true\n", false),
+    ];
+    for (body, want) in rows {
+        let td = tree(&[("Makefile", body)]);
+        assert_eq!(probe().applies(td.path()), *want, "{body:?}");
+    }
+}
+
+#[test]
+fn a_target_variable_that_cannot_be_settled_fails_open() {
+    for body in [
+        "$(UNKNOWN):\n\t@true\n",
+        "$(BIN):\n\t@true\nBIN = prog\n",
+        "BIN ?= prog\n$(BIN):\n\t@true\n",
+        "BIN = prog\nBIN += x\n$(BIN):\n\t@true\n",
+        "BIN != echo prog\n$(BIN):\n\t@true\n",
+        "ifdef X\nBIN = prog\nendif\n$(BIN):\n\t@true\n",
+        "ifeq ($(X),1)\nBIN = a\nelse\nBIN = b\nendif\n$(BIN):\n\t@true\n",
+        "export BIN = prog\n$(BIN):\n\t@true\n",
+        "override BIN = prog\n$(BIN):\n\t@true\n",
+        "define BIN\nprog\nendef\n$(BIN):\n\t@true\n",
+        "BIN = prog\n$(N)_X = y\n$(BIN):\n\t@true\n",
+        "BIN = $(BIN)\n$(BIN):\n\t@true\n",
+        "BIN = prog \\\n  install\n$(BIN):\n\t@true\n",
+        "BIN = $(shell echo prog)\n$(BIN):\n\t@true\n",
+        "SRC = a.c\n$(SRC:.c=.o):\n\t@true\n",
+        "$$(BIN):\n\t@true\n",
+        ".PHONY: $(UNKNOWN)\nall:\n\t@true\n",
+    ] {
+        let td = tree(&[("Makefile", body)]);
+        assert!(probe().applies(td.path()), "{body:?}");
+    }
+}
+
+#[test]
+fn a_variable_from_another_makefile_is_not_known() {
+    let td = tree(&[
+        ("Makefile", "BIN = prog\ninclude rules.mk\n"),
+        ("rules.mk", "$(BIN):\n\t@true\n"),
+    ]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn a_target_specific_variable_is_not_an_assignment() {
+    let td = tree(&[("Makefile", "T = prog\nall: T = install\n$(T):\n\t@true\n")]);
+    assert!(!probe().applies(td.path()));
+}
