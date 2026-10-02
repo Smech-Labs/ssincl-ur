@@ -701,6 +701,9 @@ impl Composer for DiskImageComposer<'_, '_> {
             self.assemble()
         }
         .map_err(Error::into_compose_core)?;
+        if let ImageTarget::Device(dev) = &self.spec.target {
+            device::settle(dev).map_err(Error::into_compose_core)?;
+        }
         Ok(CompositionOutput {
             artifact,
             triggers: TriggerResults::default(),

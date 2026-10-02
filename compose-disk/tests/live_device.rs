@@ -615,6 +615,52 @@ fn installs_into(shape: RootShape, mkfs: (&str, &str), fstype: &str, subvol: Opt
     }
 }
 
+/// A reinstall over a disk that held another filesystem: the root partition
+/// must read as the new filesystem alone through its own node. A probe of the
+/// reused partition, cached between the new table and the new filesystem, once
+/// left `wipefs` showing the old xfs beside the new btrfs and blkid naming
+/// neither. That was seen on a virtio disk and does not reproduce on a loop
+/// device; this holds the outcome either way.
+#[test]
+fn a_reinstall_reads_as_the_new_filesystem_alone_through_the_partition_node() {
+    let what = "reinstall over xfs";
+    let Some(()) = gate(what) else {
+        return;
+    };
+    if !have("mkfs.xfs", "-V") || !have("mkfs.btrfs", "--version") || !have("wipefs", "-V") {
+        eprintln!("skip {what}: no mkfs.xfs, mkfs.btrfs or wipefs");
+        return;
+    }
+    let lo = Loop::new("reinstall", DISK_BYTES, true);
+    let root = lo.dir.join("root");
+    std::fs::create_dir_all(&root).expect("mountpoint");
+    for shape in [RootShape::WritableXfs, RootShape::WritableBtrfs] {
+        let spec = DiskImageSpec {
+            esp_bytes: ESP_BYTES,
+            root: shape,
+            target: ImageTarget::Device(lo.dev.clone()),
+            ..DiskImageSpec::default()
+        };
+        let repo = RepoIndex::new();
+        let mut composer = compose_disk::open(spec, &root, &repo, &NoStore);
+        composer.prepare().expect("partition, format and mount");
+        stage_sd_boot(&root);
+        composer.finalize().expect("finalize onto a device");
+    }
+    let node = format!("{}p2", lo.dev.display());
+    let out = Command::new("wipefs")
+        .args(["--no-act", "--noheadings", "--output", "TYPE", &node])
+        .output()
+        .expect("wipefs");
+    let found = String::from_utf8_lossy(&out.stdout).to_string();
+    let types: Vec<&str> = found
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(types, ["btrfs"], "{node} must read as btrfs alone: {found}");
+}
+
 /// Every mount is undone when a prepared install is abandoned, not only when
 /// one finishes -- the failure path is where a leftover mount would appear.
 #[test]

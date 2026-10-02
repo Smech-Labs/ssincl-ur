@@ -31,6 +31,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use crate::error::Error;
 
@@ -234,6 +236,107 @@ fn read_at(f: &mut File, path: &Path, offset: u64, len: u64) -> Result<Vec<u8>, 
     }
     buf.truncate(got);
     Ok(buf)
+}
+
+// -- after the write --------------------------------------------------------
+
+/// A re-read refused as busy is retried this many times, this far apart: what
+/// holds a partition right after the last umount is usually udev's own probe.
+const REREAD_TRIES: u32 = 5;
+const REREAD_BACKOFF: Duration = Duration::from_millis(200);
+
+/// Make every node of a written disk read what is on it, and have udev probe
+/// it again. A no-op for anything but a block device.
+///
+/// The whole disk and each partition node have page caches of their own. A
+/// probe of a reused partition, run when the new table appeared and before
+/// its filesystem was written, can outlive the install: `wipefs` then reports
+/// the previous filesystem beside the new one and blkid names neither. Done
+/// once, after the last write, rather than also after the table is written:
+/// that probe is asynchronous and lands after any flush there could, so only
+/// a flush ordered after every write closes the race.
+///
+/// A failed flush fails the install, since nothing then vouches for what the
+/// partitions read. A refused re-read only warns: the caches are already
+/// flushed, so what is stale is udev's record, not the disk.
+pub(crate) fn settle(disk: &Path) -> Result<(), Error> {
+    let md = std::fs::metadata(disk).map_err(|e| Error::io(disk, e))?;
+    if !md.file_type().is_block_device() {
+        return Ok(());
+    }
+    for node in settle_nodes(disk, &sysfs_dir(md.rdev())) {
+        if node.exists() {
+            blockdev("--flushbufs", &node)?;
+        }
+    }
+    if let Some(warning) = reread(disk) {
+        eprintln!("warn: {warning}");
+    }
+    Ok(())
+}
+
+/// The disk itself, then the node of every partition sysfs lists under it.
+fn settle_nodes(disk: &Path, sysfs: &Path) -> Vec<PathBuf> {
+    let mut out = vec![disk.to_path_buf()];
+    out.extend(
+        partitions(sysfs)
+            .into_iter()
+            .map(|(_, name, _)| PathBuf::from("/dev").join(name)),
+    );
+    out
+}
+
+/// `blockdev(8)` rather than the ioctl: the crate forbids unsafe and takes no
+/// libc, and util-linux is already what `partx`, `mount` and `umount` come from.
+fn blockdev(op: &str, node: &Path) -> Result<(), Error> {
+    let out = Command::new("blockdev")
+        .arg(op)
+        .arg(node)
+        .output()
+        .map_err(|e| crate::gpt::spawn_err("blockdev", e))?;
+    if !out.status.success() {
+        return Err(Error::Tool {
+            tool: format!("blockdev {op} {}", node.display()),
+            code: compose_core::exit_code(&out.status),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Re-read the table, falling back to `partx --update` (BLKPG, which works on
+/// a busy disk but announces only what changed). `Some` is the warning.
+fn reread(disk: &Path) -> Option<String> {
+    let mut refused = String::new();
+    for attempt in 0..REREAD_TRIES {
+        match blockdev("--rereadpt", disk) {
+            Ok(()) => return None,
+            Err(e) => refused = e.to_string(),
+        }
+        if !refused.contains("busy") || attempt + 1 == REREAD_TRIES {
+            break;
+        }
+        std::thread::sleep(REREAD_BACKOFF);
+    }
+    let partx = match Command::new("partx").arg("--update").arg(disk).output() {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    Some(reread_warning(disk, &refused, partx))
+}
+
+fn reread_warning(disk: &Path, refused: &str, partx: Result<(), String>) -> String {
+    let fallback = match partx {
+        Ok(()) => "partx --update ran instead".to_string(),
+        Err(e) => format!("partx --update failed too: {e}"),
+    };
+    format!(
+        "{} was written and its caches flushed, but the kernel did not re-read its \
+         partition table ({refused}); {fallback}. What is on the disk is current; udev's \
+         record of its partitions may not be until the next boot or `udevadm trigger`.",
+        disk.display()
+    )
 }
 
 // -- sysfs ------------------------------------------------------------------
@@ -565,6 +668,74 @@ mod tests {
         let ok = open_target(&f, true).expect("force accepts");
         assert_eq!(ok.overridden, vec![Refusal::NotBlockDevice]);
         assert_eq!(ok.bytes, 4096);
+    }
+
+    /// An image file has one view of its bytes; settling it must not reach
+    /// blockdev, which would refuse a regular file.
+    #[test]
+    fn settling_a_regular_file_is_a_no_op() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("img");
+        std::fs::write(&f, vec![0u8; 4096]).unwrap();
+        settle(&f).expect("a regular file is left alone");
+        assert_eq!(std::fs::read(&f).unwrap(), vec![0u8; 4096]);
+    }
+
+    #[test]
+    fn settling_a_missing_path_is_an_io_error() {
+        let r = settle(Path::new("/nonexistent/compose-disk/device"));
+        assert!(matches!(r, Err(Error::Io { .. })), "{r:?}");
+    }
+
+    /// The disk first, then each partition sysfs lists under it, by name;
+    /// anything without a `partition` file -- queue/, holders/ -- is not one.
+    #[test]
+    fn settle_covers_the_disk_and_every_partition_sysfs_lists() {
+        let t = tempfile::tempdir().unwrap();
+        let disk = t.path().join("vdb");
+        for (name, no) in [("vdb2", "2"), ("vdb1", "1"), ("vdb3", "3")] {
+            let dir = disk.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("partition"), no).unwrap();
+            std::fs::write(dir.join("dev"), format!("253:{no}\n")).unwrap();
+        }
+        std::fs::create_dir_all(disk.join("queue")).unwrap();
+        std::fs::create_dir_all(disk.join("holders")).unwrap();
+
+        assert_eq!(
+            settle_nodes(Path::new("/dev/vdb"), &disk),
+            ["/dev/vdb", "/dev/vdb1", "/dev/vdb2", "/dev/vdb3"]
+                .map(PathBuf::from)
+                .to_vec()
+        );
+    }
+
+    #[test]
+    fn a_disk_with_no_partitions_settles_only_itself() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(
+            settle_nodes(Path::new("/dev/loop0"), t.path()),
+            vec![PathBuf::from("/dev/loop0")]
+        );
+    }
+
+    #[test]
+    fn a_refused_reread_warning_names_the_disk_both_failures_and_the_remedy() {
+        let w = reread_warning(
+            Path::new("/dev/vdb"),
+            "Device or resource busy",
+            Err("partx: /dev/vdb: failed".into()),
+        );
+        assert!(w.contains("/dev/vdb was written"), "{w}");
+        assert!(w.contains("Device or resource busy"), "{w}");
+        assert!(
+            w.contains("partx --update failed too: partx: /dev/vdb: failed"),
+            "{w}"
+        );
+        assert!(w.contains("udevadm trigger"), "{w}");
+
+        let w = reread_warning(Path::new("/dev/vdb"), "busy", Ok(()));
+        assert!(w.contains("partx --update ran instead"), "{w}");
     }
 
     #[test]
