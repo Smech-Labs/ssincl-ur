@@ -101,6 +101,7 @@ struct CachedAssessment {
 impl AssessmentCache {
     pub fn record(&self, report: &Report, now_epoch: i64) {
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|k, _| report.assessed.iter().any(|a| &a.composition == k));
         for a in &report.assessed {
             m.insert(
                 a.composition.clone(),
@@ -986,5 +987,20 @@ mod tests {
             Some(Verdict::ClosureChanged { .. })
         ));
         assert_eq!(cache.current("img", "d1", Some(1050), 1100), Some(Verdict::UpToDate));
+    }
+
+    #[test]
+    fn a_composition_missing_from_a_full_pass_is_evicted() {
+        let assessed = |name: &str| Assessment {
+            composition: name.into(),
+            descriptor_sha256: "d1".into(),
+            verdict: Verdict::UpToDate,
+        };
+        let cache = AssessmentCache::default();
+        cache.record(&Report { assessed: vec![assessed("A"), assessed("B")], ..Default::default() }, 1000);
+        assert_eq!(cache.current("B", "d1", None, 1000), Some(Verdict::UpToDate));
+        cache.record(&Report { assessed: vec![assessed("A")], ..Default::default() }, 1100);
+        assert_eq!(cache.current("A", "d1", None, 1100), Some(Verdict::UpToDate));
+        assert_eq!(cache.current("B", "d1", None, 1100), None);
     }
 }
