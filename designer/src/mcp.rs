@@ -598,7 +598,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "seed_attach_upstream",
                 "description":
-                    "Resolve an UpstreamUrlMissing block: fetch + verify the source tarball, write a stub recipe under data/designer/candidates/<name>/<ulid>/, point target.recipe_path at it, set target.upstream to the URL, resolve the open block on the target (returning it to building), and wake designer. Refuses if the target is missing, in a terminal state, or already has a recipe_path. license_hint is required (SPDX expression) and lands verbatim in the generated recipe.toml -- there is no 'UNKNOWN' placeholder; supply a real value sourced from upstream's COPYING / LICENSE / README. verify is 'auto' (sibling .sha256 / SHA256SUMS), 'gpg' (detached signature; requires `pubkey` arg with the maintainer's ASCII-armored public key -- it lands inside the candidate dir as upstream-key.asc so re-verification is self-contained), or 'none'; when sha256 is supplied it takes precedence. sig_url defaults to <upstream_url>.sig when verify='gpg'. Designer-mcp must be started with a data dir.",
+                    "Resolve an UpstreamUrlMissing block: fetch + verify the source tarball, write a stub recipe under data/designer/candidates/<name>/<ulid>/, point target.recipe_path at it, set target.upstream to the URL, resolve the open block on the target (returning it to building), and wake designer. Refuses if the target is missing, in a terminal state, or already has a recipe_path. license_hint is required (SPDX expression) and lands verbatim in the generated recipe.toml -- there is no 'UNKNOWN' placeholder; supply a real value sourced from upstream's COPYING / LICENSE / README. verify is 'auto' (sibling .sha256 / SHA256SUMS), 'gpg' (detached signature; requires `pubkey` arg with the maintainer's ASCII-armored public key -- it lands inside the candidate dir as upstream-key.asc so re-verification is self-contained), or 'none'; when sha256 is supplied it takes precedence. sig_url defaults to <upstream_url>.sig when verify='gpg'. Over designer-api, upstream_url and sig_url must be http:// or https://. Designer-mcp must be started with a data dir.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2437,16 +2437,46 @@ pub(crate) fn tool_seed_attach_upstream(
     args: &Value,
 ) -> Result<Value, String> {
     let decided_by = arg_string(args, "decided_by")?;
-    seed_attach_upstream_as(ctx, args, &decided_by)
+    attach_upstream(ctx, args, &decided_by, UrlSchemes::AnyFetchable)
 }
 
+/// Which URL schemes an attach may fetch. `file://` reads the server's
+/// own disk, so only the in-process transport may use it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UrlSchemes {
+    HttpOnly,
+    AnyFetchable,
+}
+
+fn check_scheme(field: &str, url: &str, schemes: UrlSchemes) -> Result<(), String> {
+    let lower = url.to_ascii_lowercase();
+    if schemes == UrlSchemes::HttpOnly
+        && !lower.starts_with("http://")
+        && !lower.starts_with("https://")
+    {
+        return Err(format!("{field} must be an http:// or https:// URL; got {url:?}"));
+    }
+    Ok(())
+}
+
+/// The designer-api route: only http and https sources.
 pub(crate) fn seed_attach_upstream_as(
     ctx: &Context<'_>,
     args: &Value,
     decided_by: &str,
 ) -> Result<Value, String> {
+    attach_upstream(ctx, args, decided_by, UrlSchemes::HttpOnly)
+}
+
+fn attach_upstream(
+    ctx: &Context<'_>,
+    args: &Value,
+    decided_by: &str,
+    schemes: UrlSchemes,
+) -> Result<Value, String> {
     let target_id_str = arg_string(args, "target_id")?;
     let upstream_url = arg_string(args, "upstream_url")?;
+    check_scheme("upstream_url", &upstream_url, schemes)?;
     let license_hint = arg_string(args, "license_hint")?;
     if license_hint.trim().is_empty() {
         return Err(
@@ -2459,6 +2489,9 @@ pub(crate) fn seed_attach_upstream_as(
     let sha256 = opt_arg_string(args, "sha256");
     let verify_str = opt_arg_string(args, "verify").unwrap_or_else(|| "auto".into());
     let sig_url_arg = opt_arg_string(args, "sig_url");
+    if let Some(u) = sig_url_arg.as_deref() {
+        check_scheme("sig_url", u, schemes)?;
+    }
     let pubkey_arg = opt_arg_string(args, "pubkey");
     let version = opt_arg_string(args, "version");
     let description = opt_arg_string(args, "description").unwrap_or_default();
@@ -5323,6 +5356,51 @@ mod tests {
             v["error"]["message"].as_str().unwrap().contains("unknown tool"),
             "{v}"
         );
+    }
+
+    #[test]
+    fn the_http_route_attaches_only_http_urls_and_the_local_transport_keeps_file() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let (tarball_url, _) = synthetic_tarball(tmp.path(), "tar-1.35");
+        let (target_id, _) = seed_target_blocked_on_upstream(&j, "tar");
+        let ctx = ctx_with_data_dirs(&j, dirs);
+        let args = |url: &str, sig: Option<&str>| {
+            let mut a = json!({
+                "target_id": target_id.as_str(),
+                "upstream_url": url,
+                "license_hint": "MIT",
+                "verify": "none",
+            });
+            if let Some(s) = sig {
+                a["verify"] = json!("gpg");
+                a["pubkey"] = json!("k");
+                a["sig_url"] = json!(s);
+            }
+            a
+        };
+
+        for (url, sig) in [
+            (tarball_url.as_str(), None),
+            ("FILE:///etc/passwd", None),
+            ("http://example.invalid/x.tar.gz", Some(tarball_url.as_str())),
+        ] {
+            let e = seed_attach_upstream_as(&ctx, &args(url, sig), "agent").unwrap_err();
+            assert!(e.contains("must be an http:// or https:// URL"), "{url} {sig:?}: {e}");
+        }
+        assert!(j.get_target(&target_id).unwrap().unwrap().recipe_path.is_none());
+
+        let e = seed_attach_upstream_as(&ctx, &args("HTTPS://127.0.0.1:1/x.tar.gz", None), "agent")
+            .unwrap_err();
+        assert!(e.starts_with("fetch+write"), "{e}");
+
+        let mut local = args(&tarball_url, None);
+        local["decided_by"] = json!("auke");
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", local);
+        assert_ne!(v["result"]["isError"], json!(true), "{}", tool_text(&v));
+        assert!(j.get_target(&target_id).unwrap().unwrap().recipe_path.is_some());
     }
 
     #[test]
