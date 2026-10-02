@@ -280,3 +280,46 @@ fn worker_subcommand_reports_a_missing_config_by_path() {
         "expected the error to name the config path; got: {log}"
     );
 }
+
+fn gone_or_zombie(pid: &str) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')),
+    }
+}
+
+#[test]
+fn cancel_kills_the_workers_grandchildren_too() {
+    let (tmp, sd) = state_dir();
+    let pidfile = tmp.path().join("grandchild.pid");
+    let h = harness_with_command(
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("sleep 60 & echo $! > {}; wait", pidfile.display()),
+        ],
+        sd,
+    );
+    let job = JobId::from("j-tree");
+    let handle = h.spawn(&job).expect("spawn");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Ok(s) = std::fs::read_to_string(&pidfile)
+            && s.ends_with('\n')
+        {
+            break s.trim().to_string();
+        }
+        assert!(Instant::now() < deadline, "the grandchild never started");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(!gone_or_zombie(&pid), "the grandchild runs before cancel");
+
+    assert!(h.cancel(&job).unwrap());
+    assert_eq!(h.wait(handle).unwrap(), WorkerExit::Killed { signal: 9 });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !gone_or_zombie(&pid) {
+        assert!(Instant::now() < deadline, "grandchild {pid} survived the cancel");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

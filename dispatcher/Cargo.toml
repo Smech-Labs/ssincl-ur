@@ -34,7 +34,7 @@ rusqlite = { workspace = true }
 ulid = { workspace = true }
 time = { workspace = true, features = ["formatting", "parsing"] }
 hex = { workspace = true }
-rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 similar = "2"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util", "fs"] }
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }

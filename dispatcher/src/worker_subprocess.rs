@@ -4,8 +4,9 @@
 //! process whose stdout+stderr are captured to a per-job log file
 //! under `<state_dir>/logs/<job-id>.log`. [`wait`](Self::wait) polls
 //! `try_wait` and reaps the child on exit. [`cancel`](Self::cancel)
-//! sends SIGKILL to the child (the in-flight wait sees the exit on
-//! its next poll and returns [`WorkerExit::Killed`]).
+//! sends SIGKILL to the child's process group, so a worker's own
+//! children die with it (the in-flight wait sees the exit on its next
+//! poll and returns [`WorkerExit::Killed`]).
 //!
 //! Polling vs. blocking: this trait is sync (the executor is sync).
 //! A blocking wait on the Child would hold the harness's `Mutex` for
@@ -15,6 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -144,6 +146,7 @@ impl WorkerHarness for SubprocessWorkerHarness {
         cmd.stdout(Stdio::from(log));
         cmd.stderr(Stdio::from(stderr_dup));
         cmd.stdin(Stdio::null());
+        cmd.process_group(0);
 
         let mut children = self.lock_children()?;
         if children.cancelled.contains(job_id.as_str()) {
@@ -204,14 +207,18 @@ impl WorkerHarness for SubprocessWorkerHarness {
         let mut children = self.lock_children()?;
         match children.live.get_mut(job_id.as_str()) {
             Some(child) => {
-                // Child::kill sends SIGKILL on Unix. We do NOT reap
+                // The child leads its own process group (spawn sets
+                // process_group(0)), so its pid is the pgid. We do NOT reap
                 // here: the executor is parked in wait() for this job
                 // (a job is only Running because wait() is polling it),
                 // and its next poll observes the exit, reaps, removes,
                 // and returns WorkerExit::Killed { signal: 9 } -- which
                 // the executor maps to Cancelled. Reaping here would
                 // race that wait() into a "no in-flight child" error.
-                let _ = child.kill();
+                let group = rustix::process::Pid::from_child(child);
+                if rustix::process::kill_process_group(group, rustix::process::Signal::KILL).is_err() {
+                    let _ = child.kill();
+                }
                 Ok(true)
             }
             None => {
