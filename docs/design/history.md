@@ -317,15 +317,16 @@ needs no pin and gets none.
 The sequence number is allocated when the transaction begins: the store lock
 is held from begin to commit, so it cannot be taken by anyone else. The pins
 file is written inside the transaction, after the payloads are staged and
-before the commit, and removed if the commit fails. That ordering means a
-committed rollback always has its pins. The opposite crash, pins written and
-the commit lost, is caught by one rule: a `rollback-<seq>.toml` is in force
-unless `<seq>` is newer than the newest record, or record `<seq>` exists and
-is not the rollback that names it. Recovery hands an uncommitted number to
-the next transaction, so that second case is real. A file the rule rejects
-is ignored with a warning by every reader of the chain, and deleted by the
-next writer under the store lock. A file whose record has been pruned stays
-in force: pruning history must not unpin anything.
+before the commit, and the same step names it in the record. That ordering
+means a committed rollback always has its pins. The opposite case, pins
+written and the commit failed or lost, is caught by one rule: a
+`rollback-<seq>.toml` is in force unless `<seq>` is newer than the newest
+record, or record `<seq>` exists and is not the rollback that names it.
+Recovery hands an uncommitted number to the next transaction, so that second
+case is real. A file the rule rejects is ignored with a warning by every
+reader of the chain, and deleted by the next `pkg pin` or `pkg unpin`. A
+file whose record has been pruned stays in force: pruning history must not
+unpin anything.
 
 `--transient` writes no pins. The output then says how many names the next
 `pkg upgrade` will move forward again. This is for "does the older build fix
@@ -420,7 +421,7 @@ every command reports success. So a pin is never quiet:
 - `pkg check-update` lists them the same way. They do not count as
   available updates for the exit status, because applying them takes an
   operator decision, not an upgrade.
-- `pkg list` marks pinned names.
+- `pkg list` shows `pins.d` as the repo of a pinned name.
 - Cross-checking pinned builds against the CVE feed is wanted, and it is a
   reporting change on top of this, not part of it.
 

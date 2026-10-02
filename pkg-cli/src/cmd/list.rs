@@ -65,7 +65,12 @@ pub fn run(ctx: &Ctx, args: ListArgs) -> Result<(), Error> {
             want_view.then(|| chain.repos.iter().map(|r| (r.name.clone(), r.sets.clone())).collect());
         (gather_repo(&chain), None, published)
     } else {
-        let (rows, graph) = gather_installed(ctx, &repo_owners(ctx)?, want_graph)?;
+        // A pinned name answers to the pin, as it does in the chain.
+        let mut owners = repo_owners(ctx)?;
+        for name in crate::common::local_pins::load_for(ctx)?.by_name.into_keys() {
+            owners.insert(name, crate::common::local_pins::CHAIN_NAME.into());
+        }
+        let (rows, graph) = gather_installed(ctx, &owners, want_graph)?;
         let published = if want_view { published_sets(ctx) } else { None };
         (rows, graph, published)
     };

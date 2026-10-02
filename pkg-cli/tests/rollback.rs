@@ -295,6 +295,17 @@ fn pin_holds_unpin_releases_and_install_cannot_walk_past() {
     assert_eq!(listed["pins"][0]["name"], "up", "{listed:#}");
     assert_eq!(listed["pins"][0]["chain"], "Base has 2.0-1", "{listed:#}");
 
+    let list = w.json(&["--json", "list"]);
+    let repo_of = |name: &str| {
+        list["installed"]
+            .as_array()
+            .or(list["packages"].as_array())
+            .and_then(|a| a.iter().find(|r| r["name"] == name))
+            .map(|r| r["repo"].clone())
+    };
+    assert_eq!(repo_of("up"), Some(serde_json::json!("pins.d")), "{list:#}");
+    assert_eq!(repo_of("keep"), Some(serde_json::json!("Base")), "{list:#}");
+
     let out = w.pkg(&["unpin", "up"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!w.pins_d.join("local.toml").exists(), "an emptied pins file goes");
