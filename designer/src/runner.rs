@@ -5747,4 +5747,235 @@ recipe_path = "{}"
         EXIT.store(true, Ordering::SeqCst);
         handle.join().unwrap();
     }
+
+    fn strand_building_attempt(runner: &Runner) -> (Target, AttemptId) {
+        let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
+        runner.journal.advance_target_state(&target.id, TargetState::Building).unwrap();
+        let attempt_id = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: target.id.clone(),
+                parent_id: None,
+                recipe_path: "/abs/path/to/m4-recipe".into(),
+                mutation: "{}".into(),
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        runner
+            .journal
+            .attempt_set_dispatch(&attempt_id, "01KAB000000000000000000000", None)
+            .unwrap();
+        (target, attempt_id)
+    }
+
+    fn drain_against(tmp: &Path, responses: Vec<&'static [u8]>) -> (Runner, Target, AttemptId) {
+        let spec_path = write_spec(tmp, "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.join("d.sock");
+        let _ = stub(socket.clone(), responses);
+        let runner = make_runner(tmp, &spec, spec_path, &socket);
+        let (target, attempt_id) = strand_building_attempt(&runner);
+        let recovered = runner.reconcile_inflight().unwrap();
+        assert_eq!(recovered.inflight.len(), 1);
+        runner.drain_inflight(recovered).unwrap();
+        let target = runner.journal.get_target(&target.id).unwrap().unwrap();
+        (runner, target, attempt_id)
+    }
+
+    #[test]
+    fn drain_inflight_finalizes_a_reattached_build_that_succeeded() {
+        let tmp = tempdir().unwrap();
+        let (runner, target, attempt_id) = drain_against(
+            tmp.path(),
+            vec![ok_with(&sample_job("running")), ok_with(&sample_job_single("succeeded"))],
+        );
+        assert_eq!(target.state, TargetState::Proposed);
+        let a = runner.journal.get_attempt(&attempt_id).unwrap().unwrap();
+        assert_eq!(a.verdict, Some(AttemptVerdict::Pass));
+        assert_eq!(runner.journal.list_attempts_for_target(&target.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn drain_inflight_blocks_a_reattached_build_whose_wait_fails() {
+        let tmp = tempdir().unwrap();
+        let (runner, target, attempt_id) =
+            drain_against(tmp.path(), vec![ok_with(&sample_job("running")), status_with(401)]);
+        assert_eq!(target.state, TargetState::Blocked);
+        let a = runner.journal.get_attempt(&attempt_id).unwrap().unwrap();
+        assert_eq!(a.verdict, Some(AttemptVerdict::Error));
+        let blocks = open_blocks_for(&runner, &target.id);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].kind, BlockKind::NovelFailure);
+    }
+
+    #[test]
+    fn drain_inflight_resets_a_reattached_build_the_dispatcher_forgot() {
+        let tmp = tempdir().unwrap();
+        let (runner, target, attempt_id) =
+            drain_against(tmp.path(), vec![ok_with(&sample_job("running")), status_with(404)]);
+        assert_eq!(target.state, TargetState::Pending);
+        let a = runner.journal.get_attempt(&attempt_id).unwrap().unwrap();
+        assert_eq!(a.verdict, Some(AttemptVerdict::Error));
+        assert!(open_blocks_for(&runner, &target.id).is_empty());
+    }
+
+    #[test]
+    fn runner_open_reads_config_and_survives_an_unreachable_dispatcher() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        assert!(matches!(Runner::open(&dirs.root), Err(Error::Io(_))), "config.toml is required");
+
+        let socket = tmp.path().join("absent.sock");
+        std::fs::write(
+            &dirs.config_path,
+            format!(
+                "dispatcher_socket = {:?}\nmax_parallel_targets = 3\n\n[explore_budget]\ndefault = 7\n\n\
+                 [dispatcher_token]\nkind = \"inline\"\ntoken = \"tok\"\n",
+                socket.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let runner = Runner::open(&dirs.root).unwrap();
+        assert_eq!(runner.config.max_parallel_targets, 3);
+        assert_eq!(runner.config.explore_budget.default, 7);
+        assert_eq!(runner.dirs.root, dirs.root);
+        assert!(dirs.journal_path.is_file());
+        assert_eq!(runner.params.poll_interval, Duration::from_secs(2));
+        assert!(runner.params.per_build_budget.is_none());
+        assert!(runner.topology_for().is_none(), "no layout from a dead socket");
+        assert_eq!(runner.run_once().unwrap(), Step::Idle);
+
+        std::fs::write(
+            &dirs.config_path,
+            format!(
+                "dispatcher_socket = {:?}\nmax_parallel_targets = 1\n\n[explore_budget]\ndefault = 7\n\n[dispatcher_token]\nkind = \"file\"\npath = {:?}\n",
+                socket.to_string_lossy(),
+                tmp.path().join("no-such-token").to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let e = Runner::open(&dirs.root).err();
+        assert!(matches!(e, Some(Error::DispatcherToken { .. })), "{e:?}");
+    }
+
+    #[test]
+    fn submit_carries_the_journal_attestations_of_the_recipe_sources() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = tmp.path().join("m4-recipe");
+        std::fs::create_dir_all(&recipe_dir).unwrap();
+        let (signed, unsigned) = ("a".repeat(64), "b".repeat(64));
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            format!(
+                "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\n\n\
+                 [[source]]\nname = \"main\"\nurl = \"https://example.org/m4.tar.xz\"\nsha256 = \"{signed}\"\n\n\
+                 [[source]]\nname = \"extra\"\nurl = \"https://example.org/x.tar\"\nsha256 = \"{unsigned}\"\n"
+            ),
+        )
+        .unwrap();
+        let spec_body = spec_for_recipe(&recipe_dir);
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let rx = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner
+            .journal
+            .record_source_attestation(&crate::rows::SourceAttestationRow {
+                sha256: signed.clone(),
+                source_name: "other-name".into(),
+                verified_by: "gpg".into(),
+                key_fpr: "FPR1".into(),
+                sig_created: Some("2026-01-04T00:00:00+00:00".into()),
+                target_id: None,
+            })
+            .unwrap();
+        assert!(matches!(runner.run_once().unwrap(), Step::Proposed { .. }));
+
+        let post = rx.recv().unwrap();
+        assert!(post.starts_with(b"POST /api/v1/jobs "));
+        let at = post.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let body: serde_json::Value = serde_json::from_slice(&post[at..]).unwrap();
+        assert_eq!(
+            body["attestations"],
+            serde_json::json!([{
+                "sha256": signed,
+                "verified_by": "gpg",
+                "key_fpr": "FPR1",
+                "sig_created": "2026-01-04T00:00:00+00:00",
+            }])
+        );
+    }
+
+    #[test]
+    fn cascade_skips_a_consumer_whose_recipe_lives_in_another_registry() {
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(LIBXCRYPT_SPEC).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", LIBXCRYPT_SPEC);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        let base_stage = tmp.path().join("Base");
+        write_cascade_pkgmeta(&base_stage, "libxcrypt", "lib", "4.5.2", 9, &[], &["libcrypt.so.1"]);
+        write_cascade_pkgmeta(&base_stage, "perl", "bin", "5.40.4", 9, &["libcrypt.so.1"], &[]);
+        write_cascade_pkgmeta(&base_stage, "shadow", "bin", "4.17", 2, &["libcrypt.so.1"], &[]);
+        let base_canon = tmp.path().join("recipes-base");
+        let common_canon = tmp.path().join("recipes-common");
+        write_canon_recipe(&base_canon, "perl");
+        write_canon_recipe(&common_canon, "shadow");
+        runner.config.default_registry = Some("base".into());
+        runner.topology = seeded(serde_json::json!({
+            "registries": [
+                {"name": "base", "local_path": base_canon},
+                {"name": "common", "local_path": common_canon},
+            ],
+            "repos": [
+                {"name": "Base", "root": base_stage, "realizes": "base", "primary": true},
+                {"name": "Common", "root": tmp.path().join("Common"), "realizes": "common", "primary": true},
+            ],
+        }));
+        runner.journal.set_closure_registry_if_unset("stage1-core", "base").unwrap();
+
+        let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
+        let store = runner.dirs.closure_store("stage1-core");
+        write_cascade_pkgmeta(&store, "libxcrypt", "lib", "4.5.2", 10, &[], &["libcrypt.so.2"]);
+        let target = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "libxcrypt")
+            .unwrap()
+            .unwrap();
+        let artifact = ArtifactRef {
+            name: "libxcrypt".into(),
+            subpkg: "lib".into(),
+            version: "4.5.2".into(),
+            release: 10,
+            arch: "x86_64".into(),
+            sha256: "0".repeat(64),
+        };
+        runner
+            .cascade_abi_rebuilds(&target, &[artifact], &JobId::from("JOB-BASE".to_string()))
+            .unwrap();
+
+        assert!(
+            runner.journal.target_by_name_in_closure(&closure.id, "perl").unwrap().is_some(),
+            "the in-registry consumer is seeded",
+        );
+        assert!(
+            runner.journal.target_by_name_in_closure(&closure.id, "shadow").unwrap().is_none(),
+            "a consumer whose recipe lives in another registry is not seeded here",
+        );
+        let libxcrypt = runner.journal.list_targets_by_state(&closure.id, TargetState::Pending).unwrap();
+        assert_eq!(
+            libxcrypt.iter().filter(|t| t.name == "libxcrypt").count(),
+            1,
+            "the provider is never seeded onto itself",
+        );
+    }
 }
