@@ -1,7 +1,4 @@
-// The install phase is mandatory and fatal, so a Makefile with no
-// `install` rule is a guaranteed failure. Detection is deliberately
-// fail-open: it declines only when every reachable Makefile was read
-// and none named `install`.
+// The install phase is fatal, so decline only when every reachable Makefile was read and none names install.
 
 use autobuilder_core::Probe;
 use autobuilder_probe_make::probe;
@@ -37,8 +34,7 @@ fn applies_for_a_double_colon_install_rule() {
     assert!(probe().applies(td.path()));
 }
 
-// A phony install with no recipe still resolves -- make just does
-// nothing -- so it is not the failure this check exists to catch.
+// A phony install with no recipe still resolves; make just does nothing.
 #[test]
 fn applies_when_install_is_only_declared_phony() {
     let td = tree(&[("Makefile", ".PHONY: all install\n\nall:\n\t@true\n")]);
@@ -73,8 +69,7 @@ fn declines_when_no_included_fragment_defines_install() {
     assert!(!probe().applies(td.path()));
 }
 
-// Fail-open cases: we cannot settle these statically, so we must not
-// refuse a tree that may well build.
+// What static analysis cannot settle must not refuse a tree that may build.
 
 #[test]
 fn applies_when_an_include_path_is_computed() {
@@ -249,7 +244,7 @@ fn every_file_of_a_multi_file_include_is_followed() {
     assert!(probe().applies(td.path()));
 }
 
-// Pins today's fail-open answer; make itself would ignore the missing file.
+// Fail-open on purpose: a rule elsewhere may generate the file before make re-reads.
 #[test]
 fn a_missing_optional_include_fails_open() {
     let td = tree(&[("Makefile", "-include deps.d\nall:\n\t@true\n")]);

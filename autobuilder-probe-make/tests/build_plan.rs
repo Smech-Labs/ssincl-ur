@@ -96,8 +96,7 @@ fn build_phase_invokes_usr_bin_make() {
     match &p.phases[0] {
         Phase::Build(cmd) => {
             assert_eq!(cmd.program, PathBuf::from("/usr/bin/make"));
-            // Parallel by default, then the forced deterministic-archive
-            // toolchain; probe_args is empty here.
+            // Parallel by default, then the forced deterministic-archive toolchain.
             assert_eq!(
                 cmd.args,
                 vec![
@@ -138,8 +137,7 @@ fn build_phase_threads_probe_args() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
     match &p.phases[0] {
         Phase::Build(cmd) => {
-            // Injected -j4 and deterministic toolchain precede operator
-            // probe_args (so an operator AR/RANLIB would still win).
+            // Injected defaults precede probe_args so an operator AR/RANLIB still wins.
             assert_eq!(
                 cmd.args,
                 vec![
@@ -189,9 +187,7 @@ fn plan_layers_extra_env_after_source_date_epoch() {
     let mut e = env();
     e.extra_env = vec![("CC".to_string(), "gcc".to_string())];
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
-    // Position, not index: [env.always] gains keys over time (it now
-    // carries the package identity beside the epoch), and the property
-    // under test is the layering order, not a fixed slot.
+    // Position, not index: [env.always] gains keys over time; the property is layering order.
     let at = |key: &str| p.env.iter().position(|(k, _)| k == key);
     let epoch = at("SOURCE_DATE_EPOCH").expect("SOURCE_DATE_EPOCH is always emitted");
     let cc = at("CC").expect("extra_env must reach plan_env");
@@ -233,9 +229,7 @@ fn install_phase_omits_flag_and_target_probe_args() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
     match &p.phases[1] {
         Phase::Install(cmd) => {
-            // -j4 (flag) and `all` (bare target) stay build-only; only
-            // the PREFIX= assignment carries into install, after the
-            // forced deterministic toolchain.
+            // Flags and bare targets stay build-only; only assignments carry into install.
             assert_eq!(
                 cmd.args,
                 vec![
@@ -287,12 +281,7 @@ fn plan_is_deterministic() {
 
 #[test]
 fn both_phases_force_deterministic_ar_and_ranlib() {
-    // Repro-gate fix: the staged binutils does not default to
-    // deterministic archives, so the probe forces `ar -D` / `ranlib -D`
-    // as make command-line assignments (which override a Makefile's
-    // hardcoded AR=ar / RANLIB=ranlib -- env vars do not). Both build and
-    // install phases carry them so any archive produced or re-indexed in
-    // either phase is byte-stable.
+    // Command-line AR/RANLIB override a Makefile's hardcoded ones (env vars do not), in both phases.
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     for phase in &p.phases {
         let args = match phase {
@@ -312,9 +301,7 @@ fn both_phases_force_deterministic_ar_and_ranlib() {
 
 #[test]
 fn operator_probe_args_override_deterministic_toolchain() {
-    // An operator-supplied AR via probe_args must still win: make uses
-    // last-assignment-wins for command-line vars, and the deterministic
-    // defaults are emitted before probe_args.
+    // make takes the last command-line assignment, and the defaults come before probe_args.
     let mut e = env();
     e.probe_args = vec!["AR=llvm-ar".into()];
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
