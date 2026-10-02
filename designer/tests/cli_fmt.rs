@@ -107,6 +107,17 @@ fn fmt_mode_also_gates_on_lint_error() {
 }
 
 #[test]
+fn a_deprecated_license_id_is_a_gating_lint_error() {
+    let t = tempfile::tempdir().unwrap();
+    let body = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"GPL-3.0\"\n\n[[source]]\npath = \"source\"\n";
+    write_recipe(&t.path().join("pkg"), body);
+    let out = designer().arg("lint").arg(t.path()).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("error") && stdout.contains("license-invalid-spdx"), "{stdout}");
+}
+
+#[test]
 fn lint_warning_does_not_gate() {
     // Canonical recipe whose version is absent from the source url --
     // a `version-drift` WARNING. Warnings advise; exit stays 0.

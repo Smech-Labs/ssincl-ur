@@ -9,7 +9,7 @@
 //! only ever sees `recipe.toml`) or because the loader treats the
 //! field as free-form.
 //!
-//! Three severities (errors block, warnings advise, infos note):
+//! Two severities (errors block, warnings advise):
 //!   L1  patch-missing    ERROR  -- [[patch]].file has no blob in patches/
 //!   L2  patch-orphan     WARN   -- a patches/ blob no [[patch]] references
 //!   L3, L4                    -- retired with the [stage] table
@@ -64,10 +64,8 @@
 //! fires on a non-empty value the parser cannot read -- a typo
 //! (`mit`), a deprecated id (`GPL-3.0`, `LGPL-2.1+`), or a non-SPDX
 //! string. The SPDX `LicenseRef-<id>` escape hatch validates cleanly
-//! and is the right way to name a custom license. Warn, not error: the
-//! manifest carries the author's hint verbatim regardless, and a
-//! 30-year back-catalogue cannot re-declare overnight -- raising
-//! quality is the point, breaking the build is not.
+//! and is the right way to name a custom license. An error: a hint the
+//! parser cannot read blocks `designer lint` and promote.
 //!
 //! The loader's own hard rejections (empty name, bad sha256 shape,
 //! url+path ambiguity, reserved env keys, ...) are deliberately not
@@ -80,14 +78,11 @@ use std::path::Path;
 
 use crate::error::Error;
 
-/// Diagnostic severity. Errors gate (`designer lint` exits non-zero,
-/// promote refuses); warnings are advisory; infos note an improvable
-/// gap without implying a mistake.
+/// Errors gate (`designer lint` exits non-zero, promote refuses); warnings are advisory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Error,
     Warn,
-    Info,
 }
 
 impl Severity {
@@ -95,7 +90,6 @@ impl Severity {
         match self {
             Severity::Error => "error",
             Severity::Warn => "warn",
-            Severity::Info => "info",
         }
     }
 }
@@ -748,6 +742,7 @@ mod tests {
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert_eq!(codes(&diags), vec!["license-invalid-spdx"]);
+        assert_eq!(diags[0].severity, Severity::Error);
     }
 
     #[test]
