@@ -640,16 +640,7 @@ async fn submit_job(
 
     audit_action(&app, &claims, "dispatch", &audit_target);
 
-    // Fire-and-forget execution on a blocking task. Test setups using
-    // NoopWorkerHarness see the run complete almost immediately; real
-    // workers run for as long as builds take.
-    let exec = app.executor.clone();
-    let id_for_task = run_id.clone();
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = exec.execute_run(&id_for_task) {
-            eprintln!("execute_run({}) failed: {e}", id_for_task.as_str());
-        }
-    });
+    app.executor.spawn_run(run_id.clone(), "submit");
 
     let run = app
         .store
@@ -3092,17 +3083,8 @@ async fn compose_now(
 
     audit_action(&app, &claims, "composition-compose", &format!("composition/{name}"));
 
-    // Dispatch persists the Run and its Job; something has to execute them.
-    // Fire-and-forget on a blocking task, exactly as the job-submit handler
-    // does -- without this the rows sit Pending forever and the compose
-    // looks queued but never starts.
-    let exec = app.executor.clone();
-    let id_for_task = run_id.clone();
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = exec.execute_run(&id_for_task) {
-            eprintln!("execute_run({}) failed: {e}", id_for_task.as_str());
-        }
-    });
+    // Dispatch only persists the rows; without this the compose sits Pending forever.
+    app.executor.spawn_run(run_id.clone(), "composition-compose");
 
     Ok((
         StatusCode::ACCEPTED,
