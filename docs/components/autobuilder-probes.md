@@ -19,8 +19,8 @@ A probe identifies whether its build system applies to a given source tree and e
 | `autobuilder-probe-cargo` | Cargo (Rust binaries) |
 | `autobuilder-probe-rustcrate` | Rust library, bin and cdylib crates, compiled with `rustc` directly (see [rust-packaging](../design/rust-packaging.md)) |
 | `autobuilder-probe-go` | Go modules / `go build` |
-| `autobuilder-probe-setuptools` | Python setuptools (`setup.py`) |
-| `autobuilder-probe-pep517` | PEP 517 backend (modern Python) |
+| `autobuilder-probe-setuptools` | Python setuptools: `setup.py` with no `pyproject.toml` (`setup.py install`) |
+| `autobuilder-probe-pep517` | PEP 517 backend (modern Python): `pyproject.toml` with a `[build-system]` table, or a tool-only `pyproject.toml` beside `setup.py` (pip builds it through the legacy setuptools backend); a tool-only `pyproject.toml` without `setup.py` is declined |
 | `autobuilder-probe-perl` | Perl ExtUtils::MakeMaker (`Makefile.PL`) |
 | `autobuilder-probe-npm` | Node / npm |
 | `autobuilder-probe-yarn` | Node / yarn |
