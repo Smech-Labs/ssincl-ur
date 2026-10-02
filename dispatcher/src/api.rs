@@ -1985,6 +1985,7 @@ struct GateQuery {
 /// Sparse patch of one registry. A present field is applied; an absent
 /// field is left unchanged.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RegistryPatch {
     #[serde(default)]
     default_mode: Option<BuildMode>,
@@ -2632,6 +2633,7 @@ async fn create_repo(
 /// yet -- a draft, inert until a repo realizes it (validation permits a
 /// registry with zero realizers).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RegistryCreate {
     name: String,
     git_url: String,

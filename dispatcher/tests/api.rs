@@ -4978,6 +4978,35 @@ async fn patch_registry_needs_admin_in_scope_and_a_known_registry() {
     assert_eq!(patch_registry_as(mint_token(Role::Admin), "ghost").await, StatusCode::NOT_FOUND);
 }
 
+/// The consume graph is gone; a client still sending `consumes` must be
+/// told so, not silently ignored.
+#[tokio::test]
+async fn a_registry_patch_or_create_with_an_unknown_field_is_refused() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Admin);
+    let req = Request::builder()
+        .method("PATCH")
+        .uri("/api/v1/layout/registries/test")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"consumes":["base"]}"#))
+        .unwrap();
+    let (status, body) = send(fx.router.clone(), req).await;
+    assert!(status.is_client_error(), "{status}: {}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("consumes"), "{}", String::from_utf8_lossy(&body));
+
+    let (name, value) = auth_header(Role::Admin);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/layout/registries")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"name":"x","git_url":"g","local_path":"/l","consumes":[]}"#))
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert!(status.is_client_error(), "{status}");
+}
+
 #[tokio::test]
 async fn layout_batch_applies_a_patch_registry_op() {
     let fx = build_fixture();
