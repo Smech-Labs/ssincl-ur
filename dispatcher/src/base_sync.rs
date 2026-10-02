@@ -519,6 +519,15 @@ mod tests {
         format!("{prefix}{}", "0".repeat(64 - prefix.len()))
     }
 
+    #[test]
+    fn a_file_in_the_parent_path_fails_the_write_naming_the_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("pkgs");
+        std::fs::write(&blocker, b"not a dir").unwrap();
+        let err = write_atomic_mkdir(&blocker.join("a/pkg-meta"), b"x", "Base").unwrap_err();
+        assert!(matches!(&err, Error::BaseSync { message } if message.starts_with("Base: create ")), "{err}");
+    }
+
     /// A Config carrying only what `sync_all` reads: state_dir + stage_repos.
     fn test_config(state_dir: &std::path::Path, stage_repos: Vec<StageRepoConfig>) -> Config {
         Config {
