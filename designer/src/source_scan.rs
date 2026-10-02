@@ -43,7 +43,7 @@
 
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use autobuilder_malware::{EntryKind, EntryMeta};
 
@@ -118,6 +118,64 @@ pub fn malware_read_cap(label: &str) -> usize {
 
 fn license_read_cap(_: &str) -> usize {
     MAX_SCAN_FILE_BYTES
+}
+
+/// How the scanners obtain a `url =` source.
+#[derive(Debug, Clone, Copy)]
+pub struct SourceFetch<'a> {
+    /// Content-addressed tarball cache consulted before downloading.
+    pub cache_root: Option<&'a Path>,
+    /// Download ceiling; see [`crate::config::Config::source_fetch_max_bytes`].
+    pub max_bytes: u64,
+}
+
+impl Default for SourceFetch<'_> {
+    fn default() -> Self {
+        Self {
+            cache_root: None,
+            max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
+        }
+    }
+}
+
+/// Resolve a `path =` source under `recipe_dir`, refusing an absolute
+/// path or any `..` component so a scan never reads outside the recipe.
+pub fn confined_source_path(recipe_dir: &Path, rel: &str) -> Result<PathBuf, String> {
+    let p = Path::new(rel);
+    if p.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return Err(format!(
+            "source path {rel:?} must be relative and stay inside {}",
+            recipe_dir.display()
+        ));
+    }
+    Ok(recipe_dir.join(p))
+}
+
+/// Download `url` to a fresh file under `work_dir`, verified against
+/// `sha256` and capped at `max_bytes`. The caller deletes the returned
+/// file; on error nothing is left behind.
+pub fn fetch_verified(
+    url: &str,
+    sha256: &str,
+    work_dir: &Path,
+    max_bytes: u64,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(work_dir)
+        .map_err(|e| format!("create work dir {}: {e}", work_dir.display()))?;
+    let tmp = work_dir.join(format!("{}.src", ulid::Ulid::new()));
+    match pkg_fetch::fetch(&pkg_fetch::FetchRequest {
+        url,
+        verification: pkg_fetch::Verification::KnownSha256 { sha256 },
+        destination: &tmp,
+        max_bytes: Some(max_bytes),
+        allowed_hosts: None,
+    }) {
+        Ok(_) => Ok(tmp),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(format!("fetch {url}: {e}"))
+        }
+    }
 }
 
 /// Compression container detected from magic bytes.
@@ -1142,6 +1200,34 @@ mod tests {
     fn the_ceilings_match_the_review_decision() {
         assert_eq!(XZ_DECOMPRESS_CEILING, 34_359_738_368);
         assert_eq!(MAX_ARCHIVE_ENTRIES, 2_000_000);
+    }
+
+    #[test]
+    fn confined_source_path_refuses_absolute_and_parent_components() {
+        let root = Path::new("/r/recipe");
+        for bad in ["/etc", "..", "../x", "a/../../x", "a/.."] {
+            let e = confined_source_path(root, bad).unwrap_err();
+            assert!(e.contains("stay inside"), "{bad}: {e}");
+        }
+        assert_eq!(confined_source_path(root, "payload").unwrap(), root.join("payload"));
+        assert_eq!(confined_source_path(root, "./a/b").unwrap(), root.join("./a/b"));
+    }
+
+    #[test]
+    fn fetch_verified_honours_the_ceiling_and_returns_the_file_under_it() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src.tar");
+        std::fs::write(&src, b"0123456789").unwrap();
+        let url = format!("file://{}", src.display());
+        let sha = format!("{:x}", Sha256::digest(b"0123456789"));
+        let work = tmp.path().join("w");
+        let e = fetch_verified(&url, &sha, &work, 9).unwrap_err();
+        assert!(e.starts_with(&format!("fetch {url}: ")) && e.contains("max_bytes=9"), "{e}");
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+        let got = fetch_verified(&url, &sha, &work, 10).unwrap();
+        assert!(got.starts_with(&work));
+        assert_eq!(std::fs::read(&got).unwrap(), b"0123456789");
     }
 
     #[test]

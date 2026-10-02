@@ -1920,7 +1920,8 @@ impl Runner {
             if sha_set.is_empty() { "<empty>" } else { &sha_set },
         );
         let token = crate::dispatcher::resolve_token(&self.config.dispatcher_token)?;
-        let client = crate::license_scan::LicenseScanClient::new(socket, token);
+        let client = crate::license_scan::LicenseScanClient::new(socket, token)
+            .with_max_fetch_bytes(self.config.source_fetch_max_bytes);
         let outcome = client.scan_recipe_sources(recipe_path, &self.dirs.work)?;
         let (status, review_reason) = crate::license_scan::verdict(&outcome);
         let note = format!(
@@ -2028,7 +2029,10 @@ impl Runner {
             &target.name,
             &version,
             &sha_set,
-            cache_root.as_deref(),
+            crate::source_scan::SourceFetch {
+                cache_root: cache_root.as_deref(),
+                max_bytes: self.config.source_fetch_max_bytes,
+            },
         )?;
         eprintln!(
             "designer run: malware gate: {:?} -> {} scan {} ({} gating of {} recorded across {} files, max {})",
@@ -2310,6 +2314,7 @@ mod tests {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 license_api_socket: None,
                 malware_journal_dir: None,
+                source_fetch_max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -3837,6 +3842,7 @@ recipe_path = "/abs/rust-serde"
                 dispatcher_socket: socket.to_string_lossy().into(),
                 license_api_socket: None,
                 malware_journal_dir: None,
+                source_fetch_max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -4952,6 +4958,7 @@ recipe_path = "/abs/b"
                 dispatcher_socket: socket.to_string_lossy().into(),
                 license_api_socket: None,
                 malware_journal_dir: None,
+                source_fetch_max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -4997,6 +5004,7 @@ recipe_path = "/abs/b"
                 dispatcher_socket: socket.to_string_lossy().into(),
                 license_api_socket: None,
                 malware_journal_dir: None,
+                source_fetch_max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -5160,6 +5168,7 @@ recipe_path = "{}"
                 dispatcher_socket: socket.to_string_lossy().into(),
                 license_api_socket: None,
                 malware_journal_dir: None,
+                source_fetch_max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -5216,6 +5225,7 @@ recipe_path = "{}"
                 dispatcher_socket: socket.to_string_lossy().into(),
                 license_api_socket: None,
                 malware_journal_dir: None,
+                source_fetch_max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -5248,6 +5258,7 @@ recipe_path = "{}"
                 dispatcher_socket: socket.to_string_lossy().into(),
                 license_api_socket: None,
                 malware_journal_dir: None,
+                source_fetch_max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -5369,6 +5380,7 @@ recipe_path = "{}"
                 dispatcher_socket: socket.to_string_lossy().into(),
                 license_api_socket: None,
                 malware_journal_dir: None,
+                source_fetch_max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -5407,6 +5419,7 @@ recipe_path = "{}"
                 dispatcher_socket: socket.to_string_lossy().into(),
                 license_api_socket: None,
                 malware_journal_dir: None,
+                source_fetch_max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),

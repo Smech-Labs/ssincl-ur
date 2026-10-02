@@ -55,6 +55,14 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub malware_journal_dir: Option<String>,
 
+    /// Largest source artifact the license and malware scans download
+    /// before failing the scan closed, so a huge or endless response
+    /// cannot fill the work dir. No host allowlist goes with it: the
+    /// recipe's sha256 pins the bytes, and internal mirrors must stay
+    /// reachable.
+    #[serde(default = "default_source_fetch_max_bytes")]
+    pub source_fetch_max_bytes: u64,
+
     /// Preferred registry for a closure with no explicit `registry`.
     /// A preference, not a definition: a name the topology no longer
     /// lists is skipped, never routed to.
@@ -65,6 +73,13 @@ pub struct Config {
     /// commits it.
     #[serde(default)]
     pub git: GitConfig,
+}
+
+/// Default for [`Config::source_fetch_max_bytes`]: 4 GiB.
+pub const DEFAULT_SOURCE_FETCH_MAX_BYTES: u64 = 4 << 30;
+
+fn default_source_fetch_max_bytes() -> u64 {
+    DEFAULT_SOURCE_FETCH_MAX_BYTES
 }
 
 /// Keys that once defined registries here: still parsed so an old config
@@ -375,6 +390,7 @@ impl Config {
             git: GitConfig::default(),
             license_api_socket: Some(l.client_socket("license-api").display().to_string()),
             malware_journal_dir: None,
+            source_fetch_max_bytes: DEFAULT_SOURCE_FETCH_MAX_BYTES,
             dispatcher_token: TokenSource::File {
                 path: l.key_file("designer.token").display().to_string(),
             },
@@ -489,6 +505,12 @@ dispatcher_socket = "@API_SOCKET@"
 # `dispatcher_token` (the token role must be operator or above).
 license_api_socket = "@LICENSE_API_SOCKET@"
 
+# Largest source tarball the license and malware scans will
+# download; a bigger or endless response fails the scan closed.
+# There is deliberately no host allowlist -- the recipe's sha256
+# pins the bytes. Default 4 GiB.
+# source_fetch_max_bytes = 4294967296
+
 # Maximum number of targets to keep `building` at once.
 # Independent of the dispatcher's worker pool; designer
 # rate-limits itself on top of that so a runaway closure
@@ -565,6 +587,12 @@ mode = "auto"
         if self.explore_budget.default == 0 {
             return Err(Error::ConfigInvalid {
                 field: "explore_budget.default",
+                reason: "must be >= 1".into(),
+            });
+        }
+        if self.source_fetch_max_bytes == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "source_fetch_max_bytes",
                 reason: "must be >= 1".into(),
             });
         }
@@ -662,6 +690,19 @@ mod tests {
         let mut cfg = Config::default_for_init();
         cfg.max_parallel_targets = 0;
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn source_fetch_max_bytes_defaults_to_4_gib_and_rejects_zero() {
+        let mut cfg = Config::default_for_init();
+        assert_eq!(cfg.source_fetch_max_bytes, 4_294_967_296);
+        let set: Config =
+            toml::from_str(&format!("source_fetch_max_bytes = 1024\n{}", Config::init_template()))
+                .unwrap();
+        assert_eq!(set.source_fetch_max_bytes, 1024);
+        cfg.source_fetch_max_bytes = 0;
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("source_fetch_max_bytes"), "{err}");
     }
 
     #[test]

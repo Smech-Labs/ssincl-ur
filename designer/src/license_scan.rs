@@ -319,6 +319,7 @@ pub struct LicenseScanClient {
     socket: PathBuf,
     token: String,
     timeout: Duration,
+    max_fetch_bytes: u64,
 }
 
 impl LicenseScanClient {
@@ -329,7 +330,14 @@ impl LicenseScanClient {
             // Generous: a chunk scan is CPU-bound on the server
             // (askalono over up to 256 files).
             timeout: Duration::from_secs(300),
+            max_fetch_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
         }
+    }
+
+    /// Download ceiling for `url =` sources (config `source_fetch_max_bytes`).
+    pub fn with_max_fetch_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_fetch_bytes = max_bytes;
+        self
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
@@ -449,28 +457,19 @@ impl LicenseScanClient {
                                      unverifiable bytes"
                                 ))
                             })?;
-                        std::fs::create_dir_all(work_dir)?;
-                        let tmp = work_dir.join(format!("{}.src", ulid::Ulid::new()));
-                        let fetch_result = pkg_fetch::fetch(&pkg_fetch::FetchRequest {
+                        let tmp = source_scan::fetch_verified(
                             url,
-                            verification: pkg_fetch::Verification::KnownSha256 { sha256 },
-                            destination: &tmp,
-                            max_bytes: None,
-                            // KnownSha256 pins the bytes, so a redirect
-                            // cannot substitute them. Enforcing a host
-                            // policy here is designer's call to make once
-                            // it threads policy.toml through.
-                            allowed_hosts: None,
-                        });
-                        let walk = fetch_result
-                            .map_err(|e| Error::LicenseScan(format!("fetch {url}: {e}")))
-                            .and_then(|_| {
-                                source_scan::for_each_archive_file(&tmp, work_dir, &mut sink)
-                            });
+                            sha256,
+                            work_dir,
+                            self.max_fetch_bytes,
+                        )
+                        .map_err(Error::LicenseScan)?;
+                        let walk = source_scan::for_each_archive_file(&tmp, work_dir, &mut sink);
                         let _ = std::fs::remove_file(&tmp);
                         walk?;
                     } else if let Some(rel) = src.get("path").and_then(|v| v.as_str()) {
-                        let dir = recipe_dir.join(rel);
+                        let dir = source_scan::confined_source_path(recipe_dir, rel)
+                            .map_err(Error::LicenseScan)?;
                         if dir.is_dir() {
                             source_scan::for_each_dir_file(&dir, &mut sink)?;
                         } else if dir.is_file() {
@@ -854,6 +853,51 @@ mod tests {
         let (result, calls) = scan_paths_after(&tmp.path().join("s.sock"), None, &recipe, &work);
         assert!(result.unwrap_err().to_string().contains("fetch file://"));
         assert_eq!(calls.last().unwrap().0, "/license/v1/scan/abort");
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_path_source_outside_the_recipe_dir_is_refused_and_aborted() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("secret"), b"not yours").unwrap();
+        for (i, rel) in ["../secret", "/etc/passwd", "payload/../../secret"].iter().enumerate() {
+            let recipe = tmp.path().join("recipe");
+            write_recipe(&recipe, &format!("[[source]]\npath = \"{rel}\"\n"));
+            let socket = tmp.path().join(format!("s{i}.sock"));
+            let (result, calls) = scan_paths_after(&socket, None, &recipe, &tmp.path().join("w"));
+            let err = result.unwrap_err();
+            assert!(matches!(err, Error::LicenseScan(_)), "{rel}: {err:?}");
+            assert!(err.to_string().contains("stay inside"), "{rel}: {err}");
+            assert!(calls.iter().all(|(p, _)| p != "/license/v1/scan/chunk"), "{rel}");
+            assert_eq!(calls.last().unwrap().0, "/license/v1/scan/abort");
+        }
+    }
+
+    #[test]
+    fn a_fetch_over_the_configured_ceiling_fails_and_leaves_no_temp_file() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let body = b"0123456789abcdef";
+        let tarball = tmp.path().join("x.tar");
+        std::fs::write(&tarball, body).unwrap();
+        let recipe = tmp.path().join("recipe");
+        write_recipe(
+            &recipe,
+            &format!(
+                "[[source]]\nurl = \"file://{}\"\nsha256 = \"{:x}\"\n",
+                tarball.display(),
+                Sha256::digest(body)
+            ),
+        );
+        let socket = tmp.path().join("s.sock");
+        let rx = super::testutil::stub_license_api_failing(socket.clone(), None);
+        let work = tmp.path().join("w");
+        let err = LicenseScanClient::new(&socket, "tok")
+            .with_max_fetch_bytes(4)
+            .scan_recipe_sources(&recipe, &work)
+            .unwrap_err();
+        assert!(err.to_string().contains("max_bytes=4"), "{err}");
+        assert_eq!(rx.try_iter().last().unwrap().0, "/license/v1/scan/abort");
         assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
     }
 

@@ -2007,7 +2007,7 @@ impl MalwareSweepTally {
         work_dir: &std::path::Path,
         name: &str,
         dry_run: bool,
-        cache_root: Option<&std::path::Path>,
+        fetch: designer::source_scan::SourceFetch<'_>,
     ) {
         let report = designer::malware_scan::backfill_recipe(
             journal_dir,
@@ -2015,7 +2015,7 @@ impl MalwareSweepTally {
             work_dir,
             name,
             dry_run,
-            cache_root,
+            fetch,
         );
         match report.outcome {
             designer::malware_scan::BackfillOutcome::Covered => self.covered += 1,
@@ -2169,6 +2169,15 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         Some(c) => eprintln!("designer malware-gaps: reading sources from cache {}", c.display()),
         None => eprintln!("designer malware-gaps: no source cache found; sources will be fetched"),
     }
+    let fetch = designer::source_scan::SourceFetch {
+        cache_root: cache_root.as_deref(),
+        max_bytes: std::fs::read_to_string(&dirs.config_path)
+            .ok()
+            .and_then(|t| toml::from_str::<designer::config::Config>(&t).ok())
+            .map_or(designer::config::DEFAULT_SOURCE_FETCH_MAX_BYTES, |c| {
+                c.source_fetch_max_bytes
+            }),
+    };
 
     let mut tally = MalwareSweepTally::default();
     for (registry_name, registry_root, names) in &registries {
@@ -2187,7 +2196,7 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
                 &dirs.work,
                 name,
                 !do_scan,
-                cache_root.as_deref(),
+                fetch,
             );
         }
         println!(
@@ -2208,7 +2217,7 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
                 &dirs.work,
                 &subject.name,
                 !do_scan,
-                cache_root.as_deref(),
+                fetch,
             );
         }
         println!(
@@ -2349,7 +2358,10 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        Some(designer::license_scan::LicenseScanClient::new(socket, token))
+        Some(
+            designer::license_scan::LicenseScanClient::new(socket, token)
+                .with_max_fetch_bytes(cfg.source_fetch_max_bytes),
+        )
     } else {
         None
     };
