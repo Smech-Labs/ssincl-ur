@@ -1639,8 +1639,8 @@ fn refuse_on_content_drift(
     let Some(built) = attempt.recipe_digest.as_deref() else {
         return Ok(());
     };
-    let current = recipe_dir_digest(candidate_dir)?;
-    if current == built {
+    let (unchanged, current) = recipe_dir_matches(candidate_dir, built)?;
+    if unchanged {
         return Ok(());
     }
     Err(Error::Refused {
@@ -1746,20 +1746,31 @@ pub(crate) fn sources_with_url(recipe_toml: &Path) -> Result<Vec<(String, Option
     Ok(out)
 }
 
-/// Deterministic sha256 over an entire candidate recipe directory:
-/// every regular file's relative path and bytes, in sorted-walk order.
-/// Covers `recipe.toml`, `patches/`, `upstream-key.asc`, and any
-/// path-source payloads -- the whole authored surface, not just the
-/// upstream source shas. Symlinks are skipped, matching
-/// `copy_recipe_tree`'s promote-time copy (so the digest describes
-/// exactly what would land). Errors if `dir` is not a readable
-/// directory; callers that snapshot opportunistically use `.ok()`.
+/// Deterministic sha256 over an entire candidate recipe directory, as
+/// `v2:<hex>`: every regular file's relative path, exec bit and bytes, in
+/// sorted-walk order, each field length-framed. Symlinks are skipped,
+/// matching `copy_recipe_tree`'s promote-time copy. Errors if `dir` is not
+/// a readable directory.
 ///
-/// This is the content key the promote gate compares against the
-/// digest captured when the winning attempt earned its Pass -- a
-/// post-build in-place edit changes the bytes and thus the digest,
-/// so never-built content cannot promote.
+/// The promote gate compares this against the digest captured when the
+/// winning attempt earned its Pass, so never-built content cannot promote.
 pub fn recipe_dir_digest(dir: &Path) -> Result<String, Error> {
+    Ok(format!("{DIGEST_V2}{}", tree_digest(dir, Framing::V2)?))
+}
+
+const DIGEST_V2: &str = "v2:";
+
+/// Whether `dir` hashes to `stored` under the algorithm `stored` was
+/// written with; an unprefixed digest predates v2 and ignores modes.
+fn recipe_dir_matches(dir: &Path, stored: &str) -> Result<(bool, String), Error> {
+    let current = match stored.strip_prefix(DIGEST_V2) {
+        Some(_) => recipe_dir_digest(dir)?,
+        None => tree_digest(dir, Framing::Legacy)?,
+    };
+    Ok((current == stored, current))
+}
+
+fn tree_digest(dir: &Path, framing: Framing) -> Result<String, Error> {
     use sha2::{Digest, Sha256};
     if !dir.is_dir() {
         return Err(Error::ConfigInvalid {
@@ -1768,14 +1779,28 @@ pub fn recipe_dir_digest(dir: &Path) -> Result<String, Error> {
         });
     }
     let mut hasher = Sha256::new();
-    hash_tree(dir, dir, &mut hasher)?;
+    hash_tree(dir, dir, &mut hasher, framing)?;
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Feed every regular file under `dir` to `hasher` in sorted-walk order:
-/// root-relative path, NUL, bytes, NUL.
-fn hash_tree(root: &Path, dir: &Path, hasher: &mut sha2::Sha256) -> Result<(), Error> {
+#[derive(Clone, Copy)]
+enum Framing {
+    /// path, NUL, bytes, NUL: what attempts stored before `v2:`, and still
+    /// the path-source key license scans are recorded under.
+    Legacy,
+    /// u64-LE-length-prefixed path, an exec-bit byte, length-prefixed bytes.
+    V2,
+}
+
+/// Feed every regular file under `dir` to `hasher` in sorted-walk order.
+fn hash_tree(
+    root: &Path,
+    dir: &Path,
+    hasher: &mut sha2::Sha256,
+    framing: Framing,
+) -> Result<(), Error> {
     use sha2::Digest;
+    use std::os::unix::fs::PermissionsExt;
     let mut entries: Vec<_> = fs::read_dir(dir)
         .map_err(io_err("read_dir", dir))?
         .collect::<Result<Vec<_>, _>>()
@@ -1785,13 +1810,27 @@ fn hash_tree(root: &Path, dir: &Path, hasher: &mut sha2::Sha256) -> Result<(), E
         let path = entry.path();
         let ft = entry.file_type().map_err(io_err("file_type", &path))?;
         if ft.is_dir() {
-            hash_tree(root, &path, hasher)?;
+            hash_tree(root, &path, hasher, framing)?;
         } else if ft.is_file() {
             let rel = path.strip_prefix(root).unwrap_or(&path);
-            hasher.update(rel.to_string_lossy().as_bytes());
-            hasher.update([0u8]);
-            hasher.update(fs::read(&path).map_err(io_err("read", &path))?);
-            hasher.update([0u8]);
+            let rel = rel.to_string_lossy();
+            let bytes = fs::read(&path).map_err(io_err("read", &path))?;
+            match framing {
+                Framing::Legacy => {
+                    hasher.update(rel.as_bytes());
+                    hasher.update([0u8]);
+                    hasher.update(&bytes);
+                    hasher.update([0u8]);
+                }
+                Framing::V2 => {
+                    let mode = entry.metadata().map_err(io_err("stat", &path))?.permissions().mode();
+                    hasher.update((rel.len() as u64).to_le_bytes());
+                    hasher.update(rel.as_bytes());
+                    hasher.update([u8::from(mode & 0o111 != 0)]);
+                    hasher.update((bytes.len() as u64).to_le_bytes());
+                    hasher.update(&bytes);
+                }
+            }
         }
     }
     Ok(())
@@ -1806,7 +1845,7 @@ fn path_payload_digest(payload: &Path) -> Result<String, Error> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     if payload.is_dir() {
-        hash_tree(payload, payload, &mut hasher)?;
+        hash_tree(payload, payload, &mut hasher, Framing::Legacy)?;
     } else if payload.is_file() {
         hasher.update(fs::read(payload).map_err(io_err("read", payload))?);
     } else {
@@ -3752,6 +3791,75 @@ mod tests {
             ProposalState::Pending
         );
         assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Pending);
+    }
+
+    #[test]
+    fn v2_digest_sees_the_exec_bit_and_frames_every_field() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("c");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("configure"), "#!/bin/sh\n").unwrap();
+        let before = recipe_dir_digest(&dir).unwrap();
+        assert!(before.starts_with("v2:") && before.len() == 3 + 64, "{before}");
+        let legacy = tree_digest(&dir, Framing::Legacy).unwrap();
+        fs::set_permissions(dir.join("configure"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(recipe_dir_digest(&dir).unwrap(), before, "chmod +x must change v2");
+        assert_eq!(tree_digest(&dir, Framing::Legacy).unwrap(), legacy, "legacy ignores modes");
+
+        let two = tmp.path().join("two");
+        fs::create_dir_all(&two).unwrap();
+        fs::write(two.join("a"), "x").unwrap();
+        fs::write(two.join("b"), "y").unwrap();
+        let one = tmp.path().join("one");
+        fs::create_dir_all(&one).unwrap();
+        fs::write(one.join("a"), "x\0b\0y").unwrap();
+        assert_eq!(
+            tree_digest(&two, Framing::Legacy).unwrap(),
+            tree_digest(&one, Framing::Legacy).unwrap(),
+            "the collision v2 closes"
+        );
+        assert_ne!(recipe_dir_digest(&two).unwrap(), recipe_dir_digest(&one).unwrap());
+    }
+
+    #[test]
+    fn a_legacy_digest_still_verifies_by_the_legacy_algorithm() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let candidate = write_candidate(tmp.path(), "m4");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, aid, _cid) = seed_journal(&j, "m4", &candidate);
+        let legacy = tree_digest(&candidate, Framing::Legacy).unwrap();
+        j.conn()
+            .execute(
+                "UPDATE attempts SET recipe_digest = ?1 WHERE id = ?2",
+                rusqlite::params![&legacy, &aid],
+            )
+            .unwrap();
+        let a = j.get_attempt(&aid).unwrap().unwrap();
+        // A mode flip is invisible to the legacy form it was stored in.
+        fs::set_permissions(candidate.join("recipe.toml"), fs::Permissions::from_mode(0o755)).unwrap();
+        refuse_on_content_drift(&a, &candidate).unwrap();
+        fs::write(candidate.join("patches/fix-1.patch"), "changed\n").unwrap();
+        let err = refuse_on_content_drift(&a, &candidate).unwrap_err();
+        assert!(err.to_string().contains("edited since it built"), "{err}");
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
+        assert!(matches!(err, Error::Refused { gate: "attempt.recipe_digest", .. }), "{err}");
+    }
+
+    #[test]
+    fn a_v2_digest_refuses_a_chmod_after_the_build() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let candidate = write_candidate(tmp.path(), "m4");
+        let j = Journal::open_in_memory().unwrap();
+        let (_pid, _tid, aid, _cid) = seed_journal(&j, "m4", &candidate);
+        let a = j.get_attempt(&aid).unwrap().unwrap();
+        refuse_on_content_drift(&a, &candidate).unwrap();
+        fs::set_permissions(candidate.join("patches/fix-1.patch"), fs::Permissions::from_mode(0o755)).unwrap();
+        let err = refuse_on_content_drift(&a, &candidate).unwrap_err();
+        assert!(err.to_string().contains("edited since it built"), "{err}");
     }
 
     #[test]
