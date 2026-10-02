@@ -138,17 +138,29 @@ impl Default for SourceFetch<'_> {
     }
 }
 
-/// Resolve a `path =` source under `recipe_dir`, refusing an absolute
-/// path or any `..` component so a scan never reads outside the recipe.
+/// Resolve a `path =` source to its real path, refusing anything (an absolute
+/// path, a `..` component, a symlink) that lands outside the recipe dir.
 pub fn confined_source_path(recipe_dir: &Path, rel: &str) -> Result<PathBuf, String> {
+    let outside = || {
+        format!("source path {rel:?} must be relative and stay inside {}", recipe_dir.display())
+    };
     let p = Path::new(rel);
     if p.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
-        return Err(format!(
-            "source path {rel:?} must be relative and stay inside {}",
-            recipe_dir.display()
-        ));
+        return Err(outside());
     }
-    Ok(recipe_dir.join(p))
+    let root = recipe_dir
+        .canonicalize()
+        .map_err(|e| format!("recipe dir {}: {e}", recipe_dir.display()))?;
+    let real = recipe_dir.join(p).canonicalize().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            format!("source path {rel:?} does not exist under {}", recipe_dir.display())
+        }
+        _ => format!("source path {rel:?} under {}: {e}", recipe_dir.display()),
+    })?;
+    if !real.starts_with(&root) {
+        return Err(outside());
+    }
+    Ok(real)
 }
 
 /// Download `url` to a fresh file under `work_dir`, verified against
@@ -1232,13 +1244,34 @@ mod tests {
 
     #[test]
     fn confined_source_path_refuses_absolute_and_parent_components() {
-        let root = Path::new("/r/recipe");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("payload"), b"x").unwrap();
         for bad in ["/etc", "..", "../x", "a/../../x", "a/.."] {
-            let e = confined_source_path(root, bad).unwrap_err();
+            let e = confined_source_path(&root, bad).unwrap_err();
             assert!(e.contains("stay inside"), "{bad}: {e}");
         }
-        assert_eq!(confined_source_path(root, "payload").unwrap(), root.join("payload"));
-        assert_eq!(confined_source_path(root, "./a/b").unwrap(), root.join("./a/b"));
+        assert_eq!(confined_source_path(&root, "payload").unwrap(), root.join("payload"));
+        assert_eq!(confined_source_path(&root, "./a/b").unwrap(), root.join("a/b"));
+        assert!(confined_source_path(&root, "missing").is_err());
+    }
+
+    #[test]
+    fn confined_source_path_refuses_a_symlink_that_leaves_the_recipe_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("recipe");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(recipe.join("inner")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, recipe.join("escape")).unwrap();
+        std::os::unix::fs::symlink("inner", recipe.join("alias")).unwrap();
+        let e = confined_source_path(&recipe, "escape").unwrap_err();
+        assert!(e.contains("stay inside"), "{e}");
+        assert_eq!(
+            confined_source_path(&recipe, "alias").unwrap(),
+            recipe.canonicalize().unwrap().join("inner"),
+        );
     }
 
     #[test]
