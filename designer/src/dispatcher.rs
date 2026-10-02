@@ -133,6 +133,28 @@ pub struct DispatcherClient {
     /// Per-request read timeout. Applies to the socket; not a total
     /// wall-clock budget for the operation. `None` disables.
     pub request_timeout: Option<Duration>,
+    /// How long a running job's polls may fail transiently (see
+    /// [`is_transient`]) before the wait gives up: comfortably above a
+    /// dispatcher stop + restart.
+    pub transient_grace: Duration,
+}
+
+/// Default [`DispatcherClient::transient_grace`].
+pub const TRANSIENT_POLL_GRACE: Duration = Duration::from_secs(60);
+
+/// A failure a running job's poll should ride out: the socket is gone or
+/// reset (a dispatcher restart) or the dispatcher answered 5xx.
+pub fn is_transient(e: &Error) -> bool {
+    match e {
+        Error::Io(_) | Error::DispatcherProtocol(_) => true,
+        Error::DispatcherHttp { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
+/// The dispatcher answered 404 for the job: it no longer knows it.
+pub fn is_unknown_job(e: &Error) -> bool {
+    matches!(e, Error::DispatcherHttp { status: 404, .. })
 }
 
 impl DispatcherClient {
@@ -145,6 +167,7 @@ impl DispatcherClient {
             token: token.into(),
             source: None,
             request_timeout: Some(Duration::from_secs(30)),
+            transient_grace: TRANSIENT_POLL_GRACE,
         }
     }
 
@@ -316,6 +339,9 @@ impl DispatcherClient {
     /// previous shape and it surfaced as false "waited too long"
     /// blocks on legitimately slow recipes (gcc serial build).
     /// Tests pass `Some(short)` to keep iteration fast.
+    ///
+    /// A transient poll failure is retried until it has persisted for
+    /// `transient_grace`; any other error returns at once.
     pub fn wait_for_job_done(
         &self,
         job_id: &JobId,
@@ -323,8 +349,23 @@ impl DispatcherClient {
         total_budget: Option<Duration>,
     ) -> Result<Job, Error> {
         let started = Instant::now();
+        let mut failing_since: Option<Instant> = None;
         loop {
-            let job = self.get_job(job_id)?;
+            let job = match self.get_job(job_id) {
+                Ok(job) => {
+                    failing_since = None;
+                    job
+                }
+                Err(e) if is_transient(&e) => {
+                    let since = *failing_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= self.transient_grace {
+                        return Err(e);
+                    }
+                    thread::sleep(interval);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if is_terminal(job.state) {
                 return Ok(job);
             }
@@ -738,6 +779,51 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, Error::DispatcherWaitTimeout { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn wait_for_job_done_rides_out_transient_failures() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let succeeded: &'static str = Box::leak(sample_job("succeeded").into_boxed_str());
+        let _ = stub(
+            socket.clone(),
+            vec![err_response(503, "restarting"), err_response(502, "bad gateway"), ok_with(succeeded)],
+        );
+        let client = DispatcherClient::new(&socket, "tok");
+        let job = client
+            .wait_for_job_done(&JobId::from("X"), Duration::from_millis(5), None)
+            .unwrap();
+        assert_eq!(job.state, JobState::Succeeded);
+    }
+
+    #[test]
+    fn wait_for_job_done_gives_up_after_the_transient_grace() {
+        let tmp = tempdir().unwrap();
+        let mut client = DispatcherClient::new(tmp.path().join("absent.sock"), "tok");
+        client.transient_grace = Duration::from_millis(40);
+        let started = Instant::now();
+        let err = client
+            .wait_for_job_done(&JobId::from("X"), Duration::from_millis(5), None)
+            .unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+        assert!(started.elapsed() >= Duration::from_millis(40));
+    }
+
+    #[test]
+    fn wait_for_job_done_returns_a_404_and_a_4xx_at_once() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![err_response(404, "no such job"), err_response(401, "no")]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let err = client
+            .wait_for_job_done(&JobId::from("X"), Duration::from_millis(5), None)
+            .unwrap_err();
+        assert!(is_unknown_job(&err) && !is_transient(&err), "got {err:?}");
+        let err = client
+            .wait_for_job_done(&JobId::from("X"), Duration::from_millis(5), None)
+            .unwrap_err();
+        assert!(!is_unknown_job(&err) && !is_transient(&err), "got {err:?}");
     }
 
     #[test]

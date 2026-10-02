@@ -87,6 +87,8 @@ fn abi_cause(diff: &autobuilder_rebuild::AbiDiff, provider: &str) -> String {
     format!("{} from {provider}", parts.join(", "))
 }
 
+const ORPHAN_NO_RUN_ID: &str = "orphaned: designer restarted before the dispatcher run-id was persisted";
+
 /// One scratch build the runner has submitted but not yet
 /// finalized. The concurrent scheduler keeps up to
 /// `max_parallel_targets` of these in flight at once; the serial
@@ -97,6 +99,8 @@ struct InFlight {
     budget_class: String,
     recipe_path: PathBuf,
     job_id: JobId,
+    /// Start of the current run of transient poll failures.
+    failing_since: Option<std::time::Instant>,
 }
 
 /// Result of starting a target. Either a live build to wait on,
@@ -304,9 +308,9 @@ impl Runner {
     }
 
     /// Loop until every active closure runs dry. Stops on any error
-    /// from a journal write; transient dispatcher errors are mapped
-    /// to a `novel_failure` block on the target and the loop
-    /// continues.
+    /// from a journal write; a dispatcher error on one build becomes a
+    /// `novel_failure` block on its target (after the transient grace,
+    /// for a poll) and the loop continues.
     ///
     /// Keeps up to `config.max_parallel_targets` scratch builds in
     /// flight at once. Each fill pulls fresh `pending` targets and
@@ -363,10 +367,9 @@ impl Runner {
             }
             // Wait phase: sweep every in-flight build, finalize each
             // one that's terminal, and loop back to refill once at
-            // least one slot frees up. A get_job error is treated
-            // like a dispatcher failure on that single target -- it
-            // becomes a block and frees the slot -- never crashing
-            // the whole loop.
+            // least one slot frees up. A get_job error that outlasts the
+            // transient grace (or a 404) settles that single target and
+            // frees the slot, never crashing the whole loop.
             loop {
                 if (self.params.exit_check)() {
                     return Ok(summary);
@@ -374,7 +377,7 @@ impl Runner {
                 let mut freed = false;
                 let mut i = 0;
                 while i < inflight.len() {
-                    let step = match self.poll_inflight(&inflight[i]) {
+                    let step = match self.poll_inflight(&mut inflight[i]) {
                         Ok(None) => {
                             i += 1;
                             continue;
@@ -385,7 +388,7 @@ impl Runner {
                         }
                         Err(e) => {
                             let f = inflight.swap_remove(i);
-                            self.record_dispatch_error(&f.target, &f.attempt_id, e)?
+                            self.settle_poll_error(&f, e)?
                         }
                     };
                     self.tally(&mut summary, &step);
@@ -459,7 +462,7 @@ impl Runner {
                         }
                     }
                     _ => {
-                        self.reset_orphan_attempt(&target, &attempt)?;
+                        self.reset_orphan_attempt(&target, &attempt.id, ORPHAN_NO_RUN_ID)?;
                         recovered.reset += 1;
                     }
                 }
@@ -480,7 +483,7 @@ impl Runner {
                     self.finalize_attempt(f, outcome)?;
                 }
                 Err(e) => {
-                    self.record_dispatch_error(&f.target, &f.attempt_id, e)?;
+                    self.settle_poll_error(&f, e)?;
                 }
             }
         }
@@ -521,7 +524,11 @@ impl Runner {
                 "designer reconcile: run {run_id} for target {} reports no job; resetting to pending",
                 target.name
             );
-            self.reset_orphan_attempt(target, attempt)?;
+            self.reset_orphan_attempt(
+                target,
+                &attempt.id,
+                &format!("orphaned: the dispatcher reports no job for run {run_id}"),
+            )?;
             return Ok(None);
         };
         eprintln!(
@@ -538,29 +545,43 @@ impl Runner {
                 .unwrap_or_else(|| "default".to_string()),
             recipe_path: PathBuf::from(&attempt.recipe_path),
             job_id: job.id,
+            failing_since: None,
         }))
     }
 
     fn reset_orphan_attempt(
         &self,
         target: &Target,
-        attempt: &crate::rows::Attempt,
+        attempt_id: &AttemptId,
+        reason: &str,
     ) -> Result<(), Error> {
         eprintln!(
-            "designer reconcile: target {} has an in-flight attempt with no run-id; cannot reconnect -- resetting to pending",
+            "designer: target {}: {reason}; cannot reconnect -- resetting to pending",
             target.name
         );
-        self.journal.attempt_finish(
-            &attempt.id,
-            AttemptVerdict::Error,
-            Some(
-                "orphaned: designer restarted before the dispatcher run-id was persisted; cannot reconnect to the build",
-            ),
-            None,
-        )?;
+        self.journal
+            .attempt_finish(attempt_id, AttemptVerdict::Error, Some(reason), None)?;
+        if self.decided_while_building(target)? {
+            return Ok(());
+        }
         self.journal
             .advance_target_state(&target.id, TargetState::Pending)?;
         Ok(())
+    }
+
+    /// A poll that gave up on an in-flight build: a job the dispatcher no
+    /// longer knows is an orphan and goes back to pending; anything else
+    /// is a dispatcher error on the target.
+    fn settle_poll_error(&self, f: &InFlight, e: Error) -> Result<Step, Error> {
+        if crate::dispatcher::is_unknown_job(&e) {
+            self.reset_orphan_attempt(
+                &f.target,
+                &f.attempt_id,
+                &format!("orphaned: the dispatcher no longer knows job {}", f.job_id.as_str()),
+            )?;
+            return Ok(Step::Idle);
+        }
+        self.record_dispatch_error(&f.target, &f.attempt_id, e)
     }
 
     /// Once-per-tick block housekeeping, cheap no-ops when clear. Heals
@@ -684,7 +705,7 @@ impl Runner {
             BeginOutcome::Done(step) => Ok(step),
             BeginOutcome::InFlight(f) => match self.wait_inflight(&f) {
                 Ok(outcome) => self.finalize_attempt(*f, outcome),
-                Err(e) => self.record_dispatch_error(&f.target, &f.attempt_id, e),
+                Err(e) => self.settle_poll_error(&f, e),
             },
         }
     }
@@ -798,6 +819,7 @@ impl Runner {
                     budget_class,
                     recipe_path,
                     job_id,
+                    failing_since: None,
                 })))
             }
             Err(e) => Ok(BeginOutcome::Done(
@@ -1202,9 +1224,24 @@ impl Runner {
     }
 
     /// Non-blocking check on an in-flight build. `None` while still
-    /// running; `Some(outcome)` once terminal.
-    fn poll_inflight(&self, f: &InFlight) -> Result<Option<DispatchOutcome>, Error> {
-        let job = self.dispatcher.get_job(&f.job_id)?;
+    /// running, or while its polls have failed transiently for less than
+    /// the dispatcher client's `transient_grace`; `Some(outcome)` once
+    /// terminal.
+    fn poll_inflight(&self, f: &mut InFlight) -> Result<Option<DispatchOutcome>, Error> {
+        let job = match self.dispatcher.get_job(&f.job_id) {
+            Ok(job) => {
+                f.failing_since = None;
+                job
+            }
+            Err(e) if crate::dispatcher::is_transient(&e) => {
+                let since = *f.failing_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= self.dispatcher.transient_grace {
+                    return Err(e);
+                }
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
         if is_terminal(job.state) {
             Ok(Some(Self::outcome_from_job(job)))
         } else {
@@ -4056,6 +4093,7 @@ recipe_path = "/abs/rust-serde"
             budget_class: "default".into(),
             recipe_path: PathBuf::from(recipe_path),
             job_id: autobuilder_api::JobId::from(run_id),
+            failing_since: None,
         };
         let outcome = DispatchOutcome {
             verdict: AttemptVerdict::Pass,
@@ -4581,6 +4619,173 @@ recipe_path = "/abs/rust-serde"
 
         let step = runner.run_once().unwrap();
         assert!(matches!(step, Step::Proposed { .. }), "got {step:?}");
+    }
+
+    fn status_with(status: u16) -> &'static [u8] {
+        let body = r#"{"code":"x","message":"dispatcher said no"}"#;
+        let s = format!(
+            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        Box::leak(s.into_bytes().into_boxed_slice())
+    }
+
+    fn m4_any_state(runner: &Runner) -> Target {
+        let id: TargetId = runner
+            .journal
+            .conn()
+            .query_row("SELECT id FROM targets WHERE name = 'm4'", [], |r| r.get(0))
+            .unwrap();
+        runner.journal.get_target(&id).unwrap().unwrap()
+    }
+
+    fn open_blocks_for(runner: &Runner, target: &TargetId) -> Vec<crate::rows::Block> {
+        runner
+            .journal
+            .list_blocks_by_state(crate::model::BlockState::Open)
+            .unwrap()
+            .into_iter()
+            .filter(|b| b.target_id.as_ref() == Some(target))
+            .collect()
+    }
+
+    #[test]
+    fn transient_poll_failures_keep_the_build_in_flight() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                status_with(503),
+                status_with(500),
+                status_with(502),
+                ok_with(&sample_job_single("running")),
+                status_with(503),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let summary = runner.run_until_idle().unwrap();
+        assert_eq!(summary.proposed, 1);
+        assert_eq!(summary.failed, 0);
+        let target = m4_any_state(&runner);
+        assert_eq!(target.state, TargetState::Proposed);
+        let attempts = runner.journal.list_attempts_for_target(&target.id).unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].verdict, Some(AttemptVerdict::Pass));
+        assert!(open_blocks_for(&runner, &target.id).is_empty());
+    }
+
+    #[test]
+    fn transient_wait_failures_keep_the_serial_build_alive() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                status_with(503),
+                status_with(503),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        assert!(matches!(runner.run_once().unwrap(), Step::Proposed { .. }));
+    }
+
+    #[test]
+    fn poll_failures_past_the_grace_record_one_dispatch_error() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // After the scripted replies the socket refuses every connect.
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                status_with(503),
+            ],
+        );
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.dispatcher.transient_grace = Duration::from_millis(60);
+        let started = std::time::Instant::now();
+        let summary = runner.run_until_idle().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(60));
+        assert_eq!(summary.failed, 1);
+        let target = m4_any_state(&runner);
+        assert_eq!(target.state, TargetState::Blocked);
+        let attempts = runner.journal.list_attempts_for_target(&target.id).unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].verdict, Some(AttemptVerdict::Error));
+        let blocks = open_blocks_for(&runner, &target.id);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].kind, BlockKind::NovelFailure);
+    }
+
+    #[test]
+    fn a_poll_404_resets_the_attempt_as_an_orphan_and_redispatches() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                status_with(404),
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let summary = runner.run_until_idle().unwrap();
+        assert_eq!(summary.proposed, 1);
+        assert_eq!(summary.failed, 0);
+        let target = m4_any_state(&runner);
+        assert_eq!(target.state, TargetState::Proposed);
+        let attempts = runner.journal.list_attempts_for_target(&target.id).unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0].verdict, Some(AttemptVerdict::Error));
+        assert!(
+            attempts[0].error_excerpt.as_deref().unwrap_or("").contains("orphaned"),
+            "{:?}",
+            attempts[0].error_excerpt
+        );
+        assert!(open_blocks_for(&runner, &target.id).is_empty());
+    }
+
+    #[test]
+    fn a_wait_404_resets_the_serial_attempt_to_pending() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                status_with(404),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        assert_eq!(runner.run_once().unwrap(), Step::Idle);
+        let target = m4_any_state(&runner);
+        assert_eq!(target.state, TargetState::Pending);
+        let attempts = runner.journal.list_attempts_for_target(&target.id).unwrap();
+        assert_eq!(attempts[0].verdict, Some(AttemptVerdict::Error));
+        assert!(open_blocks_for(&runner, &target.id).is_empty());
     }
 
     #[test]
