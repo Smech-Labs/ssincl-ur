@@ -1327,6 +1327,17 @@ std = ["serde"]
     }
 
     #[test]
+    fn portable_atomic_fallback_is_not_selected_on_x86_64() {
+        let m = parse_manifest(
+            "[package]\nname = \"x\"\nversion = \"1.0.0\"\n\n[target.'cfg(not(target_has_atomic = \"ptr\"))'.dependencies]\nportable-atomic = \"1\"\n\n[target.'cfg(panic = \"unwind\")'.dependencies]\nunwind-only = \"1\"\n",
+        )
+        .unwrap()
+        .resolve_target("x86_64");
+        let keys: Vec<&str> = m.deps.iter().map(|d| d.key.as_str()).collect();
+        assert_eq!(keys, vec!["unwind-only"]);
+    }
+
+    #[test]
     fn target_deps_resolve_for_the_build_arch() {
         // errno-shaped: libc gated on cfg(unix), windows-sys on cfg(windows).
         let m = parse_manifest(

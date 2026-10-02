@@ -10,41 +10,89 @@
 //! matching cargo. Unknown keys and idents are false; the grammar is
 //! `all`/`any`/`not` over bare idents and `key = "value"` predicates.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
-/// Built-in cfg facts for a build target.
+/// `rustc 1.98.1 --print cfg --target x86_64-unknown-linux-gnu -C opt-level=2`;
+/// the opt-level is [`crate::plan::OPT_LEVEL`], so `debug_assertions` is off.
+const X86_64_LINUX_GNU: &[&str] = &[
+    "panic=\"unwind\"",
+    "target_abi=\"\"",
+    "target_arch=\"x86_64\"",
+    "target_endian=\"little\"",
+    "target_env=\"gnu\"",
+    "target_family=\"unix\"",
+    "target_feature=\"fxsr\"",
+    "target_feature=\"sse\"",
+    "target_feature=\"sse2\"",
+    "target_has_atomic=\"16\"",
+    "target_has_atomic=\"32\"",
+    "target_has_atomic=\"64\"",
+    "target_has_atomic=\"8\"",
+    "target_has_atomic=\"ptr\"",
+    "target_has_atomic_primitive_alignment=\"16\"",
+    "target_has_atomic_primitive_alignment=\"32\"",
+    "target_has_atomic_primitive_alignment=\"64\"",
+    "target_has_atomic_primitive_alignment=\"8\"",
+    "target_has_atomic_primitive_alignment=\"ptr\"",
+    "target_os=\"linux\"",
+    "target_pointer_width=\"64\"",
+    "target_vendor=\"unknown\"",
+    "unix",
+];
+
+/// Built-in cfg facts for a build target. A key may hold several values
+/// (`target_feature`, `target_has_atomic`).
 #[derive(Debug, Clone)]
 pub struct TargetFacts {
     triple: String,
-    keys: BTreeMap<&'static str, String>,
-    flags: BTreeMap<&'static str, bool>,
+    keys: BTreeSet<(String, String)>,
+    flags: BTreeSet<String>,
 }
 
 impl TargetFacts {
     fn ident(&self, name: &str) -> bool {
-        self.flags.get(name).copied().unwrap_or(false)
+        self.flags.contains(name)
     }
     fn key(&self, key: &str, val: &str) -> bool {
-        self.keys.get(key).map(|v| v == val).unwrap_or(false)
+        self.keys.contains(&(key.to_string(), val.to_string()))
+    }
+    fn from_print_cfg(triple: String, lines: &[&str]) -> TargetFacts {
+        let mut keys = BTreeSet::new();
+        let mut flags = BTreeSet::new();
+        for line in lines {
+            match line.split_once('=') {
+                Some((k, v)) => {
+                    keys.insert((k.to_string(), v.trim_matches('"').to_string()));
+                }
+                None => {
+                    flags.insert(line.to_string());
+                }
+            }
+        }
+        TargetFacts { triple, keys, flags }
     }
 }
 
-/// Built-in cfg facts for an Ur Project arch. x86_64 today; every Ur Project target is
-/// 64-bit little-endian linux-gnu, so other arches take the same shape with
-/// their arch string (aarch64 is deferred but slots in here).
+/// Built-in cfg facts for an Ur Project arch: x86_64 from the captured
+/// `rustc --print cfg` table; any other arch gets the 64-bit little-endian
+/// linux-gnu base shape under its own arch string (aarch64 is deferred).
 pub fn facts_for(arch: &str) -> TargetFacts {
-    let mut keys: BTreeMap<&'static str, String> = BTreeMap::new();
-    keys.insert("target_arch", arch.to_string());
-    keys.insert("target_os", "linux".to_string());
-    keys.insert("target_family", "unix".to_string());
-    keys.insert("target_env", "gnu".to_string());
-    keys.insert("target_vendor", "unknown".to_string());
-    keys.insert("target_pointer_width", "64".to_string());
-    keys.insert("target_endian", "little".to_string());
-    let mut flags: BTreeMap<&'static str, bool> = BTreeMap::new();
-    flags.insert("unix", true);
-    flags.insert("windows", false);
-    TargetFacts { triple: format!("{arch}-unknown-linux-gnu"), keys, flags }
+    let triple = format!("{arch}-unknown-linux-gnu");
+    if arch == "x86_64" {
+        return TargetFacts::from_print_cfg(triple, X86_64_LINUX_GNU);
+    }
+    let arch_line = format!("target_arch=\"{arch}\"");
+    let lines = [
+        arch_line.as_str(),
+        "target_os=\"linux\"",
+        "target_family=\"unix\"",
+        "target_env=\"gnu\"",
+        "target_vendor=\"unknown\"",
+        "target_pointer_width=\"64\"",
+        "target_endian=\"little\"",
+        "unix",
+    ];
+    TargetFacts::from_print_cfg(triple, &lines)
 }
 
 /// Does a `[target.<spec>]` table apply to this target? A `cfg(...)` spec is
@@ -314,6 +362,55 @@ mod tests {
         ] {
             assert!(!spec_matches(spec, &x86()), "{spec}");
         }
+    }
+
+    #[test]
+    fn multi_valued_builtin_facts() {
+        for spec in [
+            r#"cfg(target_has_atomic = "ptr")"#,
+            r#"cfg(target_has_atomic = "64")"#,
+            r#"cfg(target_has_atomic = "8")"#,
+            r#"cfg(target_feature = "sse2")"#,
+            r#"cfg(target_feature = "fxsr")"#,
+            r#"cfg(panic = "unwind")"#,
+            r#"cfg(target_abi = "")"#,
+        ] {
+            assert!(spec_matches(spec, &x86()), "{spec}");
+        }
+        for spec in [
+            r#"cfg(not(target_has_atomic = "ptr"))"#,
+            r#"cfg(target_has_atomic = "128")"#,
+            r#"cfg(target_feature = "avx2")"#,
+            r#"cfg(panic = "abort")"#,
+            "cfg(debug_assertions)",
+            "cfg(target_thread_local)",
+            "cfg(windows)",
+        ] {
+            assert!(!spec_matches(spec, &x86()), "{spec}");
+        }
+    }
+
+    #[test]
+    fn other_arches_keep_the_base_shape() {
+        let a = facts_for("aarch64");
+        assert!(spec_matches(r#"cfg(all(unix, target_arch = "aarch64", target_os = "linux"))"#, &a));
+        assert!(spec_matches("aarch64-unknown-linux-gnu", &a));
+        assert!(!spec_matches(r#"cfg(target_feature = "sse2")"#, &a));
+    }
+
+    #[test]
+    fn x86_64_table_matches_the_live_rustc() {
+        let out = std::process::Command::new("rustc")
+            .args(["--print", "cfg", "--target", "x86_64-unknown-linux-gnu", "-C"])
+            .arg(format!("opt-level={}", crate::plan::OPT_LEVEL))
+            .output();
+        let Some(out) = out.ok().filter(|o| o.status.success()) else {
+            eprintln!("rustc unavailable; table drift not checked");
+            return;
+        };
+        let live: BTreeSet<String> = String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect();
+        let table: BTreeSet<String> = X86_64_LINUX_GNU.iter().map(|s| s.to_string()).collect();
+        assert_eq!(table, live, "rustc --print cfg drifted from X86_64_LINUX_GNU");
     }
 
     #[test]
