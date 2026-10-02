@@ -4,8 +4,8 @@
 //! journal, so the UID running an MCP session needs no access to
 //! `/var/lib/dispatcher` and every decision it makes is attributed to
 //! the verified token sub. The shared plumbing is in
-//! [`mcp_api_client`]; the tool -> endpoint table is in
-//! [`designer::mcp_client`].
+//! [`mcp_api_client`]; the tool -> endpoint table is
+//! `designer::mcp::tools` (`designer::mcp_client::route` reads it).
 
 use std::process::ExitCode;
 
