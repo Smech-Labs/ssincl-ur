@@ -127,10 +127,18 @@ pub fn assemble_deferred_dir_chmod(
     }
     fs::create_dir_all(req.sysroot)?;
 
-    // Leaf files are disjoint but parent dirs are shared; pkg-payload tolerates the EEXIST race.
+    let resolved = req
+        .install
+        .iter()
+        .map(|spec| resolve_one(spec, req.stage_repos, req.pins, req.soft_pins))
+        .collect::<Result<Vec<_>, _>>()?;
+    refuse_path_conflicts(&resolved)?;
+
+    // Leaf files are disjoint (checked above) but parent dirs are shared;
+    // pkg-payload tolerates the EEXIST race.
     let workers = worker_count();
     let next_idx = AtomicUsize::new(0);
-    let results: Mutex<Vec<Extracted>> = Mutex::new(Vec::with_capacity(req.install.len()));
+    let results: Mutex<Vec<Extracted>> = Mutex::new(Vec::with_capacity(resolved.len()));
     let first_err: Mutex<Option<Error>> = Mutex::new(None);
 
     thread::scope(|scope| {
@@ -140,11 +148,10 @@ pub fn assemble_deferred_dir_chmod(
                     return;
                 }
                 let i = next_idx.fetch_add(1, Ordering::Relaxed);
-                if i >= req.install.len() {
+                if i >= resolved.len() {
                     return;
                 }
-                let spec = &req.install[i];
-                match extract_one(spec, req.stage_repos, req.sysroot, req.pins, req.soft_pins) {
+                match extract_one(&resolved[i], req.sysroot) {
                     Ok(r) => results.lock().unwrap().push(r),
                     Err(e) => {
                         let mut slot = first_err.lock().unwrap();
@@ -188,13 +195,66 @@ fn installed_order(p: &InstalledPackage) -> (&str, &str, &str, u32, &str) {
     )
 }
 
-fn extract_one(
+/// One install spec resolved to its manifest, before anything is written.
+struct Resolved<'a> {
+    repo: &'a Path,
+    manifest_path: PathBuf,
+    manifest: Manifest,
+    manifest_sha256: String,
+}
+
+impl Resolved<'_> {
+    fn id(&self) -> String {
+        let p = &self.manifest.package;
+        format!("{}/{} {}-{}", p.name, p.subpkg, p.version, p.release)
+    }
+}
+
+/// What a path holds, for comparing two packages' claims on it.
+#[derive(PartialEq, Eq)]
+enum Claim<'m> {
+    File { sha256: &'m str, mode: u32 },
+    Link(&'m str),
+    Dir,
+}
+
+/// Two packages may share a path only with identical content (then order
+/// cannot matter) or as directories (their mode is settled by the
+/// canonical-order chmod pass).
+fn refuse_path_conflicts(resolved: &[Resolved<'_>]) -> Result<(), Error> {
+    use pkg_format::FileEntry;
+    let mut seen: std::collections::HashMap<&str, (Claim<'_>, usize)> = std::collections::HashMap::new();
+    for (i, r) in resolved.iter().enumerate() {
+        for f in &r.manifest.files {
+            let claim = match f {
+                FileEntry::Regular(x) => Claim::File { sha256: &x.sha256, mode: x.mode },
+                FileEntry::Symlink(x) => Claim::Link(&x.target),
+                FileEntry::Directory(_) => Claim::Dir,
+            };
+            match seen.get(f.path()) {
+                None => {
+                    seen.insert(f.path(), (claim, i));
+                }
+                Some((prior, _)) if *prior == claim => {}
+                Some((_, j)) => {
+                    return Err(Error::PathConflict {
+                        path: f.path().to_string(),
+                        first: resolved[*j].id(),
+                        second: r.id(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve_one<'a>(
     spec: &str,
-    stage_repos: &[&Path],
-    sysroot: &Path,
+    stage_repos: &'a [&'a Path],
     pins: &std::collections::BTreeMap<String, (String, u32)>,
     soft: bool,
-) -> Result<Extracted, Error> {
+) -> Result<Resolved<'a>, Error> {
     let (name, subpkg) = match spec.split_once('/') {
         Some((n, s)) => (n.to_string(), s.to_string()),
         None => (spec.to_string(), "bin".to_string()),
@@ -215,6 +275,17 @@ fn extract_one(
             found: format!("{}/{}", manifest.package.name, manifest.package.subpkg),
         });
     }
+    Ok(Resolved {
+        repo: resolved_repo,
+        manifest_path,
+        manifest,
+        manifest_sha256,
+    })
+}
+
+fn extract_one(r: &Resolved<'_>, sysroot: &Path) -> Result<Extracted, Error> {
+    let Resolved { repo: resolved_repo, manifest_path, manifest, manifest_sha256 } = r;
+    let resolved_repo = *resolved_repo;
     let payload = repo_layout::data_path(resolved_repo, &manifest.payload.sha256)
         .map_err(|e| {
             Error::Io(std::io::Error::new(
@@ -222,7 +293,7 @@ fn extract_one(
                 format!("manifest at {}: {e}", manifest_path.display()),
             ))
         })?;
-    let pending = extract(&manifest, &payload, sysroot)?;
+    let pending = extract(manifest, &payload, sysroot)?;
     let pkg = InstalledPackage {
         name: manifest.package.name.clone(),
         subpkg: manifest.package.subpkg.clone(),
@@ -231,7 +302,7 @@ fn extract_one(
         arch: manifest.package.arch.clone(),
         file_count: manifest.files.len(),
         payload_sha256: manifest.payload.sha256.clone(),
-        manifest_sha256,
+        manifest_sha256: manifest_sha256.clone(),
         origin: resolved_repo.to_path_buf(),
     };
     Ok((pkg, manifest.payload.size, pending))
@@ -514,6 +585,89 @@ fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolved_with(name: &str, files: Vec<pkg_format::FileEntry>) -> Resolved<'static> {
+        use pkg_format::*;
+        Resolved {
+            repo: Path::new("/r"),
+            manifest_path: PathBuf::from("/r/m"),
+            manifest: Manifest {
+                meta: Default::default(),
+                package: PackageHeader {
+                    name: name.into(),
+                    subpkg: "bin".into(),
+                    version: "1".into(),
+                    release: 1,
+                    arch: "x86_64".into(),
+                },
+                payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "0".repeat(64), size: 0 },
+                deps: Deps::default(),
+                multi_installable: MultiInstallable::default(),
+                drops: Drops::default(),
+                license: License { spdx: "MIT".into(), files: vec![] },
+                files,
+                signature: Signature {
+                    algorithm: "ed25519".into(),
+                    public_key: "0".repeat(64),
+                    value: "0".repeat(128),
+                },
+            },
+            manifest_sha256: String::new(),
+        }
+    }
+
+    fn file(path: &str, sha: &str) -> pkg_format::FileEntry {
+        pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+            path: path.into(),
+            mode: 0o755,
+            sha256: sha.into(),
+            ..Default::default()
+        })
+    }
+
+    fn dir(path: &str, mode: u32) -> pkg_format::FileEntry {
+        pkg_format::FileEntry::Directory(pkg_format::DirectoryEntry { path: path.into(), mode, uid: 0, gid: 0 })
+    }
+
+    #[test]
+    fn a_path_shipped_twice_with_different_bytes_is_refused() {
+        let set = [
+            resolved_with("tar", vec![dir("/usr", 0o755), file("/usr/libexec/rmt", "aa")]),
+            resolved_with("cpio", vec![dir("/usr", 0o755), file("/usr/libexec/rmt", "bb")]),
+        ];
+        match refuse_path_conflicts(&set) {
+            Err(Error::PathConflict { path, first, second }) => {
+                assert_eq!(path, "/usr/libexec/rmt");
+                assert!(first.starts_with("tar/bin") && second.starts_with("cpio/bin"), "{first} {second}");
+            }
+            other => panic!("expected PathConflict, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn identical_files_and_shared_directories_are_allowed() {
+        let set = [
+            resolved_with("a", vec![dir("/usr", 0o755), file("/usr/share/x", "aa")]),
+            resolved_with("b", vec![dir("/usr", 0o555), file("/usr/share/x", "aa")]),
+        ];
+        assert!(refuse_path_conflicts(&set).is_ok());
+    }
+
+    #[test]
+    fn a_file_against_a_directory_or_a_differing_link_is_refused() {
+        let link = |t: &str| pkg_format::FileEntry::Symlink(pkg_format::SymlinkEntry {
+            path: "/usr/lib/x".into(),
+            target: t.into(),
+            uid: 0,
+            gid: 0,
+        });
+        let set = [resolved_with("a", vec![file("/opt/x", "aa")]), resolved_with("b", vec![dir("/opt/x", 0o755)])];
+        assert!(matches!(refuse_path_conflicts(&set), Err(Error::PathConflict { .. })));
+        let set = [resolved_with("a", vec![link("x.1")]), resolved_with("b", vec![link("x.2")])];
+        assert!(matches!(refuse_path_conflicts(&set), Err(Error::PathConflict { .. })));
+        let set = [resolved_with("a", vec![link("x.1")]), resolved_with("b", vec![link("x.1")])];
+        assert!(refuse_path_conflicts(&set).is_ok());
+    }
 
     #[test]
     fn find_manifest_returns_pkgnotfound_when_dir_missing() {

@@ -23,15 +23,11 @@
 //!   owning repo is taken. Resolving
 //!   constraints rather than being handed the answer is still
 //!   pkg-resolve's job.
-//! - Conflict detection between packages. Extraction assumes packages
-//!   own disjoint leaf files within one install set and only co-own
-//!   ancestor directories, which is what makes the extraction fan-out
-//!   safe (see `assemble.rs`). Nothing verifies it. If two packages
-//!   really do ship `/usr/share/man/man1/foo.1` with different
-//!   content, which one survives is decided by whichever worker
-//!   commits last -- a genuine race, not a documented policy, and one
-//!   the canonical ordering below does NOT resolve. Real conflict
-//!   semantics belong in a compose-time merge, not here.
+//!
+//! Two packages may share a path only as directories or with identical
+//! content. Any other overlap is refused up front (`Error::PathConflict`)
+//! before anything is extracted: the parallel extraction would otherwise
+//! let whichever worker commits last decide the sysroot's bytes.
 //!
 //! The returned summary and deferred-chmod list are in canonical package order.
 //!

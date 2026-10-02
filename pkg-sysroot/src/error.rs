@@ -65,6 +65,12 @@ pub enum Error {
         source: pkg_payload::Error,
     },
 
+    /// Two packages in one install set ship `path` with different content.
+    /// Extraction order would decide the winner, so the sysroot would vary
+    /// run to run while the recorded manifests stay identical.
+    #[error("{path} is shipped by both {first} and {second} with different content")]
+    PathConflict { path: String, first: String, second: String },
+
     #[error("io: {0}")]
     Io(#[from] io::Error),
 }
