@@ -1531,7 +1531,7 @@ fn assemble_sysroot_if_needed(
     // needed_pass_pins -- so a bumped-but-unbuilt elfutils N-V-R does not wedge
     // the member.
     let dev_pins = needed_pass_pins(pins, recipe.name.as_str(), &genuine_deps, strip);
-    let dev_install = build_dep_install_specs(&cross_deps, &enum_repos, &dev_pins, pins_soft)?;
+    let dev_install = pkg_sysroot::expand(&cross_deps, pkg_sysroot::Context::Build, &enum_repos, &dev_pins, pins_soft)?;
     if enforce_hard_pins {
         let unbacked = hard_pin_unbacked(&cross_deps, &enum_repos, &dev_pins)?;
         if !unbacked.is_empty() {
@@ -1627,7 +1627,7 @@ fn assemble_sysroot_if_needed(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let host_install =
-            install_specs_filtered(&host_only_names, &host_chain, host_subpkg, &host_pins, pins_soft)?;
+            pkg_sysroot::expand(&host_only_names, pkg_sysroot::Context::Host, &host_chain, &host_pins, pins_soft)?;
         if enforce_hard_pins {
             let unbacked = hard_pin_unbacked(&host_only_names, &host_chain, &host_pins)?;
             if !unbacked.is_empty() {
@@ -1704,7 +1704,7 @@ fn assemble_sysroot_if_needed(
         // treatment the needed pass gives the injected strip toolchain.
         let tool_pins = injected_tool_pins(pins, recipe.name.as_str(), probe_tools);
         let tool_install =
-            install_specs_filtered(probe_tools, &tool_chain, host_subpkg, &tool_pins, pins_soft)?;
+            pkg_sysroot::expand(probe_tools, pkg_sysroot::Context::Host, &tool_chain, &tool_pins, pins_soft)?;
         if enforce_hard_pins {
             let unbacked = hard_pin_unbacked(probe_tools, &tool_chain, &tool_pins)?;
             if !unbacked.is_empty() {
@@ -2245,7 +2245,7 @@ fn build_pinned_candidate_index(
     for (name, pin) in pins {
         let mut backed = false;
         for repo in chain {
-            let subs = subpackages_of(repo, name, Some(pin))?;
+            let subs = pkg_sysroot::subpackages_of(repo, name, Some(pin))?;
             if subs.is_empty() {
                 continue;
             }
@@ -2284,10 +2284,10 @@ fn build_pinned_candidate_index(
         // retaining repos.
         if !backed && pins_soft {
             for repo in chain {
-                let Some(nvr) = max_available_nvr(repo, name)? else {
+                let Some(nvr) = pkg_sysroot::max_available_nvr(repo, name)? else {
                     continue;
                 };
-                let subs = subpackages_of(repo, name, Some(&nvr))?;
+                let subs = pkg_sysroot::subpackages_of(repo, name, Some(&nvr))?;
                 if subs.is_empty() {
                     continue;
                 }
@@ -2308,7 +2308,7 @@ fn build_pinned_candidate_index(
     // closure member -- e.g. cairo (pinned, a direct build_dep) needs
     // soname:libX11.so.6, but libX11 is a pre-existing base/common overlay
     // package, never a build_dep of anything in this closure, so it never
-    // gets a pins.toml entry. The direct-name passes (install_specs_filtered)
+    // gets a pins.toml entry. The direct-name passes (pkg_sysroot::expand)
     // already resolve such a name via `pins.get(name) == None` reaching
     // `subpackages_of`'s `None` arm -- this pass must offer the resolver the
     // same fallback, or any such name has no candidate provider at all and a
@@ -2335,10 +2335,10 @@ fn build_pinned_candidate_index(
     }
     for name in &unpinned_names {
         for repo in chain {
-            let Some(nvr) = sole_unpinned_nvr(repo, name)? else {
+            let Some(nvr) = pkg_sysroot::sole_unpinned_nvr(repo, name)? else {
                 continue;
             };
-            let subs = subpackages_of(repo, name, Some(&nvr))?;
+            let subs = pkg_sysroot::subpackages_of(repo, name, Some(&nvr))?;
             if subs.is_empty() {
                 continue;
             }
@@ -2700,7 +2700,7 @@ fn repo_label<'a>(origin: &std::path::Path, labels: &'a [(&std::path::Path, &'a 
 /// contributes nothing; the nearest member is required to have one.
 ///
 /// The chain contributes the NAME set; each name's subpackages then come
-/// from its owning member alone, via [`install_specs_filtered`]. Reading
+/// from its owning member alone, via [`pkg_sysroot::expand`]. Reading
 /// every member's subpackages for a name it shares with a nearer one would
 /// union sets that assembly resolves from the owner only -- on a layered
 /// buildroot (`Common` -> `Base` -> `Buildroot-N.5`) a lower member's extra
@@ -2733,7 +2733,7 @@ fn enumerate_stage_repo_pkgs(chain: &[&Path]) -> Result<Vec<String>, Error> {
         }
     }
     let no_pins = BTreeMap::new();
-    let mut out = install_specs_filtered(&names, chain, is_build_relevant_subpkg, &no_pins, false)?;
+    let mut out = pkg_sysroot::expand(&names, pkg_sysroot::Context::Build, chain, &no_pins, false)?;
     out.sort();
     out.dedup();
     Ok(out)
@@ -2769,7 +2769,7 @@ fn resolve_floor_install(chain: &[&Path], floor_base: &[String]) -> Result<Vec<S
     let mut out: Vec<String> = Vec::new();
     for name in &bare {
         let specs =
-            install_specs_filtered(std::slice::from_ref(name), chain, host_subpkg, &no_pins, false)?;
+            pkg_sysroot::expand(std::slice::from_ref(name), pkg_sysroot::Context::Host, chain, &no_pins, false)?;
         if specs.is_empty() {
             eprintln!(
                 "worker: floor base '{name}' resolves to no build-relevant subpackages in floor chain {}; skipping",
@@ -2782,7 +2782,7 @@ fn resolve_floor_install(chain: &[&Path], floor_base: &[String]) -> Result<Vec<S
         let (name, subpkg) = spec.split_once('/').unwrap();
         let mut found = false;
         for repo in chain {
-            if subpackages_of(repo, name, None)?.iter().any(|s| s == subpkg) {
+            if pkg_sysroot::subpackages_of(repo, name, None)?.iter().any(|s| s == subpkg) {
                 found = true;
                 break;
             }
@@ -2811,116 +2811,15 @@ fn render_chain(chain: &[&Path]) -> String {
         .join(", ")
 }
 
-/// Whether a subpackage belongs in a build sysroot: debug, source,
-/// kernel modules, docs and locales are never read by a compiler or linker.
-pub(crate) fn is_build_relevant_subpkg(subpkg: &str) -> bool {
-    !matches!(
-        subpkg,
-        "debug" | "debugsrc" | "source" | "mod" | "man" | "info" | "doc" | "lang"
-    ) && !subpkg.starts_with("lang/")
-}
 
-/// Subpackages that belong in a "needed-host" install -- a tool the build
-/// EXECUTES (gcc, cmake, gzip), not one it compiles against. Its runnable
-/// bits only: the binary, its arch-independent data, and the runtime
-/// shared objects its binary loads. Never `dev` (headers and link stubs
-/// are needed-build -- a stated dependency, not the floor), never the
-/// human/debug/locale payload. `main` is the pre-split seed blob, kept
-/// whole because it can't be sliced. The buildroot floor and the
-/// build-system tool injection are both pure needed-host.
-fn host_subpkg(subpkg: &str) -> bool {
-    crate::buildroot_config::HOST_SUBPKGS.contains(&subpkg)
-}
 
-/// Expand each name into its `name/subpkg` specs that `keep` admits, taken
-/// from the name's owning repo only (first chain member carrying it at its
-/// pin), matching how `pkg_sysroot::assemble` resolves each spec.
-fn install_specs_filtered(
-    names: &[String],
-    repos: &[&Path],
-    keep: impl Fn(&str) -> bool,
-    pins: &BTreeMap<String, (String, u32)>,
-    pins_soft: bool,
-) -> Result<Vec<String>, Error> {
-    let mut out: Vec<String> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for name in names {
-        let mut backed = false;
-        for repo in repos {
-            let subpkgs = subpackages_of(repo, name, pins.get(name))?;
-            if subpkgs.is_empty() {
-                continue;
-            }
-            backed = true;
-            keep_specs(name, &subpkgs, &keep, &mut seen, &mut out);
-            break; // owner found; lower repos are shadowed for this name
-        }
-        // SOFT pins: a dep pinned ahead of any built artifact resolves empty in
-        // every repo, and the caller's `if !install.is_empty()` guard then drops
-        // it from the sysroot SILENTLY -- see `hard_pin_unbacked`, which exists
-        // only to make that loud under hard pins. A buildroot round runs soft
-        // (every pin is release-bumped at wave start), so the drop was silent
-        // there, and a dropped dep does not always fail the build: python found
-        // no zlib.h/bzlib.h/lzma.h, turned those modules off and exited 0,
-        // shipping a floor python that could not run meson. Assembly already
-        // resolves soft (`AssembleRequest::soft_pins`), so only enumeration was
-        // hard -- the spec never reached it. Fall back chain-level, exactly as
-        // `build_pinned_candidate_index` does: max-over-available in the first
-        // chain repo carrying the name, and only when NO repo has the pin.
-        if backed || !pins_soft || !pins.contains_key(name) {
-            continue;
-        }
-        for repo in repos {
-            let Some(nvr) = max_available_nvr(repo, name)? else {
-                continue;
-            };
-            let subpkgs = subpackages_of(repo, name, Some(&nvr))?;
-            if subpkgs.is_empty() {
-                continue;
-            }
-            keep_specs(name, &subpkgs, &keep, &mut seen, &mut out);
-            break;
-        }
-    }
-    Ok(out)
-}
 
-fn keep_specs(
-    name: &str,
-    subpkgs: &[String],
-    keep: &impl Fn(&str) -> bool,
-    seen: &mut std::collections::HashSet<String>,
-    out: &mut Vec<String>,
-) {
-    for subpkg in subpkgs {
-        if !keep(subpkg) {
-            continue;
-        }
-        let spec = format!("{name}/{subpkg}");
-        if seen.insert(spec.clone()) {
-            out.push(spec);
-        }
-    }
-}
 
-/// Cross-recipe BUILD dependencies: the recipe compiles against these, so
-/// keep the full build-relevant set including `dev`. `repos` is the
-/// enumeration domain -- the overlay(s) plus, for a curated native
-/// buildroot, the buildroot itself, so a needed dep's `dev` is in the floor
-/// whether or not the current stage has rebuilt that dep yet.
-fn build_dep_install_specs(
-    cross_deps: &[String],
-    repos: &[&Path],
-    pins: &BTreeMap<String, (String, u32)>,
-    pins_soft: bool,
-) -> Result<Vec<String>, Error> {
-    install_specs_filtered(cross_deps, repos, is_build_relevant_subpkg, pins, pins_soft)
-}
 
 /// `name=v-r` for every hard-pinned dep whose pinned (version, release) is
 /// built by no repo in the resolve chain. Under HARD pins (scratch/closure
 /// builds) such a dep resolves to an empty subpackage set in every repo
-/// ([`subpackages_of`] returns empty on a pin miss), so the caller's
+/// ([`pkg_sysroot::subpackages_of`] returns empty on a pin miss), so the caller's
 /// `if !install.is_empty()` guard SILENTLY skips it -- the dep never lands in
 /// the sysroot and the build dies later with a confusing missing-header/tool
 /// error, or an optional-feature probe flips off. Callers turn a non-empty
@@ -2939,7 +2838,7 @@ fn hard_pin_unbacked(
         };
         let mut found = false;
         for repo in repos {
-            if !subpackages_of(repo, name, pins.get(name))?.is_empty() {
+            if !pkg_sysroot::subpackages_of(repo, name, pins.get(name))?.is_empty() {
                 found = true;
                 break;
             }
@@ -3055,314 +2954,13 @@ fn load_closure_pins(closure_store: Option<&Path>) -> BTreeMap<String, (String, 
     out
 }
 
-/// The sole `(version, release)` build of `name` published in
-/// `stage_repo` -- mirroring the disambiguation rule `subpackages_of`'s
-/// `None` arm applies (docs/design/downgrades.md: current is a named
-/// pointer, never a computed maximum). Resolves only when exactly one
-/// distinct (version, release) exists across all of `name`'s leaves;
-/// `None` both when the repo does not carry `name` at all and when more
-/// than one distinct build is present with nothing to disambiguate by --
-/// never the highest one by comparison. Lets a caller resolve an unpinned
-/// name's own N-V-R once, then feed it to [`subpackages_of`] and
-/// [`load_pinned_manifests`] the same way a pinned name's exact
-/// (version, release) is used.
-/// The newest (version, release) of `name` in `stage_repo`, or `None` when the
-/// name is absent. Max-over-available, ordered by [`build_cmp`] exactly as
-/// [`subpackages_of`]'s unpinned arm does, so the build chosen here is the one
-/// assembly would resolve. This backs the SOFT-pin chain-level fallback in
-/// [`build_pinned_candidate_index`]; it deliberately differs from
-/// [`sole_unpinned_nvr`], which never guesses between two builds -- a soft pin
-/// names a build that is *expected* to exist and is simply not built yet, so
-/// falling back to the newest available is the documented behaviour
-/// (docs/design/closure-resolution.md "Hard vs soft pins").
-fn max_available_nvr(stage_repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error> {
-    let base = stage_repo.join("pkgs").join(name);
-    if !base.is_dir() {
-        return Ok(None);
-    }
-    let mut leaves: Vec<(String, PathBuf)> = Vec::new();
-    collect_subpkg_leaves(&base, &base, &mut leaves)?;
-    let mut builds: Vec<(String, String)> = Vec::new();
-    for (_, leaf_dir) in &leaves {
-        builds.extend(leaf_builds(leaf_dir)?);
-    }
-    let newest = builds.iter().max_by(|a, b| build_cmp(a, b)).cloned();
-    Ok(newest.and_then(|(v, r)| r.parse::<u32>().ok().map(|r| (v, r))))
-}
 
-fn sole_unpinned_nvr(stage_repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error> {
-    let base = stage_repo.join("pkgs").join(name);
-    if !base.is_dir() {
-        return Ok(None);
-    }
-    let mut leaves: Vec<(String, PathBuf)> = Vec::new();
-    collect_subpkg_leaves(&base, &base, &mut leaves)?;
-    let mut distinct: Vec<(String, String)> = Vec::new();
-    for (_, leaf_dir) in &leaves {
-        distinct.extend(leaf_builds(leaf_dir)?);
-    }
-    distinct.sort();
-    distinct.dedup();
-    let sole = match distinct.len() {
-        1 => distinct.into_iter().next(),
-        _ => None,
-    };
-    Ok(sole.and_then(|(v, r)| r.parse::<u32>().ok().map(|r| (v, r))))
-}
 
-/// Print `line` to stderr the first time this process is asked to.
-///
-/// [`subpackages_of`] is called from three passes per job that share one
-/// pin map and one repo chain -- the floor resolve plus
-/// [`build_pinned_candidate_index`] twice (the runtime-requires closure and
-/// the pkgconfig SysBuild pass) -- so an unsuppressed warning is emitted
-/// once per pass over the same on-disk state. One worker process is one
-/// job (`SubprocessWorkerHarness`), so process-wide is exactly per-job.
-/// Returns whether the line was actually printed.
-fn warn_once(line: String) -> bool {
-    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    let seen = SEEN.get_or_init(Default::default);
-    let fresh = match seen.lock() {
-        Ok(mut g) => g.insert(line.clone()),
-        Err(_) => true,
-    };
-    if fresh {
-        eprintln!("{line}");
-    }
-    fresh
-}
 
-/// List every subpackage leaf under `<stage_repo>/pkgs/<name>/` as the
-/// slash-joined paths the publisher writes (`main`, `lang/fr`), descending
-/// namespace dirs. Only leaves present at the newest (or `pin`ned)
-/// (version, release) are returned; an absent name is empty, not an error.
-pub(crate) fn subpackages_of(
-    stage_repo: &Path,
-    name: &str,
-    pin: Option<&(String, u32)>,
-) -> Result<Vec<String>, Error> {
-    let base = stage_repo.join("pkgs").join(name);
-    if !base.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut leaves: Vec<(String, PathBuf)> = Vec::new();
-    collect_subpkg_leaves(&base, &base, &mut leaves)?;
 
-    // One coherent (version, release) per recipe. Every build
-    // publishes its full subpackage set at one (v, r), but older
-    // builds' dirs linger on disk -- and a rebuild that DROPS a
-    // subpackage (a content-class going empty, a classifier change)
-    // leaves the dropped dir behind at the old release only.
-    // Listing every leaf at its own per-dir latest then mixes files
-    // from different builds into one sysroot. Pick the newest
-    // (v, r) across all leaves and keep only the subpackages that
-    // exist at exactly that build.
-    //
-    // Ordering is numeric on the (v, r) dir-name pair, mirroring
-    // pkg-sysroot::assemble::manifest_sort_key so the build chosen
-    // here is exactly the one assembly resolves per leaf. Release
-    // parses as u64 and version splits into numeric-aware
-    // components: 18 > 9, and 2.10 > 2.9, where a raw string sort
-    // would pick a superseded lower release.
-    let mut builds: Vec<(String, Vec<(String, String)>)> = Vec::new();
-    for (logical, leaf_dir) in leaves {
-        builds.push((logical, leaf_builds(&leaf_dir)?));
-    }
-    // Named-pointer selection: a pin fixes the build to exactly its
-    // (version, release), so a superseded higher build lingering on disk
-    // is ignored. A pin present but matched by no on-disk build means this
-    // repo does not have the package at the named N-V-R -> empty (the
-    // caller's chain falls through to the next repo). Unpinned keeps the
-    // newest-build-wins behaviour -- used only where there is no pin to
-    // consult at all (the buildroot floor / probe-tool / host-only passes,
-    // resolving against a single evolving repo that is not itself a
-    // multi-branch content store with a separate registry pointer); see
-    // `sole_unpinned_nvr` for the stricter never-guess rule the runtime-
-    // requires closure pass applies instead, where the chain DOES include
-    // multi-version-retaining repos (stage-dev, closure_store).
-    let newest = match pin {
-        Some((pv, pr)) => {
-            let target = (pv.clone(), pr.to_string());
-            if builds.iter().flat_map(|(_, vr)| vr.iter()).any(|vr| *vr == target) {
-                Some(target)
-            } else {
-                None
-            }
-        }
-        None => builds
-            .iter()
-            .flat_map(|(_, vr)| vr.iter())
-            .max_by(|a, b| build_cmp(a, b))
-            .cloned(),
-    };
-    let Some(newest) = newest else {
-        return Ok(Vec::new());
-    };
 
-    let mut out: Vec<String> = Vec::new();
-    let mut stale_langs: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for (logical, vr) in builds {
-        if vr.contains(&newest) {
-            out.push(logical);
-        } else if let Some((v, r)) = vr.iter().max_by(|a, b| build_cmp(a, b)) {
-            // A dropped locale is rarely interesting one at a time, and a
-            // framework that stops shipping translations drops them by the
-            // hundred (knotifications 6.29.0-1: 102 lines). Roll the set up
-            // into one line per stale build so the count is the signal.
-            if logical.starts_with("lang/") {
-                stale_langs.entry((v.clone(), r.clone())).or_default().push(logical);
-            } else {
-                warn_once(format!(
-                    "worker: {name}: skipping stale subpkg {logical} \
-                     (newest {v}-{r}, recipe build is {}-{})",
-                    newest.0, newest.1,
-                ));
-            }
-        }
-    }
-    // A handful of dropped locales is worth naming (gettext 1.0 retiring
-    // en@boldquot / en@quot); a hundred is only worth counting.
-    for ((v, r), langs) in stale_langs {
-        let which = if langs.len() <= 4 {
-            langs.join(", ")
-        } else {
-            format!("{} locales", langs.len())
-        };
-        warn_once(format!(
-            "worker: {name}: skipping stale lang subpkgs last built at {v}-{r} \
-             ({which}; recipe build is {}-{})",
-            newest.0, newest.1,
-        ));
-    }
-    out.sort();
-    Ok(out)
-}
 
-/// Enumerate the `(version, release)` dir-name pairs that hold at
-/// least one `<arch>/pkg-meta` under a subpackage leaf.
-fn leaf_builds(leaf: &Path) -> Result<Vec<(String, String)>, Error> {
-    let read = |dir: &Path| {
-        std::fs::read_dir(dir).map_err(|e| Error::Publish {
-            message: format!("read {}: {e}", dir.display()),
-        })
-    };
-    let mut out: Vec<(String, String)> = Vec::new();
-    for v in read(leaf)?.flatten() {
-        if !v.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        for r in read(&v.path())?.flatten() {
-            if !r.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let has_meta = read(&r.path())?
-                .flatten()
-                .any(|a| a.path().join("pkg-meta").is_file());
-            if has_meta {
-                out.push((
-                    v.file_name().to_string_lossy().into_owned(),
-                    r.file_name().to_string_lossy().into_owned(),
-                ));
-            }
-        }
-    }
-    Ok(out)
-}
 
-/// Order two `(version, release)` build pairs, kept consistent with
-/// pkg-sysroot::assemble (both route version through pkg-resolve::vercmp)
-/// so this selection and pkg-sysroot's payload extraction always agree on
-/// the same build. Version compares via the canonical rpmvercmp
-/// (tilde/caret-aware, so 1.0~rc1 < 1.0); release parses as `u64`.
-fn build_cmp(a: &(String, String), b: &(String, String)) -> std::cmp::Ordering {
-    let ra = pkg_resolve::parse_release(&a.1);
-    let rb = pkg_resolve::parse_release(&b.1);
-    pkg_resolve::cmp_nvr(&a.0, ra, &b.0, rb)
-}
-
-/// Walk `dir`, emitting each subpackage-leaf's logical path relative
-/// to `base` (slash-joined) together with the leaf's on-disk dir. A
-/// leaf is a directory holding the `<v>/<r>/<arch>/pkg-meta` layout;
-/// anything else is a namespace dir and we recurse into its children.
-fn collect_subpkg_leaves(
-    base: &Path,
-    dir: &Path,
-    out: &mut Vec<(String, PathBuf)>,
-) -> Result<(), Error> {
-    if dir_has_pkg_meta_layout(dir) {
-        if let Ok(rel) = dir.strip_prefix(base) {
-            // Each path component is the encoded form (see
-            // repo_layout::encode_subpkg_path). Decode per component
-            // and rejoin with `/` to recover the logical subpkg name
-            // -- callers compare these against manifest subpkg fields
-            // and feed them back into pkgs_path, both of which need
-            // the logical form.
-            let encoded: Vec<String> = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect();
-            // Skip-and-warn on undecodable dirs rather than fail the whole
-            // walk: writers always go through encode_subpkg_path, so any
-            // path that fails decode is either a stale literal-@ dir from
-            // before the encoding landed (migration leftover, ignore) or
-            // an unrelated foreign directory. Logging surfaces drift if
-            // the encoder/decoder ever truly disagree.
-            match repo_layout::decode_subpkg_path(&encoded.join("/")) {
-                Ok(logical) => out.push((logical, dir.to_path_buf())),
-                Err(e) => {
-                    eprintln!(
-                        "worker: skipping subpkg dir {} -- not a valid encoded path: {e}",
-                        dir.display(),
-                    );
-                }
-            }
-        }
-        return Ok(());
-    }
-    let entries = std::fs::read_dir(dir).map_err(|e| Error::Publish {
-        message: format!("read {}: {e}", dir.display()),
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|e| Error::Publish {
-            message: format!("read {}: {e}", dir.display()),
-        })?;
-        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            collect_subpkg_leaves(base, &entry.path(), out)?;
-        }
-    }
-    Ok(())
-}
-
-/// True when `dir` directly holds the `<version>/<release>/<arch>/pkg-meta`
-/// layout -- i.e. `dir` is a subpackage leaf, not a namespace dir.
-fn dir_has_pkg_meta_layout(dir: &Path) -> bool {
-    let Ok(versions) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    for v in versions.flatten() {
-        if !v.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let Ok(releases) = std::fs::read_dir(v.path()) else {
-            continue;
-        };
-        for r in releases.flatten() {
-            if !r.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let Ok(arches) = std::fs::read_dir(r.path()) else {
-                continue;
-            };
-            for a in arches.flatten() {
-                if a.path().join("pkg-meta").is_file() {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
 
 /// Collect the build-sysroot closure for `recipe`: both `build_deps_needed`
 /// and `build_deps_host_only`. Both must be installed in the build sandbox
@@ -3919,327 +3517,19 @@ mod tests {
         assert_eq!(got[0].package.name, "tree-pkg");
     }
 
-    #[test]
-    fn subpackages_of_descends_into_nested_namespace_dirs() {
-        // m4 ships main/doc leaves plus a `lang/` namespace whose
-        // real subpackages are lang/<code>. Enumeration must yield the
-        // slash-joined leaves, never the bare `lang` namespace dir
-        // (which has no pkg-meta and breaks the cross-recipe pass).
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        for (subpkg, arch) in [
-            ("bin", "x86_64"),
-            ("doc", "noarch"),
-            ("lang/fr", "noarch"),
-            ("lang/de", "noarch"),
-        ] {
-            let meta = repo_layout::pkgs_path(root, "m4", subpkg, "1.4.19", 1, arch);
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        }
-        assert_eq!(
-            subpackages_of(root, "m4", None).unwrap(),
-            vec![
-                "bin".to_string(),
-                "doc".to_string(),
-                "lang/de".to_string(),
-                "lang/fr".to_string(),
-            ]
-        );
-    }
 
-    #[test]
-    fn subpackages_of_decodes_path_encoded_locale_modifier_components() {
-        // attr's gettext locale-modifier subpackages (lang/en@boldquot,
-        // lang/en@quot) land on disk as their repo_layout-encoded form
-        // (lang/en\x40boldquot/). subpackages_of must return the
-        // *logical* form, since callers feed it back into pkgs_path
-        // (which will re-encode) and compare it to manifest subpkg
-        // fields (which carry the logical name). Enumeration is faithful;
-        // the build-sysroot policy filter lives in the install callers.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        for (subpkg, arch) in [
-            ("bin", "x86_64"),
-            ("lang/en@boldquot", "noarch"),
-            ("lang/en@quot", "noarch"),
-            ("lang/en_US.UTF-8", "noarch"),
-        ] {
-            let meta = repo_layout::pkgs_path(root, "attr", subpkg, "2.5.2", 1, arch);
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        }
-        assert_eq!(
-            subpackages_of(root, "attr", None).unwrap(),
-            vec![
-                "bin".to_string(),
-                "lang/en@boldquot".to_string(),
-                "lang/en@quot".to_string(),
-                "lang/en_US.UTF-8".to_string(),
-            ],
-            "logical subpkg names must round-trip through encode/decode"
-        );
-    }
 
-    #[test]
-    fn build_relevant_subpkg_drops_human_and_debug_payload() {
-        // The build-sysroot policy: link-time classes survive, pure
-        // runtime/human payload does not. Keyed on the logical subpkg
-        // name (post-decode), so encoded locale modifiers are covered
-        // by the `lang/` prefix arm.
-        for keep in ["main", "bin", "lib", "dev", "staticdev", "data"] {
-            assert!(is_build_relevant_subpkg(keep), "{keep} must be kept");
-        }
-        for drop in [
-            "debug",
-            "debugsrc",
-            "source",
-            "mod",
-            "man",
-            "info",
-            "doc",
-            "lang",
-            "lang/fr",
-            "lang/en@boldquot",
-        ] {
-            assert!(!is_build_relevant_subpkg(drop), "{drop} must be dropped");
-        }
-    }
 
-    #[test]
-    fn subpackages_of_absent_name_is_empty() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(subpackages_of(tmp.path(), "nope", None).unwrap().is_empty());
-    }
 
-    #[test]
-    fn build_dep_install_specs_takes_each_dep_from_its_owning_repo() {
-        // The closure store carries gtk4 (a member not yet in
-        // stage-dev); stage-dev carries glib. gtk4/lib lives in both.
-        // Each dep is enumerated from the first overlay carrying it, so
-        // a dep present in only one overlay is still pulled and a dep in
-        // both contributes each spec exactly once.
-        let tmp = tempfile::tempdir().unwrap();
-        let store = tmp.path().join("closure-store");
-        let dev = tmp.path().join("stage-dev");
-        let seed = |root: &Path, name: &str, subpkg: &str| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.0", 1, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        };
-        seed(&store, "gtk4", "lib");
-        seed(&store, "gtk4", "dev");
-        seed(&dev, "gtk4", "lib"); // also in dev -> must dedup
-        seed(&dev, "glib", "lib");
 
-        let cross_deps = vec!["gtk4".to_string(), "glib".to_string()];
-        let overlay: Vec<&Path> = vec![store.as_path(), dev.as_path()];
-        let specs = build_dep_install_specs(&cross_deps, &overlay, &BTreeMap::new(), false).unwrap();
 
-        // gtk4/lib appears once (store wins ordering), gtk4/dev from
-        // the store, glib/lib from dev. No duplicate gtk4/lib.
-        assert_eq!(
-            specs,
-            vec![
-                "gtk4/dev".to_string(),
-                "gtk4/lib".to_string(),
-                "glib/lib".to_string(),
-            ]
-        );
-    }
 
-    #[test]
-    fn build_dep_install_specs_empty_when_no_repo_carries_dep() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = tmp.path().join("closure-store");
-        std::fs::create_dir_all(store.join("pkgs")).unwrap();
-        let cross_deps = vec!["absent".to_string()];
-        let overlay: Vec<&Path> = vec![store.as_path()];
-        assert!(build_dep_install_specs(&cross_deps, &overlay, &BTreeMap::new(), false)
-            .unwrap()
-            .is_empty());
-    }
 
-    #[test]
-    fn build_dep_install_specs_owner_shadows_lower_repo_extra_subpkg() {
-        // Regression: Common and stage-dev both publish libusb 1.0.30-1,
-        // but the dev recipe builds `--disable-static` so its build has no
-        // `staticdev`. Unioning the two sets asked for libusb/staticdev,
-        // which assembly -- owner chosen on the NAME, stage-dev -- cannot
-        // satisfy, and every libusb consumer (colord) died in the
-        // cross-recipe pass. Enumerate from the owner only.
-        let tmp = tempfile::tempdir().unwrap();
-        let dev = tmp.path().join("stage-dev");
-        let common = tmp.path().join("Common");
-        let seed = |root: &Path, subpkg: &str| {
-            let meta = repo_layout::pkgs_path(root, "libusb", subpkg, "1.0.30", 1, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        };
-        seed(&dev, "dev");
-        seed(&dev, "lib");
-        seed(&common, "dev");
-        seed(&common, "lib");
-        seed(&common, "staticdev");
 
-        let cross_deps = vec!["libusb".to_string()];
-        let chain: Vec<&Path> = vec![dev.as_path(), common.as_path()];
-        let mut pins = BTreeMap::new();
-        pins.insert("libusb".to_string(), ("1.0.30".to_string(), 1));
-        let specs = build_dep_install_specs(&cross_deps, &chain, &pins, false).unwrap();
 
-        assert_eq!(
-            specs,
-            vec!["libusb/dev".to_string(), "libusb/lib".to_string()],
-            "a subpkg only the shadowed repo publishes must not be enumerated"
-        );
-    }
 
-    /// A wave bumps every pin at its start, so a needed dep that has not
-    /// rebuilt yet is pinned ahead of every built artifact. Under hard pins
-    /// it enumerates empty and the caller drops it silently; python then
-    /// found no bzlib.h, turned `_bz2` off and still exited 0. Soft pins must
-    /// fall back so `dev` reaches the sysroot.
-    fn bumped_dep_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
-        let stage = tmp.path().join("Buildroot-6.2");
-        let floor = tmp.path().join("Buildroot-6.1");
-        let seed = |root: &Path, subpkg: &str, rel: u64| {
-            let meta = repo_layout::pkgs_path(root, "bzip2", subpkg, "1.0.8", rel, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        };
-        std::fs::create_dir_all(stage.join("pkgs")).unwrap();
-        for sub in ["bin", "dev", "lib"] {
-            seed(&floor, sub, 14);
-        }
-        (tmp, stage, floor)
-    }
 
-    #[test]
-    fn a_bumped_but_unbuilt_dep_is_dropped_under_hard_pins() {
-        let (_tmp, stage, floor) = bumped_dep_fixture();
-        let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
-        let mut pins = BTreeMap::new();
-        pins.insert("bzip2".to_string(), ("1.0.8".to_string(), 15));
 
-        let specs =
-            build_dep_install_specs(&["bzip2".to_string()], &chain, &pins, false).unwrap();
-
-        assert!(
-            specs.is_empty(),
-            "hard pins keep the silent drop; hard_pin_unbacked is what makes it loud"
-        );
-    }
-
-    #[test]
-    fn a_bumped_but_unbuilt_dep_falls_back_to_the_floor_dev_under_soft_pins() {
-        let (_tmp, stage, floor) = bumped_dep_fixture();
-        let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
-        let mut pins = BTreeMap::new();
-        pins.insert("bzip2".to_string(), ("1.0.8".to_string(), 15));
-
-        let specs = build_dep_install_specs(&["bzip2".to_string()], &chain, &pins, true).unwrap();
-
-        assert_eq!(
-            specs,
-            vec![
-                "bzip2/bin".to_string(),
-                "bzip2/dev".to_string(),
-                "bzip2/lib".to_string(),
-            ],
-            "the headers must reach the sysroot, or the consumer silently loses a module"
-        );
-    }
-
-    #[test]
-    fn a_soft_fallback_never_shadows_a_dep_the_stage_did_rebuild() {
-        let (_tmp, stage, floor) = bumped_dep_fixture();
-        let meta = repo_layout::pkgs_path(&stage, "bzip2", "dev", "1.0.8", 15, "x86_64");
-        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-        std::fs::write(&meta, b"x").unwrap();
-        let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
-        let mut pins = BTreeMap::new();
-        pins.insert("bzip2".to_string(), ("1.0.8".to_string(), 15));
-
-        let specs = build_dep_install_specs(&["bzip2".to_string()], &chain, &pins, true).unwrap();
-
-        assert_eq!(
-            specs,
-            vec!["bzip2/dev".to_string()],
-            "a backed pin wins outright; the floor's older build must not leak in"
-        );
-    }
-
-    #[test]
-    fn a_soft_fallback_leaves_a_genuinely_unpinned_dep_alone() {
-        let (_tmp, stage, floor) = bumped_dep_fixture();
-        let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
-
-        let hard =
-            build_dep_install_specs(&["bzip2".to_string()], &chain, &BTreeMap::new(), false)
-                .unwrap();
-        let soft =
-            build_dep_install_specs(&["bzip2".to_string()], &chain, &BTreeMap::new(), true)
-                .unwrap();
-
-        assert_eq!(hard, soft, "with no pin to miss, soft changes nothing");
-        assert!(soft.contains(&"bzip2/dev".to_string()));
-    }
-
-    #[test]
-    fn a_soft_host_only_fallback_still_refuses_dev() {
-        // host_subpkg is run-only by design: the fallback must widen WHICH
-        // build is chosen, never which subpackages the kind admits.
-        let (_tmp, stage, floor) = bumped_dep_fixture();
-        let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
-        let mut pins = BTreeMap::new();
-        pins.insert("bzip2".to_string(), ("1.0.8".to_string(), 15));
-
-        let specs =
-            install_specs_filtered(&["bzip2".to_string()], &chain, host_subpkg, &pins, true)
-                .unwrap();
-
-        assert_eq!(
-            specs,
-            vec!["bzip2/bin".to_string(), "bzip2/lib".to_string()],
-            "needed-host falls back to the same build but keeps excluding dev"
-        );
-    }
-
-    #[test]
-    fn build_dep_install_specs_falls_through_when_owner_has_not_rebuilt_dep() {
-        // The flip side of the shadowing rule: a needed dep the current
-        // stage has NOT rebuilt still contributes its dev from the
-        // buildroot, so an optional-feature probe does not flip on
-        // intra-stage build order.
-        let tmp = tempfile::tempdir().unwrap();
-        let dev = tmp.path().join("stage-dev");
-        let buildroot = tmp.path().join("Common");
-        let seed = |root: &Path, name: &str, subpkg: &str| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, "5.8.1", 3, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        };
-        std::fs::create_dir_all(dev.join("pkgs")).unwrap();
-        seed(&buildroot, "xz", "dev");
-        seed(&buildroot, "xz", "lib");
-        seed(&buildroot, "xz", "staticdev");
-
-        let cross_deps = vec!["xz".to_string()];
-        let chain: Vec<&Path> = vec![dev.as_path(), buildroot.as_path()];
-        let specs = build_dep_install_specs(&cross_deps, &chain, &BTreeMap::new(), false).unwrap();
-
-        assert_eq!(
-            specs,
-            vec![
-                "xz/dev".to_string(),
-                "xz/lib".to_string(),
-                "xz/staticdev".to_string(),
-            ],
-            "an unrebuilt dep resolves wholly from the buildroot"
-        );
-    }
 
     #[test]
     fn enumerate_stage_repo_pkgs_takes_owner_subpkgs_on_layered_chain() {
@@ -4417,287 +3707,17 @@ mod tests {
         assert!(hard_pin_unbacked(&names, &repos, &pins).unwrap().is_empty());
     }
 
-    #[test]
-    fn build_dep_install_specs_pulls_dev_from_buildroot_when_overlay_lacks_dep() {
-        // The zstd/xz reproducibility fix: zstd `needed`s xz, but the current
-        // stage has not rebuilt xz yet (empty overlay), so xz lives only in
-        // the buildroot (the prior stage). Enumerating the build-dep set over
-        // [overlay..., buildroot] must still pull xz/dev (lzma.h, the link
-        // stub) -- without it zstd's optional liblzma probe flips on whoever
-        // wins the intra-stage build race. `lib` and `dev` are build-relevant
-        // and kept; `bin`/`doc` are not part of a compile-against set here.
-        let tmp = tempfile::tempdir().unwrap();
-        let overlay = tmp.path().join("stage4");
-        let buildroot = tmp.path().join("stage3");
-        let seed = |root: &Path, name: &str, subpkg: &str| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, "5.8.3", 9, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        };
-        std::fs::create_dir_all(overlay.join("pkgs")).unwrap();
-        seed(&buildroot, "xz", "lib");
-        seed(&buildroot, "xz", "dev");
-        seed(&buildroot, "xz", "bin");
 
-        let cross_deps = vec!["xz".to_string()];
-        let chain: Vec<&Path> = vec![overlay.as_path(), buildroot.as_path()];
-        let specs = build_dep_install_specs(&cross_deps, &chain, &BTreeMap::new(), false).unwrap();
 
-        assert!(specs.contains(&"xz/dev".to_string()), "got {specs:?}");
-        assert!(specs.contains(&"xz/lib".to_string()), "got {specs:?}");
-    }
 
-    #[test]
-    fn host_only_tool_resolves_from_buildroot_not_empty_overlay() {
-        // The curated-floor host_only fix: a prior-stage tool (rust's
-        // cargo) lives in the buildroot, not the same-registry overlay
-        // (stage2 has not built rust yet). Resolving the host_only chain
-        // [overlay, buildroot] with `host_subpkg` must pick rust's run
-        // bits (bin/data/lib) from the buildroot and drop dev -- exactly
-        // what the wholesale floor provided incidentally.
-        let tmp = tempfile::tempdir().unwrap();
-        let overlay = tmp.path().join("stage2");
-        let buildroot = tmp.path().join("stage1");
-        let seed = |root: &Path, name: &str, subpkg: &str| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.95.0", 9, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        };
-        std::fs::create_dir_all(overlay.join("pkgs")).unwrap();
-        seed(&buildroot, "rust", "bin");
-        seed(&buildroot, "rust", "lib");
-        seed(&buildroot, "rust", "dev");
 
-        let names = vec!["rust".to_string()];
-        let chain: Vec<&Path> = vec![overlay.as_path(), buildroot.as_path()];
-        let specs = install_specs_filtered(&names, &chain, host_subpkg, &BTreeMap::new(), false).unwrap();
 
-        assert_eq!(specs, vec!["rust/bin".to_string(), "rust/lib".to_string()]);
-    }
 
-    #[test]
-    fn host_only_self_pin_is_ignored_so_seed_resolves() {
-        // rust host_only-depends on itself. The closure stamps
-        // `rust = <target N-V-R>` in pins.toml (its own in-flight build),
-        // which does not exist on disk yet -- honoring that pin makes the
-        // host_only chain resolve to nothing (no cargo -> bootstrap fails).
-        // The self-pin must be stripped so the prior-stage seed (1.95.0-11)
-        // wins. Mirror the worker's filter here on the resolver primitive.
-        let tmp = tempfile::tempdir().unwrap();
-        let overlay = tmp.path().join("stage2");
-        let buildroot = tmp.path().join("stage1");
-        let seed = |root: &Path, name: &str, subpkg: &str, ver: &str, rel: u64| {
-            let meta = repo_layout::pkgs_path(root, name, subpkg, ver, rel, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        };
-        std::fs::create_dir_all(overlay.join("pkgs")).unwrap();
-        seed(&buildroot, "rust", "bin", "1.95.0", 11);
-        seed(&buildroot, "rust", "lib", "1.95.0", 11);
 
-        let names = vec!["rust".to_string()];
-        let chain: Vec<&Path> = vec![overlay.as_path(), buildroot.as_path()];
 
-        // With the self-pin honored the seed is invisible: the pinned N-V-R
-        // matches nothing on disk.
-        let mut pins = BTreeMap::new();
-        pins.insert("rust".to_string(), ("1.96.1".to_string(), 2));
-        let pinned = install_specs_filtered(&names, &chain, host_subpkg, &pins, false).unwrap();
-        assert!(pinned.is_empty(), "self-pin should resolve to nothing: {pinned:?}");
 
-        // Stripping the self-pin (what the worker does) falls through to the
-        // seed's run bits.
-        let stripped: BTreeMap<String, (String, u32)> =
-            pins.iter().filter(|(k, _)| k.as_str() != "rust").map(|(k, v)| (k.clone(), v.clone())).collect();
-        let resolved = install_specs_filtered(&names, &chain, host_subpkg, &stripped, false).unwrap();
-        assert_eq!(resolved, vec!["rust/bin".to_string(), "rust/lib".to_string()]);
-    }
 
-    #[test]
-    fn warn_once_suppresses_the_repeat_passes() {
-        let line = format!("worker: warn_once probe {:?}", std::time::Instant::now());
-        assert!(warn_once(line.clone()), "first pass prints");
-        assert!(!warn_once(line.clone()), "second pass is suppressed");
-        assert!(!warn_once(line), "third pass is suppressed");
-    }
 
-    #[test]
-    fn subpackages_of_rolls_up_stale_lang_leaves_into_one_line() {
-        // knotifications 6.29.0-1 shipped no translations where 6.28.0-2
-        // shipped 102, so per-leaf warnings buried every other line in the
-        // job log. The dropped locales are still skipped; only the
-        // reporting collapses.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        for (subpkg, ver, rel) in [
-            ("lib", "6.28.0", 2),
-            ("lib", "6.29.0", 1),
-            ("lang/de", "6.28.0", 2),
-            ("lang/fr", "6.28.0", 2),
-            ("lang/nl", "6.28.0", 2),
-        ] {
-            let meta = repo_layout::pkgs_path(root, "knotifications", subpkg, ver, rel, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        }
-        assert_eq!(
-            subpackages_of(root, "knotifications", None).unwrap(),
-            vec!["lib".to_string()],
-            "lang leaves absent from the newest build stay skipped"
-        );
-    }
-
-    #[test]
-    fn subpackages_of_drops_subpkg_left_behind_at_older_release() {
-        // Regression: a rebuild at release 2 that drops the `extra`
-        // subpackage leaves extra's dir behind at release 1 only.
-        // Enumerating every leaf at its own latest then installs
-        // release-1 extra alongside release-2 bin/doc -- files from
-        // two different builds in one sysroot. Only the subpackages
-        // present at the recipe's newest (v, r) may be listed; a dir
-        // carrying both releases (bin) is of course kept.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        for (subpkg, rel) in [("bin", 1), ("bin", 2), ("doc", 2), ("extra", 1)] {
-            let meta = repo_layout::pkgs_path(root, "m4", subpkg, "1.4.19", rel, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        }
-        assert_eq!(
-            subpackages_of(root, "m4", None).unwrap(),
-            vec!["bin".to_string(), "doc".to_string()],
-            "stale release-1-only subpkg must be skipped"
-        );
-    }
-
-    #[test]
-    fn subpackages_of_coherent_across_version_bump() {
-        // Same hazard across a version bump: doc was last built at
-        // 1.4.19-3 and never republished at 1.4.20; mixing it into a
-        // 1.4.20 install set would pair files from different
-        // upstream versions.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let old = repo_layout::pkgs_path(root, "m4", "doc", "1.4.19", 3, "noarch");
-        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-        std::fs::write(&old, b"x").unwrap();
-        let new = repo_layout::pkgs_path(root, "m4", "bin", "1.4.20", 1, "x86_64");
-        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
-        std::fs::write(&new, b"x").unwrap();
-        assert_eq!(subpackages_of(root, "m4", None).unwrap(), vec!["bin".to_string()]);
-    }
-
-    #[test]
-    fn subpackages_of_picks_newest_release_numerically_not_lexically() {
-        // Regression: release 18 is the newest, but a string sort makes
-        // "9" > "18". The `extra` subpkg exists only at release 18; if
-        // selection picks lexical "9" it drops extra and produces a
-        // subpackage set from a superseded build.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        for rel in [5, 6, 7, 9, 10, 11, 14, 15, 16, 18] {
-            let meta = repo_layout::pkgs_path(root, "m4", "bin", "1.4.19", rel, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        }
-        let extra = repo_layout::pkgs_path(root, "m4", "extra", "1.4.19", 18, "noarch");
-        std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
-        std::fs::write(&extra, b"x").unwrap();
-        assert_eq!(
-            subpackages_of(root, "m4", None).unwrap(),
-            vec!["bin".to_string(), "extra".to_string()],
-            "newest build is release 18; extra must survive"
-        );
-    }
-
-    #[test]
-    fn subpackages_of_ranks_prerelease_below_its_release() {
-        // 1.0~rc1 is a pre-release of 1.0; selection must land on 1.0.
-        // `extra` lives only at 1.0, so picking the rc would drop it.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        for ver in ["1.0~rc1", "1.0"] {
-            let meta = repo_layout::pkgs_path(root, "m4", "bin", ver, 1, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        }
-        let extra = repo_layout::pkgs_path(root, "m4", "extra", "1.0", 1, "noarch");
-        std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
-        std::fs::write(&extra, b"x").unwrap();
-        assert_eq!(
-            subpackages_of(root, "m4", None).unwrap(),
-            vec!["bin".to_string(), "extra".to_string()],
-            "final 1.0 is newest; 1.0~rc1 is a pre-release"
-        );
-    }
-
-    #[test]
-    fn subpackages_of_picks_newest_version_component_numerically() {
-        // 2.10 > 2.9 numerically; a lexical sort would invert it.
-        // `extra` lives only at 2.10, so picking 2.9 would drop it.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        for ver in ["2.9", "2.10"] {
-            let meta = repo_layout::pkgs_path(root, "lib", "bin", ver, 1, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
-        }
-        let extra = repo_layout::pkgs_path(root, "lib", "extra", "2.10", 1, "noarch");
-        std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
-        std::fs::write(&extra, b"x").unwrap();
-        assert_eq!(
-            subpackages_of(root, "lib", None).unwrap(),
-            vec!["bin".to_string(), "extra".to_string()],
-            "2.10 outranks 2.9 numerically"
-        );
-    }
-
-    #[test]
-    fn subpackages_of_pin_selects_named_nvr_over_higher() {
-        // The openssl incident: 3.5.6 (named) and a superseded-but-higher
-        // 4.0.1 coexist. Unpinned enumeration follows the newest (4.0.1);
-        // pinned to 3.5.6-14 it enumerates the named build's subpkgs, so a
-        // subpkg that exists only under 4.0.1 is NOT dragged in.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        for (ver, rel) in [("3.5.6", 14), ("4.0.1", 1)] {
-            for sub in ["lib", "dev"] {
-                let meta = repo_layout::pkgs_path(root, "openssl", sub, ver, rel, "x86_64");
-                std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-                std::fs::write(&meta, b"x").unwrap();
-            }
-        }
-        // A subpkg present only under the higher build.
-        let only401 = repo_layout::pkgs_path(root, "openssl", "quic", "4.0.1", 1, "x86_64");
-        std::fs::create_dir_all(only401.parent().unwrap()).unwrap();
-        std::fs::write(&only401, b"x").unwrap();
-
-        assert_eq!(
-            subpackages_of(root, "openssl", None).unwrap(),
-            vec!["dev".to_string(), "lib".to_string(), "quic".to_string()],
-            "unpinned follows newest 4.0.1 (includes quic)"
-        );
-        let pin = ("3.5.6".to_string(), 14u32);
-        assert_eq!(
-            subpackages_of(root, "openssl", Some(&pin)).unwrap(),
-            vec!["dev".to_string(), "lib".to_string()],
-            "pinned to 3.5.6 enumerates only the named build; quic (4.0.1-only) is excluded"
-        );
-    }
-
-    #[test]
-    fn subpackages_of_pin_miss_is_empty_for_chain_fallthrough() {
-        // A pin matched by no on-disk build reads as "this repo lacks the
-        // package at the named N-V-R" -> empty, so the caller's chain falls
-        // through to the next repo instead of enumerating a wrong build.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let meta = repo_layout::pkgs_path(root, "openssl", "lib", "4.0.1", 1, "x86_64");
-        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-        std::fs::write(&meta, b"x").unwrap();
-        let pin = ("3.5.6".to_string(), 14u32);
-        assert!(subpackages_of(root, "openssl", Some(&pin)).unwrap().is_empty());
-    }
 
     #[test]
     fn load_closure_pins_parses_and_tolerates_junk() {
@@ -5270,17 +4290,6 @@ mod tests {
         std::fs::write(&meta, b"x").unwrap();
     }
 
-    #[test]
-    fn host_subpkg_admits_run_bits_and_rejects_dev_and_payload() {
-        for keep in ["bin", "data", "lib", "main"] {
-            assert!(host_subpkg(keep), "{keep} is needed-host");
-        }
-        for drop in [
-            "dev", "man", "info", "doc", "debug", "debugsrc", "source", "mod", "lang",
-        ] {
-            assert!(!host_subpkg(drop), "{drop} is not needed-host");
-        }
-    }
 
     #[test]
     fn resolve_floor_install_empty_base_is_wholesale_with_dev() {

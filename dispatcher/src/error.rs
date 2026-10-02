@@ -112,3 +112,11 @@ pub enum Error {
     #[error("provisional pins drift: {repos} repo(s), {changes} name change(s) -- run `dispatch reconcile-pins` to re-issue")]
     PinsDrift { repos: usize, changes: usize },
 }
+
+/// Sysroot expansion and enumeration read the stage repos; a failure there is
+/// the same publish-side read error the dispatcher's own walks reported.
+impl From<pkg_sysroot::Error> for Error {
+    fn from(e: pkg_sysroot::Error) -> Self {
+        Error::Publish { message: e.to_string() }
+    }
+}

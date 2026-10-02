@@ -388,7 +388,7 @@ async fn build_floor_reports_the_expanded_base_and_probe_tools() {
     assert_eq!(v["buildroot_repo"], "Buildroot-1.5");
     assert_eq!(v["wholesale"], false);
     assert_eq!(v["base"][0]["package"], "bison");
-    assert_eq!(v["base"][0]["subpkgs"], serde_json::json!(["bin", "data", "lib", "main"]));
+    assert_eq!(v["base"][0]["subpkgs"], serde_json::json!(["bin", "data", "lib"]));
     assert_eq!(v["base"][2]["package"], "glibc");
     assert_eq!(v["base"][2]["subpkgs"], serde_json::json!(["dev"]));
     assert_eq!(

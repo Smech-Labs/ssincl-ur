@@ -18,10 +18,9 @@ use serde::Deserialize;
 
 use crate::Error;
 
-/// What a bare floor, host_only or probe-tool name stages: the binary, its
-/// data and its runtime libs, never `dev`. `main` is the unsliceable
-/// pre-split seed blob.
-pub const HOST_SUBPKGS: &[&str] = &["bin", "data", "lib", "main"];
+/// What a bare floor, host_only or probe-tool name stages; pkg-sysroot's
+/// needed-host rule is the one source of truth.
+pub use pkg_sysroot::HOST_SUBPKGS;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct BuildrootConfig {
@@ -202,7 +201,7 @@ cmake = ["cmake"]
                 FloorEntry {
                     entry: "zlib".into(),
                     package: "zlib".into(),
-                    subpkgs: vec!["bin".into(), "data".into(), "lib".into(), "main".into()],
+                    subpkgs: vec!["bin".into(), "data".into(), "lib".into()],
                 },
                 FloorEntry {
                     entry: "glibc/dev".into(),

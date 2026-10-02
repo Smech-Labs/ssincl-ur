@@ -1836,11 +1836,11 @@ async fn get_build_floor(
                 continue;
             }
             for root in &chain {
-                let subs = crate::worker_pipeline::subpackages_of(root, &name, None)?;
+                let subs = pkg_sysroot::subpackages_of(root, &name, None)?;
                 if !subs.is_empty() {
                     let subs: Vec<String> = subs
                         .into_iter()
-                        .filter(|s| crate::worker_pipeline::is_build_relevant_subpkg(s))
+                        .filter(|s| pkg_sysroot::is_build_relevant_subpkg(s))
                         .collect();
                     out.insert(name.clone(), subs);
                     break;
