@@ -390,22 +390,9 @@ fn publish(message: String) -> Error {
     Error::Publish { message }
 }
 
-/// Open a lib-only floor's `/usr/lib64` for extraction. When the cloned
-/// floor carries `/usr/lib64` as a SYMLINK into `lib` (any native, lib-only
-/// stage repo's `filesystem`), replace it with an empty real directory so
-/// the cross-recipe / host / probe extraction passes can write
-/// `/usr/lib64/*` content -- e.g. an old, still-lib64-split dependency
-/// pulled from the overlay -- without pkg-payload refusing to traverse the
-/// symlink. [`usrmerge_lib64`], run after all passes, re-collapses the
-/// directory back into `/usr/lib` + a `lib` symlink, so the sandbox sees
-/// the canonical single-libdir layout. This makes a lib-only floor behave
-/// like the Fedora-seed floor (real `/usr/lib64` dir) during extraction.
-/// No-op when `/usr/lib64` is absent or already a real directory.
-///
-/// Removing the symlink loses nothing: a lib-only floor's actual library
-/// content lives in the real `/usr/lib` (writes through the symlink landed
-/// there); the emptied `/usr/lib64` only receives this job's overlay
-/// extractions, which `usrmerge_lib64` then folds back into `/usr/lib`.
+/// Replace a `/usr/lib64 -> lib` symlink with an empty directory so overlay
+/// extraction never writes through it (pkg-payload refuses);
+/// [`usrmerge_lib64`] folds it back afterwards.
 pub fn desymlink_lib64(tree: &Path) -> Result<(), Error> {
     let lib64 = tree.join("usr/lib64");
     match fs::symlink_metadata(&lib64) {
@@ -420,19 +407,8 @@ pub fn desymlink_lib64(tree: &Path) -> Result<(), Error> {
     }
 }
 
-/// Collapse a lib64 build sysroot into single-libdir. When the assembled
-/// sysroot carries `/usr/lib64` as a real directory (the Fedora-derived
-/// stage0 seed, OR a lib-only floor reopened by [`desymlink_lib64`]),
-/// merge its tree into `/usr/lib` and replace `/usr/lib64`
-/// with a `lib` symlink. `detect_libdir` then reads the sysroot as
-/// lib-only and every probe threads `--libdir=/usr/lib`; the seed's
-/// lib64-configured gcc still resolves its libraries through the
-/// compatibility symlink. Run after BOTH assembly passes (the wholesale
-/// floor and the cross-recipe overlay), so neither extraction has to
-/// write through the symlink -- pkg-sysroot refuses that. Idempotent: a
-/// sysroot whose `/usr/lib64` is already a symlink (any lib-only stage
-/// output) is left untouched, so a self-hosting chain's later stages pass
-/// through unchanged.
+/// Merge a real `/usr/lib64` into `/usr/lib` and leave a `lib64 -> lib`
+/// symlink, after both assembly passes, so probes see a lib-only sysroot.
 pub fn usrmerge_lib64(tree: &Path) -> Result<(), Error> {
     let usr = tree.join("usr");
     let lib = usr.join("lib");
@@ -451,15 +427,8 @@ pub fn usrmerge_lib64(tree: &Path) -> Result<(), Error> {
         .map_err(|e| publish(format!("usrmerge symlink {}: {e}", lib64.display())))
 }
 
-/// Recursively move every entry of `src` (lib64) into `dst` (lib),
-/// merging directories present on both sides and moving everything else
-/// by rename (same filesystem, so atomic and cheap). When lib and lib64
-/// both hold a non-directory at the same path, the lib copy wins and the
-/// lib64 duplicate is dropped: the assembled sysroot layers the pass-2
-/// overlay (in /usr/lib) over the seed floor (in /usr/lib64), so a
-/// collision is an overlaid dep that has gone lib-only ahead of the seed
-/// -- the overlay is the one the recipe asked for. A directory-vs-file
-/// disagreement is a genuine error.
+/// Move `src` into `dst` by rename; on a file collision the `dst` (overlay)
+/// copy wins, since the overlay is what the recipe asked for.
 fn merge_dir(src: &Path, dst: &Path) -> Result<(), Error> {
     let entries = fs::read_dir(src).map_err(|e| publish(format!("usrmerge read {}: {e}", src.display())))?;
     for entry in entries {

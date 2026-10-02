@@ -76,30 +76,9 @@ impl FilesystemPublisher {
         }
     }
 
-    /// Record each stage repo's chain order -- its transitive floor chain, as
-    /// repo names nearest-first -- and its stream, published into the repo's
-    /// pins pointer so a client can order its own layering from the repos and
-    /// tell which product line it is talking to. A floorless foundation repo
-    /// contributes no edge.
-    ///
-    /// The edge is filtered to floors sharing the publishing repo's stream.
-    /// Two things fall out. A stream-less floor -- the buildroot generation a
-    /// fork stays rooted at -- stops being published as an edge no client
-    /// could ever fetch, which it is today. And the edge can no longer carry a
-    /// cross-stream layering claim, which matters because a client prefers an
-    /// attested edge over its own configuration. `validate_topology` refuses
-    /// to draw such a chain in the first place; this is the second gate.
-    ///
-    /// A repo in no stream keeps exactly today's behaviour: its floors are
-    /// stream-less too, so `None == None` and nothing is filtered out.
-    ///
-    /// Every repo in `stage_repos` is recorded, INCLUDING one whose chain
-    /// comes out empty. An absent entry and an empty one are different
-    /// answers downstream: absent means "this publisher knows nothing about
-    /// that repo, leave its edge alone", empty means "it has no edge, clear
-    /// whatever is on disk". Recording only non-empty chains conflated the
-    /// two, so a repo whose only floor was filtered out kept advertising that
-    /// floor forever -- the exact stale edge the filter exists to remove.
+    /// Record each repo's floor chain (nearest-first, filtered to its own
+    /// stream) and stream for its pins pointer. An empty chain is recorded too:
+    /// empty clears the on-disk edge, absent leaves it alone.
     pub fn with_floor_chain_edges(mut self, stage_repos: &[StageRepoConfig]) -> Self {
         for cfg in stage_repos {
             let chain: Vec<String> = crate::config::floor_chain_names(stage_repos, &cfg.name)
@@ -260,58 +239,43 @@ impl FilesystemPublisher {
         Ok(())
     }
 
-    /// Store a recipe bundle content-addressed under `recipes/<sha>`. Same
-    /// content-addressed, not-a-TUF-target model as `publish_sources`, but the
-    /// bytes are produced in-memory (the deterministic tar), not reflinked from
-    /// a cache. Idempotent: a present blob is a no-op. Trust rides the stage-key
-    /// signed provenance record, which pins this sha as `recipe_bundle_sha256`.
+    /// Store a recipe bundle under `recipes/<sha>`; trust rides the signed
+    /// provenance record that pins it as `recipe_bundle_sha256`.
     pub fn publish_recipe_bundle(
         &self,
         stage_repo: &StageRepoName,
         sha256: &str,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        let _g = self.lock()?;
-        let root = self.root(stage_repo)?;
-        ensure_root_dir(root)?;
-        let dest = repo_layout::recipes_path(root, sha256).map_err(|e| Error::Publish {
-            message: format!("recipes_path({sha256}): {e}"),
-        })?;
-        if dest.exists() {
-            return Ok(());
-        }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::Publish {
-                message: format!("mkdir {}: {e}", parent.display()),
-            })?;
-        }
-        repo_layout::atomic_write(&dest, bytes).map_err(|e| Error::Publish {
-            message: format!("write recipe bundle {}: {e}", dest.display()),
-        })?;
-        Ok(())
+        self.store_content_addressed(stage_repo, "recipe bundle", repo_layout::recipes_path, sha256, bytes)
     }
 
-    /// Store the build's `probes.toml` flag policy content-addressed under
-    /// `policies/<sha>`. Same model as `publish_recipe_bundle`: in-memory
-    /// bytes, idempotent, trust riding the stage-key signed provenance record
-    /// that pins this sha as `probe_policy_sha256`.
-    ///
-    /// Callers pass every policy, the compiled-in default included (schema 7).
-    /// The store is content-addressed and this is idempotent, so the builtin
-    /// costs one blob per repo rather than one per record -- cheap enough that
-    /// pinning it beats relying on `builder_version` to name a tree from which
-    /// it could be recovered.
+    /// Store a `probes.toml` flag policy under `policies/<sha>`, the builtin
+    /// included: one blob per repo is cheaper than recovering it from a
+    /// `builder_version` tree.
     pub fn publish_probe_policy(
         &self,
         stage_repo: &StageRepoName,
         sha256: &str,
         bytes: &[u8],
     ) -> Result<(), Error> {
+        self.store_content_addressed(stage_repo, "probe policy", repo_layout::policies_path, sha256, bytes)
+    }
+
+    /// In-memory bytes, not a TUF target; a present blob is a no-op.
+    fn store_content_addressed(
+        &self,
+        stage_repo: &StageRepoName,
+        what: &str,
+        dest_fn: fn(&Path, &str) -> Result<PathBuf, repo_layout::LayoutError>,
+        sha256: &str,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
         let _g = self.lock()?;
         let root = self.root(stage_repo)?;
         ensure_root_dir(root)?;
-        let dest = repo_layout::policies_path(root, sha256).map_err(|e| Error::Publish {
-            message: format!("policies_path({sha256}): {e}"),
+        let dest = dest_fn(root, sha256).map_err(|e| Error::Publish {
+            message: format!("{what} path ({sha256}): {e}"),
         })?;
         if dest.exists() {
             return Ok(());
@@ -322,9 +286,8 @@ impl FilesystemPublisher {
             })?;
         }
         repo_layout::atomic_write(&dest, bytes).map_err(|e| Error::Publish {
-            message: format!("write probe policy {}: {e}", dest.display()),
-        })?;
-        Ok(())
+            message: format!("write {what} {}: {e}", dest.display()),
+        })
     }
 }
 

@@ -494,6 +494,8 @@ Defaults are sized for a single dev host; the section may be omitted:
 | `max_kept_failures`   | `20`    | Cap on retained failed-job work dirs.     |
 | `log_retention_days`  | `5`     | Max age a per-job log survives.           |
 | `sweep_interval_secs` | `3600`  | Daemon background sweep cadence.          |
+| `min_free_bytes`      | 50 GiB  | Disk-pressure floor; `0` disables the backstop. |
+| `pressure_check_interval_secs` | `60` | Disk-pressure watchdog cadence (one `statvfs` per tick). |
 
 Reap rules per `work/<job-id>/`:
 
@@ -514,6 +516,16 @@ Per-job logs reap on their own `log_retention_days` clock, independent
 of the work-dir lifecycle, so a succeeded job's log outlives its
 eagerly-reaped work dir.
 
+On top of the time+count policy sits a disk-pressure backstop
+(`plan_disk_pressure`): a burst of crashed scratch compiles can fill the
+filesystem long before the age and count bounds trip. When free space is
+below `min_free_bytes`, the sweep also reaps non-live work dirs the normal
+policy would have kept, until projected free space clears the floor.
+Order is by disposability: `Cancelled` first (an operator discarded that
+build), then orphans, then `Failed` last (kept longest for post-mortem);
+oldest first within a tier. The watchdog loop costs one `statvfs` per
+`pressure_check_interval_secs` and only sweeps when below the floor.
+
 Three drivers share one pure decision core (`plan_sweep`):
 
 1. **Eager.** The executor removes a job's work dir the instant it
@@ -528,6 +540,24 @@ Reclamation is intentionally narrow: it never touches the
 content-addressed fetch cache (`<state_dir>/cache/`, shared across
 jobs and cheap to keep) or any stage repo. Orphan stage-repo blob
 collection is the separate, still-deferred `stage-repo gc`.
+
+## Event fanout
+
+Persisted job events are the system of record; the in-process `EventBus`
+(a bounded `tokio::sync::broadcast`) is a best-effort fanout over them for
+the SSE live tail. Two producers partition the event kinds: the executor
+publishes `StateChange` at transition time, and `event_republish_loop`
+tails the persisted log to lift what the worker subprocess wrote
+(`PhaseStart` / `PhaseEnd`, which it cannot publish in-process) onto the
+bus, skipping `StateChange` so nothing is delivered twice. Without that
+loop a live job's phase diagram would only move on reconnect. A
+pending-job cancel recorded by the scheduler is published by neither path.
+
+Every bus message carries the persisted row's cursor. The events SSE
+handler subscribes before it reads the replay, then drops any live
+message at or below the last replayed cursor, so an event in both streams
+is delivered once. A subscriber that lags past the channel capacity
+skips; a client recovers the gap by reconnecting with `?after=<cursor>`.
 
 ## Job lifecycle and restart recovery
 

@@ -1,33 +1,5 @@
-//! In-process pub/sub for job events.
-//!
-//! Wraps a [`tokio::sync::broadcast::Sender`] so the [`RunExecutor`]
-//! can publish state-change events that any subscriber (the SSE
-//! handler, future live-tail tooling) receives as they happen.
-//! Persisted events are still authoritative -- the bus is a fanout
-//! layer over a write-ahead log, not a replacement for it.
-//!
-//! Two producers feed the bus and partition the event kinds. The
-//! executor publishes `StateChange` in-process at transition time. The
-//! build worker runs as a separate subprocess and cannot reach this
-//! in-memory channel, so the events it writes (the `PhaseStart` /
-//! `PhaseEnd` boundaries) are lifted onto the bus by the daemon's
-//! `event_republish_loop`, which tails the persisted log. Without that
-//! loop, phase events would surface only in a connect-time replay and a
-//! live job's phase diagram would never advance.
-//!
-//! Cursor invariant: every published [`EventMessage`] carries the
-//! same monotonic [`i64`] cursor that the persisted row has. SSE
-//! consumers subscribe BEFORE reading the replay snapshot, then
-//! suppress any live message whose cursor is `<=` the replay max
-//! -- so a message that appears in both streams is de-duplicated
-//! by cursor.
-//!
-//! Capacity: the broadcast channel is bounded; slow subscribers get
-//! lagged out. The SSE handler treats lag as "skip and move on";
-//! reconnecting with `?after=<last-cursor>` recovers from any gap
-//! via the replay path.
-//!
-//! [`RunExecutor`]: crate::executor::RunExecutor
+//! In-process fanout of job events over the persisted log, which stays
+//! authoritative; see docs/components/dispatcher.md "Event fanout".
 
 use autobuilder_api::{JobEvent, JobId};
 

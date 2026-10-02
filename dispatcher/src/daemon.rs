@@ -66,30 +66,16 @@ impl Daemon {
         let store: Arc<dyn StateStore> =
             Arc::new(SqliteStateStore::open(&config.state_dir)?);
 
-        // The sqlite topology store is the source of truth once seeded. On a
-        // fresh DB, seed it from the config file's topology; thereafter load
-        // it and splice into `config` so everything the daemon builds
-        // (scheduler, publisher, search index, AppState) uses the DB topology.
-        // The layout API mutates the DB and regenerates the worker-facing file;
-        // no startup file rewrite, so the file keeps its comments until a
-        // mutation. See docs/design/topology-store.md.
+        // The store is authoritative once seeded; see docs/design/topology-store.md.
         match store.load_topology()? {
             Some(mut topo) => {
                 crate::config::validate_topology(&topo.registries, &topo.stage_repos)?;
-                // One-time seed of the scratch-floor flag from the legacy scalar
-                // for a store created before the flag existed, persisted so the
-                // graph editor shows the current scratch floor as a badge. Once
-                // seeded (or moved via the editor) this is a no-op.
+                // Seeds the scratch-floor flag from the legacy scalar for a pre-flag store.
                 let scratch = config.scratch_buildroot_repo.clone();
                 if crate::config::normalize_scratch_floor(&mut topo.stage_repos, &scratch) {
                     store.save_topology(&topo)?;
                 }
-                // The store is authoritative once seeded: topology.toml only
-                // primes it on first start, and the layout API writes the file
-                // back on every mutation. So a hand-edit of the file is a
-                // silent no-op, and the two then disagree with nothing saying
-                // so -- an operator who edits a federated repo's url sees the
-                // old one in the API and the new one on disk. Say it.
+                // A hand-edit of topology.toml is otherwise a silent no-op.
                 let file_repos = crate::config::Topology::from_config(&config);
                 for f in &file_repos.stage_repos {
                     match topo.stage_repos.iter().find(|s| s.name == f.name) {
@@ -120,9 +106,7 @@ impl Daemon {
                 store.save_topology(&seed)?;
             }
         }
-        // The store holds shape only. Signing keys come from the gated
-        // directory on every start, so dropping a key file in (or removing
-        // one) takes effect on the next reload -- see `reload_trust`.
+        // Signing keys are never stored; they overlay from trust_key_dir on every start.
         crate::config::overlay_trust_keys(
             &mut config.stage_repos,
             config.trust_key_dir.as_deref(),
@@ -158,11 +142,7 @@ impl Daemon {
                 ))
             }
         };
-        // Composition dispatch is enabled only when the descriptor
-        // directory exists. A build-only host then refuses every
-        // composition by name and answers the endpoints "not configured",
-        // which reads better than an empty list that cannot distinguish
-        // "none yet" from "wrong host".
+        // Absent on a build-only host, so the endpoints answer "not configured", not "none yet".
         let compositions_root = {
             let root = config.compositions_root();
             if root.is_dir() {
@@ -177,9 +157,7 @@ impl Daemon {
             }
         };
 
-        // The scheduler shares the harness with the executor so
-        // cancel_run can SIGKILL a Running job's worker; the executor's
-        // wait() then transitions it to Cancelled.
+        // Shared harness: cancel_run kills the worker and the executor's wait() records Cancelled.
         let topology: crate::config::SharedTopology = Arc::new(std::sync::RwLock::new(
             crate::config::Topology::from_config(&config),
         ));
@@ -198,8 +176,7 @@ impl Daemon {
                 .with_run_record_sink(run_record_sink),
         );
 
-        // repo-search index writer. A derived cache: a failure to open it
-        // disables search but never blocks the daemon from starting.
+        // A derived cache: failing to open it disables search, never startup.
         let search_index = match crate::search_index::SearchIndex::open(
             &config.state_dir,
             topology.clone(),
@@ -217,9 +194,7 @@ impl Daemon {
             verifier,
             executor,
             topology,
-            // A layout writer only when the config path is known (Subprocess
-            // mode). Without it, mutations still validate + swap in memory but
-            // are not persisted for workers -- correct for Noop/dev.
+            // Without a config path (Noop/dev) layout mutations stay in memory.
             layout: Arc::new(crate::layout::LayoutControl::new(
                 config_path
                     .clone()
@@ -227,10 +202,6 @@ impl Daemon {
             )),
             converge: config.converge.clone(),
             compose: config.compose.clone(),
-            // Present only when the descriptor directory exists. A
-            // build-only host answers the compositions endpoints with "not
-            // configured", which reads better than an empty list that
-            // cannot say whether it means "none yet" or "wrong host".
             compositions_root: compositions_root.clone(),
             compose_assessments: Default::default(),
             images_root: compositions_root.as_ref().map(|_| config.images_root()),
@@ -248,15 +219,13 @@ impl Daemon {
         Ok(Daemon { config, app_state })
     }
 
-    /// Borrow the daemon's shared application state. Useful for tests
-    /// that want to assemble the router without going through the bind
-    /// path.
     /// Where `GET /api/v1/buildroot/floor` reads `buildroot.toml` from.
     pub fn with_sysconf_dir(mut self, dir: PathBuf) -> Self {
         self.app_state.sysconf_dir = Some(dir);
         self
     }
 
+    /// The shared state, for tests that build the router without binding.
     pub fn app_state(&self) -> &AppState {
         &self.app_state
     }
@@ -276,14 +245,8 @@ impl Daemon {
         runtime.block_on(self.run_async())
     }
 
-    /// Async variant of [`Daemon::run`]. Useful for callers that
-    /// already have a runtime (the test suite does).
-    ///
-    /// Binds a Unix domain socket at `config.socket_path` per
-    /// `docs/design/autobuilder-pipeline.md` ("Unix domain socket
-    /// only in v0"). A stale socket left by a crashed daemon is removed
-    /// before bind; a live one is refused. The socket is unlinked on
-    /// graceful shutdown.
+    /// [`Daemon::run`] on the caller's runtime. A stale socket is removed
+    /// before bind, a live one refused; the socket is unlinked on shutdown.
     pub async fn run_async(self) -> Result<(), Error> {
         self.run_until(shutdown_signal()).await
     }
@@ -329,12 +292,7 @@ impl Daemon {
         );
         let client_listener = client_listener()?;
 
-        // Authoritative restart recovery: reconcile jobs the previous
-        // process left non-terminal and re-spawn the runs that still
-        // have pending work. Runs before any background loop starts and
-        // before we accept any request. See
-        // docs/components/dispatcher.md "Job lifecycle and restart
-        // recovery".
+        // Before any loop or request; docs/components/dispatcher.md "Job lifecycle and restart recovery".
         {
             let store = self.app_state.store.clone();
             let cap = self.config.interrupt_retry_cap;
@@ -351,9 +309,6 @@ impl Daemon {
             }
         }
 
-        // Background builder GC. Reaps stale work dirs and logs on an
-        // interval so completed-but-uncollected build trees can't fill
-        // the filesystem (the eager reap only covers succeeded jobs).
         if self.config.gc.enabled {
             tokio::spawn(gc_sweep_loop(
                 self.app_state.store.clone(),
@@ -361,12 +316,7 @@ impl Daemon {
                 self.config.work_root(),
                 self.config.gc.clone(),
             ));
-            // Disk-pressure watchdog. The housekeeping sweep above runs
-            // hourly; a burst of crashed scratch compiles can ENOSPC
-            // long before then. This ticks every
-            // `pressure_check_interval_secs` (a near-free statvfs) and
-            // only escalates to a sweep when free space is below the
-            // floor.
+            // A burst of crashed scratch compiles can ENOSPC long before the hourly sweep.
             if self.config.gc.min_free_bytes > 0 {
                 tokio::spawn(gc_pressure_loop(
                     self.app_state.store.clone(),
@@ -377,38 +327,19 @@ impl Daemon {
             }
         }
 
-        // Background registry -> stage-repo convergence. Drives each
-        // registry toward its stage repo on an interval, building
-        // recipes missing at their current N-V-R whose build-deps are
-        // present. Enabled by default; see docs/design/rebuilds.md
-        // "Convergence".
-        // Background composition drift sweep. Recomposes an image when its
-        // descriptor or its resolved closure has moved, rate-limited by
-        // compose.hold_off_secs. Only when the descriptor directory exists.
         if self.config.compose.enabled && self.app_state.compositions_root.is_some() {
             tokio::spawn(compose_converge_loop(self.app_state.clone()));
         }
 
         if self.config.converge.enabled {
             tokio::spawn(converge_loop(self.app_state.clone()));
-            // Provisional-pins reconciler. A registry pin can move with no
-            // new build (a re-pin to an already-built version, including a
-            // downgrade); this re-rolls each registry's primary repo's
-            // provisional_pins.json to the registry's current pins when they
-            // drift. A no-op right after a build (which already published the
-            // same map). Piggybacks the convergence switch and interval.
+            // A pin can move with no new build (a re-pin or downgrade).
             tokio::spawn(pins_reconcile_loop(
                 self.config.clone(),
                 self.app_state.topology.clone(),
             ));
         }
 
-        // Background federated-upstream poll. Fetches each remote
-        // `[[stage_repos]]` (those with a `url`) into the content-addressed
-        // upstream cache + its per-upstream view on an interval; a cheap
-        // timestamp.json version check means a full fetch only when upstream
-        // advanced. First tick fires immediately so a fresh daemon
-        // self-populates. See base_sync + federation_poll_loop.
         if self.config.federation.enabled
             && self.config.stage_repos.iter().any(|s| s.url.is_some())
         {
@@ -417,25 +348,12 @@ impl Daemon {
                 self.app_state.store.clone(),
                 self.app_state.topology.clone(),
             ));
-            // Upstream-cache GC: reap cache blobs no view references
-            // (unreferenced past the retention grace, or under disk
-            // pressure). Parallel to the builder GC; never touches work
-            // dirs/logs.
             tokio::spawn(federation_gc_loop(self.config.clone()));
         }
 
-        // Lift out-of-process worker events (phase boundaries) onto the
-        // in-process bus so the events SSE live-tail carries them. Runs
-        // unconditionally: the job-detail phase diagram is independent of
-        // convergence. See event_republish_loop.
         tokio::spawn(event_republish_loop(self.app_state.clone()));
 
-        // The search-index refresh server: every refresh in the process goes
-        // through it, one at a time. Its first request is the startup
-        // backfill (the reconcile + sweep_recipes of
-        // docs/components/repo-search.md), which runs in the background so it
-        // never delays accepting requests; a derived cache, so a slow or
-        // failing pass is harmless.
+        // The first refresh is the startup backfill, kept off the accept path.
         if let Some(si) = self.app_state.search_index.clone() {
             tokio::spawn(si.clone().serve_refreshes());
             si.request_refresh();
@@ -457,12 +375,7 @@ impl Daemon {
                 message: format!("serve: {e}"),
             });
 
-        // Best-effort on graceful shutdown: flag jobs still Running as
-        // Interrupted so a consumer polling right now sees a non-Running
-        // state without waiting for the next startup. This is advisory;
-        // the startup reconcile above is what actually guarantees no
-        // job is stranded (it also covers crash / SIGKILL, which never
-        // reach this path).
+        // Advisory only: the startup reconcile is the guarantee (it also covers SIGKILL).
         if let Ok(running) = self.app_state.store.list_jobs(&JobFilter {
             state: Some(JobState::Running),
             ..Default::default()
@@ -475,10 +388,6 @@ impl Daemon {
             }
         }
 
-        // Always try to unlink the socket on the way out so a clean
-        // restart doesn't see a stale file. The cleanup at startup
-        // catches the crashed-daemon case; this catches the graceful
-        // case.
         let _ = std::fs::remove_file(&socket_path);
         serve_result
     }
@@ -589,12 +498,8 @@ fn record_sync_report(report: &crate::base_sync::SyncReport, store: &dyn crate::
     }
 }
 
-/// Periodic federated-upstream poll. Ticks every
-/// `federation.poll_interval_secs`; the first tick fires immediately so a
-/// freshly-started daemon self-populates its upstream views. Each pass runs
-/// on a blocking thread (network + filesystem) and never aborts the loop on
-/// error. A cheap `timestamp.json` version check inside `sync_all` means an
-/// unchanged upstream is a no-op.
+/// Federated-upstream poll every `federation.poll_interval_secs`, first tick
+/// immediate; an unchanged upstream `timestamp.json` makes a pass a no-op.
 async fn federation_poll_loop(
     config: Config,
     store: Arc<dyn crate::state::StateStore>,
@@ -649,20 +554,10 @@ async fn federation_gc_loop(config: Config) {
     }
 }
 
-/// Provisional-pins reconciler loop. Level-triggered: on the convergence
-/// interval it re-rolls each registry's primary repo's `provisional_pins.json`
-/// to the registry's current pins, but only when they differ -- so after a
-/// normal build (which already published the same map) it is a no-op. Closes
-/// the gap where a registry pin moves with NO new build. Loads registries from
-/// disk, so it runs on a blocking thread; a per-pass error is logged, never
-/// aborts the loop.
+/// Re-rolls each registry's primary repo's `provisional_pins.json` on the
+/// convergence interval when it differs from the registry's current pins.
 async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::config::SharedTopology) {
-    // The daemon's shared publisher carries no signers; provisional_pins.json
-    // is a TUF target that needs one, so build a signer-bearing publisher
-    // here. With no stage-repo signing keys the reconciler can roll nothing --
-    // log once and stop. Signers come from the STARTUP stage-repo set (trust
-    // material is the gated side of the split); a repoint among existing repos
-    // reuses their signers, while a brand-new repo's signer needs a reload.
+    // Signers come from the startup set: a brand-new repo's signer needs a reload.
     let publisher = match crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(
         &config.stage_repos,
     )
@@ -715,12 +610,8 @@ async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::con
     }
 }
 
-/// Disk-pressure watchdog. Ticks every `gc.pressure_check_interval_secs`
-/// and does a single cheap `statvfs`; only when free space on the work
-/// filesystem is below `gc.min_free_bytes` does it run a full sweep
-/// (which escalates past the time+count policy to reap the oldest
-/// non-live trees until the floor clears). Far cheaper than running the
-/// hourly housekeeping sweep on a tight interval.
+/// Disk-pressure watchdog: one `statvfs` per tick, a full sweep only below
+/// `gc.min_free_bytes`.
 async fn gc_pressure_loop(
     store: Arc<dyn crate::state::StateStore>,
     state_dir: PathBuf,
@@ -767,30 +658,15 @@ fn now_utc() -> time::OffsetDateTime {
     time::OffsetDateTime::now_utc()
 }
 
-/// Periodic registry -> stage-repo convergence. Ticks every
-/// `converge.interval_secs` (first tick fires immediately so a
-/// freshly-started daemon fills any backlog), running one
-/// [`converge_once`] pass over every registry. Never aborts on error.
-///
-/// Event-driven with a resync floor (`docs/design/rebuilds.md`: "on an
-/// interval AND after each build completes"). The loop wakes on either
-/// the interval tick (the backstop that recovers from missed events,
-/// restarts, and out-of-band stage-repo changes) or a build-completion
-/// event from the [`EventBus`]. Building a dependency makes its
-/// consumers buildable, so an event-triggered pass picks them up
-/// immediately rather than waiting up to a full interval. A burst of
-/// completions is coalesced by a short debounce so it yields one pass,
-/// not one per recipe.
+/// One [`converge_once`] pass per `converge.interval_secs` tick or debounced
+/// build completion (docs/design/rebuilds.md "Convergence").
 async fn converge_loop(app: AppState) {
     let period = std::time::Duration::from_secs(app.converge.interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut rx = app.events.subscribe();
     loop {
-        // Wait for the resync tick or a build-completion event. A
-        // Lagged receiver (we fell behind the bus) is treated as a
-        // trigger -- some completion happened; reconcile from scratch.
-        // Closed means the bus is gone (shutdown): stop the loop.
+        // Lagged still means some completion happened; Closed is shutdown.
         tokio::select! {
             _ = interval.tick() => {}
             ev = rx.recv() => match ev {
@@ -820,29 +696,15 @@ async fn converge_loop(app: AppState) {
             );
         }
 
-        // This pass woke on the timer or a build completion -- either way a
-        // publish may have landed, so ask for a search-index refresh. Just a
-        // request: refresh() holds a Mutex<Connection> across a full
-        // reconcile, so awaiting it here would couple convergence to that
-        // lock and a slow pass would wedge the whole loop -- observed in the
-        // field. It is not a detached task either; those pile up one per
-        // pass, all blocked on that same lock. serve_refreshes runs them one
-        // at a time and coalesces the backlog.
+        // Only a request: awaiting refresh() wedged this loop on its connection lock in the field.
         if let Some(si) = &app.search_index {
             si.request_refresh();
         }
     }
 }
 
-/// Background composition drift sweep.
-///
-/// Same shape as [`converge_loop`], and for the same reason: an interval
-/// tick bounds how stale a drift check can get, and a wake on the event bus
-/// makes "a package landed in Base, so recompose" prompt without any extra
-/// plumbing -- a build completion is exactly when a closure may have moved.
-///
-/// The debounce is shared with convergence: a wave of builds finishing
-/// together should drive one pass, not one pass each.
+/// Composition drift sweep, shaped like [`converge_loop`]: a build completion
+/// is exactly when a closure may have moved.
 async fn compose_converge_loop(app: AppState) {
     let period = std::time::Duration::from_secs(app.compose.interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
@@ -852,13 +714,7 @@ async fn compose_converge_loop(app: AppState) {
         tokio::select! {
             _ = interval.tick() => {}
             ev = rx.recv() => match ev {
-                // A *build* completing may have moved a closure, which is
-                // the whole reason to wake early. A COMPOSE completing must
-                // not: it would make the sweep its own trigger, and a
-                // composition that fails would then re-dispatch on the wake
-                // its own failure caused, forever. Ask the store what kind
-                // the job was rather than trust the event, which carries
-                // only the state transition.
+                // A compose completion must not wake the sweep, or a failing one re-dispatches forever.
                 Ok(msg) if is_build_completion(&msg.event) => {
                     match app.store.get_job(&msg.job_id) {
                         Ok(Some(j)) if j.kind == autobuilder_api::JobKind::Compose => continue,
@@ -881,10 +737,6 @@ async fn compose_converge_loop(app: AppState) {
             crate::clock::now_epoch(),
         );
 
-        // The pass persisted Run and Job rows; nothing has executed them
-        // yet. Drive each on a blocking task, the way the build-side
-        // converge loop does -- without this a drifted composition is
-        // queued forever and never composes.
         for d in &report.dispatched {
             app.executor.spawn_run(d.run_id.clone(), "compose-converge");
         }
@@ -974,22 +826,9 @@ const EVENT_REPUBLISH_INTERVAL: std::time::Duration = std::time::Duration::from_
 /// capacity so one drain can't by itself lag a fresh subscriber.
 const EVENT_REPUBLISH_BATCH: usize = 512;
 
-/// Republish out-of-process events onto the in-process [`EventBus`].
-///
-/// Phase boundaries (`PhaseStart` / `PhaseEnd`) are written to the event
-/// log by the build *worker*, which runs as a separate subprocess and so
-/// cannot reach the daemon's in-memory bus. Without this, those events
-/// reach a client only through the connect-time replay snapshot: a live
-/// job's phase diagram freezes at whatever was persisted when the page
-/// connected, or never moves at all if it connected before the first
-/// phase. This loop tails the event log and lifts those rows onto the
-/// bus so the SSE live-tail carries them.
-///
-/// `StateChange` events are skipped: the daemon already publishes those
-/// in-process at transition time (the executor), so republishing them
-/// would double-deliver. The two producers partition the event kinds.
-/// (A pending-job cancel recorded by the scheduler is not bus-published
-/// by either path -- a pre-existing gap, harmless to the phase diagram.)
+/// Lifts the worker subprocess's persisted events onto the in-process
+/// [`EventBus`], skipping `StateChange` (the executor publishes those);
+/// docs/components/dispatcher.md "Event fanout".
 async fn event_republish_loop(app: AppState) {
     let mut high_water = match app.store.max_event_id() {
         Ok(c) => c,
@@ -1066,13 +905,8 @@ fn is_build_completion(event: &autobuilder_api::JobEvent) -> bool {
     )
 }
 
-/// Run one convergence pass and return its report. Plans on a blocking
-/// thread (registry load + stage-repo scan + job query are all I/O),
-/// then for each selected recipe mints a single-recipe run and spawns
-/// its executor -- the same dispatch + fire-and-forget execute the
-/// API's `submit_job` does. `only_registry` scopes the pass to one
-/// registry; `None` covers every configured registry. Shared by the
-/// daemon driver and `POST /api/v1/converge`.
+/// One convergence pass over `only_registry` (or every registry), shared by
+/// the daemon loop and `POST /api/v1/converge`.
 pub(crate) async fn converge_once(
     app: &AppState,
     only_registry: Option<&str>,
@@ -1115,19 +949,12 @@ pub(crate) async fn converge_once(
                 },
                 mode,
                 trigger: Trigger::Scheduled,
-                // Round-driver/convergence builds carry no per-source
-                // attestation (no journal on this path); populating them for
-                // production builds is a follow-up. See
-                // docs/design/upstream-signature-attestation.md.
+                // No journal on this path; see docs/design/upstream-signature-attestation.md.
                 attestations: Vec::new(),
             };
             match scheduler.dispatch_run(req) {
                 Ok(run_id) => {
-                    // Stamp the dep-closure fingerprint on the minted run's
-                    // job(s) before executing, so a later failure records
-                    // the dep state this build consumed. Best-effort: a
-                    // missed stamp leaves the fingerprint empty, which never
-                    // freezes (the safe direction).
+                    // Best-effort: a missed stamp leaves it empty, which never freezes.
                     if !fingerprint.is_empty() {
                         if let Ok(jobs) = store.list_jobs(&JobFilter {
                             run_id: Some(run_id.clone()),
@@ -1337,20 +1164,9 @@ struct PassPlan {
     suppressed: usize,
 }
 
-/// Bootstrap closed-set pre-flight. Returns a human-readable warning
-/// when a bootstrap registry's build closure is not satisfiable from its
-/// own native outputs (some capability no recipe provides), or `None`
-/// when the check passes, is skipped, or doesn't apply. Non-fatal: the
-/// caller logs the string (deduplicated by
-/// [`preflight_verdict_is_news`]) and proceeds; the round-driver runs the
-/// same gate (`check_round_closed`) hard.
-///
-/// Resolves against the registry's primary realizing repo -- its native
-/// output set -- which is the faithful stage2 buildroot, NOT the seed.
-/// Skips (returns `None`) for release registries, when no primary repo
-/// is configured, and when the output repo isn't populated yet
-/// (`ClosedCheck` -- nothing to resolve against), so an empty repo early
-/// in a round doesn't warn-spam.
+/// Non-fatal closed-set warning for a bootstrap registry, resolved against its
+/// primary repo (the faithful stage2 buildroot); `None` for release
+/// registries and an unpopulated repo. The round driver runs the same gate hard.
 fn bootstrap_closed_preflight(
     reg: &RegistryConfig,
     registry: &autobuilder_deps::Registry,
@@ -1433,14 +1249,8 @@ fn no_realizer_is_news_in(
     }
 }
 
-/// Plan one convergence pass: for each registry (optionally just
-/// `only`) run the planner, derive that registry's job guards (scoped
-/// to its own runs, so other registries and _scratch builds don't
-/// pollute its backoff), accumulate its built/buildable/blocked counts,
-/// and select buildable recipes up to the remaining (global) concurrency
-/// budget. A registry whose recipes won't load, or whose
-/// `default_stage_repo` isn't configured, is logged and skipped -- one
-/// bad registry never stalls the others.
+/// Plan one convergence pass up to the global budget; a registry that will
+/// not load is logged and skipped so it never stalls the others.
 fn compute_pass_plan(
     store: &dyn StateStore,
     registries: &[RegistryConfig],
@@ -1470,11 +1280,7 @@ fn compute_pass_plan(
         retry_base_secs: cfg.retry_base_secs,
         max_auto_retries: cfg.max_auto_retries,
     };
-    // The concurrency budget is GLOBAL: the worker pool is shared
-    // across every registry, so a build in flight anywhere counts
-    // against it. The per-recipe guards, by contrast, are computed
-    // per-registry below (a _scratch build or a same-named recipe in
-    // another registry must not suppress this registry's convergence).
+    // The budget is global (one worker pool); the per-recipe guards below are per registry.
     let mut budget = cfg.max_in_flight.saturating_sub(
         rows.iter()
             .filter(|r| matches!(r.state, JobState::Pending | JobState::Running))
@@ -1484,25 +1290,9 @@ fn compute_pass_plan(
         if only.is_some_and(|name| name != reg.name) {
             continue;
         }
-        // A registry may be realized by more than one repo (successive
-        // buildroot legs flooring on one another). Each converges
-        // independently against its own outputs, so the driver plans and
-        // dispatches per repo -- one bumped recipe reconverges in every
-        // leg. `repos_realizing_for` is every repo declaring `realizes`.
+        // Each realizing repo (buildroot leg) converges independently.
         let all_realizers = crate::config::repos_realizing_for(stage_repos, &reg.name);
-        // A url-backed realizer is a REMOTE federated mirror: read-only,
-        // consumed as an overlay, never a publish target. Never converge into
-        // one -- a local build published there would corrupt the mirror and be
-        // pruned by the next base-sync. (`Config::validate` also rejects a
-        // remote repo carrying a signing key; this is the runtime backstop.)
-        //
-        // A repo with no signing key is unpublishable for the same reason,
-        // one step earlier: the worker refuses the job outright. Dispatching
-        // into one turns a config gap into one failed build per recipe, and
-        // every one of those failures enters the retry backoff -- so the
-        // repo looks busy and broken instead of simply unconfigured. A repo
-        // created through the layout API is born keyless by design, which
-        // makes this reachable from the GUI in one click.
+        // Never converge into a remote mirror or a keyless repo (one failed build per recipe).
         let repos: Vec<&crate::config::StageRepoConfig> = all_realizers
             .iter()
             .copied()
@@ -1519,10 +1309,7 @@ fn compute_pass_plan(
                 false
             })
             .collect();
-        // Warn once when no repo realizes the registry at all (a genuine
-        // misconfig) -- the converge loop runs on every build completion, so
-        // repeating it every pass is noise. A recovered realizer clears the
-        // record, so a later loss warns again.
+        // Warn once: this loop runs on every build completion.
         if all_realizers.is_empty() {
             if no_realizer_is_news(&reg.name, true) {
                 eprintln!(
@@ -1560,12 +1347,7 @@ fn compute_pass_plan(
             // The overlay closure is per repo: this realizer's own transitive
             // floor chain, matching what the worker resolves against.
             let consumed_roots = crate::config::floor_chain_roots(stage_repos, &stage.name);
-            // Guard scoped to THIS (registry, repo): the run ids whose
-            // `registry` is `reg` and that target this stage repo (a repo
-            // may host more than one registry, and _scratch runs can share
-            // it; a registry may target more than one repo). Jobs outside
-            // this set are invisible to the guard, so they can neither
-            // suppress nor unblock this leg's convergence.
+            // Guard scoped to this (registry, repo): other registries and _scratch runs share repos.
             let reg_run_ids: std::collections::BTreeSet<String> = store
                 .list_runs(&autobuilder_api::StageRepoName::from(stage.name.as_str()))
                 .unwrap_or_else(|e| {
@@ -1641,10 +1423,7 @@ fn compute_pass_plan(
                 current_nvr,
                 current_fingerprint,
             ) {
-                // Recompute the fingerprint for the recipe we are about to
-                // dispatch (it had no failed guard, so select_dispatch did
-                // not compute one) and carry it so the minted job records
-                // the dep state this build consumes.
+                // select_dispatch computes no fingerprint for an unguarded recipe.
                 let fingerprint = crate::convergence::dep_fingerprint(
                     &registry,
                     &recipe,
@@ -1673,16 +1452,9 @@ fn compute_pass_plan(
     plan
 }
 
-/// Reconcile jobs a previous daemon process left non-terminal, then
-/// report which runs still have pending work and should be resumed.
-///
-/// A job found `Running` (the daemon died mid-build) or already
-/// `Interrupted` (a graceful-shutdown hook flagged it but the process
-/// exited before the next startup) is counted once and either returned
-/// to `Pending` for a re-run or, once it has been interrupted more than
-/// `cap` times, moved to `Failed` with `failure_kind = Interrupted` so
-/// a job that crashes the daemon on every boot cannot wedge the
-/// autobuilder. See docs/components/dispatcher.md.
+/// Requeue (or, past `cap`, fail) jobs a previous process left Running or
+/// Interrupted and return the runs to resume; docs/components/dispatcher.md
+/// "Job lifecycle and restart recovery".
 fn reconcile_interrupted_jobs(
     store: &Arc<dyn StateStore>,
     cap: u32,
@@ -1728,11 +1500,7 @@ fn reconcile_interrupted_jobs(
         }
     }
 
-    // Resume every run that still has pending work or had a job touched
-    // here, and was not already marked finished. Dedup run ids;
-    // execute_run only acts on Pending jobs, so resuming a run re-runs
-    // exactly the interrupted and not-yet-started jobs, and a run left
-    // all-terminal still gets its finished_at and run record.
+    // A run left all-terminal is resumed too, so it still gets finished_at and its run record.
     let mut candidates = store.list_jobs(&JobFilter {
         state: Some(JobState::Pending),
         ..Default::default()

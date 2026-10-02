@@ -1,43 +1,6 @@
-//! Builder garbage collection for `<cache_dir>/work/` and
-//! `<state_dir>/logs/`.
-//!
-//! Per-job build trees (`work/<job-id>/{build-1,build-2,sysroot}`)
-//! are the disk hog -- each carries a ~250 MB buildroot plus the
-//! unpacked source and build output. Left uncollected they fill the
-//! filesystem and surface as spurious `No space left` novel failures.
-//!
-//! Reclamation policy lives in [`GcConfig`]. The decision core
-//! ([`plan_sweep`]) is pure over a job snapshot plus the on-disk
-//! entries, so every retention edge is unit-testable without a
-//! daemon or a real build. [`apply_plan`] performs the deletions.
-//!
-//! Reap rules per `work/<job-id>/`:
-//!   - Pending / Running: never (the job may still be writing).
-//!   - Succeeded / Skipped: always (pure derived output; artefacts
-//!     already published), except a scratch-class run's Succeeded
-//!     tree, which is review-bound and kept like Cancelled.
-//!   - Cancelled: once older than `work_retention_days`.
-//!   - Failed: once it falls outside the most-recent
-//!     `max_kept_failures` OR is older than `work_retention_days`,
-//!     whichever trips first.
-//!   - No matching job row (orphan): once older than
-//!     `work_retention_days`.
-//!
-//! Per-job logs reap on their own `log_retention_days` clock so a
-//! succeeded job's log survives its eagerly-reaped work dir.
-//!
-//! On top of that time+count policy sits a disk-pressure backstop
-//! ([`plan_disk_pressure`]): a burst of crashed scratch compiles can
-//! fill the filesystem long before the 7-day / most-recent-N bounds
-//! trip. When free space falls below `min_free_bytes`, the sweep reaps
-//! the non-live failed/cancelled/orphan work dirs the normal policy
-//! would have kept, until projected free space clears the floor. The
-//! reap order is by disposability ([`pressure_priority`]): a `Cancelled`
-//! dir goes first (an operator deliberately discarded that build, so it
-//! is the safest to reclaim -- a multi-hour, 100+ GB cancelled compile
-//! is exactly what we want gone under pressure), then orphans, and a
-//! `Failed` dir last (kept as long as possible for post-mortem). Within
-//! a tier the oldest goes first.
+//! Builder garbage collection for `<cache_dir>/work/` and `<state_dir>/logs/`:
+//! a pure planner ([`plan_sweep`], [`plan_disk_pressure`]) plus [`apply_plan`].
+//! Policy: docs/components/dispatcher.md "Builder garbage collection".
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

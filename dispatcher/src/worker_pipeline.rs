@@ -4,7 +4,7 @@
 //! [`SubprocessWorkerHarness`] spawns.
 //!
 //! With `worker_run_pipeline = true` (the default) the worker runs
-//! [`autobuilder_core::pipeline::run`] with the [`default_probes`] set,
+//! [`autobuilder_core::run`] with the [`default_probes`] set,
 //! repeats the build in a fresh work_root as the reproducibility gate
 //! ([`Error::ReproGate`] before publish), signs, and hands each emitted
 //! (manifest, payload) pair to the [`FilesystemPublisher`]. A build that
@@ -411,7 +411,7 @@ fn make_publish_target(
     Ok((publisher, canonical_stage_repo.clone()))
 }
 
-/// Run [`autobuilder_core::pipeline::run`] for the job's recipe and publish the
+/// Run [`autobuilder_core::run`] for the job's recipe and publish the
 /// result, returning the published artefacts.
 fn run_real_pipeline(
     state_dir: &Path,

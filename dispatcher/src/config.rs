@@ -10,7 +10,7 @@ use crate::Error;
 ///
 /// - `Subprocess` (default): [`SubprocessWorkerHarness`] runs the daemon's own
 ///   binary as `worker --job <id>`, which drives
-///   [`autobuilder_core::pipeline::run`] behind the reproducibility gate and
+///   [`autobuilder_core::run`] behind the reproducibility gate and
 ///   publishes via [`FilesystemPublisher`].
 /// - `Noop`: [`NoopWorkerHarness`] returns Ok immediately, for dev mode and
 ///   tests.
@@ -73,7 +73,7 @@ pub struct Config {
     /// [`WorkerHarness`]: crate::worker::WorkerHarness
     #[serde(default)]
     pub worker_mode: WorkerMode,
-    /// Whether the worker runs [`autobuilder_core::pipeline::run`] (fetch,
+    /// Whether the worker runs [`autobuilder_core::run`] (fetch,
     /// build, repro gate, sign, publish). Default true. false makes every
     /// build job fail with 'worker pipeline disabled (worker_run_pipeline =
     /// false)' without building or publishing anything; compose jobs are
