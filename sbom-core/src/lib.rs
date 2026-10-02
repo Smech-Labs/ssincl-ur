@@ -211,20 +211,60 @@ impl Document {
         self.components = sorted;
     }
 
-    /// Over subject and component set, not clock or tool: recomposing a closure keeps its id.
+    /// Every emitted fact but the clock and the tool version: recomposing a closure keeps its id.
     pub(crate) fn content_hash(&self) -> String {
-        let mut h = Sha256::new();
-        h.update(self.subject.kind().as_bytes());
-        h.update([0]);
-        h.update(self.name.as_bytes());
-        h.update([0]);
-        for c in &self.components {
-            h.update(c.purl().as_bytes());
-            h.update([0]);
-            h.update(c.payload_sha256.as_bytes());
-            h.update([0]);
+        let mut records: Vec<Vec<u8>> = self
+            .components
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let mut edges: Vec<String> = c
+                    .depends_on
+                    .iter()
+                    .filter(|&&d| d != i)
+                    .filter_map(|&d| self.components.get(d))
+                    .map(Component::purl)
+                    .collect();
+                edges.sort_unstable();
+                edges.dedup();
+                let mut r = Vec::new();
+                for f in [
+                    c.name.as_str(),
+                    &c.subpkg,
+                    &c.version,
+                    &c.release.to_string(),
+                    &c.arch,
+                    &c.payload_sha256,
+                    &c.payload_size.to_string(),
+                    &c.license,
+                    &c.description,
+                    &c.homepage,
+                ] {
+                    frame(&mut r, f.as_bytes());
+                }
+                frame(&mut r, &(edges.len() as u64).to_le_bytes());
+                for e in &edges {
+                    frame(&mut r, e.as_bytes());
+                }
+                r
+            })
+            .collect();
+        records.sort_unstable();
+        let mut buf = Vec::new();
+        for f in [
+            "ur-sbom-id-v1",
+            self.subject.kind(),
+            &self.name,
+            &self.tool.name,
+            self.generation.describe(),
+        ] {
+            frame(&mut buf, f.as_bytes());
         }
-        hex::encode(h.finalize())
+        frame(&mut buf, &(records.len() as u64).to_le_bytes());
+        for r in &records {
+            frame(&mut buf, r);
+        }
+        hex::encode(Sha256::digest(&buf))
     }
 
     /// Every `LicenseRef-` named; SPDX requires each to be declared.
@@ -241,6 +281,11 @@ impl Document {
         }
         out
     }
+}
+
+fn frame(buf: &mut Vec<u8>, field: &[u8]) {
+    buf.extend_from_slice(&(field.len() as u64).to_le_bytes());
+    buf.extend_from_slice(field);
 }
 
 /// `SOURCE_DATE_EPOCH` as the caller should honour it, if it is set and sane.
@@ -403,15 +448,71 @@ mod tests {
     }
 
     #[test]
-    fn the_content_hash_ignores_the_clock_and_the_tool() {
+    fn the_content_hash_ignores_the_clock_and_the_tool_version() {
         let mut a = document(vec![component("a", "bin")]);
         let mut b = a.clone();
         b.created = 1_700_000_000;
-        b.tool = Tool { name: "other".into(), version: "9".into() };
+        b.tool.version = "9".into();
         assert_eq!(a.content_hash(), b.content_hash());
         // But not the components.
         a.components.push(component("b", "bin"));
         assert_ne!(a.content_hash(), b.content_hash());
+    }
+
+    fn pair() -> Document {
+        let mut a = component("a", "bin");
+        a.depends_on = vec![1];
+        document(vec![a, component("b", "lib")])
+    }
+
+    #[test]
+    fn every_emitted_fact_reaches_the_content_hash() {
+        let base = pair().content_hash();
+        let edits: Vec<fn(&mut Document)> = vec![
+            |d| d.components[0].depends_on.clear(),
+            |d| d.components[1].depends_on = vec![0],
+            |d| d.components[0].license = "Apache-2.0".into(),
+            |d| d.components[0].description = "a tool".into(),
+            |d| d.components[1].homepage = "https://example.org/".into(),
+            |d| d.components[0].payload_size += 1,
+            |d| d.components[1].payload_sha256 = "cd".repeat(32),
+            |d| d.components[1].arch = "aarch64".into(),
+            |d| d.name = "other".into(),
+            |d| d.tool.name = "compose".into(),
+            |d| d.subject = Subject::Composition { kind: "oci".into() },
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            let mut d = pair();
+            edit(&mut d);
+            assert_ne!(d.content_hash(), base, "edit {i} left the id unchanged");
+        }
+    }
+
+    #[test]
+    fn framing_keeps_a_field_from_shifting_into_its_neighbour() {
+        let mut a = pair();
+        a.components[0].license = "MIT".into();
+        a.components[0].description = "x".into();
+        let mut b = pair();
+        b.components[0].license = "MITx".into();
+        b.components[0].description = String::new();
+        assert_ne!(a.content_hash(), b.content_hash());
+    }
+
+    #[test]
+    fn the_content_hash_survives_recomposition_and_collection_order() {
+        let mut a = pair();
+        a.canonicalize();
+        assert_eq!(a.content_hash(), pair().content_hash());
+        // Collection order, a self edge and a duplicate edge all drop out.
+        let mut b = component("b", "lib");
+        b.depends_on = vec![0];
+        let mut a = component("a", "bin");
+        a.depends_on = vec![0, 0];
+        let mut reversed = document(vec![b, a]);
+        assert_eq!(reversed.content_hash(), pair().content_hash());
+        reversed.canonicalize();
+        assert_eq!(reversed.content_hash(), pair().content_hash());
     }
 
     #[test]

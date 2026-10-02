@@ -9,7 +9,7 @@
     ]
   },
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://ur.foo-projects.org/spdx/slice/a795b6fc9b2578abc424f46a7eaf712670a5043337dde8b4f41a27b7a21efe2c",
+  "documentNamespace": "https://ur.foo-projects.org/spdx/slice/d84a1a8e5bab4934f25db1174271d806c235794f6d1fe9bd7e62d83a0e25ad32",
   "hasExtractedLicensingInfos": [
     {
       "comment": "declared by the recipe as a custom licence; the build matched no licence file, so no text is available to extract",

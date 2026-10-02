@@ -232,7 +232,7 @@
       },
       {
         "name": "ur:content-hash",
-        "value": "a795b6fc9b2578abc424f46a7eaf712670a5043337dde8b4f41a27b7a21efe2c"
+        "value": "d84a1a8e5bab4934f25db1174271d806c235794f6d1fe9bd7e62d83a0e25ad32"
       }
     ],
     "supplier": {
@@ -249,7 +249,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:a795b6fc-9b25-88ab-8424-f46a7eaf7126",
+  "serialNumber": "urn:uuid:d84a1a8e-5bab-8934-b25d-b1174271d806",
   "specVersion": "1.6",
   "version": 1
 }
