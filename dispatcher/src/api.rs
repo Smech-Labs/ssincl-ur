@@ -241,7 +241,6 @@ impl From<Error> for ApiErr {
             }
             Error::SourceDiffPathInvalid { .. } => ApiErr::bad_request(e.to_string()),
             Error::Unauthorized { message } => ApiErr::unauthorized(message),
-            Error::Forbidden { message } => ApiErr::forbidden(message),
             Error::Conflict { message } => {
                 ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, message)
             }

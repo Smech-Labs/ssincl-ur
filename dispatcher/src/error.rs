@@ -61,17 +61,11 @@ pub enum Error {
     #[error("unauthorized: {message}")]
     Unauthorized { message: String },
 
-    #[error("forbidden: {message}")]
-    Forbidden { message: String },
-
     #[error("conflict: {message}")]
     Conflict { message: String },
 
     #[error("worker spawn: {message}")]
     WorkerSpawn { message: String },
-
-    #[error("worker exited with non-zero status: {0}")]
-    WorkerFailed(i32),
 
     #[error("publish: {message}")]
     Publish { message: String },

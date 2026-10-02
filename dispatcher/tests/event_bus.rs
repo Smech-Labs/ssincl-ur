@@ -121,7 +121,6 @@ async fn bus_supports_multiple_subscribers() {
     let bus = EventBus::new(8);
     let mut a = bus.subscribe();
     let mut b = bus.subscribe();
-    assert_eq!(bus.receiver_count(), 2);
 
     let msg = EventMessage {
         job_id: "J1".into(),
@@ -156,20 +155,6 @@ async fn bus_publish_with_no_subscribers_does_not_error() {
             message: "hi".into(),
         },
     });
-    assert_eq!(bus.receiver_count(), 0);
-}
-
-#[tokio::test]
-async fn bus_subscriber_count_tracks_active_receivers() {
-    let bus = EventBus::new(8);
-    assert_eq!(bus.receiver_count(), 0);
-    let _r1 = bus.subscribe();
-    assert_eq!(bus.receiver_count(), 1);
-    {
-        let _r2 = bus.subscribe();
-        assert_eq!(bus.receiver_count(), 2);
-    }
-    assert_eq!(bus.receiver_count(), 1);
 }
 
 #[tokio::test]

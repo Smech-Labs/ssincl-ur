@@ -106,7 +106,7 @@ pub use gc::{
 pub use daemon::Daemon;
 pub use error::Error;
 pub use layout::{LayoutControl, LayoutWriter};
-pub use event_bus::{EventBus, EventBusHandle, EventMessage};
+pub use event_bus::{EventBus, EventMessage};
 pub use publisher::{PublishItem, PublishOutcome, StageRepoPublisher};
 pub use publisher_fs::{
     FilesystemPublisher, LiveRunRecordSink, RetractOutcome, retract_package_nvra,

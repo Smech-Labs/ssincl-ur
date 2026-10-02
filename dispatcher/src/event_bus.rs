@@ -29,8 +29,6 @@
 //!
 //! [`RunExecutor`]: crate::executor::RunExecutor
 
-use std::sync::Arc;
-
 use autobuilder_api::{JobEvent, JobId};
 
 /// One published event. Carries enough context for a subscriber to
@@ -76,12 +74,6 @@ impl EventBus {
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<EventMessage> {
         self.tx.subscribe()
     }
-
-    /// Current subscriber count, useful for diagnostics and for the
-    /// daemon to log when SSE consumers connect/disconnect.
-    pub fn receiver_count(&self) -> usize {
-        self.tx.receiver_count()
-    }
 }
 
 impl Default for EventBus {
@@ -94,17 +86,14 @@ impl Default for EventBus {
     }
 }
 
-/// Shared handle type for the bus. Aliased so the various places
-/// that hold it (AppState, Daemon, RunExecutor) all agree on the
-/// type.
-pub type EventBusHandle = Arc<EventBus>;
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn debug_names_the_bus() {
-        assert!(format!("{:?}", EventBus::new(16)).contains("EventBus"));
+        let bus = EventBus::new(16);
+        let _rx = bus.subscribe();
+        assert_eq!(format!("{bus:?}"), "EventBus { receiver_count: 1 }");
     }
 }
