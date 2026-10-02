@@ -22,12 +22,15 @@ pub struct ApplyOptions {
     pub roots: pkg_state::RootsEdit,
 
     /// Run immediately before the commit with the sequence number it will
-    /// record. An `Err` abandons the commit as a failed commit would: the
-    /// promoted files stay, the installed set does not change.
+    /// record and the context it will record it under, which it may amend.
+    /// An `Err` abandons the commit as a failed commit would: the promoted
+    /// files stay, the installed set does not change.
     pub before_commit: Option<BeforeCommit>,
 }
 
-pub struct BeforeCommit(pub Box<dyn FnOnce(u64) -> Result<(), String>>);
+pub type BeforeCommitFn = dyn FnOnce(u64, &mut pkg_state::TxnContext) -> Result<(), String>;
+
+pub struct BeforeCommit(pub Box<BeforeCommitFn>);
 
 impl std::fmt::Debug for BeforeCommit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

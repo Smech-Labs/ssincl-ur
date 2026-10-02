@@ -358,7 +358,8 @@ impl<'r, 's> Engine<'r, 's> {
             };
 
         if let Some(hook) = opts.before_commit.take() {
-            (hook.0)(txn.seq()).map_err(Error::BeforeCommit)?;
+            let seq = txn.seq();
+            (hook.0)(seq, txn.context_mut()).map_err(Error::BeforeCommit)?;
         }
 
         let seq = txn.commit().map_err(|e| Error::state(&state_root, e))?;

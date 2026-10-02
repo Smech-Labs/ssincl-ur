@@ -228,7 +228,7 @@ fn before_commit_sees_the_number_and_its_error_abandons_the_commit() {
         .install(
             "a",
             ApplyOptions {
-                before_commit: Some(BeforeCommit(Box::new(move |n| {
+                before_commit: Some(BeforeCommit(Box::new(move |n, _| {
                     s.set(n);
                     Err("pins file refused".into())
                 }))),
@@ -247,8 +247,9 @@ fn before_commit_sees_the_number_and_its_error_abandons_the_commit() {
         .install(
             "a",
             ApplyOptions {
-                before_commit: Some(BeforeCommit(Box::new(move |n| {
+                before_commit: Some(BeforeCommit(Box::new(move |n, ctx| {
                     s.set(n);
+                    ctx.pins_file = Some(format!("rollback-{n}.toml"));
                     Ok(())
                 }))),
                 ..Default::default()
@@ -256,6 +257,11 @@ fn before_commit_sees_the_number_and_its_error_abandons_the_commit() {
         )
         .unwrap();
     assert_eq!((seen.get(), r.seq), (1, Some(1)), "the abandoned number is reused");
+    assert_eq!(
+        fx.history().record(1).unwrap().pins_file.as_deref(),
+        Some("rollback-1.toml"),
+        "what the hook amends is what the record carries"
+    );
 }
 
 #[test]

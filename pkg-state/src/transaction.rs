@@ -75,6 +75,12 @@ impl<'a> Transaction<'a> {
         self.context = ctx;
     }
 
+    /// For a field only known once [`Transaction::seq`] is: a rollback's
+    /// pins file is named after its own number.
+    pub fn context_mut(&mut self) -> &mut TxnContext {
+        &mut self.context
+    }
+
     /// The roots this transaction leaves, starting from what `roots.toml`
     /// held when the lock was taken.
     pub fn roots_mut(&mut self) -> &mut Roots {

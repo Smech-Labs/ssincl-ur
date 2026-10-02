@@ -168,15 +168,16 @@ pub struct ApplyOptions {
 
     /// Run after the payloads are promoted and the transaction is begun,
     /// immediately before the commit, with the sequence number the commit
-    /// will record. An `Err` (`Error::BeforeCommit`) abandons the commit as
-    /// a failed commit would: the promoted files stay, the installed set
-    /// does not change. Intended consumer: `pkg rollback`, which writes
+    /// will record and the context it records, which it may amend. An `Err`
+    /// (`Error::BeforeCommit`) abandons the commit as a failed commit
+    /// would: the promoted files stay, the installed set does not change.
+    /// Intended consumer: `pkg rollback`, which writes
     /// `/etc/pkg/pins.d/rollback-<seq>.toml` here so a committed rollback
     /// is never left without its pins.
     pub before_commit: Option<BeforeCommit>,
 }
 
-pub struct BeforeCommit(pub Box<dyn FnOnce(u64) -> Result<(), String>>);
+pub struct BeforeCommit(pub Box<dyn FnOnce(u64, &mut pkg_state::TxnContext) -> Result<(), String>>);
 
 /// `<rootfs>/var/log/pkg.log`, relative to the rootfs.
 pub const LOG_PATH: &str = "var/log/pkg.log";
