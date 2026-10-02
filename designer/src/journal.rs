@@ -1488,11 +1488,40 @@ impl Journal {
         job_id: Option<&str>,
     ) -> Result<(), Error> {
         let now = now_rfc3339();
+        let snapshot = self
+            .attempt_recipe_path(id)?
+            .map(|p| crate::promote::dispatch_digest(std::path::Path::new(&p)));
         self.conn.execute(
-            "UPDATE attempts SET run_id = ?1, job_id = ?2, started_at = ?3 WHERE id = ?4",
-            params![run_id, job_id, &now, id],
+            "UPDATE attempts SET run_id = ?1, job_id = ?2, started_at = ?3, recipe_digest = ?4 \
+             WHERE id = ?5",
+            params![run_id, job_id, &now, snapshot, id],
         )?;
         Ok(())
+    }
+
+    fn attempt_recipe_path(&self, id: &AttemptId) -> Result<Option<String>, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT recipe_path FROM attempts WHERE id = ?1", params![id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?)
+    }
+
+    /// Whether `id` was created before migration 0018 added
+    /// `attempts.recipe_digest` to this journal, by that migration's own
+    /// `schema_version` stamp.
+    pub fn attempt_predates_recipe_digest(&self, id: &AttemptId) -> Result<bool, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT a.created_at < s.applied_at FROM attempts a \
+                 JOIN schema_version s ON s.version = 18 WHERE a.id = ?1",
+                params![id],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
     }
 
     /// Finalize an attempt with classifier verdict + log pointers.
@@ -1504,22 +1533,20 @@ impl Journal {
         log_path: Option<&str>,
     ) -> Result<(), Error> {
         let now = now_rfc3339();
-        // Snapshot the candidate directory's content digest at the moment
-        // a Pass verdict is stamped -- the bytes that actually built.
-        // Promotion refuses a candidate whose current digest has drifted
-        // from this, so a post-build in-place edit cannot promote
-        // never-built content. Best-effort: an unreadable recipe dir (a
-        // synthetic test attempt) stores NULL, and the promote gate then
-        // cannot verify rather than blocking.
+        // The dispatch-time snapshot rides in recipe_digest until here.
         let recipe_digest = if verdict == AttemptVerdict::Pass {
-            self.conn
+            let (path, at_dispatch) = self
+                .conn
                 .query_row(
-                    "SELECT recipe_path FROM attempts WHERE id = ?1",
+                    "SELECT recipe_path, recipe_digest FROM attempts WHERE id = ?1",
                     params![id],
-                    |row| row.get::<_, String>(0),
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
                 )
-                .ok()
-                .and_then(|p| crate::promote::recipe_dir_digest(std::path::Path::new(&p)).ok())
+                .optional()?
+                .unzip();
+            path.map(|p| {
+                crate::promote::pass_digest(std::path::Path::new(&p), at_dispatch.flatten().as_deref())
+            })
         } else {
             None
         };

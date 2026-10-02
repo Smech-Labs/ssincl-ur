@@ -486,15 +486,10 @@ pub fn check_promotion_gates(
             ),
         });
     }
-    // Content-drift gate: the winning attempt captured a digest of the
-    // candidate directory when it earned its Pass. Refuse if the current
-    // candidate no longer matches -- an in-place edit after the build
-    // (the web editor writes onto the candidate dir) would otherwise
-    // promote bytes that were never built, reproduced, or reviewed. A
-    // legacy attempt with no captured digest cannot be verified; the gate
-    // skips it rather than blocking an in-flight proposal. See
-    // docs/design/abi-rebuild.md and migration 0018.
-    refuse_on_content_drift(&attempt, &candidate_dir)?;
+    // Content-drift gate: an in-place edit after the build (the web editor
+    // writes onto the candidate dir) would otherwise promote bytes that were
+    // never built, reproduced, or reviewed. See migration 0018.
+    refuse_on_content_drift(journal, &attempt, &candidate_dir)?;
     // Build-side guard: a recipe with no build_deps would
     // build against the host and fabricate FHS directories the
     // registry's baseline recipe owns, then collide at compose. The
@@ -1626,18 +1621,35 @@ fn refuse_on_lint_errors(candidate_dir: &Path) -> Result<(), Error> {
 }
 
 /// Promotion gate: refuse a candidate whose current on-disk content no
-/// longer matches the digest captured when the winning attempt passed.
-/// The winning build's bytes are the reviewed, reproduced bytes; an
-/// in-place edit after the build must rebuild before it can promote. A
-/// `None` captured digest (a pre-migration attempt, or one whose recipe
-/// dir was unreadable at finish) cannot be verified -- skip rather than
-/// block an in-flight proposal.
+/// longer matches the digest captured when the winning attempt passed, or
+/// whose digest could not be captured. NULL is accepted only on an attempt
+/// created before migration 0018 introduced the column.
 fn refuse_on_content_drift(
+    journal: &Journal,
     attempt: &crate::rows::Attempt,
     candidate_dir: &Path,
 ) -> Result<(), Error> {
-    let Some(built) = attempt.recipe_digest.as_deref() else {
-        return Ok(());
+    let unverifiable = |why: &str| Error::Refused {
+        gate: "attempt.recipe_digest",
+        reason: format!(
+            "promote: {why}, so nothing vouches that the candidate holds the bytes that \
+             built. Rebuild it (the editor's build & preview, or a fresh `designer redo`) \
+             so a new attempt records what lands, then promote."
+        ),
+    };
+    let built = match attempt.recipe_digest.as_deref() {
+        None if journal.attempt_predates_recipe_digest(&attempt.id)? => return Ok(()),
+        None => return Err(unverifiable("the winning attempt recorded no content digest")),
+        Some(DIGEST_UNAVAILABLE) => {
+            return Err(unverifiable(
+                "the candidate's content digest could not be computed when the winning \
+                 attempt was dispatched or finished (designer's log names the cause)",
+            ))
+        }
+        Some(DIGEST_DRIFTED) => {
+            return Err(unverifiable("the candidate changed while the winning attempt was building"))
+        }
+        Some(d) => d,
     };
     let (unchanged, current) = recipe_dir_matches(candidate_dir, built)?;
     if unchanged {
@@ -1654,6 +1666,40 @@ fn refuse_on_content_drift(
             current, built,
         ),
     })
+}
+
+/// Stored in place of a digest whose walk failed; the gate refuses it.
+pub(crate) const DIGEST_UNAVAILABLE: &str = "unavailable";
+/// Stored when the candidate changed between dispatch and finish.
+pub(crate) const DIGEST_DRIFTED: &str = "drifted";
+
+/// The digest an attempt records when it is dispatched.
+pub(crate) fn dispatch_digest(dir: &Path) -> String {
+    recipe_dir_digest(dir).unwrap_or_else(|e| {
+        eprintln!("designer: content digest of {} failed at dispatch: {e}", dir.display());
+        DIGEST_UNAVAILABLE.to_string()
+    })
+}
+
+/// The digest a Pass records: the finish-time walk, which must agree with
+/// the dispatch-time snapshot when there is one.
+pub(crate) fn pass_digest(dir: &Path, at_dispatch: Option<&str>) -> String {
+    let at_finish = match recipe_dir_digest(dir) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("designer: content digest of {} failed at finish: {e}", dir.display());
+            return DIGEST_UNAVAILABLE.to_string();
+        }
+    };
+    match at_dispatch {
+        None => at_finish,
+        Some(d) if d == at_finish => at_finish,
+        Some(DIGEST_UNAVAILABLE) => DIGEST_UNAVAILABLE.to_string(),
+        Some(_) => {
+            eprintln!("designer: {} changed while it was building", dir.display());
+            DIGEST_DRIFTED.to_string()
+        }
+    }
 }
 
 /// Why an accepted member may not be written as it stands: its candidate
@@ -1674,7 +1720,7 @@ fn member_drift(journal: &Journal, target: &Target) -> Result<Option<String>, Er
             attempt.recipe_path
         )));
     }
-    Ok(refuse_on_content_drift(&attempt, Path::new(&attempt.recipe_path))
+    Ok(refuse_on_content_drift(journal, &attempt, Path::new(&attempt.recipe_path))
         .err()
         .map(|e| e.to_string()))
 }
@@ -3840,9 +3886,9 @@ mod tests {
         let a = j.get_attempt(&aid).unwrap().unwrap();
         // A mode flip is invisible to the legacy form it was stored in.
         fs::set_permissions(candidate.join("recipe.toml"), fs::Permissions::from_mode(0o755)).unwrap();
-        refuse_on_content_drift(&a, &candidate).unwrap();
+        refuse_on_content_drift(&j, &a, &candidate).unwrap();
         fs::write(candidate.join("patches/fix-1.patch"), "changed\n").unwrap();
-        let err = refuse_on_content_drift(&a, &candidate).unwrap_err();
+        let err = refuse_on_content_drift(&j, &a, &candidate).unwrap_err();
         assert!(err.to_string().contains("edited since it built"), "{err}");
         let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         assert!(matches!(err, Error::Refused { gate: "attempt.recipe_digest", .. }), "{err}");
@@ -3856,9 +3902,9 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (_pid, _tid, aid, _cid) = seed_journal(&j, "m4", &candidate);
         let a = j.get_attempt(&aid).unwrap().unwrap();
-        refuse_on_content_drift(&a, &candidate).unwrap();
+        refuse_on_content_drift(&j, &a, &candidate).unwrap();
         fs::set_permissions(candidate.join("patches/fix-1.patch"), fs::Permissions::from_mode(0o755)).unwrap();
-        let err = refuse_on_content_drift(&a, &candidate).unwrap_err();
+        let err = refuse_on_content_drift(&j, &a, &candidate).unwrap_err();
         assert!(err.to_string().contains("edited since it built"), "{err}");
     }
 
@@ -3870,20 +3916,109 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (pid, _tid, aid, _cid) = seed_journal(&j, "m4", &candidate);
 
-        // Simulate a pre-migration attempt with no captured digest.
+        // A NULL digest on a row created after 0018 is unverifiable.
         j.conn()
             .execute(
                 "UPDATE attempts SET recipe_digest = NULL WHERE id = ?1",
                 rusqlite::params![&aid],
             )
             .unwrap();
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
+        assert!(err.to_string().contains("recorded no content digest"), "{err}");
 
-        // An edit now cannot be verified -> the gate skips rather than
-        // block, so promotion proceeds (backward compat for in-flight
-        // proposals built before the digest column existed).
+        // Only a row older than the 0018 stamp keeps the skip.
+        backdate_before_0018(&j, "id", &aid);
         fs::write(candidate.join("patches/fix-1.patch"), "changed\n").unwrap();
         promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
         assert!(canon.join("recipes/m4/recipe.toml").is_file());
+    }
+
+    fn backdate_before_0018(j: &Journal, column: &str, value: &dyn rusqlite::ToSql) {
+        j.conn()
+            .execute(
+                &format!(
+                    "UPDATE attempts SET recipe_digest = NULL, created_at = '2000-01-01T00:00:00.000Z' \
+                     WHERE {column} = ?1"
+                ),
+                [value],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_recipe_dir_at_finish_records_unavailable_and_never_promotes() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let candidate = write_candidate(tmp.path(), "m4");
+        let secret = candidate.join("patches/fix-1.patch");
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&secret).is_ok() {
+            return; // root reads anything
+        }
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, aid, _cid) = seed_journal(&j, "m4", &candidate);
+        let a = j.get_attempt(&aid).unwrap().unwrap();
+        assert_eq!(a.recipe_digest.as_deref(), Some(DIGEST_UNAVAILABLE));
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
+        assert!(matches!(err, Error::Refused { gate: "attempt.recipe_digest", .. }), "{err}");
+        assert!(err.to_string().contains("could not be computed"), "{err}");
+    }
+
+    #[test]
+    fn an_edit_during_the_build_is_recorded_as_drift_and_refused() {
+        use crate::rows::NewAttempt;
+        let tmp = tempfile::tempdir().unwrap();
+        let candidate = write_candidate(tmp.path(), "m4");
+        let j = Journal::open_in_memory().unwrap();
+        let (_pid, tid, _aid, _cid) = seed_journal(&j, "m4", &candidate);
+        let new_attempt = || {
+            j.insert_attempt(&NewAttempt {
+                target_id: tid.clone(),
+                parent_id: None,
+                recipe_path: candidate.display().to_string(),
+                mutation: "{}".into(),
+                budget_class: None,
+            })
+            .unwrap()
+        };
+
+        let steady = new_attempt();
+        j.attempt_set_dispatch(&steady, "run", None).unwrap();
+        j.attempt_finish(&steady, crate::model::AttemptVerdict::Pass, None, None).unwrap();
+        let built = j.get_attempt(&steady).unwrap().unwrap();
+        assert_eq!(built.recipe_digest, Some(recipe_dir_digest(&candidate).unwrap()));
+
+        let edited = new_attempt();
+        j.attempt_set_dispatch(&edited, "run", None).unwrap();
+        fs::write(candidate.join("patches/fix-1.patch"), "mid-build edit\n").unwrap();
+        j.attempt_finish(&edited, crate::model::AttemptVerdict::Pass, None, None).unwrap();
+        let a = j.get_attempt(&edited).unwrap().unwrap();
+        assert_eq!(a.recipe_digest.as_deref(), Some(DIGEST_DRIFTED));
+        let err = refuse_on_content_drift(&j, &a, &candidate).unwrap_err();
+        assert!(err.to_string().contains("changed while the winning attempt was building"), "{err}");
+    }
+
+    #[test]
+    fn a_failed_build_keeps_no_dispatch_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let candidate = write_candidate(tmp.path(), "m4");
+        let j = Journal::open_in_memory().unwrap();
+        let (_pid, tid, _aid, _cid) = seed_journal(&j, "m4", &candidate);
+        let a = j
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: tid,
+                parent_id: None,
+                recipe_path: candidate.display().to_string(),
+                mutation: "{}".into(),
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_set_dispatch(&a, "run", None).unwrap();
+        assert!(j.get_attempt(&a).unwrap().unwrap().recipe_digest.is_some());
+        j.attempt_finish(&a, crate::model::AttemptVerdict::FailCompile, None, None).unwrap();
+        assert_eq!(j.get_attempt(&a).unwrap().unwrap().recipe_digest, None);
     }
 
     #[test]
@@ -5517,15 +5652,10 @@ mod tests {
             tids.push((name, tid, cand));
         }
         // "aaa" flushes first; then destroy "zzz"'s candidate so its
-        // write fails mid-batch. A legacy NULL digest keeps the drift
+        // write fails mid-batch. A pre-0018 NULL digest keeps the drift
         // re-check from holding it before the write starts.
         fs::remove_dir_all(&tids[1].2).unwrap();
-        j.conn()
-            .execute(
-                "UPDATE attempts SET recipe_digest = NULL WHERE target_id = ?1",
-                rusqlite::params![&tids[1].1],
-            )
-            .unwrap();
+        backdate_before_0018(&j, "target_id", &tids[1].1);
 
         // "aaa" already has a canonical copy from an earlier promotion,
         // so rollback must restore that content, not just delete it.
