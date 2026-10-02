@@ -15,6 +15,11 @@ use crate::plan::RemoveBlocker;
 /// `apply`).
 #[derive(Debug, Default)]
 pub struct TxResult {
+    /// The history record this transaction wrote; `None` when it changed
+    /// nothing and so took no number.
+    pub seq: Option<u64>,
+    /// The `pkg.log` append failed. The transaction stands.
+    pub log_failure: Option<String>,
     pub installed: Vec<PackageId>,
     pub removed: Vec<PackageId>,
     pub triggers_run: Vec<TriggerResult>,

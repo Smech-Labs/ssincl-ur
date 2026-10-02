@@ -168,11 +168,18 @@ pub struct ApplyOptions {
 
     /// Run after the payloads are promoted and the transaction is begun,
     /// immediately before the commit, with the sequence number the commit
-    /// will record. An `Err` rolls the transaction back. Intended consumer:
-    /// `pkg rollback`, which writes `/etc/pkg/pins.d/rollback-<seq>.toml`
-    /// here so a committed rollback is never left without its pins.
-    pub before_commit: Option<Box<dyn FnOnce(u64) -> Result<(), String>>>,
+    /// will record. An `Err` (`Error::BeforeCommit`) abandons the commit as
+    /// a failed commit would: the promoted files stay, the installed set
+    /// does not change. Intended consumer: `pkg rollback`, which writes
+    /// `/etc/pkg/pins.d/rollback-<seq>.toml` here so a committed rollback
+    /// is never left without its pins.
+    pub before_commit: Option<BeforeCommit>,
 }
+
+pub struct BeforeCommit(pub Box<dyn FnOnce(u64) -> Result<(), String>>);
+
+/// `<rootfs>/var/log/pkg.log`, relative to the rootfs.
+pub const LOG_PATH: &str = "var/log/pkg.log";
 
 #[derive(Default)]
 pub enum SyncPolicy {
@@ -313,7 +320,8 @@ two-phase-install contract.
   line, so a crash between commit and append costs no line. An absent or
   empty log starts fresh, never replays history. A failed append is
   `TxResult.log_failure`, a warning, and the transaction stands. The log is
-  written only while pkg-state's store lock is held.
+  written only while apply holds its rootfs lock, so two applies cannot
+  interleave lines.
 - `--force` (via `apply_with` + `ApplyOptions { force: true }`) is the only way to override GC blockers; overridden blockers are recorded on `TxResult.overridden_blockers`, never silenced.
 - **`--force` spans both phases.** It is one operator flag with one meaning (["The one override"](../design/install.md)), and the two phases refuse for different reasons: resolution refuses over the dependency graph, apply refuses over live GC state. A caller passing `ApplyOptions { force }` must pass the same `PlanOptions { force }`, or the operator gets a refusal their flag was supposed to cover. Both halves report what they overrode -- `Plan.relaxed` before the prompt, `TxResult.overridden_blockers` after the fact.
 
@@ -338,7 +346,7 @@ two-phase-install contract.
   line with matching `#seq`; a no-op apply leaves neither; a roots edit
   lands in the record and in `roots.toml` together; a crash between commit
   and append is backfilled by the next apply, in order; an absent log is not
-  backfilled from history; a `before_commit` error rolls back and leaves no
+  backfilled from history; a `before_commit` error abandons the commit and leaves no
   record.
 - **Property-based:** random goal sequences, upgrades and downgrades included, over a shared directory and a directory alias: the whole rootfs equals the installed manifests, and `owner_of` stays consistent.
 

@@ -174,7 +174,7 @@ impl<'r, 's> Engine<'r, 's> {
     /// interactive confirm between `plan()` and here, an unbounded pause in
     /// which a process can map an outgoing library or a module can be loaded.
     /// Plan previews; apply verifies.
-    pub fn apply_with(&mut self, plan: Plan, opts: ApplyOptions) -> Result<TxResult, Error> {
+    pub fn apply_with(&mut self, plan: Plan, mut opts: ApplyOptions) -> Result<TxResult, Error> {
         let _lock = lock_rootfs(&self.rootfs)?;
         // Decide on what is true now, not on what the operator reviewed
         // however long ago. The /proc side (mapped libraries, loaded
@@ -330,6 +330,8 @@ impl<'r, 's> Engine<'r, 's> {
             .state
             .begin_transaction()
             .map_err(|e| Error::state(&state_root, e))?;
+        txn.set_context(std::mem::take(&mut opts.context));
+        txn.edit_roots(&opts.roots);
 
         let mut removed = Vec::with_capacity(to_remove.len());
         for (id, _) in &to_remove {
@@ -355,7 +357,14 @@ impl<'r, 's> Engine<'r, 's> {
                 Err(e) => (Vec::new(), Some(e.what)),
             };
 
-        txn.commit().map_err(|e| Error::state(&state_root, e))?;
+        if let Some(hook) = opts.before_commit.take() {
+            (hook.0)(txn.seq()).map_err(Error::BeforeCommit)?;
+        }
+
+        let seq = txn.commit().map_err(|e| Error::state(&state_root, e))?;
+
+        // Under the rootfs lock, so two applies cannot interleave lines.
+        let log_failure = seq.and_then(|n| crate::log::append(&self.rootfs, &self.state, n).err());
 
         maybe_crash_at("after-commit-before-unlink");
 
@@ -377,6 +386,8 @@ impl<'r, 's> Engine<'r, 's> {
         };
 
         Ok(TxResult {
+            seq,
+            log_failure,
             installed,
             removed,
             triggers_run,

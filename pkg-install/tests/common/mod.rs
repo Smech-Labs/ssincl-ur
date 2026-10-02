@@ -216,7 +216,25 @@ pub fn read_tree(root: &Path) -> Tree {
     }
     let mut out = Tree::new();
     walk(root, root, &mut out);
-    out
+    without_log(out)
+}
+
+// Every apply writes /var/log/pkg.log; it is not package content. The
+// directories it created go too, unless something else lives in them.
+fn without_log(mut tree: Tree) -> Tree {
+    let log = format!("/{}", pkg_install::LOG_PATH);
+    tree.remove(&log);
+    let mut dir = Path::new(&log).parent();
+    while let Some(d) = dir.filter(|d| *d != Path::new("/")) {
+        let key = d.display().to_string();
+        let prefix = format!("{key}/");
+        if tree.keys().any(|k| k.starts_with(&prefix)) {
+            break;
+        }
+        tree.remove(&key);
+        dir = d.parent();
+    }
+    tree
 }
 
 /// Drop the unlisted directories that some listed path sits under (/usr,

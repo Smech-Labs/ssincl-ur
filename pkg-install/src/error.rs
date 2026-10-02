@@ -51,6 +51,9 @@ pub enum Error {
         reason: String,
     },
 
+    #[error("before commit: {0}")]
+    BeforeCommit(String),
+
     #[error("syncing the filesystem under {path}: {source}")]
     Sync {
         path: PathBuf,

@@ -13,6 +13,7 @@
 
 mod engine;
 mod error;
+mod log;
 mod manifests;
 mod options;
 mod plan;
@@ -22,7 +23,8 @@ mod store;
 pub use engine::{Engine, open, open_with_manifests};
 pub use manifests::ManifestSource;
 pub use error::Error;
-pub use options::{ApplyOptions, SyncPolicy};
+pub use log::LOG_PATH;
+pub use options::{ApplyOptions, BeforeCommit, SyncPolicy};
 pub use plan::{BlockerReason, FetchSpec, Plan, PlanOptions, RemoveBlocker, describe_blockers};
 pub use result::{FileConflict, NeedsReboot, NeedsRestart, PkgNew, TxResult, UnlinkFailure};
 pub use store::PayloadStore;

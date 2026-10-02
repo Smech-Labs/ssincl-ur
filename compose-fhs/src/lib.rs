@@ -149,6 +149,7 @@ pub(crate) fn apply_options_for(target_root: &Path) -> pkg_install::ApplyOptions
         } else {
             pkg_install::SyncPolicy::Once
         },
+        context: compose_core::compose_context(),
         ..Default::default()
     }
 }

@@ -1,5 +1,5 @@
 /// Apply-time knobs. Default = strict (no overrides).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct ApplyOptions {
     /// Proceed past removal blockers the apply-time GC scan raises. What was
     /// bypassed lands on `TxResult.overridden_blockers`: an override, not a
@@ -13,6 +13,26 @@ pub struct ApplyOptions {
 
     /// When extracted payload bytes are made durable. See [`SyncPolicy`].
     pub sync: SyncPolicy,
+
+    /// Who and what this transaction is, for its history record and its
+    /// `pkg.log` line. A composer passes `compose_core::compose_context()`.
+    pub context: pkg_state::TxnContext,
+
+    /// Selection-root changes that commit with this transaction.
+    pub roots: pkg_state::RootsEdit,
+
+    /// Run immediately before the commit with the sequence number it will
+    /// record. An `Err` abandons the commit as a failed commit would: the
+    /// promoted files stay, the installed set does not change.
+    pub before_commit: Option<BeforeCommit>,
+}
+
+pub struct BeforeCommit(pub Box<dyn FnOnce(u64) -> Result<(), String>>);
+
+impl std::fmt::Debug for BeforeCommit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BeforeCommit(..)")
+    }
 }
 
 /// `PerFile` fsyncs each extracted file as it lands. `Once` syncs the target
