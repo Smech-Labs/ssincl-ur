@@ -47,9 +47,12 @@ fn check_removable_free_fn_blocks_a_self_mapped_library() {
 
     // The test process maps `lib`, so removing the package that owns it must
     // surface a blocker -- the free wrapper cannot return Ok(()).
+    // Unprivileged, other users' maps are unreadable and the scan fails
+    // closed instead: still a refusal, never Ok.
     let result = pkg_gc::check_removable(&state, &PackageId::new("holder", "lib"));
     assert!(
-        matches!(&result, Err(RemoveBlocker::RunningProcessHolds { mapped_path, .. }) if *mapped_path == lib),
+        matches!(&result, Err(RemoveBlocker::RunningProcessHolds { mapped_path, .. }) if *mapped_path == lib)
+            || matches!(&result, Err(RemoveBlocker::ScanUnavailable { what }) if what.contains("maps")),
         "a self-mapped library must block removal, got {result:?}"
     );
 }
