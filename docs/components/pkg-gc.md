@@ -36,10 +36,12 @@ impl Scanner {
     /// Checks every candidate as if all of `candidates` are removed
     /// together: a DT_NEEDED reference from a package that is itself
     /// being removed is not a blocker. Returns the subset that stays
-    /// blocked, each mapped to the first reason found. Empty map means
-    /// all candidates are removable.
+    /// blocked, each mapped to EVERY reason found (never empty): one per
+    /// loaded module, per needed soname, per mapped path, plus any failed
+    /// scan. `check_removable` returns the first. Empty map means all
+    /// candidates are removable.
     pub fn check_removable_set(&self, state: &State, candidates: &BTreeSet<PackageId>)
-        -> BTreeMap<PackageId, RemoveBlocker>;
+        -> BTreeMap<PackageId, Vec<RemoveBlocker>>;
     pub fn needs_restart(&self, transaction: &Transaction<'_>) -> Vec<NeedsRestart>;
 }
 
@@ -80,9 +82,12 @@ pub struct NeedsRestart {
   an unreadable `/proc`, an ELF that will not parse -- becomes
   `ScanUnavailable`, never an implicit "nothing holds this". A caller that
   wants to proceed anyway must say so explicitly (`pkg remove --force`).
-- Concrete evidence outranks a scan gap. When a specific blocker is known,
-  `check_removable_set` reports that rather than the vaguer
-  `ScanUnavailable`, so the operator sees the actionable reason.
+- Every reason is reported. A caller may forgive some kinds (pkg-install
+  forgives a module whose `.ko` survives an upgrade, a soname the post-state
+  still provides, a process on an upgrade's old side); forgiving one must
+  not hide another, so nothing short-circuits. Concrete reasons sort ahead
+  of a `ScanUnavailable`, so the first one is the actionable one, but the
+  failed scan is still there if every concrete reason is forgiven.
 
 ## Test requirements
 
