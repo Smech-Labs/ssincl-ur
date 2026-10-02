@@ -157,8 +157,8 @@ Layout changes:
                   [--floor F] [--kind K] [--url URL]
   layout set-repo NAME [--realizes R] [--floor F] [--kind K] [--primary true|false]
                   [--watch-upstream on|off] [--watch-cve on|off] [--watch-bump on|off]
-  layout add-registry NAME --git-url URL --local-path PATH [--consumes REPOS] [--mode M]
-  layout set-registry NAME [--consumes REPOS] [--mode M]
+  layout add-registry NAME --git-url URL --local-path PATH [--mode M]
+  layout set-registry NAME --mode M
   layout set-primary REGISTRY REPO
   layout rm-repo NAME
   layout rm-registry NAME
@@ -642,15 +642,14 @@ fn layout_add_repo(args: &[String]) -> Result<(), Error> {
     print_json(&call_json("POST", "/api/v1/layout/repos", Some(&payload), None)?)
 }
 
-/// `layout add-registry NAME --git-url URL --local-path PATH [--consumes a,b]
+/// `layout add-registry NAME --git-url URL --local-path PATH
 /// [--mode release|bootstrap]` -- create a registry (Admin). Standalone is
 /// fine: it is a draft until a repo realizes it. A registry has no floor --
 /// the floor lives on the realizing repo.
 fn layout_add_registry(args: &[String]) -> Result<(), Error> {
     let name = positional(args, 1).ok_or_else(|| {
         Error::Usage(
-            "layout add-registry NAME --git-url URL --local-path PATH [--consumes a,b] \
-             [--mode release|bootstrap]"
+            "layout add-registry NAME --git-url URL --local-path PATH [--mode release|bootstrap]"
                 .into(),
         )
     })?;
@@ -662,9 +661,6 @@ fn layout_add_registry(args: &[String]) -> Result<(), Error> {
     body.insert("name".into(), name.clone().into());
     body.insert("git_url".into(), git_url.into());
     body.insert("local_path".into(), local_path.into());
-    if let Some(v) = parse_flag(args, "--consumes")? {
-        body.insert("consumes".into(), parse_consumes(&v));
-    }
     if let Some(v) = parse_flag(args, "--mode")? {
         body.insert("default_mode".into(), v.into());
     }
@@ -687,27 +683,22 @@ fn layout_set_primary(args: &[String]) -> Result<(), Error> {
     print_json(&call_json("POST", &path, Some(&payload), None)?)
 }
 
-/// `layout set-registry NAME [--consumes a,b] [--mode release|bootstrap]` --
-/// PATCH one registry's consume edges / mode (Admin token). `--consumes`
-/// replaces the whole list; pass "" to clear. A registry has no floor; set it
-/// on the realizing repo with `layout set-repo --floor`.
+/// `layout set-registry NAME --mode release|bootstrap` -- PATCH one
+/// registry's mode (Admin token). A registry has no floor; set it on the
+/// realizing repo with `layout set-repo --floor`.
 fn layout_set_registry(args: &[String]) -> Result<(), Error> {
     let name = positional(args, 1).ok_or_else(|| {
         Error::Usage(
-            "layout set-registry NAME [--consumes a,b] [--mode release|bootstrap]"
-                .into(),
+            "layout set-registry NAME --mode release|bootstrap".into(),
         )
     })?;
     let mut patch = serde_json::Map::new();
-    if let Some(v) = parse_flag(args, "--consumes")? {
-        patch.insert("consumes".into(), parse_consumes(&v));
-    }
     if let Some(v) = parse_flag(args, "--mode")? {
         patch.insert("default_mode".into(), v.into());
     }
     if patch.is_empty() {
         return Err(Error::Usage(
-            "layout set-registry needs at least one of --consumes/--mode".into(),
+            "layout set-registry needs --mode".into(),
         ));
     }
     let body = serde_json::to_vec(&serde_json::Value::Object(patch))?;
@@ -807,15 +798,6 @@ fn call_json(
 fn print_json(v: &serde_json::Value) -> Result<(), Error> {
     println!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
-}
-
-/// `--consumes a,b` -> ["a", "b"]; "" clears the list.
-fn parse_consumes(v: &str) -> serde_json::Value {
-    if v.is_empty() {
-        serde_json::Value::Array(Vec::new())
-    } else {
-        v.split(',').map(|s| serde_json::Value::from(s.trim())).collect()
-    }
 }
 
 fn resolve_socket() -> Result<PathBuf, Error> {
@@ -1346,31 +1328,25 @@ mod tests {
     }
 
     #[test]
-    fn layout_set_registry_clears_consumes_and_sets_mode() {
+    fn layout_set_registry_sets_mode() {
         let seen = with_daemon_bodies(ok_responder(), || {
-            layout(&argv(&["set-registry", "c", "--consumes", "", "--mode", "bootstrap"])).unwrap();
+            layout(&argv(&["set-registry", "c", "--mode", "bootstrap"])).unwrap();
         });
         assert_eq!(
             sent_json(&seen, "PATCH /api/v1/layout/registries/c"),
-            serde_json::json!({"consumes": [], "default_mode": "bootstrap"})
+            serde_json::json!({"default_mode": "bootstrap"})
         );
     }
 
     #[test]
-    fn layout_add_registry_trims_consumes_and_keeps_empty_entries() {
+    fn layout_add_registry_sends_only_fields_the_api_knows() {
         let seen = with_daemon_bodies(ok_responder(), || {
-            layout(&argv(&[
-                "add-registry", "x", "--git-url", "g", "--local-path", "/l", "--consumes", " a , b,",
-                "--mode", "release",
-            ]))
-            .unwrap();
+            layout(&argv(&["add-registry", "x", "--git-url", "g", "--local-path", "/l", "--mode", "release"]))
+                .unwrap();
         });
         assert_eq!(
             sent_json(&seen, "POST /api/v1/layout/registries"),
-            serde_json::json!({
-                "name": "x", "git_url": "g", "local_path": "/l", "consumes": ["a", "b", ""],
-                "default_mode": "release",
-            })
+            serde_json::json!({"name": "x", "git_url": "g", "local_path": "/l", "default_mode": "release"})
         );
     }
 
@@ -1532,7 +1508,7 @@ mod tests {
     #[test]
     fn layout_set_registry_patches_the_registry_endpoint() {
         let seen = with_daemon(ok_responder(), || {
-            layout(&argv(&["set-registry", "common", "--consumes", "base,extras"])).unwrap();
+            layout(&argv(&["set-registry", "common", "--mode", "release"])).unwrap();
         });
         assert!(
             seen.iter().any(|r| r.contains("PATCH /api/v1/layout/registries/common")),
@@ -1583,8 +1559,6 @@ mod tests {
                 "file:///r/extras",
                 "--local-path",
                 "/data/recipes/extras",
-                "--consumes",
-                "base,common",
             ]))
             .unwrap();
         });
@@ -1754,14 +1728,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_consumes_splits_trims_and_clears() {
-        assert_eq!(parse_consumes(""), serde_json::json!([]));
-        assert_eq!(parse_consumes("a"), serde_json::json!(["a"]));
-        assert_eq!(parse_consumes(" a , b,"), serde_json::json!(["a", "b", ""]));
-        assert_eq!(parse_consumes(" "), serde_json::json!([""]));
-    }
-
-    #[test]
     fn round_summary_marks_unrecognized_shapes() {
         assert_eq!(round_summary(&serde_json::json!("FixedPoint")), "unrecognized outcome");
         assert_eq!(round_summary(&serde_json::json!({})), "unrecognized outcome");
@@ -1881,8 +1847,8 @@ mod tests {
 
     #[test]
     fn parse_flag_keeps_an_empty_value() {
-        assert_eq!(parse_flag(&argv(&["--consumes", ""]), "--consumes").unwrap().as_deref(), Some(""));
-        assert_eq!(parse_flag(&argv(&["--consumes="]), "--consumes").unwrap().as_deref(), Some(""));
+        assert_eq!(parse_flag(&argv(&["--mode", ""]), "--mode").unwrap().as_deref(), Some(""));
+        assert_eq!(parse_flag(&argv(&["--mode="]), "--mode").unwrap().as_deref(), Some(""));
     }
 
     #[test]
