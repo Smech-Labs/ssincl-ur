@@ -1,7 +1,7 @@
 # autobuilder-classify
 
 **Layer:** Autobuilder
-**Status:** MVP (~100%); `api_stable = false`. See [`STATUS.toml`](../../autobuilder-classify/STATUS.toml).
+**Status:** MVP (~100%); `api_stable = true`. See [`STATUS.toml`](../../autobuilder-classify/STATUS.toml).
 
 ## Purpose
 
@@ -40,7 +40,7 @@ pub struct ClassifyOverrides {
 pub fn default_classifier() -> Classifier;
 pub fn from_overrides(default: &Classifier, overrides: &ClassifyOverrides) -> Classifier;
 
-pub struct ArchNeutral { pub patterns: Vec<Pattern> }   // matches(), is_empty()
+pub struct ArchNeutral { pub patterns: Vec<Pattern> }   // matches()
 
 pub fn default_arch_neutral() -> ArchNeutral;
 pub fn arch_neutral_from_overrides(
@@ -48,7 +48,7 @@ pub fn arch_neutral_from_overrides(
     overrides: &ClassifyOverrides,
 ) -> ArchNeutral;
 
-pub struct ArchSpecific { pub patterns: Vec<Pattern> }  // matches(), is_empty()
+pub struct ArchSpecific { pub patterns: Vec<Pattern> }  // matches()
 
 pub fn arch_specific_from_overrides(overrides: &ClassifyOverrides) -> ArchSpecific;
 
