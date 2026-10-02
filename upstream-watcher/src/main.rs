@@ -36,7 +36,7 @@ use upstream_watcher::{
     assess_bump, bump, bump_to_version_store, default_state_root, export_curation,
     import_curation, import_file_state, latest_of, load_state, observe, poll_once, reconcile,
     submit_once,
-    submit_once_store, watch_db, watch_entry,
+    submit_once_store, watch_db, watch_entry_in,
 };
 
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
@@ -475,6 +475,7 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         closure: closure.to_string(),
         upstream_note: config.source_kind.provenance(),
         track: None,
+        published: Default::default(),
         pack: None,
         unpack: None,
         config,
@@ -729,7 +730,7 @@ fn bump_entry(opts: &BumpOpts, db: &Db) -> Result<WatchEntry, Failure> {
         work_root: opts.state_root.clone(),
     };
     let row = UpstreamRow { recipe_dir: recipe_dir.display().to_string(), ..row };
-    let mut entry = upstream_watcher::reconcile::watch_entry(&row, &defaults).map_err(runtime)?;
+    let mut entry = watch_entry_in(db, &row, &defaults).map_err(runtime)?;
     entry.closure = opts.closure.clone();
     entry.origin = opts.origin.clone();
     entry.cause = opts.cause.clone();
@@ -845,7 +846,7 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
             .list_watched()
             .map_err(runtime)?
             .iter()
-            .filter_map(|row| watch_entry(row, &defaults).ok())
+            .filter_map(|row| watch_entry_in(&db, row, &defaults).ok())
             .collect();
         let store = DbStore::new(&db);
         let now = Instant::now();
@@ -1208,7 +1209,7 @@ fn check_cmd(args: &[String]) -> Result<(), Failure> {
     };
     // A row whose stored config does not even build into an entry is
     // already the answer: the backend addressing is malformed.
-    let entry = watch_entry(&row, &defaults).map_err(|e| {
+    let entry = watch_entry_in(&db, &row, &defaults).map_err(|e| {
         Failure::Runtime(format!("config does not resolve into a pollable entry: {e}"))
     })?;
 
@@ -1230,14 +1231,17 @@ fn check_cmd(args: &[String]) -> Result<(), Failure> {
     // What the row would actually adopt: the newest version that passes
     // the track, ranked numerically. A listing arrives in page order, so
     // neither "the first one" nor lexical max is the answer.
-    let on_track: Vec<&str> = match &entry.track {
-        Some(track) => seen
-            .iter()
-            .map(String::as_str)
-            .filter(|v| track.matches(v).unwrap_or(false))
-            .collect(),
-        None => seen.iter().map(String::as_str).collect(),
-    };
+    for (name, version) in &entry.published {
+        match version {
+            Ok(v) => println!("pkgversion({name:?}) = {v}"),
+            Err(e) => println!("pkgversion({name:?}): {e}"),
+        }
+    }
+    let on_track: Vec<&str> = seen
+        .iter()
+        .map(String::as_str)
+        .filter(|v| entry.on_track(v).unwrap_or(false))
+        .collect();
     if entry.track.is_some() {
         println!("\ntrack kept {} of {}", on_track.len(), seen.len());
         if on_track.is_empty() {

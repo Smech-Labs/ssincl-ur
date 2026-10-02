@@ -65,6 +65,6 @@ pub use watch::{
 pub use status::StatusRecord;
 pub use curation::{ImportReport, export_curation, import_curation};
 pub use reconcile::{
-    ReconcileReport, ServiceDefaults, import_file_state, reconcile, watch_entry,
+    ReconcileReport, ServiceDefaults, import_file_state, reconcile, watch_entry, watch_entry_in,
 };
-pub use entry::WatchEntry;
+pub use entry::{Published, WatchEntry};

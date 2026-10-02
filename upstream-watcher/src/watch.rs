@@ -11,11 +11,11 @@ use crate::error::Error;
 use crate::fetcher::{Fetcher, UreqFetcher};
 use crate::github;
 use crate::handoff::{self, CandidateSubmission, DesignerHandoff, RustPlanSubmission, SubmitReceipt};
-use crate::reconcile::{RootSet, ServiceDefaults, WatchRoots, reconcile, watch_entry};
+use crate::reconcile::{RootSet, ServiceDefaults, WatchRoots, reconcile, watch_entry_in};
 use crate::state::{FileStore, LastSeenStore};
 use crate::status;
 use crate::version::NewVersion;
-use crate::entry::WatchEntry;
+use crate::entry::{Published, WatchEntry};
 
 /// What one submit iteration did for one upstream.
 #[derive(Debug)]
@@ -84,10 +84,11 @@ pub struct SyncReport {
 /// unchanged slot's backoff and next-due alone.
 fn entry_sig(e: &WatchEntry) -> String {
     format!(
-        "{:?}|{}|{}|{}|{}|{:?}|{:?}|{}|{:?}|{}",
+        "{:?}|{}|{}|{:?}|{}|{}|{:?}|{:?}|{}|{:?}|{}",
         e.config.source_kind,
         e.config.upstream_url,
         e.track.as_ref().map(|t| t.to_string()).unwrap_or_default(),
+        e.published,
         e.closure,
         e.config.poll_interval.as_secs(),
         e.pack,
@@ -152,7 +153,7 @@ pub fn submit_once_store(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome, Error> {
     let Some(observed) =
-        poll_once_unpacked(&entry.config, entry.unpack.as_deref(), entry.track.as_ref(), fetcher, store)?
+        poll_once_unpacked(&entry.config, entry.unpack.as_deref(), entry.track.as_ref(), &entry.published, fetcher, store)?
     else {
         return Ok(Outcome::Unchanged);
     };
@@ -229,7 +230,7 @@ fn submit_observed_store(
         observed.raw, observed.artifact_url
     ));
     if let Some(track) = &entry.track {
-        match track.matches(&observed.raw) {
+        match entry.on_track(&observed.raw) {
             Ok(true) => {}
             Ok(false) => {
                 progress(&format!(
@@ -1153,7 +1154,7 @@ fn watched_entries(
     let mut entries = Vec::new();
     let mut rejected = Vec::new();
     for row in db.list_watched()? {
-        match watch_entry(&row, defaults) {
+        match watch_entry_in(db, &row, defaults) {
             Ok(e) => entries.push(e),
             Err(e) => rejected.push(Rejected {
                 name: row.name,
@@ -1221,7 +1222,7 @@ fn poll_once_store(
     fetcher: &dyn Fetcher,
     store: &dyn LastSeenStore,
 ) -> Result<Option<NewVersion>, Error> {
-    poll_once_unpacked(config, None, None, fetcher, store)
+    poll_once_unpacked(config, None, None, &Published::new(), fetcher, store)
 }
 
 /// [`poll_once_store`] with the entry's `unpack` snippet, applied before
@@ -1230,6 +1231,7 @@ fn poll_once_unpacked(
     config: &WatchConfig,
     unpack: Option<&str>,
     track: Option<&version_line::Track>,
+    published: &Published,
     fetcher: &dyn Fetcher,
     store: &dyn LastSeenStore,
 ) -> Result<Option<NewVersion>, Error> {
@@ -1243,7 +1245,7 @@ fn poll_once_unpacked(
                 .into_iter()
                 .map(|v| unpacked(unpack, v))
                 .collect::<Result<Vec<_>, _>>()?;
-            newest_on_track(all, track)?
+            newest_on_track(all, track, published)?
         }
         _ => poll_source(&config.source_kind, &config.upstream_url, &config.recipe_dir, fetcher)?
             .map(|v| unpacked(unpack, v))
@@ -1263,10 +1265,14 @@ fn unpacked(unpack: Option<&str>, mut v: NewVersion) -> Result<NewVersion, Error
 
 /// The newest candidate the track keeps; with none on track, the overall
 /// newest, so the post-poll check still reports it OffTrack.
-fn newest_on_track(all: Vec<NewVersion>, track: &version_line::Track) -> Result<Option<NewVersion>, Error> {
+fn newest_on_track(
+    all: Vec<NewVersion>,
+    track: &version_line::Track,
+    published: &Published,
+) -> Result<Option<NewVersion>, Error> {
     let mut kept = Vec::new();
     for v in &all {
-        let on = track.matches(&v.raw).map_err(|message| Error::Track {
+        let on = crate::entry::track_matches(track, published, &v.raw).map_err(|message| Error::Track {
             message: format!("{track:?} on {}: {message}", v.raw),
         })?;
         if on {
@@ -1992,6 +1998,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             closure: "upstream-bumps".into(),
             upstream_note: "https://github.com/owner/repo (releases)".into(),
             track: None,
+            published: Published::new(),
             pack: None,
             unpack: None,
             config: github_cfg(base),
@@ -2070,6 +2077,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             closure: "upstream-bumps-common".into(),
             upstream_note: "https://crates.io/crates/foo".into(),
             track: None,
+            published: Published::new(),
             pack: None,
             unpack: None,
             config: cfg,
@@ -2136,6 +2144,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             closure: "upstream-bumps-common".into(),
             upstream_note: "https://github.com/sofar/ca-trust (releases)".into(),
             track: None,
+            published: Published::new(),
             pack: None,
             unpack: None,
             config: WatchConfig {
@@ -2293,6 +2302,29 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     }
 
     #[test]
+    fn a_pkgversion_track_holds_a_bump_to_the_published_series() {
+        let dir = tempdir().unwrap();
+        let mut e = entry(dir.path());
+        e.track = Some(crate::Track::parse("local q = pkgversion('qtbase') return v.major == q.major and v.minor == q.minor").unwrap());
+        e.published.insert("qtbase".into(), Ok("1.3.2".into()));
+        let h = MockHandoff::new();
+        let ahead = SeqFetcher::new(&[(200, &release("v1.4.0"))]);
+        let outcome = submit_once_with(&e, &ahead, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Outcome::OffTrack { .. }), "{outcome:?}");
+        assert_eq!(h.count(), 0);
+
+        e.published.insert("qtbase".into(), Ok("1.4.0".into()));
+        let caught_up = SeqFetcher::new(&[(200, &release("v1.4.0"))]);
+        let outcome = submit_once_with(&e, &caught_up, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Outcome::Submitted { .. }), "{outcome:?}");
+
+        e.published.insert("qtbase".into(), Err("no recipe of that name in any registry".into()));
+        let unknown = SeqFetcher::new(&[(200, &release("v1.5.0"))]);
+        let err = submit_once_with(&e, &unknown, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap_err();
+        assert!(err.to_string().contains("no recipe of that name"), "{err}");
+    }
+
+    #[test]
     fn submit_once_proceeds_for_on_track_version() {
         let dir = tempdir().unwrap();
         let mut e = entry(dir.path());
@@ -2321,6 +2353,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             closure: "c".into(),
             upstream_note: "n".into(),
             track: None,
+            published: Published::new(),
             pack: None,
             unpack: None,
             config: WatchConfig {
@@ -2405,7 +2438,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let listing = r#"<a href="7z2301-src.tar.xz">x</a> <a href="7z2602-src.tar.xz">x</a>"#;
         let store = FileStore::new(&cfg.state_root);
 
-        let v = poll_once_unpacked(&cfg, Some(unpack), None, &MockFetcher::new(200, listing), &store)
+        let v = poll_once_unpacked(&cfg, Some(unpack), None, &Published::new(), &MockFetcher::new(200, listing), &store)
             .unwrap()
             .unwrap();
         assert_eq!(v.raw, "26.02");
@@ -2414,7 +2447,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         // the packed observation must now read as unchanged.
         store.set_last_seen("p7zip", "26.02").unwrap();
         let again =
-            poll_once_unpacked(&cfg, Some(unpack), None, &MockFetcher::new(200, listing), &store).unwrap();
+            poll_once_unpacked(&cfg, Some(unpack), None, &Published::new(), &MockFetcher::new(200, listing), &store).unwrap();
         assert_eq!(again, None, "dotted last-seen must match the unpacked poll");
     }
 
@@ -2439,7 +2472,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let store = FileStore::new(&cfg.state_root);
         let track = version_line::Track::parse("return v.major == 3").unwrap();
         let listing = r#"foo-3.5.1.tar.xz foo-4.0.tar.xz foo-3.6.0.tar.xz"#;
-        let v = poll_once_unpacked(&cfg, None, Some(&track), &MockFetcher::new(200, listing), &store)
+        let v = poll_once_unpacked(&cfg, None, Some(&track), &Published::new(), &MockFetcher::new(200, listing), &store)
             .unwrap()
             .unwrap();
         assert_eq!(v.raw, "3.6.0");
@@ -2447,7 +2480,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
         // Nothing on track: the overall newest comes back for the OffTrack report.
         let only_new = "foo-4.0.tar.xz foo-4.1.tar.xz";
-        let v = poll_once_unpacked(&cfg, None, Some(&track), &MockFetcher::new(200, only_new), &store)
+        let v = poll_once_unpacked(&cfg, None, Some(&track), &Published::new(), &MockFetcher::new(200, only_new), &store)
             .unwrap()
             .unwrap();
         assert_eq!(v.raw, "4.1");
@@ -2459,7 +2492,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let cfg = gnu_index(dir.path());
         let store = FileStore::new(&cfg.state_root);
         let track = version_line::Track::parse("return nosuchglobal.x == 1").unwrap();
-        let err = poll_once_unpacked(&cfg, None, Some(&track), &MockFetcher::new(200, "foo-1.0.tar.xz"), &store)
+        let err = poll_once_unpacked(&cfg, None, Some(&track), &Published::new(), &MockFetcher::new(200, "foo-1.0.tar.xz"), &store)
             .unwrap_err();
         assert!(matches!(err, Error::Track { .. }), "{err:?}");
     }
@@ -2491,7 +2524,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             "local n = v.major; return string.format('%d.%d.%d', n // 1000000, (n // 10000) % 100, (n // 100) % 100)";
         let f = MockFetcher::new(200, r#"<a href="sqlite-3.51.0.tar.gz">x</a>"#);
         let store = FileStore::new(&cfg.state_root);
-        let v = poll_once_unpacked(&cfg, Some(sqlite_unpack), None, &f, &store)
+        let v = poll_once_unpacked(&cfg, Some(sqlite_unpack), None, &Published::new(), &f, &store)
             .unwrap()
             .unwrap();
         assert_eq!(v.raw, "3.51.0");
@@ -2512,7 +2545,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         };
         let store = FileStore::new(&cfg.state_root);
         let f = MockFetcher::new(200, r#"<a href="7z2602-src.tar.xz">x</a>"#);
-        let err = poll_once_unpacked(&cfg, Some("return nosuchglobal.x"), None, &f, &store).unwrap_err();
+        let err = poll_once_unpacked(&cfg, Some("return nosuchglobal.x"), None, &Published::new(), &f, &store).unwrap_err();
         assert!(matches!(err, Error::Track { .. }), "{err:?}");
     }
 
@@ -2977,6 +3010,25 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let rep = s.sync(vec![only_bash], t1);
         assert_eq!(rep.removed, 1);
         assert!(!s.has("repo") && s.has("bash"));
+    }
+
+    #[test]
+    fn sync_repolls_a_row_when_a_version_its_track_reads_is_published() {
+        let dir = tempdir().unwrap();
+        let t0 = Instant::now();
+        let follower = |qtbase: &str| {
+            let mut e = entry(dir.path());
+            e.track = Some(crate::Track::parse("return v.minor == pkgversion('qtbase').minor").unwrap());
+            e.published.insert("qtbase".into(), Ok(qtbase.to_string()));
+            e
+        };
+        let mut s = Scheduler::new(vec![follower("6.11.2")], t0).unwrap();
+        s.slots[0].due = t0 + Duration::from_secs(21_600);
+        let t1 = t0 + Duration::from_secs(100);
+        assert_eq!(s.sync(vec![follower("6.11.2")], t1), SyncReport::default());
+        let rep = s.sync(vec![follower("6.12.0")], t1);
+        assert_eq!(rep, SyncReport { added: 0, updated: 1, removed: 0 });
+        assert_eq!(s.next_due(), Some(t1));
     }
 
     #[test]

@@ -1,8 +1,14 @@
 //! The runtime watch entry the scheduler and submit pipeline consume,
 //! built from a watch-DB row by [`crate::reconcile::watch_entry`].
 
+use std::collections::BTreeMap;
+
 use crate::config::WatchConfig;
 use version_line::Track;
+
+/// Recipe name -> its published version, or why it has none: what a
+/// track's `pkgversion` reads.
+pub type Published = BTreeMap<String, Result<String, String>>;
 
 /// One watched upstream: everything a single submit iteration needs.
 #[derive(Debug, Clone)]
@@ -19,6 +25,10 @@ pub struct WatchEntry {
     /// (e.g. `return v.minor % 2 == 0` keeps a recipe on a stable
     /// even-minor series).
     pub track: Option<Track>,
+    /// The published version of every recipe `track` reads through
+    /// `pkgversion`, resolved when the entry was built. Empty for a track
+    /// that reads none.
+    pub published: Published,
     /// Optional per-recipe version pack Lua snippet: repacks a dotted
     /// version into the form the download url spells it (sqlite `3.53.2`
     /// -> `3530200`) so the bump url deriver can rewrite it. A validated
@@ -49,4 +59,24 @@ pub struct WatchEntry {
     /// planned; a virtual workspace root cannot be planned at all. `None`
     /// derives it from the recipe name.
     pub rust_member: Option<String>,
+}
+
+impl WatchEntry {
+    /// Does `raw` pass this entry's track? True when there is none.
+    pub fn on_track(&self, raw: &str) -> Result<bool, String> {
+        match &self.track {
+            Some(track) => track_matches(track, &self.published, raw),
+            None => Ok(true),
+        }
+    }
+}
+
+/// `track` against `raw`, its `pkgversion` reads answered from `published`.
+pub fn track_matches(track: &Track, published: &Published, raw: &str) -> Result<bool, String> {
+    track.matches_with(raw, &|name| {
+        published
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Err("not resolved for this entry".to_string()))
+    })
 }

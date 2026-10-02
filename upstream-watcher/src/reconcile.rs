@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use crate::config::{SourceKind, WatchConfig};
 use crate::db::{Db, RowSource, UpstreamRow, WatchState};
+use crate::entry::Published;
 use crate::error::Error;
 use crate::generate::{GenKind, infer};
 use version_line::Track;
@@ -618,6 +619,7 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
             .unwrap_or_else(|| defaults.closure_for(&row.recipe_dir)),
         upstream_note: source_kind.provenance(),
         track,
+        published: Published::new(),
         pack,
         unpack: row.unpack.clone(),
         config: WatchConfig {
@@ -632,6 +634,33 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
         rust_root: row.rust_root,
         rust_member: row.rust_member.clone(),
     })
+}
+
+/// [`watch_entry`] with the track's `pkgversion` reads resolved against
+/// `db`. Every caller that polls or bumps builds its entry here.
+pub fn watch_entry_in(db: &Db, row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<WatchEntry, Error> {
+    let mut entry = watch_entry(row, defaults)?;
+    if let Some(track) = &entry.track {
+        entry.published = track
+            .references()
+            .iter()
+            .map(|name| (name.clone(), published_version(db, name)))
+            .collect();
+    }
+    Ok(entry)
+}
+
+/// The `[recipe].version` of `name`'s canonical recipe.toml, located
+/// through its watch-DB row (every registry recipe has one, watched or not).
+pub fn published_version(db: &Db, name: &str) -> Result<String, String> {
+    match db.get(name) {
+        Err(e) => Err(e.to_string()),
+        Ok(None) => Err("no recipe of that name in any registry".to_string()),
+        Ok(Some(r)) if r.disable_reason.as_deref() == Some(RETIRE_REASON) => {
+            Err("the recipe left every registry".to_string())
+        }
+        Ok(Some(r)) => crate::bump::current_version(Path::new(&r.recipe_dir)).map_err(|e| e.to_string()),
+    }
 }
 
 /// Auto-derive an index `version_regex` from the recipe's current
@@ -733,6 +762,32 @@ mod tests {
             poll_interval: Duration::from_secs(21600),
             work_root: std::path::PathBuf::from("/var/lib/uw"),
         }
+    }
+
+    #[test]
+    fn watch_entry_in_resolves_the_published_versions_a_track_reads() {
+        let reg = registry();
+        let db = Db::open_in_memory().unwrap();
+        reconcile(&db, &roots(&reg), "2026-10-02T00:00:00.000Z").unwrap();
+        let track = "return v.major == pkgversion('rhash').major and pkgversion 'nosuch' ~= nil";
+        db.set_backend("gnupg", "anitya", Some("gnupg"), Some("Fedora"), Some(track)).unwrap();
+        let e = watch_entry_in(&db, &db.get("gnupg").unwrap().unwrap(), &defaults()).unwrap();
+        assert_eq!(e.published["rhash"], Ok("1.4.6".to_string()));
+        assert_eq!(e.published["nosuch"], Err("no recipe of that name in any registry".to_string()));
+        let err = e.on_track("1.9").unwrap_err();
+        assert_eq!(err, "pkgversion(\"nosuch\"): no recipe of that name in any registry");
+
+        db.set_backend("gnupg", "anitya", Some("gnupg"), Some("Fedora"), Some("return v.major == pkgversion('rhash').major")).unwrap();
+        let e = watch_entry_in(&db, &db.get("gnupg").unwrap().unwrap(), &defaults()).unwrap();
+        assert!(e.on_track("1.9.0").unwrap());
+        assert!(!e.on_track("2.0.0").unwrap());
+        assert!(watch_entry_in(&db, &db.get("rhash").unwrap().unwrap(), &defaults()).unwrap().published.is_empty());
+
+        write_registry(reg.path(), &["gnupg", "filesystem"]);
+        reconcile(&db, &roots(&reg), "2026-10-02T00:01:00.000Z").unwrap();
+        assert_eq!(published_version(&db, "rhash"), Err("the recipe left every registry".to_string()));
+        std::fs::write(reg.path().join("filesystem/recipe.toml"), "not toml [").unwrap();
+        assert!(published_version(&db, "filesystem").is_err());
     }
 
     #[test]
