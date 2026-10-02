@@ -962,6 +962,7 @@ fn release_resume_skips_pending_jobs_after_a_pre_restart_failure() {
 /// A worker that runs until `cancel` kills it.
 #[derive(Default)]
 struct KillableHarness {
+    open: std::sync::atomic::AtomicBool,
     live: Mutex<HashMap<String, bool>>,
     cv: std::sync::Condvar,
     cancels: Mutex<Vec<String>>,
@@ -991,9 +992,13 @@ impl WorkerHarness for KillableHarness {
         let (_live, t) = self
             .cv
             .wait_timeout_while(live, std::time::Duration::from_secs(10), |l| {
-                l.get(handle.job_id.as_str()) != Some(&true)
+                !self.open.load(std::sync::atomic::Ordering::SeqCst)
+                    && l.get(handle.job_id.as_str()) != Some(&true)
             })
             .unwrap();
+        if self.open.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(WorkerExit::Ok);
+        }
         // A worker nobody kills "finishes", so a missed kill shows as a wrong count, not a hang.
         Ok(if t.timed_out() { WorkerExit::Ok } else { WorkerExit::Killed { signal: 9 } })
     }
@@ -1072,6 +1077,7 @@ fn cancel_while_a_job_runs_and_another_run_waits_on_the_gate_keeps_every_count()
 struct ClaimRaceStore {
     inner: Arc<SqliteStateStore>,
     hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    get_run_calls: std::sync::atomic::AtomicUsize,
 }
 
 #[allow(clippy::result_large_err)]
@@ -1124,6 +1130,7 @@ impl StateStore for ClaimRaceStore {
         self.inner.list_runs(stage_repo)
     }
     fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error> {
+        self.get_run_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.get_run(id)
     }
     fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error> {
@@ -1170,7 +1177,11 @@ fn a_job_claimed_between_cancel_list_and_cancel_is_killed_and_counted_once() {
     let exec = Arc::new(make_exec(fx.state.clone() as Arc<dyn StateStore>, harness.clone()));
     let executor_thread = Arc::new(Mutex::new(None));
 
-    let store = Arc::new(ClaimRaceStore { inner: fx.state.clone(), hook: Mutex::new(None) });
+    let store = Arc::new(ClaimRaceStore {
+        inner: fx.state.clone(),
+        hook: Mutex::new(None),
+        get_run_calls: Default::default(),
+    });
     *store.hook.lock().unwrap() = Some(Box::new({
         let (exec, harness, run_id, job, slot) =
             (exec.clone(), harness.clone(), run_id.clone(), job.clone(), executor_thread.clone());
@@ -1189,4 +1200,45 @@ fn a_job_claimed_between_cancel_list_and_cancel_is_killed_and_counted_once() {
     assert_eq!(harness.cancels.lock().unwrap().as_slice(), &[job.as_str().to_string()]);
     assert_eq!(fx.state.get_job(&job).unwrap().unwrap().state, JobState::Cancelled);
     assert_counts_add_up(&fx, &run_id, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_runs_wait_for_a_slot_without_taking_a_blocking_thread() {
+    let fx = build_fixture();
+    let run_ids: Vec<_> = (0..5)
+        .map(|_| dispatch_jobs(&fx, BuildMode::Release, &[("m4", "1.4.21")]))
+        .collect();
+    let harness = Arc::new(KillableHarness::default());
+    let store = Arc::new(ClaimRaceStore {
+        inner: fx.state.clone(),
+        hook: Mutex::new(None),
+        get_run_calls: Default::default(),
+    });
+    let exec = Arc::new(RunExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        harness.clone(),
+        Arc::new(EventBus::default()),
+        1,
+    ));
+
+    let handles: Vec<_> = run_ids.iter().map(|id| exec.spawn_run(id.clone(), "test")).collect();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        store.get_run_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "only the run holding the slot may enter execute_run"
+    );
+
+    {
+        let _live = harness.live.lock().unwrap();
+        harness.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        harness.cv.notify_all();
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+    assert_eq!(store.get_run_calls.load(std::sync::atomic::Ordering::SeqCst), 5);
+    for id in &run_ids {
+        assert_eq!(fx.state.get_run(id).unwrap().unwrap().summary.recipes_ok, 1);
+    }
 }

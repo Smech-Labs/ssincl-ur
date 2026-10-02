@@ -37,6 +37,9 @@ impl std::fmt::Debug for Daemon {
     }
 }
 
+/// Blocking threads beyond the build runs (planning, GC, API scans, tokio::fs).
+const BLOCKING_HEADROOM: usize = 128;
+
 impl Daemon {
     /// Build a daemon from a validated configuration. Materialises the
     /// SQLite state store under `config.state_dir` (the directory is
@@ -265,6 +268,7 @@ impl Daemon {
     pub fn run(self) -> Result<(), Error> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
+            .max_blocking_threads(self.config.max_parallel_builds.max(1) + BLOCKING_HEADROOM)
             .build()
             .map_err(|e| Error::State {
                 message: format!("tokio runtime: {e}"),
@@ -343,15 +347,7 @@ impl Daemon {
             })??;
             for run_id in resume {
                 eprintln!("reconcile: resuming run {}", run_id.as_str());
-                let exec = self.app_state.executor.clone();
-                tokio::task::spawn_blocking(move || {
-                    if let Err(e) = exec.execute_run(&run_id) {
-                        eprintln!(
-                            "execute_run({}) failed on resume: {e}",
-                            run_id.as_str()
-                        );
-                    }
-                });
+                self.app_state.executor.spawn_run(run_id, "reconcile");
             }
         }
 
@@ -894,14 +890,7 @@ async fn compose_converge_loop(app: AppState) {
         // converge loop does -- without this a drifted composition is
         // queued forever and never composes.
         for d in &report.dispatched {
-            let exec = app.executor.clone();
-            let id = d.run_id.clone();
-            let name = d.composition.clone();
-            tokio::task::spawn_blocking(move || {
-                if let Err(e) = exec.execute_run(&id) {
-                    eprintln!("compose-converge: execute_run({name}/{}) failed: {e}", id.as_str());
-                }
-            });
+            app.executor.spawn_run(d.run_id.clone(), "compose-converge");
         }
 
         // Log a dispatch, and also a pass that held something off or could
@@ -1164,13 +1153,7 @@ pub(crate) async fn converge_once(
         Vec::new()
     });
     for (registry, recipe, stage_repo, run_id) in dispatched {
-        let exec = app.executor.clone();
-        let id = run_id.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Err(e) = exec.execute_run(&id) {
-                eprintln!("converge: execute_run({}) failed: {e}", id.as_str());
-            }
-        });
+        app.executor.spawn_run(run_id.clone(), "converge");
         report.dispatched.push(crate::convergence::DispatchedRun {
             registry: registry.as_str().to_string(),
             repo: stage_repo.as_str().to_string(),

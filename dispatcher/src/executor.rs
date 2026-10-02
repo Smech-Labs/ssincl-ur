@@ -89,6 +89,9 @@ pub struct RunExecutor {
     harness: Arc<dyn WorkerHarness>,
     bus: Arc<EventBus>,
     gate: BuildGate,
+    /// Awaited by [`Self::spawn_run`] before it takes a blocking thread, so
+    /// queued runs wait on the async side instead of parking a thread each.
+    run_slots: Arc<tokio::sync::Semaphore>,
     capacity: usize,
     /// When set, a *registry* job's `work/<job-id>/` tree is reaped the
     /// instant it reaches `Succeeded` -- its artefacts are already
@@ -123,6 +126,7 @@ impl RunExecutor {
             harness,
             bus,
             gate: BuildGate::new(max_parallel_builds),
+            run_slots: Arc::new(tokio::sync::Semaphore::new(max_parallel_builds.clamp(1, tokio::sync::Semaphore::MAX_PERMITS))),
             capacity: max_parallel_builds.max(1),
             gc_work_root: None,
             run_record_sink: None,
@@ -156,6 +160,31 @@ impl RunExecutor {
     pub fn with_run_record_sink(mut self, sink: Arc<dyn StageRepoPublisher>) -> Self {
         self.run_record_sink = Some(sink);
         self
+    }
+
+    /// Execute `run_id` in the background: wait for a run slot on the async
+    /// side, then drive [`Self::execute_run`] on a blocking thread that holds
+    /// the slot. At most `max_parallel_builds` runs occupy a blocking thread.
+    /// Must be called from within a tokio runtime; `label` prefixes the error log.
+    pub fn spawn_run(self: &Arc<Self>, run_id: RunId, label: &'static str) -> tokio::task::JoinHandle<()> {
+        let exec = Arc::clone(self);
+        let slots = Arc::clone(&self.run_slots);
+        tokio::spawn(async move {
+            let Ok(permit) = slots.acquire_owned().await else {
+                return;
+            };
+            let id = run_id.clone();
+            let done = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                exec.execute_run(&id)
+            })
+            .await;
+            match done {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("{label}: execute_run({}) failed: {e}", run_id.as_str()),
+                Err(e) => eprintln!("{label}: execute_run({}) task failed: {e}", run_id.as_str()),
+            }
+        })
     }
 
     /// Execute a previously-dispatched run to completion. Returns when
