@@ -48,7 +48,7 @@ graph).
 | GET | `/api/v1/layout` | Viewer | full topology snapshot (registries + repos + edges + current revision) -- what the node editor loads |
 | GET | `/api/v1/layout/audit` | Viewer | layout mutation history (actor, op, before/after) |
 | POST | `/api/v1/layout/registries` | Admin | create a registry |
-| PATCH | `/api/v1/layout/registries/{name}` | Admin | modify `consumes` / `default_mode` (a registry has no floor) |
+| PATCH | `/api/v1/layout/registries/{name}` | Admin | modify `default_mode` / `closure` (a registry has no floor); an unknown field is refused |
 | DELETE | `/api/v1/layout/registries/{name}` | Admin | remove a registry (rejected if any repo realizes it) |
 | POST | `/api/v1/layout/repos` | Admin | create a stage repo |
 | PATCH | `/api/v1/layout/repos/{name}` | Admin | modify `realizes` / `primary` / floor / watch flags / `kind` |
@@ -69,9 +69,9 @@ repo in its blast radius is converging -- otherwise in-flight builds resolve the
 old topology and fresh ones the new, landing mixed-lineage output in one repo.
 The blast radius of a change is: the repos whose own `realizes`/`primary`/floor/
 `kind` changed or were removed; every repo that floors on one of those (its
-sysroot assembly reads it); and -- for a changed `consumes`/`default_mode` or a
-repointed primary -- the affected registry's realizers plus the realizers of
-every registry that transitively consumes it. A repo is "converging" when it has
+sysroot assembly reads it); and -- for a changed `default_mode` or a
+repointed primary -- the affected registry's realizers plus every repo that
+floors on one of them, transitively. A repo is "converging" when it has
 a `Running` or `Pending` job. The `409` names the in-flight recipes per repo.
 
 Watch-flag edits, pure node creation (nothing builds into a new node yet), and
@@ -224,8 +224,8 @@ already done):
 ```
 dispatch layout show                       # GET /api/v1/layout, pretty
 dispatch layout export > topology.toml     # snapshot to a file
-dispatch layout add-registry  NAME [--consumes a,b] [--mode release] ...
-dispatch layout set-registry  NAME [--consumes ...] [--floor REPO] ...
+dispatch layout add-registry  NAME --git-url URL --local-path PATH [--mode release]
+dispatch layout set-registry  NAME --mode release|bootstrap
 dispatch layout add-repo      NAME --root PATH --realizes REG [--primary] [--floor REPO]
 dispatch layout set-repo      NAME [--primary] [--floor REPO] [--watch-bump on] ...
 dispatch layout rm-repo       NAME
