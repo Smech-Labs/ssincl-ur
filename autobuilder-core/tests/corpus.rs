@@ -8,7 +8,9 @@
 //! These tests invoke real sandboxed builds (cc + sh + make), so
 //! they are marked `#[ignore]` by default and only run via
 //! `cargo test -p autobuilder-core -- --ignored`. They take seconds,
-//! not milliseconds. Keep the default-fast test suite fast.
+//! not milliseconds. Keep the default-fast test suite fast. An
+//! `--ignored` run is a request to run them, so a missing tool or
+//! tarball fails the test instead of passing it vacuously.
 //!
 //! Adding a new fixture: build a `Fixture` (see helpers below),
 //! write a top-level `#[test]` that runs it through `run_fixture`,
@@ -211,9 +213,10 @@ fn detect_selects_autotools_for_autotools_source() {
     assert_eq!(detect_fixture(&fixture, probes), vec!["autotools".to_string()]);
 }
 
-/// Returns true if the host has cc, sh, and make on PATH. Skip the
-/// corpus tests cleanly when run on a system without a toolchain
-/// (e.g. some CI matrix legs).
+fn require(present: bool, what: &str) {
+    assert!(present, "corpus prerequisite missing: {what} (an --ignored run must not pass vacuously)");
+}
+
 fn host_has_build_toolchain() -> bool {
     ["cc", "sh", "make"].iter().all(|t| which(t).is_some())
 }
@@ -240,6 +243,7 @@ fn hello_autotools_fixture() -> Fixture {
     let configure = br#"#!/bin/sh
 # Minimal fake-autotools configure: parse --prefix etc. and write
 # Makefile by substituting @PREFIX@ / @BINDIR@ / ... in Makefile.in.
+srcdir=$(dirname "$0")
 prefix=/usr/local
 bindir=""
 sysconfdir=""
@@ -269,7 +273,8 @@ sed \
     -e "s|@SYSCONFDIR@|$sysconfdir|g" \
     -e "s|@LOCALSTATEDIR@|$localstatedir|g" \
     -e "s|@LIBDIR@|$libdir|g" \
-    Makefile.in > Makefile
+    -e "s|@SRCDIR@|$srcdir|g" \
+    "$srcdir/Makefile.in" > Makefile
 
 echo "configure: wrote Makefile (prefix=$prefix bindir=$bindir)"
 "#
@@ -289,8 +294,8 @@ LDFLAGS ?=
 
 all: hello
 
-hello: hello.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -o hello hello.c
+hello: @SRCDIR@/hello.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o hello @SRCDIR@/hello.c
 
 install: hello
 	mkdir -p $(DESTDIR)$(BINDIR)
@@ -327,12 +332,7 @@ int main(void) {
 #[test]
 #[ignore = "runs real cc+make in a sandbox; opt in via --ignored"]
 fn corpus_hello_autotools_end_to_end() {
-    if !host_has_build_toolchain() {
-        eprintln!(
-            "skipping: host lacks cc/sh/make on PATH (no point running the build-driving corpus test)"
-        );
-        return;
-    }
+    require(host_has_build_toolchain(), "cc, sh and make on PATH");
 
     let fixture = hello_autotools_fixture();
     let probes: Vec<Box<dyn Probe>> = vec![Box::new(autotools_probe())];
@@ -353,27 +353,27 @@ fn corpus_hello_autotools_end_to_end() {
     assert_eq!(m.package.release, 1);
     assert_eq!(m.package.arch, "x86_64");
 
-    // Subpackages: /usr/bin/hello classifies into "main".
+    // Subpackages: /usr/bin/hello classifies into "bin".
     let subpkgs: BTreeSet<&str> = result
         .manifests
         .iter()
         .map(|m| m.package.subpkg.as_str())
         .collect();
     assert!(
-        subpkgs.contains("main"),
-        "expected a 'main' subpackage; got {:?}",
+        subpkgs.contains("bin"),
+        "expected a 'bin' subpackage; got {:?}",
         subpkgs
     );
 
-    // The hello binary must appear in the main manifest's file list.
+    // The hello binary must appear in the bin manifest's file list.
     let main = result
         .manifests
         .iter()
-        .find(|m| m.package.subpkg == "main")
-        .expect("main subpackage present");
+        .find(|m| m.package.subpkg == "bin")
+        .expect("bin subpackage present");
     assert!(
         main.files.iter().any(|f| f.path() == "/usr/bin/hello"),
-        "expected /usr/bin/hello in main manifest; got {:?}",
+        "expected /usr/bin/hello in bin manifest; got {:?}",
         main.files.iter().map(|f| f.path()).collect::<Vec<_>>()
     );
 
@@ -382,10 +382,10 @@ fn corpus_hello_autotools_end_to_end() {
     let (path, payload_file) = result
         .payloads
         .iter()
-        .find(|(p, _)| p.starts_with("hello/main/"))
-        .expect("main payload present");
-    let bytes = std::fs::read(payload_file).expect("read main payload file");
-    assert!(!bytes.is_empty(), "main payload must carry bytes");
+        .find(|(p, _)| p.starts_with("hello/bin/"))
+        .expect("bin payload present");
+    let bytes = std::fs::read(payload_file).expect("read bin payload file");
+    assert!(!bytes.is_empty(), "bin payload must carry bytes");
     assert!(
         path.ends_with("pkg-data"),
         "payload path must end in pkg-data: {path:?}"
@@ -461,12 +461,7 @@ fn host_has_cmake_toolchain() -> bool {
 #[test]
 #[ignore = "runs real cmake+cc in a sandbox; opt in via --ignored"]
 fn corpus_hellocm_cmake_end_to_end() {
-    if !host_has_cmake_toolchain() {
-        eprintln!(
-            "skipping: host lacks cmake/cc/sh/make on PATH (corpus test requires the full cmake build toolchain)"
-        );
-        return;
-    }
+    require(host_has_cmake_toolchain(), "cmake, cc, sh and make on PATH");
 
     let fixture = hello_cmake_fixture();
     let probes: Vec<Box<dyn Probe>> = vec![Box::new(cmake_probe())];
@@ -487,11 +482,11 @@ fn corpus_hellocm_cmake_end_to_end() {
     let main = result
         .manifests
         .iter()
-        .find(|m| m.package.subpkg == "main")
-        .expect("main subpackage present");
+        .find(|m| m.package.subpkg == "bin")
+        .expect("bin subpackage present");
     assert!(
         main.files.iter().any(|f| f.path() == "/usr/bin/hellocm"),
-        "expected /usr/bin/hellocm in main manifest; got {:?}",
+        "expected /usr/bin/hellocm in bin manifest; got {:?}",
         main.files.iter().map(|f| f.path()).collect::<Vec<_>>()
     );
 
@@ -512,7 +507,7 @@ fn corpus_hellocm_cmake_end_to_end() {
 
 /// Locate a real upstream tarball on disk for corpus tests that
 /// drive actual upstream sources (not hand-rolled fixtures). The
-/// hermetic corpus convention is "look in a known cache, skip if
+/// hermetic corpus convention is "look in a known cache, fail if
 /// absent" -- never fetch over the network from inside a test.
 ///
 /// Search order:
@@ -536,22 +531,19 @@ fn find_real_tarball(filename: &str) -> Option<PathBuf> {
 
 /// GNU m4 -- bootstrap-tier autotools project. Classic configure +
 /// make + make install, GPL-3.0, no exotic build deps beyond cc/sh/
-/// make. The tarball is fetched out-of-band; the test skips
-/// cleanly when it isn't on disk so it stays hermetic.
+/// make. The tarball is fetched out-of-band; the test fails with a
+/// fetch hint when it isn't on disk, and never downloads it.
 #[test]
 #[ignore = "drives a real upstream autotools build (m4); opt in via --ignored"]
 fn corpus_real_m4_autotools_end_to_end() {
-    if !host_has_build_toolchain() {
-        eprintln!("skipping: host lacks cc/sh/make on PATH");
-        return;
-    }
-    let Some(tarball_path) = find_real_tarball("m4-1.4.21.tar.xz") else {
-        eprintln!(
-            "skipping: m4-1.4.21.tar.xz not found in $UR_CORPUS_DIR or ~/Downloads; \
-             fetch from https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz to enable"
-        );
-        return;
-    };
+    require(host_has_build_toolchain(), "cc, sh and make on PATH");
+    let tarball = find_real_tarball("m4-1.4.21.tar.xz");
+    require(
+        tarball.is_some(),
+        "m4-1.4.21.tar.xz in $UR_CORPUS_DIR or ~/Downloads \
+         (fetch https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz)",
+    );
+    let tarball_path = tarball.unwrap();
 
     let archive_bytes = fs::read(&tarball_path).expect("read m4 tarball");
     // Pin the expected sha256 so a corrupted/swapped tarball can't
@@ -607,8 +599,8 @@ sha256 = "{M4_SHA256}"
     let m = result
         .manifests
         .iter()
-        .find(|m| m.package.subpkg == "main")
-        .expect("main subpackage");
+        .find(|m| m.package.subpkg == "bin")
+        .expect("bin subpackage");
     assert_eq!(m.package.name, "m4");
     assert_eq!(m.package.version, "1.4.21");
     assert_eq!(m.package.arch, "x86_64");
@@ -616,7 +608,7 @@ sha256 = "{M4_SHA256}"
     let has_binary = m.files.iter().any(|f| f.path() == "/usr/bin/m4");
     assert!(
         has_binary,
-        "expected /usr/bin/m4 in main manifest; got {:?}",
+        "expected /usr/bin/m4 in bin manifest; got {:?}",
         m.files.iter().map(|f| f.path()).collect::<Vec<_>>()
     );
 
@@ -682,14 +674,13 @@ fn read_first_bytes(path: &Path, n: usize) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-// `sh` not available -> negative case (host without sh). Skipped on
-// real systems; documents the host-skip contract used by the live
-// corpus test above.
 #[test]
-fn corpus_skip_when_toolchain_missing_is_honoured_in_helper() {
-    // Drive the same predicate the live test uses; on a normal dev
-    // box this will be true. The point of the assertion is to pin
-    // the helper's signature + reachability so refactors don't
-    // silently drop the host-skip path.
-    let _ = host_has_build_toolchain();
+#[should_panic(expected = "corpus prerequisite missing: frobnicator")]
+fn a_missing_prerequisite_fails_instead_of_skipping() {
+    require(which("ur-corpus-no-such-tool").is_some(), "frobnicator");
+}
+
+#[test]
+fn a_present_prerequisite_passes() {
+    require(true, "anything");
 }
