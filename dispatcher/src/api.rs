@@ -1,13 +1,6 @@
-//! HTTP+JSON API server.
-//!
-//! Wires the existing trait implementations into `axum` routes. Auth
-//! is PASETO bearer tokens via [`TokenVerifier`]; the role hierarchy
-//! (admin > operator > viewer; signer orthogonal) is checked per
-//! endpoint via [`require_role`]. JSON encoding/decoding is via
-//! `autobuilder-api` wire types; nothing is invented in-crate.
-//!
-//! Tests bypass the network layer entirely via `tower::ServiceExt::
-//! oneshot`. The handlers run; only the listener is mocked.
+//! HTTP+JSON+SSE API: PASETO bearer tokens via [`TokenVerifier`], a role checked
+//! per endpoint by [`require_role`], wire types from `autobuilder-api`.
+//! Tests drive the router with `tower::ServiceExt::oneshot`, no listener.
 
 use std::sync::Arc;
 

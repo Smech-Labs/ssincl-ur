@@ -6,7 +6,7 @@
 
 **Layer:** Ops infrastructure
 **Sizing:** L (~10 weeks)
-**Status:** Implementing (~99%); all six trait slots have concrete impls; full real worker build pipeline is the remaining MVP gate.
+**Status:** Stable (`api_stable = true`), running in production. The worker runs the real `autobuilder-core` pipeline behind the reproducibility gate; what remains is post-MVP (catalog-driven config, multi-key TUF root, CI).
 
 ## Status snapshot
 
@@ -19,17 +19,23 @@ What's shipped (in-tree, end-to-end-tested):
 - **TokenVerifier** -- `PasetoTokenVerifier` v4 public + role hierarchy + scope glob.
 - **SigningService** -- `HotSigningService` (in-memory Ed25519 keys per role; production swap target documented).
 - **RunExecutor** -- runs a run's jobs in recipe order, mode-specific failure semantics (release abort vs bootstrap continue), publishes `StateChange` events to the in-process `EventBus`.
-- **HTTP+SSE API** -- `axum` 0.8 over `tokio::net::UnixListener` at `config.socket_path`. Every endpoint from `design/autobuilder-pipeline.md` wired and tested (`GET/POST /jobs`, `GET /jobs/{id}`, `DELETE /jobs/{id}`, `GET /jobs/{id}/events` (replay + live tail via broadcast), `GET /jobs/{id}/log` (replay; `?live=true` opt-in for file-poll live tail), `GET /registries`, `GET /registries/{name}/recipes` (Viewer; lists each recipe directory under the registry's local_path), `GET /registries/{name}/recipes/{recipe}` (Viewer; verbatim recipe.toml plus a `patches` list derived from its `[[patch]]` array and a `files` list for every other file under the recipe directory), `POST /registries/{name}/refresh`, `GET /compositions` (Viewer; the descriptor scan, each entry carrying its last published build and its drift state), `GET /compositions/{name}` (Viewer; identity plus the verbatim `composition.toml` and the build history), `POST /compositions/{name}/compose` (Operator; queue a compose run, ignoring the hold-off -- a human asking is not the sweep guessing -- and audited like any privileged action), `GET /audit` (Viewer-readable in v0; see note below)).
-- **Audit log** -- `audit_append` called on every successful privileged action (dispatch / cancel / registry-refresh) with stable per-token fingerprint.
-- **Worker pipeline (demo)** -- subprocess reads config + state, synthesises a deterministic payload + minimal pkg-meta TOML, hands to publisher. Real builds replace `synthesize_artifact`.
+- **HTTP+SSE API** -- `axum` 0.8 over `tokio::net::UnixListener` at `config.socket_path` (plus a systemd-passed client socket when present). Endpoints under `/api/v1`, role in brackets:
+  - Jobs and runs: `GET /jobs` [Viewer] (`?limit` default 1000, max 10000: the newest N by id, returned sorted by (recipe, id)), `POST /jobs` [Operator], `GET /jobs/{id}`, `DELETE /jobs/{id}` [Operator; cancels the run], `GET /jobs/{id}/events` (SSE replay then live tail; `?after=<cursor>`; `?limit` is the replay page size -- pages are read until a short page, then live -- not a cap), `GET /jobs/{id}/log` (SSE; bounded replay of at most 8 MiB: without `?after` the last `limit` lines, led by a `meta` event `{"skipped_bytes":N}` when earlier output was left out; with `?after=<byte offset>` at most `limit` lines forward; `?live=true` continues with a 200 ms file-poll tail from just past the last replayed line), `GET /runs`, `GET /runs/{id}`, `GET /check-result`, `GET /slots` (build-slot occupancy).
+  - Convergence and rounds: `POST /converge` [Operator], `GET /converge/status`, `POST /round` [Operator; see "Bootstrap round"], `GET /closed-check`.
+  - Registries: `GET /registries`, `GET /registries/{name}/recipes` (`{recipes, problems: [{recipe, error}]}`: recipe dirs walked in sorted order, a malformed `recipe.toml` lands in `problems` instead of failing the listing), `GET /registries/{name}/recipes/{recipe}` (verbatim `recipe.toml`, its `patches`, and every other file), `POST /registries/{name}/refresh` [Operator], `GET /buildroot/floor`.
+  - Layout [Admin to mutate]: `GET /layout`, `GET /layout/audit`, `POST /layout/batch`, `POST /layout/reload-trust`, `POST /layout/registries`, `PATCH`/`DELETE /layout/registries/{name}`, `POST /layout/registries/{name}/primary`, `POST /layout/scratch-floor`, `POST /layout/repos`, `PATCH`/`DELETE /layout/repos/{name}`, `POST /layout/repos/{name}/trust-root`. See `docs/design/topology-store.md`.
+  - Compositions: `GET /compositions`, `GET /compositions/{name}`, `POST /compositions/{name}/compose` [Operator; ignores the hold-off and is audited].
+  - Source diffs: `GET /source-diff/stat`, `GET /source-diff/file`.
+  - Image tests: `GET /image-tests/runs`, `GET`/`PUT /image-tests/runs/{run_id}`, `GET /image-tests/runs/{run_id}/artifacts/{name}`, `PUT /image-tests/blobs/{sha256}` [tester], `GET /image-tests/builds`, `GET /image-tests/builds/{composition}/{build_id}`. See "Image test results".
+  - `GET /audit` [Viewer in v0].
+- **Audit log** -- `audit_append` called on every successful privileged action (dispatch, cancel, converge, round, registry refresh, layout change, trust-root pin, compose, image-test publish) with stable per-token fingerprint; the federation poll appends `upstream-fetch` rows as the synthetic `daemon` subject.
+- **Worker pipeline** -- `dispatch worker --job <id>` runs `autobuilder_core::run` (fetch, unpack, patches, probes, build, classify, license, manifest) twice behind the reproducibility gate, signs, and publishes via `FilesystemPublisher`. `worker_run_pipeline = false` makes every build job fail with "worker pipeline disabled (worker_run_pipeline = false)" without building or publishing; compose jobs are unaffected.
 - **Config** -- TOML round-trip; `worker_mode = noop | subprocess`; optional `signing_key_seed_hex` per stage repo, or an authoritative `trust_key_dir` holding `<repo>.seed` (see `docs/design/topology-store.md`, "Phase 5a").
 
 What's deferred to MVP:
 
-- Full real worker pipeline: sources fetch via recipe.toml `[[source]]` URLs (verify sha256), `pkg-sandbox` setup, `autobuilder-core` phase runner, real reproducibility gate, `autobuilder-classify` subpackages, `autobuilder-license` discovery, real `pkg-format` canonical-bytes manifest, real `SigningService` signing.
 - Multi-key TUF root (offline-held root delegates to hot signer). v0 self-bootstraps single-key Root.
 - inotify-based live tail for `/log` (currently 200ms file-poll).
-- Daemon-side `WorkerMode::Subprocess` as default (currently `Noop`; flips when the real pipeline lands).
 
 What's deferred to post-MVP (catalog-driven reframing):
 
@@ -202,12 +208,10 @@ dispatch worker --job ID --config PATH
     Per-build subprocess entrypoint. Spawned by the daemon for one
     recipe build. Reads the job record from the state store
     (located via the config's state_dir), looks up the recipe's
-    registry, materialises an artifact, and publishes via
-    FilesystemPublisher. Today the artifact body is a v0 demo
-    synthesis (deterministic payload + minimal pkg-meta) -- the
-    real autobuilder-core / sandbox / reproducibility-gate path
-    drops in behind this entrypoint without changing the spawn
-    contract. Exits on success/failure.
+    registry, runs the autobuilder-core pipeline behind the
+    reproducibility gate, and publishes via FilesystemPublisher.
+    A compose job execs `pkg compose` instead. Exits on
+    success/failure.
 
 dispatch check-config PATH
     Parse and validate a daemon TOML config without starting the
@@ -343,12 +347,23 @@ pub struct GcConfig { pub enabled: bool, pub work_retention_days: u32, pub max_k
 /// it in the descriptor would mean retuning the fleet's cadence by
 /// editing files a maintainer archives in git.
 pub struct ComposeConfig {
-    pub enabled: bool,          // default true
-    pub interval_secs: u64,     // default 300
-    pub max_in_flight: usize,   // default 1
-    pub hold_off_secs: u64,     // default 3600
-    pub keep_builds: usize,     // default 5; retention, per composition
+    pub enabled: bool,              // default true
+    pub interval_secs: u64,         // default 300
+    pub max_in_flight: usize,       // default 1
+    pub hold_off_secs: u64,         // default 3600
+    pub retry_base_secs: u64,       // default 3600, doubling per consecutive failure
+    pub max_auto_retries: u32,      // default 3: retries AFTER the first attempt (1 + N)
+    pub keep_builds: usize,         // default 5; retention, per composition
+    pub resolve_timeout_secs: u64,  // default 600: `pkg compose --dry-run` and the
+                                    // --version/--help probes; 0 = no limit
+    pub timeout_secs: u64,          // default 7200: one real `pkg compose`; 0 = no limit
+    pub sbom: Vec<String>,          // default ["spdx", "cyclonedx"]
+    pub licenses: bool,             // default true
 }
+
+// `[converge].max_auto_retries` has the same meaning: a recipe gets 1 + N
+// same-input attempts, then is suppressed until its inputs change or an
+// operator rebuilds.
 
 pub fn load_config(path: &Path) -> Result<Config, Error>;
 
@@ -474,6 +489,30 @@ shapes.
   a separate trait; in v0 it holds the hot key, but the daemon's
   scheduler never sees raw key bytes.
 
+## Bootstrap round
+
+`POST /api/v1/round` evaluates one round of a bootstrap registry
+(`docs/design/bootstrap-rebuild.md`) and answers a `RoundOutcome`,
+externally tagged on the wire:
+
+1. `Stage1Incomplete {built, remaining}` -- stage1 is still building.
+2. `NotClosed(report)` -- the closed-set gate (`check_round_closed`)
+   found stage1's closure escaping the registry. A resolution failure
+   that is not a missing provider (a conflict, a version mismatch, a bad
+   version) counts as an `<unresolvable>` escape naming the goal and the
+   error, never as closed.
+3. `Stage2Incomplete {built, remaining}` -- stage2 is still building.
+4. `NothingToCompare {}` -- both stages are complete but hold no
+   manifests. Refused and never attested: an empty comparison proves
+   nothing.
+5. `Diverged {fail_count, report}` -- not a fixed point.
+6. `FixedPoint {total, attestation}` -- stage1 == stage2; a signed
+   attestation was written at `attestation`.
+
+A round whose stage1 and stage2 name the same repo is refused, and an
+unparseable pkg-meta fails the fixed-point read rather than being
+dropped from the comparison.
+
 ## Builder garbage collection
 
 Each build job materialises a work tree at
@@ -501,6 +540,8 @@ Reap rules per `work/<job-id>/`:
 
 - **Succeeded / Skipped:** always reapable. Artefacts are already
   published to the stage repo; the build tree is pure derived output.
+  Exception: a scratch-class run's Succeeded tree is review-bound, so it
+  is kept like a Cancelled one (the executor's eager reap skips it too).
 - **Cancelled:** reaped once older than `work_retention_days`.
 - **Failed:** kept only while it is BOTH within the most-recent
   `max_kept_failures` failures (by `finished_at`) AND younger than
@@ -529,7 +570,7 @@ oldest first within a tier. The watchdog loop costs one `statvfs` per
 Three drivers share one pure decision core (`plan_sweep`):
 
 1. **Eager.** The executor removes a job's work dir the instant it
-   reaches `Succeeded`.
+   reaches `Succeeded`, except for a scratch-class run.
 2. **Periodic.** The daemon spawns a sweep loop (interval =
    `sweep_interval_secs`, first tick immediate so a fresh daemon
    clears any backlog). Each sweep runs on a blocking thread; per-path
@@ -679,7 +720,9 @@ re-classified.
     v
 [compose_converge] for each descriptor under <state_dir>/compositions:
             hash composition.toml; run `pkg compose --composition=<f>
-            --json --dry-run` to resolve the closure; fingerprint it.
+            --json --dry-run` (bounded by compose.resolve_timeout_secs; on
+            expiry the process group is killed and the composition reads
+            Unresolvable) to resolve the closure; fingerprint it.
             Dispatch if either differs from the last published build AND
             that build finished more than compose.hold_off_secs ago.
     |
@@ -689,7 +732,14 @@ re-classified.
     |
     v
 [worker]    spawn `dispatch worker --job <id>`, which for a compose job
-            execs `pkg compose --composition=<f> --output=<staging>`.
+            execs `pkg compose --composition=<f> --json --output=<staging>`
+            (bounded by compose.timeout_secs, process group killed on
+            expiry). Resolve once: the recorded closure is the one pkg's
+            `compose-result` document reports composing, not the sweep's
+            earlier dry run. A pkg too old to emit one falls back to its
+            own `compose-plan`, re-resolved after the compose, and the job
+            is refused if the fingerprint moved. A plan that is empty or
+            gives any entry no payload digest is refused.
             pkg dispatches on [composition].type and runs the
             compose-core pipeline in its own user namespace:
                 verify each pkg-meta signature
@@ -786,6 +836,11 @@ limits and views: [`image-testing.md`](../design/image-testing.md).
   dangle / trust-root sha mismatches. Hot-reload via
   `POST /catalog/refresh` re-validates and atomically swaps; a
   validation failure keeps the prior catalog active.
+- **Worker end-to-end:** `tests/worker_pipeline.rs` builds a real cc+make
+  recipe only when `DISPATCHER_E2E_BUILDROOT` points at a buildroot;
+  without one it skips loudly. A CI host must also set
+  `DISPATCHER_REQUIRE_TOOLCHAIN=1` so the skip fails instead (no CI
+  exists yet).
 - **Compose:** The descriptor scan over a tempdir: a good descriptor,
   one with no `composition.toml`, one that does not parse -- the last
   two listed with their error rather than failing the scan.
@@ -809,18 +864,16 @@ limits and views: [`image-testing.md`](../design/image-testing.md).
       [`design/autobuilder-pipeline.md`](../design/autobuilder-pipeline.md)
       implemented and tested.
 - [x] Schedule a run end-to-end against a synthetic registry;
-      stage repo receives the publish. (Demo-pipeline
-      artifact for now; real builds when the worker pipeline
-      lands.)
+      stage repo receives the publish.
 - [ ] Bootstrap-rebuild round (stage1 then stage2) with fixed-point
       check passes against the synthetic registry; failure mode
-      tested with a deliberately non-deterministic recipe. (Gated
-      on real worker pipeline.)
+      tested with a deliberately non-deterministic recipe. (The
+      round driver and its gates are unit-tested over fakes; no
+      synthetic-registry end-to-end yet.)
 - [x] PASETO token verification gates every privileged endpoint;
       audit log records every privileged action.
-- [ ] Reproducibility gate runs per-recipe; divergence is a build
-      failure. (Gated on real worker pipeline; v0 demo has a
-      placeholder gate that compares synthesise-twice output.)
+- [x] Reproducibility gate runs per-recipe; divergence is a build
+      failure (`failure_kind = repro`).
 - [x] SSE streams deliver log lines and job events in order;
       multiple subscribers each receive the full stream
       (events: replay + live-tail via broadcast; log: replay +
@@ -862,13 +915,8 @@ limits and views: [`image-testing.md`](../design/image-testing.md).
 - **Scaffolded -> Implementing:** Done. Public surface pinned,
   binary builds, `version` subcommand works, smoke tests link the
   surface. (commit 044e0de.)
-- **Implementing -> MVP:** Mostly met. The remaining gate is the
-  full real worker pipeline: replace `synthesize_artifact` in
-  `worker_pipeline.rs` with sources fetch + sandbox + autobuilder-
-  core invocation + real reproducibility gate + real pkg-format
-  canonical-bytes manifest + real SigningService signing. Once that
-  lands, the bootstrap-rebuild + reproducibility-gate acceptance
-  rows above flip green and `WorkerMode` default flips to
+- **Implementing -> MVP:** Done. The worker runs `autobuilder_core::run`
+  behind the reproducibility gate and `WorkerMode` defaults to
   `Subprocess`.
 - **MVP -> catalog-driven:** Add `Config.catalog` and the `catalog`
   module wrapping the `catalog` crate. Daemon optionally loads the
