@@ -105,14 +105,19 @@ members = ["gcc", "binutils", "make", "gdb", "+rust-toolchain"]
 - Nested sets expand depth-first at resolution time and are
   cycle-checked at registry load. A set may reference a set defined in
   another registry in the chain; the union rule below makes that well
-  defined.
+  defined. Nesting is capped at 64 levels (`MAX_SET_DEPTH`); a deeper
+  chain is an error, so a hostile `sets.json` cannot exhaust the stack.
+- A member's `name` and `subpkg` follow pkg-format's package-name and
+  subpkg rules (`check_name`, `check_subpkg`): `a//b` is rejected.
 - A set may name packages the defining registry does not build.
   Common's `+desktop` naming `bash` (built in Base) is normal and
   correct -- membership is editorial intent, not a build claim.
 
 Set names share the package namespace for collision purposes: a set
 name equal to a package name in the same registry is a load error, so
-`+x` and `x` never denote two different things in one repo.
+`+x` and `x` never denote two different things in one repo. They also
+follow the package-name rules, in `sets/<name>.toml`, as `sets.json`
+keys and at a `+ref` site: `+a/b` and an empty name are errors.
 
 ## Storage: registry defines, repo publishes, client unions
 
