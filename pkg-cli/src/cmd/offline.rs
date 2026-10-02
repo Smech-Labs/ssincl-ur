@@ -327,7 +327,7 @@ fn bundle_path(args: &OfflineBundleCreateArgs, hostname: &str) -> PathBuf {
 /// bare `--repo` directory path. A path is not a chain name, and an air-gapped
 /// system normally configures no repos at all -- recording its local directory
 /// would make every bundle build warn about a mismatch that is not one.
-fn chain_names(ctx: &Ctx) -> Vec<String> {
+pub(crate) fn chain_names(ctx: &Ctx) -> Vec<String> {
     if !ctx.configured.is_empty() {
         return ctx.configured.iter().map(|r| r.name.clone()).collect();
     }

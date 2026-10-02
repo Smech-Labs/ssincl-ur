@@ -237,6 +237,12 @@ pub enum Command {
     Triggers(TriggersArgs),
 
     #[command(
+        about = "Show committed transactions, newest first; `info N` shows one, \
+                 `export N` writes the installed set after it as a pins file"
+    )]
+    History(HistoryArgs),
+
+    #[command(
         about = "Print a shell completion script to stdout (e.g. pkg completion \
                  bash > /usr/share/bash-completion/completions/pkg)"
     )]
@@ -569,6 +575,52 @@ pub enum TriggersCmd {
     Run(TriggersRunArgs),
     #[command(about = "List the trigger ruleset (rule name, watch globs, command)")]
     List,
+}
+
+#[derive(Args, Debug)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct HistoryArgs {
+    #[command(subcommand)]
+    pub cmd: Option<HistoryCmd>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Only transactions that installed, replaced or removed a \
+                subpackage of NAME, or added or dropped it as a root"
+    )]
+    pub package: Option<String>,
+    #[arg(short = 'n', long = "limit", value_name = "N", help = "At most N transactions")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum HistoryCmd {
+    #[command(about = "Show one transaction: every change with both digests, roots, pins")]
+    Info(HistorySeqArgs),
+    #[command(
+        about = "Write the installed set right after transaction N as a pins file, \
+                 for `pkg upgrade --to` or `pkg offline bundle-create`"
+    )]
+    Export(HistoryExportArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct HistorySeqArgs {
+    #[arg(value_name = "N", help = "The transaction number, as `pkg history` lists it")]
+    pub seq: u64,
+}
+
+#[derive(Args, Debug)]
+pub struct HistoryExportArgs {
+    #[arg(value_name = "N", help = "The transaction number, as `pkg history` lists it")]
+    pub seq: u64,
+    #[arg(
+        long,
+        help = "Where to write. A directory (or a path ending in /) gets \
+                <hostname>.history-N.pins.toml; anything else is used \
+                verbatim. Defaults to the current directory."
+    )]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]

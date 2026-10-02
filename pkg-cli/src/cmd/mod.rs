@@ -12,6 +12,7 @@ mod bundle;
 mod check_update;
 mod completion;
 mod compose;
+pub mod history;
 mod info;
 pub mod install;
 mod keygen;
@@ -288,6 +289,11 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
             ProvenanceCmd::Verify(v) => provenance::verify(ctx, v),
             ProvenanceCmd::Rebuild(r) => provenance::rebuild(ctx, r),
             ProvenanceCmd::DownloadSources(d) => provenance::download_sources(ctx, d),
+        },
+        Command::History(a) => match a.cmd {
+            None => history::list(ctx, a.package.as_deref(), a.limit),
+            Some(crate::cli::HistoryCmd::Info(i)) => history::info(ctx, i.seq),
+            Some(crate::cli::HistoryCmd::Export(e)) => history::export(ctx, e),
         },
         Command::Triggers(a) => match a.cmd {
             crate::cli::TriggersCmd::Run(r) => triggers::run(ctx, r),

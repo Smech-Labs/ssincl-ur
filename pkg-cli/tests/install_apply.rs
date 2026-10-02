@@ -215,6 +215,23 @@ fn remove_drops_the_emptied_root_in_the_same_record() {
 }
 
 #[test]
+fn history_export_writes_the_installed_set_after_that_transaction() {
+    let w = World::new();
+    w.install(&["libfoo"]);
+    w.install(&["libbar"]);
+    let out = w.state.join("exported.pins.toml");
+    let args = pkg_cli::cli::HistoryExportArgs { seq: 1, output: Some(out.clone()) };
+    pkg_cli::cmd::history::export(&w.ctx(), args).expect("export");
+    let pins = pkg_cli::common::offline_pins::PinsFile::read(&out).unwrap();
+    let names: Vec<_> = pins.installed.iter().map(|e| format!("{}/{}", e.name, e.subpkg)).collect();
+    assert_eq!(names, ["libfoo/bin"], "the state after #1, not the live one");
+
+    let args = pkg_cli::cli::HistoryExportArgs { seq: 7, output: Some(out) };
+    let e = pkg_cli::cmd::history::export(&w.ctx(), args).unwrap_err().to_string();
+    assert!(e.contains("no transaction #7") && e.contains("#1 to #2"), "{e}");
+}
+
+#[test]
 fn removing_a_dangling_root_is_a_recorded_roots_change() {
     let w = World::new();
     w.install(&["libfoo"]);
