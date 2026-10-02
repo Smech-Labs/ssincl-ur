@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use pkg_format::Manifest;
 
 use crate::Error;
-use fixed_point::{FixedPoint, files_root};
+use fixed_point::{Coord, FixedPoint, files_root};
 use crate::signing::{Signature, SigningKeyRole, SigningService};
 
 /// Everything an attestation records about a round. Borrowed -- the
@@ -90,7 +90,8 @@ fn render_body(input: &AttestationInput<'_>) -> String {
     kv(&mut s, "stage2_root", input.stage2_root);
 
     let mut targets: Vec<&Manifest> = input.witness_manifests.iter().collect();
-    targets.sort_by_key(|m| coord_key(m));
+    targets.sort_by_key(|m| Coord::of(m));
+    targets.dedup_by_key(|m| Coord::of(m));
     for m in targets {
         s.push_str("\n[[targets]]\n");
         kv(&mut s, "name", &m.package.name);
@@ -111,17 +112,6 @@ fn render_signature(sig: &Signature, pubkey: &[u8; 32]) -> String {
     kv(&mut s, "public_key", &hex::encode(pubkey));
     kv(&mut s, "value", &hex::encode(&sig.bytes));
     s
-}
-
-fn coord_key(m: &Manifest) -> (String, String, String, u32, String) {
-    let p = &m.package;
-    (
-        p.name.clone(),
-        p.subpkg.clone(),
-        p.version.clone(),
-        p.release,
-        p.arch.clone(),
-    )
 }
 
 fn kv(s: &mut String, key: &str, value: &str) {
@@ -333,6 +323,17 @@ mod tests {
         let a = render_body(&input(&witness, &fp, [0u8; 32]));
         let b = render_body(&input(&witness, &fp, [0u8; 32]));
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn an_identical_witness_duplicate_is_listed_once() {
+        let witness = vec![manifest("gcc", "lib", "p1"), manifest("gcc", "lib", "p1")];
+        let fp = compare(&witness, &witness);
+        assert_eq!(fp.total, 1);
+        let body = render_body(&input(&witness, &fp, [0u8; 32]));
+        let doc: toml::Table = toml::from_str(&body).unwrap();
+        assert_eq!(doc["targets"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["attestation"]["recipes_total"].as_integer(), Some(1));
     }
 
     #[test]
