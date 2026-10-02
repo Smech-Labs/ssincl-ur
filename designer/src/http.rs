@@ -5102,7 +5102,7 @@ mod tests {
     }
 
     #[test]
-    fn attach_upstream_is_curator_gated() {
+    fn attach_upstream_needs_a_submitter() {
         let st = state_with(Some("dev"));
         let path = "/designer/v1/targets/nope/attach-upstream";
         let body = json!({
@@ -5117,6 +5117,37 @@ mod tests {
         let r = post_as(&st, path, Role::Curator, "c", &body);
         assert_ne!(r.status, 404, "{:?}", r.body);
         assert_ne!(r.status, 403, "{:?}", r.body);
+    }
+
+    #[test]
+    fn attach_upstream_refuses_non_http_urls() {
+        let st = state_with(Some("dev"));
+        let mine = seed_proposed_member(&st, "mine", "bar");
+        st.journal().claim_closure("mine", "agent").unwrap();
+        let path = format!("/designer/v1/targets/{mine}/attach-upstream");
+        let https = "https://127.0.0.1:1/bar-1.0.tar.gz";
+        for (url, sig) in [
+            ("file:///etc/passwd", None),
+            ("ftp://example.invalid/bar-1.0.tar.gz", None),
+            (https, Some("file:///etc/passwd.sig")),
+        ] {
+            let mut body = json!({ "upstream_url": url, "license_hint": "MIT", "verify": "none" });
+            if let Some(s) = sig {
+                body["verify"] = json!("gpg");
+                body["pubkey"] = json!("k");
+                body["sig_url"] = json!(s);
+            }
+            let r = sub_post(&st, &path, "agent", body);
+            assert_eq!(r.status, 400, "{url} {sig:?}: {:?}", r.body);
+            assert!(r.body["error"].as_str().unwrap().contains("http:// or https://"), "{:?}", r.body);
+        }
+        let r = sub_post(
+            &st,
+            &path,
+            "agent",
+            json!({ "upstream_url": https, "license_hint": "MIT", "verify": "none" }),
+        );
+        assert!(!r.body["error"].as_str().unwrap_or("").contains("http:// or https://"), "{:?}", r.body);
     }
 
     #[test]
