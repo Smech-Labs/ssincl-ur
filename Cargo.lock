@@ -2980,6 +2980,7 @@ dependencies = [
 name = "pkg-set"
 version = "0.0.0"
 dependencies = [
+ "pkg-format",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
