@@ -439,3 +439,22 @@ fn empty_closure_round_trips_as_metadata_only() {
     assert!(back.manifests.is_empty());
     assert!(back.data_blobs.is_empty());
 }
+
+struct FlushFails(Vec<u8>);
+
+impl std::io::Write for FlushFails {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("flush failed"))
+    }
+}
+
+#[test]
+fn final_flush_error_fails_the_write() {
+    let (closure, _) = good_closure();
+    let err = write_bundle(&closure, &valid_snapshot(), FlushFails(Vec::new())).unwrap_err();
+    assert!(matches!(err, Error::Io(ref e) if e.to_string() == "flush failed"), "{err:?}");
+}

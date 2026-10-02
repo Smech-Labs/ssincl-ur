@@ -103,6 +103,6 @@ fn emit_tar_zst<W: Write>(entries: &[(String, Cow<'_, [u8]>)], out: W) -> Result
         builder.append_data(&mut header, path, &bytes[..])?;
     }
     let encoder = builder.into_inner()?;
-    encoder.finish()?;
+    encoder.finish()?.flush()?;
     Ok(())
 }
