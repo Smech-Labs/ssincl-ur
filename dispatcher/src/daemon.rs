@@ -1115,54 +1115,68 @@ pub(crate) async fn converge_once(
         suppressed: plan.suppressed,
         dispatched: Vec::new(),
     };
-    for (registry, recipe, mode, fingerprint, stage_repo) in plan.dispatch {
-        let req = DispatchRequest {
-            kind: DispatchKind::Registry {
-                registry: registry.clone(),
-                recipe: recipe.clone(),
-                stage_repo: Some(stage_repo.clone()),
-            },
-            mode,
-            trigger: Trigger::Scheduled,
-            // Round-driver/convergence builds carry no per-source
-            // attestation (no journal on this path); populating them for
-            // production builds is a follow-up. See
-            // docs/design/upstream-signature-attestation.md.
-            attestations: Vec::new(),
-        };
-        match app.scheduler.dispatch_run(req) {
-            Ok(run_id) => {
-                // Stamp the dep-closure fingerprint on the minted run's
-                // job(s) before executing, so a later failure records
-                // the dep state this build consumed. Best-effort: a
-                // missed stamp leaves the fingerprint empty, which never
-                // freezes (the safe direction).
-                if !fingerprint.is_empty() {
-                    if let Ok(jobs) = app.store.list_jobs(&JobFilter {
-                        run_id: Some(run_id.clone()),
-                        ..Default::default()
-                    }) {
-                        for j in &jobs {
-                            let _ = app.store.set_dep_fingerprint(&j.id, &fingerprint);
+    let scheduler = app.scheduler.clone();
+    let store = app.store.clone();
+    let dispatched = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        for (registry, recipe, mode, fingerprint, stage_repo) in plan.dispatch {
+            let req = DispatchRequest {
+                kind: DispatchKind::Registry {
+                    registry: registry.clone(),
+                    recipe: recipe.clone(),
+                    stage_repo: Some(stage_repo.clone()),
+                },
+                mode,
+                trigger: Trigger::Scheduled,
+                // Round-driver/convergence builds carry no per-source
+                // attestation (no journal on this path); populating them for
+                // production builds is a follow-up. See
+                // docs/design/upstream-signature-attestation.md.
+                attestations: Vec::new(),
+            };
+            match scheduler.dispatch_run(req) {
+                Ok(run_id) => {
+                    // Stamp the dep-closure fingerprint on the minted run's
+                    // job(s) before executing, so a later failure records
+                    // the dep state this build consumed. Best-effort: a
+                    // missed stamp leaves the fingerprint empty, which never
+                    // freezes (the safe direction).
+                    if !fingerprint.is_empty() {
+                        if let Ok(jobs) = store.list_jobs(&JobFilter {
+                            run_id: Some(run_id.clone()),
+                            ..Default::default()
+                        }) {
+                            for j in &jobs {
+                                let _ = store.set_dep_fingerprint(&j.id, &fingerprint);
+                            }
                         }
                     }
+                    out.push((registry, recipe, stage_repo, run_id));
                 }
-                let exec = app.executor.clone();
-                let id = run_id.clone();
-                tokio::task::spawn_blocking(move || {
-                    if let Err(e) = exec.execute_run(&id) {
-                        eprintln!("converge: execute_run({}) failed: {e}", id.as_str());
-                    }
-                });
-                report.dispatched.push(crate::convergence::DispatchedRun {
-                    registry: registry.as_str().to_string(),
-                    repo: stage_repo.as_str().to_string(),
-                    recipe: recipe.as_str().to_string(),
-                    run_id: run_id.as_str().to_string(),
-                });
+                Err(e) => eprintln!("converge: dispatch {} failed: {e}", recipe.as_str()),
             }
-            Err(e) => eprintln!("converge: dispatch {} failed: {e}", recipe.as_str()),
         }
+        out
+    })
+    .await
+    .unwrap_or_else(|e| {
+        eprintln!("converge: dispatch task join error: {e}");
+        Vec::new()
+    });
+    for (registry, recipe, stage_repo, run_id) in dispatched {
+        let exec = app.executor.clone();
+        let id = run_id.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = exec.execute_run(&id) {
+                eprintln!("converge: execute_run({}) failed: {e}", id.as_str());
+            }
+        });
+        report.dispatched.push(crate::convergence::DispatchedRun {
+            registry: registry.as_str().to_string(),
+            repo: stage_repo.as_str().to_string(),
+            recipe: recipe.as_str().to_string(),
+            run_id: run_id.as_str().to_string(),
+        });
     }
     report
 }

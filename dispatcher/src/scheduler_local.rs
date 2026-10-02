@@ -200,7 +200,7 @@ impl LocalScheduler {
         let parsed = load_registry(&cfg.local_path)?;
         let stage_repo = self.resolve_target_repo(stage_repo, registry.as_str())?;
         let recipe_deps = autobuilder_deps::RecipeName::from(recipe.as_str());
-        if !parsed.recipes.contains_key(&recipe_deps) {
+        let Some(nvr) = parsed.recipes.get(&recipe_deps) else {
             return Err(Error::ConfigInvalid {
                 message: format!(
                     "recipe '{}' is not a member of registry '{}'",
@@ -208,7 +208,7 @@ impl LocalScheduler {
                     registry.as_str()
                 ),
             });
-        }
+        };
 
         let run_id = mint_run_id();
         let run = Run {
@@ -229,7 +229,6 @@ impl LocalScheduler {
             },
             recipe_path: None,
         };
-        let nvr = parsed.recipes.get(&recipe_deps);
         let job = Job {
             id: mint_job_id(),
             run_id: run_id.clone(),
@@ -242,8 +241,8 @@ impl LocalScheduler {
             artifacts: Vec::new(),
             log_path: None,
             failure_kind: None,
-            version: nvr.map(|r| r.version.clone()).unwrap_or_default(),
-            release: nvr.map(|r| r.release).unwrap_or(0),
+            version: nvr.version.clone(),
+            release: nvr.release,
             check: None,
         };
         self.persist(&run, &job, None, attestations)
