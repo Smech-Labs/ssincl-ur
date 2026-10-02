@@ -57,6 +57,9 @@ pub enum RoundOutcome {
     NotClosed(String),
     /// Stage1 is closed; stage2 has not finished building.
     Stage2Incomplete(StageProgress),
+    /// Both stages are complete but neither holds a manifest. Refused,
+    /// never attested: an empty comparison proves nothing.
+    NothingToCompare {},
     /// Both stages built but they diverge: not a fixed point.
     Diverged { fail_count: usize, report: String },
     /// stage1 == stage2. An attestation was written at this path.
@@ -75,6 +78,9 @@ impl RoundOutcome {
             }
             RoundOutcome::Stage2Incomplete(p) => {
                 format!("stage2 building: {} built, {} remaining", p.built, p.remaining)
+            }
+            RoundOutcome::NothingToCompare {} => {
+                "fixed-point REFUSED: nothing to compare (both stages empty)".to_string()
             }
             RoundOutcome::Diverged { fail_count, .. } => {
                 format!("fixed-point FAILED: {fail_count} target(s) diverged")
@@ -129,6 +135,9 @@ pub fn run_round(env: &dyn RoundEnv) -> Result<RoundOutcome, Error> {
 
     let m1 = env.stage1_manifests()?;
     let m2 = env.stage2_manifests()?;
+    if m1.is_empty() && m2.is_empty() {
+        return Ok(RoundOutcome::NothingToCompare {});
+    }
     let fp = compare(&m1, &m2);
     if !fp.passed() {
         return Ok(RoundOutcome::Diverged {
@@ -408,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_subset_is_a_vacuous_fixed_point() {
+    fn an_empty_subset_is_refused_not_attested() {
         let env = FakeEnv {
             s1: StageProgress { built: 0, remaining: 0 },
             s2: StageProgress { built: 0, remaining: 0 },
@@ -416,7 +425,13 @@ mod tests {
             ..Default::default()
         };
         let out = run_round(&env).unwrap();
-        assert!(matches!(out, RoundOutcome::FixedPoint { total: 0, .. }));
+        assert_eq!(out, RoundOutcome::NothingToCompare {});
+        assert!(!env.attested.get());
+        assert!(out.summary().contains("nothing to compare"), "{}", out.summary());
+        assert_eq!(
+            serde_json::to_value(&out).unwrap(),
+            serde_json::json!({ "NothingToCompare": {} })
+        );
     }
 
     #[test]
