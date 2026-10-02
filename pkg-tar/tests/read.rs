@@ -346,10 +346,9 @@ fn build_tar_zst_raw_paths(entries: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
-fn extract_rejects_manifest_name_traversal() {
-    // The pkg-meta sits at the tar path its own manifest derives, so
-    // read_bundle's path check passes; extract_to_repo must still
-    // refuse to let dest.join(rel) escape into the parent directory.
+fn read_rejects_manifest_name_traversal() {
+    // The pkg-meta sits at the tar path its own manifest derives, so the
+    // path check alone would pass; pkg_format refuses the ".." name first.
     let snap = valid_snapshot();
     let blob = b"hostile-payload".to_vec();
     let mut m = manifest_for_blob("hello", &blob);
@@ -363,19 +362,10 @@ fn extract_rejects_manifest_name_traversal() {
         ("metadata/snapshot.json", &snap.snapshot),
         ("metadata/timestamp.json", &snap.timestamp),
     ]);
-    let reader = read_bundle(Cursor::new(&tar_bytes)).unwrap();
-    let tmp = TempDir::new().unwrap();
-    let dir = tmp.path().join("dest");
-    match reader.extract_to_repo(&dir) {
-        Err(Error::UnsafeExtractPath { rel }) => {
-            assert!(rel.contains(".."), "rel was {rel}");
-        }
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::ManifestParse { path, .. }) => assert_eq!(path, meta_path),
         other => panic!("unexpected: {other:?}"),
     }
-    // Nothing escaped dest: the sibling "bin" dir the traversal aimed
-    // at must not exist.
-    let escaped = tmp.path().join("bin");
-    assert!(!escaped.exists(), "extraction escaped dest to {escaped:?}");
 }
 
 #[test]
@@ -383,7 +373,7 @@ fn pkg_meta_at_foreign_tar_path_rejected() {
     let snap = valid_snapshot();
     let blob = b"hostile-payload".to_vec();
     let mut m = manifest_for_blob("hello", &blob);
-    m.package.name = "..".into();
+    m.package.name = "other".into();
     let meta_bytes = pkg_format::canonical_bytes(&m);
     let innocuous = "pkgs/hello/bin/1.0.0/1/x86_64/pkg-meta";
     let tar_bytes = build_tar_zst(&[

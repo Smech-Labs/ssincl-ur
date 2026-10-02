@@ -7,6 +7,12 @@ pub fn check_name(field: &'static str, s: &str) -> Result<(), Error> {
             message: "must be non-empty".into(),
         });
     }
+    if s.starts_with('.') {
+        return Err(Error::InvalidPackageField {
+            field,
+            message: format!("{s:?} must not begin with '.'"),
+        });
+    }
     for c in s.chars() {
         let ok = c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+');
         if !ok {
@@ -29,7 +35,7 @@ pub fn check_name(field: &'static str, s: &str) -> Result<(), Error> {
 /// - no NUL byte and no control bytes (would break tooling that
 ///   prints / logs / stores names),
 /// - `/` is the namespace separator -- no leading/trailing/double
-///   `/`, and no `.` / `..` as a component,
+///   `/`, and no component that begins with `.` (so no `.` / `..`),
 /// - max 256 bytes (a sanity cap so a runaway name can't blow paths).
 pub fn check_subpkg(s: &str) -> Result<(), Error> {
     if s.is_empty() {
@@ -59,10 +65,10 @@ pub fn check_subpkg(s: &str) -> Result<(), Error> {
         });
     }
     for component in s.split('/') {
-        if component == "." || component == ".." {
+        if component.starts_with('.') {
             return Err(Error::InvalidPackageField {
                 field: "subpkg",
-                message: format!("path component {component:?} is not allowed"),
+                message: format!("path component {component:?} must not begin with '.'"),
             });
         }
     }
@@ -74,6 +80,12 @@ pub(crate) fn check_version(s: &str) -> Result<(), Error> {
         return Err(Error::InvalidPackageField {
             field: "version",
             message: "must be non-empty".into(),
+        });
+    }
+    if s.starts_with('.') {
+        return Err(Error::InvalidPackageField {
+            field: "version",
+            message: format!("{s:?} must not begin with '.'"),
         });
     }
     for c in s.chars() {

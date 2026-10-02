@@ -112,7 +112,7 @@ fn manifest() -> impl Strategy<Value = Manifest> {
             "lang/en@boldquot",
             "a b/c\u{e9}",
         ]),
-        proptest::string::string_regex("[0-9a-z.~^+-]{1,10}").unwrap(),
+        proptest::string::string_regex("[0-9a-z~^+-][0-9a-z.~^+-]{0,9}").unwrap(),
         any::<u32>(),
         prop::sample::select(pkg_format::SUPPORTED_ARCHES.to_vec()),
     )

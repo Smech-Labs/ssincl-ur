@@ -731,6 +731,36 @@ fn subpkg_rejects_dot_and_dotdot_path_components() {
 }
 
 #[test]
+fn dot_names_versions_and_subpkg_segments_rejected() {
+    for bad in [".", "..", ".x", ".hidden-pkg"] {
+        let err = parse_with(|m| m.package.name = bad.into());
+        assert!(err.to_string().contains("name"), "name {bad:?}: {err}");
+    }
+    for bad in [".", "..", ".1", "..1.2"] {
+        let err = parse_with(|m| m.package.version = bad.into());
+        assert!(err.to_string().contains("version"), "version {bad:?}: {err}");
+    }
+    for bad in [
+        ".", "..", ".x", "lang/.x", "lang/.", "a/../b", "../x", ".hidden/lib",
+    ] {
+        let err = parse_with(|m| m.package.subpkg = bad.into());
+        assert!(err.to_string().contains("subpkg"), "subpkg {bad:?}: {err}");
+    }
+}
+
+#[test]
+fn interior_dots_still_accepted() {
+    let mut m = sample_manifest();
+    m.package.name = "python3.12".into();
+    m.package.version = "1.2..3".into();
+    m.package.subpkg = "lang/en_US.UTF-8".into();
+    let bytes = pkg_format::write(&m);
+    let parsed = pkg_format::parse(&bytes).expect("interior dots parse");
+    assert_eq!(parsed.package.name, "python3.12");
+    assert_eq!(parsed.package.version, "1.2..3");
+}
+
+#[test]
 fn subpkg_rejects_control_chars_and_nul() {
     let err = parse_with(|m| m.package.subpkg = "lang/with\nnewline".into());
     assert!(err.to_string().contains("subpkg"), "got: {err}");
