@@ -35,6 +35,7 @@ pub fn run(
 pub struct RunConfig {
     pub work_root: PathBuf,    // where sources unpack + build happens
     pub cache_root: PathBuf,   // content-addressed archive cache
+    pub debugsrc: Option<bool>, // pins debugsrc emission; None reads UR_DEBUGSRC
 }
 
 pub struct BuildResult {
