@@ -672,6 +672,27 @@ mod tests {
         assert!(v.wants_dispatch());
     }
 
+    /// A `pkg` that hangs on the resolve is killed at
+    /// `resolve_timeout_secs` and the composition reads Unresolvable, so
+    /// one stalled repo fetch cannot pin the sweep.
+    #[test]
+    fn a_hanging_resolve_reads_unresolvable_after_the_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("pkg-hang");
+        std::fs::write(&pkg, "#!/bin/sh\nsleep 300\n").unwrap();
+        std::fs::set_permissions(&pkg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = ComposeConfig { resolve_timeout_secs: 1, pkg_binary: pkg, ..no_hold_off() };
+        let s = store_with(Some(last("d1", "f1", "2026-09-06T00:00:00Z")));
+        let v = assess(&cfg, &comp("container-base", "d1"), &s, &PkgResolver, NOW).unwrap();
+        match v {
+            Verdict::Unresolvable { error } => {
+                assert!(error.contains("resolve_timeout_secs"), "{error}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn nothing_moving_is_up_to_date() {
         let s = store_with(Some(last("d1", "f1", "2026-09-06T00:00:00Z")));

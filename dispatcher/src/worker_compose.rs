@@ -1,8 +1,10 @@
 //! The compose worker: execs `pkg compose` for a composition job, so the
 //! descriptor parser lives in one place. Spec: docs/components/dispatcher.md.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use autobuilder_api::{Job, Run};
 use serde::Deserialize;
@@ -34,21 +36,106 @@ struct PlanEntry {
     digest: String,
 }
 
+/// A child that exited inside its deadline, with what it wrote to piped streams.
+struct Finished {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn limit(secs: u64) -> Option<Duration> {
+    (secs > 0).then(|| Duration::from_secs(secs))
+}
+
+/// Run `cmd` in its own process group with stdout (and stderr, when
+/// `capture_stderr`) piped. `Ok(None)` means the deadline passed and the
+/// group was killed.
+fn run_bounded(
+    cmd: &mut Command,
+    timeout: Option<Duration>,
+    capture_stderr: bool,
+) -> std::io::Result<Option<Finished>> {
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(if capture_stderr { Stdio::piped() } else { Stdio::inherit() });
+    let mut child = cmd.spawn()?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let mut nap = Duration::from_millis(10);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            // The readers are left detached: a grandchild outside the group
+            // could hold the pipes open forever.
+            kill_group(&mut child);
+            return Ok(None);
+        }
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(Duration::from_millis(250));
+    };
+    Ok(Some(Finished { status, stdout: join(stdout), stderr: join(stderr) }))
+}
+
+fn drain<R: Read + Send + 'static>(r: Option<R>) -> Option<std::thread::JoinHandle<Vec<u8>>> {
+    r.map(|mut r| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            buf
+        })
+    })
+}
+
+fn join(h: Option<std::thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
+    h.and_then(|h| h.join().ok()).unwrap_or_default()
+}
+
+/// SIGKILL the child's whole process group, so a composer's own children
+/// (trigger sandboxes, mkfs, qemu-img) die with it. kill(1) because std
+/// cannot signal a group; the direct kill covers a host without one.
+fn kill_group(child: &mut Child) {
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Resolve a descriptor's closure without composing it: the composer's own
 /// answer, so the drift check cannot disagree with what `pkg compose` installs.
 pub fn resolve_closure(
     cfg: &ComposeConfig,
     descriptor: &Path,
 ) -> Result<Vec<ClosureEntry>, Error> {
-    let out = Command::new(&cfg.pkg_binary)
-        .arg("compose")
-        .arg(format!("--composition={}", descriptor.display()))
-        .arg("--json")
-        .arg("--dry-run")
-        .output()
-        .map_err(|e| Error::Publish {
-            message: format!("run {} compose --dry-run: {e}", cfg.pkg_binary.display()),
-        })?;
+    let out = run_bounded(
+        Command::new(&cfg.pkg_binary)
+            .arg("compose")
+            .arg(format!("--composition={}", descriptor.display()))
+            .arg("--json")
+            .arg("--dry-run"),
+        limit(cfg.resolve_timeout_secs),
+        true,
+    )
+    .map_err(|e| Error::Publish {
+        message: format!("run {} compose --dry-run: {e}", cfg.pkg_binary.display()),
+    })?
+    .ok_or_else(|| Error::Publish {
+        message: format!(
+            "{} compose --dry-run for {} did not finish within {}s \
+             ([compose].resolve_timeout_secs); killed",
+            cfg.pkg_binary.display(),
+            descriptor.display(),
+            cfg.resolve_timeout_secs
+        ),
+    })?;
 
     if !out.status.success() {
         // stderr, not stdout: a refusal is prose and the operator needs it
@@ -75,8 +162,39 @@ pub fn resolve_closure(
             ),
         })?;
 
-    Ok(plan
-        .install
+    closure_from_plan(cfg, descriptor, plan.install)
+}
+
+/// Refuse a plan that cannot fingerprint what it names: an empty install
+/// list, or an entry without the payload digest that makes a same-version
+/// rebuild visible as drift.
+fn closure_from_plan(
+    cfg: &ComposeConfig,
+    descriptor: &Path,
+    install: Vec<PlanEntry>,
+) -> Result<Vec<ClosureEntry>, Error> {
+    if install.is_empty() {
+        return Err(Error::Publish {
+            message: format!(
+                "{} compose plan for {} installs nothing; refusing an empty closure",
+                cfg.pkg_binary.display(),
+                descriptor.display()
+            ),
+        });
+    }
+    if let Some(p) = install.iter().find(|p| p.digest.is_empty()) {
+        return Err(Error::Publish {
+            message: format!(
+                "{} compose plan for {} gives {}/{} no digest; advance pkg to one that \
+                 emits release and digest",
+                cfg.pkg_binary.display(),
+                descriptor.display(),
+                p.name,
+                p.subpkg
+            ),
+        });
+    }
+    Ok(install
         .into_iter()
         .map(|p| ClosureEntry {
             name: p.name,
@@ -88,15 +206,22 @@ pub fn resolve_closure(
         .collect())
 }
 
+/// stdout of `pkg <args>` if it exits 0 inside the resolve deadline.
+fn probe(cfg: &ComposeConfig, args: &[&str]) -> Option<String> {
+    run_bounded(
+        Command::new(&cfg.pkg_binary).args(args),
+        limit(cfg.resolve_timeout_secs),
+        true,
+    )
+    .ok()
+    .flatten()
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
 /// The composing binary's version string; best-effort, empty if it will not answer.
 pub fn composer_version(cfg: &ComposeConfig) -> String {
-    Command::new(&cfg.pkg_binary)
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+    probe(cfg, &["--version"]).map(|v| v.trim().to_string()).unwrap_or_default()
 }
 
 /// Report suffixes from pkg-sbom.1; a fixed list, not a glob, so a
@@ -106,12 +231,7 @@ const REPORT_SUFFIXES: &[&str] = &[".spdx.json", ".cdx.json", ".licenses.json"];
 /// Does the `pkg` on disk understand the report flags? A lagging distro `pkg`
 /// would fail the whole compose on an unknown flag, losing the image over a report.
 fn supports_reports(cfg: &ComposeConfig) -> bool {
-    Command::new(&cfg.pkg_binary)
-        .args(["compose", "--help"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("--sbom"))
+    probe(cfg, &["compose", "--help"]).is_some_and(|h| h.contains("--sbom"))
 }
 
 /// One composed artifact, plus whatever reports were written beside it.
@@ -181,11 +301,20 @@ pub fn compose_descriptor(
             cmd.arg("--licenses");
         }
     }
-    let status = cmd
-        .status()
+    let status = run_bounded(&mut cmd, limit(cfg.timeout_secs), false)
         .map_err(|e| Error::Publish {
             message: format!("run {} compose: {e}", cfg.pkg_binary.display()),
+        })?
+        .ok_or_else(|| Error::Publish {
+            message: format!(
+                "{} compose for {} did not finish within {}s ([compose].timeout_secs); killed",
+                cfg.pkg_binary.display(),
+                c.dir_name,
+                cfg.timeout_secs
+            ),
         })?;
+    print_stdout(&status.stdout);
+    let status = status.status;
 
     if !status.success() {
         return Err(Error::Publish {
@@ -210,6 +339,14 @@ pub fn compose_descriptor(
     }
 
     Ok(Composed { reports: report_files(&output), artifact: output })
+}
+
+/// Pass a captured stdout on to the job log, which captures ours.
+fn print_stdout(bytes: &[u8]) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(bytes);
+    let _ = out.flush();
 }
 
 /// The report sidecars that actually landed beside `artifact`; none is not an error.
@@ -375,19 +512,74 @@ EOF"#,
         assert_eq!(c[0].digest, "aa");
     }
 
-    /// An older `pkg` emits the plan without release/digest. Read it rather
-    /// than refuse it -- but the resulting fingerprint is then weaker, which
-    /// is a property of the binary, not a bug here.
     #[test]
-    fn a_plan_without_release_or_digest_still_parses() {
+    fn a_plan_installing_nothing_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(tmp.path(), r#"echo '{"ok":true}'"#);
+        let err = resolve_closure(&cfg_with(pkg), Path::new("/x/composition.toml")).unwrap_err();
+        assert!(format!("{err}").contains("installs nothing"), "{err}");
+    }
+
+    #[test]
+    fn a_plan_entry_without_a_digest_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg = stub_pkg(
             tmp.path(),
             r#"echo '{"ok":true,"install":[{"name":"glibc","subpkg":"lib","version":"2.41"}]}'"#,
         );
-        let c = resolve_closure(&cfg_with(pkg), Path::new("/x/composition.toml")).unwrap();
-        assert_eq!(c[0].release, 0);
-        assert_eq!(c[0].digest, "");
+        let err = resolve_closure(&cfg_with(pkg), Path::new("/x/composition.toml")).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("glibc/lib no digest"), "{msg}");
+    }
+
+    /// A hung resolve is killed at the deadline, its whole process group
+    /// with it, and reads as an error the sweep turns into Unresolvable.
+    #[test]
+    fn a_resolve_past_its_deadline_is_killed_with_its_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pidfile = tmp.path().join("grandchild.pid");
+        let pkg = stub_pkg(
+            tmp.path(),
+            &format!("sleep 300 & echo $! > {}; wait", pidfile.display()),
+        );
+        let cfg = ComposeConfig { resolve_timeout_secs: 1, ..cfg_with(pkg) };
+        let started = Instant::now();
+        let err = resolve_closure(&cfg, Path::new("/x/composition.toml")).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(30));
+        let msg = format!("{err}");
+        assert!(msg.contains("did not finish within 1s"), "{msg}");
+        assert!(msg.contains("resolve_timeout_secs"), "{msg}");
+
+        let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
+        let gone = (0..100).any(|_| {
+            let alive = Command::new("kill")
+                .args(["-0", &pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            if alive {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            !alive
+        });
+        assert!(gone, "the resolve's child {pid} survived the deadline");
+    }
+
+    #[test]
+    fn a_compose_past_its_deadline_fails_the_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(
+            tmp.path(),
+            r#"case "$*" in *--help*|*--version*) exit 1;; esac; sleep 300"#,
+        );
+        let cfg = ComposeConfig { timeout_secs: 1, ..cfg_with(pkg) };
+        let started = Instant::now();
+        let err = compose_descriptor(&cfg, &oci_ref(tmp.path()), &tmp.path().join("staging"))
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(30));
+        let msg = format!("{err}");
+        assert!(msg.contains("did not finish within 1s ([compose].timeout_secs)"), "{msg}");
     }
 
     #[test]

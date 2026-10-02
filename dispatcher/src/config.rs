@@ -488,6 +488,17 @@ pub struct ComposeConfig {
     /// docs/components/dispatcher.md, "Composition worker".
     #[serde(default = "default_pkg_binary")]
     pub pkg_binary: PathBuf,
+    /// Wall-clock limit, in seconds, on `pkg compose --dry-run` (the sweep's
+    /// closure resolve) and the `pkg --version` / `compose --help` probes.
+    /// On expiry the process group is killed and the composition reads
+    /// Unresolvable, so a stalled repo fetch cannot pin the sweep. 0 means
+    /// no limit.
+    #[serde(default = "default_compose_resolve_timeout_secs")]
+    pub resolve_timeout_secs: u64,
+    /// Wall-clock limit, in seconds, on one real `pkg compose`. On expiry
+    /// the process group is killed and the job fails. 0 means no limit.
+    #[serde(default = "default_compose_timeout_secs")]
+    pub timeout_secs: u64,
     /// SBOM formats every image build emits beside its artifact: `spdx`,
     /// `cyclonedx`, or both. Empty emits none.
     ///
@@ -512,6 +523,8 @@ impl Default for ComposeConfig {
             max_auto_retries: default_compose_max_auto_retries(),
             keep_builds: default_compose_keep_builds(),
             pkg_binary: default_pkg_binary(),
+            resolve_timeout_secs: default_compose_resolve_timeout_secs(),
+            timeout_secs: default_compose_timeout_secs(),
             sbom: default_compose_sbom(),
             licenses: default_compose_licenses(),
         }
@@ -540,6 +553,14 @@ fn default_compose_retry_base_secs() -> u64 {
 
 fn default_compose_max_auto_retries() -> u32 {
     3
+}
+
+fn default_compose_resolve_timeout_secs() -> u64 {
+    600
+}
+
+fn default_compose_timeout_secs() -> u64 {
+    7200
 }
 
 fn default_compose_keep_builds() -> usize {
@@ -2189,6 +2210,15 @@ mod tests {
         // the same realizer set) but must be caught by the graph gate.
         c.registries.push(reg("base"));
         assert!(c.validate().is_err(), "duplicate registry names must be rejected");
+    }
+
+    #[test]
+    fn compose_timeouts_default_and_parse() {
+        let c = ComposeConfig::default();
+        assert_eq!(c.resolve_timeout_secs, 600);
+        assert_eq!(c.timeout_secs, 7200);
+        let c: ComposeConfig = toml::from_str("resolve_timeout_secs = 5\ntimeout_secs = 0\n").unwrap();
+        assert_eq!((c.resolve_timeout_secs, c.timeout_secs), (5, 0));
     }
 
     #[test]

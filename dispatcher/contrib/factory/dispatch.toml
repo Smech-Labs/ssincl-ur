@@ -113,6 +113,12 @@ sweep_interval_secs = 3600
 # The binary a compose job execs. It owns the descriptor parser and enters
 # its own user namespace, so the daemon does not link the backends.
 # pkg_binary = "/usr/bin/pkg"
+# Wall-clock limits on the pkg shell-outs; on expiry the process group is
+# killed. resolve_timeout_secs bounds the sweep's `pkg compose --dry-run`
+# (a timeout reads as unresolvable), timeout_secs one real compose (the job
+# fails). 0 means no limit.
+# resolve_timeout_secs = 600
+# timeout_secs = 7200
 # Written beside every published image and hashed into image.json, so the
 # build's existing signature covers them -- no second key, no second step.
 # An empty list and licenses = false publish the image alone. A packaged
