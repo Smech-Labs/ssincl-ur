@@ -42,7 +42,7 @@
 //! "almost the same" duplication the workspace notes warn about.
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::Path;
 
 use autobuilder_malware::{EntryKind, EntryMeta};
@@ -56,6 +56,52 @@ pub const MAX_SCAN_FILE_BYTES: usize = 1 << 20; // 1 MiB
 /// The malware walk's read limit for build files, far above any real
 /// `configure`; a file past it is reported by the malware ruleset.
 pub const MALWARE_BUILD_FILE_BYTES: usize = 64 << 20;
+
+/// Ceiling on an xz archive's decompressed tar, the same as
+/// autobuilder-core's unpack ceiling. Past it the scan fails closed.
+pub const XZ_DECOMPRESS_CEILING: u64 = 32 << 30;
+
+/// Ceiling on the entries one archive may hold before the walk gives up.
+pub const MAX_ARCHIVE_ENTRIES: usize = 2_000_000;
+
+#[derive(Debug, Clone, Copy)]
+struct WalkLimits {
+    xz_bytes: u64,
+    entries: usize,
+}
+
+const LIMITS: WalkLimits = WalkLimits {
+    xz_bytes: XZ_DECOMPRESS_CEILING,
+    entries: MAX_ARCHIVE_ENTRIES,
+};
+
+fn too_many_entries(limit: usize) -> Error {
+    Error::LicenseScan(format!("archive holds more than {limit} entries"))
+}
+
+/// Refuses any write that would take the total past `limit`.
+struct CappedWriter<W> {
+    inner: W,
+    written: u64,
+    limit: u64,
+    exceeded: bool,
+}
+
+impl<W: Write> Write for CappedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written.saturating_add(buf.len() as u64) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("decompression ceiling exceeded"));
+        }
+        let n = self.inner.write(buf)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
 
 /// Bytes to read of the file at `label`; `label` names the entry.
 pub type ReadCap<'a> = &'a dyn Fn(&str) -> usize;
@@ -163,35 +209,61 @@ pub fn for_each_archive_entry_capped(
     cap: ReadCap<'_>,
     sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
 ) -> Result<usize, Error> {
+    walk_archive(path, work_dir, cap, LIMITS, sink)
+}
+
+fn walk_archive(
+    path: &Path,
+    work_dir: &Path,
+    cap: ReadCap<'_>,
+    limits: WalkLimits,
+    sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
+) -> Result<usize, Error> {
     match detect_container(path)? {
         Container::Gzip => {
             let r = flate2::read::GzDecoder::new(BufReader::new(File::open(path)?));
-            walk_tar(r, cap, sink)
+            walk_tar(r, cap, limits.entries, sink)
         }
         Container::Bzip2 => {
             let r = bzip2::read::BzDecoder::new(BufReader::new(File::open(path)?));
-            walk_tar(r, cap, sink)
+            walk_tar(r, cap, limits.entries, sink)
         }
         Container::Zstd => {
             let r = zstd::stream::read::Decoder::new(File::open(path)?)?;
-            walk_tar(r, cap, sink)
+            walk_tar(r, cap, limits.entries, sink)
         }
         Container::Xz => {
             std::fs::create_dir_all(work_dir)?;
             let tmp = work_dir.join(format!("{}.tar", ulid::Ulid::new()));
             let result = (|| {
                 let mut input = BufReader::new(File::open(path)?);
-                let mut out = File::create(&tmp)?;
-                lzma_rs::xz_decompress(&mut input, &mut out)
-                    .map_err(|e| Error::LicenseScan(format!("xz decompress {}: {e:?}", path.display())))?;
+                let mut out = CappedWriter {
+                    inner: File::create(&tmp)?,
+                    written: 0,
+                    limit: limits.xz_bytes,
+                    exceeded: false,
+                };
+                let decoded = lzma_rs::xz_decompress(&mut input, &mut out);
+                if out.exceeded {
+                    return Err(Error::LicenseScan(format!(
+                        "xz decompress {}: output exceeds {} bytes",
+                        path.display(),
+                        limits.xz_bytes
+                    )));
+                }
+                decoded.map_err(|e| {
+                    Error::LicenseScan(format!("xz decompress {}: {e:?}", path.display()))
+                })?;
                 drop(out);
-                walk_tar(BufReader::new(File::open(&tmp)?), cap, sink)
+                walk_tar(BufReader::new(File::open(&tmp)?), cap, limits.entries, sink)
             })();
             let _ = std::fs::remove_file(&tmp);
             result
         }
-        Container::Zip => walk_zip(path, cap, sink),
-        Container::PlainTar => walk_tar(BufReader::new(File::open(path)?), cap, sink),
+        Container::Zip => walk_zip(path, cap, limits.entries, sink),
+        Container::PlainTar => {
+            walk_tar(BufReader::new(File::open(path)?), cap, limits.entries, sink)
+        }
     }
 }
 
@@ -216,11 +288,15 @@ fn entry_kind(t: tar::EntryType) -> Option<EntryKind> {
 fn walk_tar(
     reader: impl Read,
     cap: ReadCap<'_>,
+    max_entries: usize,
     sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
 ) -> Result<usize, Error> {
     let mut archive = tar::Archive::new(reader);
     let mut count = 0usize;
-    for entry in archive.entries()? {
+    for (seen, entry) in archive.entries()?.enumerate() {
+        if seen >= max_entries {
+            return Err(too_many_entries(max_entries));
+        }
         let mut entry = entry?;
         let Some(kind) = entry_kind(entry.header().entry_type()) else {
             continue;
@@ -279,10 +355,14 @@ fn walk_tar(
 fn walk_zip(
     path: &Path,
     cap: ReadCap<'_>,
+    max_entries: usize,
     sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
 ) -> Result<usize, Error> {
     let mut archive = zip::ZipArchive::new(File::open(path)?)
         .map_err(|e| Error::LicenseScan(format!("zip open {}: {e}", path.display())))?;
+    if archive.len() > max_entries {
+        return Err(too_many_entries(max_entries));
+    }
     let mut count = 0usize;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| {
@@ -1007,6 +1087,61 @@ mod tests {
         let cd = zip.windows(4).position(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap();
         zip[cd + 28..cd + 30].copy_from_slice(&0xffffu16.to_le_bytes());
         assert!(run("bad-cd.zip", &zip).is_err(), "zip with a corrupt central directory");
+    }
+
+    #[test]
+    fn an_xz_stream_past_the_ceiling_fails_closed_and_leaves_no_temp_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar = tar_bytes(&[("a/zeros", &[0u8; 64 * 1024][..])]);
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut &tar[..], &mut xz).unwrap();
+        let src = tmp.path().join("src.tar.xz");
+        std::fs::write(&src, &xz).unwrap();
+        let work = tmp.path().join("w");
+        let limits = WalkLimits { xz_bytes: 4096, ..LIMITS };
+        let err = walk_archive(&src, &work, &license_read_cap, limits, &mut |_, _, _| Ok(()))
+            .unwrap_err();
+        assert!(matches!(err, Error::LicenseScan(_)), "{err:?}");
+        assert!(err.to_string().contains("exceeds 4096 bytes"), "{err}");
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+
+        let limits = WalkLimits { xz_bytes: tar.len() as u64, ..LIMITS };
+        let n = walk_archive(&src, &work, &license_read_cap, limits, &mut |_, _, _| Ok(()))
+            .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_archive_past_the_entry_ceiling_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files: &[(&str, &[u8])] = &[("a", b"1"), ("b", b"2"), ("c", b"3"), ("d", b"4")];
+        let tarball = tmp.path().join("src.tar");
+        std::fs::write(&tarball, tar_bytes(files)).unwrap();
+        let zip = tmp.path().join("src.zip");
+        std::fs::write(&zip, zip_bytes(files)).unwrap();
+        for path in [&tarball, &zip] {
+            let limits = WalkLimits { entries: 3, ..LIMITS };
+            let mut seen = 0usize;
+            let err = walk_archive(path, tmp.path(), &license_read_cap, limits, &mut |_, _, _| {
+                seen += 1;
+                Ok(())
+            })
+            .unwrap_err();
+            assert!(matches!(err, Error::LicenseScan(_)), "{err:?}");
+            assert!(err.to_string().contains("more than 3 entries"), "{err}");
+            assert!(seen <= 3, "{}: {seen}", path.display());
+            let limits = WalkLimits { entries: 4, ..LIMITS };
+            let n = walk_archive(path, tmp.path(), &license_read_cap, limits, &mut |_, _, _| Ok(()))
+                .unwrap();
+            assert_eq!(n, 4, "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn the_ceilings_match_the_review_decision() {
+        assert_eq!(XZ_DECOMPRESS_CEILING, 34_359_738_368);
+        assert_eq!(MAX_ARCHIVE_ENTRIES, 2_000_000);
     }
 
     #[test]
