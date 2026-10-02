@@ -149,10 +149,12 @@ Deliberate non-goals, each belonging to a neighbouring crate:
 
 - **Closure expansion.** Callers pass an explicit list. Transitive
   `[deps.requires]` walking is `pkg-resolve`'s job.
-- **Conflict detection.** If two packages both write
-  `/usr/share/man/man1/foo.1`, the second wins. pkg-payload gives atomic
-  per-file commits, not atomic cross-file ones; real merge semantics belong
-  in composition.
+- **Conflict resolution.** Two packages in one install set may share a
+  path only as directories or with identical content (bytes and mode, or
+  symlink target). Any other overlap fails assembly with `PathConflict`
+  naming both packages, before extraction starts -- the four extraction
+  workers would otherwise race for it. Merging conflicting files is not
+  this crate's job.
 - **Version *selection* beyond pins.** Multi-version stage repos take the
   max over available, or the pin when one is given.
 
