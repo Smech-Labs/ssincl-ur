@@ -227,6 +227,14 @@ directory.
 equivalent fix -- it is a whole Cargo workspace, not a handful of text
 files -- so it stays producer-side.
 
+`rust_plan` reads the registry's `recipes/` to learn each crate's
+canonical N-V-R. A recipe it cannot use there -- an unreadable
+`recipes/`, a `recipe.toml` that cannot be read or parsed, or one with
+no `[recipe].version` string -- fails the plan, naming each path and
+reason, rather than re-planning that crate at release 1 over what
+canonical already ships. A directory with no `recipe.toml` is not a
+recipe and is skipped; a registry with no `recipes/` is an empty index.
+
 Each member lands as one `targets` row, with `topo_rank` computed
 from the `build_deps.needed` edges between members (see
 [Closure membership](#closure-membership)).
@@ -256,6 +264,41 @@ published repos when the worker assembles the buildroot. A dependency
 missing from both fails the attempt, and the failure surfaces as a
 block like any other. The fix is to file the missing package, not to
 have designer guess at it.
+
+## rust_plan
+
+`rust_plan` turns a Rust app's resolved cargo graph into ordered
+`rust-<crate>` recipes plus the app's own binary recipe
+([`src/rust_lock.rs`](../../designer/src/rust_lock.rs); packaging model
+in `docs/design/rust-packaging.md`).
+
+- **Resolver.** `cargo metadata --filter-platform <triple>` runs at plan
+  time, outside the hermetic build, so each crate gets cargo's feature
+  set unified across consumers with deps already cfg-filtered;
+  checksums come from `Cargo.lock`. cargo folds dev-dependency feature
+  requests in without attribution, so the graph is derived with and
+  without dev edges and the difference subtracted -- a dev-only feature
+  once moved a crate's ABI token and re-filed 8 packages.
+- **Line naming.** Semver-incompatible lines of one crate (getrandom
+  0.2 / 0.3) are distinct packages. The line the registry already names
+  keeps its name; any other takes `rust-<crate>-<maj>_<min>`. Workspace
+  members never get a suffix: they version in lockstep with the app.
+- **Carried from canonical.** `[rust] features` are unioned only within
+  the same version, so a re-cut never narrows a shared rlib.
+  Hand-authored sections (`[classify]`, `[deps]`, `[package]`, `[env]`,
+  `[probe_args]`), the description and `[build]` carry across version
+  bumps; `[build_deps] needed` is always unioned, `host_only` only for a
+  feature-up.
+- **Rehash waves.** A rebuilt crate changes its rustlib hash and
+  consumers require the exact hash, so every consumer joins the same
+  plan, version-ups included. A newer-version candidate already in the
+  closure is kept verbatim, so multi-root waves do not drag each other
+  back a release.
+- **`rebuild_all`** is the rustc-epoch lever: a toolchain bump leaves
+  every N-V-R equal, so it stays an operator decision.
+- **Probes.** `[probes] preferred = "rustcrate"` is always emitted, so
+  an in-tree build system (meson) cannot outrank it and a regenerated
+  recipe stays byte-comparable with the canonical ones.
 
 ## Attempt budget
 
@@ -382,11 +425,16 @@ The split mirrors the recipe model: proven intent is committed
 verdicts between hosts through `data/knowledge/license-scans.toml`, an
 exchange folder beside `data/designer/` rather than inside it:
 per-machine journal state does not transfer, but a verdict keyed by
-source sha-set does.
+source sha-set does. A carried-in verdict with no local row is inserted
+with its provenance. Nothing authenticates a bundle, so a settled
+(`auto`/`resolved`) remote verdict replaces a local `needs_review` row
+only under `license-import --trust`; without it the row is skipped and
+counted as untrusted. A local settled row is never overwritten.
 
 ## Design journal schema
 
-SQLite, WAL mode, FK on. ULIDs everywhere so rows sort
+`SCHEMA_VERSION` is 27 (migrations `0001`..`0027` in
+`designer/migrations/`). SQLite, WAL mode, FK on. ULIDs everywhere so rows sort
 chronologically without join gymnastics. A journal migrated past the
 binary's `SCHEMA_VERSION` is refused at open (`SchemaTooNew`), so a
 rolled-back designer, designer-api or designer-mcp stops instead of
@@ -399,6 +447,31 @@ tracks them. One table is not reproduced below: `0015` added
 `build_metrics` (per-N-V-R `make check` / `cargo test` results, keyed
 by `(closure_id, recipe_name, version, release, arch)`) -- see the
 migration and `build_metrics_for_closure` in `journal.rs`.
+
+Migrations since `0016`, in order:
+
+- `0017` `test_verdicts`: a curator's Waived/Rejected disposition of a
+  package-test regression, append-only, scoped to the candidate's
+  version and release. Advisory; it never gates promotion.
+- `0018` `attempts.recipe_digest`: the content digest of the candidate
+  dir the Pass was earned on (see "Content drift" under the promotion
+  ceremony).
+- `0019` `source_attestations`: upstream signature provenance keyed
+  by `(sha256, source_name)` -- the key fingerprint, signature time
+  and check time. Local advisory data; the build never re-checks it.
+- `0020` `closures.stage_mode`: accept stages into `accepted` and the
+  operator flushes the batch (see `docs/design/staged-promotion.md`).
+- `0021` `targets.cause`: why a target was filed, set with `origin`.
+- `0022` `targets.plan_id`: the `rust_plan` set a target belongs to
+  (`rustplan:<digest>`); a planned set flushes all or none.
+- `0023`: one-time backfill withdrawing pending proposals stranded by a
+  terminal closure or an abandoned target.
+- `0024` `promotions`: the intent row behind every canonical commit
+  (see [Promotion commits](#promotion-commits)).
+- `0025` `license_scans.license_hint`.
+- `0026` `closures.created_by`: the token sub that created the closure;
+  a Submitter may write only into its own (see `docs/design/rbac.md`).
+- `0027`: drops the rule and suggestion machinery (below).
 
 `0027` dropped the rule and suggestion machinery: the
 `knowledge_rules`, `rule_applications`, `seed_suggestions` and
@@ -415,8 +488,10 @@ CREATE TABLE closures (
     updated_at  TEXT NOT NULL,
     note        TEXT,                       -- (0004) free-form audit text (abandon reason, etc.)
     reaped_at   TEXT,                       -- (0011) set once the closure's work dirs are reaped
-    registry    TEXT                        -- (0016) canonical registry this closure's targets
+    registry    TEXT,                       -- (0016) canonical registry this closure's targets
                                             -- promote + land into; NULL = the instance default
+    stage_mode  INTEGER NOT NULL DEFAULT 0, -- (0020) 1 = accept stages, the operator flushes
+    created_by  TEXT                        -- (0026) creating token sub; NULL = no owner
 );
 
 CREATE TABLE targets (
@@ -442,6 +517,7 @@ CREATE TABLE targets (
                                             -- origin + cause are one fact: both are
                                             -- refreshed together on a re-open, and the
                                             -- proposal rationale leads with them
+    plan_id       TEXT,                     -- (0022) rust_plan set id; NULL = not planned
     UNIQUE(closure_id, name)
 );
 
@@ -463,7 +539,10 @@ CREATE TABLE attempts (
     budget_class  TEXT,                     -- "default" (older rows may carry a
                                             -- retired per-rule class)
     created_at    TEXT NOT NULL,
-    job_id        TEXT                      -- (0010) worker job id; keys scratch-repo artifacts
+    job_id        TEXT,                     -- (0010) worker job id; keys scratch-repo artifacts
+    recipe_digest TEXT                      -- (0018) candidate content digest: snapshot at
+                                            -- dispatch, final at a Pass, or the sentinel
+                                            -- 'drifted' / 'unavailable'
 );
 
 CREATE TABLE proposals (
@@ -573,7 +652,7 @@ Three categories of tool:
 
 ```rust
 // ---- read (always available, even if designer is down) ----
-closure_list()                              -> Vec<ClosureSummary>
+closure_list()                              -> Vec<ClosureSummary>  // per-state counts, registry, note
 closure_status(name: &str)                  -> ClosureStatus
 target_inspect(id: &TargetId)               -> TargetDetail        // attempt ladder + state
 attempt_inspect(id: &AttemptId)             -> AttemptDetail       // recipe diff + verdict + excerpt
@@ -625,6 +704,14 @@ attempt_replay(id: &AttemptId)              -> RunId                // re-dispat
 // ---- audit ----
 journal_query(sql: &str) -> QueryResult                              // read-only escape hatch
 ```
+
+`seed_attach_upstream` reached through designer-api (and so through
+designer-mcp, which routes every tool to it) accepts only `http://` and
+`https://` for `upstream_url` and `sig_url`: a `file://` URL would let a
+Submitter make the server read its own disk and learn a sha256 and size.
+There is no host allowlist and no private-range filter -- internal
+mirrors must stay reachable. The in-process tool keeps `file://` for
+local use and tests.
 
 The MCP surface intentionally does **not** include recipe-editing
 or code-editing tools. Those edits happen through the human's
@@ -686,6 +773,39 @@ registry that has no config entry) approve **refuses** -- it does
 not fall back to a bare `decide_proposal(Approved)` write, which
 would desync the journal from the canonical tree.
 See [`src/promote.rs`](../../designer/src/promote.rs).
+
+The canonical write -- a lone accept, an ABI cascade set or a staged
+flush -- is one all-or-nothing path: it snapshots `registry.toml` and
+moves existing destination dirs aside before writing, restores the tree
+on any failure, and leaves its rollback dir in place for hand recovery
+when a restore cannot finish.
+
+A gate refusal is a typed `Error::Refused { gate, reason }`. The
+decide route answers it 400 and any other promote failure 500 (an
+unknown proposal stays 404); a closure flush answers a refusal 409 and
+a fault 500, and the proposal-gates preview labels a fault `error`
+rather than a refusal. A gate that cannot read what it checks refuses:
+when the closure store holds pkg-meta for the recipe but none of it
+parses, the unreadable-manifests gate refuses before the builder,
+soname, requires, rustlib and soname-drop gates run, so "unreadable"
+is never read as "no build". The proposal contents diff likewise names
+the subpackages whose pkg-meta was too large to parse on either side
+(`not_compared`) instead of reporting them unchanged.
+
+### Content drift
+
+The candidate dir is mutable after its build, so promotion binds the
+proposal to the bytes that earned it. `attempts.recipe_digest` is
+snapshotted when the attempt is dispatched and compared with a fresh
+walk when it finishes: a changed candidate records `drifted`, a walk
+that fails records `unavailable` (and is logged), otherwise the digest
+stands. At accept the gate recomputes the digest over the current
+candidate and refuses on a mismatch, on either sentinel, and on a NULL
+digest -- NULL is accepted only for an attempt created before
+migration `0018` was applied. The digest is versioned: `v2:<hex>`
+covers each file's path and bytes with u64 length framing plus its
+exec bit, so a `chmod +x` after the build is drift; an unprefixed
+stored digest is still checked with the legacy algorithm.
 
 The sha-set the gate matches is computed from the **candidate's**
 sources, not the canonical tree. For a `url =` source it is the
@@ -832,6 +952,15 @@ queued in the journal. Designer picks it up on next start. Read
 calls always succeed because `designer-mcp` never depends on
 designer for them.
 
+The wake is an optimization only; the loop polls the journal anyway,
+and every wake failure is silent. `designer run` ignores SIGUSR1 (or,
+under `--watch`, installs flag-setting SIGUSR1/SIGTERM/SIGINT
+handlers) before writing `<data-dir>/designer.pid`, and holds an
+exclusive flock on that file for its lifetime; a second `designer run`
+refuses rather than taking it over. A decide-class handler signals the
+pid only while that lock is held, so a pidfile left by a killed
+designer never signals a recycled pid.
+
 ## Design loop
 
 One target's lifecycle:
@@ -889,6 +1018,18 @@ duration with every other slot idle. Instead:
   abandon the dangling attempt and return the target to `pending` so
   the next loop re-dispatches cleanly -- rather than leaving the target
   wedged in `building`.
+
+Paused closures' `building` targets are reattached at startup too, so
+their open attempts finish into a proposal or a block, but the fill
+only claims new work from active closures.
+
+While a build is in flight, a transient poll failure -- a transport
+error or a dispatcher 5xx, as during a dispatcher restart -- keeps the
+slot and retries on the next tick; only 60 s of consecutive failures
+for that job (`DispatcherClient::transient_grace`) becomes one dispatch
+error. A 404 means the dispatcher no longer knows the job: the attempt
+is reset as an orphan and the target returns to `pending`, with no
+NovelFailure block.
 
 A dispatcher job that comes back `Interrupted` is not a build failure:
 designer does not score it against the attempt budget. It keeps
@@ -960,6 +1101,84 @@ Future work hangs off the same record: a BDFL license policy
 free/libre) becomes a check over `license_scans.aggregate` at the
 same promotion gate -- the scan data is already trustworthy by
 construction.
+
+### Source enumeration
+
+Both the license and the malware scan read sources through
+[`src/source_scan.rs`](../../designer/src/source_scan.rs), which never
+extracts anything: tar entries are read in memory, so nothing the
+archive says touches the filesystem (no path traversal, hardlink
+rebase or permission bits). xz is the one exception -- its decoder is
+whole-stream, so it decompresses to a private temp file under the work
+dir, read as a plain tar and then deleted. Zip has its own walk (the
+directory sits at the end of the file) but hands the sinks the same
+`(label, meta, bytes)` shape, with `autobuilder_malware::EntryMeta` as
+the header vocabulary rather than a local copy.
+
+- **Two views.** The license scan takes regular files only. The malware
+  scan takes every entry with the header the archive carried -- a
+  setuid bit, an escaping symlink, a device node and an unparseable
+  tar mode are choices someone made, and `archive.anomaly` reports
+  them. Pax and GNU long-name records describe the next entry and are
+  not reported.
+- **Read caps.** A file contributes at most 1 MiB to the license scan
+  (license-mcp's per-file limit; license text sits at the head). The
+  malware walk reads build files up to 64 MiB, since a generated
+  `configure` keeps the interesting part at its end.
+- **Ceilings.** A fetch is capped by `source_fetch_max_bytes` in
+  `config.toml` (default 4 GiB; no host allowlist, internal hosts stay
+  reachable). An xz stream past 32 GiB decompressed, or a tar or zip
+  walk past 2,000,000 entries, fails closed.
+- **`path =` sources** stay inside the recipe dir: an absolute path or
+  a `..` component is refused, and the path is resolved to its real
+  location, so a symlink inside the recipe that points outside it is
+  refused too. Inside the dir, symlinks are reported, never followed.
+
+## Recipe lint
+
+`designer lint` (and `fmt`), the promote lint gate and designer-mcp's
+`recipe_lint` run [`src/recipe_lint.rs`](../../designer/src/recipe_lint.rs):
+checks that span the recipe and its sidecar blobs, or that the
+`autobuilder-core` loader treats as free-form. The loader's own hard
+rejections are not repeated. Errors fail `designer lint` (exit 1) and
+refuse promotion; warnings advise.
+
+| Code | Name | Severity | Fires when |
+|---|---|---|---|
+| L1 | patch-missing | error | a `[[patch]]` file has no blob in `patches/` (or is absolute / has `..`) |
+| L2 | patch-orphan | warn | a `patches/*.patch` blob no `[[patch]]` names |
+| L3, L4 | -- | -- | retired with the `[stage]` table |
+| L5 | version-drift | warn | no remote source url contains `[recipe].version` |
+| L6 | placeholder | warn | a source still carries a `TODO` url or sha256 |
+| L7 | key-armor | warn | `upstream-key.asc` is not a PGP public-key block |
+| L8 | key-orphan | warn | `upstream-key.asc` but no remote source to verify |
+| L9 | homepage-missing | warn | no `[recipe].homepage`; silent when every source is in-tree |
+| L10 | description-missing | warn | no `[recipe].description` |
+| L11 | description-provenance | warn | the description reads like provenance or build notes |
+| L12 | license-invalid-spdx | error | a non-empty `license_hint` is not a valid SPDX expression |
+| L13 | deps-bare-package | error | an `extra_requires` / `extra_conflicts` token is a bare name, not `name/subpkg` |
+| L14 | rust-name | warn | a crates.io-sourced recipe not named `rust-*` |
+| L15 | deps-restates-floor | warn | a `[build_deps]` entry stages nothing the build floor does not |
+
+- **L10/L11** enforce the content contract in `docs/design/recipes.md`:
+  one line of end-user text saying what the package does. L11's markers
+  are the misfile shapes the 2026-06 tree audit found in ~58 of 99
+  descriptions (GPG fingerprints, sha mentions, dep rationale, "the
+  canonical X release of Y"); heuristic, hence a warning.
+- **L12** is the authoring-time half of "validate in publisher tooling,
+  check at consumer": the build cross-checks the same field and the
+  `pkg-format` parser is the lenient consumer. It catches a typo
+  (`mit`), a deprecated id (`GPL-3.0`, `LGPL-2.1+`) or a non-SPDX
+  string; `LicenseRef-<id>` is the way to name a custom license. It is
+  an error: a hint the parser cannot read blocks lint and promote.
+- **L13**: a bare token lowers to a `package:` capability nothing
+  provides, so the edge is silently unsatisfiable at resolve time.
+- **L14** is advisory because a crates.io crate may be an exempt binary
+  tool; the build enforces the exact `rust-*` rule.
+- **L15** needs the live build floor, so it runs from `check_floor`
+  (the dispatcher, else designer-api), not from `lint_recipe_dir`. A bare
+  name is redundant only when the floor stages every build-relevant
+  subpackage of it.
 
 ## Key invariants
 
