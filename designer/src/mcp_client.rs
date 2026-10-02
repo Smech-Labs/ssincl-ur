@@ -28,7 +28,8 @@ pub fn surface() -> Surface {
 /// body. The tool takes `text` or `path`; the endpoint takes `toml`
 /// plus the recipe directory's sidecars as `files`. With `path` those
 /// sidecars are on the caller's disk, which the server cannot reach, so
-/// they are read here and sent along.
+/// they are read here, as strictly as [`candidate_submit_body`] reads
+/// them, and sent along.
 fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
     if let Some(text) = a.get("text").and_then(Value::as_str) {
         return Ok(json!({ "toml": text, "source": "text" }));
@@ -37,9 +38,11 @@ fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
     let (recipe, dir) = crate::mcp::resolve_recipe_path(std::path::Path::new(&path));
     let toml = std::fs::read_to_string(&recipe)
         .map_err(|e| RouteError::Arg(format!("read {}: {e}", recipe.display())))?;
+    let mut files = recipe_dir_files(&dir, "recipe_lint")?;
+    files.retain(|f| f["name"] != "recipe.toml");
     Ok(json!({
         "toml": toml,
-        "files": sidecars(&dir),
+        "files": files,
         "source": recipe.display().to_string(),
     }))
 }
@@ -51,10 +54,8 @@ fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
 /// found". The directory is therefore read here and sent as content --
 /// the same reason [`recipe_lint_body`] exists.
 ///
-/// Strict where the lint adapter is lenient: a file this cannot read is
-/// an error, never a skip. A dropped sidecar makes a lint less
-/// thorough; a dropped `.patch` files a candidate that builds something
-/// else entirely.
+/// A file this cannot read is an error, never a skip: a dropped `.patch`
+/// files a candidate that builds something else entirely.
 ///
 /// A caller that already has content (a producer running server-side)
 /// passes `files` itself and is left alone.
@@ -76,7 +77,7 @@ fn candidate_submit_body(a: &Value) -> Result<Value, RouteError> {
             dir.display()
         )));
     }
-    let files = recipe_dir_files(&dir)?;
+    let files = recipe_dir_files(&dir, "candidate_submit")?;
     let obj = body
         .as_object_mut()
         .ok_or_else(|| RouteError::Arg("candidate_submit: arguments must be an object".into()))?;
@@ -95,12 +96,12 @@ fn candidate_submit_body(a: &Value) -> Result<Value, RouteError> {
 /// Size caps and anything that is not a regular file are hard errors:
 /// see the strictness note on [`candidate_submit_body`]. Sorted, so the
 /// same directory always produces the same body.
-fn recipe_dir_files(dir: &std::path::Path) -> Result<Vec<Value>, RouteError> {
+fn recipe_dir_files(dir: &std::path::Path, tool: &str) -> Result<Vec<Value>, RouteError> {
     use base64::Engine as _;
     const MAX_FILE: u64 = 1 << 20;
     const MAX_TOTAL: u64 = 8 << 20;
 
-    let bad = |m: String| RouteError::Arg(format!("candidate_submit: {m}"));
+    let bad = |m: String| RouteError::Arg(format!("{tool}: {m}"));
     let mut out = Vec::new();
     let mut total: u64 = 0;
     let mut stack = vec![(dir.to_path_buf(), String::new())];
@@ -149,46 +150,6 @@ fn recipe_dir_files(dir: &std::path::Path) -> Result<Vec<Value>, RouteError> {
     }
     out.sort_by(|x, y| x["name"].as_str().cmp(&y["name"].as_str()));
     Ok(out)
-}
-
-/// Every readable UTF-8 file beside the recipe, one level into
-/// subdirectories, named relative to the recipe directory. Anything
-/// unreadable or not UTF-8 is skipped rather than failing the lint --
-/// the endpoint only looks at the ones it knows.
-fn sidecars(dir: &std::path::Path) -> Vec<Value> {
-    const MAX: u64 = 1 << 20;
-    let mut out = Vec::new();
-    let mut push = |name: String, p: &std::path::Path| {
-        if p.metadata().map(|m| m.len() > MAX).unwrap_or(true) {
-            return;
-        }
-        if let Ok(text) = std::fs::read_to_string(p) {
-            out.push(json!({ "name": name, "text": text }));
-        }
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        let path = e.path();
-        if path.is_dir() {
-            if let Ok(sub) = std::fs::read_dir(&path) {
-                for s in sub.flatten() {
-                    let p = s.path();
-                    if p.is_file() {
-                        push(
-                            format!("{name}/{}", s.file_name().to_string_lossy()),
-                            &p,
-                        );
-                    }
-                }
-            }
-        } else if name != "recipe.toml" {
-            push(name, &path);
-        }
-    }
-    out
 }
 
 /// Map one tool call onto the endpoint that answers it. This table is
@@ -556,19 +517,35 @@ mod tests {
     }
 
     #[test]
-    fn recipe_lint_by_path_omits_oversize_and_non_utf8_sidecars() {
+    fn recipe_lint_by_path_reads_sidecars_as_strictly_as_candidate_submit() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("recipe.toml"), "name = \"zlib\"\n").unwrap();
-        std::fs::write(dir.path().join("huge.txt"), vec![b'a'; (1 << 20) + 1]).unwrap();
+        let recipe = dir.path().join("recipe.toml");
+        std::fs::write(&recipe, "name = \"zlib\"\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        std::fs::write(dir.path().join("a/b/deep.patch"), "--- a\n").unwrap();
         std::fs::write(dir.path().join("key.gpg"), [0xff, 0xfe, 0x00]).unwrap();
-        std::fs::write(dir.path().join("ok.txt"), "fine").unwrap();
+        let lint = || route("recipe_lint", &json!({ "path": recipe.to_str().unwrap() }));
 
-        let c = route("recipe_lint", &json!({ "path": dir.path().join("recipe.toml").to_str().unwrap() }))
-            .unwrap();
-        let body = c.body.unwrap();
+        let body = lint().unwrap().body.unwrap();
         let names: Vec<&str> =
             body["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
-        assert_eq!(names, vec!["ok.txt"]);
+        assert_eq!(names, vec!["a/b/deep.patch", "key.gpg"]);
+        assert!(body["files"][1].get("b64").is_some());
+
+        std::os::unix::fs::symlink("/etc/passwd", dir.path().join("upstream-key.asc")).unwrap();
+        match lint() {
+            Err(RouteError::Arg(m)) => {
+                assert!(m.starts_with("recipe_lint: upstream-key.asc is not a regular file"), "{m}")
+            }
+            other => panic!("{other:?}"),
+        }
+        std::fs::remove_file(dir.path().join("upstream-key.asc")).unwrap();
+
+        std::fs::write(dir.path().join("huge.txt"), vec![b'a'; (1 << 20) + 1]).unwrap();
+        match lint() {
+            Err(RouteError::Arg(m)) => assert!(m.contains("huge.txt"), "{m}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
