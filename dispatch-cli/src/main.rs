@@ -366,6 +366,7 @@ fn round_summary(v: &serde_json::Value) -> String {
         "Stage2Incomplete" => {
             format!("stage2 building: {} built, {} remaining", n("built"), n("remaining"))
         }
+        "NothingToCompare" => "fixed-point REFUSED: nothing to compare (both stages empty)".to_string(),
         "Diverged" => format!("fixed-point FAILED: {} target(s) diverged", n("fail_count")),
         "FixedPoint" => format!("fixed-point PASSED over {} targets", n("total")),
         other => format!("unrecognized outcome '{other}'"),
@@ -965,6 +966,10 @@ mod tests {
         assert!(s(serde_json::json!({"NotClosed": "foo -> libbar"})).contains("not self-hosting"));
         assert!(s(serde_json::json!({"Stage2Incomplete": {"built": 1, "remaining": 4}}))
             .contains("stage2 building: 1 built, 4 remaining"));
+        assert_eq!(
+            s(serde_json::json!({"NothingToCompare": {}})),
+            "fixed-point REFUSED: nothing to compare (both stages empty)"
+        );
         assert!(s(serde_json::json!({"Diverged": {"fail_count": 7, "report": "..."}}))
             .contains("FAILED: 7 target"));
         assert!(s(serde_json::json!({"FixedPoint": {"total": 198, "attestation": "/x.toml"}}))

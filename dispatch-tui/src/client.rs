@@ -173,6 +173,7 @@ pub enum RoundOutcome {
     Stage1Incomplete { built: usize, remaining: usize },
     NotClosed(String),
     Stage2Incomplete { built: usize, remaining: usize },
+    NothingToCompare {},
     Diverged { fail_count: usize, report: String },
     FixedPoint { total: usize, attestation: std::path::PathBuf },
 }
@@ -197,6 +198,9 @@ impl RoundOutcome {
             }
             RoundOutcome::Stage2Incomplete { built, remaining } => {
                 format!("stage2 building: {built} built, {remaining} remaining")
+            }
+            RoundOutcome::NothingToCompare {} => {
+                "fixed-point REFUSED: nothing to compare (both stages empty)".to_string()
             }
             RoundOutcome::Diverged { fail_count, .. } => {
                 format!("fixed-point FAILED: {fail_count} target(s) diverged")
@@ -494,5 +498,19 @@ impl MaintApi for Uds {
             None,
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RoundOutcome;
+
+    #[test]
+    fn round_outcome_reads_nothing_to_compare() {
+        let o: RoundOutcome =
+            serde_json::from_value(serde_json::json!({"NothingToCompare": {}})).expect("deserialize");
+        assert!(matches!(o, RoundOutcome::NothingToCompare {}));
+        assert!(o.attestation().is_none());
+        assert_eq!(o.summary(), "fixed-point REFUSED: nothing to compare (both stages empty)");
     }
 }
