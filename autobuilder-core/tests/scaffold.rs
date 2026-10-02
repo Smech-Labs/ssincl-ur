@@ -264,6 +264,7 @@ fn run_end_to_end_with_no_probes_fails_empty_install() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
 
     match run(&tree, &probes, &config, None) {
@@ -298,6 +299,7 @@ fn run_surfaces_duplicate_probe_names_at_dispatch() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
 
     match run(&tree, &probes, &config, None) {
@@ -379,6 +381,7 @@ fn run_collects_build_plan_with_probe_staging() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
@@ -439,6 +442,7 @@ fn run_build_subdir_targets_the_member_crate() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
@@ -499,6 +503,7 @@ fn run_build_subdir_installs_member_crate_license() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
@@ -567,6 +572,7 @@ unused-probe = ["--should-not-reach-anyone"]
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -656,6 +662,7 @@ sha256 = "{sha}"
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -702,6 +709,7 @@ fn run_best_probe_wins_runs_only_the_winner() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -754,6 +762,7 @@ fn run_preferred_probe_overrides_precedence() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -804,6 +813,7 @@ fn run_preferred_probe_that_does_not_apply_errors() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     match run(&tree, &probes, &config, None) {
@@ -884,6 +894,7 @@ fn run_build_makefile_forces_make_and_threads_flag() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -964,6 +975,7 @@ fn run_reaches_classify_after_install() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -999,6 +1011,7 @@ fn run_merges_probe_staging_into_one_tree() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -1029,6 +1042,7 @@ fn run_end_to_end_emits_manifest_and_payload() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
 
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -1097,6 +1111,7 @@ fn run_with_signing_key_emits_verifiable_signatures() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let (pubkey, privkey) = pkg_sign::generate();
 
@@ -1144,6 +1159,7 @@ fn run_with_signing_key_signs_canonical_bytes_with_value_cleared() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let (pubkey, privkey) = pkg_sign::generate();
 
@@ -1189,6 +1205,7 @@ fn run_uses_recipe_identity_when_no_hint() {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
     let m = &result.manifests[0];
@@ -1240,6 +1257,7 @@ sha256 = "{sha}"
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
     // Manifest's package.arch comes from per-file detection (noarch
@@ -1284,6 +1302,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
 
     match run(&tree, &probes, &config, None) {

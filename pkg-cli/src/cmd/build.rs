@@ -158,6 +158,7 @@ fn build_in(
             seccomp: SeccompDenyAction::SoftGap,
             license_reference_dir: None,
             cve_journal_path: None,
+            debugsrc: None,
         },
     )
     .map_err(|e| Error::Build(format!("detect probe for {}: {e}", rh.name)))?;
@@ -248,6 +249,7 @@ fn build_in(
         seccomp: SeccompDenyAction::SoftGap,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     eprintln!("build: building {} in sandbox", rh.name);
     let built = autobuilder_core::run(tree, &probes, &config, Some(&key))

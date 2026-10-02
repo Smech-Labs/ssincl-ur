@@ -135,6 +135,7 @@ sha256 = "{sha}"
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let result = run(&tree, &probes, &config, None).expect("pipeline run succeeds");
     FixtureRun {
@@ -186,6 +187,7 @@ sha256 = "{sha}"
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     detect(&tree, &probes, &config).expect("detect succeeds")
 }
@@ -598,6 +600,7 @@ sha256 = "{M4_SHA256}"
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let result = run(&tree, &probes, &config, None).expect("pipeline run on m4 succeeds");
 

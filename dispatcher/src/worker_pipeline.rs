@@ -720,6 +720,7 @@ fn run_real_pipeline(
             // a NeedsReview group and surfacing a warning. The hard block is
             // designer's promotion check, for a version change.
             cve_journal_path: cve_journal_path.clone(),
+            debugsrc: None,
         },
         Some(&privkey),
         Some(&on_phase_1),
@@ -798,6 +799,7 @@ fn run_real_pipeline(
             // already recorded the result, and the scan does not affect the
             // build output the gate compares.
             cve_journal_path: None,
+            debugsrc: None,
         },
         Some(&privkey),
         Some(&on_phase_2),
@@ -2064,6 +2066,7 @@ fn detect_probe_tools(
         seccomp: autobuilder_core::SeccompDenyAction::Fatal,
         license_reference_dir: None,
         cve_journal_path: None,
+        debugsrc: None,
     };
     let (winners, tools) = match autobuilder_core::detect(tree, probes, &cfg) {
         Ok(winners) => {

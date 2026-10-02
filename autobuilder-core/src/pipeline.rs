@@ -132,6 +132,9 @@ pub struct RunConfig {
     /// `NoScan` until a scan runs). The block itself is the dispatcher's
     /// job; the scan here is informational, like the license cross-check.
     pub cve_journal_path: Option<PathBuf>,
+    /// Whether to emit the `debugsrc` subpackage (still gated on strip).
+    /// `None` reads the `UR_DEBUGSRC` env toggle, on unless falsy.
+    pub debugsrc: Option<bool>,
 }
 
 /// Per-phase wall-clock for `run()`. `mark` records the span since the
@@ -404,8 +407,9 @@ pub fn run_with_progress(
     // on (it mines the .debug files strip separates). It was opt-in while the
     // -fmacro-prefix-map comp-dir pivot was undeployed; that ships in
     // probes.toml now, so the precondition it was waiting on is met.
-    // UR_DEBUGSRC remains the off switch. See docs/design/debuginfo.md.
-    let debugsrc_on = parse_debugsrc_toggle(std::env::var("UR_DEBUGSRC").ok().as_deref());
+    // UR_DEBUGSRC remains the off switch unless the caller pins it in
+    // `config.debugsrc`. See docs/design/debuginfo.md.
+    let debugsrc_on = debugsrc_enabled(config.debugsrc, std::env::var("UR_DEBUGSRC").ok().as_deref());
     let debugsrc = debugsrc_request(&identity, config.strip, debugsrc_on);
     let outputs = execute_build_plans(
         plans,
@@ -2784,6 +2788,10 @@ fn parse_debugsrc_toggle(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim), Some("0" | "false" | "no" | "off"))
 }
 
+fn debugsrc_enabled(pinned: Option<bool>, env: Option<&str>) -> bool {
+    pinned.unwrap_or_else(|| parse_debugsrc_toggle(env))
+}
+
 /// Staging directories live under `work_root/staging/<probe-name>`
 /// (matching `collect_build_plans`). They are created here right
 /// before `pkg_build::run` runs, because pkg-build expects the
@@ -2984,6 +2992,15 @@ mod cve_scan_tests {
         for v in ["0", "false", "no", "off", " off ", "\tfalse\n"] {
             assert!(!parse_debugsrc_toggle(Some(v)), "{v:?} should disable");
         }
+    }
+
+    #[test]
+    fn a_pinned_debugsrc_setting_overrides_the_env_toggle() {
+        assert!(!debugsrc_enabled(Some(false), Some("1")));
+        assert!(!debugsrc_enabled(Some(false), None));
+        assert!(debugsrc_enabled(Some(true), Some("0")));
+        assert!(debugsrc_enabled(None, None));
+        assert!(!debugsrc_enabled(None, Some("0")));
     }
 
     #[test]

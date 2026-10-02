@@ -336,6 +336,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         seccomp: autobuilder_core::SeccompDenyAction::SoftGap,
         license_reference_dir,
         cve_journal_path: None,
+        debugsrc: None,
     };
 
     // Reproduce the original build's debugsrc toggle, pinned in BOTH
