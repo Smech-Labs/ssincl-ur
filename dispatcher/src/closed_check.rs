@@ -314,7 +314,10 @@ pub fn report_round_closed(
             escape_count: 0,
             escapes: Vec::new(),
         }),
-        Err(Error::Deps(autobuilder_deps::Error::ClosureEscape { count, escapes })) => {
+        Err(Error::Deps(e)) if matches!(*e, autobuilder_deps::Error::ClosureEscape { .. }) => {
+            let autobuilder_deps::Error::ClosureEscape { count, escapes } = *e else {
+                unreachable!("guarded above")
+            };
             Ok(ClosedReport {
                 repo: repo_name.to_string(),
                 closed: false,

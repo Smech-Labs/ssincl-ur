@@ -1589,7 +1589,7 @@ async fn refresh_registry(
     // spawn_blocking so it never stalls the async executor.
     tokio::task::spawn_blocking(move || {
         autobuilder_deps::load(&local_path)
-            .map_err(|e| ApiErr::from(Error::Deps(e)))
+            .map_err(|e| ApiErr::from(Error::from(e)))
     })
     .await
     .map_err(|e| {

@@ -33,7 +33,7 @@ use crate::Error;
 use fixed_point::{FixedPoint, compare};
 
 /// How far a stage's registry has converged against its output repo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct StageProgress {
     pub built: usize,
     /// Recipes not yet built at current N-V-R (buildable now + blocked).
@@ -304,12 +304,6 @@ mod tests {
         m1: Vec<Manifest>,
         m2: Vec<Manifest>,
         attested: Cell<bool>,
-    }
-
-    impl Default for StageProgress {
-        fn default() -> Self {
-            StageProgress { built: 0, remaining: 0 }
-        }
     }
 
     impl RoundEnv for FakeEnv {

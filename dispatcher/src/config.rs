@@ -8,16 +8,12 @@ use crate::Error;
 /// Which [`WorkerHarness`] backing the daemon should construct at
 /// startup.
 ///
-/// - `Subprocess` (default): [`SubprocessWorkerHarness`] spawning
-///   the daemon's own binary in `worker --job <id>` mode. The
-///   worker subcommand drives the full
-///   [`autobuilder_core::pipeline::run`] (fetch + unpack + patches
-///   + probes + build + classify + license + manifest emit +
-///   signing) gated by the reproducibility check, then publishes
-///   via [`FilesystemPublisher`].
-/// - `Noop`: [`NoopWorkerHarness`]. Returns Ok immediately. Useful
-///   for dev mode (drive the orchestrator end-to-end without
-///   spawning workers) and for tests.
+/// - `Subprocess` (default): [`SubprocessWorkerHarness`] runs the daemon's own
+///   binary as `worker --job <id>`, which drives
+///   [`autobuilder_core::pipeline::run`] behind the reproducibility gate and
+///   publishes via [`FilesystemPublisher`].
+/// - `Noop`: [`NoopWorkerHarness`] returns Ok immediately, for dev mode and
+///   tests.
 ///
 /// [`WorkerHarness`]: crate::worker::WorkerHarness
 /// [`NoopWorkerHarness`]: crate::worker::NoopWorkerHarness
@@ -1535,7 +1531,7 @@ fn parse_config_file(path: &Path) -> Result<Config, Error> {
     })?;
     toml::from_str(text).map_err(|source| Error::ConfigParse {
         path: path.display().to_string(),
-        source,
+        source: Box::new(source),
     })
 }
 
@@ -1555,7 +1551,7 @@ pub fn load_topology(path: &Path) -> Result<Topology, Error> {
     };
     toml::from_str(&text).map_err(|source| Error::ConfigParse {
         path: path.display().to_string(),
-        source,
+        source: Box::new(source),
     })
 }
 

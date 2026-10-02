@@ -411,20 +411,8 @@ fn make_publish_target(
     Ok((publisher, canonical_stage_repo.clone()))
 }
 
-/// Invoke `autobuilder_core::pipeline::run` end-to-end against the
-/// recipe's UpstreamTree. Returns the number of artefacts published.
-///
-/// v0 caveats:
-///
-/// - Probe list is empty. Real probes (autobuilder-probe-autotools,
-///   -cmake, -meson, etc.) wire in as their own follow-up chunk; the
-///   call site here doesn't change.
-/// - One pipeline call per job; pipeline::run handles fetch + unpack
-///   + patches + dispatch + build + classify + license + manifest
-///   internally.
-/// - The signing key threaded in here is also the stage repo's TUF
-///   signing key. A separate "per-manifest signing key" lands when
-///   the trust-domain split lands.
+/// Run [`autobuilder_core::pipeline::run`] for the job's recipe and publish the
+/// result, returning the published artefacts.
 fn run_real_pipeline(
     state_dir: &Path,
     work_root: &Path,
@@ -2931,20 +2919,14 @@ fn classify_pipeline_error(e: &Error) -> autobuilder_api::JobFailureKind {
     use autobuilder_api::JobFailureKind;
     match e {
         Error::ReproGate { .. } => JobFailureKind::Repro,
-        Error::Core(autobuilder_core::Error::BuildFailed { .. }) => JobFailureKind::Compile,
-        // EmptyInstall: the install phase ran clean but produced
-        // nothing -- a recipe authoring bug, not infrastructure.
-        // Bucket as Compile so designer files it as a novel_failure
-        // and treats it the same as a nonzero-exit install phase.
-        Error::Core(autobuilder_core::Error::EmptyInstall { .. }) => JobFailureKind::Compile,
-        // ManifestPolicy: a deny-rule FHS/turd violation in the staged
-        // output -- recipe-fixable (wrong prefix, unstripped turd), so
-        // bucket as Compile like EmptyInstall, not infra Other.
-        Error::Core(autobuilder_core::Error::ManifestPolicy { .. }) => JobFailureKind::Compile,
-        // PinUnbacked: a hard closure pin named a build-dep N-V-R that no repo
-        // in the resolve chain has built (pin ahead of artifact). Closure-state
-        // fixable (build the pinned N-V-R first), so bucket as Compile -- a
-        // novel_failure block -- not infra Other.
+        // An empty install, a manifest-policy violation and an unbacked pin are
+        // recipe or closure fixes, so they bucket with a failed phase.
+        Error::Core(c) => match **c {
+            autobuilder_core::Error::BuildFailed { .. }
+            | autobuilder_core::Error::EmptyInstall { .. }
+            | autobuilder_core::Error::ManifestPolicy { .. } => JobFailureKind::Compile,
+            _ => JobFailureKind::Other,
+        },
         Error::PinUnbacked { .. } => JobFailureKind::Compile,
         Error::PostPublish { .. } => JobFailureKind::PostPublish,
         _ => JobFailureKind::Other,
@@ -4005,20 +3987,20 @@ mod tests {
             JobFailureKind::Repro
         );
         assert_eq!(
-            classify_pipeline_error(&Error::Core(autobuilder_core::Error::BuildFailed {
+            classify_pipeline_error(&Error::from(autobuilder_core::Error::BuildFailed {
                 probe: "make".into(),
                 message: "boom".into(),
             })),
             JobFailureKind::Compile
         );
         assert_eq!(
-            classify_pipeline_error(&Error::Core(autobuilder_core::Error::EmptyInstall {
+            classify_pipeline_error(&Error::from(autobuilder_core::Error::EmptyInstall {
                 probes: vec!["make".into()],
             })),
             JobFailureKind::Compile
         );
         assert_eq!(
-            classify_pipeline_error(&Error::Core(autobuilder_core::Error::ManifestPolicy {
+            classify_pipeline_error(&Error::from(autobuilder_core::Error::ManifestPolicy {
                 package: "p".into(),
                 count: 1,
                 paths: "/x".into(),

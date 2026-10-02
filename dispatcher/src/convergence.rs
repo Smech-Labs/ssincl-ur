@@ -896,7 +896,7 @@ where
     let mut h = Sha256::new();
     for l in &lines {
         h.update(l.as_bytes());
-        h.update([b'\n']);
+        h.update(b"\n");
     }
     hex::encode(h.finalize())
 }

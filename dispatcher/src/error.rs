@@ -22,7 +22,7 @@ pub enum Error {
     ConfigParse {
         path: String,
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     #[error("config invalid: {message}")]
@@ -92,10 +92,10 @@ pub enum Error {
     Attestation { message: String },
 
     #[error("deps: {0}")]
-    Deps(#[from] autobuilder_deps::Error),
+    Deps(Box<autobuilder_deps::Error>),
 
     #[error("autobuilder-core: {0}")]
-    Core(#[from] autobuilder_core::Error),
+    Core(Box<autobuilder_core::Error>),
 
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
@@ -107,10 +107,30 @@ pub enum Error {
     PinsDrift { repos: usize, changes: usize },
 }
 
+impl From<autobuilder_deps::Error> for Error {
+    fn from(e: autobuilder_deps::Error) -> Self {
+        Error::Deps(Box::new(e))
+    }
+}
+
+impl From<autobuilder_core::Error> for Error {
+    fn from(e: autobuilder_core::Error) -> Self {
+        Error::Core(Box::new(e))
+    }
+}
+
 /// Sysroot expansion and enumeration read the stage repos; a failure there is
 /// the same publish-side read error the dispatcher's own walks reported.
 impl From<pkg_sysroot::Error> for Error {
     fn from(e: pkg_sysroot::Error) -> Self {
         Error::Publish { message: e.to_string() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn error_stays_small_enough_to_return_by_value() {
+        assert!(std::mem::size_of::<super::Error>() <= 64, "{}", std::mem::size_of::<super::Error>());
     }
 }

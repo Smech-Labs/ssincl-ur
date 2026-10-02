@@ -39,7 +39,8 @@ fn main() {
 
     match dispatcher::check_native_closed(&registry, &native_root) {
         Ok(()) => println!("CLOSED: every build closure is produced within the registry."),
-        Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { count, escapes })) => {
+        Err(dispatcher::Error::Deps(e)) if matches!(*e, autobuilder_deps::Error::ClosureEscape { .. }) => {
+            let autobuilder_deps::Error::ClosureEscape { count, escapes } = *e else { unreachable!() };
             println!("NOT CLOSED: {count} escape(s):");
             for e in escapes.split("; ") {
                 println!("  {e}");

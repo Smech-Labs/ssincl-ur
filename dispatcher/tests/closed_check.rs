@@ -149,7 +149,8 @@ fn write_pkg_meta(root: &Path, m: &Manifest) {
 /// The sorted escape list of a `ClosureEscape`, checked against its count.
 fn escapes(result: Result<(), dispatcher::Error>) -> Vec<String> {
     match result {
-        Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { count, escapes })) => {
+        Err(dispatcher::Error::Deps(e)) if matches!(*e, autobuilder_deps::Error::ClosureEscape { .. }) => {
+            let autobuilder_deps::Error::ClosureEscape { count, escapes } = *e else { unreachable!() };
             let mut v: Vec<String> = escapes.split("; ").map(str::to_string).collect();
             v.sort();
             assert_eq!(count, v.len(), "count matches the listed escapes: {escapes}");
