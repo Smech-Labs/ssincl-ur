@@ -158,6 +158,14 @@ model.
   every applying probe leaves the pipeline with nothing to build; downstream
   surfaces that as an empty result rather than a typed error. See
   [`autobuilder-probes.md`](autobuilder-probes.md).
+- `ProbePolicy::active()` latches the built-in policy on its first read when
+  nothing was set; a later `set_active` returns `false` and leaves the latched
+  policy in place, and the dispatcher refuses to start in that case.
+  `ProbePolicy::parse` rejects `"check"` in a probe's `phases`
+  (`PolicyError::CheckInPhases`) and an unterminated `${` in any template
+  (`PolicyError::UnterminatedVar`). An unresolvable recipe `[check].cwd` is
+  never dropped: the rendered check exits 1 with the reason and is recorded
+  as `failed_to_run`; the build does not fail.
 - Classify pass divides staging output into subpackages by path-glob rules.
 - License discovery via askalono produces aggregate + per-file SPDX.
 - Output manifests are deterministic given the same inputs (reproducibility).
