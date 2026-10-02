@@ -4,7 +4,8 @@ use std::io::Read;
 
 use common::{Fixture, build};
 use elf_read::{
-    DebugLink, DynInfo, Error, build_id, dynamic_deps, gnu_debuglink, is_elf, is_elf_file,
+    DebugLink, DynInfo, Error, build_id, dlopen_notes, dynamic_deps, gnu_debuglink, is_elf,
+    is_elf_file,
 };
 
 #[test]
@@ -318,6 +319,7 @@ fn every_truncation_of_a_full_fixture_returns_without_panic() {
         needed: &["libc.so.6", "libm.so.6"],
         build_id: Some(&id),
         debuglink: Some(("libtrunc.so.1.debug", 0x1234_5678)),
+        notes: &[("FDO", DLOPEN, br#"[{"soname":["libz.so.1"]}]"#)],
         ..Fixture::default()
     });
     for len in 0..bytes.len() {
@@ -325,6 +327,7 @@ fn every_truncation_of_a_full_fixture_returns_without_panic() {
         let _ = dynamic_deps(prefix);
         let _ = build_id(prefix);
         let _ = gnu_debuglink(prefix);
+        let _ = dlopen_notes(prefix);
     }
 }
 
@@ -437,4 +440,107 @@ fn reads_real_linker_output() {
     dynamic_deps(&ls).unwrap();
     build_id(&ls).unwrap();
     gnu_debuglink(&ls).unwrap();
+    dlopen_notes(&ls).unwrap();
+}
+
+const DLOPEN: u32 = 0x407c_0c0a;
+
+#[test]
+fn dlopen_notes_in_file_order_with_trailing_nuls_trimmed() {
+    let a = br#"[{"soname":["libseccomp.so.2"],"priority":"recommended"}]"#;
+    let mut b = br#"[{"soname":["libz.so.1"]}]"#.to_vec();
+    b.extend_from_slice(b"\0\0");
+    let bytes = build(&Fixture {
+        notes: &[("FDO", DLOPEN, a), ("FDO", DLOPEN, &b)],
+        ..Fixture::default()
+    });
+    assert_eq!(
+        dlopen_notes(&bytes).unwrap(),
+        vec![
+            String::from_utf8(a.to_vec()).unwrap(),
+            r#"[{"soname":["libz.so.1"]}]"#.to_string()
+        ]
+    );
+}
+
+#[test]
+fn dlopen_notes_every_class_and_byte_order() {
+    let json = br#"[{"soname":["libacl.so.1"]}]"#;
+    for (elf64, big_endian) in [(true, false), (false, false), (true, true), (false, true)] {
+        let bytes = build(&Fixture {
+            elf64,
+            big_endian,
+            notes: &[("FDO", DLOPEN, json)],
+            ..Fixture::default()
+        });
+        assert_eq!(
+            dlopen_notes(&bytes).unwrap(),
+            vec![r#"[{"soname":["libacl.so.1"]}]"#.to_string()],
+            "elf64={elf64} be={big_endian}"
+        );
+    }
+}
+
+#[test]
+fn dlopen_notes_skip_other_owners_and_types() {
+    let bytes = build(&Fixture {
+        notes: &[
+            ("GNU", DLOPEN, b"[]"),
+            ("FDO", 0xcafe_1a7e, b"{}"),
+            ("FDOX", DLOPEN, b"[]"),
+            ("FDO", DLOPEN, b"[1]"),
+        ],
+        build_id: Some(&[1, 2, 3, 4]),
+        ..Fixture::default()
+    });
+    assert_eq!(dlopen_notes(&bytes).unwrap(), vec!["[1]".to_string()]);
+}
+
+#[test]
+fn dlopen_notes_absent_is_empty() {
+    let bytes = build(&Fixture {
+        soname: Some("libx.so.1"),
+        build_id: Some(&[9; 8]),
+        ..Fixture::default()
+    });
+    assert!(dlopen_notes(&bytes).unwrap().is_empty());
+}
+
+#[test]
+fn dlopen_notes_non_utf8_is_malformed() {
+    let bytes = build(&Fixture {
+        notes: &[("FDO", DLOPEN, &[0xff, 0xfe, b'['])],
+        ..Fixture::default()
+    });
+    let err = dlopen_notes(&bytes).unwrap_err();
+    assert!(matches!(err, Error::Malformed(ref m) if m.contains("utf-8")), "{err}");
+}
+
+#[test]
+fn dlopen_notes_non_elf_and_bad_class() {
+    assert!(matches!(dlopen_notes(b"plain text"), Err(Error::NotElf)));
+    let mut data = b"\x7fELF\x09".to_vec();
+    data.extend(std::iter::repeat_n(0u8, 60));
+    assert!(matches!(dlopen_notes(&data), Err(Error::Malformed(_))));
+}
+
+#[test]
+fn dlopen_notes_reads_systemd_when_installed() {
+    let Ok(lib) = std::fs::read("/usr/lib/systemd/systemd") else {
+        return;
+    };
+    let notes = dlopen_notes(&lib).unwrap();
+    if !notes.is_empty() {
+        assert!(notes.iter().all(|n| n.starts_with('[')), "{notes:?}");
+    }
+}
+
+#[cfg(feature = "fixtures")]
+#[test]
+fn dlopen_fixture_round_trips() {
+    let bytes = elf_read::fixtures::build_elf64_dlopen(&["[1]", r#"[{"soname":["libz.so.1"]}]"#]);
+    assert_eq!(
+        dlopen_notes(&bytes).unwrap(),
+        vec!["[1]".to_string(), r#"[{"soname":["libz.so.1"]}]"#.to_string()]
+    );
 }

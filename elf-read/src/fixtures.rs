@@ -37,6 +37,45 @@ pub fn build_elf64(soname: Option<&str>, needed: &[&str]) -> Vec<u8> {
     out
 }
 
+/// An ELF64 LE object carrying one FDO dlopen-metadata note per payload in
+/// a `.note.dlopen` section, and nothing else.
+pub fn build_elf64_dlopen(payloads: &[&str]) -> Vec<u8> {
+    let mut shstr = vec![0u8];
+    let n_shstr = push_string(&mut shstr, ".shstrtab");
+    let n_note = push_string(&mut shstr, ".note.dlopen");
+
+    let mut note: Vec<u8> = Vec::new();
+    for json in payloads {
+        let desc_len = json.len() + 1;
+        note.extend_from_slice(&4u32.to_le_bytes()); // n_namesz: "FDO\0"
+        note.extend_from_slice(&(desc_len as u32).to_le_bytes());
+        note.extend_from_slice(&0x407c_0c0au32.to_le_bytes());
+        note.extend_from_slice(b"FDO\0");
+        note.extend_from_slice(json.as_bytes());
+        note.push(0);
+        while note.len() % 4 != 0 {
+            note.push(0);
+        }
+    }
+
+    let shstr_off = 64u64;
+    let shstr_size = shstr.len() as u64;
+    let note_off = (shstr_off + shstr_size).next_multiple_of(4);
+    let pad = (note_off - shstr_off - shstr_size) as usize;
+    let note_size = note.len() as u64;
+    let shoff = note_off + note_size;
+
+    let mut out: Vec<u8> = Vec::new();
+    write_elf64_header(&mut out, shoff, 3, 1);
+    out.extend_from_slice(&shstr);
+    out.extend(std::iter::repeat_n(0u8, pad));
+    out.extend_from_slice(&note);
+    push_section_header_64(&mut out, 0, 0, 0, 0, 0, 0, 0, 0); // NULL
+    push_section_header_64(&mut out, n_shstr, 3, shstr_off, shstr_size, 0, 0, 1, 0); // .shstrtab
+    push_section_header_64(&mut out, n_note, 7, note_off, note_size, 0, 0, 4, 0); // .note.dlopen
+    out
+}
+
 pub fn build_elf32(soname: Option<&str>, needed: &[&str]) -> Vec<u8> {
     let mut shstr = vec![0u8];
     let n_shstr = push_string(&mut shstr, ".shstrtab");

@@ -16,6 +16,8 @@ pub struct Fixture<'a> {
     /// `.gnu_debuglink`: the debug file's basename and its CRC-32.
     pub debuglink: Option<(&'a str, u32)>,
     pub debuglink_raw: Option<&'a [u8]>,
+    /// `.note.dlopen`: (owner, n_type, desc) per note.
+    pub notes: &'a [(&'a str, u32, &'a [u8])],
 }
 
 impl Default for Fixture<'_> {
@@ -30,6 +32,7 @@ impl Default for Fixture<'_> {
             build_id: None,
             debuglink: None,
             debuglink_raw: None,
+            notes: &[],
         }
     }
 }
@@ -157,6 +160,36 @@ pub fn build(fx: &Fixture) -> Vec<u8> {
             note.buf.push(0);
         }
         let n_note = push_string(&mut shstr, ".note.gnu.build-id");
+        sections.push(Section {
+            name_off: n_note,
+            sh_type: 7,
+            content: note.buf,
+            sh_link: 0,
+            sh_addralign: 4,
+            sh_entsize: 0,
+        });
+    }
+
+    if !fx.notes.is_empty() {
+        let mut note = W {
+            be: fx.big_endian,
+            buf: Vec::new(),
+        };
+        for (owner, n_type, desc) in fx.notes {
+            note.u32(owner.len() as u32 + 1);
+            note.u32(desc.len() as u32);
+            note.u32(*n_type);
+            note.buf.extend_from_slice(owner.as_bytes());
+            note.buf.push(0);
+            while note.buf.len() % 4 != 0 {
+                note.buf.push(0);
+            }
+            note.buf.extend_from_slice(desc);
+            while note.buf.len() % 4 != 0 {
+                note.buf.push(0);
+            }
+        }
+        let n_note = push_string(&mut shstr, ".note.dlopen");
         sections.push(Section {
             name_off: n_note,
             sh_type: 7,

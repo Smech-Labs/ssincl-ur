@@ -6,7 +6,7 @@ pub mod fixtures;
 use std::fs::File;
 use std::io::{self, Read};
 
-use object::read::elf::{Dyn, ElfFile, FileHeader};
+use object::read::elf::{Dyn, ElfFile, FileHeader, SectionHeader};
 use object::{Endianness, Object, ObjectSection, elf};
 
 const MAGIC: &[u8; 4] = b"\x7fELF";
@@ -63,6 +63,14 @@ pub struct DebugLink {
 /// no such section; non-ELF data is `Error::NotElf`.
 pub fn gnu_debuglink(data: &[u8]) -> Result<Option<DebugLink>, Error> {
     dispatch(data, GnuDebugLink)
+}
+
+/// The FDO dlopen-metadata payloads of an ELF image (`SD_ELF_NOTE_DLOPEN`,
+/// owner `FDO`, type `0x407c0c0a`): one raw JSON string per note, in file
+/// order, for the caller to parse. Empty for an ELF with no such note;
+/// non-ELF data is `Error::NotElf`.
+pub fn dlopen_notes(data: &[u8]) -> Result<Vec<String>, Error> {
+    dispatch(data, DlopenNotes)
 }
 
 trait Question {
@@ -136,6 +144,40 @@ impl Question for BuildId {
     ) -> Result<Option<Vec<u8>>, Error> {
         let f = ElfFile::<H>::parse(data).map_err(obj_err)?;
         Ok(f.build_id().map_err(obj_err)?.map(<[u8]>::to_vec))
+    }
+}
+
+const NT_FDO_DLOPEN_METADATA: u32 = 0x407c_0c0a;
+
+struct DlopenNotes;
+
+impl Question for DlopenNotes {
+    type Output = Vec<String>;
+
+    fn ask<H: FileHeader<Endian = Endianness>>(self, data: &[u8]) -> Result<Vec<String>, Error> {
+        let header = H::parse(data).map_err(obj_err)?;
+        let endian = header.endian().map_err(obj_err)?;
+        let sections = header.sections(endian, data).map_err(obj_err)?;
+        let mut out = Vec::new();
+        for section in sections.iter() {
+            let Some(notes) = section.notes(endian, data).map_err(obj_err)? else {
+                continue;
+            };
+            for note in notes {
+                let note = note.map_err(obj_err)?;
+                if note.name() != b"FDO" || note.n_type(endian) != NT_FDO_DLOPEN_METADATA {
+                    continue;
+                }
+                let mut desc = note.desc();
+                while let [rest @ .., 0] = desc {
+                    desc = rest;
+                }
+                let json = std::str::from_utf8(desc)
+                    .map_err(|_| Error::Malformed("FDO dlopen note is not utf-8".into()))?;
+                out.push(json.to_string());
+            }
+        }
+        Ok(out)
     }
 }
 
