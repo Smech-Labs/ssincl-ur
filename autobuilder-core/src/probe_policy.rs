@@ -557,6 +557,27 @@ impl ProbePolicy {
         source_tree: &Path,
         env: &BuildEnv,
     ) -> Command {
+        match self.try_render_check_override(probe_name, command, args, cwd, source_tree, env) {
+            Ok(cmd) => cmd,
+            // The check is advisory: a non-zero exit records FailedToRun and the message
+            // lands in the check log, where a dropped cwd would have run in the wrong dir.
+            Err(msg) => Command::new("/bin/sh")
+                .arg("-c")
+                .arg("printf '%s\\n' \"$1\" >&2; exit 1")
+                .arg("sh")
+                .arg(format!("check not run: {msg}")),
+        }
+    }
+
+    fn try_render_check_override(
+        &self,
+        probe_name: &str,
+        command: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        source_tree: &Path,
+        env: &BuildEnv,
+    ) -> Result<Command, String> {
         let ctx = self.ctx_for(source_tree, env);
         let mut cmd = Command::new(command.to_string()).args(args.to_vec());
         let cwd_tmpl = cwd.map(str::to_string).or_else(|| {
@@ -566,11 +587,13 @@ impl ProbePolicy {
                 .and_then(|c| c.cwd.clone())
         });
         if let Some(t) = cwd_tmpl {
-            if let Ok(rendered) = subst(&t, &ctx.vars) {
-                cmd = cmd.cwd(rendered);
-            }
+            let rendered = subst(&t, &ctx.vars).map_err(|e| match e {
+                PolicyError::UnknownVar(n) => format!("unknown variable `${n}` in [check].cwd"),
+                other => format!("[check].cwd: {other}"),
+            })?;
+            cmd = cmd.cwd(rendered);
         }
-        cmd
+        Ok(cmd)
     }
 
     fn ctx_for(&self, source_tree: &Path, env: &BuildEnv) -> Ctx {
@@ -1591,6 +1614,45 @@ args = ["check"]
             &check_env(),
         );
         assert_eq!(cmd.cwd.as_deref(), Some(Path::new("/src/build/test")));
+    }
+
+    #[test]
+    fn render_check_override_unknown_cwd_var_fails_the_check_not_the_render() {
+        use std::path::PathBuf;
+        let policy = ProbePolicy::builtin();
+        let err = policy
+            .try_render_check_override(
+                "autotools",
+                "/usr/bin/make",
+                &["check".to_string()],
+                Some("$builddir"),
+                &PathBuf::from("/src"),
+                &check_env(),
+            )
+            .unwrap_err();
+        assert_eq!(err, "unknown variable `$builddir` in [check].cwd");
+        let cmd = policy.render_check_override(
+            "autotools",
+            "/usr/bin/make",
+            &["check".to_string()],
+            Some("$builddir"),
+            &PathBuf::from("/src"),
+            &check_env(),
+        );
+        assert_eq!(cmd.program.to_string_lossy(), "/bin/sh");
+        assert_eq!(
+            cmd.args.last().map(String::as_str),
+            Some("check not run: unknown variable `$builddir` in [check].cwd")
+        );
+        assert!(cmd.cwd.is_none());
+        let out = std::process::Command::new(&cmd.program).args(&cmd.args).output().unwrap();
+        assert!(!out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "check not run: unknown variable `$builddir` in [check].cwd\n"
+        );
+        let r = crate::check_parse::classify("autotools", &out.stdout, &out.stderr, false, false);
+        assert_eq!(r.status, crate::CheckStatus::FailedToRun);
     }
 
     #[test]
