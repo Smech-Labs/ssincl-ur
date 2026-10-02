@@ -4,9 +4,9 @@ use std::path::Path;
 use toml::{Table, Value};
 
 /// Does the tree's pyproject.toml declare a `[build-system]` table? Without
-/// one PEP 517 falls back to the legacy setup.py path, so the pep517 probe
-/// declines and the setuptools probe takes a tree with a setup.py. A leading
-/// BOM is skipped; a missing or unparsable pyproject.toml declares nothing.
+/// one the pep517 probe declines unless a setup.py gives PEP 517 its legacy
+/// setuptools fallback. A leading BOM is skipped; a missing or unparsable
+/// pyproject.toml declares nothing.
 pub fn pyproject_has_build_system(source_tree: &Path) -> bool {
     let Ok(text) = fs::read_to_string(source_tree.join("pyproject.toml")) else {
         return false;

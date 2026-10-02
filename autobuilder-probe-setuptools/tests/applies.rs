@@ -23,19 +23,19 @@ fn yields_to_pep517_when_pyproject_declares_a_build_system() {
 }
 
 #[test]
-fn takes_setup_py_beside_a_tool_only_pyproject() {
+fn yields_to_pep517_beside_a_tool_only_pyproject() {
     let t = tempfile::tempdir().unwrap();
     touch(t.path(), "setup.py");
     fs::write(t.path().join("pyproject.toml"), "[tool.ruff]\nline-length = 79\n").unwrap();
-    assert!(probe().applies(t.path()));
+    assert!(!probe().applies(t.path()));
 }
 
 #[test]
-fn takes_setup_py_beside_an_empty_pyproject() {
+fn yields_to_pep517_beside_an_empty_pyproject() {
     let t = tempfile::tempdir().unwrap();
     touch(t.path(), "setup.py");
     touch(t.path(), "pyproject.toml");
-    assert!(probe().applies(t.path()));
+    assert!(!probe().applies(t.path()));
 }
 
 #[test]

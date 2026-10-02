@@ -84,10 +84,33 @@ fn rejects_a_dangling_pyproject_symlink() {
 }
 
 #[test]
-fn rejects_a_tool_only_pyproject_without_build_system() {
+fn applies_to_a_tool_only_pyproject_beside_setup_py() {
     let t = tempfile::tempdir().unwrap();
     fs::write(t.path().join("pyproject.toml"), b"[tool.black]\nline-length = 88\n").unwrap();
     touch(t.path(), "setup.py");
+    assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn applies_to_an_empty_pyproject_beside_setup_py() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "pyproject.toml");
+    touch(t.path(), "setup.py");
+    assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn rejects_a_tool_only_pyproject_without_setup_py() {
+    let t = tempfile::tempdir().unwrap();
+    fs::write(t.path().join("pyproject.toml"), b"[tool.black]\nline-length = 88\n").unwrap();
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn rejects_a_tool_only_pyproject_beside_a_setup_py_directory() {
+    let t = tempfile::tempdir().unwrap();
+    fs::write(t.path().join("pyproject.toml"), b"[tool.ruff]\nline-length = 79\n").unwrap();
+    fs::create_dir(t.path().join("setup.py")).unwrap();
     assert!(!probe().applies(t.path()));
 }
 

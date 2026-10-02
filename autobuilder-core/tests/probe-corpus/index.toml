@@ -80,7 +80,7 @@ source_url = "https://github.com/scop/bash-completion/releases/download/2.18.0/b
 live_probe = "autotools"
 applying = ["autotools"]
 winner = "autotools"
-note = "pyproject.toml carries only tool config next to an autotools tree; pep517 declines it"
+note = "pyproject.toml carries only tool config next to an autotools tree and there is no setup.py; pep517 declines it"
 
 [[case]]
 package = "acl"
@@ -802,7 +802,7 @@ preferred = "make"
 makefile = "Makefile.custom"
 applying = ["go"]
 winner = "make"
-note = "pyproject.toml carries only [tool.black], so pep517 declines it (the farm log predating that decline also lists pep517); go.mod with vendor/, built by a patch-supplied Makefile.custom"
+note = "pyproject.toml carries only [tool.black] and there is no setup.py, so pep517 declines it (the farm log predating that decline also lists pep517); go.mod with vendor/, built by a patch-supplied Makefile.custom"
 
 [[case]]
 package = "cryptography"
@@ -998,9 +998,9 @@ tree = "pyopenssl-26.4.0"
 source_sha256 = "28dfcce0162b9211413e26dfbfdf1d24317fbeba18fc93c12400a1856b2a0bc7"
 source_url = "https://files.pythonhosted.org/packages/source/p/pyopenssl/pyopenssl-26.4.0.tar.gz"
 live_probe = "pep517"
-applying = ["setuptools"]
-winner = "setuptools"
-note = "tool-only pyproject.toml (coverage/mypy/ruff config) beside setup.py: pep517 declines it and setuptools takes it (PEP 517 legacy fallback); the farm built it with pep517 before that change"
+applying = ["pep517"]
+winner = "pep517"
+note = "tool-only pyproject.toml (coverage/mypy/ruff config) beside setup.py: pep517 keeps it, pip building through the PEP 517 legacy setuptools backend; setuptools declines whenever pyproject.toml exists"
 
 [[case]]
 package = "configargparse"
@@ -1449,7 +1449,7 @@ disabled = ["autotools", "pep517", "setuptools", "cmake", "meson", "cargo", "go"
 makefile = "Makefile.custom"
 applying = ["autotools"]
 winner = "make"
-note = "pyproject.toml carries only [tool.ruff]; pep517 declines it"
+note = "pyproject.toml carries only [tool.ruff] and there is no setup.py; pep517 declines it"
 
 [[case]]
 package = "containers-common"

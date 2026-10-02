@@ -20,7 +20,8 @@ impl Probe for Pep517Probe {
     }
 
     fn applies(&self, source_tree: &Path) -> bool {
-        pyproject_has_build_system(source_tree)
+        source_tree.join("pyproject.toml").is_file()
+            && (pyproject_has_build_system(source_tree) || source_tree.join("setup.py").is_file())
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
