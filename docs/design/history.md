@@ -45,7 +45,10 @@ pkg upgrade  ->  chain: pins.d first, then the repos
 
 Anything that commits a change to the installed set or the selection roots.
 A transaction that changes neither writes no record and takes no number: a
-no-op `pkg upgrade` leaves no trace, by design.
+no-op `pkg upgrade` leaves no trace, by design. Reinstalling the identical
+build (same label, digest and variant) is not a change either. It rewrites
+the manifest and records nothing, which keeps a recomposed tree identical
+to the first compose.
 
 Roots change inside the transaction, not beside it. Until now pkg-cli wrote
 `roots.toml` after the manifest commit, independently, accepting benign skew.
@@ -236,7 +239,7 @@ Sizes, for scale: 684 subpackages on ur-build.lan make a snapshot of about
   pins.d).
 - The command is escaped to one line: control characters become `\xNN`.
   Each line is a single `write(2)` on an `O_APPEND` descriptor, and only a
-  writer holding the store lock appends.
+  apply holding its rootfs lock appends.
 - **The log is derived and never consulted.** Nothing reads it to decide
   anything. pkg-install appends after the commit lands. A failed append is a
   warning, and the transaction stands. A crash between commit and append

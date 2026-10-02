@@ -355,6 +355,8 @@ pub(crate) fn build(
         let from = before.get(id).map(|m| Build::of(m, id));
         let to = adds.get(id).map(|m| Build::of(m, id));
         let action = match (&from, &to) {
+            // The same build again: rewritten, not changed.
+            (Some(f), Some(t)) if f == t => continue,
             (Some(_), Some(_)) => Action::Replace,
             (None, Some(_)) => Action::Install,
             (Some(_), None) => Action::Remove,
@@ -492,6 +494,18 @@ fn list_dirs<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> Result<Listing, Er
         }
     }
     Ok(out)
+}
+
+/// Records newer than `after`, oldest first, reading only those files.
+pub(crate) fn records_since<'a>(
+    dirs: impl IntoIterator<Item = &'a Path>,
+    after: u64,
+) -> Result<Vec<Record>, Error> {
+    let l = list_dirs(dirs)?;
+    l.records
+        .range(after + 1..)
+        .map(|(_, path)| read_toml(path))
+        .collect()
 }
 
 /// The number the next committed transaction records under.

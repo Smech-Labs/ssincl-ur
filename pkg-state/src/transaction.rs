@@ -221,7 +221,7 @@ impl<'a> Transaction<'a> {
             displaced.push(id.clone());
         }
 
-        let Some((record, snapshot)) = history::build(
+        let recorded = history::build(
             self.seq,
             &self.context,
             self.state.manifests_map(),
@@ -229,12 +229,17 @@ impl<'a> Transaction<'a> {
             &self.removes,
             &self.roots_before,
             &self.roots_after,
-        ) else {
+        );
+        if self.adds.is_empty() && self.removes.is_empty() && recorded.is_none() {
             fs::remove_dir_all(&self.txn_dir).map_err(|e| Error::io(&self.txn_dir, e))?;
             self.finished = true;
             return Ok(None);
-        };
-        history::write_staged(&self.txn_dir.join(STAGED_HISTORY), &record, &snapshot)?;
+        }
+        // A reinstall of the same builds still rewrites their manifests,
+        // but it changed nothing a record would show.
+        if let Some((record, snapshot)) = &recorded {
+            history::write_staged(&self.txn_dir.join(STAGED_HISTORY), record, snapshot)?;
+        }
 
         let roots_path = root.join(ROOTS_FILE);
         let roots_plan = if self.roots_after == self.roots_before {
@@ -381,7 +386,7 @@ impl<'a> Transaction<'a> {
         if history::settle(&self.txn_dir.join(STAGED_HISTORY), &root).is_ok() {
             let _ = crate::state::retire_txn_dir(&self.txn_dir);
         }
-        Ok(Some(self.seq))
+        Ok(recorded.map(|_| self.seq))
     }
 
     // Put disk back at pre-commit so an Err from commit means that in-process

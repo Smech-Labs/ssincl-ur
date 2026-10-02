@@ -102,6 +102,18 @@ fn a_commit_that_changes_nothing_takes_no_number() {
     let mut t = s.begin_transaction().unwrap();
     t.add(with_digest("a", "bin", "1.0", 'a')).unwrap();
     assert_eq!(t.commit().unwrap(), Some(1), "the first real change is #1");
+
+    // The same build again rewrites the manifest and records nothing.
+    let mut again = with_digest("a", "bin", "1.0", 'a');
+    again.signature.value = "f".repeat(128);
+    let mut t = s.begin_transaction().unwrap();
+    t.remove(&PackageId::new("a", "bin")).unwrap();
+    t.add(again.clone()).unwrap();
+    assert_eq!(t.commit().unwrap(), None);
+    assert_eq!(s.get(&PackageId::new("a", "bin")), Some(&again));
+    assert_eq!(open(root).get(&PackageId::new("a", "bin")), Some(&again));
+    assert_eq!(s.history().unwrap().newest().unwrap().seq, 1);
+    assert_staging_empty(root, "a recordless commit still settles");
 }
 
 #[test]
@@ -118,6 +130,19 @@ fn a_roots_only_change_is_recorded_as_roots() {
     assert!(r.changes.is_empty());
     assert_eq!(r.state_before, r.state_after);
     assert!(open(root).roots().contains_set("console"));
+}
+
+#[test]
+fn records_since_reads_only_the_newer_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    three_transactions(root);
+    std::fs::write(root.join("history/00000001.toml"), "not toml").unwrap();
+    let s = open(root);
+    let seqs: Vec<u64> = s.records_since(1).unwrap().iter().map(|r| r.seq).collect();
+    assert_eq!(seqs, [2, 3], "oldest first, and #1 is never parsed");
+    assert!(s.records_since(3).unwrap().is_empty());
+    assert!(s.records_since(0).is_err(), "#1 is read once asked for");
 }
 
 #[test]
