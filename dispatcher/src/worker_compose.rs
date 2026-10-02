@@ -23,6 +23,16 @@ struct ComposePlan {
     install: Vec<PlanEntry>,
 }
 
+/// One document `pkg compose --json` prints: the `compose-plan` before it
+/// composes, the `compose-result` after.
+#[derive(Debug, Deserialize)]
+struct ComposeDoc {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    install: Vec<PlanEntry>,
+}
+
 #[derive(Debug, Deserialize)]
 struct PlanEntry {
     name: String,
@@ -240,6 +250,11 @@ pub struct Composed {
     pub artifact: PathBuf,
     /// Report sidecars in `staging`, to be published with the artifact.
     pub reports: Vec<PathBuf>,
+    /// The closure pkg reports composing (`compose-result`); `None` from a
+    /// pkg too old to emit one.
+    pub installed: Option<Vec<ClosureEntry>>,
+    /// The plan pkg printed before composing (`compose-plan`).
+    pub planned: Option<Vec<ClosureEntry>>,
 }
 
 /// Compose one descriptor into `staging` and return the artifact's path.
@@ -292,7 +307,8 @@ pub fn compose_descriptor(
     let mut cmd = Command::new(&cfg.pkg_binary);
     cmd.arg("compose")
         .arg(format!("--composition={}", c.path.display()))
-        .arg(format!("--output={}", output.display()));
+        .arg(format!("--output={}", output.display()))
+        .arg("--json");
     if reports {
         if !cfg.sbom.is_empty() {
             cmd.arg(format!("--sbom={}", cfg.sbom.join(",")));
@@ -314,6 +330,7 @@ pub fn compose_descriptor(
             ),
         })?;
     print_stdout(&status.stdout);
+    let stdout = status.stdout;
     let status = status.status;
 
     if !status.success() {
@@ -338,7 +355,80 @@ pub fn compose_descriptor(
         });
     }
 
-    Ok(Composed { reports: report_files(&output), artifact: output })
+    let ClosureDocuments { installed, planned } = closure_documents(cfg, c, &stdout)?;
+    Ok(Composed { reports: report_files(&output), artifact: output, installed, planned })
+}
+
+/// The `compose-result` and `compose-plan` closures in a compose's stdout.
+fn closure_documents(
+    cfg: &ComposeConfig,
+    c: &CompositionRef,
+    stdout: &[u8],
+) -> Result<ClosureDocuments, Error> {
+    let mut docs = ClosureDocuments::default();
+    for doc in serde_json::Deserializer::from_slice(stdout).into_iter::<ComposeDoc>() {
+        let Ok(doc) = doc else {
+            eprintln!(
+                "worker: {} compose stdout for {} is not a JSON document stream; \
+                 reading no closure from the rest of it",
+                cfg.pkg_binary.display(),
+                c.dir_name
+            );
+            break;
+        };
+        match doc.kind.as_str() {
+            "compose-result" => docs.installed = Some(closure_from_plan(cfg, &c.path, doc.install)?),
+            "compose-plan" => docs.planned = Some(closure_from_plan(cfg, &c.path, doc.install)?),
+            _ => {}
+        }
+    }
+    Ok(docs)
+}
+
+#[derive(Default)]
+struct ClosureDocuments {
+    installed: Option<Vec<ClosureEntry>>,
+    planned: Option<Vec<ClosureEntry>>,
+}
+
+/// For a pkg too old to report `compose-result`: its own plan is the
+/// closure it composed, unless the repos moved under it mid-compose, so
+/// re-resolve and refuse to publish if the fingerprint changed.
+fn closure_unmoved(
+    cfg: &ComposeConfig,
+    c: &CompositionRef,
+    planned: Option<Vec<ClosureEntry>>,
+) -> Result<Vec<ClosureEntry>, Error> {
+    let Some(planned) = planned else {
+        return Err(Error::Publish {
+            message: format!(
+                "{} compose printed neither a compose-result nor a compose-plan under \
+                 --json; cannot tell which closure {} was composed from, refusing to publish",
+                cfg.pkg_binary.display(),
+                c.dir_name
+            ),
+        });
+    };
+    eprintln!(
+        "worker: {} reported no compose-result; re-resolving {} to confirm the closure \
+         did not move during the compose. Advance pkg to resolve once.",
+        cfg.pkg_binary.display(),
+        c.dir_name
+    );
+    let before = crate::publisher_images::closure_fingerprint(&planned);
+    let after = crate::publisher_images::closure_fingerprint(&resolve_closure(cfg, &c.path)?);
+    if before != after {
+        let message = format!(
+            "closure of {} moved during the compose ({} -> {}); refusing to publish an image \
+             whose recorded closure may not be what it holds -- the next sweep recomposes",
+            c.dir_name,
+            short(&before),
+            short(&after)
+        );
+        eprintln!("worker: {message}");
+        return Err(Error::Publish { message });
+    }
+    Ok(planned)
 }
 
 /// Pass a captured stdout on to the job log, which captures ours.
@@ -396,8 +486,11 @@ pub fn run_compose_job(
 
     // Staging is cleared on every exit path: a failed tree is gigabytes in a dot-dir nobody lists.
     let result = (|| -> Result<PublishedImage, Error> {
-        let closure = resolve_closure(&config.compose, &c.path)?;
         let composed = compose_descriptor(&config.compose, c, &staging)?;
+        let closure = match composed.installed {
+            Some(installed) => installed,
+            None => closure_unmoved(&config.compose, c, composed.planned)?,
+        };
         ImagePublisher::new(config.images_root()).publish(
             PublishRequest {
                 composition: c,
@@ -970,16 +1063,79 @@ exit 0"#,
 
     const OCI: &str = "[composition]\nname = \"container-base\"\ntype = \"oci\"\n";
 
-    const JOB_PKG: &str = r#"case "$*" in
+    /// A composer whose plan, result and dry-run each name glibc at a
+    /// digest set by `PLAN`, `RESULT` and `RESOLVE`; an empty one prints no
+    /// such document. The default is a pkg that predates compose-result.
+    const JOB_PKG: &str = r#": "${PLAN=aa}" "${RESULT=}" "${RESOLVE=aa}"
+doc() { echo "{\"ok\":true,\"kind\":\"$1\",\"install\":[{\"name\":\"glibc\",\"subpkg\":\"lib\",\"version\":\"2.41\",\"release\":3,\"digest\":\"$2\"}]}"; }
+case "$*" in
   --version) echo 'pkg 9.9.9'; exit 0 ;;
   *--help*) echo '      --output <PATH>'; exit 0 ;;
-  *--dry-run*) echo '{"ok":true,"install":[{"name":"glibc","subpkg":"lib","version":"2.41","release":3,"digest":"aa"}]}'; exit 0 ;;
+  *--dry-run*) touch "$(dirname "$0")/resolved"; doc compose-plan "$RESOLVE"; exit 0 ;;
 esac
 for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+[ -n "$PLAN" ] && doc compose-plan "$PLAN"
 mkdir -p "$out.work" "$out"
 echo layer > "$out/blob"
 [ -n "$FAIL" ] && exit 1
+[ -n "$RESULT" ] && doc compose-result "$RESULT"
 exit 0"#;
+
+    fn job_with(tmp: &Path, vars: &str) -> Result<crate::publisher_images::PublishedImage, Error> {
+        write_composition(tmp, "container-base", OCI);
+        let cfg = job_config(tmp, stub_pkg(tmp, &format!("{vars}\n{JOB_PKG}")));
+        let (job, run) = compose_job("container-base");
+        run_compose_job(&cfg, &job, &run, &hot_signer())
+    }
+
+    /// Resolve once: the closure recorded is the one pkg reports composing,
+    /// even when a dry-run would now answer differently, and no dry-run runs.
+    #[test]
+    fn a_compose_result_is_the_recorded_closure_and_nothing_re_resolves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let published = job_with(tmp.path(), "PLAN=bb RESULT=bb RESOLVE=cc").unwrap();
+        assert_eq!(published.manifest.closure.len(), 1);
+        assert_eq!(published.manifest.closure[0].digest, "bb");
+        assert!(!tmp.path().join("resolved").exists(), "a dry-run ran beside the compose");
+    }
+
+    #[test]
+    fn an_older_pkg_whose_closure_moved_mid_compose_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = job_with(tmp.path(), "PLAN=aa RESOLVE=bb").unwrap_err();
+        assert!(format!("{err}").contains("moved during the compose"), "{err}");
+    }
+
+    #[test]
+    fn an_older_pkg_with_an_unmoved_closure_publishes_its_plan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let published = job_with(tmp.path(), "PLAN=aa RESOLVE=aa").unwrap();
+        assert_eq!(published.manifest.closure[0].digest, "aa");
+        assert!(tmp.path().join("resolved").exists());
+    }
+
+    #[test]
+    fn a_compose_reporting_no_closure_at_all_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = job_with(tmp.path(), "PLAN=").unwrap_err();
+        assert!(format!("{err}").contains("neither a compose-result nor a compose-plan"), "{err}");
+    }
+
+    #[test]
+    fn a_compose_result_without_digests_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = r#"for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+case "$*" in *--help*|--version) exit 1 ;; esac
+mkdir -p "$out"
+echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"lib","version":"2.41"}]}'"#;
+        let err = compose_descriptor(
+            &cfg_with(stub_pkg(tmp.path(), script)),
+            &oci_ref(tmp.path()),
+            &tmp.path().join("staging"),
+        )
+        .unwrap_err();
+        assert!(format!("{err}").contains("no digest"), "{err}");
+    }
 
     fn hot_signer() -> crate::signing_hot::HotSigningService {
         crate::signing_hot::HotSigningService::new().with_image_seed([7u8; 32])
