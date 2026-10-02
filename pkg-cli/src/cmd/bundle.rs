@@ -123,16 +123,13 @@ pub(crate) fn write_bundle_file(
     closure: &Closure,
     snapshot: &pkg_tar::TufSnapshot,
 ) -> Result<(), Error> {
-    use std::io::Write;
     let mut refused = None;
     repo_layout::atomic_write_streamed(path, |f| {
-        let mut w = BufWriter::new(f);
-        if let Err(e) = pkg_tar::write_bundle(closure, snapshot, &mut w) {
+        pkg_tar::write_bundle(closure, snapshot, BufWriter::new(f)).map_err(|e| {
             let io = std::io::Error::other(e.to_string());
             refused = Some(e);
-            return Err(io);
-        }
-        w.flush()
+            io
+        })
     })
     .map_err(|source| match refused.take() {
         Some(e) => Error::Bundle(e.to_string()),
