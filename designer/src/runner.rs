@@ -413,7 +413,9 @@ impl Runner {
 
     /// Re-attach to scratch builds that were in flight when designer
     /// last exited (a restart, crash, or SIGKILL mid-build). For every
-    /// `building` target with an open (not-yet-finalized) attempt:
+    /// `building` target with an open (not-yet-finalized) attempt, in an
+    /// active or paused closure (a pause stops new dispatches, not a
+    /// running build):
     ///
     ///   - run_id present and the job is reconnectable: re-derive the
     ///     dispatcher job and hand the live build back to the caller as
@@ -433,7 +435,7 @@ impl Runner {
     /// "Design loop".
     pub fn reconcile_inflight(&self) -> Result<Reconciled, Error> {
         let mut stmt = self.journal.conn().prepare(
-            "SELECT id FROM closures WHERE state = 'active' ORDER BY name ASC",
+            "SELECT id FROM closures WHERE state IN ('active', 'paused') ORDER BY name ASC",
         )?;
         let closures = stmt
             .query_map([], |row| row.get::<_, ClosureId>(0))?
@@ -3938,6 +3940,58 @@ recipe_path = "/abs/rust-serde"
         assert_eq!(t.state, TargetState::Proposed, "scheduler finalizes the seed");
         let a = runner.journal.get_attempt(&attempt_id).unwrap().unwrap();
         assert_eq!(a.verdict, Some(AttemptVerdict::Pass));
+    }
+
+    #[test]
+    fn reconcile_reattaches_a_building_target_in_a_paused_closure() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+
+        let (cid, target) = runner.pick_next_target().unwrap().unwrap();
+        runner
+            .journal
+            .advance_target_state(&target.id, TargetState::Building)
+            .unwrap();
+        let attempt_id = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: target.id.clone(),
+                parent_id: None,
+                recipe_path: "/abs/path/to/m4-recipe".into(),
+                mutation: "{}".into(),
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        runner
+            .journal
+            .attempt_set_dispatch(&attempt_id, "01KAB000000000000000000000", None)
+            .unwrap();
+        runner
+            .journal
+            .conn()
+            .execute("UPDATE closures SET state='paused' WHERE id=?1", rusqlite::params![&cid])
+            .unwrap();
+
+        let recovered = runner.reconcile_inflight().unwrap();
+        assert_eq!(recovered.inflight.len(), 1, "paused closure's build is reattached");
+        assert_eq!(recovered.reset, 0);
+        let summary = runner.run_until_idle_seeded(recovered).unwrap();
+        assert_eq!(summary.proposed, 1);
+        let t = runner.journal.get_target(&target.id).unwrap().unwrap();
+        assert_eq!(t.state, TargetState::Proposed);
+        let a = runner.journal.get_attempt(&attempt_id).unwrap().unwrap();
+        assert_eq!(a.verdict, Some(AttemptVerdict::Pass));
+        assert_eq!(runner.poll_replay_verdicts().unwrap(), 0);
     }
 
     #[test]
