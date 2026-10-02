@@ -350,7 +350,7 @@ fn with_exec(exec_path: &str, pid: u32) -> services::Unit {
 #[test]
 fn a_unit_at_rest_shows_the_installed_build() {
     let d = tempfile::tempdir().unwrap();
-    let u = with_exec(&script(d.path(), "fake", "echo 'fake 1.2.3'"), 0);
+    let u = with_exec(&script(d.path(), "dispatch", "echo 'dispatch 1.2.3'"), 0);
     let b = services::build_of(&u);
     assert_eq!(b.installed.as_deref(), Some("1.2.3"));
     assert_eq!(b.running, None);
@@ -362,10 +362,36 @@ fn a_unit_at_rest_shows_the_installed_build() {
 #[test]
 fn a_binary_that_ignores_the_flag_times_out() {
     let d = tempfile::tempdir().unwrap();
-    let u = with_exec(&script(d.path(), "fake", "exec sleep 30"), 0);
+    let u = with_exec(&script(d.path(), "dispatch", "exec sleep 30"), 0);
     let t = std::time::Instant::now();
     assert_eq!(services::build_of(&u).installed, None);
     assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+}
+
+/// Only this workspace's binaries are executed to learn a version.
+#[test]
+fn a_binary_off_the_allowlist_is_never_executed() {
+    let d = tempfile::tempdir().unwrap();
+    let marker = d.path().join("ran");
+    let u = with_exec(&script(d.path(), "somed", &format!("touch {}; echo 'somed 9'", marker.display())), 0);
+    assert_eq!(services::build_of(&u), services::Build::default());
+    assert!(!marker.exists(), "a non-allowlisted binary was executed");
+}
+
+/// A timeout kills the whole group, not just the direct child.
+#[test]
+fn a_timed_out_query_takes_its_children_with_it() {
+    let d = tempfile::tempdir().unwrap();
+    let pidfile = d.path().join("grandchild");
+    let body = format!("sleep 30 & echo $! > {}; wait", pidfile.display());
+    let u = with_exec(&script(d.path(), "dispatch", &body), 0);
+    assert_eq!(services::build_of(&u).installed, None);
+    let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|s| !s.contains(") Z "))
+        .unwrap_or(false);
+    assert!(!alive, "grandchild {pid} survived the timeout");
 }
 
 fn on_path(name: &str) -> PathBuf {

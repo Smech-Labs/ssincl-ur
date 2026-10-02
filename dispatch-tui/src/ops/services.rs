@@ -20,7 +20,17 @@ const MARKER: &str = "Ur Project";
 
 const PROPERTIES: &str = "Id,Description,LoadState,ActiveState,SubState,\
                           ActiveEnterTimestampMonotonic,MainPID,NRestarts,Result,\
-                          ConditionResult,Type,UnitFileState,ExecStart";
+                          ConditionResult,Type,UnitFileState,ExecStart,User,Group";
+
+/// Binaries this workspace builds that answer `--version` and exit at once.
+/// Nothing else is executed to learn its version: a binary that ignores the
+/// flag would do real work, possibly as root, outside its unit's sandbox.
+const VERSIONED: &[&str] = &[
+    "bump-watcher", "cve-api", "cve-mcp", "cve-watcher", "designer", "designer-api",
+    "designer-mcp", "dispatch", "dispatch-cli", "dispatch-repo-mirror", "dispatch-web",
+    "license-api", "license-mcp", "license-opinion", "malware-api", "malware-mcp", "pkg",
+    "upstream-resolver-api", "upstream-resolver-mcp", "upstream-watcher",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unit {
@@ -44,6 +54,9 @@ pub struct Unit {
     pub file_state: String,
     /// The binary `ExecStart=` names. Empty for a timer.
     pub exec_path: String,
+    /// The unit's `User=` / `Group=`; a version query runs as them.
+    pub user: String,
+    pub group: String,
     /// Filled by [`survey`], not by parsing: it runs binaries.
     pub build: Build,
 }
@@ -453,6 +466,8 @@ fn build(block: &[(&str, &str)]) -> Option<Unit> {
         service_type: get("Type").to_string(),
         file_state: get("UnitFileState").to_string(),
         exec_path: exec_path(get("ExecStart")).to_string(),
+        user: get("User").to_string(),
+        group: get("Group").to_string(),
         build: Build::default(),
     })
 }
@@ -466,7 +481,9 @@ fn exec_path(exec_start: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// The running build and the installed one, each asked with `--version`.
+/// The running build and the installed one, each asked with `--version` --
+/// only for a [`VERSIONED`] binary, as the unit's own user, in its own
+/// process group.
 ///
 /// The running one is asked through /proc/<pid>/exe, which executes the
 /// process's own image even after a deploy has replaced or deleted the
@@ -481,7 +498,10 @@ pub fn build_of(unit: &Unit) -> Build {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let installed = ask_version(Path::new(&unit.exec_path), &name);
+    let queried = VERSIONED.contains(&name.as_str());
+    let who = RunAs::of(unit);
+    let ask = |exe: &Path| if queried { ask_version(exe, &name, &who) } else { None };
+    let installed = ask(Path::new(&unit.exec_path));
     if unit.pid == 0 {
         return Build {
             installed,
@@ -493,7 +513,7 @@ pub fn build_of(unit: &Unit) -> Build {
         .map(|t| t.to_string_lossy().ends_with(" (deleted)"))
         .unwrap_or(false);
     Build {
-        running: ask_version(&image, &name),
+        running: ask(&image),
         installed,
         replaced,
     }
@@ -503,15 +523,55 @@ pub fn build_of(unit: &Unit) -> Build {
 /// binary which ignores the flag and starts serving cannot hang the tab.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 
-fn ask_version(exe: &Path, name: &str) -> Option<String> {
+/// Who a version query runs as: the unit's own user and group when this
+/// console is root and the unit names them, else unchanged.
+struct RunAs {
+    ids: Option<(libc::uid_t, libc::gid_t)>,
+}
+
+impl RunAs {
+    fn of(unit: &Unit) -> RunAs {
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 || unit.user.is_empty() {
+            return RunAs { ids: None };
+        }
+        let ids = user_ids(&unit.user).map(|(uid, gid)| {
+            (uid, if unit.group.is_empty() { Some(gid) } else { group_id(&unit.group) }.unwrap_or(gid))
+        });
+        RunAs { ids }
+    }
+}
+
+fn user_ids(name: &str) -> Option<(libc::uid_t, libc::gid_t)> {
+    let c = std::ffi::CString::new(name).ok()?;
+    // SAFETY: c is NUL-terminated; the returned record is read before any
+    // other passwd call on this thread could overwrite it.
+    let pw = unsafe { libc::getpwnam(c.as_ptr()) };
+    (!pw.is_null()).then(|| unsafe { ((*pw).pw_uid, (*pw).pw_gid) })
+}
+
+fn group_id(name: &str) -> Option<libc::gid_t> {
+    let c = std::ffi::CString::new(name).ok()?;
+    // SAFETY: as in user_ids.
+    let gr = unsafe { libc::getgrnam(c.as_ptr()) };
+    (!gr.is_null()).then(|| unsafe { (*gr).gr_gid })
+}
+
+fn ask_version(exe: &Path, name: &str, who: &RunAs) -> Option<String> {
     use std::io::Read;
-    let mut child = Command::new(exe)
-        .arg("--version")
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(exe);
+    cmd.arg("--version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
+        // Its own process group, so a timeout reaches anything it forked.
+        .process_group(0);
+    if let Some((uid, gid)) = who.ids {
+        // std also drops root's supplementary groups when it changes uid.
+        cmd.uid(uid).gid(gid);
+    }
+    let mut child = cmd.spawn().ok()?;
     // Drained while the child runs: one that fills the pipe before exiting
     // would otherwise block until the timeout. Capped, then dropped, so a
     // flood ends in EPIPE rather than memory.
@@ -530,7 +590,9 @@ fn ask_version(exe: &Path, name: &str) -> Option<String> {
                 std::thread::sleep(Duration::from_millis(10))
             }
             _ => {
-                let _ = child.kill();
+                // SAFETY: the child leads its own group (process_group(0)) and
+                // is not yet reaped, so the group id is still ours to signal.
+                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
                 let _ = child.wait();
                 return None;
             }

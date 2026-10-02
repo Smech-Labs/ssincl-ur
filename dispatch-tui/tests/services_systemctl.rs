@@ -72,10 +72,11 @@ fn the_systemctl_shell_outs() {
     std::fs::remove_file(d.path().join("systemctl")).unwrap();
     assert!(services::units().is_err());
 
+    // Named for an allowlisted binary: nothing else is asked its version.
     let chatty = script(
         d.path(),
-        "chatty",
-        "#!/bin/sh\necho 'chatty 1.2.3'\ni=0\nwhile [ $i -lt 3000 ]; do\n  echo 'padding padding padding padding padding padding'\n  i=$((i+1))\ndone\n",
+        "dispatch",
+        "#!/bin/sh\necho 'dispatch 1.2.3'\ni=0\nwhile [ $i -lt 3000 ]; do\n  echo 'padding padding padding padding padding padding'\n  i=$((i+1))\ndone\n",
     );
     let mut u = services::parse_show("Id=chatty.service\nDescription=Ur Project chatty\n").remove(0);
     u.exec_path = chatty.display().to_string();
