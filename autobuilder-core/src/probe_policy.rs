@@ -59,6 +59,8 @@ pub enum PolicyError {
     ReservedVar(String),
     #[error("template references unknown variable `${0}`")]
     UnknownVar(String),
+    #[error("unterminated `${{` in template `{0}`")]
+    UnterminatedVar(String),
     #[error("probe `{probe}` lists phase `{phase}` with no matching [probe.{probe}.{phase}] table")]
     MissingPhaseTable { probe: String, phase: String },
     #[error("probe `{probe}` has an unknown phase kind `{phase}` (configure|build|install|check)")]
@@ -946,90 +948,78 @@ fn expand_arg(token: &str, ctx: &Ctx) -> Vec<String> {
     }
 }
 
-/// Substitute `$name` / `${name}` (and `$$` -> `$`) raw. Unknown var
-/// is an error.
-fn subst(tpl: &str, vars: &BTreeMap<String, String>) -> Result<String, PolicyError> {
-    let mut out = String::with_capacity(tpl.len());
-    let mut chars = tpl.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '$' {
-            out.push(c);
+enum Piece<'a> {
+    Lit(&'a str),
+    Var(&'a str),
+}
+
+fn for_each_piece<'a>(
+    tpl: &'a str,
+    mut f: impl FnMut(Piece<'a>) -> Result<(), PolicyError>,
+) -> Result<(), PolicyError> {
+    let b = tpl.as_bytes();
+    let mut lit = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'$' {
+            i += 1;
             continue;
         }
-        match chars.peek() {
-            Some('$') => {
-                chars.next();
-                out.push('$');
+        if lit < i {
+            f(Piece::Lit(&tpl[lit..i]))?;
+        }
+        match b.get(i + 1) {
+            Some(b'$') => {
+                f(Piece::Lit("$"))?;
+                i += 2;
             }
-            Some('{') => {
-                chars.next();
-                let mut name = String::new();
-                for nc in chars.by_ref() {
-                    if nc == '}' {
-                        break;
-                    }
-                    name.push(nc);
-                }
-                out.push_str(lookup(&name, vars)?);
+            Some(b'{') => {
+                let close = tpl[i + 2..]
+                    .find('}')
+                    .ok_or_else(|| PolicyError::UnterminatedVar(tpl.to_string()))?;
+                f(Piece::Var(&tpl[i + 2..i + 2 + close]))?;
+                i += 2 + close + 1;
             }
             _ => {
-                let mut name = String::new();
-                while let Some(&nc) = chars.peek() {
-                    if nc.is_ascii_alphanumeric() || nc == '_' {
-                        name.push(nc);
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                out.push_str(lookup(&name, vars)?);
+                let end = b[i + 1..]
+                    .iter()
+                    .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+                    .map_or(b.len(), |n| i + 1 + n);
+                f(Piece::Var(&tpl[i + 1..end]))?;
+                i = end;
             }
         }
+        lit = i;
     }
+    if lit < b.len() {
+        f(Piece::Lit(&tpl[lit..]))?;
+    }
+    Ok(())
+}
+
+fn subst_with(
+    tpl: &str,
+    vars: &BTreeMap<String, String>,
+    value: impl Fn(&str) -> String,
+) -> Result<String, PolicyError> {
+    let mut out = String::with_capacity(tpl.len());
+    for_each_piece(tpl, |p| {
+        match p {
+            Piece::Lit(s) => out.push_str(s),
+            Piece::Var(n) => out.push_str(&value(lookup(n, vars)?)),
+        }
+        Ok(())
+    })?;
     Ok(out)
 }
 
-/// Like [`subst`] but for raw shell text: each substituted value is
-/// shell-single-quoted (a wrapper expands vars in unquoted shell).
+fn subst(tpl: &str, vars: &BTreeMap<String, String>) -> Result<String, PolicyError> {
+    subst_with(tpl, vars, str::to_string)
+}
+
+// A wrapper is unquoted shell text, so each value is single-quoted.
 fn subst_quoted(tpl: &str, vars: &BTreeMap<String, String>) -> Result<String, PolicyError> {
-    let mut out = String::with_capacity(tpl.len());
-    let mut chars = tpl.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '$' {
-            out.push(c);
-            continue;
-        }
-        match chars.peek() {
-            Some('$') => {
-                chars.next();
-                out.push('$');
-            }
-            Some('{') => {
-                chars.next();
-                let mut name = String::new();
-                for nc in chars.by_ref() {
-                    if nc == '}' {
-                        break;
-                    }
-                    name.push(nc);
-                }
-                out.push_str(&shell_single_quote(lookup(&name, vars)?));
-            }
-            _ => {
-                let mut name = String::new();
-                while let Some(&nc) = chars.peek() {
-                    if nc.is_ascii_alphanumeric() || nc == '_' {
-                        name.push(nc);
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                out.push_str(&shell_single_quote(lookup(&name, vars)?));
-            }
-        }
-    }
-    Ok(out)
+    subst_with(tpl, vars, shell_single_quote)
 }
 
 fn lookup<'a>(name: &str, vars: &'a BTreeMap<String, String>) -> Result<&'a str, PolicyError> {
@@ -1038,48 +1028,11 @@ fn lookup<'a>(name: &str, vars: &'a BTreeMap<String, String>) -> Result<&'a str,
         .ok_or_else(|| PolicyError::UnknownVar(name.to_string()))
 }
 
-/// Load-time variable check (no values needed -- just that every name
-/// is known).
 fn check_vars(tpl: &str, known: &[&str]) -> Result<(), PolicyError> {
-    let mut chars = tpl.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '$' {
-            continue;
-        }
-        match chars.peek() {
-            Some('$') => {
-                chars.next();
-            }
-            Some('{') => {
-                chars.next();
-                let mut name = String::new();
-                for nc in chars.by_ref() {
-                    if nc == '}' {
-                        break;
-                    }
-                    name.push(nc);
-                }
-                if !known.contains(&name.as_str()) {
-                    return Err(PolicyError::UnknownVar(name));
-                }
-            }
-            _ => {
-                let mut name = String::new();
-                while let Some(&nc) = chars.peek() {
-                    if nc.is_ascii_alphanumeric() || nc == '_' {
-                        name.push(nc);
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                if !known.contains(&name.as_str()) {
-                    return Err(PolicyError::UnknownVar(name));
-                }
-            }
-        }
-    }
-    Ok(())
+    for_each_piece(tpl, |p| match p {
+        Piece::Var(n) if !known.contains(&n) => Err(PolicyError::UnknownVar(n.to_string())),
+        _ => Ok(()),
+    })
 }
 
 /// The precedence `order` must name exactly the policy's `[probe.*]`
@@ -1422,6 +1375,40 @@ args = ["$jobs_flag"]
             subst("$missing", &v),
             Err(PolicyError::UnknownVar(_))
         ));
+    }
+
+    #[test]
+    fn the_three_scanners_tokenize_identically() {
+        let v = vars();
+        let known = ["prefix", "libdir"];
+        let ok = [
+            ("plain", "plain", "plain"),
+            ("a$$b", "a$b", "a$b"),
+            ("${prefix}x", "/usrx", "'/usr'x"),
+            ("$libdir-y", "lib-y", "'lib'-y"),
+            ("\u{e9}$prefix/\u{e9}", "\u{e9}/usr/\u{e9}", "\u{e9}'/usr'/\u{e9}"),
+        ];
+        for (tpl, raw, quoted) in ok {
+            assert_eq!(subst(tpl, &v).unwrap(), raw, "{tpl}");
+            assert_eq!(subst_quoted(tpl, &v).unwrap(), quoted, "{tpl}");
+            check_vars(tpl, &known).unwrap();
+        }
+        for tpl in ["$nope", "${nope}", "x$", "$-"] {
+            assert!(matches!(subst(tpl, &v), Err(PolicyError::UnknownVar(_))), "{tpl}");
+            assert!(matches!(subst_quoted(tpl, &v), Err(PolicyError::UnknownVar(_))), "{tpl}");
+            assert!(matches!(check_vars(tpl, &known), Err(PolicyError::UnknownVar(_))), "{tpl}");
+        }
+        for tpl in ["${prefix", "a${", "$prefix ${libdir"] {
+            assert!(matches!(subst(tpl, &v), Err(PolicyError::UnterminatedVar(_))), "{tpl}");
+            assert!(matches!(subst_quoted(tpl, &v), Err(PolicyError::UnterminatedVar(_))), "{tpl}");
+            assert!(matches!(check_vars(tpl, &known), Err(PolicyError::UnterminatedVar(_))), "{tpl}");
+        }
+    }
+
+    #[test]
+    fn unterminated_brace_in_a_policy_template_fails_the_load() {
+        let bad = MINIMAL.replacen("[tuning]", "[env.always]\nX = \"${prefix\"\n[tuning]", 1);
+        assert!(matches!(ProbePolicy::parse(&bad), Err(PolicyError::UnterminatedVar(_))));
     }
 
     #[test]
