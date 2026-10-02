@@ -42,12 +42,17 @@ impl Scanner {
     /// candidates are removable.
     pub fn check_removable_set(&self, state: &State, candidates: &BTreeSet<PackageId>)
         -> BTreeMap<PackageId, Vec<RemoveBlocker>>;
-    pub fn needs_restart(&self, transaction: &Transaction<'_>) -> Vec<NeedsRestart>;
+    pub fn needs_restart(&self, transaction: &Transaction<'_>)
+        -> Result<Vec<NeedsRestart>, RestartScanUnavailable>;
 }
 
 // Free functions -- the same calls against `Scanner::default()`.
 pub fn check_removable(state: &State, candidate: &PackageId) -> Result<(), RemoveBlocker>;
-pub fn needs_restart(transaction: &Transaction<'_>) -> Vec<NeedsRestart>;
+pub fn needs_restart(transaction: &Transaction<'_>)
+    -> Result<Vec<NeedsRestart>, RestartScanUnavailable>;
+/// The live-process scan could not run: which processes still map replaced
+/// files is unknown, not none. Never encoded as a fake process.
+pub struct RestartScanUnavailable { pub what: String }
 
 pub enum RemoveBlocker {
     InstalledBinaryNeeds { binary: PathBuf, soname: String },
@@ -76,7 +81,7 @@ pub struct NeedsRestart {
 ## Key invariants
 
 - ELF parsing reads DT_NEEDED only; doesn't execute or modify binaries.
-- `/proc/*/maps` parsing is read-only and resilient to disappearing pids during scan.
+- `/proc/*/maps` parsing is read-only. A pid that exits mid-scan (NotFound, ESRCH) is skipped; any other read error (EACCES, EIO, ...) fails the whole scan, because the unreadable process may be the holder. Unprivileged, other users' maps are unreadable, so a non-root scan always reports itself unavailable.
 - "No guarantees" caveat applies: dlopen, plugin paths, and language-module systems escape the linker graph. Document this in user-facing output.
 - **The scan fails closed.** Anything that stops the scan from answering --
   an unreadable `/proc`, an ELF that will not parse -- becomes

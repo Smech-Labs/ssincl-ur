@@ -137,6 +137,10 @@ needs restart (still running the replaced files):
   pid 1421 /usr/sbin/sshd
 .EE
 .PP
+If the running processes could not be scanned (not run as root, or a
+process whose memory map cannot be read), a warning says so instead: which
+processes still run the old files is then unknown, not none.
+.PP
 And, under
 .BR \-\-force ,
 whatever was bypassed:
@@ -187,6 +191,7 @@ and the completion line with:
   "installed_count": 4,
   "removed_count": 1,
   "needs_restart": [ { "pid":..., "command":..., "stale":... } ],
+  "restart_scan_unavailable": null,
   "overridden_blockers": 0
 }
 .EE

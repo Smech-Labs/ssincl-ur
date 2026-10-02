@@ -69,7 +69,13 @@ bypasses the pre-flight scan and reports what it bypassed.
 .B \-\-dry\-run
 Compute and print the plan, including the orphan sweep a set drop would
 trigger; change nothing. The root drop is simulated in memory, so the preview
-is accurate without persisting anything.
+is accurate without persisting anything. A dry run never refuses: what would
+block the real removal is listed under
+.B blocked
+(and
+.B blocked_by
+in JSON). Run unprivileged, the running-process scan cannot read other
+users' processes, so it reports itself unavailable there.
 .TP
 .B \-\-cascade
 Also remove every installed package that depends on the named ones -- their

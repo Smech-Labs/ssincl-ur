@@ -375,6 +375,12 @@ pkg \-\-repo\-url http://staging:8082/Common \e
 .EX
 pkg \-\-json \-\-yes upgrade | jq \-r '.needs_restart[] | "\e(.pid) \e(.command)"'
 .EE
+.PP
+Every pid listed is a real process. When the scan itself could not run,
+.B needs_restart
+is empty and
+.B restart_scan_unavailable
+carries the reason; check it before trusting an empty list.
 .SH EXIT STATUS
 0 on success, including a plan with nothing to do, and 1 on any failure or a
 declined confirmation. Held names are not a failure. With
