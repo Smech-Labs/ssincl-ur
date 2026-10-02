@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use autobuilder_patch::{PatchStage, apply_stage};
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use autobuilder_classify::{
     arch_neutral_from_overrides, arch_specific_from_overrides, default_arch_neutral,
@@ -939,7 +939,9 @@ fn scan_sonames(
         }
         match entry {
             FileEntry::Regular(r) => {
-                let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+                let Some(on_disk) = resolve_in_root(merged_root, &r.path) else {
+                    continue;
+                };
                 let Some(deps) = crate::elf::read_elf_deps(&on_disk) else {
                     continue;
                 };
@@ -991,7 +993,9 @@ fn realname_for_soname(soname: &str, files: &[FileEntry], merged_root: &Path) ->
             if base == soname {
                 continue;
             }
-            let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+            let Some(on_disk) = resolve_in_root(merged_root, &r.path) else {
+                continue;
+            };
             if crate::elf::read_elf_deps(&on_disk)
                 .and_then(|d| d.soname)
                 .as_deref()
@@ -1068,7 +1072,17 @@ fn apply_symlink_rewrites(
     rewrites: &[crate::manifest_lint::SymlinkRewrite],
 ) -> Result<(), Error> {
     for rw in rewrites {
-        let on_disk = merged_root.join(rw.path.trim_start_matches('/'));
+        let (parent, name) = rw.path.rsplit_once('/').unwrap_or(("", &rw.path));
+        let on_disk = match resolve_in_root(merged_root, parent) {
+            Some(dir) if !matches!(name, "" | "." | "..") => dir.join(name),
+            _ => {
+                return Err(Error::Io {
+                    op: "resolve",
+                    path: merged_root.join(rw.path.trim_start_matches('/')),
+                    source: std::io::Error::from(std::io::ErrorKind::NotFound),
+                });
+            }
+        };
         std::fs::remove_file(&on_disk).map_err(|source| Error::Io {
             op: "remove",
             path: on_disk.clone(),
@@ -1085,47 +1099,62 @@ fn apply_symlink_rewrites(
 
 /// Follow a symlink chain to the real file it names, staying inside
 /// `merged_root` (the package's view of `/`). Returns the on-disk path of
-/// the terminal non-symlink, or `None` if the chain dangles, loops, or
-/// would escape the tree. Targets are resolved relative to the link's own
-/// directory; an absolute target is rooted at `merged_root`, never the host
-/// filesystem -- so `std::fs::canonicalize` is deliberately not used.
+/// the terminal non-symlink, or `None` if the chain dangles or loops.
+/// Delegates to [`resolve_in_root`], so intermediate components are
+/// confined too -- `std::fs::canonicalize` is deliberately not used.
 fn resolve_symlink(link_path: &str, merged_root: &Path) -> Option<PathBuf> {
-    const MAX_HOPS: usize = 16;
-    let mut logical = walk_components(Vec::new(), link_path)?;
-    for _ in 0..MAX_HOPS {
-        let on_disk = merged_root.join(logical.join("/"));
-        let meta = std::fs::symlink_metadata(&on_disk).ok()?;
-        if !meta.file_type().is_symlink() {
-            return Some(on_disk);
-        }
-        let target = std::fs::read_link(&on_disk).ok()?;
-        let target = target.to_str()?;
-        let base = if target.starts_with('/') {
-            Vec::new()
-        } else {
-            let mut b = logical;
-            b.pop();
-            b
-        };
-        logical = walk_components(base, target)?;
-    }
-    None
+    resolve_in_root(merged_root, link_path)
 }
 
-/// Fold the slash-separated segments of `path` onto `acc`, applying `.` and
-/// `..` lexically. Returns `None` if a `..` would pop above the tree root --
-/// the guard that keeps `resolve_symlink` inside `merged_root`.
-fn walk_components(mut acc: Vec<String>, path: &str) -> Option<Vec<String>> {
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
+/// Symlink hops [`resolve_in_root`] follows before giving up, the kernel's
+/// `MAXSYMLINKS` (ELOOP).
+const MAX_SYMLINK_HOPS: usize = 40;
+
+/// Resolve `logical` (a package path, leading slash optional) to an on-disk
+/// path under `merged_root` with chroot semantics, one component at a time:
+/// each prefix is `symlink_metadata`'d and a symlink has its target spliced
+/// in place (an absolute target restarts at `merged_root`, a relative one
+/// continues from the link's parent). `..` never climbs above
+/// `merged_root`. Every component of the returned path has been checked to
+/// be a non-symlink, so the kernel opening it follows nothing on the host.
+/// `None` when a component is missing, a non-final component is not a
+/// directory, a target is not UTF-8, or more than [`MAX_SYMLINK_HOPS`]
+/// links are followed.
+fn resolve_in_root(merged_root: &Path, logical: &str) -> Option<PathBuf> {
+    let mut pending: VecDeque<String> = logical.split('/').map(str::to_string).collect();
+    let mut resolved: Vec<String> = Vec::new();
+    let mut hops = 0;
+    while let Some(seg) = pending.pop_front() {
+        match seg.as_str() {
+            "" | "." => continue,
             ".." => {
-                acc.pop()?;
+                resolved.pop();
+                continue;
             }
-            s => acc.push(s.to_string()),
+            _ => {}
+        }
+        resolved.push(seg);
+        let on_disk = merged_root.join(resolved.join("/"));
+        let meta = std::fs::symlink_metadata(&on_disk).ok()?;
+        if meta.file_type().is_symlink() {
+            hops += 1;
+            if hops > MAX_SYMLINK_HOPS {
+                return None;
+            }
+            let target = std::fs::read_link(&on_disk).ok()?;
+            let target = target.to_str()?;
+            resolved.pop();
+            if target.starts_with('/') {
+                resolved.clear();
+            }
+            let mut spliced: VecDeque<String> = target.split('/').map(str::to_string).collect();
+            spliced.extend(pending);
+            pending = spliced;
+        } else if !meta.is_dir() && !pending.is_empty() {
+            return None;
         }
     }
-    Some(acc)
+    Some(merged_root.join(resolved.join("/")))
 }
 
 /// Largest shebang line the kernel honors: Linux reads the first
@@ -1292,7 +1321,9 @@ fn scan_shebangs(files: &[FileEntry], merged_root: &Path) -> BTreeSet<String> {
         if r.mode & 0o111 == 0 {
             continue;
         }
-        let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+        let Some(on_disk) = resolve_in_root(merged_root, &r.path) else {
+            continue;
+        };
         if let Some(line) = read_shebang_line(&on_disk) {
             needed.extend(shebang_requires(&line));
         }
@@ -1601,7 +1632,9 @@ fn scan_perl_modules(
             }
             None => false,
         };
-        let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+        let Some(on_disk) = resolve_in_root(merged_root, &r.path) else {
+            continue;
+        };
         let scan = is_module
             || (r.mode & 0o111 != 0
                 && read_shebang_line(&on_disk)
@@ -1876,6 +1909,37 @@ mod apply_symlink_rewrites_tests {
     fn empty_rewrite_list_is_a_no_op() {
         let root = tempfile::tempdir().unwrap();
         apply_symlink_rewrites(root.path(), &[]).unwrap();
+    }
+
+    #[test]
+    fn rewrite_under_an_absolute_dir_link_stays_in_root() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path().join("victim"), outside.path().join("lnk"))
+            .unwrap();
+        std::fs::create_dir_all(root.path().join("usr")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("usr/lib64")).unwrap();
+        let rw = SymlinkRewrite {
+            path: "/usr/lib64/lnk".to_string(),
+            from: "/build/x".to_string(),
+            to: "/x".to_string(),
+        };
+        assert!(apply_symlink_rewrites(root.path(), &[rw]).is_err());
+        let target = std::fs::read_link(outside.path().join("lnk")).unwrap();
+        assert_eq!(target, outside.path().join("victim"));
+    }
+
+    #[test]
+    fn rewrite_with_a_dot_dot_name_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("usr/lib")).unwrap();
+        let rw = SymlinkRewrite {
+            path: "/usr/lib/..".to_string(),
+            from: "/build/x".to_string(),
+            to: "/x".to_string(),
+        };
+        let err = apply_symlink_rewrites(root.path(), &[rw]).unwrap_err();
+        assert!(matches!(err, Error::Io { op: "resolve", .. }), "{err:?}");
     }
 }
 
@@ -4128,6 +4192,104 @@ mod soname_autodep_tests {
         let files = vec![symlink(root, "usr/lib64/b.so", "a.so")];
         let (_provided, needed) = scan_sonames(&files, root);
         assert!(needed.is_empty());
+    }
+
+    #[test]
+    fn intermediate_absolute_dir_link_resolves_inside_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "opt/real/libz.so.1", &lib("libz.so.1", &[]));
+        place_symlink(root, "usr/lib/foo", "/opt/real");
+        let got = resolve_in_root(root, "/usr/lib/foo/libz.so.1").unwrap();
+        assert_eq!(got, root.join("opt/real/libz.so.1"));
+        let files = vec![reg("/usr/lib/foo/libz.so.1")];
+        let (provided, _needed) = scan_sonames(&files, root);
+        assert!(provided.contains("libz.so.1"));
+    }
+
+    #[test]
+    fn dot_dot_clamps_at_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "etc/hostname", b"in-root");
+        place_symlink(root, "usr/lib64/x.so", "../../../../../etc/hostname");
+        assert_eq!(
+            resolve_in_root(root, "/usr/lib64/x.so").unwrap(),
+            root.join("etc/hostname")
+        );
+        assert_eq!(resolve_in_root(root, "/../../etc/hostname").unwrap(), root.join("etc/hostname"));
+        assert_eq!(resolve_in_root(root, "/").unwrap(), root.to_path_buf());
+    }
+
+    #[test]
+    fn dot_dot_after_a_dir_link_walks_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "a/b/f", b"x");
+        place(root, "a/g", b"y");
+        place_symlink(root, "l", "a/b");
+        assert_eq!(resolve_in_root(root, "l/../g").unwrap(), root.join("a/g"));
+        assert_eq!(resolve_in_root(root, "./l/./f").unwrap(), root.join("a/b/f"));
+    }
+
+    #[test]
+    fn symlink_loop_hits_the_hop_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place_symlink(root, "usr/lib/a", "b");
+        place_symlink(root, "usr/lib/b", "a");
+        assert_eq!(resolve_in_root(root, "usr/lib/a"), None);
+        place_symlink(root, "d", "d/x");
+        assert_eq!(resolve_in_root(root, "d"), None);
+    }
+
+    #[test]
+    fn hop_limit_is_inclusive() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "f", b"x");
+        let chain = |n: usize| {
+            for i in 0..n {
+                let next = if i + 1 == n { "f".to_string() } else { format!("l{}", i + 1) };
+                let _ = std::fs::remove_file(root.join(format!("l{i}")));
+                place_symlink(root, &format!("l{i}"), &next);
+            }
+        };
+        chain(MAX_SYMLINK_HOPS);
+        assert_eq!(resolve_in_root(root, "l0").unwrap(), root.join("f"));
+        chain(MAX_SYMLINK_HOPS + 1);
+        assert_eq!(resolve_in_root(root, "l0"), None);
+    }
+
+    #[test]
+    fn host_file_behind_an_absolute_link_is_never_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        place(outside.path(), "libhost.so.7", &lib("libhost.so.7", &["libleak.so.1"]));
+        let host = outside.path().to_str().unwrap();
+        let files = vec![
+            symlink(root, "usr/lib/foo", "/etc/passwd"),
+            symlink(root, "usr/lib/bar.so", &format!("{host}/libhost.so.7")),
+            reg("/usr/lib/hostdir/libhost.so.7"),
+        ];
+        place_symlink(root, "usr/lib/hostdir", host);
+        assert_eq!(resolve_in_root(root, "/usr/lib/foo"), None);
+        assert!(!root.join("etc/passwd").exists());
+        assert_eq!(resolve_in_root(root, "/usr/lib/hostdir/libhost.so.7"), None);
+        let (provided, needed) = scan_sonames(&files, root);
+        assert!(provided.is_empty(), "{provided:?}");
+        assert!(needed.is_empty(), "{needed:?}");
+    }
+
+    #[test]
+    fn file_used_as_a_directory_does_not_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/lib/plain", b"x");
+        assert_eq!(resolve_in_root(root, "usr/lib/plain/child"), None);
+        assert_eq!(resolve_in_root(root, "usr/lib/plain/."), None);
+        assert_eq!(resolve_in_root(root, "usr/lib/plain"), Some(root.join("usr/lib/plain")));
     }
 
     #[test]
