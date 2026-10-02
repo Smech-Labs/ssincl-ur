@@ -489,17 +489,39 @@ impl PkgconfigProvides {
     /// Index every `pkgs/**/pkg-meta` under each root. Unreadable or
     /// unparseable manifests are skipped: a missing provide reads as
     /// not-available, which blocks rather than dispatches (the safe
-    /// direction, matching [`pkg_name_present`]).
+    /// direction, matching [`pkg_name_present`]). A root's result is
+    /// cached against its [`repo_generation`], so a pass with no publish
+    /// reads no manifest.
     pub fn scan(roots: &[PathBuf]) -> Self {
+        type Cache = std::sync::Mutex<std::collections::HashMap<PathBuf, (RepoGeneration, BTreeSet<String>)>>;
+        static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
         let mut out = BTreeSet::new();
         for root in roots {
+            let generation = repo_generation(root);
+            if let Some(g) = &generation {
+                let hit = cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((cached, set)) = hit.get(root)
+                    && cached == g
+                {
+                    out.extend(set.iter().cloned());
+                    continue;
+                }
+            }
             let mut metas = Vec::new();
             collect_pkg_meta(&root.join("pkgs"), &mut metas);
+            let mut set = BTreeSet::new();
             for meta in metas {
-                let Ok(bytes) = std::fs::read(&meta) else {
-                    continue;
-                };
-                out.extend(pkgconfig_provides_of(&bytes));
+                if let Some(head) = read_pkg_meta_head(&meta) {
+                    set.extend(pkgconfig_provides_of(&head));
+                }
+            }
+            out.extend(set.iter().cloned());
+            if let Some(g) = generation {
+                cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(root.clone(), (g, set));
             }
         }
         PkgconfigProvides(out)
@@ -547,6 +569,31 @@ fn pkgconfig_provides_of(bytes: &[u8]) -> Vec<String> {
     toml::from_str::<Doc>(head)
         .map(|d| d.deps.provides.pkgconfig.into_keys().collect())
         .unwrap_or_default()
+}
+
+/// Identity of a repo's published state: the mtime and length of its
+/// `metadata/timestamp.json`, which every publish rewrites. `None` for a
+/// repo carrying no TUF metadata, which is then never cached.
+pub(crate) type RepoGeneration = (std::time::SystemTime, u64);
+
+pub(crate) fn repo_generation(root: &Path) -> Option<RepoGeneration> {
+    let md = std::fs::metadata(root.join("metadata").join("timestamp.json")).ok()?;
+    Some((md.modified().ok()?, md.len()))
+}
+
+/// A `pkg-meta` up to its `[[files]]` line, which is all
+/// [`pkgconfig_provides_of`] reads and a small part of the bytes.
+fn read_pkg_meta_head(path: &Path) -> Option<Vec<u8>> {
+    use std::io::BufRead;
+    let mut r = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut head = Vec::new();
+    loop {
+        let start = head.len();
+        if r.read_until(b'\n', &mut head).ok()? == 0 || head[start..] == *b"[[files]]\n" {
+            head.truncate(start);
+            return Some(head);
+        }
+    }
 }
 
 /// Depth-bounded walk collecting `pkg-meta` files under a `pkgs/` root
@@ -925,9 +972,9 @@ pub struct BackoffCfg {
     /// Base delay (seconds) before the first same-input retry; doubles
     /// with each subsequent consecutive failure.
     pub retry_base_secs: u64,
-    /// Consecutive same-input failures after which the recipe is
-    /// suppressed permanently (no further auto-retry) until its inputs
-    /// change or an operator rebuilds.
+    /// Same-input retries after the first attempt (1 + N attempts in
+    /// all); past them the recipe is suppressed permanently until its
+    /// inputs change or an operator rebuilds.
     pub max_auto_retries: u32,
 }
 
@@ -1344,6 +1391,54 @@ mod tests {
         // present by name, `pkgconfig:glib` is not a provided module.
         assert!(available_in_consumed(&roots, &pc, &RecipeName::from("glib")));
         assert!(!available_in_consumed(&roots, &pc, &RecipeName::from("pkgconfig:glib")));
+    }
+
+    #[test]
+    fn pkgconfig_scan_reads_only_the_head_of_each_pkg_meta() {
+        let tmp = tempfile::tempdir().unwrap();
+        let meta = tmp.path().join("pkg-meta");
+        let bytes = manifest_with_pkgconfig(&["glib-2.0"]);
+        std::fs::write(&meta, &bytes).unwrap();
+        let head = read_pkg_meta_head(&meta).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(head, &bytes[..text.find("[[files]]\n").unwrap()]);
+        assert_eq!(pkgconfig_provides_of(&head), vec!["glib-2.0"]);
+    }
+
+    #[test]
+    fn pkgconfig_scan_is_cached_until_the_repo_publishes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let meta = root.join("pkgs/glib/dev/2.84.0/1/x86_64/pkg-meta");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, manifest_with_pkgconfig(&["glib-2.0"])).unwrap();
+        let ts = root.join("metadata/timestamp.json");
+        std::fs::create_dir_all(ts.parent().unwrap()).unwrap();
+        std::fs::write(&ts, b"{}").unwrap();
+        let roots = vec![root.to_path_buf()];
+        assert!(PkgconfigProvides::scan(&roots).contains("glib-2.0"));
+
+        std::fs::write(&meta, manifest_with_pkgconfig(&["gtk4"])).unwrap();
+        let pc = PkgconfigProvides::scan(&roots);
+        assert!(pc.contains("glib-2.0") && !pc.contains("gtk4"), "no publish, no re-read");
+
+        let f = std::fs::File::options().write(true).open(&ts).unwrap();
+        f.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(7))
+            .unwrap();
+        let pc = PkgconfigProvides::scan(&roots);
+        assert!(pc.contains("gtk4") && !pc.contains("glib-2.0"), "a publish invalidates");
+    }
+
+    #[test]
+    fn pkgconfig_scan_without_tuf_metadata_is_never_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let meta = tmp.path().join("pkgs/glib/dev/2.84.0/1/x86_64/pkg-meta");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, manifest_with_pkgconfig(&["glib-2.0"])).unwrap();
+        let roots = vec![tmp.path().to_path_buf()];
+        assert!(PkgconfigProvides::scan(&roots).contains("glib-2.0"));
+        std::fs::write(&meta, manifest_with_pkgconfig(&["gtk4"])).unwrap();
+        assert!(PkgconfigProvides::scan(&roots).contains("gtk4"));
     }
 
     #[test]

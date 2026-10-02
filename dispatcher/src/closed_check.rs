@@ -25,10 +25,12 @@
 //! (newest-wins, which prefers a registry rebuild over the seed build of
 //! the same capability) is `pkg-resolve`'s job.
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::config::StageRepoConfig;
+use crate::convergence::{RepoGeneration, repo_generation};
 use autobuilder_deps::{ClosureResolver, ManifestRef, RecipeName, Registry};
 use pkg_format::Manifest;
 use pkg_resolve::{ConflictReason, Goal, PackageId, PackageSpec, RepoIndex, ResolutionError, Resolver};
@@ -41,14 +43,33 @@ use crate::error::Error;
 /// capability (the thing only the seed could have provided). There is no
 /// seed in the index: this models stage2's all-native buildroot.
 struct RepoManifestResolver {
-    index: RepoIndex,
+    index: Arc<RepoIndex>,
 }
 
+type IndexCache = Mutex<HashMap<PathBuf, (RepoGeneration, Arc<RepoIndex>)>>;
+
 impl RepoManifestResolver {
+    /// The index is cached per root against its
+    /// [`repo_generation`], so a check with no publish since the last
+    /// one reads no manifest; a repo without TUF metadata is re-read.
     fn from_repo_root(root: &Path) -> Result<Self, Error> {
-        Ok(Self {
-            index: RepoIndex::from_manifests(resolve_manifests(root)?),
-        })
+        static CACHE: OnceLock<IndexCache> = OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        let generation = repo_generation(root);
+        if let Some(g) = &generation
+            && let Some((cached, index)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(root)
+            && cached == g
+        {
+            return Ok(Self { index: Arc::clone(index) });
+        }
+        let index = Arc::new(RepoIndex::from_manifests(resolve_manifests(root)?));
+        if let Some(g) = generation {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(root.to_path_buf(), (g, Arc::clone(&index)));
+        }
+        Ok(Self { index })
     }
 
     fn release_of(&self, id: &PackageId, version: &str) -> u64 {
@@ -378,7 +399,7 @@ mod tests {
             mani("foo", "bin", &["libfoo.so.1"], &[]),
             mani("libfoo", "lib", &[], &["libfoo.so.1"]),
         ]);
-        let r = RepoManifestResolver { index };
+        let r = RepoManifestResolver { index: Arc::new(index) };
         let mut got: Vec<String> = r
             .resolve(&"foo".into())
             .unwrap()
@@ -398,7 +419,7 @@ mod tests {
             mani("foo", "debug", &["libdebugonly.so.1"], &[]),
             mani("libdebugonly", "lib", &[], &["libdebugonly.so.1"]),
         ]);
-        let r = RepoManifestResolver { index };
+        let r = RepoManifestResolver { index: Arc::new(index) };
         let got: Vec<String> = r
             .resolve(&"foo".into())
             .unwrap()
@@ -413,7 +434,7 @@ mod tests {
         let mut m = mani("foo", "bin", &[], &[]);
         m.package.release = 7;
         let index = RepoIndex::from_manifests(vec![m]);
-        let r = RepoManifestResolver { index };
+        let r = RepoManifestResolver { index: Arc::new(index) };
         let out = r.resolve(&"foo".into()).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].release, 7);
@@ -422,8 +443,30 @@ mod tests {
     #[test]
     fn resolve_unknown_name_is_empty() {
         let index = RepoIndex::from_manifests(vec![mani("foo", "bin", &[], &[])]);
-        let r = RepoManifestResolver { index };
+        let r = RepoManifestResolver { index: Arc::new(index) };
         assert!(r.resolve(&"ghost".into()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn resolver_index_is_cached_until_the_repo_publishes() {
+        let d = tempfile::tempdir().unwrap();
+        write_pkg_meta(d.path(), &mani("foo", "bin", &[], &[]));
+        let ts = d.path().join("metadata/timestamp.json");
+        std::fs::create_dir_all(ts.parent().unwrap()).unwrap();
+        std::fs::write(&ts, b"{}").unwrap();
+        let names = |root: &Path| {
+            let r = RepoManifestResolver::from_repo_root(root).unwrap();
+            ["foo", "bar"].map(|n| !r.resolve(&n.into()).unwrap().is_empty())
+        };
+        assert_eq!(names(d.path()), [true, false]);
+
+        write_pkg_meta(d.path(), &mani("bar", "bin", &[], &[]));
+        assert_eq!(names(d.path()), [true, false], "no publish, no re-read");
+
+        let f = std::fs::File::options().write(true).open(&ts).unwrap();
+        f.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(7))
+            .unwrap();
+        assert_eq!(names(d.path()), [true, true], "a publish invalidates");
     }
 
     #[test]
@@ -666,7 +709,7 @@ mod tests {
 
         let from_heads = RepoManifestResolver::from_repo_root(d.path()).unwrap();
         let from_whole = RepoManifestResolver {
-            index: RepoIndex::from_manifests(read_repo_manifests(d.path()).unwrap()),
+            index: Arc::new(RepoIndex::from_manifests(read_repo_manifests(d.path()).unwrap())),
         };
         for id in [
             PackageId::new("foo", "bin"),
