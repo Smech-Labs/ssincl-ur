@@ -201,7 +201,7 @@ usage:
                                                       (they regenerate on first dispatch).
                                                       Deterministic (sorted by recipe + sha-set)
                                                       modulo the meta timestamp.
-    designer license-import [bundle.toml | dir]
+    designer license-import [--trust] [bundle.toml | dir]
                                                       load license-scan verdict bundle(s) into the
                                                       journal. With no path, ingests every *.toml in
                                                       the shared exchange folder data/knowledge/
@@ -211,8 +211,10 @@ usage:
                                                       inserted with its provenance preserved; a
                                                       settled (auto/resolved) verdict for a recipe
                                                       still open locally as needs_review adopts the
-                                                      remote decision in place. A local settled row
-                                                      is never overwritten. Idempotent.
+                                                      remote decision in place only with --trust
+                                                      (bundles are unauthenticated); without it the
+                                                      row is skipped and counted. A local settled
+                                                      row is never overwritten. Idempotent.
     designer malware-rules [--promote ID | --retire ID --reason R] [--by WHO]
                                                       list the malware detector rules with the
                                                       calibration evidence promotion turns on:
@@ -1625,7 +1627,12 @@ fn license_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let data_dir = resolve_data_dir("license-import");
     let args = rest;
     let mut explicit: Option<String> = None;
+    let mut trust = false;
     for a in &args {
+        if a == "--trust" {
+            trust = true;
+            continue;
+        }
         if a.starts_with("--") {
             eprintln!("designer license-import: unknown flag {a:?}");
             return ExitCode::from(2);
@@ -1648,14 +1655,18 @@ fn license_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // (data/knowledge); foreign-format bundles like rules.toml are
     // skipped. An explicit path may be a single bundle or a directory.
     let result = match explicit {
-        None => designer::import_license_dir(&journal, &designer::default_bundle_dir(&dirs.root)),
+        None => designer::import_license_dir(
+            &journal,
+            &designer::default_bundle_dir(&dirs.root),
+            trust,
+        ),
         Some(p) => {
             let path = PathBuf::from(&p);
             if path.is_dir() {
-                designer::import_license_dir(&journal, &path)
+                designer::import_license_dir(&journal, &path, trust)
             } else {
                 match std::fs::read_to_string(&path) {
-                    Ok(text) => designer::import_license_scans(&journal, &text),
+                    Ok(text) => designer::import_license_scans(&journal, &text, trust),
                     Err(e) => {
                         eprintln!("designer license-import: read {p}: {e}");
                         return ExitCode::FAILURE;
@@ -1675,11 +1686,15 @@ fn license_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
             for label in &out.skipped {
                 println!("skipped (local row settled): {label}");
             }
+            for label in &out.untrusted {
+                println!("skipped (local needs_review; pass --trust to adopt): {label}");
+            }
             println!(
-                "designer license-import: {} inserted, {} superseded, {} skipped",
+                "designer license-import: {} inserted, {} superseded, {} skipped, {} untrusted",
                 out.inserted.len(),
                 out.superseded.len(),
                 out.skipped.len(),
+                out.untrusted.len(),
             );
             ExitCode::SUCCESS
         }

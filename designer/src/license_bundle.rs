@@ -17,7 +17,11 @@
 //! local row is inserted with its provenance preserved; a settled
 //! verdict (auto/resolved) carried in for a recipe the importing node
 //! still has open as `needs_review` adopts the remote decision in
-//! place. A local human-settled row is never overwritten -- see
+//! place, but only when the caller passes `trust`: nothing
+//! authenticates a bundle, so whoever can write the exchange folder
+//! could otherwise settle a local review. Without it those rows are
+//! counted in [`LicenseImportOutcome::untrusted`] and left alone. A
+//! local human-settled row is never overwritten -- see
 //! [`Journal::import_license_scan`].
 
 use std::path::{Path, PathBuf};
@@ -176,6 +180,9 @@ pub struct LicenseImportOutcome {
     pub inserted: Vec<String>,
     pub superseded: Vec<String>,
     pub skipped: Vec<String>,
+    /// Settled remote verdicts over a local `needs_review` row, left
+    /// alone because the import was not trusted.
+    pub untrusted: Vec<String>,
 }
 
 fn label_for(e: &LicenseScanEntry) -> String {
@@ -190,9 +197,11 @@ fn label_for(e: &LicenseScanEntry) -> String {
 /// Parse a TOML bundle and ingest its verdicts into `journal`.
 /// Validates `[meta]` before touching the journal row-by-row.
 /// Idempotent: a second import of the same bundle skips every row.
+/// `trust` lets a settled verdict replace a local `needs_review` row.
 pub fn import_license_scans(
     journal: &Journal,
     text: &str,
+    trust: bool,
 ) -> Result<LicenseImportOutcome, Error> {
     let bundle: LicenseScanBundle = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
         field: "license-scan-bundle",
@@ -228,6 +237,16 @@ pub fn import_license_scans(
     let tx = journal.write_tx()?;
     let mut outcome = LicenseImportOutcome::default();
     for (entry, status) in rows {
+        let label = label_for(entry);
+        if !trust
+            && status != LicenseScanStatus::NeedsReview
+            && journal
+                .license_scan_for(&entry.recipe_name, &entry.source_sha256s)?
+                .is_some_and(|local| local.status == LicenseScanStatus::NeedsReview)
+        {
+            outcome.untrusted.push(label);
+            continue;
+        }
         let applied = journal.import_license_scan(&ImportLicenseScan {
             recipe_name: entry.recipe_name.clone(),
             source_sha256s: entry.source_sha256s.clone(),
@@ -243,7 +262,6 @@ pub fn import_license_scans(
             resolved_at: entry.resolved_at.clone(),
             license_hint: entry.license_hint.clone(),
         })?;
-        let label = label_for(entry);
         match applied {
             LicenseImportApplied::Inserted => outcome.inserted.push(label),
             LicenseImportApplied::Superseded => outcome.superseded.push(label),
@@ -265,6 +283,7 @@ pub fn import_license_scans(
 pub fn import_license_dir(
     journal: &Journal,
     dir: &Path,
+    trust: bool,
 ) -> Result<LicenseImportOutcome, Error> {
     let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(rd) => rd
@@ -291,7 +310,7 @@ pub fn import_license_dir(
                 }
             }
         }
-        let out = import_license_scans(journal, &text).map_err(|e| match e {
+        let out = import_license_scans(journal, &text, trust).map_err(|e| match e {
             Error::ConfigInvalid { field, reason } => Error::ConfigInvalid {
                 field,
                 reason: format!("{}: {reason}", f.display()),
@@ -301,6 +320,7 @@ pub fn import_license_dir(
         acc.inserted.extend(out.inserted);
         acc.superseded.extend(out.superseded);
         acc.skipped.extend(out.skipped);
+        acc.untrusted.extend(out.untrusted);
     }
     Ok(acc)
 }
@@ -446,7 +466,7 @@ mod tests {
         let text = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
 
         let dst = Journal::open_in_memory().unwrap();
-        let out = import_license_scans(&dst, &text).unwrap();
+        let out = import_license_scans(&dst, &text, false).unwrap();
         assert_eq!(out.inserted.len(), 2);
         assert!(out.superseded.is_empty());
         assert!(out.skipped.is_empty());
@@ -479,7 +499,7 @@ mod tests {
             1
         );
 
-        let out = import_license_scans(&dst, &text).unwrap();
+        let out = import_license_scans(&dst, &text, true).unwrap();
         assert_eq!(out.superseded, vec!["m4 (deadbeef)".to_string()]);
 
         let m4 = dst.license_scan_for("m4", "deadbeef").unwrap().unwrap();
@@ -492,6 +512,57 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn an_untrusted_import_leaves_a_local_needs_review_row_and_counts_it() {
+        let src = Journal::open_in_memory().unwrap();
+        src.insert_license_scan(&scan_row("m4", "deadbeef", LicenseScanStatus::Auto))
+            .unwrap();
+        let id = src
+            .insert_license_scan(&scan_row("bash", "cc", LicenseScanStatus::NeedsReview))
+            .unwrap();
+        src.resolve_license_scan(&id, "GPL-3.0-or-later", "remote-curator", None)
+            .unwrap();
+        src.insert_license_scan(&scan_row("zlib", "aa", LicenseScanStatus::Auto))
+            .unwrap();
+        let text = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
+
+        let dst = Journal::open_in_memory().unwrap();
+        for (name, shas) in [("m4", "deadbeef"), ("bash", "cc")] {
+            dst.insert_license_scan(&scan_row(name, shas, LicenseScanStatus::NeedsReview))
+                .unwrap();
+        }
+        let out = import_license_scans(&dst, &text, false).unwrap();
+        assert_eq!(out.untrusted, vec!["bash (cc)".to_string(), "m4 (deadbeef)".to_string()]);
+        assert_eq!(out.inserted, vec!["zlib (aa)".to_string()]);
+        assert!(out.superseded.is_empty() && out.skipped.is_empty());
+        for (name, shas) in [("m4", "deadbeef"), ("bash", "cc")] {
+            let row = dst.license_scan_for(name, shas).unwrap().unwrap();
+            assert_eq!(row.status, LicenseScanStatus::NeedsReview, "{name}");
+            assert_eq!(row.aggregate, "NOASSERTION", "{name}");
+        }
+    }
+
+    #[test]
+    fn import_dir_passes_trust_through() {
+        let src = Journal::open_in_memory().unwrap();
+        src.insert_license_scan(&scan_row("m4", "deadbeef", LicenseScanStatus::Auto))
+            .unwrap();
+        let bundle = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("license-scans.toml"), &bundle).unwrap();
+
+        let dst = Journal::open_in_memory().unwrap();
+        dst.insert_license_scan(&scan_row("m4", "deadbeef", LicenseScanStatus::NeedsReview))
+            .unwrap();
+        let out = import_license_dir(&dst, dir.path(), false).unwrap();
+        assert_eq!(out.untrusted, vec!["m4 (deadbeef)".to_string()]);
+        let out = import_license_dir(&dst, dir.path(), true).unwrap();
+        assert_eq!(out.superseded, vec!["m4 (deadbeef)".to_string()]);
+        assert!(out.untrusted.is_empty());
+        let m4 = dst.license_scan_for("m4", "deadbeef").unwrap().unwrap();
+        assert_eq!(m4.status, LicenseScanStatus::Auto);
     }
 
     #[test]
@@ -510,7 +581,7 @@ mod tests {
         dst.insert_license_scan(&scan_row("bash", "cc", LicenseScanStatus::Auto))
             .unwrap();
 
-        let out = import_license_scans(&dst, &text).unwrap();
+        let out = import_license_scans(&dst, &text, false).unwrap();
         assert_eq!(out.skipped, vec!["bash (cc)".to_string()]);
         let bash = dst.license_scan_for("bash", "cc").unwrap().unwrap();
         assert_eq!(bash.status, LicenseScanStatus::Auto);
@@ -525,9 +596,9 @@ mod tests {
         let text = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
 
         let dst = Journal::open_in_memory().unwrap();
-        let first = import_license_scans(&dst, &text).unwrap();
+        let first = import_license_scans(&dst, &text, false).unwrap();
         assert_eq!(first.inserted.len(), 1);
-        let second = import_license_scans(&dst, &text).unwrap();
+        let second = import_license_scans(&dst, &text, false).unwrap();
         assert!(second.inserted.is_empty());
         assert_eq!(second.skipped, vec!["zlib (aa)".to_string()]);
         // Still exactly one row.
@@ -539,7 +610,7 @@ mod tests {
         let dst = Journal::open_in_memory().unwrap();
         let text = "[meta]\nformat = \"designer-rule-bundle\"\nversion = 1\n\
                     exported_at = \"t\"\n";
-        let err = import_license_scans(&dst, text).unwrap_err();
+        let err = import_license_scans(&dst, text, false).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { .. }), "{err}");
     }
 
@@ -550,7 +621,7 @@ mod tests {
             "[meta]\nformat = \"{FORMAT_TAG}\"\nversion = {}\nexported_at = \"t\"\n",
             FORMAT_VERSION + 1
         );
-        let err = import_license_scans(&dst, &text).unwrap_err();
+        let err = import_license_scans(&dst, &text, false).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { .. }), "{err}");
     }
 
@@ -571,7 +642,7 @@ mod tests {
         .unwrap();
 
         let dst = Journal::open_in_memory().unwrap();
-        let out = import_license_dir(&dst, dir.path()).unwrap();
+        let out = import_license_dir(&dst, dir.path(), false).unwrap();
         assert_eq!(out.inserted, vec!["zlib (aa)".to_string()]);
         assert_eq!(dst.list_license_scans(None).unwrap().len(), 1);
     }
@@ -583,7 +654,7 @@ mod tests {
             .unwrap();
         let text = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
         let dst = Journal::open_in_memory().unwrap();
-        let out = import_license_scans(&dst, &text).unwrap();
+        let out = import_license_scans(&dst, &text, false).unwrap();
         assert_eq!(out.inserted, vec!["zlib (abcdefg\u{e9})".to_string()]);
     }
 
@@ -602,7 +673,7 @@ mod tests {
                  WHEN NEW.recipe_name = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END",
             )
             .unwrap();
-        assert!(import_license_scans(&dst, &text).is_err());
+        assert!(import_license_scans(&dst, &text, false).is_err());
         assert!(dst.list_license_scans(None).unwrap().is_empty());
     }
 
@@ -617,7 +688,7 @@ mod tests {
         let at = text.rfind("status = \"auto\"").unwrap();
         text.replace_range(at..at + "status = \"auto\"".len(), "status = \"bogus\"");
         let dst = Journal::open_in_memory().unwrap();
-        let err = import_license_scans(&dst, &text).unwrap_err();
+        let err = import_license_scans(&dst, &text, false).unwrap_err();
         assert!(err.to_string().contains("c: "), "{err}");
         assert!(dst.list_license_scans(None).unwrap().is_empty());
     }
@@ -632,7 +703,7 @@ mod tests {
         .unwrap();
         let text = export_license_scans(&src, LicenseExportOptions::default()).unwrap();
         let dst = Journal::open_in_memory().unwrap();
-        import_license_scans(&dst, &text).unwrap();
+        import_license_scans(&dst, &text, false).unwrap();
         let row = dst.license_scan_for("zlib", "aa").unwrap().unwrap();
         assert_eq!(row.license_hint.as_deref(), Some("MIT OR Apache-2.0"));
     }
@@ -640,7 +711,7 @@ mod tests {
     #[test]
     fn import_rejects_garbage_toml_as_a_parse_error() {
         let dst = Journal::open_in_memory().unwrap();
-        let err = import_license_scans(&dst, "not = [toml").unwrap_err();
+        let err = import_license_scans(&dst, "not = [toml", false).unwrap_err();
         match err {
             Error::ConfigInvalid { field, reason } => {
                 assert_eq!(field, "license-scan-bundle");
@@ -659,7 +730,7 @@ mod tests {
             .unwrap()
             .replace("status = \"auto\"", "status = \"bogus\"");
         let dst = Journal::open_in_memory().unwrap();
-        match import_license_scans(&dst, &text).unwrap_err() {
+        match import_license_scans(&dst, &text, false).unwrap_err() {
             Error::ConfigInvalid { field, reason } => {
                 assert_eq!(field, "license-scan-bundle [[license_scans]].status");
                 assert!(reason.starts_with("zlib: "), "{reason}");
@@ -679,7 +750,7 @@ mod tests {
         std::fs::write(dir.path().join("b.toml"), "not = [toml").unwrap();
 
         let dst = Journal::open_in_memory().unwrap();
-        let err = import_license_dir(&dst, dir.path()).unwrap_err().to_string();
+        let err = import_license_dir(&dst, dir.path(), false).unwrap_err().to_string();
         assert!(err.contains(&dir.path().join("b.toml").display().to_string()), "{err}");
     }
 
@@ -689,7 +760,7 @@ mod tests {
         let file = dir.path().join("license-scans.toml");
         std::fs::write(&file, "").unwrap();
         let dst = Journal::open_in_memory().unwrap();
-        assert!(matches!(import_license_dir(&dst, &file), Err(Error::Io(_))));
+        assert!(matches!(import_license_dir(&dst, &file, false), Err(Error::Io(_))));
     }
 
     proptest::proptest! {
@@ -698,7 +769,7 @@ mod tests {
         #[test]
         fn import_never_panics_on_arbitrary_text(text in ".{0,400}") {
             let dst = Journal::open_in_memory().unwrap();
-            let _ = import_license_scans(&dst, &text);
+            let _ = import_license_scans(&dst, &text, false);
         }
 
         #[test]
@@ -726,7 +797,7 @@ mod tests {
             let opts = LicenseExportOptions { include_needs_review: true };
             let text = export_license_scans(&src, opts).unwrap();
             let dst = Journal::open_in_memory().unwrap();
-            let out = import_license_scans(&dst, &text).unwrap();
+            let out = import_license_scans(&dst, &text, false).unwrap();
             proptest::prop_assert_eq!(out.inserted.len(), rows.len());
             let again = build_license_bundle(&dst, opts).unwrap().license_scans;
             let first = build_license_bundle(&src, opts).unwrap().license_scans;
@@ -746,7 +817,7 @@ mod tests {
     #[test]
     fn import_dir_missing_directory_is_empty_not_error() {
         let dst = Journal::open_in_memory().unwrap();
-        let out = import_license_dir(&dst, Path::new("/no/such/dir")).unwrap();
+        let out = import_license_dir(&dst, Path::new("/no/such/dir"), false).unwrap();
         assert_eq!(out, LicenseImportOutcome::default());
     }
 }
