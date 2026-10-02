@@ -173,6 +173,24 @@ pub struct RunRecord {
 pub trait StateStore: Send + Sync {
     fn create_run(&self, run: &Run) -> Result<(), Error>;
     fn create_job(&self, job: &Job) -> Result<(), Error>;
+    /// Persist a dispatched run, its closure store and its jobs together.
+    /// The SQLite store does it in one transaction, so a failure leaves no
+    /// run without its jobs; the default calls the single-row methods.
+    fn create_run_with_jobs(
+        &self,
+        run: &Run,
+        jobs: &[Job],
+        closure_store: Option<&str>,
+    ) -> Result<(), Error> {
+        self.create_run(run)?;
+        if let Some(store) = closure_store {
+            self.set_run_closure_store(&run.id, store)?;
+        }
+        for job in jobs {
+            self.create_job(job)?;
+        }
+        Ok(())
+    }
     /// Transition a job to a new state. Refuses transitions out of
     /// terminal states (Succeeded, Failed, Cancelled, Skipped) and
     /// returns `Ok(false)`; a successful transition returns

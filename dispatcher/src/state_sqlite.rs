@@ -802,33 +802,81 @@ fn transition_job(
     }
 }
 
+fn insert_run(conn: &Connection, run: &Run) -> Result<(), Error> {
+    let trigger_payload = serde_json::to_string(&run.trigger)?;
+    conn.execute(
+        "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
+            stage_repo, started_at, finished_at, recipes_total, recipes_ok, recipes_fail,
+            recipes_skip, recipe_path, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            run.id.as_str(),
+            trigger_kind_str(&run.trigger),
+            trigger_payload,
+            build_mode_str(run.mode),
+            run.registry.as_str(),
+            run.registry_sha,
+            run.stage_repo.as_str(),
+            run.started_at,
+            run.finished_at,
+            run.summary.recipes_total,
+            run.summary.recipes_ok,
+            run.summary.recipes_fail,
+            run.summary.recipes_skip,
+            run.recipe_path,
+            run.kind.as_str(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_job(conn: &Connection, job: &Job) -> Result<(), Error> {
+    let artifacts_json = serde_json::to_string(&job.artifacts)?;
+    conn.execute(
+        "INSERT INTO jobs (id, run_id, recipe, state, started_at, finished_at,
+            duration_s, artifacts, version, release, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            job.id.as_str(),
+            job.run_id.as_str(),
+            job.recipe.as_str(),
+            job_state_str(job.state),
+            job.started_at,
+            job.finished_at,
+            job.duration_s.map(|v| v as i64),
+            artifacts_json,
+            job.version,
+            job.release as i64,
+            job.kind.as_str(),
+        ],
+    )?;
+    Ok(())
+}
+
 impl StateStore for SqliteStateStore {
     fn create_run(&self, run: &Run) -> Result<(), Error> {
-        let conn = self.lock_conn()?;
-        let trigger_payload = serde_json::to_string(&run.trigger)?;
-        conn.execute(
-            "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
-                stage_repo, started_at, finished_at, recipes_total, recipes_ok, recipes_fail,
-                recipes_skip, recipe_path, kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![
-                run.id.as_str(),
-                trigger_kind_str(&run.trigger),
-                trigger_payload,
-                build_mode_str(run.mode),
-                run.registry.as_str(),
-                run.registry_sha,
-                run.stage_repo.as_str(),
-                run.started_at,
-                run.finished_at,
-                run.summary.recipes_total,
-                run.summary.recipes_ok,
-                run.summary.recipes_fail,
-                run.summary.recipes_skip,
-                run.recipe_path,
-                run.kind.as_str(),
-            ],
-        )?;
+        insert_run(&*self.lock_conn()?, run)
+    }
+
+    fn create_run_with_jobs(
+        &self,
+        run: &Run,
+        jobs: &[Job],
+        closure_store: Option<&str>,
+    ) -> Result<(), Error> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        insert_run(&tx, run)?;
+        if let Some(store) = closure_store {
+            tx.execute(
+                "UPDATE runs SET closure_store = ?1 WHERE id = ?2",
+                params![store, run.id.as_str()],
+            )?;
+        }
+        for job in jobs {
+            insert_job(&tx, job)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -898,27 +946,7 @@ impl StateStore for SqliteStateStore {
     }
 
     fn create_job(&self, job: &Job) -> Result<(), Error> {
-        let conn = self.lock_conn()?;
-        let artifacts_json = serde_json::to_string(&job.artifacts)?;
-        conn.execute(
-            "INSERT INTO jobs (id, run_id, recipe, state, started_at, finished_at,
-                duration_s, artifacts, version, release, kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                job.id.as_str(),
-                job.run_id.as_str(),
-                job.recipe.as_str(),
-                job_state_str(job.state),
-                job.started_at,
-                job.finished_at,
-                job.duration_s.map(|v| v as i64),
-                artifacts_json,
-                job.version,
-                job.release as i64,
-                job.kind.as_str(),
-            ],
-        )?;
-        Ok(())
+        insert_job(&*self.lock_conn()?, job)
     }
 
     fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error> {

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use autobuilder_api::{BuildMode, Trigger};
 use autobuilder_api::{
     Job, JobEvent, JobId, JobKind, JobState, RecipeName, RegistryName, Run, RunId, RunSummary,
-    StageRepoName,
+    SourceAttestationInput, StageRepoName,
 };
 use autobuilder_deps::load as load_registry;
 
@@ -164,6 +164,24 @@ impl LocalScheduler {
         }
         Ok(counted)
     }
+
+    /// Seed the content-addressed attestation store from the job's pin-time
+    /// facts first (idempotent by sha256, so a failed dispatch leaves nothing
+    /// a retry would duplicate), then persist the run and its job together.
+    fn persist(
+        &self,
+        run: &Run,
+        job: &Job,
+        closure_store: Option<&str>,
+        attestations: &[SourceAttestationInput],
+    ) -> Result<RunId, Error> {
+        for att in attestations {
+            self.state.upsert_source_attestation(att)?;
+        }
+        self.state
+            .create_run_with_jobs(run, std::slice::from_ref(job), closure_store)?;
+        Ok(run.id.clone())
+    }
 }
 
 impl LocalScheduler {
@@ -176,6 +194,7 @@ impl LocalScheduler {
         stage_repo: Option<StageRepoName>,
         mode: BuildMode,
         trigger: Trigger,
+        attestations: &[SourceAttestationInput],
     ) -> Result<RunId, Error> {
         let cfg = self.lookup_registry(&registry)?;
         let parsed = load_registry(&cfg.local_path)?;
@@ -210,8 +229,6 @@ impl LocalScheduler {
             },
             recipe_path: None,
         };
-        self.state.create_run(&run)?;
-
         let nvr = parsed.recipes.get(&recipe_deps);
         let job = Job {
             id: mint_job_id(),
@@ -229,9 +246,7 @@ impl LocalScheduler {
             release: nvr.map(|r| r.release).unwrap_or(0),
             check: None,
         };
-        self.state.create_job(&job)?;
-
-        Ok(run_id)
+        self.persist(&run, &job, None, attestations)
     }
 
     /// Mint a single-job run for the recipe dir at `recipe_path`; `_scratch`
@@ -243,6 +258,7 @@ impl LocalScheduler {
         closure_store: Option<std::path::PathBuf>,
         mode: BuildMode,
         trigger: Trigger,
+        attestations: &[SourceAttestationInput],
     ) -> Result<RunId, Error> {
         if !recipe_path.is_absolute() {
             return Err(Error::ConfigInvalid {
@@ -295,11 +311,6 @@ impl LocalScheduler {
             },
             recipe_path: Some(recipe_path.display().to_string()),
         };
-        self.state.create_run(&run)?;
-        if let Some(store) = &closure_store {
-            self.state
-                .set_run_closure_store(&run_id, &store.display().to_string())?;
-        }
 
         let job = Job {
             id: mint_job_id(),
@@ -317,9 +328,8 @@ impl LocalScheduler {
             release: recipe.release,
             check: None,
         };
-        self.state.create_job(&job)?;
-
-        Ok(run_id)
+        let closure_store = closure_store.map(|p| p.display().to_string());
+        self.persist(&run, &job, closure_store.as_deref(), attestations)
     }
 }
 
@@ -335,6 +345,7 @@ impl LocalScheduler {
         composition: String,
         mode: BuildMode,
         trigger: Trigger,
+        attestations: &[SourceAttestationInput],
     ) -> Result<RunId, Error> {
         let root = self
             .compositions_root
@@ -388,7 +399,6 @@ impl LocalScheduler {
             },
             recipe_path: None,
         };
-        self.state.create_run(&run)?;
 
         let job = Job {
             id: mint_job_id(),
@@ -412,9 +422,7 @@ impl LocalScheduler {
             release: 0,
             check: None,
         };
-        self.state.create_job(&job)?;
-
-        Ok(run_id)
+        self.persist(&run, &job, None, attestations)
     }
 }
 
@@ -432,30 +440,21 @@ impl Scheduler for LocalScheduler {
             trigger,
             attestations,
         } = req;
-        let run_id = match kind {
+        match kind {
             DispatchKind::Registry {
                 registry,
                 recipe,
                 stage_repo,
-            } => self.dispatch_single_recipe(registry, recipe, stage_repo, mode, trigger),
+            } => self.dispatch_single_recipe(registry, recipe, stage_repo, mode, trigger, &attestations),
             DispatchKind::Scratch {
                 recipe_path,
                 stage_repo,
                 closure_store,
-            } => self.dispatch_scratch(recipe_path, stage_repo, closure_store, mode, trigger),
+            } => self.dispatch_scratch(recipe_path, stage_repo, closure_store, mode, trigger, &attestations),
             DispatchKind::Composition { composition } => {
-                self.dispatch_composition(composition, mode, trigger)
+                self.dispatch_composition(composition, mode, trigger, &attestations)
             }
-        }?;
-        // Seed the content-addressed attestation store from the job's
-        // pin-time facts (keyed by source sha256). Any later build of the
-        // same source -- including a production round-driver build with no
-        // journal -- reads them back and stamps the signed provenance
-        // record. Idempotent by sha256, so a re-verify overwrites.
-        for att in &attestations {
-            self.state.upsert_source_attestation(att)?;
         }
-        Ok(run_id)
     }
 
     /// Cancel a run: Pending jobs are cancelled and counted here; a Running
@@ -601,7 +600,7 @@ mod tests {
     fn dispatching_an_unknown_composition_is_refused_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         let (sched, _) = compose_scheduler(tmp.path());
-        let err = sched.dispatch_composition("nope".into(), BuildMode::Release, trigger()).unwrap_err();
+        let err = sched.dispatch_composition("nope".into(), BuildMode::Release, trigger(), &[]).unwrap_err();
         assert!(matches!(err, Error::CompositionUnknown(ref n) if n == "nope"), "{err:?}");
     }
 
@@ -614,7 +613,7 @@ mod tests {
         write_descriptor(tmp.path(), "broken", "[composition\n");
         let (sched, _) = compose_scheduler(tmp.path());
 
-        let err = sched.dispatch_composition("broken".into(), BuildMode::Release, trigger()).unwrap_err();
+        let err = sched.dispatch_composition("broken".into(), BuildMode::Release, trigger(), &[]).unwrap_err();
         match err {
             Error::CompositionInvalid { ref name, ref message } => {
                 assert_eq!(name, "broken");
@@ -630,7 +629,7 @@ mod tests {
         write_descriptor(tmp.path(), "live", "[composition]\nname = \"live\"\ntype = \"fhs\"\n");
         let (sched, _) = compose_scheduler(tmp.path());
 
-        let err = sched.dispatch_composition("live".into(), BuildMode::Release, trigger()).unwrap_err();
+        let err = sched.dispatch_composition("live".into(), BuildMode::Release, trigger(), &[]).unwrap_err();
         assert!(format!("{err}").contains("no artifact to publish"), "{err}");
     }
 
@@ -640,7 +639,7 @@ mod tests {
     #[test]
     fn a_scheduler_without_a_compositions_root_refuses_every_composition() {
         let err = scheduler()
-            .dispatch_composition("container-base".into(), BuildMode::Release, trigger())
+            .dispatch_composition("container-base".into(), BuildMode::Release, trigger(), &[])
             .unwrap_err();
         assert!(matches!(err, Error::CompositionUnknown(_)), "{err:?}");
     }
@@ -660,6 +659,7 @@ mod tests {
                 None,
                 BuildMode::Release,
                 trigger(),
+                &[],
             )
             .unwrap_err();
         assert!(
@@ -677,6 +677,7 @@ mod tests {
                 Some(PathBuf::from("relative/store")),
                 BuildMode::Release,
                 trigger(),
+                &[],
             )
             .unwrap_err();
         assert!(
@@ -694,6 +695,7 @@ mod tests {
                 None,
                 BuildMode::Release,
                 trigger(),
+                &[],
             )
             .unwrap_err();
         assert!(
@@ -727,6 +729,7 @@ mod tests {
                     closure_store.clone(),
                     BuildMode::Release,
                     trigger(),
+                    &[],
                 )
                 .unwrap();
             let run = store.get_run(&run_id).unwrap().unwrap();
@@ -754,6 +757,40 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_attestation_upsert_persists_no_run_or_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("hello");
+        scratch_recipe(&recipe, SCRATCH_RECIPE);
+        let state_dir = tmp.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let store = Arc::new(crate::SqliteStateStore::open(&state_dir).unwrap());
+        rusqlite::Connection::open(state_dir.join("orchestrator.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE source_attestations;")
+            .unwrap();
+        let sched = LocalScheduler::new(vec![], vec![], store.clone());
+
+        let err = sched.dispatch_run(DispatchRequest {
+            kind: DispatchKind::Scratch {
+                recipe_path: recipe,
+                stage_repo: StageRepoName::from("scratch"),
+                closure_store: None,
+            },
+            mode: BuildMode::Release,
+            trigger: trigger(),
+            attestations: vec![SourceAttestationInput {
+                sha256: "a".repeat(64),
+                verified_by: "gpg".into(),
+                key_fpr: "F".repeat(40),
+                sig_created: None,
+            }],
+        });
+        assert!(err.is_err());
+        assert!(store.list_all_runs().unwrap().is_empty());
+        assert!(store.list_jobs(&JobFilter::default()).unwrap().is_empty());
+    }
+
+    #[test]
     fn dispatch_scratch_rejects_a_malformed_recipe() {
         let tmp = tempfile::tempdir().unwrap();
         scratch_recipe(tmp.path(), "[recipe\n");
@@ -764,6 +801,7 @@ mod tests {
                 None,
                 BuildMode::Release,
                 trigger(),
+                &[],
             )
             .unwrap_err();
         assert!(

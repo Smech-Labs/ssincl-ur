@@ -369,6 +369,36 @@ fn update_job_state_terminal_without_running_leaves_duration_null() {
 }
 
 #[test]
+fn create_run_with_jobs_persists_run_closure_store_and_jobs() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    let jobs = [
+        sample_job("J1", "R1", "a", JobState::Pending),
+        sample_job("J2", "R1", "b", JobState::Pending),
+    ];
+    store
+        .create_run_with_jobs(&run, &jobs, Some("/data/closures/x"))
+        .unwrap();
+    assert_eq!(store.get_run(&run.id).unwrap().unwrap(), run);
+    assert_eq!(store.run_closure_store(&run.id).unwrap().as_deref(), Some("/data/closures/x"));
+    assert_eq!(store.list_jobs(&JobFilter::default()).unwrap(), jobs);
+}
+
+#[test]
+fn create_run_with_jobs_rolls_back_the_run_when_a_job_insert_fails() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    let dup = sample_job("J1", "R1", "a", JobState::Pending);
+    store
+        .create_run_with_jobs(&run, &[dup.clone(), dup], Some("/data/closures/x"))
+        .expect_err("duplicate job id");
+    assert!(store.get_run(&run.id).unwrap().is_none());
+    assert!(store.list_jobs(&JobFilter::default()).unwrap().is_empty());
+
+    store.create_run_with_jobs(&run, &[], None).expect("the id is free again");
+}
+
+#[test]
 fn update_job_state_unknown_job_errors() {
     let store = open_in_mem();
     let err = store
