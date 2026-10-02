@@ -54,7 +54,7 @@ fn free_needs_restart_uses_real_proc() {
     let pkg_root = tempdir().unwrap();
     let mut state = State::open(pkg_root.path()).unwrap();
     let txn = state.begin_transaction().unwrap();
-    assert!(pkg_gc::needs_restart(&txn).is_empty());
+    assert!(pkg_gc::needs_restart(&txn).unwrap().is_empty());
 }
 
 #[test]

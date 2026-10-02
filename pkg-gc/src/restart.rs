@@ -14,12 +14,30 @@ pub struct NeedsRestart {
     pub stale_mappings: Vec<PathBuf>,
 }
 
-pub fn needs_restart(transaction: &Transaction<'_>) -> Vec<NeedsRestart> {
+/// The live-process scan could not be performed, so which processes still
+/// run replaced files is unknown -- never "none".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartScanUnavailable {
+    pub what: String,
+}
+
+impl std::fmt::Display for RestartScanUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "restart scan unavailable: {}", self.what)
+    }
+}
+
+impl std::error::Error for RestartScanUnavailable {}
+
+pub fn needs_restart(transaction: &Transaction<'_>) -> Result<Vec<NeedsRestart>, RestartScanUnavailable> {
     Scanner::default().needs_restart(transaction)
 }
 
 impl Scanner {
-    pub fn needs_restart(&self, transaction: &Transaction<'_>) -> Vec<NeedsRestart> {
+    pub fn needs_restart(
+        &self,
+        transaction: &Transaction<'_>,
+    ) -> Result<Vec<NeedsRestart>, RestartScanUnavailable> {
         let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
         for (_, m) in transaction.staged_adds() {
             collect_regular_paths(m, &mut paths);
@@ -39,27 +57,13 @@ impl Scanner {
     pub fn needs_restart_for_paths(
         &self,
         updated_paths: &BTreeSet<PathBuf>,
-    ) -> Vec<NeedsRestart> {
+    ) -> Result<Vec<NeedsRestart>, RestartScanUnavailable> {
         if updated_paths.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let entries = match proc_maps::scan(&self.proc_dir) {
-            Ok(e) => e,
-            Err(e) => {
-                // Fail closed: a scan we could not perform must not read
-                // as "nothing needs restart". Surface a sentinel entry
-                // (pid -1) so the caller learns the live-process check was
-                // inconclusive rather than silently clean.
-                return vec![NeedsRestart {
-                    pid: -1,
-                    command: format!(
-                        "<restart scan unavailable: scanning {}: {e}>",
-                        self.proc_dir.display()
-                    ),
-                    stale_mappings: updated_paths.iter().cloned().collect(),
-                }];
-            }
-        };
+        let entries = proc_maps::scan(&self.proc_dir).map_err(|e| RestartScanUnavailable {
+            what: format!("scanning {}: {e}", self.proc_dir.display()),
+        })?;
         let mut out = Vec::new();
         for entry in entries {
             let stale: Vec<PathBuf> = entry
@@ -76,7 +80,7 @@ impl Scanner {
                 });
             }
         }
-        out
+        Ok(out)
     }
 }
 

@@ -7,7 +7,7 @@ pub mod proc_modules;
 mod restart;
 
 pub use check::{RemoveBlocker, check_removable};
-pub use restart::{NeedsRestart, needs_restart};
+pub use restart::{NeedsRestart, RestartScanUnavailable, needs_restart};
 
 use std::path::{Path, PathBuf};
 

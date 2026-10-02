@@ -22,7 +22,7 @@ fn flags_pid_mapping_an_updated_path() {
     let scanner = Scanner::new("/", proc_dir.path());
     let updated: BTreeSet<PathBuf> =
         [PathBuf::from("/usr/lib64/libcrypto.so.3")].into_iter().collect();
-    let restart = scanner.needs_restart_for_paths(&updated);
+    let restart = scanner.needs_restart_for_paths(&updated).unwrap();
     assert_eq!(restart.len(), 1);
     assert_eq!(restart[0].pid, 333);
     assert_eq!(restart[0].command, "sshd");
@@ -37,23 +37,41 @@ fn no_processes_means_empty_restart_list() {
     let proc_dir = tempdir().unwrap();
     let scanner = Scanner::new("/", proc_dir.path());
     let updated: BTreeSet<PathBuf> = [PathBuf::from("/usr/lib/x")].into_iter().collect();
-    assert!(scanner.needs_restart_for_paths(&updated).is_empty());
+    assert!(scanner.needs_restart_for_paths(&updated).unwrap().is_empty());
 }
 
 #[test]
 fn fails_closed_when_proc_scan_errors() {
     // proc_dir is a regular file -> read_dir errors with a non-NotFound
-    // kind. The advisory restart scan must not silently report "nothing
-    // needs restart"; it surfaces a pid -1 sentinel instead.
+    // kind. The restart scan must not report "nothing needs restart": it
+    // returns a typed error, never a fake process.
     let proc_file = tempdir().unwrap();
     let proc_path = proc_file.path().join("not-a-dir");
     std::fs::write(&proc_path, b"x").unwrap();
     let scanner = Scanner::new("/", &proc_path);
     let updated: BTreeSet<PathBuf> = [PathBuf::from("/usr/lib/x")].into_iter().collect();
-    let restart = scanner.needs_restart_for_paths(&updated);
-    assert_eq!(restart.len(), 1, "scan error must not yield an empty list");
-    assert_eq!(restart[0].pid, -1, "sentinel pid signals an unverifiable scan");
-    assert!(restart[0].command.contains("scan unavailable"));
+    let err = scanner.needs_restart_for_paths(&updated).unwrap_err();
+    assert!(err.to_string().contains("restart scan unavailable"), "{err}");
+}
+
+/// Only a process that exited may be skipped: one whose maps cannot be read
+/// for any other reason fails the scan (EISDIR here, regardless of uid).
+#[test]
+fn an_unreadable_process_fails_the_scan_instead_of_vanishing() {
+    let proc_dir = tempdir().unwrap();
+    write_proc_pid(proc_dir.path(), 7, "ok", &["/usr/lib/x"]);
+    std::fs::create_dir_all(proc_dir.path().join("42/maps")).unwrap();
+    let scanner = Scanner::new("/", proc_dir.path());
+    let updated: BTreeSet<PathBuf> = [PathBuf::from("/usr/lib/x")].into_iter().collect();
+    let err = scanner.needs_restart_for_paths(&updated).unwrap_err();
+    assert!(err.what.contains("pid 42"), "{err}");
+
+    // A pid directory that is simply gone is the exited case: skipped.
+    let gone = tempdir().unwrap();
+    write_proc_pid(gone.path(), 7, "ok", &["/usr/lib/x"]);
+    std::fs::create_dir_all(gone.path().join("43")).unwrap();
+    let ok = Scanner::new("/", gone.path()).needs_restart_for_paths(&updated).unwrap();
+    assert_eq!(ok.len(), 1);
 }
 
 #[test]
@@ -62,7 +80,7 @@ fn empty_updated_set_yields_empty_result() {
     write_proc_pid(proc_dir.path(), 1, "init", &["/sbin/init"]);
     let scanner = Scanner::new("/", proc_dir.path());
     let updated: BTreeSet<PathBuf> = BTreeSet::new();
-    assert!(scanner.needs_restart_for_paths(&updated).is_empty());
+    assert!(scanner.needs_restart_for_paths(&updated).unwrap().is_empty());
 }
 
 #[test]
@@ -86,7 +104,7 @@ fn flags_pid_holding_deleted_inode_of_updated_path() {
     let scanner = Scanner::new("/", proc_dir.path());
     let updated: BTreeSet<PathBuf> =
         [PathBuf::from("/usr/lib64/libcrypto.so.3")].into_iter().collect();
-    let restart = scanner.needs_restart_for_paths(&updated);
+    let restart = scanner.needs_restart_for_paths(&updated).unwrap();
     assert_eq!(restart.len(), 1, "expected one needs-restart entry, got {restart:?}");
     assert_eq!(restart[0].pid, 222);
     assert_eq!(
@@ -122,7 +140,7 @@ fn transaction_add_drives_restart_detection() {
     .unwrap();
 
     let scanner = Scanner::new("/", proc_dir.path());
-    let restart = scanner.needs_restart(&txn);
+    let restart = scanner.needs_restart(&txn).unwrap();
     assert_eq!(restart.len(), 1);
     assert_eq!(restart[0].pid, 555);
     assert_eq!(
@@ -158,7 +176,7 @@ fn transaction_remove_drives_restart_detection() {
     txn.remove(&id).unwrap();
 
     let scanner = Scanner::new("/", proc_dir.path());
-    let restart = scanner.needs_restart(&txn);
+    let restart = scanner.needs_restart(&txn).unwrap();
     assert_eq!(restart.len(), 1);
     assert_eq!(restart[0].pid, 200);
 }
@@ -172,7 +190,7 @@ fn empty_transaction_means_no_restart() {
 
     let txn = state.begin_transaction().unwrap();
     let scanner = Scanner::new("/", proc_dir.path());
-    assert!(scanner.needs_restart(&txn).is_empty());
+    assert!(scanner.needs_restart(&txn).unwrap().is_empty());
 }
 
 #[test]
@@ -184,7 +202,7 @@ fn a_non_utf8_mapping_does_not_hide_a_stale_process() {
 
     let scanner = Scanner::new("/", proc_dir.path());
     let updated: BTreeSet<PathBuf> = [PathBuf::from("/usr/lib/libssl.so.3")].into_iter().collect();
-    let restart = scanner.needs_restart_for_paths(&updated);
+    let restart = scanner.needs_restart_for_paths(&updated).unwrap();
     assert_eq!(restart.len(), 1);
     assert_eq!(restart[0].pid, 88);
     assert_eq!(restart[0].stale_mappings, vec![PathBuf::from("/usr/lib/libssl.so.3")]);

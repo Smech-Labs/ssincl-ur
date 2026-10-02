@@ -174,6 +174,12 @@ pub(crate) fn apply_removal(
     p.done_with(super::install::plan_detail(&plan));
     super::install::log_plan_items(&plan);
     super::install::print_plan(&plan, ctx.json, crate::common::collapse::package_level(ctx.collapse)?);
+    // A dry run shows what would block (the printed plan lists it) rather
+    // than refusing: unprivileged, /proc is never fully readable, and a
+    // preview that always fails previews nothing.
+    if run.dry_run {
+        return Ok(plan.closure.remove.iter().map(|s| s.id.clone()).collect());
+    }
     if !plan.gc_checks.is_empty() && !run.force {
         return Err(Error::Install(format!(
             "{} blocked by {} gc check(s); re-run with --force to override:{}",
@@ -181,9 +187,6 @@ pub(crate) fn apply_removal(
             plan.gc_checks.len(),
             pkg_install::describe_blockers(&plan.gc_checks)
         )));
-    }
-    if run.dry_run {
-        return Ok(plan.closure.remove.iter().map(|s| s.id.clone()).collect());
     }
     let changes = crate::common::confirm::plan_has_changes(&plan);
     crate::common::confirm::gate(ctx, run.op, run.force, changes)?;

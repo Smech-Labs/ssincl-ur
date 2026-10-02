@@ -13,8 +13,9 @@ pub struct ProcEntry {
     pub mapped_paths: Vec<PathBuf>,
 }
 
-/// Walks proc_dir/<pid>/maps for every numeric entry. Resilient: an entry
-/// that disappears mid-scan (exited process) is skipped rather than erroring.
+/// Walks proc_dir/<pid>/maps for every numeric entry. A process that exits
+/// mid-scan is skipped; any other read error fails the scan, because a
+/// process we could not read may be the one holding the file.
 pub fn scan(proc_dir: &Path) -> io::Result<Vec<ProcEntry>> {
     let mut out = Vec::new();
     let dir = match fs::read_dir(proc_dir) {
@@ -23,12 +24,12 @@ pub fn scan(proc_dir: &Path) -> io::Result<Vec<ProcEntry>> {
         Err(e) => return Err(e),
     };
     for entry in dir {
-        let Ok(entry) = entry else { continue };
+        let entry = entry?;
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else { continue };
         let Ok(pid) = name_str.parse::<i32>() else { continue };
         let pid_dir = entry.path();
-        if let Some(p) = read_one(&pid_dir, pid) {
+        if let Some(p) = read_one(&pid_dir, pid)? {
             out.push(p);
         }
     }
@@ -36,11 +37,20 @@ pub fn scan(proc_dir: &Path) -> io::Result<Vec<ProcEntry>> {
     Ok(out)
 }
 
-fn read_one(pid_dir: &Path, pid: i32) -> Option<ProcEntry> {
-    let maps = fs::read(pid_dir.join("maps")).ok()?;
+const ESRCH: i32 = 3;
+
+fn read_one(pid_dir: &Path, pid: i32) -> io::Result<Option<ProcEntry>> {
+    let maps = match fs::read(pid_dir.join("maps")) {
+        Ok(m) => m,
+        // Exited between readdir and the read.
+        Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(ESRCH) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(io::Error::new(e.kind(), format!("pid {pid} maps: {e}"))),
+    };
     let command = read_command(pid_dir);
     let mapped_paths = parse_maps(&maps);
-    Some(ProcEntry { pid, command, mapped_paths })
+    Ok(Some(ProcEntry { pid, command, mapped_paths }))
 }
 
 fn read_command(pid_dir: &Path) -> String {

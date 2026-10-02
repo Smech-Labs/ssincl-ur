@@ -19,6 +19,9 @@ pub struct TxResult {
     pub removed: Vec<PackageId>,
     pub triggers_run: Vec<TriggerResult>,
     pub needs_restart: Vec<NeedsRestart>,
+    /// Set when the live-process scan could not run: `needs_restart` is then
+    /// unknown, not empty.
+    pub restart_scan_unavailable: Option<String>,
     pub needs_reboot: Vec<NeedsReboot>,
     pub overridden_blockers: Vec<RemoveBlocker>,
     pub overridden_conflicts: Vec<FileConflict>,

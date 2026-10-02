@@ -271,6 +271,7 @@ pub(crate) fn print_plan_with(
             })).collect::<Vec<_>>(),
             "estimated_disk_bytes": plan.estimated_disk,
             "relaxed": plan.relaxed.iter().map(|e| e.to_string()).collect::<Vec<_>>(),
+            "blocked_by": plan.gc_checks.iter().map(|b| b.to_string()).collect::<Vec<_>>(),
         });
         add_fields(&mut v, extra);
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
@@ -299,6 +300,20 @@ pub(crate) fn print_plan_with(
     }
     if let Some(report) = relaxed_report(plan) {
         println!("{report}");
+    }
+    if !plan.gc_checks.is_empty() {
+        println!(
+            "  blocked: applying this would be refused by {} gc check(s) (--force overrides):{}",
+            plan.gc_checks.len(),
+            pkg_install::describe_blockers(&plan.gc_checks)
+        );
+        let unscanned = plan
+            .gc_checks
+            .iter()
+            .any(|b| matches!(b.reason, pkg_install::BlockerReason::ScanUnavailable { .. }));
+        if unscanned {
+            println!("  (a scan this user cannot perform may clear when run as root)");
+        }
     }
 }
 
@@ -413,6 +428,7 @@ pub(crate) fn render_result_with(
                 "command": n.command,
                 "stale":   n.stale_mappings,
             })).collect::<Vec<_>>(),
+            "restart_scan_unavailable": r.restart_scan_unavailable,
             "needs_reboot": r.needs_reboot.iter().map(|n| serde_json::json!({
                 "module": n.module,
                 "path":   n.path,
@@ -434,6 +450,11 @@ pub(crate) fn render_result_with(
     // A process still on the old inode keeps running the old code. This is the
     // signal that replaces the blocker an upgrade used to raise, so it has to
     // be visible or the operator simply never learns.
+    if let Some(why) = &r.restart_scan_unavailable {
+        out.push_str(&format!(
+            "\nwarning: could not tell which processes still run the replaced files ({why})"
+        ));
+    }
     if !r.needs_restart.is_empty() {
         out.push_str("\nneeds restart (still running the replaced files):");
         for n in &r.needs_restart {

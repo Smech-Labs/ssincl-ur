@@ -349,9 +349,11 @@ impl<'r, 's> Engine<'r, 's> {
         // touched (added or removed)? pkg-gc walks the staged adds +
         // removes off the live transaction, so this must run before
         // commit consumes it.
-        let needs_restart =
-            pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone())
-                .needs_restart(&txn);
+        let (needs_restart, restart_scan_unavailable) =
+            match pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone()).needs_restart(&txn) {
+                Ok(n) => (n, None),
+                Err(e) => (Vec::new(), Some(e.what)),
+            };
 
         txn.commit().map_err(|e| Error::state(&state_root, e))?;
 
@@ -379,6 +381,7 @@ impl<'r, 's> Engine<'r, 's> {
             removed,
             triggers_run,
             needs_restart,
+            restart_scan_unavailable,
             needs_reboot,
             overridden_blockers,
             overridden_conflicts,
