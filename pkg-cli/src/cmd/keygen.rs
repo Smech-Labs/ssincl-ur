@@ -59,18 +59,13 @@ pub(crate) fn read_key(path: &Path) -> Result<PrivateKey, Error> {
     let bytes = zeroize::Zeroizing::new(
         std::fs::read(path).map_err(|source| Error::Io { path: path.to_path_buf(), source })?,
     );
-    if bytes.len() != 32 {
-        return Err(Error::InvalidArg(format!(
+    PrivateKey::from_seed_slice(&bytes).map_err(|_| {
+        Error::InvalidArg(format!(
             "{} is {} bytes; a key file is 32 raw bytes, the Ed25519 seed",
             path.display(),
             bytes.len()
-        )));
-    }
-    let mut seed = zeroize::Zeroizing::new([0u8; 32]);
-    seed.copy_from_slice(&bytes);
-    // pkg-sign takes the seed by value, which leaves one unzeroed stack copy;
-    // a slice constructor there would close it.
-    Ok(PrivateKey::from_bytes(*seed))
+        ))
+    })
 }
 
 /// Stage at 0600 and move into place. Without `force` the move is a hard
