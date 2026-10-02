@@ -7273,8 +7273,8 @@
       { class: `fixed-point ${cls}` },
       h(
         "span",
-        { class: "fixed-point-status" },
-        `FIXED POINT: ${fp.status.toUpperCase()}`,
+        { class: "fixed-point-status", title: "as the attestation record says; the record is unsigned" },
+        `FIXED POINT: ${fp.status.toUpperCase()} (as recorded)`,
       ),
       // The repos come first: the registry says which recipes were built,
       // but only the repo pair says which bytes were proved equal, and
@@ -18976,6 +18976,14 @@
             : "") +
           (fp.round_id ? ` -- round ${fp.round_id}` : "") +
           (fp.finished_at ? ` (${fp.finished_at})` : "");
+      } else if (fp.status === "unverified") {
+        cls = "fp-unknown";
+        dot = "○";
+        text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}?`;
+        title =
+          "every target matched, but the record names no two distinct repos it proved equal " +
+          "(a pre-verifier record) -- not a proof of self-hosting" +
+          (fp.round_id ? ` -- round ${fp.round_id}` : "");
       } else if (fp.status === "fail") {
         cls = "fp-fail";
         dot = "●";

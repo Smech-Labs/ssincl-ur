@@ -106,7 +106,10 @@ pub struct StageLink {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct FixedPointView {
     /// "pass" when every recipe matched (recipes_fail == 0 and
-    /// recipes_pass == recipes_total); "fail" otherwise.
+    /// recipes_pass == recipes_total) between two named, distinct repos;
+    /// "unverified" when it matched but the record names no such pair (a
+    /// pre-verifier record); "fail" otherwise. The record is unsigned:
+    /// this is what it says, not a checked proof.
     pub status: String,
     pub round_id: String,
     pub finished_at: String,
@@ -448,10 +451,12 @@ fn load_fixed_point(repo_root: &Path, witness: &str) -> Option<FixedPointView> {
     let bytes = std::fs::read_to_string(&path).ok()?;
     let parsed: AttestationFile = toml::from_str(&bytes).ok()?;
     let (a, v) = (parsed.attestation, parsed.verifier);
-    let status = if a.recipes_fail == 0 && a.recipes_pass == a.recipes_total && a.recipes_total > 0 {
-        "pass"
-    } else {
-        "fail"
+    let matched = a.recipes_fail == 0 && a.recipes_pass == a.recipes_total && a.recipes_total > 0;
+    let paired = !v.stage1_repo.is_empty() && !v.stage2_repo.is_empty() && v.stage1_repo != v.stage2_repo;
+    let status = match (matched, paired) {
+        (true, true) => "pass",
+        (true, false) => "unverified",
+        (false, _) => "fail",
     };
     Some(FixedPointView {
         status: status.to_string(),
@@ -723,14 +728,23 @@ mod tests {
     }
 
     #[test]
-    fn a_pre_verifier_attestation_still_loads_with_empty_repos() {
+    fn a_pre_verifier_attestation_loads_as_unverified() {
         let d = tempfile::tempdir().unwrap();
         write_repo(d.path(), "Buildroot-1.5", 1);
         write_attestation(d.path(), "Buildroot-1.5", 4, 4, 0);
         let v = load_view(None, None, Some(d.path()), &[], None);
         let fp = v.fixed_point.expect("attestation present");
-        assert_eq!(fp.status, "pass");
+        assert_eq!(fp.status, "unverified", "a match between no named repos proves nothing");
         assert!(fp.stage1_repo.is_empty());
+    }
+
+    #[test]
+    fn a_record_proving_a_repo_equal_to_itself_is_unverified() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "Buildroot-1.5", 1);
+        write_attestation_with_verifier(d.path(), "Buildroot-1.5", "Buildroot-1.5", "Buildroot-1.5");
+        let v = load_view(None, None, Some(d.path()), &[], None);
+        assert_eq!(v.fixed_point.expect("attestation").status, "unverified");
     }
 
     #[test]
@@ -859,6 +873,10 @@ mod tests {
         write_repo(d.path(), "Buildroot-1.5", 2);
         write_repo(d.path(), "Base", 2);
         write_attestation(d.path(), "Buildroot-1.5", 1832, 1832, 0);
+        let rec = d.path().join("Buildroot-1.5/attestations/01J6XYZ.toml");
+        let mut text = fs::read_to_string(&rec).unwrap();
+        text.push_str("\n[verifier]\nstage1_repo = \"Buildroot-1.4\"\nstage2_repo = \"Buildroot-1.5\"\n");
+        fs::write(&rec, text).unwrap();
 
         let v = load_view(None, None, Some(d.path()), &[], None);
         let fp = v.fixed_point.expect("fixed point");
