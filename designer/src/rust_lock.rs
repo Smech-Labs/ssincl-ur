@@ -125,9 +125,9 @@ pub struct RustLockPlan {
     pub packages: Vec<CratePkgPlan>,
 }
 
+#[cfg(test)]
 impl RustLockPlan {
-    /// The operator-provided root of the plan, if any. A lib+bin root
-    /// plans both halves with `is_root`, so the binary is preferred.
+    /// A lib+bin root plans both halves with `is_root`, so the binary is preferred.
     pub fn root(&self) -> Option<&CratePkgPlan> {
         let roots = || self.packages.iter().filter(|p| p.is_root);
         roots().find(|p| p.is_bin).or_else(|| roots().next())

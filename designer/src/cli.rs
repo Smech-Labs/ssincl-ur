@@ -15,11 +15,6 @@ pub fn data_dir(layout: &deploy_env::Layout) -> PathBuf {
     layout.component(DATA_SUFFIX)
 }
 
-/// The installed system's designer data dir.
-pub fn implied_data_dir() -> PathBuf {
-    data_dir(&deploy_env::Layout::system())
-}
-
 /// Normalize a `--recipe-path` (the directory or its `recipe.toml`) to the recipe directory.
 pub fn recipe_dir(path: &std::path::Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
@@ -90,7 +85,7 @@ mod tests {
 
     #[test]
     fn the_designer_owns_one_subtree_of_the_state_root() {
-        assert_eq!(implied_data_dir(), PathBuf::from("/var/lib/dispatcher/designer"));
+        assert_eq!(data_dir(&deploy_env::Layout::system()), PathBuf::from("/var/lib/dispatcher/designer"));
     }
 
     #[test]

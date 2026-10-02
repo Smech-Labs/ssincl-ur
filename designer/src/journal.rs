@@ -29,7 +29,6 @@ use crate::id::*;
 use crate::model::*;
 use crate::rows::*;
 
-pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
 pub const SCHEMA_VERSION: i64 = 27;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
@@ -1017,44 +1016,6 @@ impl Journal {
         })
     }
 
-    /// Advance every named target to `Promoted` in one transaction.
-    /// The commit half of a staged-promotion flush: the canonical tree
-    /// is already written, and either all members become `Promoted` or
-    /// none do, so a crash can never leave half a batch recorded
-    /// against a fully written tree. `Promoted` never triggers the
-    /// waiter auto-resolve (only `Proposed` does), so this is a plain
-    /// update loop. See docs/design/staged-promotion.md.
-    ///
-    /// Each update re-asserts `state = 'accepted'`. The flush reads its
-    /// member list, writes the canonical tree, and only then commits
-    /// here, so a `revert_acceptance` from another process can land in
-    /// between; without the guard the revert would be silently
-    /// overwritten and the target promoted while carrying the fresh
-    /// pending proposal the revert filed. Failing instead rolls the
-    /// whole flush back, which is the all-or-none contract.
-    pub fn promote_targets_atomic(&self, ids: &[TargetId]) -> Result<(), Error> {
-        let now = now_rfc3339();
-        let tx = self.write_tx()?;
-        for id in ids {
-            let updated = tx.execute(
-                "UPDATE targets SET state = ?1, updated_at = ?2 \
-                 WHERE id = ?3 AND state = 'accepted'",
-                params![TargetState::Promoted.as_str(), &now, id],
-            )?;
-            if updated == 0 {
-                return Err(Error::ConfigInvalid {
-                    field: "target.state",
-                    reason: format!(
-                        "target {} is missing or left accepted during the flush",
-                        id.as_str()
-                    ),
-                });
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Record that a canonical write into `registry` is starting, one
     /// row per member, all naming the repository head it starts from.
     ///
@@ -1319,7 +1280,7 @@ impl Journal {
     /// through every other target's open WaitingOnTarget block
     /// (bounded by total target count) and returns true if it lands
     /// back at `from`.
-    pub fn wait_graph_has_cycle(
+    fn wait_graph_has_cycle(
         &self,
         from: &TargetId,
         to: &TargetId,
@@ -2152,34 +2113,6 @@ impl Journal {
             )?;
         }
         Ok(ids)
-    }
-
-    /// Promote a target whose candidate NVR already matches canonical,
-    /// withdrawing any pending proposal in the same transaction. A
-    /// pending proposal is only valid while its target sits in
-    /// `proposed`; promoting on the already-landed reconcile path must
-    /// supersede it, never strand it (`promoted` + `pending` is never a
-    /// legitimate pair). Returns the withdrawn proposal ids so the
-    /// caller can log the repair.
-    pub fn promote_target_superseding_proposals(
-        &self,
-        id: &TargetId,
-    ) -> Result<Vec<ProposalId>, Error> {
-        let now = now_rfc3339();
-        let tx = self.write_tx()?;
-        tx.execute(
-            "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
-            params![TargetState::Promoted.as_str(), &now, id],
-        )?;
-        let withdrawn = Self::withdraw_pending_for_target_tx(
-            &tx,
-            id,
-            &now,
-            "system:reconcile",
-            "superseded: canonical already ships this NVR",
-        )?;
-        tx.commit()?;
-        Ok(withdrawn)
     }
 
     /// Auto-abandon a `proposed` target the reconcile found obsolete --
@@ -3492,49 +3425,6 @@ mod tests {
     }
 
     #[test]
-    fn promote_target_superseding_proposals_withdraws_pending() {
-        let j = open();
-        let c = seed_closure(&j);
-        let t = seed_target(&j, &c, "attr");
-        let a = j.insert_attempt(&NewAttempt {
-            target_id: t.clone(),
-            parent_id: None,
-            recipe_path: "cand".into(),
-            mutation: "{}".into(),
-            budget_class: None,
-        }).unwrap();
-        let p = j.propose_promotion(&NewProposal {
-            target_id: t.clone(),
-            winning_attempt_id: a,
-            rationale: "r".into(),
-        }).unwrap();
-        j.advance_target_state(&t, TargetState::Proposed).unwrap();
-
-        let withdrawn = j.promote_target_superseding_proposals(&t).unwrap();
-        assert_eq!(withdrawn, vec![p.clone()]);
-        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Promoted);
-
-        let after = j.get_proposal(&p).unwrap().unwrap();
-        assert_eq!(after.state, ProposalState::Withdrawn);
-        assert_eq!(after.decided_by.as_deref(), Some("system:reconcile"));
-        assert_eq!(
-            after.decision_note.as_deref(),
-            Some("superseded: canonical already ships this NVR")
-        );
-    }
-
-    #[test]
-    fn promote_target_superseding_proposals_without_proposal_is_clean() {
-        let j = open();
-        let c = seed_closure(&j);
-        let t = seed_target(&j, &c, "attr");
-        j.advance_target_state(&t, TargetState::Proposed).unwrap();
-        let withdrawn = j.promote_target_superseding_proposals(&t).unwrap();
-        assert!(withdrawn.is_empty());
-        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Promoted);
-    }
-
-    #[test]
     fn supersede_on_promoted_targets_heals_artifact_and_spares_proposed() {
         let j = open();
         let c = seed_closure(&j);
@@ -4099,7 +3989,7 @@ mod tests {
         let j = open();
         let c = seed_closure(&j);
         let (t, _first) = seed_accepted(&j, &c, "gcr");
-        j.promote_targets_atomic(std::slice::from_ref(&t)).unwrap();
+        j.finish_promotions(std::slice::from_ref(&t), None).unwrap();
 
         // A bump reopens it and it rebuilds to a fresh proposal.
         j.reopen_target(&t, "p2", "system:reopen").unwrap();
@@ -4161,7 +4051,7 @@ mod tests {
         j.revert_acceptance(&reverted, "sofar", None).unwrap();
 
         let err = j
-            .promote_targets_atomic(&[staged.clone(), reverted.clone()])
+            .finish_promotions(&[staged.clone(), reverted.clone()], None)
             .unwrap_err();
         assert!(
             matches!(err, Error::ConfigInvalid { field: "target.state", .. }),

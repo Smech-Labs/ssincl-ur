@@ -6280,7 +6280,7 @@ mod tests {
         write_rustlib_meta(&base, "pkg-cli", "1.0", &[("serde", "cccc"), ("libc", "dddd")], &[]);
         let roots = vec![common, base];
         let bases = ["serde".to_string()].into_iter().collect();
-        let links = crate::abi_index::overlay_rustlib_links(&roots, &bases);
+        let links = crate::abi_index::overlay_rustlib_scan(&roots, &bases).0;
         let got: Vec<(String, String)> =
             links.iter().map(|l| (l.consumer.clone(), l.token.clone())).collect();
         assert_eq!(

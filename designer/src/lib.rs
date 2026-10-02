@@ -62,7 +62,7 @@ pub use license_bundle::{
 pub use runner::{LoopParams, RunSummary, Runner, Step};
 pub use error::Error;
 pub use id::{AttemptId, BlockId, ClosureId, ProposalId, TargetId};
-pub use journal::{Journal, SCHEMA_SQL, SCHEMA_VERSION};
+pub use journal::{Journal, SCHEMA_VERSION};
 pub use layout::{DataDirs, init_data_dir};
 pub use model::{
     AttemptVerdict, BlockKind, BlockState, ClosureState, ProposalState, TargetState,

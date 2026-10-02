@@ -7,7 +7,6 @@
 //! the ID generation policy.
 
 use std::fmt;
-use std::str::FromStr;
 
 use rusqlite::ToSql;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef};
@@ -22,14 +21,8 @@ macro_rules! id_type {
         pub struct $name(pub String);
 
         impl $name {
-            /// Mint a fresh ULID from the system clock + entropy. Use
-            /// [`new_from_ulid`] in tests to keep IDs deterministic.
             pub fn new() -> Self {
                 Self(Ulid::new().to_string())
-            }
-
-            pub fn new_from_ulid(u: Ulid) -> Self {
-                Self(u.to_string())
             }
 
             pub fn as_str(&self) -> &str {
@@ -55,13 +48,6 @@ macro_rules! id_type {
 
         impl From<&str> for $name {
             fn from(s: &str) -> Self { Self(s.to_string()) }
-        }
-
-        impl FromStr for $name {
-            type Err = std::convert::Infallible;
-            fn from_str(s: &str) -> Result<Self, Self::Err> {
-                Ok(Self(s.to_string()))
-            }
         }
 
         impl ToSql for $name {
@@ -131,15 +117,6 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_distinct_types() {
-        // This compiles only because the types differ; intentional
-        // documentation that the type system gates id mix-ups.
-        let _t: TargetId = "abc".into();
-        let _b: BlockId = "abc".into();
-        // assert_eq!(_t, _b);  // <- would fail to compile
-    }
-
-    #[test]
     fn a_non_text_or_non_utf8_column_is_refused() {
         use rusqlite::types::{FromSql, ValueRef};
         assert!(TargetId::column_result(ValueRef::Integer(7)).is_err());
@@ -147,13 +124,5 @@ mod tests {
         assert!(TargetId::column_result(ValueRef::Blob(b"abc")).is_err());
         assert!(TargetId::column_result(ValueRef::Text(b"\xff")).is_err());
         assert_eq!(TargetId::column_result(ValueRef::Text(b"abc")).unwrap().as_str(), "abc");
-    }
-
-    #[test]
-    fn round_trip_string() {
-        let id = AttemptId::new();
-        let s = id.to_string();
-        let parsed: AttemptId = s.parse().unwrap();
-        assert_eq!(id, parsed);
     }
 }

@@ -130,14 +130,14 @@ pub struct DispatcherClient {
     /// gate degrades to a floorless stage stack and refuses correct recipes.
     /// `None` for [`Self::new`], whose caller already holds the string.
     source: Option<TokenSource>,
-    /// Per-request read timeout. Applies to the socket; not a total
-    /// wall-clock budget for the operation. `None` disables.
-    pub request_timeout: Option<Duration>,
     /// How long a running job's polls may fail transiently (see
     /// [`is_transient`]) before the wait gives up: comfortably above a
     /// dispatcher stop + restart.
     pub transient_grace: Duration,
 }
+
+/// Per-request socket read timeout, not a wall-clock budget for the operation.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Default [`DispatcherClient::transient_grace`].
 pub const TRANSIENT_POLL_GRACE: Duration = Duration::from_secs(60);
@@ -166,7 +166,6 @@ impl DispatcherClient {
             socket: socket.into(),
             token: token.into(),
             source: None,
-            request_timeout: Some(Duration::from_secs(30)),
             transient_grace: TRANSIENT_POLL_GRACE,
         }
     }
@@ -382,12 +381,7 @@ impl DispatcherClient {
     }
 
     fn client(&self) -> uds_http::Client {
-        // uds-http always enforces a socket read timeout; `None`
-        // ("disabled") is approximated with a day.
-        let timeout = self
-            .request_timeout
-            .unwrap_or(Duration::from_secs(24 * 60 * 60));
-        uds_http::Client::new(&self.socket).timeout(timeout)
+        uds_http::Client::new(&self.socket).timeout(REQUEST_TIMEOUT)
     }
 
     fn get(&self, path: &str) -> Result<(u16, Vec<u8>), Error> {

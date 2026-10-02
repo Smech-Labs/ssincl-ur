@@ -219,11 +219,6 @@ pub struct RegistryStack<'a> {
 }
 
 impl<'a> RegistryStack<'a> {
-    /// Target-registry-only stack, for callers with no dispatcher handle.
-    pub fn new(set: &'a RegistrySet) -> Self {
-        Self { set, topology: None }
-    }
-
     pub fn with_topology(set: &'a RegistrySet, topology: Option<&'a TopologyView>) -> Self {
         Self { set, topology }
     }

@@ -86,14 +86,6 @@ pub fn latest_provides_manifest(stage_root: &Path, recipe: &str) -> Option<Manif
     Some(provides_only_manifest(recipe, &version, &provides))
 }
 
-/// Soname requires carrying a `>=<token>` interface floor, from the
-/// latest-NVR build of `recipe` under `<root>/pkgs`. Maps soname -> the
-/// token after `>=`. Empty when the recipe has no floored soname require
-/// (the common case: only libtool-versioned-library consumers carry one).
-pub fn latest_soname_floors(root: &Path, recipe: &str) -> BTreeMap<String, String> {
-    soname_floors_of(&latest_manifests(root, recipe))
-}
-
 /// One recipe's winning-N-V-R manifests under `<root>/pkgs`.
 ///
 /// The gate chain asks five questions of the same recipe (floors, provides,
@@ -420,40 +412,8 @@ pub struct RustlibLink {
     pub token: String,
 }
 
-/// Every recipe across a stage-repo overlay stack that links one of `bases`,
-/// with the exact metadata hash it linked. This is the "who would I strand?"
-/// query: a crate rebuilt to a new hash leaves every link at the *old* hash
-/// with no provider, and unlike a soname that gap is exact-match, so there is
-/// no compatible fallback.
-///
-/// Ordered and deduped by (crate, consumer, token); a consumer present in two
-/// roots at the same token appears once. Unreadable roots contribute nothing,
-/// the same conservative direction as [`StageRepoIndex::load`].
-pub fn overlay_rustlib_links(roots: &[PathBuf], bases: &BTreeSet<String>) -> Vec<RustlibLink> {
-    overlay_rustlib_scan(roots, bases).0
-}
-
-/// Which recipes across a stage-repo overlay stack currently provide each
-/// `(crate, exact token)` of `bases`. The companion to [`overlay_rustlib_links`]:
-/// that one asks "who links this crate", this one asks "who still supplies that
-/// exact hash".
-///
-/// The distinction matters because a `rustlib` capability's base is the crate
-/// name, which coexisting semver lines SHARE -- `rust-webpki-roots` (1.x) and
-/// `rust-webpki-roots-0_26` both provide base `webpki_roots`. Publishing a new
-/// line is an addition, not a republish, so a consumer whose token some other
-/// recipe still provides is not stranded by it.
-pub fn overlay_rustlib_providers(
-    roots: &[PathBuf],
-    bases: &BTreeSet<String>,
-) -> BTreeMap<(String, String), BTreeSet<String>> {
-    overlay_rustlib_scan(roots, bases).1
-}
-
-/// One pass over the overlay stack answering both rustlib questions: who links
-/// each base at what hash, and who provides each `(base, exact hash)`. The two
-/// public wrappers each need a full walk of every recipe's newest manifests, so
-/// calling them separately reads the whole stage repo twice.
+/// Links ordered and deduped by (crate, consumer, token) and providers per `(base, exact hash)`
+/// for `bases`; unreadable roots contribute nothing.
 pub fn overlay_rustlib_scan(roots: &[PathBuf], bases: &BTreeSet<String>) -> RustlibScan {
     scan_overlay_rustlib(roots, Some(bases))
 }
@@ -1913,7 +1873,7 @@ mod tests {
             &[("libgpg-error.so.0", ">=42.1"), ("libc.so.6", "")],
             &[],
         );
-        let floors = latest_soname_floors(r, "gnupg");
+        let floors = soname_floors_of(&latest_manifests(r, "gnupg"));
         assert_eq!(floors.get("libgpg-error.so.0"), Some(&"42.1".to_string()));
         // An empty (un-floored) soname require is not a floor.
         assert!(!floors.contains_key("libc.so.6"));
@@ -2122,7 +2082,7 @@ mod tests {
         write_meta_abi(r, "gnupg", "2.5.20", 1, &[("libgpg-error.so.0", ">=42.1")], &[]);
         write_meta_abi(r, "gnupg", "2.5.20", 2, &[("libgpg-error.so.0", ">=99.9")], &[]);
         write_pins_toml(r, &[("gnupg", "2.5.20", 1)]);
-        let floors = latest_soname_floors(r, "gnupg");
+        let floors = soname_floors_of(&latest_manifests(r, "gnupg"));
         assert_eq!(floors.get("libgpg-error.so.0"), Some(&"42.1".to_string()));
     }
 

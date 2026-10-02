@@ -2109,19 +2109,6 @@ pub fn job_to_verdict(job: &autobuilder_api::Job) -> AttemptVerdict {
     }
 }
 
-/// Legacy state-only variant kept for tests that don't have a
-/// full `Job` handy. Prefer `job_to_verdict` in production paths
-/// so `FailRepro` reaches designer.
-pub fn job_state_to_verdict(state: JobState) -> AttemptVerdict {
-    match state {
-        JobState::Succeeded => AttemptVerdict::Pass,
-        JobState::Failed => AttemptVerdict::FailCompile,
-        JobState::Skipped => AttemptVerdict::FailClassify,
-        JobState::Cancelled => AttemptVerdict::Error,
-        JobState::Pending | JobState::Running | JobState::Interrupted => AttemptVerdict::Error,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5328,14 +5315,6 @@ recipe_path = "{}"
             job_to_verdict(&mk(JobState::Cancelled, None)),
             AttemptVerdict::Error
         );
-    }
-
-    #[test]
-    fn job_state_to_verdict_mapping() {
-        assert_eq!(job_state_to_verdict(JobState::Succeeded), AttemptVerdict::Pass);
-        assert_eq!(job_state_to_verdict(JobState::Failed), AttemptVerdict::FailCompile);
-        assert_eq!(job_state_to_verdict(JobState::Cancelled), AttemptVerdict::Error);
-        assert_eq!(job_state_to_verdict(JobState::Skipped), AttemptVerdict::FailClassify);
     }
 
     #[test]
