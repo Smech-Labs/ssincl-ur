@@ -37,11 +37,11 @@ Examples:
 - `lang/en_US.UTF-8@boldquot`  -> `lang/en_US.UTF-8\x40boldquot`      (encodes `@`)
 - `a\b`                        -> `a\x5cb`                            (encodes backslash)
 
-Round-trip: `decode(encode(s)) == s` for every logical name; `encode(decode(s)) == s` for every well-formed encoded path. `.` and `..` are rejected as path components on both encode and decode for traversal hygiene.
+Round-trip: `decode(encode(s)) == s` for every logical name; `encode(decode(s)) == s` for every well-formed encoded path. `.` and `..` are rejected as path components on decode; on the encode side `pkgs_path` / `pkgs_target_key` refuse an empty or `.`-leading subpkg segment, and a name, version or arch that is empty, contains `/` or `\`, or begins with `.`, before encoding.
 
 The encoding is implemented in `repo-layout::{encode_subpkg_path, decode_subpkg_path}` and applied automatically by `repo_layout::pkgs_path` / `pkgs_target_key`. Writers MUST go through those helpers; readers that reconstruct a logical subpkg name by walking the directory tree (rather than reading it from a `pkg-meta` manifest) MUST `decode_subpkg_path` each path component before comparison or re-use.
 
-This decouples the manifest's `subpkg` field (logical, POSIX-locale-friendly) from filesystem-path safety (traversal-free, no characters that confuse globs / shells / older `pkg-meta` validators). Validation of the manifest field policies only the logical shape: non-empty, no NUL / control bytes, no `..`/`.` components, max 256 bytes; any other character is accepted because the encoder makes it path-safe.
+This decouples the manifest's `subpkg` field (logical, POSIX-locale-friendly) from filesystem-path safety (traversal-free, no characters that confuse globs / shells / older `pkg-meta` validators). Validation of the manifest field policies only the logical shape: non-empty, no NUL / control bytes, no component that is empty or begins with `.` (so no `.`/`..`), max 256 bytes; any other character is accepted because the encoder makes it path-safe.
 
 ## Why split metadata from payload
 

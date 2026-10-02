@@ -81,6 +81,7 @@ to; the gap is in the types, not the intent.
 - Round-trip equality: parse -> write -> parse yields semantically equal manifests.
 - Canonical bytes are platform-independent (no system-locale, time-, or hash-randomization-dependent ordering).
 - Strict parsing: malformed input fails loudly with line-and-column information.
+- `[package]` path fields: `name` is `[A-Za-z0-9._+-]`, `version` has no whitespace, control byte or `/`, and neither is empty or begins with `.`; each `/`-separated `subpkg` segment is non-empty and does not begin with `.`. A manifest breaking these is refused at parse.
 - File entry consistency validated (e.g., `type=symlink` requires `target` and forbids `sha256`).
 
 ## Test requirements

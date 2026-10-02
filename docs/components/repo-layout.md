@@ -47,24 +47,52 @@ Tier 0 utility. Reverse deps:
 ## Public API surface (planned)
 
 ```rust
-/// Compute `<root>/data/<sha[:2]>/<sha[2:4]>/<sha>`.
-/// `sha256` is the raw 64-char lowercase hex; no validation
-/// happens here -- the caller is responsible for handing in a
-/// well-formed sha.
-pub fn data_path(root: &Path, sha256: &str) -> PathBuf;
+/// Compute `<root>/data/<sha[:2]>/<sha[2:4]>/<sha>`. Fails closed on
+/// anything but 64 lowercase hex chars; `data_path_for` takes a raw
+/// digest and cannot fail.
+pub fn data_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError>;
+pub fn data_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf;
 
 /// Compute `<root>/pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
 /// Independent of any specific ArtifactRef type; the caller passes
 /// the five strings the path needs.
 pub fn pkgs_path(root: &Path, name: &str, subpkg: &str,
                  version: &str, release: u64,
-                 arch: &str) -> PathBuf;
+                 arch: &str) -> Result<PathBuf, LayoutError>;
+
+/// `<root>/pkgs/<name>/<subpkg>/<ver>/<rel>`, the per-arch parent.
+pub fn pkgs_version_dir(root: &Path, name: &str, subpkg: &str,
+                        version: &str, release: u64) -> Result<PathBuf, LayoutError>;
+
+/// `provenance.toml` stub beside the pkg-meta of `pkgs_path`.
+pub fn provenance_stub_path(root: &Path, name: &str, subpkg: &str,
+                            version: &str, release: u64,
+                            arch: &str) -> Result<PathBuf, LayoutError>;
 
 /// Compute the URL-path form of the same `pkgs_path` (forward
 /// slashes; no leading slash; suitable for `targets.json` keys
 /// and for HTTP fetch URLs).
 pub fn pkgs_target_key(name: &str, subpkg: &str, version: &str,
-                       release: u64, arch: &str) -> String;
+                       release: u64, arch: &str) -> Result<String, LayoutError>;
+
+/// Content-addressed stores beside `data/`, same `<sha[:2]>/<sha[2:4]>/<sha>`
+/// sharding; each `*_path` / `*_target_key` validates the sha, each `*_for`
+/// takes a raw digest.
+pub fn license_ref_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError>;
+pub fn license_ref_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf;
+pub fn sources_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError>;
+pub fn sources_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf;
+pub fn sources_target_key(sha256: &str) -> Result<String, LayoutError>;
+pub fn sources_target_key_for(digest: &[u8; 32]) -> String;
+pub fn recipes_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError>;
+pub fn recipes_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf;
+pub fn recipes_target_key(sha256: &str) -> Result<String, LayoutError>;
+pub fn policies_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError>;
+pub fn policies_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf;
+pub fn policies_target_key(sha256: &str) -> Result<String, LayoutError>;
+pub fn provenance_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError>;
+pub fn provenance_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf;
+pub fn provenance_target_key(sha256: &str) -> Result<String, LayoutError>;
 
 /// Atomic write: ensure parent, write `bytes` to `<path>.tmp`,
 /// fsync, then `rename(2)`. On any failure the tmp file is
@@ -80,6 +108,12 @@ pub fn tmp_path(path: &Path) -> PathBuf;
 
 - **Pure functions.** Path helpers do no I/O. They take strings
   in, produce paths out.
+- **`pkgs/` builders refuse unsafe fields.** `pkgs_path`,
+  `pkgs_version_dir`, `provenance_stub_path` and `pkgs_target_key`
+  return `LayoutError::UnsafeComponent { field, value }` when name,
+  version or arch fails `is_safe_path_component`, or a `/`-separated
+  subpkg segment is empty or begins with `.`; `encode_subpkg_path`
+  alone is an encoder and checks nothing.
 - **Sha case-sensitivity.** All path helpers assume lowercase
   hex; mixed-case input produces a different-cased directory
   name. Callers must lowercase before calling.
@@ -133,5 +167,5 @@ pub fn tmp_path(path: &Path) -> PathBuf;
 
 ## Notes on dependencies
 
-- No deps beyond `std`. (`thiserror` is fine if a typed error is
-  warranted, but the current surface returns `std::io::Result`.)
+- No deps beyond `std`. Path helpers return the hand-rolled
+  `LayoutError`; `atomic_write` returns `std::io::Result`.
