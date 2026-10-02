@@ -44,9 +44,12 @@ pub struct AssembleRequest<'a> {
     /// seed.
     pub stage_repos: &'a [&'a Path],
 
-    /// Packages to install: `"name"` (the `main` subpackage) or
-    /// `"name/subpkg"`.
+    /// Packages to install: `"name/subpkg"` as given, or a bare `"name"`
+    /// expanded by `context`.
     pub install: &'a [String],
+
+    /// What a bare name is in the sysroot for (see "Bare names" below).
+    pub context: Context,
 
     /// Named-pointer version pins, keyed by package name. A pin binds
     /// every subpackage of that name to one `(version, release)`.
@@ -67,6 +70,33 @@ pub struct AssembleRequest<'a> {
 }
 
 pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error>;
+
+/// What a bare name is for. `Host`: a tool the build runs (floor
+/// `[floor].base`, `host_only`, probe tools) -- stages `HOST_SUBPKGS`.
+/// `Build`: a dependency it compiles or links against
+/// (`[build_deps].needed`) -- stages every build-relevant subpackage.
+pub enum Context { Host, Build }
+pub const HOST_SUBPKGS: &[&str] = &["bin", "data", "lib"];
+pub fn is_build_relevant_subpkg(subpkg: &str) -> bool;
+
+/// Expand names under `ctx` the way assembly resolves them: an explicit
+/// `name/subpkg` passes through; a bare name becomes every subpackage
+/// `ctx` keeps from its owning repo (first chain member carrying it at its
+/// pin), at one coherent build. Under soft pins, a pin no repo carries
+/// falls back to the newest build in the first repo carrying the name.
+/// For callers that need the specs before assembling (fetch-on-demand,
+/// floor cache keys, pin-unbacked checks).
+pub fn expand(names: &[String], ctx: Context, repos: &[&Path],
+              pins: &BTreeMap<String, (String, u32)>, soft: bool)
+    -> Result<Vec<String>, Error>;
+
+/// The repo walks `expand` is built on, shared with the dispatcher's
+/// candidate index: the subpackages of `name` at one build (pinned, else
+/// newest), the newest build, and the sole build (never a computed max).
+pub fn subpackages_of(repo: &Path, name: &str, pin: Option<&(String, u32)>)
+    -> Result<Vec<String>, Error>;
+pub fn max_available_nvr(repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error>;
+pub fn sole_unpinned_nvr(repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error>;
 
 /// Like `assemble`, but does not apply the manifest-declared directory
 /// modes. The pending list is returned for the caller to apply later.
@@ -121,6 +151,22 @@ pub enum Error {
     /* ... see error.rs */
 }
 ```
+
+## Bare names
+
+The same package name stages different subpackages depending on what it is
+in the build for, so a bare name always expands under a `Context`:
+
+| Context | Comes from | A bare name stages |
+|---|---|---|
+| `Host` | `[floor].base`, `host_only`, probe tools: tools the build runs | `bin`, `data`, `lib` -- never `dev` |
+| `Build` | `[build_deps].needed`: what it compiles or links against | every build-relevant subpackage: all but `debug`, `debugsrc`, `source`, `mod`, `man`, `info`, `doc`, `lang`, `lang/*` |
+
+There is no `main` subpackage any more and no context-free default. An
+explicit `name/subpkg` is always taken as written, which is how a host
+entry opts into a compile-time bit (`glibc/dev` in the floor). A bare name
+no repo in the chain carries is `PackageNotFound` at assembly; `expand`
+returns nothing for it and leaves the warn-or-fail choice to the caller.
 
 ## Key invariants
 
