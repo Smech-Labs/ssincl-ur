@@ -29,6 +29,13 @@ pub fn parse_member(raw: &str, set: &str) -> Result<Member, Error> {
             if rest.contains('@') {
                 return Err(Error::RepoQualifiedRef(rest.to_string()));
             }
+            if let Some(reason) = set_name_problem(rest) {
+                return Err(Error::InvalidSetRef {
+                    set: set.to_string(),
+                    reference: rest.to_string(),
+                    reason,
+                });
+            }
             Ok(Member::Set(rest.to_string()))
         }
         None => {
@@ -51,10 +58,40 @@ pub fn parse_member(raw: &str, set: &str) -> Result<Member, Error> {
                     member: raw.to_string(),
                 });
             }
+            let checked = pkg_format::check_name("name", name)
+                .and_then(|()| subpkg.map_or(Ok(()), pkg_format::check_subpkg));
+            if let Err(e) = checked {
+                return Err(Error::InvalidMember {
+                    set: set.to_string(),
+                    member: raw.to_string(),
+                    reason: e.to_string(),
+                });
+            }
             Ok(Member::Package {
                 name: name.to_string(),
                 subpkg: subpkg.map(str::to_string),
             })
         }
     }
+}
+
+/// Set names follow the package-name rules (docs/design/package-sets.md).
+pub(crate) fn check_set_name(name: &str) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(Error::EmptyName);
+    }
+    if name.starts_with('+') {
+        return Err(Error::SigiledName(name.to_string()));
+    }
+    match set_name_problem(name) {
+        Some(reason) => Err(Error::InvalidSetName { name: name.to_string(), reason }),
+        None => Ok(()),
+    }
+}
+
+fn set_name_problem(name: &str) -> Option<String> {
+    if name.starts_with('+') {
+        return Some("a set name never leads with '+'".into());
+    }
+    pkg_format::check_name("name", name).err().map(|e| e.to_string())
 }

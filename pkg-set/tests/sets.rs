@@ -339,3 +339,85 @@ fn duplicate_members_in_one_json_set_collapse_on_union() {
     let merged = MergedSets::union_chain(&[sj]);
     assert_eq!(merged.get("s").unwrap().members, vec!["gcc", "+t"]);
 }
+
+type ErrCheck = fn(&Error) -> bool;
+
+#[test]
+fn member_grammar_follows_pkg_format_rules() {
+    let cases: &[(&str, ErrCheck)] = &[
+        ("+", |e| matches!(e, Error::EmptyMember { .. })),
+        ("+a/b", |e| matches!(e, Error::InvalidSetRef { reference, .. } if reference == "a/b")),
+        ("++a", |e| matches!(e, Error::InvalidSetRef { .. })),
+        ("+a b", |e| matches!(e, Error::InvalidSetRef { .. })),
+        ("a//b", |e| matches!(e, Error::InvalidMember { member, .. } if member == "a//b")),
+        ("a/b/", |e| matches!(e, Error::InvalidMember { .. })),
+        ("a/./b", |e| matches!(e, Error::InvalidMember { .. })),
+        ("a b", |e| matches!(e, Error::InvalidMember { .. })),
+        ("a:b/c", |e| matches!(e, Error::InvalidMember { .. })),
+        ("a/b@r", |e| matches!(e, Error::RepoQualifiedMember { .. })),
+    ];
+    for (raw, want) in cases {
+        let err = parse_member(raw, "s").unwrap_err();
+        assert!(want(&err), "{raw:?} -> {err:?}");
+    }
+    assert_eq!(parse_member("coreutils/lang/af", "s").unwrap(), pkg("coreutils", Some("lang/af")));
+}
+
+#[test]
+fn set_names_follow_package_name_rules() {
+    let toml = |n: &str| parse_set_toml(&format!("[set]\nname = \"{n}\"\n"));
+    assert!(matches!(toml("a/b"), Err(Error::InvalidSetName { .. })));
+    assert!(matches!(toml("a b"), Err(Error::InvalidSetName { .. })));
+    assert!(toml("dev-tools_1.0+x").is_ok());
+
+    let json = |k: &str| SetsJson::from_json(&format!(r#"{{"sets":{{"{k}":{{"members":["gcc"]}}}}}}"#));
+    assert!(matches!(json(""), Err(Error::EmptyName)));
+    assert!(matches!(json("+x"), Err(Error::SigiledName(_))));
+    assert!(matches!(json("a/b"), Err(Error::InvalidSetName { .. })));
+    assert!(json("dev-tools").is_ok());
+}
+
+fn chain(len: usize) -> MergedSets {
+    let mut sets = serde_json::Map::new();
+    for i in 0..len {
+        let members = if i + 1 < len { vec![format!("+s{}", i + 1)] } else { vec!["gcc".to_string()] };
+        sets.insert(format!("s{i}"), serde_json::json!({ "members": members }));
+    }
+    let doc = serde_json::json!({ "sets": sets }).to_string();
+    MergedSets::union_chain(&[SetsJson::from_json(&doc).unwrap()])
+}
+
+#[test]
+fn nesting_is_capped_without_overflowing_the_stack() {
+    let deep = chain(100_000);
+    let err = deep.expand("s0").unwrap_err();
+    assert!(
+        matches!(&err, Error::SetTooDeep { root, limit, .. } if root == "s0" && *limit == pkg_set::MAX_SET_DEPTH),
+        "{err:?}"
+    );
+    assert!(matches!(deep.check_cycles(), Err(Error::SetTooDeep { .. })));
+
+    let at_cap = chain(pkg_set::MAX_SET_DEPTH);
+    assert_eq!(at_cap.expand("s0").unwrap(), vec!["gcc"]);
+    at_cap.check_cycles().unwrap();
+
+    let over = chain(pkg_set::MAX_SET_DEPTH + 1);
+    assert!(matches!(over.expand("s0"), Err(Error::SetTooDeep { set, .. }) if set == "s64"));
+    assert!(matches!(over.check_cycles(), Err(Error::SetTooDeep { .. })));
+}
+
+#[test]
+fn depth_cap_sees_through_memoized_sets() {
+    // root reaches s1 first directly, then again via a 64-long detour.
+    let mut sets = serde_json::Map::new();
+    sets.insert("root".into(), serde_json::json!({ "members": ["+s1", "+d0"] }));
+    for i in 0..63 {
+        let next = if i < 62 { format!("+d{}", i + 1) } else { "+s1".to_string() };
+        sets.insert(format!("d{i}"), serde_json::json!({ "members": [next] }));
+    }
+    sets.insert("s1".into(), serde_json::json!({ "members": ["gcc"] }));
+    let doc = serde_json::json!({ "sets": sets }).to_string();
+    let merged = MergedSets::union_chain(&[SetsJson::from_json(&doc).unwrap()]);
+    assert!(matches!(merged.expand("root"), Err(Error::SetTooDeep { set, .. }) if set == "s1"));
+    assert!(matches!(merged.check_cycles(), Err(Error::SetTooDeep { .. })));
+}

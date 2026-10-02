@@ -4,6 +4,9 @@ use crate::error::Error;
 use crate::model::{Member, parse_member};
 use crate::parse::{SetEntry, SetsJson};
 
+/// Bounds `+ref` nesting so a hostile sets.json cannot overflow the stack.
+pub const MAX_SET_DEPTH: usize = 64;
+
 /// Every set unioned across a repo chain; what the client resolves `+name` against.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergedSets {
@@ -53,21 +56,23 @@ impl MergedSets {
         let mut out = Vec::new();
         let mut seen_pkgs = BTreeSet::new();
         let mut stack = Vec::new();
-        let mut done = BTreeSet::new();
+        let mut done = BTreeMap::new();
         self.walk(name, &mut stack, &mut done, &mut out, &mut seen_pkgs)?;
         Ok(out)
     }
 
+    /// Returns the height of `name`: the deepest nesting below it, itself included.
     fn walk(
         &self,
         name: &str,
         stack: &mut Vec<String>,
-        done: &mut BTreeSet<String>,
+        done: &mut BTreeMap<String, usize>,
         out: &mut Vec<String>,
         seen_pkgs: &mut BTreeSet<String>,
-    ) -> Result<(), Error> {
-        if done.contains(name) {
-            return Ok(());
+    ) -> Result<usize, Error> {
+        if let Some(&height) = done.get(name) {
+            check_depth(stack, name, height)?;
+            return Ok(height);
         }
         not_on_stack(stack, name)?;
         let entry = match self.sets.get(name) {
@@ -80,7 +85,9 @@ impl MergedSets {
                 });
             }
         };
+        check_depth(stack, name, 1)?;
         stack.push(name.to_string());
+        let mut height = 1;
         for raw in &entry.members {
             match parse_member(raw, name)? {
                 // `vim` and `vim/minimal` are different selections.
@@ -89,17 +96,20 @@ impl MergedSets {
                         out.push(raw.clone());
                     }
                 }
-                Member::Set(child) => self.walk(&child, stack, done, out, seen_pkgs)?,
+                Member::Set(child) => {
+                    let below = self.walk(&child, stack, done, out, seen_pkgs)?;
+                    height = height.max(below + 1);
+                }
             }
         }
         stack.pop();
-        done.insert(name.to_string());
-        Ok(())
+        done.insert(name.to_string(), height);
+        Ok(height)
     }
 
     /// For registry load: an unknown nested ref is a leaf, since it may be defined elsewhere in the chain.
     pub fn check_cycles(&self) -> Result<(), Error> {
-        let mut done = BTreeSet::new();
+        let mut done = BTreeMap::new();
         for name in self.sets.keys() {
             let mut stack = Vec::new();
             self.walk_cycles(name, &mut stack, &mut done)?;
@@ -111,25 +121,41 @@ impl MergedSets {
         &self,
         name: &str,
         stack: &mut Vec<String>,
-        done: &mut BTreeSet<String>,
-    ) -> Result<(), Error> {
-        if done.contains(name) {
-            return Ok(());
+        done: &mut BTreeMap<String, usize>,
+    ) -> Result<usize, Error> {
+        if let Some(&height) = done.get(name) {
+            check_depth(stack, name, height)?;
+            return Ok(height);
         }
         not_on_stack(stack, name)?;
         let Some(entry) = self.sets.get(name) else {
-            return Ok(()); // unknown nested ref: a leaf here, resolved elsewhere
+            return Ok(0); // unknown nested ref: a leaf here, resolved elsewhere
         };
+        check_depth(stack, name, 1)?;
         stack.push(name.to_string());
+        let mut height = 1;
         for raw in &entry.members {
             if let Member::Set(child) = parse_member(raw, name)? {
-                self.walk_cycles(&child, stack, done)?;
+                let below = self.walk_cycles(&child, stack, done)?;
+                height = height.max(below + 1);
             }
         }
         stack.pop();
-        done.insert(name.to_string());
-        Ok(())
+        done.insert(name.to_string(), height);
+        Ok(height)
     }
+}
+
+/// Memoized heights keep a diamond's second path from slipping under the cap.
+fn check_depth(stack: &[String], name: &str, height: usize) -> Result<(), Error> {
+    if stack.len() + height <= MAX_SET_DEPTH {
+        return Ok(());
+    }
+    Err(Error::SetTooDeep {
+        root: stack.first().map_or(name, String::as_str).to_string(),
+        set: name.to_string(),
+        limit: MAX_SET_DEPTH,
+    })
 }
 
 fn not_on_stack(stack: &[String], name: &str) -> Result<(), Error> {

@@ -10,7 +10,7 @@ mod resolve;
 pub use error::Error;
 pub use model::{Member, parse_member, split_package_member};
 pub use parse::{SetDef, SetEntry, SetsJson, parse_set_toml};
-pub use resolve::{MergedSets, collisions};
+pub use resolve::{MAX_SET_DEPTH, MergedSets, collisions};
 
 /// True if `spec` is a set reference (`+name`) rather than a package spec.
 pub fn is_set_ref(spec: &str) -> bool {

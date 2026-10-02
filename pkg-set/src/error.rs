@@ -14,6 +14,12 @@ pub enum Error {
     SigiledName(String),
 
     // A set is a chain-wide union, so pinning a reference to one repo is meaningless.
+    #[error("invalid set name {name:?}: {reason}")]
+    InvalidSetName { name: String, reason: String },
+
+    #[error("set +{set} references an invalid set name +{reference}: {reason}")]
+    InvalidSetRef { set: String, reference: String, reason: String },
+
     #[error("set reference must not carry an '@repo' suffix: +{0}")]
     RepoQualifiedRef(String),
 
@@ -32,6 +38,9 @@ pub enum Error {
     #[error("set +{set} member has an empty name/subpkg coordinate: {member}")]
     EmptyCoordinate { set: String, member: String },
 
+    #[error("set +{set} member {member:?} is not a valid name or name/subpkg: {reason}")]
+    InvalidMember { set: String, member: String, reason: String },
+
     #[error("unknown set: +{0}")]
     UnknownSet(String),
 
@@ -41,6 +50,9 @@ pub enum Error {
     // The stack, joined "+a -> +b -> +a", so the loop is legible.
     #[error("cycle in set references: {0}")]
     Cycle(String),
+
+    #[error("set +{root} nests more than {limit} levels deep at +{set}")]
+    SetTooDeep { root: String, set: String, limit: usize },
 
     #[error("set name collides with a package name: {0}")]
     NameCollision(String),
