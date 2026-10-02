@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let probe: Vec<String> = if flag.as_deref() == Some("--probe") { args.collect() } else { Vec::new() };
 
     let mut store = license_mcp::builtin_store();
-    let loaded = store.extend_from_reference_dir(std::path::Path::new(&reference));
+    let loaded = store.extend_from_reference_dir(std::path::Path::new(&reference))?;
     eprintln!("store: bundled + {loaded} reference texts");
     if !probe.is_empty() {
         for f in probe {

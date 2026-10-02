@@ -52,7 +52,10 @@ fn main() -> ExitCode {
     let builtin = match std::env::var("LICENSE_REFERENCE_DIR") {
         Ok(dir) => {
             let mut store = license_mcp::builtin_store();
-            store.extend_from_reference_dir(Path::new(&dir));
+            if let Err(e) = store.extend_from_reference_dir(Path::new(&dir)) {
+                eprintln!("LICENSE_REFERENCE_DIR: {e}");
+                return ExitCode::FAILURE;
+            }
             store
         }
         Err(_) => match load_builtin_store(&licenses_dir) {

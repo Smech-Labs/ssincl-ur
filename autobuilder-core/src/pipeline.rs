@@ -2449,7 +2449,8 @@ fn exclude_license_scan_paths(
 /// Walk the source tree for LICENSE-style files and produce a
 /// `LicenseReport` (aggregate SPDX, per-file matches, conflicts,
 /// low-confidence list). Mapped to `Error::LicenseDiscovery` on
-/// failure; an empty source tree yields a `NOASSERTION` aggregate
+/// failure, including a configured `reference_dir` that is unreadable or
+/// loads no text; an empty source tree yields a `NOASSERTION` aggregate
 /// without erroring.
 ///
 /// `pristine` is the set of source-relative paths that existed before
@@ -2463,14 +2464,23 @@ fn discover_licenses(
 ) -> Result<LicenseReport, Error> {
     let mut store = builtin_store();
     if let Some(dir) = reference_dir {
-        let loaded = store.extend_from_reference_dir(dir);
-        if loaded > 0 {
-            eprintln!(
-                "autobuilder-core: license corpus extended with {loaded} \
-                 reference texts from {}",
+        let loaded = match store.extend_from_reference_dir(dir) {
+            Ok(0) => Err(format!(
+                "configured license reference dir {} is empty",
                 dir.display()
-            );
+            )),
+            Ok(n) => Ok(n),
+            Err(e) => Err(format!(
+                "configured license reference dir {} is unreadable: {e}",
+                dir.display()
+            )),
         }
+        .map_err(|message| Error::LicenseDiscovery { message })?;
+        eprintln!(
+            "autobuilder-core: license corpus extended with {loaded} \
+             reference texts from {}",
+            dir.display()
+        );
     }
     detect_with_store_filtered(source_tree, &store, Some(pristine)).map_err(|e| {
         Error::LicenseDiscovery {
@@ -4669,6 +4679,33 @@ mod skeleton_prune_tests {
             ..Default::default()
         })]);
         assert!(check_usrmerge("util-linux", &subs, &syms).is_ok());
+    }
+
+    #[test]
+    fn discover_licenses_fails_on_a_missing_or_empty_reference_dir() {
+        let src = tempfile::tempdir().unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let missing = src.path().join("no-such-reference");
+        let err = discover_licenses(src.path(), Some(&missing), &snap).unwrap_err();
+        let Error::LicenseDiscovery { message } = err else {
+            panic!("expected LicenseDiscovery, got {err:?}");
+        };
+        assert!(message.contains("unreadable"), "{message}");
+        assert!(message.contains("no-such-reference"), "{message}");
+
+        let empty = tempfile::tempdir().unwrap();
+        let err = discover_licenses(src.path(), Some(empty.path()), &snap).unwrap_err();
+        let Error::LicenseDiscovery { message } = err else {
+            panic!("expected LicenseDiscovery, got {err:?}");
+        };
+        assert!(message.contains("is empty"), "{message}");
+
+        std::fs::write(
+            empty.path().join("CC0-1.0.txt"),
+            "Unique reference license body for the discover test.\n",
+        )
+        .unwrap();
+        discover_licenses(src.path(), Some(empty.path()), &snap).unwrap();
     }
 
     #[test]

@@ -67,6 +67,21 @@ fn usage_error(msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// An unseeded node (no reference dir yet) serves on the bundled corpus; any other error refuses.
+fn reference_texts(
+    loaded: Result<usize, autobuilder_license::Error>,
+) -> Result<Option<usize>, autobuilder_license::Error> {
+    match loaded {
+        Ok(n) => Ok(Some(n)),
+        Err(autobuilder_license::Error::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let flags = match uds_http::cli::parse_serve_flags("license-api", USAGE, args) {
         Ok(f) => f,
@@ -117,7 +132,22 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // at scan time instead of landing in the review queue.
     let mut store = license_mcp::builtin_store();
     let reference_dir = data_dir.join("reference");
-    let loaded = store.extend_from_reference_dir(&reference_dir);
+    let loaded = match reference_texts(store.extend_from_reference_dir(&reference_dir)) {
+        Ok(Some(n)) => n,
+        Ok(None) => {
+            eprintln!(
+                "license-api serve: WARNING: no SPDX reference texts at {}; run \
+                 `license-api seed-reference` -- scans fall back to the {} bundled templates",
+                reference_dir.display(),
+                store.len()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("license-api serve: reference texts: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     if loaded > 0 {
         eprintln!("license-api serve: loaded {loaded} SPDX reference texts from {}", reference_dir.display());
     }
@@ -128,7 +158,13 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // never a verdict, so the exception exclusion that protects the
     // scan ladder does not apply.
     let mut ranking = license_mcp::ranking_store();
-    let ranked = ranking.extend_from_reference_dir_for_ranking(&reference_dir);
+    let ranked = match reference_texts(ranking.extend_from_reference_dir_for_ranking(&reference_dir)) {
+        Ok(n) => n.unwrap_or(0),
+        Err(e) => {
+            eprintln!("license-api serve: ranking reference texts: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     if ranked > 0 {
         eprintln!("license-api serve: {ranked} reference texts rankable by the review picker");
     }

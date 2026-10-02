@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use askalono::{Store as Inner, TextData};
 
 use crate::corpus::CORPUS;
+use crate::Error;
 
 pub struct Store {
     inner: Inner,
@@ -51,14 +52,18 @@ impl Store {
 
     /// Load every `<spdx-id>.txt` in `dir` in sorted order, skipping `deprecated_*`, exception ids
     /// (not valid verdicts) and byte-identical texts (askalono breaks score ties nondeterministically,
-    /// so the first id, `-only` over `-or-later`, wins). A missing dir is a no-op; returns the count.
-    pub fn extend_from_reference_dir(&mut self, dir: &std::path::Path) -> usize {
+    /// so the first id, `-only` over `-or-later`, wins). Returns the count loaded; an unreadable dir
+    /// (including a missing one) or file is an error, a file vanishing mid-scan is skipped.
+    pub fn extend_from_reference_dir(&mut self, dir: &std::path::Path) -> Result<usize, Error> {
         self.extend_from_reference_dir_inner(dir, false, true)
     }
 
     /// [`Store::extend_from_reference_dir`] for a ranking store: match-data only, and exceptions are
     /// kept since a reviewer shortlist never becomes a verdict.
-    pub fn extend_from_reference_dir_for_ranking(&mut self, dir: &std::path::Path) -> usize {
+    pub fn extend_from_reference_dir_for_ranking(
+        &mut self,
+        dir: &std::path::Path,
+    ) -> Result<usize, Error> {
         self.extend_from_reference_dir_inner(dir, true, false)
     }
 
@@ -67,14 +72,19 @@ impl Store {
         dir: &std::path::Path,
         include_exceptions: bool,
         keep_text: bool,
-    ) -> usize {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return 0;
+    ) -> Result<usize, Error> {
+        let io_err = |path: &std::path::Path, source| Error::Io {
+            path: path.to_path_buf(),
+            source,
         };
-        let mut names: Vec<String> = entries
-            .flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
-            .collect();
+        let entries = std::fs::read_dir(dir).map_err(|e| io_err(dir, e))?;
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| io_err(dir, e))?;
+            if let Ok(name) = entry.file_name().into_string() {
+                names.push(name);
+            }
+        }
         names.sort();
         let mut loaded = 0usize;
         for name in names {
@@ -87,8 +97,11 @@ impl Store {
             if !include_exceptions && spdx::exception_id(id).is_some() {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(dir.join(&name)) else {
-                continue;
+            let path = dir.join(&name);
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(io_err(&path, e)),
             };
             if self.seen_texts.contains(&text) {
                 continue;
@@ -100,7 +113,7 @@ impl Store {
             }
             loaded += 1;
         }
-        loaded
+        Ok(loaded)
     }
 }
 

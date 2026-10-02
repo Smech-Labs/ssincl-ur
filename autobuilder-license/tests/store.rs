@@ -103,7 +103,7 @@ fn extend_from_reference_dir_loads_texts_and_skips_deprecated() {
 
     let mut store = builtin_store();
     let before = store.len();
-    let loaded = store.extend_from_reference_dir(dir.path());
+    let loaded = store.extend_from_reference_dir(dir.path()).unwrap();
     assert_eq!(loaded, 1, "only the one non-deprecated .txt loads");
     assert_eq!(store.len(), before + 1);
 }
@@ -123,7 +123,7 @@ fn extend_from_reference_dir_collapses_byte_identical_texts() {
     std::fs::write(dir.path().join("GPL-3.0-or-later.txt"), gpl3).unwrap();
 
     let mut store = autobuilder_license::Store::empty();
-    let loaded = store.extend_from_reference_dir(dir.path());
+    let loaded = store.extend_from_reference_dir(dir.path()).unwrap();
     assert_eq!(loaded, 1, "identical texts collapse to a single template");
 
     let names: std::collections::BTreeSet<_> = store.inner().licenses().cloned().collect();
@@ -149,7 +149,7 @@ fn extend_from_reference_dir_dedupes_against_builtin_templates() {
 
     let mut store = builtin_store();
     let before = store.len();
-    let loaded = store.extend_from_reference_dir(dir.path());
+    let loaded = store.extend_from_reference_dir(dir.path()).unwrap();
     assert_eq!(loaded, 0, "duplicate of a builtin template is dropped");
     assert_eq!(store.len(), before);
 
@@ -186,7 +186,7 @@ the kernel, and does *not* fall under the heading of derived work.\n",
 
     let mut store = builtin_store();
     let before = store.len();
-    let loaded = store.extend_from_reference_dir(dir.path());
+    let loaded = store.extend_from_reference_dir(dir.path()).unwrap();
     assert_eq!(loaded, 1, "only the real license loads; the exception is skipped");
     assert_eq!(store.len(), before + 1);
 
@@ -199,13 +199,56 @@ the kernel, and does *not* fall under the heading of derived work.\n",
 }
 
 #[test]
-fn extend_from_reference_dir_missing_dir_is_noop() {
+fn extend_from_reference_dir_missing_dir_is_an_error() {
     let mut store = builtin_store();
     let before = store.len();
-    let loaded =
-        store.extend_from_reference_dir(std::path::Path::new("/nonexistent/reference"));
-    assert_eq!(loaded, 0);
+    let missing = std::path::Path::new("/nonexistent/reference");
+    let err = store.extend_from_reference_dir(missing).unwrap_err();
+    match err {
+        autobuilder_license::Error::Io { path, source } => {
+            assert_eq!(path, missing);
+            assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+        }
+        other => panic!("expected Io, got {other:?}"),
+    }
     assert_eq!(store.len(), before);
+    assert!(store.extend_from_reference_dir_for_ranking(missing).is_err());
+}
+
+#[test]
+fn extend_from_reference_dir_empty_dir_loads_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = builtin_store();
+    assert_eq!(store.extend_from_reference_dir(dir.path()).unwrap(), 0);
+    let mut ranking = autobuilder_license::ranking_store();
+    assert_eq!(
+        ranking
+            .extend_from_reference_dir_for_ranking(dir.path())
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn extend_from_reference_dir_unreadable_file_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("CC0-1.0.txt");
+    std::fs::write(&file, "Unique reference license body for the unreadable test.\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&file).is_ok() {
+        eprintln!("skipping: running with privileges that bypass file modes");
+        return;
+    }
+    let mut store = builtin_store();
+    let err = store.extend_from_reference_dir(dir.path()).unwrap_err();
+    match err {
+        autobuilder_license::Error::Io { path, source } => {
+            assert_eq!(path, file);
+            assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        other => panic!("expected Io, got {other:?}"),
+    }
 }
 
 // The ranking store is the reviewer's shortlist source, not a verdict
@@ -223,10 +266,15 @@ services by normal system calls.\n",
     .unwrap();
 
     let mut scan = builtin_store();
-    assert_eq!(scan.extend_from_reference_dir(dir.path()), 0);
+    assert_eq!(scan.extend_from_reference_dir(dir.path()).unwrap(), 0);
 
     let mut ranking = autobuilder_license::ranking_store();
-    assert_eq!(ranking.extend_from_reference_dir_for_ranking(dir.path()), 1);
+    assert_eq!(
+        ranking
+            .extend_from_reference_dir_for_ranking(dir.path())
+            .unwrap(),
+        1
+    );
     let names: std::collections::BTreeSet<_> = ranking.inner().licenses().cloned().collect();
     assert!(names.contains("Linux-syscall-note"), "names were {names:?}");
 }
