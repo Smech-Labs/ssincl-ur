@@ -147,7 +147,7 @@ Inspection:
   jobs [--run RUN_ID] [--state STATE]
   job JOB_ID
   log JOB_ID [--follow]
-  events JOB_ID [--follow] [--after CURSOR] [--limit N]
+  events JOB_ID [--follow] [--after CURSOR]
   registries
   layout [show|audit]
   version
@@ -495,20 +495,9 @@ fn log(args: &[String]) -> Result<(), Error> {
 fn events(args: &[String]) -> Result<(), Error> {
     let id = first_positional(args).ok_or_else(|| Error::Usage("events requires JOB_ID".into()))?;
     let follow = has_flag(args, "--follow");
-    let after = parse_flag(args, "--after")?;
-    let limit = parse_flag(args, "--limit")?;
-
-    let mut query = Vec::new();
-    if let Some(c) = after {
-        query.push(format!("after={}", enc(&c)));
-    }
-    if let Some(n) = limit {
-        query.push(format!("limit={}", enc(&n)));
-    }
     let mut path = format!("/api/v1/jobs/{}/events", enc(&id));
-    if !query.is_empty() {
-        path.push('?');
-        path.push_str(&query.join("&"));
+    if let Some(c) = parse_flag(args, "--after")? {
+        path.push_str(&format!("?after={}", enc(&c)));
     }
     stream_sse(&path, follow, |payload| println!("{}", render_event(payload)))
 }
@@ -1678,16 +1667,12 @@ mod tests {
 
     #[test]
     fn events_appends_query_and_streams_events_endpoint() {
-        // Kills the `events` body and the `if !query.is_empty()` guard.
         let seen = with_daemon(ok_responder(), || {
-            events(&argv(&["job-3", "--after", "C5", "--limit", "9"])).unwrap();
+            events(&argv(&["job-3", "--after", "C5"])).unwrap();
+            events(&argv(&["job-4"])).unwrap();
         });
-        assert!(
-            seen.iter().any(|r| r.contains("/api/v1/jobs/job-3/events?")
-                && r.contains("after=C5")
-                && r.contains("limit=9")),
-            "{seen:?}"
-        );
+        assert!(saw(&seen, "GET /api/v1/jobs/job-3/events?after=C5"), "{seen:?}");
+        assert!(saw(&seen, "GET /api/v1/jobs/job-4/events"), "{seen:?}");
     }
 
     #[test]
