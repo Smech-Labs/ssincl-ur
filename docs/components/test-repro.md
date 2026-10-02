@@ -23,6 +23,7 @@ pub fn verify_repro(plan: &BuildPlan, n_rebuilds: u32) -> Result<ReproReport, Er
 pub struct ReproReport {
     pub deterministic: bool,
     pub mismatches: Vec<Mismatch>,   // empty when deterministic; sorted by path
+    pub kept_trees: Vec<PathBuf>,    // every rebuild's scratch dir when not deterministic; empty otherwise
 }
 
 pub struct Mismatch {
@@ -34,7 +35,7 @@ pub struct Mismatch {
 pub enum Error {
     InsufficientRebuilds { min: u32, got: u32 },
     Scratch { rebuild_index: u32, source: std::io::Error },
-    BuildFailed { rebuild_index: u32, source: pkg_build::Error },
+    BuildFailed { rebuild_index: u32, source: pkg_build::Error, kept_trees: Vec<PathBuf> },
 }
 ```
 
@@ -43,7 +44,7 @@ pub enum Error {
 ## Key invariants
 
 - N >= 3: `verify_repro` returns `Error::InsufficientRebuilds` for smaller N before doing any work. `DEFAULT_N_REBUILDS == MIN_N_REBUILDS == 3`.
-- Each rebuild gets its own `tempfile` directory (`test-repro-*`) with a fresh `staging/` subdir, so staging-path-dependent nondeterminism is caught. All scratch dirs stay alive until the comparison finishes.
+- Each rebuild gets its own `tempfile` directory (`test-repro-*`) with a fresh `staging/` subdir, so staging-path-dependent nondeterminism is caught. All scratch dirs stay alive until the verdict. A deterministic result deletes them; a non-deterministic result or a `BuildFailed` keeps every scratch dir created so far (including the failing rebuild's) on disk and reports their paths in `kept_trees`, so the trees can be diffed. Removing kept trees is the caller's job. A `Scratch` error keeps nothing.
 - The same `plan.source_tree` is used for every rebuild; only staging varies. A build that mutates its source tree needs a fresh source copy per rebuild, which is the caller's job.
 - Fast path: if every rebuild's `BuildOutput::files_hash` agrees, the report is deterministic with no per-file walk. Otherwise one `Mismatch` per disagreeing path, carrying the first two differing digests.
 - Per-entry digests use pkg-build's exported encoder, so they stay consistent with the aggregate `files_hash` by construction (one encoding, owned by pkg-build).
@@ -52,7 +53,7 @@ pub enum Error {
 
 ## Test requirements
 
-- **Self-tests:** known-reproducible package passes; known-nondeterministic example fails. Both exist in `tests/repro.rs` as real-kernel tests that skip when unprivileged userns is unavailable.
+- **Self-tests:** known-reproducible package passes; known-nondeterministic example fails. Both exist in `tests/repro.rs` as real-kernel tests that skip when unprivileged userns is unavailable. A CI host must set `CI_REQUIRE_USERNS` so a host without unprivileged userns fails these tests instead of skipping them (no CI config exists yet).
 
 ## Acceptance criteria for MVP
 
