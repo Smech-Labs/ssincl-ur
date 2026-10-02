@@ -1,11 +1,9 @@
 //! Per-subpackage arch detection.
 //!
 //! Specified in `docs/design/arch.md`. A subpackage is `noarch` iff
-//! no regular file in it carries an arch-specific binary magic.
+//! no regular file in it is an arch object ([`crate::elf::is_arch_object`]).
 //! Otherwise it inherits the package-level target arch.
 
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use autobuilder_classify::{ArchNeutral, ArchSpecific};
@@ -53,66 +51,11 @@ pub fn subpackage_arch(
             return target_arch.to_string();
         }
         let abs = merged_root.join(r.path.trim_start_matches('/'));
-        if is_arch_specific(&abs) {
+        if crate::elf::is_arch_object(&abs) {
             return target_arch.to_string();
         }
     }
     "noarch".to_string()
-}
-
-/// True iff the file's first bytes match one of the arch-specific
-/// magics enumerated in `docs/design/arch.md`: ELF, ar archive,
-/// PE/PE32+ (MZ + `PE\0\0` at the offset stored at 0x3C), or Linux
-/// a.out (OMAGIC / NMAGIC / ZMAGIC).
-///
-/// Returns `false` on any IO error or empty file. Callers treat
-/// "can't read" as "not arch-specific" -- the staging tree is
-/// pipeline-owned, so a read failure here is itself a bug, not a
-/// security concern.
-pub fn is_arch_specific(path: &Path) -> bool {
-    let Ok(mut f) = File::open(path) else {
-        return false;
-    };
-    let mut head = [0u8; 64];
-    let Ok(n) = f.read(&mut head) else {
-        return false;
-    };
-    let head = &head[..n];
-
-    if elf_read::is_elf(head) {
-        return true;
-    }
-    if head.len() >= 8 && &head[..8] == b"!<arch>\n" {
-        return true;
-    }
-    if head.len() >= 2 {
-        let magic = u16::from_le_bytes([head[0], head[1]]);
-        if matches!(magic, 0x0107 | 0x0108 | 0x010B) {
-            return true;
-        }
-    }
-    if head.len() >= 0x40 && &head[..2] == b"MZ" {
-        let pe_off =
-            u32::from_le_bytes(head[0x3C..0x40].try_into().expect("4-byte slice")) as usize;
-        let mut pe_sig = [0u8; 4];
-        // Try satisfying the read from the buffer first, then fall
-        // back to a fresh seek+read. Skipping the file IO when the
-        // signature is already in `head` keeps the hot path single-
-        // syscall for typical small PE headers.
-        if pe_off + 4 <= head.len() {
-            pe_sig.copy_from_slice(&head[pe_off..pe_off + 4]);
-        } else if f.seek(SeekFrom::Start(pe_off as u64)).is_ok()
-            && f.read_exact(&mut pe_sig).is_ok()
-        {
-            // pe_sig populated
-        } else {
-            return false;
-        }
-        if &pe_sig == b"PE\0\0" {
-            return true;
-        }
-    }
-    false
 }
 
 #[cfg(test)]
@@ -126,7 +69,7 @@ mod tests {
         if let Some(parent) = abs.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
-        let mut f = File::create(&abs).unwrap();
+        let mut f = std::fs::File::create(&abs).unwrap();
         f.write_all(bytes).unwrap();
         abs
     }
@@ -144,120 +87,45 @@ mod tests {
     }
 
     #[test]
-    fn elf_is_arch_specific() {
+    fn aout_magic_data_file_stays_noarch() {
         let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(tmp.path(), "bin/x", b"\x7FELF\x02\x01\x01\x00rest");
-        assert!(is_arch_specific(&p));
-    }
-
-    #[test]
-    fn ar_archive_is_arch_specific() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(tmp.path(), "lib/libfoo.a", b"!<arch>\nfooobody");
-        assert!(is_arch_specific(&p));
-    }
-
-    #[test]
-    fn aout_zmagic_is_arch_specific() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(tmp.path(), "bin/old", &[0x0B, 0x01, 0x64, 0x00, 0, 0, 0, 0]);
-        assert!(is_arch_specific(&p));
-    }
-
-    #[test]
-    fn aout_omagic_and_nmagic_too() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p1 = write_file(tmp.path(), "bin/a", &[0x07, 0x01, 0, 0]);
-        let p2 = write_file(tmp.path(), "bin/b", &[0x08, 0x01, 0, 0]);
-        assert!(is_arch_specific(&p1));
-        assert!(is_arch_specific(&p2));
-    }
-
-    #[test]
-    fn pe_with_signature_in_head_is_arch_specific() {
-        // MZ at 0, e_lfanew=0x40, PE\0\0 at 0x40 (we need >=64 bytes).
-        let mut buf = vec![0u8; 0x44];
-        buf[0] = b'M';
-        buf[1] = b'Z';
-        buf[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
-        buf[0x40..0x44].copy_from_slice(b"PE\0\0");
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(tmp.path(), "win/foo.exe", &buf);
-        // Only the first 64 bytes are read up front; PE sig at exactly
-        // 0x40 needs the seek+read fallback path.
-        assert!(is_arch_specific(&p));
-    }
-
-    #[test]
-    fn pe_with_signature_in_buffered_window() {
-        // PE\0\0 at 0x10, still inside the 64-byte head buffer.
-        let mut buf = vec![0u8; 0x40];
-        buf[0] = b'M';
-        buf[1] = b'Z';
-        buf[0x3C..0x40].copy_from_slice(&0x10u32.to_le_bytes());
-        buf[0x10..0x14].copy_from_slice(b"PE\0\0");
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(tmp.path(), "win/inline.exe", &buf);
-        assert!(is_arch_specific(&p));
-    }
-
-    #[test]
-    fn dos_mz_without_pe_signature_is_arch_neutral() {
-        // MZ but no PE\0\0 at the offset. Bare DOS executables don't
-        // exist in real Linux packages; verifying we don't trip on
-        // ambient `MZ` byte pairs.
-        let mut buf = vec![0u8; 0x44];
-        buf[0] = b'M';
-        buf[1] = b'Z';
-        buf[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
-        // Leave 0x40.. as zeros.
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(tmp.path(), "x", &buf);
-        assert!(!is_arch_specific(&p));
-    }
-
-    #[test]
-    fn plaintext_is_arch_neutral() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(tmp.path(), "doc/README", b"Hello, world!\n");
-        assert!(!is_arch_specific(&p));
-    }
-
-    #[test]
-    fn java_class_is_arch_neutral() {
-        // CAFEBABE collides with Mach-O FAT but we deliberately don't
-        // detect Mach-O in v1; class files must come out as noarch.
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(
+        let mut files = Vec::new();
+        for (i, head) in [[0x07u8, 0x01], [0x0B, 0x01], [0xCC, 0x00], [0x08, 0x01]].iter().enumerate() {
+            let rel = format!("usr/share/foo/data{i}.bin");
+            write_file(tmp.path(), &rel, &[head[0], head[1], 0x64, 0x00, 0, 0, 0, 0]);
+            files.push(reg(&format!("/{rel}")));
+        }
+        let arch = subpackage_arch(
+            &files,
             tmp.path(),
-            "java/Foo.class",
-            &[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 50],
+            "x86_64",
+            &ArchNeutral::default(),
+            &ArchSpecific::default(),
         );
-        assert!(!is_arch_specific(&p));
+        assert_eq!(arch, "noarch");
     }
 
     #[test]
-    fn wasm_is_arch_neutral() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(
-            tmp.path(),
-            "w/x.wasm",
-            &[0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0],
-        );
-        assert!(!is_arch_specific(&p));
-    }
-
-    #[test]
-    fn empty_file_is_arch_neutral() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(tmp.path(), "z/empty", &[]);
-        assert!(!is_arch_specific(&p));
-    }
-
-    #[test]
-    fn missing_file_is_arch_neutral() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(!is_arch_specific(&tmp.path().join("nope")));
+    fn ar_and_pe_stamp_target_arch() {
+        let mut pe = vec![0u8; 0x44];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        pe[0x40..].copy_from_slice(b"PE\0\0");
+        for (rel, bytes) in [
+            ("usr/lib64/libfoo.a", b"!<arch>\nbody".as_slice()),
+            ("usr/lib/systemd/boot/efi/x.efi", pe.as_slice()),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            write_file(tmp.path(), rel, bytes);
+            let arch = subpackage_arch(
+                &[reg(&format!("/{rel}"))],
+                tmp.path(),
+                "x86_64",
+                &ArchNeutral::default(),
+                &ArchSpecific::default(),
+            );
+            assert_eq!(arch, "x86_64", "{rel}");
+        }
     }
 
     #[test]

@@ -10,48 +10,48 @@
 //! Parsing lives in the shared `elf-read` foundation crate; this module
 //! keeps only the autobuilder's log-and-skip policy around it.
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 pub use elf_read::DynInfo as ElfDeps;
 
-/// True when `path`'s leading bytes are a recognized architecture-specific
-/// binary object: ELF (any `e_type` -- executables, shared objects, and
-/// `ET_REL` relocatables alike, with or without a build-id) or classic
-/// a.out. The classifier uses this to keep arch objects out of noarch
-/// `data` subpackages; it is a content check, not a path or build-id
-/// heuristic (relocatable `crt*.o` and unstamped plugin `.so`s carry no
-/// build-id). A missing or unreadable file reads as `false` -- the
-/// autobuilder produced these artifacts itself, so an unreadable one is a
-/// non-fatal skip, consistent with [`read_elf_deps`].
+/// The one arch-object predicate (docs/design/arch.md "Arch-specific magic
+/// bytes"): ELF of any `e_type`, an `ar` archive, or PE/PE32+ (`MZ` plus
+/// `PE\0\0` at the `e_lfanew` offset). It feeds both subpackage arch
+/// detection and the classifier's `[elf]` set, so the two always agree. A
+/// missing or unreadable file reads as `false`: the staging tree is
+/// pipeline-owned, so that is a non-fatal skip like [`read_elf_deps`].
 pub fn is_arch_object(path: &Path) -> bool {
-    let mut f = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(_) => return false,
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
     };
-    let mut prefix = [0u8; 4];
+    let mut head = [0u8; 64];
     let mut filled = 0;
-    while filled < prefix.len() {
-        match f.read(&mut prefix[filled..]) {
+    while filled < head.len() {
+        match f.read(&mut head[filled..]) {
             Ok(0) => break,
             Ok(n) => filled += n,
             Err(_) => return false,
         }
     }
-    let prefix = &prefix[..filled];
-    elf_read::is_elf(prefix) || is_aout(prefix)
-}
-
-/// Classic a.out: the 32-bit `a_info` word at offset 0 carries the magic in
-/// its low 16 bits. Recognizes OMAGIC/NMAGIC/ZMAGIC/QMAGIC -- the values
-/// binutils and file(1) sniff for. a.out is never cross-endian on a given
-/// target; read little-endian for x86_64.
-fn is_aout(prefix: &[u8]) -> bool {
-    let info = match prefix {
-        [a, b, c, d, ..] => u32::from_le_bytes([*a, *b, *c, *d]),
-        _ => return false,
-    };
-    matches!(info & 0xffff, 0o407 | 0o410 | 0o413 | 0o314)
+    let head = &head[..filled];
+    if elf_read::is_elf(head) || head.starts_with(b"!<arch>\n") {
+        return true;
+    }
+    if head.len() < 0x40 || !head.starts_with(b"MZ") {
+        return false;
+    }
+    let pe_off = u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as u64;
+    let mut sig = [0u8; 4];
+    match head.get(pe_off as usize..pe_off as usize + 4) {
+        Some(s) => sig.copy_from_slice(s),
+        None => {
+            if f.seek(SeekFrom::Start(pe_off)).is_err() || f.read_exact(&mut sig).is_err() {
+                return false;
+            }
+        }
+    }
+    &sig == b"PE\0\0"
 }
 
 /// Read an ELF object's soname dependencies. Returns `None` for a missing,
@@ -201,23 +201,49 @@ mod tests {
     }
 
     #[test]
-    fn arch_object_detects_classic_aout_magics() {
-        for magic in [0o407u16, 0o410, 0o413, 0o314] {
-            let info = (magic as u32).to_le_bytes();
-            let (_d, p) = write_tmp(&info);
-            assert!(is_arch_object(&p), "a.out magic {magic:o} not detected");
+    fn arch_object_magic_table() {
+        let mut pe_far = vec![0u8; 0x44];
+        pe_far[..2].copy_from_slice(b"MZ");
+        pe_far[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        pe_far[0x40..].copy_from_slice(b"PE\0\0");
+        let mut pe_near = vec![0u8; 0x40];
+        pe_near[..2].copy_from_slice(b"MZ");
+        pe_near[0x3C..0x40].copy_from_slice(&0x10u32.to_le_bytes());
+        pe_near[0x10..0x14].copy_from_slice(b"PE\0\0");
+        let mut dos = pe_far.clone();
+        dos[0x40..].copy_from_slice(&[0; 4]);
+        let mut pe_past_eof = pe_far.clone();
+        pe_past_eof[0x3C..0x40].copy_from_slice(&0x1000u32.to_le_bytes());
+        let cases: &[(&str, &[u8], bool)] = &[
+            ("elf", b"\x7fELF\x02\x01\x01\x00rest", true),
+            ("ar", b"!<arch>\n", true),
+            ("ar with member", b"!<arch>\nfoo.o/  body", true),
+            ("pe sig past head", &pe_far, true),
+            ("pe sig inside head", &pe_near, true),
+            ("dos mz without pe", &dos, false),
+            ("pe offset past eof", &pe_past_eof, false),
+            ("short mz", b"MZ\x90\x00", false),
+            ("aout omagic", &[0x07, 0x01, 0x64, 0x00, 0, 0, 0, 0], false),
+            ("aout nmagic", &[0x08, 0x01, 0, 0], false),
+            ("aout zmagic", &[0x0B, 0x01, 0x64, 0x00], false),
+            ("aout qmagic", &[0xCC, 0x00, 0x64, 0x00], false),
+            ("script", b"#!/bin/sh\necho hi\n", false),
+            ("short elf", b"\x7fE", false),
+            ("short ar", b"!<arch>", false),
+            ("java class", &[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 50], false),
+            ("wasm", &[0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0], false),
+            ("empty", b"", false),
+        ];
+        for (name, bytes, want) in cases {
+            let (_d, p) = write_tmp(bytes);
+            assert_eq!(is_arch_object(&p), *want, "{name}");
         }
     }
 
     #[test]
-    fn arch_object_rejects_scripts_archives_and_short_files() {
-        let (_d, p) = write_tmp(b"#!/bin/sh\necho hi\n");
-        assert!(!is_arch_object(&p));
-        // `ar` static archive: classified by the `.a` path rule, not here.
-        let (_d2, p2) = write_tmp(b"!<arch>\n");
-        assert!(!is_arch_object(&p2));
-        let (_d3, p3) = write_tmp(b"\x7fE");
-        assert!(!is_arch_object(&p3));
+    fn arch_object_directory_is_false() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_arch_object(dir.path()));
     }
 
     #[test]

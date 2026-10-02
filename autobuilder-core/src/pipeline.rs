@@ -3632,9 +3632,9 @@ mod classify_outputs_tests {
     #[test]
     fn arch_objects_routed_by_content_not_build_id() {
         // gcc's private tree: build-id-less crt object, build-id-less plugin
-        // soname, an a.out blob, and a plain header -- all nested too deep
-        // for the shallow name rules. The content backstop keeps every arch
-        // object out of `data`; only the header (non-arch) falls through.
+        // soname, an a.out-looking blob, and a plain header -- all nested too
+        // deep for the shallow name rules. The content backstop keeps every
+        // arch object out of `data`; a.out is not one (docs/design/arch.md).
         let staging = tempfile::tempdir().unwrap();
         let g = "/usr/lib64/gcc/x86_64-pc-linux-gnu/15.2.0";
         let crt = format!("{g}/crtbegin.o");
@@ -3666,7 +3666,7 @@ mod classify_outputs_tests {
         };
         assert_eq!(bucket_of(&crt).as_deref(), Some("dev"));
         assert_eq!(bucket_of(&plugin).as_deref(), Some("lib"));
-        assert_eq!(bucket_of(&aout).as_deref(), Some("lib"));
+        assert_eq!(bucket_of(&aout).as_deref(), Some("data"));
         assert_eq!(bucket_of(&header).as_deref(), Some("data"));
     }
 
