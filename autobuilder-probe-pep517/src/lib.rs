@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy, pyproject_has_build_system};
 use pkg_build::BuildPlan;
 
 #[derive(Debug, Clone, Copy)]
@@ -20,7 +20,7 @@ impl Probe for Pep517Probe {
     }
 
     fn applies(&self, source_tree: &Path) -> bool {
-        source_tree.join("pyproject.toml").is_file()
+        pyproject_has_build_system(source_tree)
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {

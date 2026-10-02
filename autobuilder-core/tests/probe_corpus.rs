@@ -264,18 +264,6 @@ fn corpus_matches_expected_selection() {
 }
 
 #[test]
-#[ignore = "pending make change: GNUmakefile/makefile/Makefile order"]
-fn corpus_pending_make() {
-    run_cases(|c| c.pending.as_deref() == Some("make"));
-}
-
-#[test]
-#[ignore = "pending pep517 change: decline a tool-only pyproject.toml"]
-fn corpus_pending_pep517() {
-    run_cases(|c| c.pending.as_deref() == Some("pep517"));
-}
-
-#[test]
 fn every_case_tree_exists_and_is_indexed_once() {
     let cases = load_index();
     let mut used = BTreeSet::new();

@@ -27,6 +27,7 @@ mod pipeline;
 mod pkgconfig_autodep;
 mod probe;
 mod probe_policy;
+mod pyproject;
 mod recipe;
 mod rustlib_autodep;
 mod repro_delta;
@@ -51,6 +52,7 @@ pub use pipeline::{
 pub use pkg_build::{PhaseBoundary, SeccompDenyAction, StripPolicy};
 pub use probe::{BuildEnv, Probe, detect_libdir};
 pub use probe_policy::{PolicyError, ProbePolicy};
+pub use pyproject::pyproject_has_build_system;
 pub use recipe::{
     BuildDeps, BuildSection, CdylibNaming, CheckSection, ExtraDeps, PatchEntryRaw,
     PatchSeriesRaw, Probes, RecipeHeader, RecipeToml, RustCrateType, parse_recipe,

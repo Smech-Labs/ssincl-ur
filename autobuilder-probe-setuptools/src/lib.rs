@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, Probe, ProbePolicy};
+use autobuilder_core::{BuildEnv, Probe, ProbePolicy, pyproject_has_build_system};
 use pkg_build::BuildPlan;
 
 #[derive(Debug, Clone, Copy)]
@@ -20,9 +20,7 @@ impl Probe for SetuptoolsProbe {
     }
 
     fn applies(&self, source_tree: &Path) -> bool {
-        let has_setup_py = source_tree.join("setup.py").is_file();
-        let has_pyproject = source_tree.join("pyproject.toml").is_file();
-        has_setup_py && !has_pyproject
+        source_tree.join("setup.py").is_file() && !pyproject_has_build_system(source_tree)
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
