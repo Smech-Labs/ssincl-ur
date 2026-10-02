@@ -282,10 +282,14 @@ The digests select and nothing more. Every manifest still verifies
 against the host's configured repo chain, exactly as a plain `pkg
 upgrade`'s does; the file's `repos` and `trust_keys` are advisory, and a
 digest no configured repo serves is refused by name rather than
-replaced. Entries the current pins name are found there first, and only
-the ones they do not name are looked up in each repo's superseded
-history, so converging onto a build that equals the repos' current state
-costs what a plain upgrade costs.
+replaced. An entry is matched by its exact label at that digest: the
+current pins are tried first, and only the entries they do not name are
+looked up in each repo's superseded history, so converging onto a build
+that equals the repos' current state costs what a plain upgrade costs.
+A same-digest build under another label is a last resort for a label no
+repo serves any more, never a substitute found first: a release bump that
+reproduced a subpkg's bytes leaves its siblings requiring the old label
+by `=`.
 
 The same file is also the input `pkg offline bundle-create --pins`
 takes, so a delta bundle from one build to the next needs no second
