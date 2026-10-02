@@ -24,6 +24,11 @@
 //!   constraints rather than being handed the answer is still
 //!   pkg-resolve's job.
 //!
+//! A bare name in the install list expands by [`Context`]: a tool the build
+//! runs stages [`HOST_SUBPKGS`], a dependency it compiles against stages
+//! every build-relevant subpackage. [`expand`] is the same rule for callers
+//! that need the specs before assembly.
+//!
 //! Two packages may share a path only as directories or with identical
 //! content. Any other overlap is refused up front (`Error::PathConflict`)
 //! before anything is extracted: the parallel extraction would otherwise
@@ -35,9 +40,14 @@
 
 mod assemble;
 mod error;
+mod expand;
 
 pub use assemble::{
     AssembleRequest, AssembleSummary, InstalledPackage, apply_dir_chmod_pass, assemble,
     assemble_deferred_dir_chmod,
 };
 pub use error::{Error, ExtractFailure};
+pub use expand::{
+    Context, HOST_SUBPKGS, expand, is_build_relevant_subpkg, max_available_nvr, sole_unpinned_nvr,
+    subpackages_of, warn_once,
+};

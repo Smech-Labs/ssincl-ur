@@ -130,6 +130,7 @@ pub fn ensure_floor(
     let (summary, pending_abs) = pkg_sysroot::assemble_deferred_dir_chmod(&pkg_sysroot::AssembleRequest {
         stage_repos: chain,
         install,
+        context: pkg_sysroot::Context::Host,
         sysroot: &tmp_tree,
         pins: &no_pins,
         soft_pins: false,

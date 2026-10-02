@@ -1551,6 +1551,7 @@ fn assemble_sysroot_if_needed(
             &pkg_sysroot::AssembleRequest {
                 stage_repos: &chain,
                 install: &dev_install,
+                context: pkg_sysroot::Context::Build,
                 sysroot: &sysroot_dir,
                 // Same injected-tool/self-pin-dropped map the enumeration used,
                 // so assembly resolves the strip toolchain to the newest built
@@ -1646,6 +1647,7 @@ fn assemble_sysroot_if_needed(
                 &pkg_sysroot::AssembleRequest {
                     stage_repos: &host_chain,
                     install: &host_install,
+                    context: pkg_sysroot::Context::Host,
                     sysroot: &sysroot_dir,
                     // Same self-pin-dropped map the enumeration used: with the
                     // full pins the assembler would re-resolve the recipe's own
@@ -1722,6 +1724,7 @@ fn assemble_sysroot_if_needed(
                 &pkg_sysroot::AssembleRequest {
                     stage_repos: &tool_chain,
                     install: &tool_install,
+                    context: pkg_sysroot::Context::Host,
                     sysroot: &sysroot_dir,
                     pins: &tool_pins,
                     soft_pins: pins_soft,
@@ -1769,6 +1772,7 @@ fn assemble_sysroot_if_needed(
                 &pkg_sysroot::AssembleRequest {
                     stage_repos: &closure_chain,
                     install: &extra_specs,
+                    context: pkg_sysroot::Context::Build,
                     sysroot: &sysroot_dir,
                     pins,
                     soft_pins: pins_soft,
@@ -1834,6 +1838,7 @@ fn assemble_sysroot_if_needed(
                 &pkg_sysroot::AssembleRequest {
                     stage_repos: &sys_chain,
                     install: &sys_specs,
+                    context: pkg_sysroot::Context::Build,
                     sysroot: &sysroot_dir,
                     pins,
                     soft_pins: pins_soft,

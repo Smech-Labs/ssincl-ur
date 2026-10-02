@@ -29,11 +29,12 @@ pub struct AssembleRequest<'a> {
     /// 3.18` from Fedora), while every other tool (`make`, `gcc`,
     /// `coreutils`, ...) falls through to stage0.
     pub stage_repos: &'a [&'a Path],
-    /// Packages to install. Each entry is `"name"` (which picks the
-    /// `main` subpackage) or `"name/subpkg"` for an explicit
-    /// subpackage. Version selection is the pin when given, else the
-    /// highest N-V-R in the owning repo.
+    /// Packages to install: `"name/subpkg"` as given, or a bare `"name"`
+    /// expanded by `context`. Version selection is the pin when given,
+    /// else the highest N-V-R in the owning repo.
     pub install: &'a [String],
+    /// What a bare name in `install` is for, which decides its subpackages.
+    pub context: crate::Context,
     /// Named-pointer version pins, keyed by package name (a pin binds
     /// every subpackage of that name to one `(version, release)`). A
     /// name present here is resolved to *exactly* that N-V-R -- a repo
@@ -127,8 +128,7 @@ pub fn assemble_deferred_dir_chmod(
     }
     fs::create_dir_all(req.sysroot)?;
 
-    let resolved = req
-        .install
+    let resolved = install_specs(req)?
         .iter()
         .map(|spec| resolve_one(spec, req.stage_repos, req.pins, req.soft_pins))
         .collect::<Result<Vec<_>, _>>()?;
@@ -195,6 +195,36 @@ fn installed_order(p: &InstalledPackage) -> (&str, &str, &str, u32, &str) {
     )
 }
 
+/// `req.install` with every bare name expanded by `req.context`. A bare name
+/// no repo carries is an error, as an explicit spec's would be.
+fn install_specs(req: &AssembleRequest<'_>) -> Result<Vec<String>, Error> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for entry in req.install {
+        let specs = crate::expand(
+            std::slice::from_ref(entry),
+            req.context,
+            req.stage_repos,
+            req.pins,
+            req.soft_pins,
+        )?;
+        if specs.is_empty() {
+            let searched: Vec<String> = req.stage_repos.iter().map(|r| r.display().to_string()).collect();
+            return Err(Error::PackageNotFound {
+                name: entry.clone(),
+                subpkg: format!("any {:?} subpackage", req.context),
+                root: PathBuf::from(searched.join(", ")),
+            });
+        }
+        for s in specs {
+            if seen.insert(s.clone()) {
+                out.push(s);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// One install spec resolved to its manifest, before anything is written.
 struct Resolved<'a> {
     repo: &'a Path,
@@ -255,9 +285,9 @@ fn resolve_one<'a>(
     pins: &std::collections::BTreeMap<String, (String, u32)>,
     soft: bool,
 ) -> Result<Resolved<'a>, Error> {
-    let (name, subpkg) = match spec.split_once('/') {
-        Some((n, s)) => (n.to_string(), s.to_string()),
-        None => (spec.to_string(), "bin".to_string()),
+    // Bare names were expanded by context before this point.
+    let Some((name, subpkg)) = spec.split_once('/').map(|(n, s)| (n.to_string(), s.to_string())) else {
+        return Err(Error::InvalidSpec(spec.to_string()));
     };
     if !repo_layout::is_safe_path_component(&name)
         || !subpkg.split('/').all(repo_layout::is_safe_path_component)
@@ -630,6 +660,34 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_install_name_expands_by_the_requests_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        for sub in ["bin", "lib", "dev"] {
+            let meta = repo_layout::pkgs_path(&repo, "zlib", sub, "1.3", 1, "x86_64");
+            fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            fs::write(&meta, b"x").unwrap();
+        }
+        let repos: Vec<&Path> = vec![repo.as_path()];
+        let pins = std::collections::BTreeMap::new();
+        let install = vec!["zlib".to_string(), "zlib/dev".to_string()];
+        let req = |context| AssembleRequest {
+            stage_repos: &repos,
+            install: &install,
+            context,
+            pins: &pins,
+            soft_pins: false,
+            sysroot: tmp.path(),
+        };
+        assert_eq!(install_specs(&req(crate::Context::Host)).unwrap(), ["zlib/bin", "zlib/lib", "zlib/dev"]);
+        assert_eq!(install_specs(&req(crate::Context::Build)).unwrap(), ["zlib/bin", "zlib/dev", "zlib/lib"]);
+
+        let absent = vec!["nope".to_string()];
+        let err = install_specs(&AssembleRequest { install: &absent, ..req(crate::Context::Host) }).unwrap_err();
+        assert!(matches!(err, Error::PackageNotFound { ref name, .. } if name == "nope"), "{err:?}");
+    }
+
+    #[test]
     fn a_path_shipped_twice_with_different_bytes_is_refused() {
         let set = [
             resolved_with("tar", vec![dir("/usr", 0o755), file("/usr/libexec/rmt", "aa")]),
@@ -930,6 +988,7 @@ mod tests {
         let f_ref: &Path = &f;
         let pins = std::collections::BTreeMap::new();
         let req = AssembleRequest {
+            context: crate::Context::Build,
             stage_repos: &[f_ref],
             install: &install,
             sysroot: &sysroot,
@@ -947,6 +1006,7 @@ mod tests {
         let install = vec!["x".to_string()];
         let pins = std::collections::BTreeMap::new();
         let err = assemble(&AssembleRequest {
+            context: crate::Context::Build,
             stage_repos: &[],
             install: &install,
             sysroot: &sysroot,
@@ -973,6 +1033,7 @@ mod tests {
         let repo_ref: &Path = &repo;
         let pins = std::collections::BTreeMap::new();
         let err = assemble(&AssembleRequest {
+            context: crate::Context::Build,
             stage_repos: &[repo_ref],
             install: &install,
             sysroot: &sysroot,
@@ -996,6 +1057,7 @@ mod tests {
         let install = vec!["x".to_string()];
         let pins = std::collections::BTreeMap::new();
         let req = AssembleRequest {
+            context: crate::Context::Build,
             stage_repos: &[tmp.path()],
             install: &install,
             sysroot: &sysroot,
@@ -1014,6 +1076,7 @@ mod tests {
         let install = vec!["x".to_string()];
         let pins = std::collections::BTreeMap::new();
         let req = AssembleRequest {
+            context: crate::Context::Build,
             stage_repos: &[tmp.path()],
             install: &install,
             sysroot: &sysroot,
@@ -1192,6 +1255,7 @@ mod tests {
         let repo_ref: &Path = &repo;
         let pins = std::collections::BTreeMap::new();
         let req = AssembleRequest {
+            context: crate::Context::Build,
             stage_repos: &[repo_ref],
             install: &install,
             sysroot: &sysroot,
@@ -1228,6 +1292,7 @@ mod tests {
         let install = vec![spec.to_string()];
         let pins = std::collections::BTreeMap::new();
         assemble(&AssembleRequest {
+            context: crate::Context::Build,
             stage_repos: &[repo],
             install: &install,
             sysroot,
@@ -1382,6 +1447,7 @@ mod tests {
         let repo_ref: &Path = &repo;
         let pins = std::collections::BTreeMap::new();
         let summary = assemble(&AssembleRequest {
+            context: crate::Context::Build,
             stage_repos: &[repo_ref],
             install: &install,
             sysroot: &sysroot,
@@ -1407,6 +1473,7 @@ mod tests {
         let repo_ref: &Path = &repo;
         let pins = std::collections::BTreeMap::new();
         let (_summary, pending) = assemble_deferred_dir_chmod(&AssembleRequest {
+            context: crate::Context::Build,
             stage_repos: &[repo_ref],
             install: &install,
             sysroot: &sysroot,

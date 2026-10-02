@@ -43,6 +43,7 @@ fn assemble_with_nonexistent_stage_repo_errors_cleanly() {
     let install: Vec<String> = vec!["bash".into()];
     let pins = std::collections::BTreeMap::new();
     let req = AssembleRequest {
+        context: pkg_sysroot::Context::Build,
         stage_repos: &[&absent as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
@@ -63,6 +64,7 @@ fn assemble_with_no_packages_creates_empty_sysroot() {
     let install: Vec<String> = Vec::new();
     let pins = std::collections::BTreeMap::new();
     let req = AssembleRequest {
+        context: pkg_sysroot::Context::Build,
         stage_repos: &[&stage as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
@@ -88,6 +90,7 @@ fn assemble_subpkg_syntax_resolves_to_name_slash_subpkg() {
     let install: Vec<String> = vec!["m4/lang".into()];
     let pins = std::collections::BTreeMap::new();
     let req = AssembleRequest {
+        context: pkg_sysroot::Context::Build,
         stage_repos: &[&stage as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
@@ -119,6 +122,7 @@ fn subpkg_missing_from_the_owning_repo_is_not_taken_from_a_lower_one() {
     let install: Vec<String> = vec!["expect/dev".into()];
     let pins = std::collections::BTreeMap::new();
     let req = AssembleRequest {
+        context: pkg_sysroot::Context::Build,
         stage_repos: &[&upper as &std::path::Path, &lower as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
@@ -148,6 +152,7 @@ fn name_only_in_a_lower_repo_still_resolves() {
     let install: Vec<String> = vec!["openssl/lib".into()];
     let pins = std::collections::BTreeMap::new();
     let req = AssembleRequest {
+        context: pkg_sysroot::Context::Build,
         stage_repos: &[&upper as &std::path::Path, &lower as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
