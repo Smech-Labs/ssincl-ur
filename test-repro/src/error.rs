@@ -12,10 +12,11 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    #[error("rebuild {rebuild_index} failed: {source}")]
+    #[error("rebuild {rebuild_index} failed: {source}; scratch trees kept: {kept_trees:?}")]
     BuildFailed {
         rebuild_index: u32,
         #[source]
         source: pkg_build::Error,
+        kept_trees: Vec<std::path::PathBuf>,
     },
 }

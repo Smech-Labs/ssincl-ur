@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pkg_build::{BuildOutput, BuildPlan, run};
 
@@ -22,6 +22,13 @@ pub const MIN_N_REBUILDS: u32 = 3;
 /// reuses `plan.source_tree` and `plan.work_dir`, so a build that mutates
 /// either needs a fresh copy per rebuild from the caller.
 pub fn verify_repro(plan: &BuildPlan, n_rebuilds: u32) -> Result<ReproReport, Error> {
+    verify_with(plan, n_rebuilds, |p, staging| run(p.clone(), staging))
+}
+
+fn verify_with<F>(plan: &BuildPlan, n_rebuilds: u32, mut build: F) -> Result<ReproReport, Error>
+where
+    F: FnMut(&BuildPlan, &Path) -> Result<BuildOutput, pkg_build::Error>,
+{
     if n_rebuilds < MIN_N_REBUILDS {
         return Err(Error::InsufficientRebuilds {
             min: MIN_N_REBUILDS,
@@ -44,12 +51,17 @@ pub fn verify_repro(plan: &BuildPlan, n_rebuilds: u32) -> Result<ReproReport, Er
             rebuild_index: i,
             source,
         })?;
-        let out = run(plan.clone(), &staging).map_err(|source| Error::BuildFailed {
-            rebuild_index: i,
-            source,
-        })?;
-        outputs.push(out);
         scratch.push(td);
+        match build(plan, &staging) {
+            Ok(out) => outputs.push(out),
+            Err(source) => {
+                return Err(Error::BuildFailed {
+                    rebuild_index: i,
+                    source,
+                    kept_trees: keep_all(scratch),
+                });
+            }
+        }
     }
 
     let canon = outputs[0].files_hash();
@@ -57,13 +69,19 @@ pub fn verify_repro(plan: &BuildPlan, n_rebuilds: u32) -> Result<ReproReport, Er
         return Ok(ReproReport {
             deterministic: true,
             mismatches: Vec::new(),
+            kept_trees: Vec::new(),
         });
     }
 
     Ok(ReproReport {
         deterministic: false,
         mismatches: collect_mismatches(&outputs),
+        kept_trees: keep_all(scratch),
     })
+}
+
+fn keep_all(scratch: Vec<tempfile::TempDir>) -> Vec<PathBuf> {
+    scratch.into_iter().map(tempfile::TempDir::keep).collect()
 }
 
 fn collect_mismatches(outputs: &[BuildOutput]) -> Vec<Mismatch> {
@@ -253,5 +271,78 @@ mod tests {
         let m = collect_mismatches(&outs);
         let paths: Vec<_> = m.iter().map(|x| x.path.to_string_lossy().into_owned()).collect();
         assert_eq!(paths, vec!["/a".to_string(), "/b".to_string(), "/c".to_string()]);
+    }
+
+    fn remove_all(trees: &[PathBuf]) {
+        for t in trees {
+            std::fs::remove_dir_all(t).unwrap();
+        }
+    }
+
+    #[test]
+    fn deterministic_run_deletes_every_tree() {
+        let mut seen = Vec::new();
+        let report = verify_with(&minimal_plan(), MIN_N_REBUILDS, |_, staging| {
+            seen.push(staging.parent().unwrap().to_path_buf());
+            assert!(staging.is_dir());
+            Ok(output_with(vec![reg("/usr/bin/foo", "aa")]))
+        })
+        .unwrap();
+        assert!(report.deterministic);
+        assert!(report.kept_trees.is_empty());
+        assert_eq!(seen.len(), MIN_N_REBUILDS as usize);
+        for t in &seen {
+            assert!(!t.exists(), "{t:?} should be deleted");
+        }
+    }
+
+    #[test]
+    fn nondeterministic_run_keeps_every_tree() {
+        let mut seen = Vec::new();
+        let mut i = 0;
+        let report = verify_with(&minimal_plan(), MIN_N_REBUILDS, |_, staging| {
+            seen.push(staging.parent().unwrap().to_path_buf());
+            i += 1;
+            for t in &seen {
+                assert!(t.is_dir(), "earlier tree {t:?} must survive later rebuilds");
+            }
+            Ok(output_with(vec![reg("/usr/bin/foo", &format!("{i:02}"))]))
+        })
+        .unwrap();
+        assert!(!report.deterministic);
+        assert_eq!(report.kept_trees, seen);
+        assert_eq!(report.kept_trees.len(), MIN_N_REBUILDS as usize);
+        for t in &report.kept_trees {
+            assert!(t.join("staging").is_dir(), "{t:?} should be kept");
+        }
+        remove_all(&report.kept_trees);
+    }
+
+    #[test]
+    fn build_failure_keeps_trees_created_so_far() {
+        let mut seen = Vec::new();
+        let result = verify_with(&minimal_plan(), MIN_N_REBUILDS, |_, staging| {
+            seen.push(staging.parent().unwrap().to_path_buf());
+            if seen.len() == 2 {
+                Err(pkg_build::Error::EmptyPhases)
+            } else {
+                Ok(output_with(vec![]))
+            }
+        });
+        match result {
+            Err(Error::BuildFailed {
+                rebuild_index,
+                kept_trees,
+                ..
+            }) => {
+                assert_eq!(rebuild_index, 1);
+                assert_eq!(kept_trees, seen);
+                for t in &kept_trees {
+                    assert!(t.join("staging").is_dir(), "{t:?} should be kept");
+                }
+                remove_all(&kept_trees);
+            }
+            other => panic!("expected BuildFailed(1, ..), got {other:?}"),
+        }
     }
 }

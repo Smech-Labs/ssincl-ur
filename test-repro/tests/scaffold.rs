@@ -39,6 +39,7 @@ fn repro_report_shape_deterministic() {
     let report = ReproReport {
         deterministic: true,
         mismatches: vec![],
+        kept_trees: vec![],
     };
     assert!(report.deterministic);
     assert!(report.mismatches.is_empty());
@@ -53,6 +54,7 @@ fn repro_report_shape_with_mismatch() {
             hash_a: [0xAA; 32],
             hash_b: [0xBB; 32],
         }],
+        kept_trees: vec![PathBuf::from("/tmp/test-repro-a")],
     };
     assert!(!report.deterministic);
     assert_eq!(report.mismatches.len(), 1);

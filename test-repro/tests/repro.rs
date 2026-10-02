@@ -69,6 +69,7 @@ fn known_reproducible_plan_passes() {
         report.mismatches
     );
     assert!(report.mismatches.is_empty());
+    assert!(report.kept_trees.is_empty());
 }
 
 #[test]
@@ -94,6 +95,11 @@ fn known_nondeterministic_plan_fails() {
     let m = &report.mismatches[0];
     assert_eq!(m.path, PathBuf::from("/usr/share/random"));
     assert_ne!(m.hash_a, m.hash_b, "drift hashes must disagree");
+    assert_eq!(report.kept_trees.len(), MIN_N_REBUILDS as usize);
+    for t in &report.kept_trees {
+        assert!(t.join("staging/usr/share/random").is_file(), "{t:?} should be kept");
+        std::fs::remove_dir_all(t).unwrap();
+    }
 }
 
 #[test]
@@ -114,6 +120,9 @@ fn mismatches_sorted_by_path() {
     let mut sorted = paths.clone();
     sorted.sort();
     assert_eq!(paths, sorted, "mismatches must be sorted by path");
+    for t in &report.kept_trees {
+        std::fs::remove_dir_all(t).unwrap();
+    }
 }
 
 #[test]
@@ -121,11 +130,20 @@ fn build_failure_surfaces_with_rebuild_index() {
     skip_unless_userns!();
     let (_keep, plan) = install_plan_writing("exit 1");
     match verify_repro(&plan, MIN_N_REBUILDS) {
-        Err(test_repro::Error::BuildFailed { rebuild_index, .. }) => {
+        Err(test_repro::Error::BuildFailed {
+            rebuild_index,
+            kept_trees,
+            ..
+        }) => {
             assert_eq!(
                 rebuild_index, 0,
                 "first failing rebuild should be index 0"
             );
+            assert_eq!(kept_trees.len(), 1);
+            for t in &kept_trees {
+                assert!(t.is_dir(), "{t:?} should be kept");
+                std::fs::remove_dir_all(t).unwrap();
+            }
         }
         other => panic!("expected BuildFailed(0, ..), got {other:?}"),
     }

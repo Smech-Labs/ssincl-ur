@@ -8,6 +8,9 @@ pub struct ReproReport {
     /// Per-file disagreements observed across the N rebuilds. Empty when
     /// `deterministic` is true. Sorted by `path`.
     pub mismatches: Vec<Mismatch>,
+    /// Scratch dirs of every rebuild, left on disk for diffing when
+    /// `deterministic` is false. Empty when `deterministic` is true.
+    pub kept_trees: Vec<PathBuf>,
 }
 
 /// A single per-file disagreement between two rebuilds.
