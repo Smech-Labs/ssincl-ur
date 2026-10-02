@@ -178,6 +178,23 @@ fn an_include_separated_by_a_tab_is_followed() {
 }
 
 #[test]
+fn optional_include_forms_separated_by_a_tab_are_followed() {
+    for kw in ["-include", "sinclude"] {
+        let td = tree(&[
+            ("Makefile", &format!("{kw}\textra.mk\nall:\n\t@true\n")),
+            ("extra.mk", "install:\n\t@true\n"),
+        ]);
+        assert!(probe().applies(td.path()), "{kw}");
+    }
+}
+
+#[test]
+fn a_missing_optional_include_separated_by_a_tab_fails_open() {
+    let td = tree(&[("Makefile", "-include\tdeps.d\nall:\n\t@true\n")]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
 fn a_word_merely_prefixed_include_is_not_an_include() {
     let td = tree(&[
         ("Makefile", "includes: rules.mk\n\t@true\n"),
