@@ -29,11 +29,21 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     )?;
     report_orphaned(&orphaned, ctx.json);
     report_held_roots(&held_roots, ctx.json);
+    let held_by_pin = crate::common::local_pins::held(
+        &crate::common::local_pins::load_quiet(ctx)?,
+        Some(state.list().map(|(id, _)| id.name.as_str()).collect()),
+        crate::common::local_pins::below_full(&chain),
+    );
+    crate::common::local_pins::report_held(&held_by_pin, ctx.json);
 
     let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
     let mut plan_fields = JsonFields::new();
+    plan_fields.insert(
+        "held_by_pin".into(),
+        serde_json::to_value(&held_by_pin).unwrap_or_default(),
+    );
     plan_fields.insert(
         "orphaned".into(),
         orphaned.iter().map(|id| id.to_string()).collect::<Vec<_>>().into(),
@@ -184,6 +194,11 @@ pub(crate) struct ApplyRun<'a> {
     pub roots: pkg_state::RootsEdit,
     /// Handed to the apply once; see `pkg_install::ApplyOptions`.
     pub before_commit: std::cell::Cell<Option<pkg_install::BeforeCommit>>,
+    /// Replaces the context `kind` would give, for fields only the caller
+    /// knows (a rollback's target and pins).
+    pub context: Option<pkg_state::TxnContext>,
+    /// What the confirmation gate asks under.
+    pub op: crate::common::confirm::Op,
 }
 
 impl Default for ApplyRun<'_> {
@@ -202,8 +217,18 @@ impl Default for ApplyRun<'_> {
             kind: "upgrade",
             roots: pkg_state::RootsEdit::default(),
             before_commit: std::cell::Cell::new(None),
+            context: None,
+            op: crate::common::confirm::Op::Upgrade,
         }
     }
+}
+
+/// What a plan installs: fresh builds and the new side of each replacement.
+pub(crate) fn planned_builds(plan: &pkg_install::Plan) -> impl Iterator<Item = &Selected> {
+    plan.closure
+        .install
+        .iter()
+        .chain(plan.closure.upgrade.iter().map(|(_, new)| new))
 }
 
 fn open_engine<'r, 's>(
@@ -286,6 +311,11 @@ pub(crate) fn apply_goals_with(
         }
         plan.relaxed.extend(refused);
     }
+    // A rollback checks its own pin conflicts: it may undo an earlier
+    // rollback's pins, which nothing else may walk past.
+    if run.kind != "rollback" {
+        crate::common::local_pins::load_quiet(ctx)?.refuse_moves(planned_builds(&plan))?;
+    }
     super::install::print_plan_with(
         &plan,
         ctx.json,
@@ -296,7 +326,7 @@ pub(crate) fn apply_goals_with(
         return Ok(());
     }
     use crate::common::confirm;
-    confirm::gate(ctx, confirm::Op::Upgrade, force, confirm::plan_has_changes(&plan))?;
+    confirm::gate(ctx, run.op, force, confirm::plan_has_changes(&plan))?;
     super::stage_update::expect_unstaged(ctx, &plan.fetches);
     // Pull the payloads concurrently before extraction, rather than letting
     // apply pull each one as it reaches it. Serialized behind extraction, a
@@ -316,10 +346,13 @@ pub(crate) fn apply_goals_with(
         None => store,
     };
     let mut engine = open_engine(ctx, repo_idx, manifests, store, run)?;
-    let options = pkg_install::ApplyOptions {
+    let mut options = pkg_install::ApplyOptions {
         before_commit: run.before_commit.take(),
         ..crate::common::history::apply_options(run.kind, force, run.roots.clone())
     };
+    if let Some(c) = &run.context {
+        options.context = c.clone();
+    }
     let result = engine
         .apply_with(plan, options)
         .map_err(|e| Error::Install(e.to_string()))?;

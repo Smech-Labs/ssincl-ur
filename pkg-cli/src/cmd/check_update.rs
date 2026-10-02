@@ -9,6 +9,7 @@ use pkg_resolve::PackageId;
 use crate::cli::CheckUpdateArgs;
 use crate::cmd::{Ctx, Error};
 use crate::common::pins::{Installed, PinVerdict, classify};
+use crate::common::local_pins::{self, Held};
 use crate::common::{cache, pin_chain, verbose};
 
 /// Updates are available. Matches `dnf check-update`, so existing timer and
@@ -27,14 +28,20 @@ pub struct Row {
 
 pub fn run(ctx: &Ctx, args: CheckUpdateArgs) -> Result<ExitCode, Error> {
     let installed = installed_nvrs(ctx, &args.names)?;
-    let (available, held, tier) = if args.exact {
-        let rows = exact_rows(ctx, &args, &installed)?;
-        (rows, Vec::new(), "exact")
+    let pins = local_pins::load_quiet(ctx)?;
+    let names = Some(installed.keys().map(String::as_str).collect());
+    let (mut available, held, by_pin, tier) = if args.exact {
+        let (rows, chain) = exact_rows(ctx, &args, &installed)?;
+        let by_pin = local_pins::held(&pins, names, local_pins::below_full(&chain));
+        (rows, Vec::new(), by_pin, "exact")
     } else {
-        let (a, h) = pin_rows(ctx, &args, &installed)?;
-        (a, h, "pins")
+        let (a, h, chain) = pin_rows(ctx, &args, &installed)?;
+        let by_pin = local_pins::held(&pins, names, local_pins::below_pins(&chain));
+        (a, h, by_pin, "pins")
     };
-    emit(ctx, &available, &held, tier);
+    // Applying these takes an operator decision, not an upgrade.
+    available.retain(|r| pins.get(&r.name).is_none());
+    emit(ctx, &available, &held, &by_pin, tier);
     Ok(if available.is_empty() {
         ExitCode::SUCCESS
     } else {
@@ -82,7 +89,7 @@ fn pin_rows(
     ctx: &Ctx,
     args: &CheckUpdateArgs,
     installed: &Installed,
-) -> Result<(Vec<Row>, Vec<Row>), Error> {
+) -> Result<(Vec<Row>, Vec<Row>, crate::common::pins::PinChain), Error> {
     let store;
     let cache = if args.no_cache {
         None
@@ -123,7 +130,7 @@ fn pin_rows(
             }),
         }
     }
-    Ok((available, held))
+    Ok((available, held, chain))
 }
 
 /// The authoritative tier: resolve the plan `pkg upgrade` would apply and
@@ -132,7 +139,7 @@ fn exact_rows(
     ctx: &Ctx,
     args: &CheckUpdateArgs,
     installed: &Installed,
-) -> Result<Vec<Row>, Error> {
+) -> Result<(Vec<Row>, crate::common::chain::RepoChain), Error> {
     let chain = crate::common::build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     let state =
         pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
@@ -176,7 +183,7 @@ fn exact_rows(
             repo: None,
         });
     }
-    Ok(rows.into_values().collect())
+    Ok((rows.into_values().collect(), chain))
 }
 
 fn nvrs_of(installed: &Installed, name: &str) -> Option<String> {
@@ -184,7 +191,7 @@ fn nvrs_of(installed: &Installed, name: &str) -> Option<String> {
     Some(nvrs.iter().map(|(v, r)| format!("{v}-{r}")).collect::<Vec<_>>().join(", "))
 }
 
-fn emit(ctx: &Ctx, available: &[Row], held: &[Row], tier: &str) {
+fn emit(ctx: &Ctx, available: &[Row], held: &[Row], by_pin: &[Held], tier: &str) {
     verbose::log(
         1,
         format!(
@@ -208,11 +215,12 @@ fn emit(ctx: &Ctx, available: &[Row], held: &[Row], tier: &str) {
             "updates_available": !available.is_empty(),
             "available": available.iter().map(row).collect::<Vec<_>>(),
             "held": held.iter().map(row).collect::<Vec<_>>(),
+            "held_by_pin": by_pin,
         });
         println!("{payload}");
         return;
     }
-    if available.is_empty() && held.is_empty() {
+    if available.is_empty() && held.is_empty() && by_pin.is_empty() {
         println!("no updates available");
         return;
     }
@@ -231,6 +239,13 @@ fn emit(ctx: &Ctx, available: &[Row], held: &[Row], tier: &str) {
         );
         for r in held {
             println!("  {} {}", r.name, r.installed);
+        }
+    }
+    if !by_pin.is_empty() {
+        println!();
+        println!("{} package(s) held by a local pin (`pkg unpin` to release):", by_pin.len());
+        for h in by_pin {
+            println!("  {}", local_pins::describe(h));
         }
     }
     if available.is_empty() {

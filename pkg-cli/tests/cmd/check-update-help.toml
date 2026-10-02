@@ -59,6 +59,11 @@ Options:
           
           [default: /etc/pkg/repos.d]
 
+      --pins-dir <PINS_DIR>
+          Directory of local pins (*.toml): names this machine resolves to an exact build, above every repo. Written by pkg pin and pkg rollback. A missing directory means no local pins.
+          
+          [default: /etc/pkg/pins.d]
+
       --repo-url <REPO_URL>
           Base URL of a remote repo. When combined with --tuf-root, pkg-cli builds a TUF client that fetches + verifies signed metadata from <url>/metadata/ and fetches manifests + blobs under <url>/. Repeatable: pass one --repo-url + one --tuf-root per repo, highest precedence first. The Nth --repo-url is verified by the Nth --tuf-root. Overrides --repos-dir. Takes precedence over --payload-dir for blobs; blob fetches try each repo in turn.
 

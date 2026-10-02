@@ -139,6 +139,8 @@ pub fn run_at(
                 ..Default::default()
             },
             before_commit: Default::default(),
+            context: None,
+            op: crate::common::confirm::Op::Upgrade,
         },
     )?;
     if !args.dry_run && !ctx.json {

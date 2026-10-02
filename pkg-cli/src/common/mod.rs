@@ -10,6 +10,7 @@ pub mod glob;
 pub mod history;
 pub mod index_cache;
 pub mod index_codec;
+pub mod local_pins;
 pub mod offline_pins;
 pub mod pins;
 pub mod progress;
@@ -329,11 +330,12 @@ pub fn build_chain(
     provisional: bool,
     facet: repo::Facet,
 ) -> Result<chain::RepoChain, Error> {
-    interp_answerable(
+    let chain = interp_answerable(
         facet,
         |f| build_chain_inner(ctx, provisional, f),
         |c| c.repos.iter().map(|r| &r.index).collect(),
-    )
+    )?;
+    local_pins::on_top(ctx, chain, facet)
 }
 
 /// Build at `facet`, and build again at [`repo::Facet::Full`] if the result
@@ -1950,6 +1952,7 @@ mod tests {
             repo_url: Vec::new(),
             tuf_root: Vec::new(),
             repos_dir: std::path::PathBuf::new(),
+            pins_dir: std::path::PathBuf::new(),
             configured: Vec::new(),
             include_subpkgs: Vec::new(),
             confirm: crate::common::confirm::Level::default(),

@@ -964,6 +964,7 @@ mod tests {
             repo_url: Vec::new(),
             tuf_root: Vec::new(),
             repos_dir: PathBuf::from("/etc/pkg/repos.d"),
+            pins_dir: std::path::PathBuf::new(),
             configured: Vec::new(),
             include_subpkgs: Vec::new(),
             confirm: Default::default(),

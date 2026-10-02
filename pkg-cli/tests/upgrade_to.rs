@@ -380,6 +380,7 @@ impl World {
         let loaded = pkg_cli::common::repos::load_dir(&self.repos_d).unwrap();
         Ctx {
             repos_dir: self.repos_d.clone(),
+            pins_dir: std::path::PathBuf::new(),
             configured: pkg_cli::common::repos::order(loaded).unwrap(),
             ..support::ctx(self.state.clone(), self.files.join("no-repo"), Vec::new(), Vec::new())
         }

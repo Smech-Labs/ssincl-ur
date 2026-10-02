@@ -19,6 +19,7 @@ use pkg_resolve::Selected;
 fn soak_ctx(roots: &[std::path::PathBuf]) -> Ctx {
     Ctx {
         repos_dir: std::path::PathBuf::from("/nonexistent"),
+        pins_dir: std::path::PathBuf::new(),
         configured: roots
             .iter()
             .enumerate()
@@ -105,6 +106,7 @@ fn the_flat_dev_layout_is_read_by_extension() {
 
     let ctx = Ctx {
         repos_dir: std::path::PathBuf::from("/nonexistent"),
+        pins_dir: std::path::PathBuf::new(),
         ..support::ctx(tmp.path().join("state"), repo.clone(), Vec::new(), Vec::new())
     };
 

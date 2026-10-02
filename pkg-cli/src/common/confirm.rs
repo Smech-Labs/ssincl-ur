@@ -46,6 +46,8 @@ pub enum Op {
     /// invokes it through pkexec with no terminal to answer on. `--force` is
     /// what says the disk is not empty, and that is what raises the prompt.
     Compose,
+    /// Converging onto a recorded state, which can remove packages.
+    Rollback,
 }
 
 impl Level {
@@ -55,7 +57,7 @@ impl Level {
         match self {
             Level::None => false,
             Level::Dangerous => forced,
-            Level::Destructive => forced || matches!(op, Op::Remove | Op::Autoremove),
+            Level::Destructive => forced || matches!(op, Op::Remove | Op::Autoremove | Op::Rollback),
             Level::All => true,
         }
     }
@@ -128,6 +130,7 @@ mod tests {
             Op::Autoremove,
             Op::Repair,
             Op::Compose,
+            Op::Rollback,
         ] {
             assert!(!Level::None.requires(op, false));
             assert!(!Level::None.requires(op, true));
@@ -146,6 +149,7 @@ mod tests {
     fn destructive_confirms_deletions_and_force_not_incidental() {
         // Explicit deletions prompt, forced or not.
         assert!(Level::Destructive.requires(Op::Remove, false));
+        assert!(Level::Destructive.requires(Op::Rollback, false));
         assert!(Level::Destructive.requires(Op::Autoremove, false));
         // Install/upgrade removals are incidental -- no prompt unless forced.
         assert!(!Level::Destructive.requires(Op::Install, false));
@@ -169,6 +173,7 @@ mod tests {
             Op::Autoremove,
             Op::Repair,
             Op::Compose,
+            Op::Rollback,
         ] {
             assert!(Level::All.requires(op, false));
             assert!(Level::All.requires(op, true));

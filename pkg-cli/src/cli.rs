@@ -120,6 +120,16 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
+        default_value = crate::common::local_pins::DEFAULT_PINS_DIR,
+        help = "Directory of local pins (*.toml): names this machine resolves \
+                to an exact build, above every repo. Written by pkg pin and \
+                pkg rollback. A missing directory means no local pins."
+    )]
+    pub pins_dir: PathBuf,
+
+    #[arg(
+        long,
+        global = true,
         help = "Base URL of a remote repo. When combined with --tuf-root, \
                 pkg-cli builds a TUF client that fetches + verifies signed \
                 metadata from <url>/metadata/ and fetches manifests + blobs \
@@ -241,6 +251,21 @@ pub enum Command {
                  `export N` writes the installed set after it as a pins file"
     )]
     History(HistoryArgs),
+
+    #[command(
+        about = "Hold installed packages at the build they are at now \
+                 (/etc/pkg/pins.d/local.toml); with no names, list every local pin"
+    )]
+    Pin(PinArgs),
+
+    #[command(about = "Release local pins, so the chain decides those packages again")]
+    Unpin(UnpinArgs),
+
+    #[command(
+        about = "Undo the newest transaction, or with --to N return to the state \
+                 after transaction N; pins what moved so `pkg upgrade` keeps it"
+    )]
+    Rollback(RollbackArgs),
 
     #[command(
         about = "Print a shell completion script to stdout (e.g. pkg completion \
@@ -602,6 +627,45 @@ pub enum HistoryCmd {
                  for `pkg upgrade --to` or `pkg offline bundle-create`"
     )]
     Export(HistoryExportArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct RollbackArgs {
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Return to the state right after transaction N, as `pkg history` \
+                lists it. Without it, undo the newest transaction."
+    )]
+    pub to: Option<u64>,
+    #[arg(
+        long,
+        help = "Pin nothing: the next `pkg upgrade` moves the rolled-back \
+                packages forward again. For trying whether an older build helps."
+    )]
+    pub transient: bool,
+    #[arg(long, help = "Compute and print the plan only; change nothing")]
+    pub dry_run: bool,
+    #[arg(
+        long,
+        help = "Proceed past removal blockers (a running process maps an \
+                outgoing file, a module is loaded). Never past a pin."
+    )]
+    pub force: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct PinArgs {
+    #[arg(value_name = "NAME", help = "Package names to hold at their installed build")]
+    pub names: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct UnpinArgs {
+    #[arg(value_name = "NAME", help = "Package names to release, from whichever pins file holds them")]
+    pub names: Vec<String>,
+    #[arg(long, conflicts_with = "names", help = "Release every local pin")]
+    pub all: bool,
 }
 
 #[derive(Args, Debug)]

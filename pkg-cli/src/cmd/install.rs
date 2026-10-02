@@ -91,6 +91,8 @@ pub fn run_at(
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(plan_detail(&plan));
     log_plan_items(&plan);
+    crate::common::local_pins::load_quiet(ctx)?
+        .refuse_moves(super::upgrade::planned_builds(&plan))?;
     print_plan(&plan, ctx.json, collapse::package_level(ctx.collapse)?);
     if args.dry_run {
         return Ok(());

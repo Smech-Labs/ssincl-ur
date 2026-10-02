@@ -71,11 +71,19 @@ Options:
           
           [default: /etc/pkg/repos.d]
 
+      --pins-dir <PINS_DIR>
+          Directory of local pins (*.toml): names this machine resolves to an exact build, above every repo. Written by pkg pin and pkg rollback. A missing directory means no local pins.
+          
+          [default: /etc/pkg/pins.d]
+
       --repo-url <REPO_URL>
           Base URL of a remote repo. When combined with --tuf-root, pkg-cli builds a TUF client that fetches + verifies signed metadata from <url>/metadata/ and fetches manifests + blobs under <url>/. Repeatable: pass one --repo-url + one --tuf-root per repo, highest precedence first. The Nth --repo-url is verified by the Nth --tuf-root. Overrides --repos-dir. Takes precedence over --payload-dir for blobs; blob fetches try each repo in turn.
 
       --sbom <FORMAT>
           Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, or both. The component list is the resolved closure, not a scan of the produced tree, and the document reproduces with the artifact.
+
+      --licenses
+          Also write a licence report beside the artifact. The SBOM already states every declared expression; this is the detail that does not fit one -- which file in each package the scanner matched and as what, and how much of the closure could not be identified. Licence text is not carried: it is inside the image, at the paths the report names.
 
       --tuf-root <TUF_ROOT>
           Path to a TUF 1.root.json file holding the operator's trust anchor for the correspondingly-positioned --repo-url. Required once per --repo-url used for manifest discovery. The root must be obtained out-of-band (with the installer, on a USB stick, baked into a release image -- not over the same URL the metadata lives at).
@@ -84,9 +92,6 @@ Options:
           System client config (TOML). Top-level `confirm` (none | dangerous | destructive | all; default destructive) governs the confirmation prompt for system-modifying operations; `[install] include_subpkgs` lists extra subpackages pulled in on every install. A missing file means the defaults.
           
           [default: /etc/pkg.toml]
-
-      --licenses
-          Also write a licence report beside the artifact. The SBOM already states every declared expression; this is the detail that does not fit one -- which file in each package the scanner matched and as what, and how much of the closure could not be identified. Licence text is not carried: it is inside the image, at the paths the report names.
 
   -h, --help
           Print help (see a summary with '-h')

@@ -19,10 +19,12 @@ mod keygen;
 mod license;
 mod list;
 mod offline;
+pub mod pin;
 mod provenance;
 mod query;
 pub mod remove;
 mod repair;
+pub mod rollback;
 mod repo;
 pub mod sbom;
 mod search;
@@ -114,6 +116,8 @@ pub struct Ctx {
     /// Where the drop-ins in `configured` came from. `pkg repo` writes here;
     /// everything else only reads what was already loaded.
     pub repos_dir: PathBuf,
+    /// `/etc/pkg/pins.d`: local pins above the whole chain.
+    pub pins_dir: PathBuf,
     /// Configured repos in precedence order, highest first. Empty when
     /// --repo-url was given (explicit flags override the config) or when no
     /// repos.d exists.
@@ -171,6 +175,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
         repo_url: cli.repo_url,
         tuf_root: cli.tuf_root,
         repos_dir: cli.repos_dir,
+        pins_dir: cli.pins_dir,
         configured,
         include_subpkgs: config.install.include_subpkgs,
         confirm: config.confirm,
@@ -290,6 +295,9 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
             ProvenanceCmd::Rebuild(r) => provenance::rebuild(ctx, r),
             ProvenanceCmd::DownloadSources(d) => provenance::download_sources(ctx, d),
         },
+        Command::Pin(a) => pin::pin(ctx, a),
+        Command::Rollback(a) => rollback::run(ctx, a),
+        Command::Unpin(a) => pin::unpin(ctx, a),
         Command::History(a) => match a.cmd {
             None => history::list(ctx, a.package.as_deref(), a.limit),
             Some(crate::cli::HistoryCmd::Info(i)) => history::info(ctx, i.seq),

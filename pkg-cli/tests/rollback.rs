@@ -1,0 +1,330 @@
+//! `pkg rollback`, `pkg pin` and `/etc/pkg/pins.d`: a one-repo chain where
+//! `up` moves from 1.0 to 2.0. Transactions apply through `run_at` into a
+//! scratch rootfs; plans that would land on `/` are driven through the `pkg`
+//! binary with `--dry-run`. Spec: docs/design/history.md.
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use pkg_cli::cli::{RollbackArgs, UpgradeArgs};
+use pkg_cli::cmd::Ctx;
+use pkg_cli::common::offline_pins::{Entry, PinsFile, SCHEMA};
+use pkg_format::Manifest;
+
+mod support;
+use support::{build_payload, manifest_with_one_file, pkg_bin, write_manifest_canonical, write_payload_canonical};
+
+struct World {
+    _tmp: tempfile::TempDir,
+    base: PathBuf,
+    repos_d: PathBuf,
+    pins_d: PathBuf,
+    state: PathBuf,
+    rootfs: PathBuf,
+    proc_dir: PathBuf,
+    files: PathBuf,
+    builds: Vec<(&'static str, Manifest)>,
+}
+
+impl World {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |p: &str| {
+            let d = tmp.path().join(p);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        };
+        let (base, repos_d, state) = (at("base"), at("repos.d"), at("state"));
+        let (rootfs, proc_dir, files) = (at("root"), at("proc"), at("files"));
+        let pins_d = tmp.path().join("pins.d");
+        std::fs::create_dir_all(base.join("metadata")).unwrap();
+        std::fs::write(
+            repos_d.join("base.toml"),
+            format!("name = \"Base\"\npath = \"{}\"\n", base.display()),
+        )
+        .unwrap();
+        let mut w = Self {
+            _tmp: tmp,
+            base,
+            repos_d,
+            pins_d,
+            state,
+            rootfs,
+            proc_dir,
+            files,
+            builds: Vec::new(),
+        };
+        for (key, name, version) in [("up-1", "up", "1.0"), ("up-2", "up", "2.0"), ("keep-1", "keep", "1.0")] {
+            let path = format!("/usr/share/{name}/marker");
+            let content = format!("{name} {version}");
+            let m = manifest_with_one_file(name, version, &path, content.as_bytes());
+            let (m, payload) = build_payload(m, &path, content.as_bytes());
+            write_manifest_canonical(&w.base, &m);
+            write_payload_canonical(&w.base, &m.payload.sha256, &payload);
+            w.builds.push((key, m));
+        }
+        std::fs::write(
+            w.base.join("metadata/provisional_pins.json"),
+            r#"{"pins":{"up":{"version":"2.0","release":1},"keep":{"version":"1.0","release":1}}}"#,
+        )
+        .unwrap();
+        // #1: up 1.0 and keep; #2: up 2.0.
+        w.converge(&["up-1", "keep-1"]);
+        w.converge(&["up-2"]);
+        w
+    }
+
+    fn m(&self, key: &str) -> &Manifest {
+        &self.builds.iter().find(|(k, _)| *k == key).unwrap().1
+    }
+
+    fn ctx(&self) -> Ctx {
+        let loaded = pkg_cli::common::repos::load_dir(&self.repos_d).unwrap();
+        Ctx {
+            repos_dir: self.repos_d.clone(),
+            pins_dir: self.pins_d.clone(),
+            configured: pkg_cli::common::repos::order(loaded).unwrap(),
+            ..support::ctx(self.state.clone(), self.files.join("no-repo"), Vec::new(), Vec::new())
+        }
+    }
+
+    fn converge(&self, keys: &[&str]) {
+        let entries = keys
+            .iter()
+            .map(|k| {
+                let m = self.m(k);
+                Entry {
+                    name: m.package.name.clone(),
+                    subpkg: m.package.subpkg.clone(),
+                    version: m.package.version.clone(),
+                    release: m.package.release,
+                    sha256: m.payload.sha256.clone(),
+                }
+            })
+            .collect();
+        let file = self.files.join("target.pins.toml");
+        let pins = PinsFile {
+            schema: SCHEMA,
+            hostname: "t".into(),
+            generated: "2026-10-02T00:00:00Z".into(),
+            arch: "x86_64".into(),
+            repos: vec!["Base".into()],
+            trust_keys: Vec::new(),
+            installed: entries,
+        };
+        std::fs::write(&file, pins.to_toml().unwrap()).unwrap();
+        let args = UpgradeArgs {
+            names: Vec::new(),
+            to: Some(file.clone()),
+            dry_run: false,
+            provisional: false,
+            force: false,
+            keep_staged: false,
+        };
+        pkg_cli::cmd::upgrade_to::run_at(&self.ctx(), &args, &file, &self.rootfs, &self.proc_dir)
+            .unwrap_or_else(|e| panic!("converge {keys:?}: {e}"));
+    }
+
+    fn rollback(&self, to: Option<u64>, transient: bool) -> Result<(), pkg_cli::cmd::Error> {
+        let args = RollbackArgs { to, transient, dry_run: false, force: false };
+        pkg_cli::cmd::rollback::run_at(&self.ctx(), args, &self.rootfs, &self.proc_dir)
+    }
+
+    fn version_of(&self, name: &str) -> Option<String> {
+        let state = pkg_state::open_readonly(&self.state).unwrap();
+        state
+            .list()
+            .find(|(id, _)| id.name == name)
+            .map(|(_, m)| m.package.version.clone())
+    }
+
+    fn marker(&self, name: &str) -> String {
+        std::fs::read_to_string(self.rootfs.join(format!("usr/share/{name}/marker"))).unwrap()
+    }
+
+    fn history(&self) -> pkg_state::History {
+        pkg_state::open_readonly(&self.state).unwrap().history().unwrap()
+    }
+
+    fn pkg(&self, args: &[&str]) -> Output {
+        std::process::Command::new(pkg_bin())
+            .arg("--repos-dir")
+            .arg(&self.repos_d)
+            .arg("--pins-dir")
+            .arg(&self.pins_d)
+            .arg("--state-root")
+            .arg(&self.state)
+            .arg("--config")
+            .arg(support::empty_config())
+            .args(args)
+            .output()
+            .expect("spawn pkg")
+    }
+
+    fn json(&self, args: &[&str]) -> serde_json::Value {
+        let out = self.pkg(args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // A plan document; an apply would follow it, a dry run does not.
+        serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
+            panic!(
+                "{args:?}: {e}\nstdout: {stdout}\nstderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        })
+    }
+}
+
+fn pins_file(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).unwrap_or_default()
+}
+
+fn upgrades(plan: &serde_json::Value) -> Vec<String> {
+    plan["upgrade"]
+        .as_array()
+        .map(|a| a.iter().map(|u| u["to"]["name"].as_str().unwrap_or("?").to_string()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn rollback_undoes_the_newest_transaction_and_pins_what_moved() {
+    let w = World::new();
+    assert_eq!(w.version_of("up").as_deref(), Some("2.0"));
+    w.rollback(None, false).expect("rollback");
+
+    assert_eq!(w.version_of("up").as_deref(), Some("1.0"));
+    assert_eq!(w.marker("up"), "up 1.0");
+    let h = w.history();
+    let r = h.newest().unwrap();
+    assert_eq!((r.seq, r.kind.as_str(), r.rollback_to), (3, "rollback", Some(1)));
+    assert_eq!(r.pins_file.as_deref(), Some("rollback-3.toml"));
+    assert_eq!(r.pinned, ["up"], "keep already matches the chain");
+    let pins = pins_file(&w.pins_d, "rollback-3.toml");
+    assert!(pins.contains("name = \"up\"") && pins.contains("version = \"1.0\""), "{pins}");
+    assert!(pins.contains("origin = \"rollback #3\""), "{pins}");
+    let log = std::fs::read_to_string(w.rootfs.join(pkg_install::LOG_PATH)).unwrap();
+    assert!(log.lines().last().unwrap().contains(" #3 rollback "), "{log}");
+    assert!(log.contains("1 pinned"), "{log}");
+
+    // The next upgrade leaves it alone, and says why.
+    let plan = w.json(&["--json", "upgrade", "--dry-run"]);
+    assert!(!upgrades(&plan).contains(&"up".to_string()), "{plan:#}");
+    assert_eq!(plan["held_by_pin"][0]["name"], "up", "{plan:#}");
+    assert_eq!(plan["held_by_pin"][0]["chain"], "2.0-1");
+
+    let check = w.json(&["--json", "check-update"]);
+    assert_eq!(check["updates_available"], false, "{check:#}");
+    assert_eq!(check["held_by_pin"][0]["name"], "up", "{check:#}");
+}
+
+#[test]
+fn rolling_back_a_rollback_drops_its_pins() {
+    let w = World::new();
+    w.rollback(None, false).unwrap();
+    assert!(w.pins_d.join("rollback-3.toml").is_file());
+    w.rollback(Some(2), false).expect("undo the rollback");
+    assert_eq!(w.version_of("up").as_deref(), Some("2.0"));
+    assert!(!w.pins_d.join("rollback-3.toml").exists(), "its pins went with it");
+    let h = w.history();
+    let r = h.newest().unwrap();
+    assert_eq!((r.seq, r.rollback_to, r.pins_file.as_deref()), (4, Some(2), None));
+    assert!(r.pinned.is_empty(), "2.0 is what the chain names");
+}
+
+#[test]
+fn a_transient_rollback_pins_nothing() {
+    let w = World::new();
+    w.rollback(None, true).unwrap();
+    assert_eq!(w.version_of("up").as_deref(), Some("1.0"));
+    assert!(std::fs::read_dir(&w.pins_d).map_or(true, |mut d| d.next().is_none()));
+    let plan = w.json(&["--json", "upgrade", "--dry-run"]);
+    assert_eq!(upgrades(&plan), ["up"], "the next upgrade moves it forward again");
+}
+
+#[test]
+fn rollback_to_before_a_fresh_install_removes_it_and_restores_roots() {
+    let w = World::new();
+    let roots_after_1 = w.history().snapshot(1).unwrap().unwrap().roots;
+    w.rollback(Some(0), false).expect("back to nothing");
+    assert_eq!(w.version_of("up"), None);
+    assert_eq!(w.version_of("keep"), None);
+    assert!(!w.rootfs.join("usr/share/keep/marker").exists());
+    let state = pkg_state::open_readonly(&w.state).unwrap();
+    assert!(state.roots().is_empty());
+    assert!(!roots_after_1.is_empty(), "the converge did root what it installed");
+}
+
+#[test]
+fn rollback_refuses_when_the_store_changed_outside_pkg() {
+    let w = World::new();
+    let stray = w.m("keep-1").clone();
+    let mut stray = stray;
+    stray.package.name = "stray".into();
+    let dir = w.state.join("installed/stray/bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("manifest.toml"), pkg_format::canonical_bytes(&stray)).unwrap();
+    let e = w.rollback(None, false).unwrap_err().to_string();
+    assert!(e.contains("changed it outside pkg"), "{e}");
+}
+
+#[test]
+fn rollback_names_what_history_no_longer_reaches() {
+    let w = World::new();
+    let e = w.rollback(Some(2), false).unwrap_err().to_string();
+    assert!(e.contains("#2 is the newest"), "{e}");
+    let e = w.rollback(Some(9), false).unwrap_err().to_string();
+    assert!(e.contains("nothing after #9"), "{e}");
+}
+
+#[test]
+fn pin_holds_unpin_releases_and_install_cannot_walk_past() {
+    let w = World::new();
+    w.rollback(None, true).unwrap();
+    let out = w.pkg(&["pin", "up"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let pins = pins_file(&w.pins_d, "local.toml");
+    assert!(pins.contains("version = \"1.0\"") && pins.contains("origin = \"pkg pin\""), "{pins}");
+
+    let plan = w.json(&["--json", "upgrade", "--dry-run"]);
+    assert!(upgrades(&plan).is_empty(), "{plan:#}");
+
+    let out = w.pkg(&["install", "up=2.0", "--dry-run"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("is pinned at 1.0-1"), "{err}");
+
+    let listed = w.json(&["--json", "pin"]);
+    assert_eq!(listed["pins"][0]["name"], "up", "{listed:#}");
+    assert_eq!(listed["pins"][0]["chain"], "Base has 2.0-1", "{listed:#}");
+
+    let out = w.pkg(&["unpin", "up"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!w.pins_d.join("local.toml").exists(), "an emptied pins file goes");
+    let plan = w.json(&["--json", "upgrade", "--dry-run"]);
+    assert_eq!(upgrades(&plan), ["up"]);
+}
+
+#[test]
+fn pin_refuses_a_name_that_is_not_installed() {
+    let w = World::new();
+    let out = w.pkg(&["pin", "nothere"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothere is not installed"));
+}
+
+#[test]
+fn a_rollback_pins_file_whose_rollback_never_committed_is_ignored_and_cleared() {
+    let w = World::new();
+    std::fs::create_dir_all(&w.pins_d).unwrap();
+    std::fs::write(
+        w.pins_d.join("rollback-9.toml"),
+        "[[pin]]\nname = \"up\"\nversion = \"1.0\"\nrelease = 1\n",
+    )
+    .unwrap();
+    let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("never committed"));
+    let plan = w.json(&["--json", "upgrade", "--dry-run"]);
+    assert!(plan["held_by_pin"].as_array().unwrap().is_empty(), "{plan:#}");
+
+    let out = w.pkg(&["pin", "keep"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!w.pins_d.join("rollback-9.toml").exists(), "the next writer removes it");
+}
