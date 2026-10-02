@@ -434,6 +434,135 @@ mod tests {
         );
     }
 
+    struct LiveFixture {
+        _dir: tempfile::TempDir,
+        registry: autobuilder_deps::Registry,
+        repos: Vec<crate::config::StageRepoConfig>,
+        signer: crate::signing_hot::HotSigningService,
+    }
+
+    impl LiveFixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let reg = dir.path().join("registry");
+            std::fs::create_dir_all(reg.join("recipes/gcc")).unwrap();
+            std::fs::write(
+                reg.join("registry.toml"),
+                "[registry]\nname = \"bootstrap\"\n\n[[recipe]]\npath = \"recipes/gcc\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                reg.join("recipes/gcc/recipe.toml"),
+                format!(
+                    "[recipe]\nname = \"gcc\"\nversion = \"1.0\"\nrelease = 1\n\
+                     license_hint = \"MIT\"\n\n[[source]]\nname = \"main\"\n\
+                     url = \"https://example.invalid/gcc.tar.gz\"\n\
+                     sha256 = \"{}\"\nunpack_to = \".\"\n",
+                    "0".repeat(64)
+                ),
+            )
+            .unwrap();
+            let registry = autobuilder_deps::load(&reg).unwrap();
+            let repos = ["bootstrap-stage1", "bootstrap-stage2"]
+                .iter()
+                .map(|n| {
+                    let root = dir.path().join(n);
+                    std::fs::create_dir_all(root.join("pkgs")).unwrap();
+                    crate::config::StageRepoConfig {
+                        name: n.to_string(),
+                        root,
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            let signer = crate::signing_hot::HotSigningService::new().with_attestation_seed([9u8; 32]);
+            LiveFixture { _dir: dir, registry, repos, signer }
+        }
+
+        fn env<'a>(&'a self, stage1: &'a str) -> DispatcherRoundEnv<'a> {
+            DispatcherRoundEnv {
+                registry: &self.registry,
+                registry_name: "bootstrap",
+                registry_sha: "deadbeef",
+                stage_repos: &self.repos,
+                stage1_repo: stage1,
+                stage2_repo: "bootstrap-stage2",
+                arch: "x86_64",
+                signer: &self.signer,
+                attestation_pubkey: [0u8; 32],
+            }
+        }
+
+        fn publish(&self, repo: usize, m: &Manifest) {
+            let p = &m.package;
+            let meta = repo_layout::pkgs_path(
+                &self.repos[repo].root,
+                &p.name,
+                &p.subpkg,
+                &p.version,
+                p.release as u64,
+                &p.arch,
+            )
+            .unwrap();
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(meta, pkg_format::write(m)).unwrap();
+        }
+    }
+
+    fn gcc_bin() -> Manifest {
+        let mut m = manifest("gcc", &"11".repeat(32));
+        m.package.subpkg = "bin".into();
+        m.payload.algorithm = "tar.zst".into();
+        if let Some(pkg_format::FileEntry::Regular(f)) = m.files.first_mut() {
+            f.sha256 = "22".repeat(32);
+        }
+        m.signature.public_key = "00".repeat(32);
+        m.signature.value = "00".repeat(64);
+        m
+    }
+
+    #[test]
+    fn live_env_errors_on_an_unknown_stage_repo() {
+        let fx = LiveFixture::new();
+        assert!(matches!(run_round(&fx.env("ghost")), Err(Error::StageRepoUnknown(n)) if n == "ghost"));
+    }
+
+    #[test]
+    fn live_env_reports_an_unbuilt_stage_as_incomplete() {
+        let fx = LiveFixture::new();
+        let out = run_round(&fx.env("bootstrap-stage1")).unwrap();
+        assert_eq!(out, RoundOutcome::Stage1Incomplete(StageProgress { built: 0, remaining: 1 }));
+
+        fx.publish(0, &gcc_bin());
+        let out = run_round(&fx.env("bootstrap-stage1")).unwrap();
+        assert_eq!(out, RoundOutcome::Stage2Incomplete(StageProgress { built: 0, remaining: 1 }));
+    }
+
+    #[test]
+    fn live_env_attests_a_matching_pair_with_each_tuf_root_hash() {
+        use sha2::{Digest, Sha256};
+        let fx = LiveFixture::new();
+        let mut roots = Vec::new();
+        for (i, body) in [b"stage1-root".as_slice(), b"stage2-root".as_slice()].iter().enumerate() {
+            fx.publish(i, &gcc_bin());
+            let meta = fx.repos[i].root.join("metadata");
+            std::fs::create_dir_all(&meta).unwrap();
+            std::fs::write(meta.join("1.root.json"), body).unwrap();
+            roots.push(hex::encode(Sha256::digest(body)));
+        }
+
+        let out = run_round(&fx.env("bootstrap-stage1")).unwrap();
+        let RoundOutcome::FixedPoint { total, attestation } = out else {
+            panic!("expected a fixed point, got {out:?}");
+        };
+        assert_eq!(total, 1);
+        assert!(attestation.starts_with(fx.repos[1].root.join("attestations")));
+        let doc: toml::Table = toml::from_str(&std::fs::read_to_string(&attestation).unwrap()).unwrap();
+        assert_eq!(doc["verifier"]["stage1_root"].as_str(), Some(roots[0].as_str()));
+        assert_eq!(doc["verifier"]["stage2_root"].as_str(), Some(roots[1].as_str()));
+        assert_eq!(doc["attestation"]["recipes_total"].as_integer(), Some(1));
+    }
+
     #[test]
     fn tuf_root_hash_is_the_sha256_of_root_json() {
         let dir = tempfile::tempdir().unwrap();
