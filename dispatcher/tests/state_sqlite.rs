@@ -472,6 +472,87 @@ fn list_jobs_filters_by_registry_via_join() {
 }
 
 #[test]
+fn list_jobs_limit_keeps_newest_n_in_recipe_id_order() {
+    let store = open_in_mem();
+    store.create_run(&sample_run("R1")).unwrap();
+    for (id, recipe) in [("J1", "c"), ("J2", "a"), ("J3", "b"), ("J4", "a"), ("J5", "c")] {
+        store
+            .create_job(&sample_job(id, "R1", recipe, JobState::Pending))
+            .unwrap();
+    }
+    let got = store
+        .list_jobs(&JobFilter { limit: Some(3), ..Default::default() })
+        .unwrap();
+    let ids: Vec<&str> = got.iter().map(|j| j.id.as_str()).collect();
+    assert_eq!(ids, ["J4", "J3", "J5"]);
+
+    let all = store
+        .list_jobs(&JobFilter { limit: Some(100), ..Default::default() })
+        .unwrap();
+    assert_eq!(all, store.list_jobs(&JobFilter::default()).unwrap());
+    assert!(store
+        .list_jobs(&JobFilter { limit: Some(0), ..Default::default() })
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn list_jobs_registry_filter_with_limit_across_two_registries() {
+    let store = open_in_mem();
+    let mut native = sample_run("R-NAT");
+    native.registry = RegistryName::from("native");
+    let mut boot = sample_run("R-BOOT");
+    boot.registry = RegistryName::from("bootstrap");
+    store.create_run(&native).unwrap();
+    store.create_run(&boot).unwrap();
+    for (id, run, recipe) in [
+        ("J1", "R-NAT", "z"),
+        ("J2", "R-BOOT", "a"),
+        ("J3", "R-NAT", "y"),
+        ("J4", "R-BOOT", "b"),
+        ("J5", "R-NAT", "x"),
+    ] {
+        store
+            .create_job(&sample_job(id, run, recipe, JobState::Pending))
+            .unwrap();
+    }
+    let native_all = store
+        .list_jobs(&JobFilter {
+            registry: Some(RegistryName::from("native")),
+            ..Default::default()
+        })
+        .unwrap();
+    let ids: Vec<&str> = native_all.iter().map(|j| j.id.as_str()).collect();
+    assert_eq!(ids, ["J5", "J3", "J1"]);
+
+    let newest_two = store
+        .list_jobs(&JobFilter {
+            registry: Some(RegistryName::from("native")),
+            limit: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+    let ids: Vec<&str> = newest_two.iter().map(|j| j.id.as_str()).collect();
+    assert_eq!(ids, ["J5", "J3"]);
+
+    let boot = store
+        .list_jobs(&JobFilter {
+            registry: Some(RegistryName::from("bootstrap")),
+            ..Default::default()
+        })
+        .unwrap();
+    let ids: Vec<&str> = boot.iter().map(|j| j.id.as_str()).collect();
+    assert_eq!(ids, ["J2", "J4"]);
+    assert!(store
+        .list_jobs(&JobFilter {
+            registry: Some(RegistryName::from("nope")),
+            ..Default::default()
+        })
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn list_jobs_combines_filters() {
     let store = open_in_mem();
     let mut native = sample_run("R-NAT");
@@ -495,6 +576,7 @@ fn list_jobs_combines_filters() {
         run_id: Some(RunId::from("R-NAT")),
         state: Some(JobState::Succeeded),
         registry: Some(RegistryName::from("native")),
+        limit: None,
     };
     let got = store.list_jobs(&f).unwrap();
     assert_eq!(got.len(), 1);

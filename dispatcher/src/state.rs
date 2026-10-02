@@ -15,6 +15,10 @@ pub struct JobFilter {
     pub state: Option<JobState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<RegistryName>,
+    /// Keep only the newest `limit` matching jobs (by id); the result is
+    /// still ordered by (recipe, id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
 }
 
 /// One row of the audit log. Persisted append-only.

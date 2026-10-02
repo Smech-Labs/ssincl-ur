@@ -1011,10 +1011,6 @@ impl StateStore for SqliteStateStore {
 
     fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<Job>, Error> {
         let conn = self.lock_conn()?;
-        // Build the WHERE clause dynamically. Three optional filters,
-        // each constrained to a single named parameter -- always safe;
-        // never interpolated user data into the SQL itself.
-        let mut sql = String::from("SELECT * FROM jobs");
         let mut clauses: Vec<&str> = Vec::new();
         if filter.run_id.is_some() {
             clauses.push("run_id = :run_id");
@@ -1022,16 +1018,26 @@ impl StateStore for SqliteStateStore {
         if filter.state.is_some() {
             clauses.push("state = :state");
         }
-        if !clauses.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&clauses.join(" AND "));
+        if filter.registry.is_some() {
+            clauses.push("run_id IN (SELECT id FROM runs WHERE registry = :registry)");
         }
-        sql.push_str(" ORDER BY recipe ASC, id ASC");
+        let mut inner = String::from("SELECT * FROM jobs");
+        if !clauses.is_empty() {
+            inner.push_str(" WHERE ");
+            inner.push_str(&clauses.join(" AND "));
+        }
+        let sql = if filter.limit.is_some() {
+            format!("SELECT * FROM ({inner} ORDER BY id DESC LIMIT :limit) ORDER BY recipe ASC, id ASC")
+        } else {
+            format!("{inner} ORDER BY recipe ASC, id ASC")
+        };
 
         let mut stmt = conn.prepare(&sql)?;
 
         let run_id_str = filter.run_id.as_ref().map(|r| r.as_str().to_string());
         let state_str = filter.state.map(job_state_str);
+        let registry_str = filter.registry.as_ref().map(|r| r.as_str().to_string());
+        let limit_i = filter.limit.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
 
         let mut params_vec: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
         if let Some(ref s) = run_id_str {
@@ -1040,32 +1046,17 @@ impl StateStore for SqliteStateStore {
         if let Some(ref s) = state_str {
             params_vec.push((":state", s));
         }
+        if let Some(ref s) = registry_str {
+            params_vec.push((":registry", s));
+        }
+        if let Some(ref n) = limit_i {
+            params_vec.push((":limit", n));
+        }
 
         let rows = stmt.query_map(&params_vec[..], row_to_job)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r??);
-        }
-
-        // Registry filter requires a join against runs; do it in Rust
-        // for v0 to avoid SQL gymnastics. The filter is rarely set.
-        if let Some(registry) = &filter.registry {
-            let registry_str = registry.as_str();
-            let conn = &*conn; // re-borrow
-            let mut keep = Vec::with_capacity(out.len());
-            for job in out {
-                let r: Option<String> = conn
-                    .query_row(
-                        "SELECT registry FROM runs WHERE id = ?1",
-                        params![job.run_id.as_str()],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if r.as_deref() == Some(registry_str) {
-                    keep.push(job);
-                }
-            }
-            out = keep;
         }
         Ok(out)
     }
