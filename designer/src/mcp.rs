@@ -730,74 +730,49 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
 }
 
 pub(crate) fn tool_closure_list(ctx: &Context<'_>) -> Result<Value, String> {
-    let journal = ctx.journal;
-    let conn = journal.conn();
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, name, spec_path, state, created_at, updated_at, reaped_at \
-             FROM closures ORDER BY name ASC",
-        )
-        .map_err(|e| format!("sqlite: {e}"))?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, ClosureId>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, Option<String>>(6)?,
-            ))
-        })
-        .map_err(|e| format!("sqlite: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("sqlite: {e}"))?;
+    closure_list_with(ctx, &crate::reap::plan)
+}
 
-    let mut out: Vec<Value> = Vec::with_capacity(rows.len());
-    for (id, name, spec_path, state, created_at, updated_at, reaped_at) in rows {
-        let counts = target_counts_by_state(journal, &id).map_err(|e| e.to_string())?;
-        // Reclaimable disk: only meaningful (and only walked) when a
-        // reap could run -- terminal state and not yet reaped.
+type ReapPlanFn<'a> = dyn Fn(&crate::layout::DataDirs, &Journal, &str) -> Result<crate::reap::ReclaimPlan, Error> + 'a;
+
+fn closure_list_with(ctx: &Context<'_>, plan: &ReapPlanFn<'_>) -> Result<Value, String> {
+    let journal = ctx.journal;
+    let closures = journal.list_closures().map_err(|e| format!("sqlite: {e}"))?;
+    let mut counts = target_counts_by_closure(journal, None).map_err(|e| e.to_string())?;
+    let mut out: Vec<Value> = Vec::with_capacity(closures.len());
+    for c in &closures {
+        // Reclaimable disk is only walked when a reap could run.
         let reclaimable = match ctx.data_dirs.as_ref() {
-            Some(dirs) => crate::reap::plan(dirs, journal, &name)
+            None => Value::Null,
+            Some(_) if !crate::reap::is_terminal(c.state) || c.reaped_at.is_some() => json!(0),
+            Some(dirs) => plan(dirs, journal, &c.name)
                 .map(|p| json!(p.bytes))
                 .unwrap_or(Value::Null),
-            None => Value::Null,
         };
-        out.push(json!({
-            "id": id,
-            "name": name,
-            "spec_path": spec_path,
-            "state": state,
-            "created_at": created_at,
-            "updated_at": updated_at,
-            "reaped_at": reaped_at,
-            "target_counts": counts,
-            "reclaimable_bytes": reclaimable,
-        }));
+        let mut row = closure_json(c);
+        row["target_counts"] = Value::Object(counts.remove(&c.id).unwrap_or_else(zero_target_counts));
+        row["reclaimable_bytes"] = reclaimable;
+        out.push(row);
     }
     Ok(json!({ "closures": out }))
 }
 
-fn target_counts_by_state(
+fn zero_target_counts() -> serde_json::Map<String, Value> {
+    TargetState::ALL.iter().map(|s| (s.as_str().to_string(), json!(0))).collect()
+}
+
+fn target_counts_by_closure(
     journal: &Journal,
-    closure_id: &ClosureId,
-) -> Result<Value, Error> {
-    let mut counts = serde_json::Map::new();
-    for state in [
-        TargetState::Pending,
-        TargetState::Building,
-        TargetState::Proposed,
-        TargetState::Accepted,
-        TargetState::Promoted,
-        TargetState::Blocked,
-        TargetState::Abandoned,
-    ] {
-        let rows = journal.list_targets_by_state(closure_id, state)?;
-        counts.insert(state.as_str().to_string(), json!(rows.len()));
+    closure_id: Option<&ClosureId>,
+) -> Result<std::collections::HashMap<ClosureId, serde_json::Map<String, Value>>, Error> {
+    let mut by: std::collections::HashMap<ClosureId, serde_json::Map<String, Value>> =
+        std::collections::HashMap::new();
+    for (c, state, n) in journal.target_state_counts(closure_id)? {
+        by.entry(c)
+            .or_insert_with(zero_target_counts)
+            .insert(state.as_str().to_string(), json!(n));
     }
-    Ok(Value::Object(counts))
+    Ok(by)
 }
 
 pub(crate) fn tool_target_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
@@ -1008,7 +983,12 @@ pub(crate) fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Val
         .closure_by_name(&name)
         .map_err(|e| format!("sqlite: {e}"))?
         .ok_or_else(|| format!("closure {name:?} not found"))?;
-    let counts = target_counts_by_state(journal, &closure.id).map_err(|e| e.to_string())?;
+    let counts = Value::Object(
+        target_counts_by_closure(journal, Some(&closure.id))
+            .map_err(|e| e.to_string())?
+            .remove(&closure.id)
+            .unwrap_or_else(zero_target_counts),
+    );
     // Open blocks attached to this closure or any of its targets.
     let conn = journal.conn();
     let mut stmt = conn
@@ -3065,6 +3045,57 @@ mod tests {
         assert_eq!(counts["building"], 1);
         assert_eq!(counts["proposed"], 1);
         assert_eq!(counts["promoted"], 0);
+    }
+
+    #[test]
+    fn closure_list_rows_are_closure_json_plus_counts_and_only_reapable_closures_are_planned() {
+        let j = fresh();
+        let active = seed_closure(&j, "active");
+        seed_target(&j, &active, "a");
+        seed_closure(&j, "done");
+        seed_closure(&j, "reaped");
+        let all = [ClosureState::Active, ClosureState::Paused];
+        j.set_closure_state("done", ClosureState::Completed, &all, Some("shipped")).unwrap();
+        j.set_closure_state("reaped", ClosureState::Completed, &all, None).unwrap();
+        j.mark_closure_reaped("reaped").unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        let ctx = ctx_with_data_dirs(&j, dirs);
+        let planned = std::cell::RefCell::new(Vec::new());
+        let plan = |_: &crate::layout::DataDirs, _: &Journal, name: &str| {
+            planned.borrow_mut().push(name.to_string());
+            Ok(crate::reap::ReclaimPlan {
+                closure: name.into(),
+                state: "completed".into(),
+                reaped: false,
+                eligible: true,
+                targets: 0,
+                attempts: 0,
+                bytes: 7,
+            })
+        };
+        let v = closure_list_with(&ctx, &plan).unwrap();
+        assert_eq!(*planned.borrow(), ["done"]);
+
+        let rows = v["closures"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            let name = row["name"].as_str().unwrap();
+            let mut want = closure_json(&j.closure_by_name(name).unwrap().unwrap());
+            want["target_counts"] = Value::Object(zero_target_counts());
+            want["reclaimable_bytes"] = json!(if name == "done" { 7 } else { 0 });
+            if name == "active" {
+                want["target_counts"]["pending"] = json!(1);
+            }
+            assert_eq!(row, &want, "{name}");
+        }
+        assert_eq!(rows[1]["note"], "shipped");
+        assert!(rows[0].as_object().unwrap().contains_key("registry"));
+
+        let none = closure_list_with(&Context::read_only(&j), &plan).unwrap();
+        assert!(none["closures"].as_array().unwrap().iter().all(|r| r["reclaimable_bytes"].is_null()));
+        assert_eq!(planned.borrow().len(), 1);
     }
 
     #[test]

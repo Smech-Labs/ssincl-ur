@@ -190,6 +190,36 @@ impl Journal {
             .map_err(Into::into)
     }
 
+    pub fn list_closures(&self) -> Result<Vec<Closure>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry, stage_mode, created_by \
+             FROM closures ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_closure)?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Target count per (closure, state) in one grouped scan; `None` counts every closure.
+    pub fn target_state_counts(
+        &self,
+        closure_id: Option<&ClosureId>,
+    ) -> Result<Vec<(ClosureId, TargetState, i64)>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT closure_id, state, count(*) FROM targets \
+             WHERE ?1 IS NULL OR closure_id = ?1 GROUP BY 1, 2",
+        )?;
+        let rows = stmt
+            .query_map(params![closure_id], |row| {
+                Ok((
+                    row.get::<_, ClosureId>(0)?,
+                    parse_state_column(row.get::<_, String>(1)?, "targets.state")?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Backfill a closure's canonical registry when it is currently
     /// unset. NULL resolves build_deps against the instance default
     /// registry, so a closure created without one (e.g. the lazily
@@ -3314,6 +3344,24 @@ mod tests {
         let _ = seed_closure(&j);
         let got = j.closure_by_name("gnome").unwrap().unwrap();
         assert_eq!(got.name, "gnome");
+    }
+
+    #[test]
+    fn closures_list_by_name_and_target_counts_group_per_closure() {
+        let j = open();
+        let g = seed_closure(&j);
+        let a = j.insert_closure(&NewClosure { name: "alpha".into(), spec_path: "/a".into() }).unwrap();
+        seed_target(&j, &g, "m4");
+        seed_target(&j, &g, "attr");
+        seed_target(&j, &a, "zlib");
+        let names: Vec<String> = j.list_closures().unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["alpha", "gnome"]);
+        let mut all = j.target_state_counts(None).unwrap();
+        all.sort_by(|x, y| x.0.as_str().cmp(y.0.as_str()));
+        let mut want = vec![(g.clone(), TargetState::Pending, 2), (a.clone(), TargetState::Pending, 1)];
+        want.sort_by(|x, y| x.0.as_str().cmp(y.0.as_str()));
+        assert_eq!(all, want);
+        assert_eq!(j.target_state_counts(Some(&a)).unwrap(), [(a, TargetState::Pending, 1)]);
     }
 
     #[test]
