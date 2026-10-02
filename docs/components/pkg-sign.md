@@ -29,6 +29,7 @@ pub struct PrivateKey(Zeroizing<[u8; 32]>); // Debug is "PrivateKey(<redacted>)"
 impl PrivateKey {
     pub fn from_bytes(bytes: [u8; 32]) -> PrivateKey;
     pub fn from_seed_hex(seed_hex: &str) -> Result<PrivateKey, Error>;
+    pub fn from_seed_slice(seed: &[u8]) -> Result<PrivateKey, Error>; // InvalidSeedLength unless 32 bytes
     pub fn to_bytes(self) -> Zeroizing<[u8; 32]>;
     pub fn as_bytes(&self) -> &[u8; 32];
     pub fn public_key(&self) -> PublicKey;
@@ -68,7 +69,7 @@ The crate also ships an example, `examples/verify_dir.rs`, that verifies every m
 - `verify` also requires `[signature].public_key` to decode to the verifying key (`SignerKeyMismatch`); callers take `pubkey` from a trust anchor, never from the manifest being verified.
 - `verify_bytes` uses `verify_strict`: small-order public keys and non-canonical signature encodings are refused, closing the cofactorless-verify forgery (an identity key with R = identity, s = 0).
 - Private key material never appears in `Debug` or error output: `PrivateKey`'s `Debug` is redacted, and every `Error` message is static and never echoes input bytes. The crate does no logging of its own.
-- Private key bytes live only inside `Zeroizing` wrappers: `generate` and `from_seed_hex` move the seed wrapper straight into the key (no unprotected `[u8; 32]` temporary), and `to_bytes` returns `Zeroizing`, so dropping out of protection requires an explicit deref at the call site.
+- Private key bytes live only inside `Zeroizing` wrappers: `generate`, `from_seed_hex` and `from_seed_slice` move the seed wrapper straight into the key (no unprotected `[u8; 32]` temporary), and `to_bytes` returns `Zeroizing`, so dropping out of protection requires an explicit deref at the call site.
 - Constant-time comparison via the underlying primitive.
 
 ## Test requirements
