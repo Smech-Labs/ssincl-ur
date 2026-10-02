@@ -5011,7 +5011,7 @@ recipe_path = "/abs/b"
         std::fs::create_dir_all(dir.join("patches")).unwrap();
         std::fs::write(
             dir.join("recipe.toml"),
-            &format!(
+            format!(
                 r#"[recipe]
 name = "m4"
 version = "1.4.19"

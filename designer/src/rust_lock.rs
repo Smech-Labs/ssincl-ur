@@ -1,23 +1,5 @@
-//! WS7 rust-lock closure planner: translate a Rust app's resolved dependency
-//! graph into the ordered set of `rust-<crate>` library packages plus the app's
-//! own binary, ready to generate recipes and dispatch.
-//!
-//! The resolver is `cargo metadata --filter-platform <triple>` run on the app
-//! at plan time (outside the hermetic build). Cargo does the cross-crate
-//! feature unification and target-platform filtering for us: each dependency
-//! node's `features` is the set unified across every consumer, and its `deps`
-//! are already `[target.'cfg']`-filtered -- so `rust-linux-raw-sys` is planned
-//! with exactly the `general`/`errno`/`ioctl`/... features rustix asked for,
-//! dissolving the manual feature-qualification that Model R would otherwise
-//! need (see docs/design/rust-packaging.md). The `.crate` checksums come from
-//! `Cargo.lock` (cargo metadata does not carry them). One thing cargo's
-//! unification gets wrong for us: it folds dev-dependency feature requests in
-//! with the rest, so `plan_from_metadata` re-derives the feature sets over the
-//! non-dev subgraph and subtracts the difference.
-//!
-//! This module is the pure translation core: `plan_from_metadata` maps parsed
-//! cargo output onto [`CratePkgPlan`]s. The cargo invocation and recipe
-//! generation / dispatch are thin layers on top.
+//! Rust-lock closure planner: a Rust app's resolved cargo graph -> ordered `rust-<crate>` recipes plus its binary.
+//! Model, feature unification and naming: "rust_plan" in docs/components/designer.md and docs/design/rust-packaging.md.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -33,11 +15,7 @@ use crate::rows::NewClosure;
 /// One planned crate package derived from the resolved graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CratePkgPlan {
-    /// Recipe/package name: `rust-<crate>` for a dependency library/proc-macro
-    /// and for a rustlib-only root (which ships a `rustlib` subpackage and no
-    /// `bin`, so it must carry the `rust-` prefix like any other crate library --
-    /// see docs/design/rust-packaging.md). Only a *binary* root keeps its bare
-    /// crate name.
+    /// `rust-<crate>` for every crate library, a rustlib-only root included; only a binary root keeps its bare name.
     pub package_name: String,
     /// The real crate name (`Cargo.toml [package].name`) -- the identity that
     /// rides in the `rustlib:` capability, the `.rlib` filename, and `--extern`.
@@ -46,47 +24,22 @@ pub struct CratePkgPlan {
     /// crates.io `.crate` sha256 (from `Cargo.lock`); empty for the root app,
     /// whose source is whatever the recipe author points at.
     pub sha256: String,
-    /// The operator-provided root of the plan (the app being packaged). Its
-    /// source is the operator's `(url, sha256)`, not a crates.io `.crate`, and
-    /// it wins the rustcrate probe over any in-tree build system it ships. The
-    /// naming heuristic (`rust-` prefix) can no longer identify it, since a
-    /// rustlib-only root is also `rust-`-prefixed.
+    /// Identifies the root now that a rustlib-only root is `rust-`-prefixed too; its source is the operator's tarball.
     pub is_root: bool,
     pub is_bin: bool,
     pub is_proc_macro: bool,
-    /// True for a dependency crate whose Cargo.toml declares BOTH a `[lib]` and
-    /// a `[[bin]]` (e.g. weezl, phf_generator): the rustcrate probe's
-    /// `produces_binary` auto-detection would pick the bin, but we want the
-    /// library half, so the recipe carries `[rust] crate_type = "lib"` to force
-    /// it. See docs/design/rust-packaging.md.
+    /// A lib+bin dependency (weezl): forces `[rust] crate_type = "lib"` so the probe does not pick the bin.
     pub crate_type_lib: bool,
-    /// The unified active feature set cargo resolved for this crate, emitted as
-    /// `[rust] features` (with `default_features = false`, since the set is
-    /// already the full closure).
+    /// cargo's unified set, emitted with `default_features = false`.
     pub features: Vec<String>,
-    /// `host_only` package names -- the normal + build deps, dev-deps
-    /// excluded. Defaults to `rust-<dep>`; [`apply_registry_names`] rewrites it
-    /// to whatever the live registry calls each line.
+    /// Normal + build deps, dev excluded; [`apply_registry_names`] renames them to the registry's lines.
     pub host_only: Vec<String>,
-    /// The `(crate, version)` identity behind each `host_only` entry. Naming a
-    /// dependency needs its version -- two semver-incompatible lines are
-    /// distinct packages -- so the registry-aware rename works from this rather
-    /// than trying to un-mangle `host_only`.
+    /// The `(crate, version)` behind each `host_only` entry: two semver lines are distinct packages.
     pub host_only_ids: Vec<(String, String)>,
-    /// `pkgconfig:<module>` build-deps derived from the crate's
-    /// `[package.metadata.system-deps]` -- the native pkg-config modules a
-    /// dynamic `-sys` crate's build.rs queries. Emitted into `[build_deps]
-    /// needed`; the dispatcher's SysBuild pass stages the `.pc` chain from
-    /// them. Empty for a crate with no system-deps metadata.
+    /// `pkgconfig:<module>` from `[package.metadata.system-deps]`, emitted into `[build_deps] needed`.
     pub pkgconfig: Vec<String>,
-    /// Per-dependency `--extern` name overrides: `<dep package ident> -> <import
-    /// ident>`, emitted only when a dependency's crate (lib) name differs from
-    /// its package name (e.g. package `new_debug_unreachable` whose `[lib] name`
-    /// is `debug_unreachable`, so a consumer's source does `extern crate
-    /// debug_unreachable`). Sourced from cargo metadata's authoritative
-    /// `resolve.nodes[].deps[].name` (the renamed/lib target name). Carried as
-    /// `[rust] dep_externs` so the build engine passes `--extern
-    /// debug_unreachable=lib<pkg-ident>-<token>.rlib`.
+    /// `<dep package ident> -> <import ident>` where a dep's lib name differs (`new_debug_unreachable`),
+    /// from cargo's `resolve.nodes[].deps[].name`; emitted as `[rust] dep_externs`.
     pub dep_externs: BTreeMap<String, String>,
     /// One-line end-user description (cargo `description`), empty if absent.
     pub description: String,
@@ -94,19 +47,13 @@ pub struct CratePkgPlan {
     pub homepage: String,
     /// SPDX license expression (cargo `license`), empty if absent.
     pub license: String,
-    /// Workspace-relative directory this crate is built from, for a crate that
-    /// lives in the app's own source tree (a cargo *path* dependency) rather
-    /// than on crates.io. Emitted as `[build] subdir`; every internal crate
-    /// shares the app's one release tarball as its source, so the subdir is
-    /// what distinguishes them. `None` for a registry crate, and for a
-    /// single-crate app whose root IS the workspace root.
+    /// Workspace-relative dir of an internal (path) crate, emitted as `[build] subdir`: every internal crate
+    /// shares the app tarball. `None` for a registry crate and for a root that is the workspace root.
     pub subdir: Option<String>,
 }
 
 impl CratePkgPlan {
-    /// Whether this crate is a member of the app's own workspace -- built
-    /// from a subdirectory of the shared release tarball rather than from a
-    /// crates.io `.crate`.
+    /// Built from a subdirectory of the app tarball rather than a crates.io `.crate`.
     pub fn is_internal(&self) -> bool {
         self.subdir.is_some()
     }
@@ -144,9 +91,7 @@ struct Metadata {
     /// `[build] subdir` is relative to.
     #[serde(default)]
     workspace_root: String,
-    /// Every workspace member's package id. These are the feature-selection
-    /// roots: cargo metadata resolves each with its default features, and
-    /// only a member's dev-dependencies are resolved at all.
+    /// Feature-selection roots: each resolves with default features, and only members' dev-deps resolve.
     #[serde(default)]
     workspace_members: Vec<String>,
 }
@@ -210,11 +155,7 @@ struct Node {
 #[derive(Deserialize)]
 struct NodeDep {
     pkg: String,
-    /// The import ident cargo resolved for this edge: the dependency's crate
-    /// (lib) target name, or the `package =` rename. This is exactly the
-    /// `--extern` name a consumer's source references; it differs from the
-    /// package name for crates whose `[lib] name` is distinct (e.g. package
-    /// `new_debug_unreachable`, lib `debug_unreachable`).
+    /// The `--extern` ident: the dep's lib target name or `package =` rename, not always its package name.
     name: String,
     dep_kinds: Vec<DepKind>,
 }
@@ -252,17 +193,12 @@ fn yes() -> bool {
     true
 }
 
-/// rustc's crate identifier: hyphens become underscores (mirrors
-/// autobuilder-crate's `crate_ident`, kept local so designer takes no
-/// build-engine dep).
+/// rustc's crate identifier; mirrors autobuilder-crate's `crate_ident` without the dependency.
 fn crate_ident(name: &str) -> String {
     name.replace('-', "_")
 }
 
-/// Cargo's compatibility key for a version: two versions share a key iff they
-/// are semver-compatible, which is exactly when they are the *same* package.
-/// `1.2.3 -> "1"`, `0.6.4 -> "0.6"`, `0.0.7 -> "0.0.7"`. Pre-release and build
-/// metadata are stripped first.
+/// Two versions share a key iff semver-compatible: `1.2.3 -> "1"`, `0.6.4 -> "0.6"`, `0.0.7 -> "0.0.7"`.
 fn compat_key(version: &str) -> String {
     let core = version.split(['-', '+']).next().unwrap_or(version);
     let mut it = core.split('.');
@@ -292,22 +228,11 @@ fn version_gt(a: &str, b: &str) -> bool {
     pkg_resolve::cmp_nvr(a, 0, b, 0) == std::cmp::Ordering::Greater
 }
 
-/// The top-level sections [`render_recipe`] produces itself. Anything else a
-/// canonical recipe holds is hand-authored and gets carried forward; see
-/// [`CrateNames::sections`].
+/// Anything else in a canonical recipe is hand-authored and carried forward ([`CrateNames::sections`]).
 const RENDERED_SECTIONS: [&str; 6] = ["recipe", "source", "build_deps", "rust", "probes", "build"];
 
-/// What the live canonical registry already calls each crate line, and at what
-/// release -- the input a plan needs so it neither renames a published recipe,
-/// collapses two semver-incompatible lines onto one name, nor files a release
-/// that goes backwards against canonical.
-///
-/// Two semver-incompatible lines of one crate can coexist in a closure
-/// (getrandom 0.2/0.3/0.4, rand_core 0.6/0.9). They are DISTINCT packages: the
-/// line the registry already names keeps that name, and any other line takes a
-/// `rust-<crate>-<maj>_<min>` suffix. Without this every line resolves to
-/// `rust-<crate>` and the last one planned silently wins -- or, worse, a plan
-/// whose lock is older than canonical files a downgrade of the shared package.
+/// What the canonical registry already calls each crate line and at what release, so a plan neither renames
+/// a published recipe, collapses two semver lines onto one name, nor files a release backwards.
 #[derive(Debug, Default, Clone)]
 pub struct CrateNames {
     /// `(crate, compat_key)` -> the recipe name the registry uses for it.
@@ -316,38 +241,16 @@ pub struct CrateNames {
     bare_key: BTreeMap<String, String>,
     /// recipe name -> its canonical `(version, release)`.
     current: BTreeMap<String, (String, u32)>,
-    /// recipe name -> its canonical `[build]` table, carried forward so a
-    /// regenerated recipe never drops a hand-added fix (`rust-spdx`'s
-    /// `license_scan_exclude`).
+    /// Carried forward so a regenerated recipe keeps a hand-added fix (`rust-spdx`'s `license_scan_exclude`).
     build: BTreeMap<String, toml::Value>,
-    /// recipe name -> its canonical `[rust] features`, carried forward so a
-    /// re-cut never NARROWS a published crate's feature set.
-    ///
-    /// cargo unifies features across every consumer *within one lock*. A crate
-    /// shared by several app locks is filed once, from whichever lock plans it
-    /// first -- so re-cutting `rust-rustix` from a lock that only wants `fs`
-    /// drops the `mount`/`process`/`thread` the registry already carries, and
-    /// the next consumer that needs them fails to compile against a rlib whose
-    /// API silently shrank. Features are additive, so the union is always the
-    /// safe direction.
+    /// Unioned into a same-version re-cut: a lock that wants fewer features would shrink a shared rlib's API.
     features: BTreeMap<String, Vec<String>>,
     /// recipe name -> its `[build_deps]` `(host_only, needed)`, the edges a
     /// rehash walks backwards to find every consumer it strands.
     deps: BTreeMap<String, (Vec<String>, Vec<String>)>,
-    /// recipe name -> its canonical top-level sections that this renderer
-    /// does not own (`[classify]`, `[deps]`, `[package]`, `[env]`,
-    /// `[probe_args]`), carried forward verbatim.
-    ///
-    /// These are hand-authored policy cargo cannot derive, and losing one is
-    /// silent: a dropped `[classify]` means live-install's window stops being
-    /// its own subpackage and the desktop entry falls to the data catch-all,
-    /// with every consumer still resolving. Unlike `features` this is NOT
-    /// version-gated -- the whole failure was a version bump discarding them.
+    /// Hand-authored sections this renderer does not own, carried verbatim across version bumps too.
     sections: BTreeMap<String, toml::value::Table>,
-    /// recipe name -> its canonical `[recipe] description`, carried forward
-    /// because cargo's own is sometimes wrong and the correction lives here.
-    /// live-install's said "the GTK4 window" for six releases after the text
-    /// front end landed; a re-render kept reverting the fix.
+    /// Canonical wins: cargo's description is sometimes wrong and the correction lives in the recipe.
     description: BTreeMap<String, String>,
     /// The registry root this index was loaded from, so a re-cut can clone a
     /// canonical recipe dir verbatim.
@@ -355,25 +258,13 @@ pub struct CrateNames {
 }
 
 impl CrateNames {
-    /// An index that knows nothing -- every crate takes the bare name and
-    /// release starts at the caller's floor. The behaviour before this seam
-    /// existed, kept for tests and for a registry-less plan.
+    /// Bare names and the caller's release floor: the registry-less plan.
     pub fn empty() -> Self {
         Self::default()
     }
 
-    /// Index every recipe under `<registry_root>/recipes/`. A registry with no
-    /// `recipes/` yields an empty index: planning against no registry is
-    /// degraded (bare names, release floor) but valid. A `recipes/` that cannot
-    /// be read, or a recipe.toml that cannot be read, parsed or lacks
-    /// `[recipe].version`, is an error naming every such recipe -- a dropped
-    /// recipe re-plans its crate at release 1 over the canonical N-V-R. A
-    /// directory with no recipe.toml at all is not a recipe and is skipped.
-    ///
-    /// Crate-line naming only concerns `rust-*`, but `(version, release)` and
-    /// `[build]` are indexed for every name -- the app root a plan files is a
-    /// plain recipe, and without its current release a re-plan at the same
-    /// version files a colliding N-V-R.
+    /// Unreadable or version-less recipes are an error naming each, since a dropped one re-plans at release 1;
+    /// a dir without recipe.toml is skipped. Every name is indexed: the app root is a plain recipe too.
     pub fn load(registry_root: &Path) -> Result<Self, Error> {
         let mut out = Self { root: Some(registry_root.to_path_buf()), ..Self::default() };
         let recipes = registry_root.join("recipes");
@@ -424,10 +315,7 @@ impl CrateNames {
             if let Some(d) = r.get("description").and_then(toml::Value::as_str) {
                 out.description.insert(name.clone(), d.to_string());
             }
-            // Everything this renderer does not emit itself. Collected by
-            // exclusion rather than by an allowlist of known sections, so a
-            // section added to the schema later is carried without a code
-            // change here -- the failure mode we are fixing is silence.
+            // By exclusion, so a section added to the schema later is carried without a code change.
             if let Some(tbl) = doc.as_table() {
                 let carried: toml::value::Table = tbl
                     .iter()
@@ -501,10 +389,7 @@ impl CrateNames {
         Ok(out)
     }
 
-    /// The recipe name for `crate_name` at `version`. The registry wins: a line
-    /// it already names keeps that name, so re-planning never renames a
-    /// published recipe. Otherwise mint -- bare only when no other line holds
-    /// it, in the registry or elsewhere in this plan (`run_top`).
+    /// A line the registry names keeps that name; otherwise bare only when no other line holds it.
     fn resolve(&self, crate_name: &str, version: &str, run_top: &BTreeMap<String, String>) -> String {
         let key = compat_key(version);
         if let Some(hit) = self.by_line.get(&(crate_name.to_string(), key.clone())) {
@@ -524,14 +409,7 @@ impl CrateNames {
         }
     }
 
-    /// The release to file `recipe_name` at. `floor` is the caller's requested
-    /// minimum (the `rust_plan` `release` argument).
-    ///
-    /// Re-filing a version the registry already carries MUST advance the
-    /// release: a same-N-V-R refile collides with the canonical build, and
-    /// The Ur Project's reproducibility-as-identity rule forbids two distinct builds
-    /// sharing one N-V-R. A different version is a fresh line and starts at the
-    /// floor.
+    /// Re-filing a version the registry carries must advance the release: one N-V-R, one build.
     pub fn release_for(&self, recipe_name: &str, version: &str, floor: u32) -> u32 {
         match self.current.get(recipe_name) {
             Some((v, r)) if v == version => floor.max(r + 1),
@@ -544,14 +422,7 @@ impl CrateNames {
         self.build.get(recipe_name)
     }
 
-    /// The canonical `[rust] features` to union into a re-cut of
-    /// `recipe_name`, but only when the registry carries the SAME `version`.
-    ///
-    /// The version gate is the whole safety argument: carrying features across
-    /// a version bump could name a feature the new upstream dropped, which
-    /// fails the build outright. Within one version -- the epoch case, where
-    /// only the release moves -- the feature set can only be under-rendered,
-    /// never over-rendered, so the union is strictly corrective.
+    /// Only for the SAME version: across a bump a carried feature may no longer exist and break the build.
     fn features_for(&self, recipe_name: &str, version: &str) -> Option<&[String]> {
         match self.current.get(recipe_name) {
             Some((v, _)) if v == version => self.features.get(recipe_name).map(Vec::as_slice),
@@ -559,12 +430,8 @@ impl CrateNames {
         }
     }
 
-    /// Features the plan resolves for `recipe_name` that its canonical build
-    /// at this same `version` was compiled without. Every canonical recipe
-    /// carries cargo's fully expanded set with `default_features = false`, so
-    /// a plain set difference is the whole test. Empty for a version the
-    /// registry does not carry, and for a recipe that declares no `features`
-    /// at all, whose effective set cannot be read off the recipe.
+    /// A plain set difference, since canonical recipes carry cargo's fully expanded set; empty when the
+    /// registry lacks this version or the recipe declares no `features`.
     fn feature_gap(&self, recipe_name: &str, version: &str, planned: &[String]) -> Vec<String> {
         let Some(have) = self.features_for(recipe_name, version) else {
             return Vec::new();
@@ -578,10 +445,7 @@ impl CrateNames {
         self.deps.get(recipe_name).map_or((&[], &[]), |(h, n)| (h.as_slice(), n.as_slice()))
     }
 
-    /// Everything a re-render of `recipe_name` must not lose. `version` gates
-    /// only the feature union (see [`Self::features_for`]); the hand-authored
-    /// sections and the description are carried across a version bump, which
-    /// is exactly when they used to be dropped.
+    /// Only the feature union is version-gated; sections and description survive a bump.
     pub fn carried(&self, recipe_name: &str, version: &str) -> Carried<'_> {
         Carried {
             build: self.build_table(recipe_name),
@@ -598,12 +462,8 @@ impl CrateNames {
         dir.join("recipe.toml").is_file().then_some(dir)
     }
 
-    /// Every registry recipe that links one of `rehashed`, directly or
-    /// through another consumer. The token is a Merkle hash, so a crate
-    /// library that rebuilds moves its own token and strands its consumers in
-    /// turn. A binary links statically but still records each crate's exact
-    /// hash as a rustlib require, so it is stranded too -- loupe, pkg,
-    /// dispatch -- but nothing links a binary, so the walk stops there.
+    /// Transitive: a rebuilt crate moves its Merkle token and strands its consumers; binaries record the
+    /// hash too but nothing links them, so the walk stops there.
     pub fn rustlib_consumers(&self, rehashed: &BTreeSet<String>) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         let mut frontier: Vec<&str> = rehashed.iter().map(String::as_str).collect();
@@ -626,11 +486,7 @@ impl CrateNames {
         self.current.get(recipe_name).map(|(v, r)| (v.as_str(), *r))
     }
 
-    /// Whether the registry already publishes some OTHER semver line of this
-    /// crate -- so filing `recipe_name` adds a second coexisting package
-    /// (`rust-getrandom-0_3` next to `rust-getrandom`) rather than a new crate.
-    /// Legitimate, and the single most consequential thing a reviewer wants
-    /// pulled out of a 200-line plan.
+    /// A second coexisting semver line (`rust-getrandom-0_3`): what a reviewer most wants pulled out of a plan.
     fn has_other_line(&self, crate_name: &str, recipe_name: &str) -> bool {
         self.by_line.iter().any(|((c, _), n)| c == crate_name && n != recipe_name)
     }
@@ -646,39 +502,24 @@ pub enum PlanChange {
     NewLine,
     /// The registry has this line at an older version.
     VersionUp,
-    /// Same version as the registry, re-filed at `release + 1` -- the root and
-    /// its workspace members always, every dependency too under
-    /// `rebuild_all` (otherwise a dependency at the registry's version is
-    /// [`Self::Unchanged`]).
+    /// Same version re-filed at `release + 1`: the root and members always, dependencies under `rebuild_all`.
     ReleaseUp,
-    /// Same version as the registry, but this lock resolves features the
-    /// canonical build lacks. Re-cut at `release + 1` with the union, which
-    /// moves its ABI token.
+    /// Same version, but this lock resolves features canonical lacks: re-cut with the union (moves the token).
     FeatureUp,
-    /// Same version and the canonical recipe untouched, re-filed at
-    /// `release + 1` only because a crate it links is a [`Self::FeatureUp`]:
-    /// its old build names a token that no longer exists.
+    /// Re-filed only because a crate it links is a [`Self::FeatureUp`] whose old token is gone.
     AbiUp,
     /// Older than the registry and filed anyway -- only ever the
     /// operator-provided root, whose downgrade is a deliberate ask.
     Downgrade,
     /// The registry is already at exactly this version. Not filed.
     Unchanged,
-    /// The registry carries this line at a newer version. Not filed: cargo's
-    /// lock is a lower bound, so the newer canonical build satisfies the same
-    /// requirement and the closure resolves it from canonical.
+    /// Not filed: the lock is a lower bound and canonical carries a newer version.
     Superseded,
 }
 
 impl PlanChange {
-    /// Whether filing this entry republishes an existing registry package's
-    /// rustlib under a new `-C metadata` hash. A rustlib require is an exact
-    /// hash match and `multi-installable = false`, so the new build displaces
-    /// the old provider outright: every consumer must be rebuilt in the same
-    /// closure or it loses its provider twice over -- the buildroot cannot
-    /// resolve it at build time, and the rustlib gate refuses the flush.
-    /// `New` and `NewLine` have no prior provider to displace;
-    /// `Unchanged` and `Superseded` are not filed at all.
+    /// A new rustlib hash displaces the old exact-match provider, so every consumer must rebuild in the
+    /// same closure or lose its provider at build time and at the flush gate.
     fn rehashes_rustlib(self) -> bool {
         matches!(
             self,
@@ -724,12 +565,7 @@ pub struct PlanEntry {
     pub change: PlanChange,
 }
 
-/// Every planned crate classified against the registry -- what a `rust_plan`
-/// run would do, computed without writing anything.
-///
-/// This is the sole classifier: [`write_plan_recipes`] files exactly the
-/// entries whose [`PlanChange::is_filed`] holds, so a dry run and the apply
-/// that follows it cannot disagree.
+/// The sole classifier: [`write_plan_recipes`] files exactly the `is_filed` entries, so dry run and apply agree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanDiff {
     pub entries: Vec<PlanEntry>,
@@ -748,10 +584,7 @@ impl PlanDiff {
         out
     }
 
-    /// A short stable fingerprint of this diff, including what it was computed
-    /// against. An apply quoting a digest that no longer matches means the
-    /// registry moved between the dry run and the apply, and the operator
-    /// approved a diff that is no longer the one that would land.
+    /// A mismatch at apply means the registry moved since the dry run the operator approved.
     pub fn digest(&self) -> String {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
@@ -774,21 +607,8 @@ impl PlanDiff {
     }
 }
 
-/// Classify every plan entry against the registry without touching the disk.
-/// `root_filed` mirrors `write_plan_recipes`'s `app_source`: with no operator
-/// source for the root binary it is not planned at all, so it gets no entry.
-///
-/// `rebuild_all` re-cuts the whole lock: a dependency the registry already
-/// carries at exactly this version classifies [`PlanChange::ReleaseUp`]
-/// instead of [`PlanChange::Unchanged`]. This is the rustc-epoch lever --
-/// a toolchain upgrade leaves the graph internally consistent but uniformly
-/// stale, so no relational detector can see it and the N-V-R comparison here
-/// is `Equal` for every crate. It stays operator-driven precisely so the mass
-/// wave lands when the build system can absorb it.
-///
-/// [`PlanChange::Superseded`] is untouched: the registry carries a newer
-/// version than this lock pins, so re-filing at the lock's version would be a
-/// downgrade. Such a crate is some other lock's to re-cut.
+/// `rebuild_all` is the rustc-epoch lever: a toolchain bump leaves every N-V-R `Equal`, so dependencies
+/// re-file as [`PlanChange::ReleaseUp`]. A root with no operator source gets no entry.
 pub fn plan_diff(
     plan: &RustLockPlan,
     names: &CrateNames,
@@ -807,9 +627,7 @@ pub fn plan_diff(
             None => PlanChange::New,
             Some((have, _)) => match pkg_resolve::cmp_nvr(&p.version, 0, have, 0) {
                 std::cmp::Ordering::Greater => PlanChange::VersionUp,
-                // A workspace member's version IS the app's version: it moves
-                // with the root and is not independently supersedable, so it
-                // is filed on the same terms as the root.
+                // A member's version is the app's: filed on the root's terms.
                 std::cmp::Ordering::Equal if p.needs_app_source() || rebuild_all => {
                     PlanChange::ReleaseUp
                 }
@@ -834,17 +652,8 @@ pub fn plan_diff(
             change,
         });
     }
-    // Every re-filed build rehashes a crate other locks already link, and the
-    // rustlib gate refuses to land it while any consumer still names the old
-    // token. Filing those consumers here puts the whole wave in the dry run,
-    // where it is reviewed, rather than leaving it to surface as a refused
-    // flush -- or, worse, as a mid-wave build failure, because the closure's
-    // stage repo displaces the provider for consumers that are not members.
-    //
-    // A version-up seeds this just as a feature-up does. That it did not used
-    // to is why ur-project 0.0.56 could not be assembled: rust-pkg-format at
-    // the new version displaced pkg_format@8084879f, and rust-pkg-lua, which
-    // no plan in the wave re-filed, lost its provider.
+    // Pull every consumer of a rehashed crate into the dry run, version-ups included: otherwise the flush
+    // is refused or a non-member loses its provider mid-wave (rust-pkg-lua at ur-project 0.0.56).
     let rehashed: BTreeSet<String> = entries
         .iter()
         .filter(|e| e.change.rehashes_rustlib())
@@ -871,10 +680,7 @@ pub fn plan_diff(
     PlanDiff { entries }
 }
 
-/// Rewrite a plan's package and dependency names through the live registry, so
-/// every crate line lands on the name the registry already uses (or a freshly
-/// minted `-<maj>_<min>` line name) instead of an unconditional
-/// `rust-<crate>`. A binary root keeps its bare crate name and is untouched.
+/// Every crate line lands on the registry's existing name or a minted `-<maj>_<min>` one.
 pub fn apply_registry_names(plan: &mut RustLockPlan, names: &CrateNames) {
     // Highest version of each crate in this plan: when the registry has no
     // opinion, that line takes the bare name and the rest take suffixes.
@@ -887,11 +693,7 @@ pub fn apply_registry_names(plan: &mut RustLockPlan, names: &CrateNames) {
             }
         }
     }
-    // Line naming exists so two semver-incompatible versions of one crates.io
-    // crate can coexist. A workspace member never has a second line: it is
-    // versioned in lockstep with the app, so there is exactly one of it ever,
-    // and cargo's rule that every 0.0.x patch is incompatible would otherwise
-    // mint `rust-pkg-format-0_0` beside the published `rust-pkg-format`.
+    // Members are versioned in lockstep with the app, so they never get a line suffix (`-0_0`).
     let internal: BTreeSet<&str> =
         plan.packages.iter().filter(|p| p.is_internal()).map(|p| p.crate_name.as_str()).collect();
     let resolve = |c: &str, v: &str| -> String {
@@ -923,11 +725,7 @@ pub fn apply_registry_names(plan: &mut RustLockPlan, names: &CrateNames) {
     }
 }
 
-/// Give every workspace member a homepage. A crates.io crate declares its own
-/// (or its `repository`); an internal crate usually declares neither, because
-/// nothing publishes it -- and the recipes still want the project's URL. The
-/// operator supplies it once per plan rather than the planner guessing.
-/// Crates that already declare one keep it.
+/// Internal crates rarely declare a homepage; the operator supplies the project's once per plan.
 pub fn apply_internal_homepage(plan: &mut RustLockPlan, homepage: &str) {
     if homepage.is_empty() {
         return;
@@ -939,17 +737,8 @@ pub fn apply_internal_homepage(plan: &mut RustLockPlan, homepage: &str) {
     }
 }
 
-/// Stamp the release version onto every package that ships from the app
-/// tarball. A workspace usually carries a placeholder in
-/// `[workspace.package] version` (the Ur Project pins `0.0.0` and bakes the real
-/// version from the git tag at build time), so `cargo metadata` reports that
-/// placeholder for every member -- which would classify the whole hub as a
-/// downgrade against a registry that already carries the last release.
-///
-/// The recipe version names the *source*, and for these packages the source is
-/// one tarball, so the override is unconditional: whatever a member declares
-/// for its own crate version, the thing being packaged is `ur-<v>.tar.gz`.
-/// crates.io dependencies are untouched -- their version is the lock's.
+/// The source is one tarball, so its version wins over a member's placeholder (`0.0.0`), which
+/// would otherwise classify the whole hub as a downgrade. crates.io deps keep the lock's version.
 pub fn apply_app_version(plan: &mut RustLockPlan, version: &str) {
     if version.is_empty() {
         return;
@@ -961,13 +750,7 @@ pub fn apply_app_version(plan: &mut RustLockPlan, version: &str) {
     }
 }
 
-/// Extract `pkgconfig:<module>` build-deps from a crate's cargo-metadata
-/// `metadata` table (`[package.metadata.system-deps]`). The dispatcher's
-/// SysBuild pass resolves these to the `.pc`-shipping `-devel` provider; the
-/// dispatcher cannot derive them itself (the source is not unpacked when the
-/// buildroot is assembled), so this is where the module names enter the recipe.
-/// Returns sorted, deduped `pkgconfig:<module>`; empty when the crate ships no
-/// system-deps metadata (every non-`-sys` crate).
+/// The dispatcher cannot derive these (the source is unpacked only later), so they enter the recipe here.
 fn pkgconfig_deps_from_metadata(metadata: &Option<serde_json::Value>) -> Vec<String> {
     let mut modules: BTreeSet<String> = BTreeSet::new();
     if let Some(sd) = metadata.as_ref().and_then(|m| m.get("system-deps")) {
@@ -976,11 +759,7 @@ fn pkgconfig_deps_from_metadata(metadata: &Option<serde_json::Value>) -> Vec<Str
     modules.into_iter().map(|m| format!("pkgconfig:{m}")).collect()
 }
 
-/// pkg-config modules for crates that probe with the `pkg-config` crate
-/// directly (`pkg_config::Config::probe(...)` in their build script) instead of
-/// declaring `[package.metadata.system-deps]`. rust_plan reads metadata, not
-/// build.rs, so it cannot derive these -- the module is listed here by crate
-/// name. Empty for every crate not in the table (nearly all of them).
+/// Crates that probe pkg-config from build.rs instead of declaring system-deps, which rust_plan cannot read.
 fn pkgconfig_override(crate_name: &str) -> &'static [&'static str] {
     match crate_name {
         "yeslogic-fontconfig-sys" => &["fontconfig"],
@@ -988,10 +767,7 @@ fn pkgconfig_override(crate_name: &str) -> &'static [&'static str] {
     }
 }
 
-/// The `pkgconfig:<module>` build-deps for a crate: its
-/// `[package.metadata.system-deps]` modules plus any [`pkgconfig_override`] for
-/// a direct `pkg-config` user. Sorted + deduped; empty for a crate that is
-/// neither a system-deps `-sys` crate nor in the override table.
+/// System-deps modules plus [`pkgconfig_override`]; sorted and deduped.
 fn pkgconfig_deps_for(crate_name: &str, metadata: &Option<serde_json::Value>) -> Vec<String> {
     let mut deps: BTreeSet<String> =
         pkgconfig_deps_from_metadata(metadata).into_iter().collect();
@@ -1001,14 +777,8 @@ fn pkgconfig_deps_for(crate_name: &str, metadata: &Option<serde_json::Value>) ->
     deps.into_iter().collect()
 }
 
-/// Walk a `system-deps` JSON table collecting pkg-config module names. An entry
-/// is either a version string (`glib_2_0 = "2.64"` -> module = the key,
-/// system-deps' own default) or a table: a table carrying an explicit `name`
-/// gives that module; a table with a `version`/`feature`/`optional` scalar but
-/// no `name` is a keyed entry (module = the key); any other table is a
-/// `cfg(...)`/feature group whose values are recursed. Feature/cfg-gated
-/// modules are collected too -- an unused `.pc` staged into the sysroot is
-/// harmless, a missing one breaks build.rs's pkg-config query.
+/// A string or keyed table names the key; a `name` names itself; any other table is a cfg group to recurse.
+/// Gated modules count too: an unused `.pc` is harmless, a missing one breaks build.rs.
 fn collect_system_deps_modules(node: &serde_json::Value, out: &mut BTreeSet<String>) {
     let Some(obj) = node.as_object() else { return };
     for (key, val) in obj {
@@ -1033,11 +803,7 @@ fn collect_system_deps_modules(node: &serde_json::Value, out: &mut BTreeSet<Stri
     }
 }
 
-/// Reduce a cargo metadata string field to a single line of printable ASCII, as
-/// pkg-meta requires (a crate `description` is often multi-line -- that `\n`
-/// breaks the meta parser when a consumer reads the dependency's manifest during
-/// sysroot assembly). Whitespace runs collapse to one space, non-printable and
-/// non-ASCII bytes are dropped, and the result is trimmed.
+/// pkg-meta needs one printable ASCII line; a multi-line description breaks the meta parser.
 fn sanitize_meta(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_space = false;
@@ -1055,10 +821,7 @@ fn sanitize_meta(s: &str) -> String {
     out.trim_end().to_string()
 }
 
-/// Normalize a cargo `license` string to a valid SPDX expression. cargo still
-/// accepts the deprecated slash form (`MIT/Apache-2.0`) which is NOT valid SPDX
-/// and is rejected by the pkg-meta parser when a consumer reads the manifest --
-/// rewrite `/` (a disjunction separator in the old syntax) to ` OR `.
+/// cargo's deprecated `MIT/Apache-2.0` is not SPDX and the pkg-meta parser rejects it.
 fn normalize_license(s: &str) -> String {
     let s = sanitize_meta(s);
     if s.contains('/') {
@@ -1080,9 +843,7 @@ fn dep_key(d: &DeclaredDep) -> &str {
     d.rename.as_deref().unwrap_or(&d.name)
 }
 
-/// Whether `req` plausibly selects `version`, by semver compat line. Only used
-/// to tell two semver-incompatible lines of one crate apart when a single
-/// package declares both; a req this cannot read simply fails to narrow.
+/// Only narrows between two semver lines of one crate; an unreadable req fails to narrow.
 fn req_selects(req: &str, version: &str) -> bool {
     let tok: String = req
         .chars()
@@ -1092,11 +853,8 @@ fn req_selects(req: &str, version: &str) -> bool {
     tok.is_empty() || compat_key(&tok) == compat_key(version)
 }
 
-/// The resolved package ids a declared dependency line maps onto. cargo's
-/// resolve deps are keyed by package, not by manifest line, so the match is by
-/// name and kind; when one package declares two semver lines of a crate the
-/// version req narrows, and a req that narrows to nothing keeps every
-/// candidate (over-requesting is clamped by the caller, under-requesting is not).
+/// Resolve deps are keyed by package, not manifest line; a req that narrows to nothing keeps every candidate
+/// (over-requesting is clamped by the caller, under-requesting is not).
 fn resolve_declared(node: &Node, by_id: &BTreeMap<&str, &PkgMeta>, d: &DeclaredDep) -> Vec<String> {
     let want = d.kind.as_deref();
     let cands: Vec<&NodeDep> = node
@@ -1120,12 +878,7 @@ fn resolve_declared(node: &Node, by_id: &BTreeMap<&str, &PkgMeta>, d: &DeclaredD
     cands.iter().map(|e| e.pkg.clone()).collect()
 }
 
-/// Re-derive every package's active feature set by walking the resolve graph
-/// from the workspace members over the declared dependency lines whose kind
-/// `include_dev` admits. Returns the enabled set per package id; a set carries
-/// `dep:<key>` optional-dependency activation markers alongside real feature
-/// names. See [`plan_from_metadata`] for why the answer is used as a diff of
-/// two runs rather than on its own.
+/// Per-package enabled set (with `dep:<key>` markers); [`plan_from_metadata`] uses it as a diff of two runs.
 fn derive_features(
     by_id: &BTreeMap<&str, &PkgMeta>,
     node_by_id: &BTreeMap<&str, &Node>,
@@ -1216,10 +969,7 @@ fn derive_features(
 const CRATES_IO_GIT: &str = "registry+https://github.com/rust-lang/crates.io-index";
 const CRATES_IO_SPARSE: &str = "sparse+https://index.crates.io/";
 
-/// Map a resolved cargo graph onto the crate-package plan. `checksums` is keyed
-/// `"<name> <version>"` (as `Cargo.lock` records them). Non-root dependencies
-/// must be registry crates -- a `git+`/`path` dep is a hard error (the same v0
-/// boundary the build engine draws).
+/// `checksums` is keyed `"<name> <version>"`; a non-root `git+` or outside-path dep is a hard error.
 pub fn plan_from_metadata(
     metadata_json: &str,
     checksums: &BTreeMap<String, String>,
@@ -1237,14 +987,8 @@ pub fn plan_from_metadata(
         .as_deref()
         .ok_or_else(|| Error::RustLock("no root package (a virtual workspace is not supported in v0)".into()))?;
 
-    // cargo unifies `resolve.nodes[].features` across every consumer and
-    // keeps no attribution, so a dev-dependency's `features = [...]` leaks
-    // into the rustlib we build (dispatch-web's dev-only `http-body-util`
-    // `channel` moved rust-http-body-util's ABI token and re-filed 8 packages,
-    // netavark among them). Re-derive the whole graph twice, with and without
-    // dev edges, and subtract only what the dev half adds: any gap in the
-    // re-derivation cancels between the two runs, so a crate no dev edge
-    // touches keeps cargo's answer verbatim.
+    // cargo folds dev-dep feature requests in without attribution; derive with and without dev edges and
+    // subtract the difference, so gaps in the re-derivation cancel and untouched crates keep cargo's answer.
     let seeds: Vec<String> = if md.workspace_members.is_empty() {
         vec![root.to_string()]
     } else {
@@ -1253,9 +997,7 @@ pub fn plan_from_metadata(
     let with_dev = derive_features(&by_id, &node_by_id, &seeds, true);
     let without_dev = derive_features(&by_id, &node_by_id, &seeds, false);
 
-    // The runtime + build closure: everything reachable from the root over
-    // normal/build edges. Dev-deps drop out (they are never in the graph edge
-    // we follow), so the whole criterion/trybuild/serde test subtree is gone.
+    // Normal and build edges only: dev-deps drop out.
     let mut closure: BTreeSet<String> = BTreeSet::new();
     let mut stack = vec![root.to_string()];
     while let Some(id) = stack.pop() {
@@ -1288,19 +1030,13 @@ pub fn plan_from_metadata(
             }
             _ => false,
         };
-        // A path package (source null) inside the workspace is an INTERNAL
-        // crate: it ships in the app's own release tarball and builds from a
-        // subdirectory of it. Anything else with a non-registry source -- a
-        // `git+` dep, or a path dep pointing outside the workspace -- has no
-        // tarball to come from and stays a hard error.
+        // A path package inside the workspace is internal; any other non-registry source has no tarball.
         let subdir = if registry {
             None
         } else {
             match workspace_subdir(&md.workspace_root, &pkg.manifest_path) {
                 Some(sub) => sub,
-                // The root is the app being packaged: it is inside its own
-                // tree by definition, so it is never rejected here even when
-                // the metadata carries no paths to derive a subdir from.
+                // The root is inside its own tree even when metadata carries no paths.
                 None if is_root => None,
                 None => {
                     return Err(Error::RustLock(format!(
@@ -1320,24 +1056,12 @@ pub fn plan_from_metadata(
                 .any(|k| matches!(k.as_str(), "lib" | "rlib" | "proc-macro" | "cdylib" | "staticlib"))
         });
         let has_bin = pkg.targets.iter().any(|t| t.kind.iter().any(|k| k == "bin"));
-        // A dependency crate is a rustlib library whenever it has a lib target,
-        // even if it also ships a bin (weezl, phf_generator): building the bin
-        // fails ("couldn't read src/main.rs") and yields no rustlib. Only a
-        // pure-bin crate (or the root tool) is a bin. The root keeps its own
-        // bin routing (an Ur Project tool at the top of the graph).
+        // A lib+bin dependency is a library: building its bin fails and yields no rustlib.
         let is_bin = if is_root { has_bin } else { has_bin && !has_lib };
         // For a lib+bin dependency, force the probe's lib routing.
         let crate_type_lib = !is_root && has_lib && has_bin && !is_proc_macro;
-        // Only a binary root keeps a bare (non-`rust-`) name. With ONE bin
-        // target that name is the BIN TARGET's, not the package's: that is
-        // what lands in /usr/bin, and cargo lets them differ (`pkg-cli` ships
-        // `pkg`). With SEVERAL it is the package's, because no single bin
-        // names the package any more -- one recipe builds all of them, and
-        // cargo metadata sorts `targets` alphabetically rather than by
-        // manifest order, so picking the first would name the cve-mcp package
-        // `cve-api`. A rustlib-only root ships a `rustlib` subpackage and no
-        // bin, so it takes the `rust-` prefix like any dependency library (see
-        // docs/design/rust-packaging.md).
+        // One bin target names the root (`pkg-cli` ships `pkg`); several fall back to the package name, since
+        // cargo sorts targets alphabetically. A rustlib-only root takes the `rust-` prefix.
         let bin_targets: Vec<&str> = pkg
             .targets
             .iter()
@@ -1372,12 +1096,7 @@ pub fn plan_from_metadata(
                 if let Some(dep_pkg) = by_id.get(d.pkg.as_str()) {
                     host_only.push(format!("rust-{}", dep_pkg.name));
                     host_only_ids.push((dep_pkg.name.clone(), dep_pkg.version.clone()));
-                    // cargo's `--extern` name for a dependency is its crate
-                    // (lib) target name, which differs from the package name
-                    // when the package sets a distinct `[lib] name` (or the
-                    // consumer renames via `package =`). Record the override
-                    // only when it actually differs; the build engine defaults
-                    // to the package ident otherwise.
+                    // Only an override that differs; the build engine defaults to the package ident.
                     let pkg_ident = crate_ident(&dep_pkg.name);
                     let import_ident = crate_ident(&d.name);
                     if !import_ident.is_empty() && import_ident != pkg_ident {
@@ -1422,10 +1141,7 @@ pub fn plan_from_metadata(
             subdir: subdir.clone(),
         });
 
-        // A lib+bin root is two packages: the binary that lands in /usr/bin
-        // and the crate library other internal crates link. Cargo describes
-        // them as one package, so the split happens here -- the bin names the
-        // lib in its host_only, which the topo sort then orders behind it.
+        // A lib+bin root splits into the bin and the library other internal crates link.
         if is_root && is_bin && has_lib && !is_proc_macro {
             let lib_name = format!("rust-{}", pkg.name);
             let mut lib = packages.last().expect("root just pushed").clone();
@@ -1454,9 +1170,7 @@ pub fn plan_from_metadata(
     Ok(RustLockPlan { packages })
 }
 
-/// The workspace-relative directory of `manifest_path`, or `None` when it is
-/// not under `workspace_root` at all. `Some(None)` for a manifest that IS the
-/// workspace root (a single-crate app -- no subdir to build from).
+/// `None` outside `workspace_root`; `Some(None)` for the workspace root itself.
 fn workspace_subdir(workspace_root: &str, manifest_path: &str) -> Option<Option<String>> {
     if workspace_root.is_empty() || manifest_path.is_empty() {
         return None;
@@ -1490,12 +1204,7 @@ fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>, Err
     Ok(out)
 }
 
-/// What a canonical recipe holds that cargo metadata cannot re-derive, and
-/// that a re-render therefore has to be handed explicitly.
-///
-/// This type exists because the alternative -- one `Option` parameter per
-/// fact -- is how the sections came to be dropped in the first place: there
-/// was nowhere for a new one to go, so it went nowhere.
+/// One field per fact cargo cannot re-derive: separate `Option` parameters are how sections got dropped.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Carried<'a> {
     /// The canonical `[build]` table (`rust-spdx`'s `license_scan_exclude`,
@@ -1511,15 +1220,7 @@ pub struct Carried<'a> {
     pub sections: Option<&'a toml::value::Table>,
 }
 
-/// Render a crate-package `recipe.toml` (as a typed toml document -- no string
-/// templating, matching `recipe_gen::write_stub`) for one plan entry. Emits the
-/// source, `host_only` edges, and `[rust] default_features = false` + the
-/// unified feature set; a binary and the operator-provided root additionally
-/// get `[probes] preferred = "rustcrate"` (the Model R opt-in). `source_override`
-/// supplies the root's operator-provided `(url, sha256)` and marks it as the
-/// root; `None` synthesizes the crates.io `.crate` source from the crate
-/// name/version + the lockfile sha. `carried` supplies everything the
-/// canonical recipe already holds that cargo cannot re-derive; see [`Carried`].
+/// `source_override` marks the root and supplies its `(url, sha256)`; `None` synthesizes the `.crate` source.
 pub fn render_recipe(
     plan: &CratePkgPlan,
     source_override: Option<(&str, &str)>,
@@ -1534,10 +1235,7 @@ pub fn render_recipe(
     recipe.insert("name".into(), s(&plan.package_name));
     recipe.insert("version".into(), s(&plan.version));
     recipe.insert("release".into(), toml::Value::Integer(release as i64));
-    // Canonical wins: a description that differs from cargo's is a
-    // deliberate correction, and re-deriving it silently reverts the fix.
-    // Not version-gated -- a stale description misinforms, it does not break
-    // a build, and the repair is one edit on the canonical recipe.
+    // Canonical wins; not version-gated, since a stale description misinforms but never breaks a build.
     match description.filter(|d| !d.is_empty()) {
         Some(d) => {
             recipe.insert("description".into(), s(d));
@@ -1566,10 +1264,7 @@ pub fn render_recipe(
         ),
     };
     let mut source = toml::value::Table::new();
-    // A workspace member is one crate inside the app's single release
-    // tarball, so the source is named for the app and the tree is used where
-    // it unpacks -- `[build] subdir` selects the crate. A crates.io `.crate`
-    // (and a single-crate root) unpacks in place as `main`.
+    // Members share the app tarball (`ur`) and `[build] subdir` picks the crate.
     source.insert("name".into(), s(if plan.is_internal() { "ur" } else { "main" }));
     source.insert("url".into(), s(&url));
     source.insert("sha256".into(), s(&sha));
@@ -1578,18 +1273,12 @@ pub fn render_recipe(
     }
 
     let mut build_deps = toml::value::Table::new();
-    // pkgconfig:<module> capability deps for a dynamic -sys crate; the
-    // dispatcher's SysBuild pass stages their .pc chain. Empty for every
-    // non-sys crate, so `needed` stays `[]` in the common case.
+    // Empty for every non-sys crate.
     build_deps.insert("needed".into(), arr(&plan.pkgconfig));
     build_deps.insert("host_only".into(), arr(&plan.host_only));
 
     let mut rust = toml::value::Table::new();
-    // `crate_type` leads the table, matching the canonical tree. A workspace
-    // member always states it: the tarball holds the whole app, so the probe
-    // cannot infer from the tree which half of a lib+bin crate this recipe
-    // is. A crates.io crate says so only to force the library half of a
-    // lib+bin dependency.
+    // A member always states it: the whole app tarball does not tell the probe which half to build.
     if plan.is_internal() {
         rust.insert("crate_type".into(), s(if plan.is_bin { "bin" } else { "lib" }));
     } else if plan.crate_type_lib {
@@ -1616,23 +1305,12 @@ pub fn render_recipe(
     doc.insert("source".into(), toml::Value::Array(vec![toml::Value::Table(source)]));
     doc.insert("build_deps".into(), toml::Value::Table(build_deps));
     doc.insert("rust".into(), toml::Value::Table(rust));
-    // Force the rustcrate probe, unconditionally. It is load-bearing for a
-    // binary and for the operator-provided root -- a full upstream tree
-    // (librsvg ships meson.build, others carry CMakeLists/configure) whose
-    // in-tree build system would otherwise outrank rustcrate on precedence and
-    // build the wrong artifact. For a plain library it is usually redundant
-    // (rustcrate is the sole applicant), but not always: a `-sys` crate is free
-    // to vendor a whole C project, and the day one does, precedence silently
-    // picks the wrong probe. Emitting it always also keeps a regenerated recipe
-    // byte-comparable with the canonical tree, where all 233 rust-* recipes
-    // carry it -- otherwise every regen diffs everywhere and real changes hide
-    // in the noise.
+    // Always: an in-tree build system (librsvg's meson) would outrank rustcrate, and every canonical
+    // rust-* recipe carries it, so regenerated recipes stay byte-comparable.
     let mut probes = toml::value::Table::new();
     probes.insert("preferred".into(), s("rustcrate"));
     doc.insert("probes".into(), toml::Value::Table(probes));
-    // A hand-added [build] stanza cargo metadata cannot derive (rust-spdx's
-    // license_scan_exclude). Re-emitted verbatim so regenerating never drops a
-    // fix someone put on the live recipe.
+    // Re-emitted verbatim so regenerating never drops a hand fix.
     let carried = build.and_then(toml::Value::as_table).cloned();
     match (&plan.subdir, carried) {
         (None, None) => {}
@@ -1640,9 +1318,7 @@ pub fn render_recipe(
             doc.insert("build".into(), toml::Value::Table(b));
         }
         (Some(sub), carried) => {
-            // `subdir` is derived, so it wins over a stale carried value and
-            // leads the table; the rest of the carried keys (pkg's completion
-            // post_install) ride along after it, in their original order.
+            // Derived `subdir` wins over a stale carried one; carried keys follow in their order.
             let mut b = toml::value::Table::new();
             b.insert("subdir".into(), s(sub));
             for (k, v) in carried.unwrap_or_default() {
@@ -1653,21 +1329,14 @@ pub fn render_recipe(
             doc.insert("build".into(), toml::Value::Table(b));
         }
     }
-    // Hand-authored sections, verbatim. Keyed by exclusion, so they cannot
-    // collide with anything above; `recipe_fmt::format_recipe` puts them in
-    // the documented order afterwards, so insertion order here is irrelevant.
+    // Keyed by exclusion, so no collision; format_recipe orders them afterwards.
     for (k, v) in sections.into_iter().flatten() {
         doc.insert(k.clone(), v.clone());
     }
     toml::Value::Table(doc)
 }
 
-/// Resolve a Rust app directory into a crate-package plan: run `cargo metadata
-/// --filter-platform <triple>` in `app_dir` (at plan time, outside the hermetic
-/// build) and read its `Cargo.lock` for the `.crate` checksums. Requires cargo
-/// on `PATH`, a `Cargo.lock` in `app_dir`, and network/registry access the
-/// first time (cargo caches thereafter). `--locked` forbids cargo from editing
-/// the lock.
+/// `--locked` keeps cargo from editing the lock; needs cargo on PATH and registry access the first time.
 pub fn plan_app(app_dir: &Path, triple: &str) -> Result<RustLockPlan, Error> {
     let out = std::process::Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--filter-platform", triple, "--locked"])
@@ -1705,12 +1374,7 @@ pub struct PlannedCandidate {
     pub is_bin: bool,
 }
 
-/// Render every plan entry to `staging_dir/<name>/recipe.toml` (canonicalized
-/// via `recipe_fmt::format_recipe`), in topo order. The root binary is written
-/// only when `app_source` supplies its `(url, sha256)`; a dependency library
-/// synthesizes its crates.io source. Returns the ordered candidate list plus
-/// the classified diff -- which is also what decided what got written.
-/// `rebuild_all` is the rustc-epoch lever; see [`plan_diff`].
+/// The root is written only with `app_source`; the returned diff is what decided what got written.
 pub fn write_plan_recipes(
     plan: &RustLockPlan,
     staging_dir: &Path,
@@ -1719,10 +1383,7 @@ pub fn write_plan_recipes(
     names: &CrateNames,
     rebuild_all: bool,
 ) -> Result<(Vec<PlannedCandidate>, PlanDiff), Error> {
-    // An internal crate has no crates.io source to fall back on, so a plan
-    // that carries workspace members cannot be written without the app
-    // tarball. Fail loudly here rather than emitting recipes with an empty
-    // url that only break at fetch time.
+    // Fail here rather than emit internal recipes with an empty url that only break at fetch time.
     if app_source.is_none() {
         let internal: Vec<&str> = plan
             .packages
@@ -1766,13 +1427,8 @@ pub fn write_plan_recipes(
             planned.release,
             names.carried(&entry.package_name, &entry.version),
         );
-        // `needed` is hand-maintained capability deps (live-install's three
-        // pkgconfig modules), derived only for a -sys crate, so it is unioned
-        // on every render -- dropping it fails the link on every C symbol at
-        // once. `host_only` is derived accurately from the lock, and carrying
-        // it across a version bump could stage a rustlib the new version no
-        // longer has, so it is unioned only for a feature-up, where the
-        // version is unchanged and the set can only be under-rendered.
+        // `needed` is always unioned (hand-maintained); `host_only` only for a feature-up, since across a
+        // version bump it could stage a rustlib the new version dropped.
         let doc = with_canonical_deps(
             doc,
             names.deps_of(&entry.package_name),
@@ -1808,12 +1464,7 @@ pub fn write_plan_recipes(
     Ok((out, diff))
 }
 
-/// Union the canonical `[build_deps]` edges into a rendered recipe. `needed`
-/// always: it is hand-authored capability deps that no plan can re-derive.
-/// `host_only` only for a feature-up, where the unioned feature set can switch
-/// on an optional dependency this lock never resolved and the build needs that
-/// crate staged -- across a version bump it would instead resurrect a rustlib
-/// the new upstream dropped.
+/// `needed` always; `host_only` only for a feature-up, where a unioned feature can enable an optional dep.
 fn with_canonical_deps(
     mut doc: toml::Value,
     canonical: (&[String], &[String]),
@@ -1855,18 +1506,8 @@ pub struct SubmitPlanArgs<'a> {
     pub rebuild_all: bool,
 }
 
-/// Plan a Rust app into a closure: ensure the closure exists (created PAUSED and
-/// pinned to `registry` if absent -- the mass-import flow, so the runner sees no
-/// target until every one is filed and it is resumed), then render every crate
-/// recipe to `staging_dir` and file it into the closure in topo order. Returns
-/// the per-package submit outcomes, the classified diff, and the names built
-/// on the closure's own candidate (see [`carry_closure_candidate`]). The caller resumes
-/// the closure once this returns. The root binary is filed only when
-/// `app_source` is given.
-///
-/// `plan` must already have been through [`apply_registry_names`] with the same
-/// `names`; the caller does that so it reports resolved names too.
-/// `rebuild_all` is the rustc-epoch lever; see [`plan_diff`].
+/// Creates the closure PAUSED and pinned to `registry` if absent; the caller resumes it. `plan` must
+/// already have been through [`apply_registry_names`] with the same `names`.
 pub fn submit_plan(
     dirs: &DataDirs,
     journal: &Journal,
@@ -1891,20 +1532,14 @@ pub fn submit_plan(
             Some("rust-lock closure planner"),
             Some(registry),
         )?;
-        // A planned closure stages by default. Model R's unit of change is
-        // the whole lock closure -- each crate is compiled against the exact
-        // metadata hashes of the others -- so members must land together or
-        // not at all. Only set on create: an existing closure keeps whatever
-        // mode the operator chose. See docs/design/staged-promotion.md.
+        // A lock closure lands together or not at all; only on create, an existing closure keeps its mode.
         journal.set_closure_stage_mode(closure_name, true)?;
     }
 
     let (candidates, diff) =
         write_plan_recipes(plan, staging_dir, app_source, release, names, rebuild_all)?;
     let plan_id = format!("rustplan:{}", diff.digest());
-    // Every crate in the lock is here because the root app pulls it in.
-    // The root binary itself keeps the caller's attribution -- it is the
-    // thing that was actually bumped.
+    // The root keeps the caller's attribution: it is what was actually bumped.
     let root = candidates.iter().find(|c| c.is_bin).map(|c| c.name.clone());
     let dep_attribution = match &root {
         Some(r) => crate::model::Attribution::new(crate::model::Origin::Converger, format!("of {r}")),
@@ -1942,14 +1577,8 @@ pub fn submit_plan(
     Ok((outcomes, diff, carried))
 }
 
-/// Build on the closure's own candidate for this name instead of replacing it,
-/// when it is the same version from the same source and at least as new as
-/// what the plan would file. That candidate is where an operator's fixes live
-/// -- netavark's patch, `[env]`, `post_install` and extra requires were lost to
-/// a release-1 render on every re-plan. The plan's `host_only`, `needed` and
-/// `[rust] features` are unioned in; if that changes nothing the candidate's
-/// release is kept and the submit dedups, otherwise it files at release + 1.
-/// Returns whether `staged` was rewritten from `existing`.
+/// The closure's own same-version, same-source candidate is where operator fixes live (netavark's patch),
+/// so union the plan into it; unchanged means keep its release and let the submit dedup.
 fn carry_closure_candidate(staged: &Path, existing: &Path) -> Result<bool, Error> {
     let read = |dir: &Path| -> Result<String, Error> { Ok(std::fs::read_to_string(dir.join("recipe.toml"))?) };
     let Ok(plan) = read(staged)?.parse::<toml::Value>() else { return Ok(false) };
@@ -1973,19 +1602,8 @@ fn carry_closure_candidate(staged: &Path, existing: &Path) -> Result<bool, Error
     let (Some(old_version), Some(plan_version)) = (version(&old), version(&plan)) else {
         return Ok(false);
     };
-    // The closure already holds a NEWER build of this name, so the plan's is
-    // redundant: a consumer re-filed at the new version is rebuilt against the
-    // new hashes just as the abi-up re-cut would have been, and it is the build
-    // the release actually wants. Keep it verbatim and let the submit dedup.
-    //
-    // Without this, a wave of N roots cannot be assembled: each root plan
-    // version-ups its own tree and abi-ups every other root at the PREVIOUS
-    // version, candidate_submit honours whichever candidate arrives last, and
-    // the roots trade places with no apply order that converges. Seen on
-    // ur-project 0.0.56, where dispatch-cli's four version-ups cascaded into 47
-    // abi-ups that would each have dragged another root back a release.
-    // Version only, never release: a same-version candidate at a higher release
-    // is the hand-fixed one the union path below is for.
+    // A NEWER version in the closure wins verbatim, or the roots of a multi-root wave keep dragging each
+    // other back a release (ur-project 0.0.56). Version only: a higher release is the union case below.
     if version_gt(&old_version, &plan_version) {
         std::fs::remove_dir_all(staged)?;
         crate::recipe_gen::clone_dir_contents(existing, staged)?;
@@ -2033,12 +1651,7 @@ fn carry_closure_candidate(staged: &Path, existing: &Path) -> Result<bool, Error
     Ok(true)
 }
 
-/// A deduped member keeps its target untouched, including a block from a
-/// build that failed against the previous plan's siblings -- futures against
-/// a futures-util without `sink`, before the re-plan filed the feature-up.
-/// The re-plan is exactly what changed under it, so a build failure is
-/// retried. A block that waits on a person (license, upstream choice) is
-/// left alone. Returns whether it retried.
+/// The re-plan is what changed under a failed build, so retry it; a block waiting on a person stays.
 fn retry_a_failed_build(journal: &Journal, target_id: &crate::id::TargetId) -> Result<bool, Error> {
     use crate::model::{BlockKind, TargetState};
     let Some(target) = journal.get_target(target_id)? else { return Ok(false) };
@@ -2258,7 +1871,7 @@ mod tests {
         // a differing way) records no self-override.
         let dbg = plan.packages.iter().find(|p| p.package_name == "rust-new_debug_unreachable").unwrap();
         assert!(dbg.dep_externs.is_empty());
-        assert!(dbg.crate_type_lib == false && !dbg.is_bin);
+        assert!(!dbg.crate_type_lib && !dbg.is_bin);
 
         // render_recipe emits [rust].dep_externs as a table.
         let doc = render_recipe(wrap, None, 1, Carried::default());

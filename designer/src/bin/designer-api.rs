@@ -119,7 +119,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
             Err(e) => {
                 eprintln!(
                     "designer-api: dispatcher token unavailable ({e}); soname-abi gate \
-                     falls back to the consume-graph overlay stack"
+                     sees only the target registry, no floor chain"
                 );
                 return None;
             }
@@ -133,7 +133,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
             ),
             Err(e) => eprintln!(
                 "designer-api: topology probe failed ({e}); the gate retries per decide and \
-                 falls back to the consume graph until it succeeds"
+                 sees only the target registry until it succeeds"
             ),
         }
         Some(Arc::new(move || {
@@ -142,7 +142,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
                 Err(e) => {
                     eprintln!(
                         "designer-api: dispatcher token unavailable ({e}); soname-abi gate \
-                         falls back to the consume-graph overlay stack for this decision"
+                         sees only the target registry for this decision"
                     );
                     return None;
                 }
@@ -151,8 +151,8 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
                 Ok(view) => Some(view),
                 Err(e) => {
                     eprintln!(
-                        "designer-api: topology fetch failed ({e}); soname-abi gate falls back \
-                         to the consume-graph overlay stack for this decision"
+                        "designer-api: topology fetch failed ({e}); soname-abi gate sees only \
+                         the target registry for this decision"
                     );
                     None
                 }

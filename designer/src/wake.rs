@@ -1,26 +1,5 @@
-//! Notify channel between designer-mcp and designer.
-//!
-//! designer-mcp records decide-class calls durably in the journal,
-//! then attempts to wake designer's loop via `SIGUSR1`. Wake-up is
-//! purely an optimization: designer's loop polls the journal and
-//! would pick the decision up on the next iteration regardless.
-//! Every helper here is best-effort and silent on failure -- a
-//! missing pidfile, a stale pid, or a permission denial all mean
-//! "no live designer to wake," not an error worth surfacing to the
-//! MCP client.
-//!
-//! The protocol:
-//!
-//! 1. `designer run` calls [`install_sigusr1_handler`] before
-//!    anything else so a wake signal becomes a no-op rather than
-//!    terminating the process (SIGUSR1's default disposition).
-//! 2. After installing the handler, `designer run` writes its PID
-//!    to `<data-dir>/designer.pid` via [`write_pidfile`], holds an
-//!    exclusive flock on it for its lifetime, and removes it on clean
-//!    exit via [`release_pidfile`].
-//! 3. designer-mcp's decide-class handlers call [`wake_designer`]
-//!    after the journal write succeeds. An unlocked pidfile is stale
-//!    and is never signalled.
+//! Best-effort SIGUSR1 wake from designer-mcp/designer-api to `designer run` via a flocked pidfile;
+//! the loop polls anyway. Protocol: "designer-mcp <-> designer interaction" in docs/components/designer.md.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -32,12 +11,10 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::error::Error;
 
-/// Set by the SIGUSR1 handler. The watch loop's
-/// [`take_wake`] swap-clears it on each pass.
+/// Set by the SIGUSR1 handler; [`take_wake`] swap-clears it.
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 
-/// Set by the SIGTERM / SIGINT handlers. The watch loop polls it
-/// via [`should_exit`]; once set, the loop tears down and returns.
+/// Set by the SIGTERM / SIGINT handlers; read by [`should_exit`].
 static EXIT_PENDING: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_wake_signal(_: i32) {
@@ -48,17 +25,11 @@ extern "C" fn on_exit_signal(_: i32) {
     EXIT_PENDING.store(true, Ordering::SeqCst);
 }
 
-/// Install a no-op handler for SIGUSR1. Without this, the default
-/// action terminates the process -- which would turn the wake
-/// optimization into an accidental DoS. Must be called before
-/// `write_pidfile`. Used by run-to-idle mode where the wake is
-/// purely an optimization (the loop already polls); for the
-/// `--watch` mode use [`install_watch_handlers`] instead.
+/// Ignore SIGUSR1 (its default kills the process) before `write_pidfile`; `--watch` uses
+/// [`install_watch_handlers`] instead.
 #[allow(unsafe_code)]
 pub fn install_sigusr1_handler() -> Result<(), Error> {
-    // SAFETY: `signal(2)` with `SIG_IGN` is async-signal-safe and
-    // touches only process-global state. The libc call is the
-    // canonical way to mark a signal ignored on Linux.
+    // SAFETY: signal(2) with SIG_IGN touches only process-global state.
     let prev = unsafe { libc::signal(libc::SIGUSR1, libc::SIG_IGN) };
     if prev == libc::SIG_ERR {
         return Err(Error::Io(std::io::Error::last_os_error()));
@@ -66,20 +37,11 @@ pub fn install_sigusr1_handler() -> Result<(), Error> {
     Ok(())
 }
 
-/// Install real handlers for SIGUSR1 (wake) and SIGTERM / SIGINT
-/// (exit). Each handler does the bare minimum: store true into a
-/// static `AtomicBool`. The watch loop drains the wake flag at the
-/// top of every iteration and polls the exit flag during its
-/// sleep chunks.
-///
-/// This supersedes [`install_sigusr1_handler`] -- callers pick one.
-/// The handlers stay installed for the lifetime of the process.
+/// SIGUSR1 sets the wake flag, SIGTERM / SIGINT the exit flag; an alternative to
+/// [`install_sigusr1_handler`], installed for the process lifetime.
 #[allow(unsafe_code)]
 pub fn install_watch_handlers() -> Result<(), Error> {
-    // SAFETY: `signal(2)` writes process-global handler state; the
-    // handler fn is a plain extern "C" that only touches
-    // `AtomicBool` (lock-free, async-signal-safe on every platform
-    // libc claims to support).
+    // SAFETY: the handlers only store to a lock-free AtomicBool, which is async-signal-safe.
     unsafe {
         if libc::signal(libc::SIGUSR1, on_wake_signal as *const () as libc::sighandler_t)
             == libc::SIG_ERR
@@ -112,8 +74,7 @@ pub fn should_exit() -> bool {
     EXIT_PENDING.load(Ordering::SeqCst)
 }
 
-/// Test helper: clear the flags so a watch-loop unit test sees a
-/// pristine state. Production code never calls this.
+/// Test helper: clear both flags.
 #[doc(hidden)]
 pub fn reset_flags_for_test() {
     WAKE_PENDING.store(false, Ordering::SeqCst);
@@ -126,11 +87,7 @@ pub fn set_exit_for_test() {
     EXIT_PENDING.store(true, Ordering::SeqCst);
 }
 
-/// Test helper: serialize every test that touches the static
-/// signal flags or installs handlers. `cargo test` runs tests in
-/// parallel by default; without this mutex, a reset in one test
-/// races with a flag-set in another and the loop sleeps
-/// indefinitely.
+/// Serializes tests that touch the static flags: a parallel reset would leave a watch loop asleep.
 #[doc(hidden)]
 pub fn test_flag_lock() -> std::sync::MutexGuard<'static, ()> {
     static M: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -161,9 +118,8 @@ fn try_flock(file: &File, op: libc::c_int) -> std::io::Result<bool> {
     }
 }
 
-/// Write the current PID to `path` and hold an exclusive flock on it
-/// until [`release_pidfile`] or process exit. Fails without touching
-/// the file when another live process holds the lock.
+/// Write our PID to `path` under an exclusive flock held until [`release_pidfile`] or exit;
+/// fails untouched when another live designer holds it.
 pub fn write_pidfile(path: &Path) -> Result<(), Error> {
     let mut file = OpenOptions::new()
         .read(true)
@@ -192,20 +148,15 @@ pub fn release_pidfile(path: &Path) {
     }
 }
 
-/// Read a PID from `path`. Returns `None` if the file is missing,
-/// empty, or malformed (so a stale-or-half-written pidfile doesn't
-/// crash the caller), and for 0, 1 and negatives, which kill(2) reads
-/// as a process group, init, or every signalable process.
+/// `None` for a missing or malformed file and for pids <= 1, which kill(2) reads as a group,
+/// init or everyone.
 fn read_pidfile(path: &Path) -> Option<i32> {
     let bytes = std::fs::read(path).ok()?;
     let s = std::str::from_utf8(&bytes).ok()?;
     s.trim().parse::<i32>().ok().filter(|&p| p > 1)
 }
 
-/// Best-effort: send SIGUSR1 to the PID in `<data-dir>/designer.pid`,
-/// but only while a designer holds its flock. Returns `true` if the
-/// kill(2) call succeeded; `false` for every failure mode (missing or
-/// unlocked pidfile, bad PID, EPERM, etc.).
+/// SIGUSR1 the pid in `pid_path` only while a designer holds its flock; `false` on any failure.
 #[allow(unsafe_code)]
 pub fn wake_designer(pid_path: &Path) -> bool {
     let Ok(file) = File::open(pid_path) else {
@@ -217,8 +168,7 @@ pub fn wake_designer(pid_path: &Path) -> bool {
     let Some(pid) = read_pidfile(pid_path) else {
         return false;
     };
-    // SAFETY: kill(2) is async-signal-safe; signalling a missing
-    // pid returns ESRCH and we handle that as a clean false.
+    // SAFETY: kill(2) shares no memory; a gone pid is ESRCH, reported as false.
     let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) };
     rc == 0
 }

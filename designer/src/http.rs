@@ -4585,9 +4585,9 @@ mod tests {
     /// designer-api holds no `DispatcherCtx` -- its dispatcher token is
     /// re-resolved per call, so a handle captured at startup would 401
     /// after a rotation. Without the fetcher on the context every mcp tool
-    /// body reached over HTTP saw `topology: None` and quietly fell back to
-    /// the consume graph; `candidate_submit` and `rust_plan` both build
-    /// their registry stack from it.
+    /// body reached over HTTP saw `topology: None` and only the target
+    /// registry; `candidate_submit` and `rust_plan` both build their
+    /// registry stack from it.
     #[test]
     fn the_http_context_carries_the_topology_fetcher() {
         let mut st = state_with_dirs(Some("dev"));

@@ -63,11 +63,8 @@ pub struct Context<'a> {
     pub pid_path: Option<PathBuf>,
     pub data_dirs: Option<crate::layout::DataDirs>,
     pub dispatcher: Option<DispatcherCtx>,
-    /// designer-api's route to the same snapshot. It builds no
-    /// `DispatcherCtx` (the token is re-resolved per call, so a handle
-    /// captured at startup would 401 after a rotation), so without this
-    /// every tool reaching for the topology over HTTP silently got
-    /// `None` and fell back to the consume graph.
+    /// designer-api's route to the topology: it holds no `DispatcherCtx`, whose startup token would 401
+    /// after a rotation.
     pub topology_fetch: Option<TopologyFetch>,
     pub floor_fetch: Option<FloorFetch>,
     /// Root of the canonical recipe registry. Read-only over MCP:

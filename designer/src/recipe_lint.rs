@@ -1,76 +1,5 @@
-//! Semantic + cross-file lint for a recipe directory.
-//!
-//! This is the diagnostic layer that sits next to the lexical
-//! formatter in [`crate::recipe_fmt`]. Where `recipe_fmt` rewrites a
-//! `recipe.toml` into canonical form (auto-fixable, byte-canonical),
-//! the checks here report problems that *cannot* be auto-fixed and
-//! that the `autobuilder-core` loader does not catch -- either
-//! because they span the recipe and its sidecar blobs (the loader
-//! only ever sees `recipe.toml`) or because the loader treats the
-//! field as free-form.
-//!
-//! Two severities (errors block, warnings advise):
-//!   L1  patch-missing    ERROR  -- [[patch]].file has no blob in patches/
-//!   L2  patch-orphan     WARN   -- a patches/ blob no [[patch]] references
-//!   L3, L4                    -- retired with the [stage] table
-//!   L5  version-drift    WARN   -- [recipe].version not in any source url
-//!   L6  placeholder      WARN   -- a source still carries a "TODO" url/sha256
-//!   L7  key-armor        WARN   -- upstream-key.asc is not a PGP pubkey block
-//!   L8  key-orphan       WARN   -- upstream-key.asc but no remote source
-//!   L9  homepage-missing WARN   -- [recipe].homepage absent or empty
-//!                                   (silent when every source is in-tree)
-//!   L10 description-missing    WARN -- [recipe].description absent or empty
-//!   L11 description-provenance WARN -- description reads like provenance
-//!                                   or build notes, not end-user text
-//!   L12 license-invalid-spdx   ERROR -- [recipe].license_hint is present
-//!                                   but not a valid SPDX expression
-//!   L13 deps-bare-package      ERROR -- [deps].extra_requires /
-//!                                   extra_conflicts token is a bare
-//!                                   package name, not a name/subpkg
-//!                                   coordinate
-//!   L14 rust-name              WARN  -- a crates.io-sourced recipe not
-//!                                   named `rust-*` (crate library
-//!                                   packages must carry the prefix;
-//!                                   binary tools are exempt, and the
-//!                                   build enforces the exact rule)
-//!   L15 deps-restates-floor    WARN  -- a [build_deps] entry stages
-//!                                   nothing the build floor does not
-//!                                   already stage (needs the live floor,
-//!                                   so it runs from [`check_floor`], not
-//!                                   [`lint_recipe_dir`])
-//!
-//! L9 was born at info severity during the 2026-06 metadata seeding
-//! transition and graduated to a warning once the wave landed. It is
-//! silent for in-tree-only recipes (same shape as L5/L8): a
-//! Ur Project-own packaging construct has no upstream project to point
-//! at. Missing `summary` is deliberately not linted -- genuinely
-//! optional.
-//!
-//! L10/L11 enforce the content contract in docs/design/recipes.md:
-//! description is one line of end-user text answering "what does
-//! this package do" (pkg info/search render [meta] verbatim). The
-//! 2026-06 tree audit found ~58/99 descriptions carrying the
-//! verification trail (GPG fingerprints, sha mentions, TOFU dates),
-//! dep-rationale ("cmake dep", "Wave E"), or the "canonical X
-//! release of Y" tautology instead; L11's markers are exactly those
-//! observed misfile shapes. Heuristic, hence a warning not an error.
-//!
-//! L12 validates `license_hint` as a real SPDX expression via the
-//! `spdx` crate (the canonical validator), the authoring-time half of
-//! the "validate in publisher tooling, check at consumer" split: the
-//! `autobuilder-core` build cross-checks the same field, and the
-//! `pkg-format` manifest parser is the lenient consumer check. The
-//! loader already hard-rejects a missing or empty hint, so L12 only
-//! fires on a non-empty value the parser cannot read -- a typo
-//! (`mit`), a deprecated id (`GPL-3.0`, `LGPL-2.1+`), or a non-SPDX
-//! string. The SPDX `LicenseRef-<id>` escape hatch validates cleanly
-//! and is the right way to name a custom license. An error: a hint the
-//! parser cannot read blocks `designer lint` and promote.
-//!
-//! The loader's own hard rejections (empty name, bad sha256 shape,
-//! url+path ambiguity, reserved env keys, ...) are deliberately not
-//! duplicated here: they already fail the build, so re-checking adds
-//! no signal.
+//! Semantic and cross-file recipe checks the formatter and the autobuilder-core loader do not make.
+//! Rule table (L1-L15) and rationale: "Recipe lint" in docs/components/designer.md.
 
 use std::fmt;
 use std::fs;
@@ -121,11 +50,7 @@ impl fmt::Display for Diagnostic {
     }
 }
 
-/// Run every semantic + cross-file check against the recipe in `dir`
-/// (which must contain a `recipe.toml`). Returns the findings in a
-/// stable order; an empty vec means clean. A parse or read failure of
-/// `recipe.toml` is an `Err`, not a diagnostic -- the formatter layer
-/// surfaces malformed TOML.
+/// Findings in a stable order; an unreadable or unparsable `recipe.toml` is an `Err`, not a diagnostic.
 pub fn lint_recipe_dir(dir: &Path) -> Result<Vec<Diagnostic>, Error> {
     let recipe_path = dir.join("recipe.toml");
     let text = fs::read_to_string(&recipe_path).map_err(|e| Error::ConfigInvalid {
@@ -150,14 +75,7 @@ pub fn lint_recipe_dir(dir: &Path) -> Result<Vec<Diagnostic>, Error> {
     Ok(out)
 }
 
-/// L14 rust-name: a recipe that packages a published crate (a
-/// `crates.io` `.crate` source) but is not named with a `rust-` prefix.
-/// Compiled crate library packages must be namespaced `rust-<crate>` so
-/// they don't collide with non-Rust packages (rust-libc the crate vs a
-/// libc C library); the `autobuilder-core` build enforces the exact rule
-/// (a rustlib-only package must be `rust-*`). This is the advisory
-/// pre-build half: heuristic (a crates.io crate could be a binary tool,
-/// which is exempt), hence a warning. See docs/design/rust-packaging.md.
+/// L14: a warning, since a crates.io crate may be an exempt binary tool; the build enforces the exact rule.
 fn check_rust_name(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     let Some(name) = doc.get("recipe").and_then(|r| str_field(r, "name")) else {
         return;
@@ -223,9 +141,7 @@ fn check_patches(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) {
         }
     }
 
-    // Orphan blobs: any *.patch on disk no [[patch]] names. A patches/
-    // dir with non-patch files is left alone (it may hold a series
-    // note or similar); only `.patch` blobs are series members.
+    // Only `.patch` blobs are series members; other files in patches/ may be notes.
     if let Ok(entries) = fs::read_dir(&patches_dir) {
         let mut orphans: Vec<String> = Vec::new();
         for entry in entries.flatten() {
@@ -244,10 +160,7 @@ fn check_patches(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     }
 }
 
-/// L5: the recipe version should appear in a remote source url -- the
-/// classic half-done bump (version field changed, tarball url not, or
-/// vice versa). Only fires when there is at least one remote source
-/// and none of their urls contain the version string.
+/// L5: no remote source url contains the version -- the half-done bump.
 fn check_version_drift(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     let version = doc
         .get("recipe")
@@ -296,9 +209,7 @@ fn check_placeholders(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     }
 }
 
-/// L7 / L8: if an `upstream-key.asc` sidecar is present it must be a
-/// PGP public-key block, and there must be a remote source for it to
-/// verify (an all-in-tree recipe never fetches, so a pubkey is dead).
+/// L7 / L8: `upstream-key.asc` must be a PGP pubkey block and have a remote source to verify.
 fn check_upstream_key(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     let key_path = dir.join("upstream-key.asc");
     if !key_path.is_file() {
@@ -328,9 +239,7 @@ fn check_upstream_key(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) 
     }
 }
 
-/// L9: `[recipe].homepage` absent or empty. Silent when every source
-/// is in-tree -- an Ur Project-own packaging construct has no upstream
-/// project to point at (the L5/L8 in-tree-silence shape).
+/// L9: silent when every source is in-tree: an own packaging construct has no upstream to point at.
 fn check_homepage(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     if !has_remote_source(doc) {
         return;
@@ -347,10 +256,7 @@ fn check_homepage(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     }
 }
 
-/// L10 / L11: `[recipe].description` must be present and must be
-/// end-user text ("what does this package do"), not provenance or
-/// build notes. The markers are the misfile shapes the 2026-06 tree
-/// audit actually observed; see the module doc.
+/// L10 / L11: the markers are the misfile shapes the 2026-06 tree audit observed.
 fn check_description(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     let description = doc
         .get("recipe")
@@ -378,10 +284,7 @@ fn check_description(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     }
 }
 
-/// L12: `[recipe].license_hint` is present but not a valid SPDX
-/// expression. Only fires on a non-empty value (the loader already
-/// hard-rejects missing/empty); the `LicenseRef-<id>` escape hatch
-/// parses cleanly and is exempt by construction. See the module doc.
+/// L12: only a non-empty hint is checked; the loader already rejects a missing one.
 fn check_license(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     let hint = doc
         .get("recipe")
@@ -404,14 +307,8 @@ fn check_license(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     }
 }
 
-/// L15: a `needed` / `host_only` entry the build floor already covers. A
-/// bare name stages every build-relevant subpackage the floor chain carries
-/// for it, so it is redundant only when the floor stages all of those: a
-/// floor tool (bison, autoconf) always, a floor library (zlib, openssl)
-/// only once its `dev` is in the floor too. A `name/subpkg` entry is
-/// redundant when the floor stages that exact coordinate. The recipe's own
-/// name is skipped: a self-bootstrapping `host_only` is not a restatement.
-/// A wholesale floor, or a package the chain does not carry, yields nothing.
+/// L15: a bare name is redundant only when the floor stages every build-relevant subpackage of it;
+/// the recipe's own name (a self-bootstrapping `host_only`) is never a restatement.
 pub fn check_floor(toml_text: &str, floor: &crate::dispatcher::BuildFloor) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     if floor.wholesale {
@@ -454,16 +351,7 @@ pub fn check_floor(toml_text: &str, floor: &crate::dispatcher::BuildFloor) -> Ve
     out
 }
 
-/// L13: `[deps].extra_requires` / `extra_conflicts` tokens lower to
-/// `package`-namespace capabilities, and docs/design/format.md requires a
-/// package capability to be a `name/subpkg` coordinate -- never a bare
-/// package name. A bare token (e.g. `expect` instead of `expect/bin`)
-/// emits `package:expect`, which nothing provides, so the edge is
-/// silently unsatisfiable at resolve time (build-dep closure, install).
-/// Error: it cannot be auto-fixed (the right subpkg is the author's call,
-/// though the primary runnable is conventionally `bin`). The message also
-/// points at `[deps.subpackage_requires]` for the common case of scoping
-/// the edge to one subpackage rather than seeding every subpackage.
+/// L13: a bare token lowers to a `package:` capability nothing provides, silently unsatisfiable.
 fn check_deps_coordinates(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     let Some(deps) = doc.get("deps") else { return };
     for field in ["extra_requires", "extra_conflicts"] {
@@ -541,11 +429,7 @@ fn has_word(lower: &str, word: &str) -> bool {
     false
 }
 
-/// A maximal alphanumeric run of >= 8 chars that is entirely hex and
-/// mixes digits with a-f letters -- the abbreviated-fingerprint /
-/// key-id / inline-hash shape ("325B54E4..426A38E9",
-/// "022166C0FF3C84E3"). Pure words ("deadline") and pure numbers
-/// ("20260605") don't qualify.
+/// A >= 8 char hex run mixing digits and letters (a key id or hash); "deadline" and "20260605" do not count.
 fn has_hex_fingerprint(text: &str) -> bool {
     for token in text.split(|c: char| !c.is_ascii_alphanumeric()) {
         if token.len() >= 8

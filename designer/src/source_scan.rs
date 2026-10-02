@@ -1,45 +1,5 @@
-//! Enumerate the files inside a verified source artifact for the
-//! pre-build license and malware scans -- WITHOUT extracting anything
-//! to disk.
-//!
-//! The trust model (docs/components/designer.md "license scan
-//! gate") requires the daemon to scan exactly the bytes it fetched
-//! and verified itself. Reading tar entries in memory keeps the
-//! chain of custody trivial and sidesteps every extraction hazard
-//! (path traversal, hardlink rebase, permission bits): nothing the
-//! archive says ever touches the filesystem. The lone exception is
-//! xz, whose decoder is whole-stream; it decompresses to a private
-//! temp file under the caller's work dir, which is then read as a
-//! plain tar and deleted.
-//!
-//! Zip containers are enumerated too. A zip is not a tar in a
-//! wrapper -- it carries its own directory at the end of the file --
-//! so it gets its own walk, but the sinks see the same
-//! `(label, meta, bytes)` vocabulary either way. Source archives
-//! arrive as zips often enough to matter: an `.xpi` add-on, a
-//! GitHub source download.
-//!
-//! Per-file bytes are capped at [`MAX_SCAN_FILE_BYTES`] (the
-//! license-mcp per-submission limit); license text lives at the
-//! head of a file, so the cap loses nothing the license ladder could
-//! use. The malware walk reads build files up to
-//! [`MALWARE_BUILD_FILE_BYTES`] instead (see [`malware_read_cap`]):
-//! its build-hook rules read line by line, and a generated `configure`
-//! runs past 1 MiB with the interesting part at the end.
-//!
-//! Two walks, one implementation. [`for_each_archive_entry`] reports
-//! every entry with the header the archive actually carried;
-//! [`for_each_archive_file`] is the license path's older view, regular
-//! files only. The license scan wants text and nothing else, while the
-//! malware scan's `archive.anomaly` rule exists precisely to notice the
-//! entries that carry no text: a setuid bit, a symlink pointing out of
-//! the tree, a device node. Those are choices someone made, and they
-//! are invisible in a `(path, bytes)` sink.
-//!
-//! Header facts are reported as `autobuilder_malware::EntryMeta` rather
-//! than a local mirror of it. Designer already links that crate for the
-//! gate itself, and a parallel enum plus a conversion function is the
-//! "almost the same" duplication the workspace notes warn about.
+//! Enumerate a verified source artifact's entries in memory for the license and malware scans.
+//! Nothing the archive says touches the filesystem; see "Source enumeration" in docs/components/designer.md.
 
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
@@ -227,13 +187,7 @@ fn detect_container(path: &Path) -> Result<Container, Error> {
     }
 }
 
-/// Walk every regular-file entry in the (possibly compressed) tar or
-/// zip archive at `path`, handing `(label, bytes)` to `sink`. Labels
-/// are the entry paths with any leading `./` trimmed. Returns the
-/// number of files visited.
-///
-/// `work_dir` is only touched for xz archives (whole-stream
-/// decode to a temp file, deleted before returning).
+/// Regular files only, as `(label, bytes)`; returns the number visited.
 pub fn for_each_archive_file(
     path: &Path,
     work_dir: &Path,
@@ -250,20 +204,8 @@ pub fn for_each_archive_file(
     Ok(files)
 }
 
-/// Walk every entry in the (possibly compressed) tar or zip archive at
-/// `path`, handing `(label, meta, bytes)` to `sink`. Labels are the entry paths
-/// with any leading `./` trimmed. Non-regular entries are reported with
-/// empty `bytes` -- they have no content, only headers, and the headers
-/// are the point. Returns the number of entries visited.
-///
-/// Header-only tar records (pax extended headers, GNU long-name
-/// records) are skipped: they describe the next entry rather than
-/// being one, and reporting them would put the tar format's own
-/// scaffolding in front of a detector as though the archive's author
-/// had chosen it.
-///
-/// `work_dir` is only touched for xz archives (whole-stream decode to a
-/// temp file, deleted before returning).
+/// Every entry as `(label, meta, bytes)`, non-regular ones with empty bytes; `work_dir` is used only
+/// for xz. Pax and GNU long-name records describe the next entry, so they are not reported.
 pub fn for_each_archive_entry(
     path: &Path,
     work_dir: &Path,
@@ -337,9 +279,7 @@ fn walk_archive(
     }
 }
 
-/// Map a tar entry type onto the detector-facing vocabulary. Sparse and
-/// contiguous files are regular files with a storage trick; the tar
-/// reader hands back their logical contents either way.
+/// Sparse and contiguous files are regular: the tar reader hands back their logical contents.
 fn entry_kind(t: tar::EntryType) -> Option<EntryKind> {
     use tar::EntryType as T;
     match t {
@@ -413,16 +353,8 @@ fn walk_tar(
     Ok(count)
 }
 
-/// Zip's counterpart to [`walk_tar`]. The central directory lives at
-/// the end of the file, so this reads from `path` rather than a
-/// stream; nothing is extracted either way.
-///
-/// A zip has no entry-type field. The unix mode's file-type bits are
-/// the only record of what an entry was, and a zip written where
-/// those do not exist reports mode 0 -- which is the honest answer,
-/// not a defaulted one. A symlink's target is its content, so it is
-/// read into `link_target` and the sink gets no bytes: the same shape
-/// walk_tar reports.
+/// Zip has no entry-type field: the unix mode's file-type bits are the only record, so a zip without
+/// them reports mode 0. A symlink's content is its target and goes to `link_target`, as in walk_tar.
 fn walk_zip(
     path: &Path,
     cap: ReadCap<'_>,
@@ -488,10 +420,7 @@ fn walk_zip(
     Ok(count)
 }
 
-/// Walk every regular file under `dir` (recursively), handing
-/// `(label, bytes)` to `sink` with labels relative to `dir`.
-/// Symlinks are skipped. Used for `path =` sources (in-tree
-/// recipes with local payloads).
+/// Regular files under `dir` as `(label, bytes)`, labels relative to `dir`; symlinks are skipped.
 pub fn for_each_dir_file(
     dir: &Path,
     sink: &mut dyn FnMut(String, Vec<u8>) -> Result<(), Error>,
@@ -507,14 +436,8 @@ pub fn for_each_dir_file(
     Ok(files)
 }
 
-/// Walk everything under `dir` recursively, handing
-/// `(label, meta, bytes)` to `sink` with labels relative to `dir`.
-///
-/// Symlinks are reported with their target rather than skipped, and
-/// regular files carry their real mode. A recipe's in-tree payload is
-/// checked into the recipe repo by a human, so a setuid bit or a link
-/// pointing at `/etc` there is at least as interesting as the same
-/// thing inside an upstream tarball.
+/// Everything under `dir`, symlinks with their target and files with their real mode: an in-tree
+/// setuid bit or escaping link is as interesting as one in an upstream tarball.
 pub fn for_each_dir_entry(
     dir: &Path,
     sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
@@ -550,9 +473,7 @@ pub fn for_each_dir_entry_capped(
             if ft.is_dir() {
                 walk(root, &path, cap, sink, count)?;
             } else if ft.is_symlink() {
-                // Never followed -- read the link itself. Following it
-                // would scan whatever it points at, which is the exact
-                // confusion the anomaly rule is looking for.
+                // Never followed: the link itself is what the anomaly rule judges.
                 let target = std::fs::read_link(&path)
                     .ok()
                     .map(|t| t.to_string_lossy().into_owned());
@@ -830,7 +751,8 @@ mod tests {
             std::fs::write(dir.join(name), bytes).unwrap();
         }
 
-        let lens = |walk: &dyn Fn(&mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>)| {
+        type Sink<'a> = dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error> + 'a;
+        let lens = |walk: &dyn Fn(&mut Sink<'_>)| {
             let mut out = Vec::new();
             walk(&mut |label, _, bytes| {
                 out.push((label, bytes.len()));

@@ -1,39 +1,5 @@
-//! Operator-driven promotion of a winning proposal into the
-//! canonical recipe tree.
-//!
-//! The TUI `a` (approve) keybinding for a proposal calls this
-//! helper. Steps, in order:
-//!
-//! 1. Refuse the candidate up front if it trips an error-severity
-//!    `recipe_lint` diagnostic (missing patch blob, unknown/mis-ordered
-//!    stage pin, ...). The check runs on the candidate -- with its own
-//!    patches/ + upstream-key.asc sidecars -- so a broken recipe never
-//!    lands. Warnings advise; they do not block. Then copy the winning
-//!    attempt's candidate directory into
-//!    `<canonical_root>/recipes/<target.name>/` -- replacing the
-//!    destination wholesale if it already exists, so stale files
-//!    from a prior promotion don't linger. Then canonicalize the
-//!    promoted `recipe.toml` into F1-F6 form (`recipe_fmt`), so the
-//!    canonical tree stays linted-by-construction no matter how the
-//!    candidate was authored.
-//! 2. Append a `[[recipe]] path = "recipes/<target.name>"` entry
-//!    to `<canonical_root>/registry.toml` if the recipe isn't
-//!    already listed.
-//! 3. Mark the proposal `approved` and advance its target to
-//!    `accepted` in one journal transaction
-//!    (`accept_proposal_advancing_target`), so a crash between the
-//!    two writes can never strand an `approved` proposal over a
-//!    still-`proposed` target -- a pair no heal sweep repairs.
-//! 4. Flush the cascade set to canonical if it is now complete.
-//!
-//! Filesystem failures abort before any journal write; journal
-//! failures after the copy leave the canonical tree containing
-//! the new content but the proposal still pending -- a retry
-//! re-runs both steps idempotently.
-//!
-//! No `git` calls. The canonical tree may or may not be a
-//! git working tree; that's the operator's choice. See
-//! `docs/components/designer.md` "Operator-driven promotion".
+//! Operator-driven promotion of an approved proposal into a canonical registry: gates, write, commit, flush.
+//! See "Promotion ceremony" and "Promotion commits" in docs/components/designer.md.
 
 use std::fs;
 use std::io;
@@ -48,15 +14,7 @@ use crate::layout::DataDirs;
 use crate::Target;
 use crate::model::{ProposalState, TargetState};
 
-/// Resolve which canonical root + registry name a proposal promotes
-/// into, by walking proposal -> target -> closure and looking the
-/// closure's `registry` column up in `set` (a `None` closure registry
-/// resolves to the set's default). Returns a `ConfigInvalid` error
-/// when the closure names a registry the topology does not list, or
-/// when nothing is configured at all -- the same "refuse, don't
-/// guess" contract the single-root path had. The promote/landing
-/// callers use the root to write into and the name for the landing
-/// dispatch.
+/// Refuses (ConfigInvalid) when the closure names a registry the topology does not list: refuse, don't guess.
 pub fn resolve_registry_for_proposal(
     journal: &Journal,
     set: &RegistrySet,
@@ -74,10 +32,7 @@ pub fn resolve_registry_for_proposal(
     resolve_registry_for_closure(set, &closure)
 }
 
-/// The registry root + name a closure's promotions land in. Split out
-/// of `resolve_registry_for_proposal` so a closure-scoped flush can
-/// resolve the same destination without routing through one of its
-/// proposals.
+/// Split out so a closure-scoped flush resolves the destination without going through a proposal.
 pub fn resolve_registry_for_closure(
     set: &RegistrySet,
     closure: &crate::rows::Closure,
@@ -102,94 +57,36 @@ pub fn resolve_registry_for_closure(
     Ok((root, name.to_string()))
 }
 
-/// Filesystem context the soname-abi promotion gate needs: the closure
-/// store (where the candidate's built pkg-meta carries its interface floors)
-/// and the ordered stage-repo overlay stack the target's registry resolves
-/// against -- the registry's own stage repo first, then the ones it consumes
-/// underneath (e.g. `[Common, Base]` for a `common` target). A missing
-/// `data_dirs` or an empty `stage_roots` -> the gate is skipped, matching how
-/// the ABI cascade seeding no-ops when the stage repo is unconfigured.
+/// Filesystem context for the store-reading gates; no `data_dirs` or empty `stage_roots` skips them,
+/// as the ABI cascade seeding no-ops on an unconfigured stage repo.
 #[derive(Clone, Copy)]
 pub struct AbiGate<'a> {
     pub data_dirs: Option<&'a DataDirs>,
     pub stage_roots: &'a [PathBuf],
-    /// Stage repos layered over the target's own -- every repo whose floor
-    /// chain reaches it. `stage_roots` looks down for providers; a dropped
-    /// soname strands consumers, and those also live up here. Empty -> the
-    /// drop gate sees only `stage_roots`.
+    /// Repos whose floor chain reaches the target's: a dropped soname strands consumers up here.
     pub upper_roots: &'a [PathBuf],
-    /// Whether `stage_roots` omits the target's floor chain because the
-    /// dispatcher topology could not be read -- a failed `GET /api/v1/layout`,
-    /// or a surface that holds no snapshot at all. The stack then degrades to
-    /// the target's own stage root, which cannot see the floor's providers, so
-    /// an unmet require is far more likely the missing floor than a bad recipe.
-    /// The refusal says that instead of blaming the candidate. False when the
-    /// topology answered: a single root is then a genuinely floorless target
-    /// and the stack is complete.
+    /// The floor chain is missing because the topology could not be read, so an unmet require is
+    /// reported as that, not blamed on the candidate.
     pub topology_unavailable: bool,
-    /// Malware journal directory for the fourth ingest criterion's
-    /// promotion gate. `None` -> that gate is skipped, matching how the
-    /// abi gate no-ops without `data_dirs`. Passed explicitly rather
-    /// than resolved from the environment inside the gate so promotion
-    /// stays hermetic under test: a journal appearing at the real data
-    /// root must never change what the test suite does.
+    /// Passed in, never resolved from the environment, so a real journal cannot change what tests do.
     pub malware_journal_dir: Option<&'a Path>,
-    /// Whether the malware criterion applies to this candidate's
-    /// registry, per the primary realizer's `watch_malware` flag.
-    /// Defaults true via [`Default`]: absence must not disable a
-    /// security gate.
+    /// Defaults true: absence must not disable a security gate.
     pub malware_enabled: bool,
-    /// CVE journal for the version-change gate, already `None` when the
-    /// registry's primary repo has `watch_cve` off. `None` -> skipped.
-    /// See [`crate::cve_gate`].
+    /// Already `None` when the registry's primary repo has `watch_cve` off. See [`crate::cve_gate`].
     pub cve_journal: Option<&'a Path>,
-    /// Whether to refuse a candidate whose build names a `-dirty` builder.
-    /// Defaults true via [`Default`], on the same reasoning as
-    /// `malware_enabled`: absence must not disable the gate. See
-    /// [`refuse_on_dirty_builder`].
+    /// Defaults true, like `malware_enabled`. See [`refuse_on_dirty_builder`].
     pub refuse_dirty_builder: bool,
-    /// A prebuilt [`crate::abi_index::overlay_rustlib_index`] for
-    /// `stage_roots`, for callers checking many candidates against the
-    /// same overlay. The rustlib stranding gate otherwise walks every
-    /// package directory in every stage root per candidate, which is
-    /// the whole cost of a closure-wide gate preview. `None` -> the gate
-    /// does its own scan, which is right for a single accept.
-    ///
-    /// Must have been built from these same `stage_roots`: it is a
-    /// cache of that walk, not an override of it.
+    /// Prebuilt rustlib walk of these same `stage_roots`, amortized across a closure-wide preview;
+    /// a cache, never an override. `None` -> the gate walks itself.
     pub rustlib_overlay: Option<&'a crate::abi_index::RustlibScan>,
-    /// A prebuilt [`crate::abi_index::overlay_soname_index`] for
-    /// `stage_roots`, on the same terms as `rustlib_overlay`: the soname-abi
-    /// gate otherwise re-walks every stage root per candidate, and that walk
-    /// does not depend on the candidate. `None` -> the gate walks for itself.
+    /// Prebuilt soname walk of `stage_roots`, on the same terms as `rustlib_overlay`.
     pub soname_overlay: Option<&'a crate::abi_index::SonameOverlay>,
-    /// A prebuilt [`crate::abi_index::ResolutionIndex`] for `stage_roots`, on
-    /// the same terms as the two overlays above. `None` -> the resolution
-    /// gate builds its own.
+    /// Prebuilt resolution index of `stage_roots`, on the same terms as `rustlib_overlay`.
     pub resolution_index: Option<&'a crate::abi_index::ResolutionIndex>,
-    /// A prebuilt [`crate::abi_index::ResolutionIndex`] over the *closure
-    /// store* copies of this closure's `Accepted` members -- the providers a
-    /// candidate may lean on because a staged flush lands them together.
-    ///
-    /// Candidate-independent, exactly like the three overlays above, and for
-    /// the same reason: the accepted set belongs to the closure, not to the
-    /// candidate being checked. Building it per candidate is what made the
-    /// closure-wide preview quadratic -- 42 accepted members re-read from the
-    /// store for each of the two dozen candidates that reach this gate, ~600k
-    /// file opens per sweep.
-    ///
-    /// `None` -> the gate reads the store itself, which is right for a single
-    /// accept. Must have been built from this candidate's own closure store,
-    /// and must not include the candidate: see
-    /// [`crate::decision::GatePreviewCache::accepted_siblings`].
+    /// Prebuilt index of this closure's Accepted members (never the candidate): building it per
+    /// candidate made the closure-wide preview quadratic.
     pub accepted_siblings: Option<&'a crate::abi_index::ResolutionIndex>,
-    /// The soname interfaces those same accepted members provide, on exactly
-    /// the terms of `accepted_siblings` -- candidate-independent, prebuilt by
-    /// a caller sweeping a closure, `None` for a single accept.
-    ///
-    /// The soname gate runs first, so this is the pass a sweep pays most
-    /// often: a candidate with no floors returns before the resolution gate
-    /// is reached, but it has already read every accepted member to find out.
+    /// Soname provides of the same accepted members, on the terms of `accepted_siblings`.
     pub accepted_sibling_sonames: Option<&'a std::collections::BTreeMap<String, Option<String>>>,
 }
 
@@ -213,13 +110,7 @@ impl Default for AbiGate<'_> {
     }
 }
 
-/// Everything the commit half of a promotion needs that the journal
-/// cannot supply: the mode this registry runs in, and the two
-/// identities a commit carries.
-///
-/// Designer-side rather than in `registry-git`, because the approver
-/// comes from a verified token and the mode from designer's config,
-/// and that crate is deliberately ignorant of both.
+/// Commit mode and identities; designer-side because registry-git is deliberately ignorant of tokens and config.
 #[derive(Clone, Copy)]
 pub struct GitCommit<'a> {
     pub mode: GitMode,
@@ -235,12 +126,7 @@ pub struct GitCommit<'a> {
     pub committer: &'a registry_git::Identity,
 }
 
-/// The two things every promotion entry point carries besides its
-/// proposal: the gate inputs, and whether this registry commits.
-///
-/// `From<AbiGate>` is what keeps the no-git call sites unchanged --
-/// they pass a gate and get `git: None`, which is the behaviour they
-/// had before commits existed.
+/// `From<AbiGate>` keeps no-git call sites at `git: None`.
 pub struct PromoteCtx<'a> {
     pub gate: AbiGate<'a>,
     pub git: Option<&'a GitCommit<'a>>,
@@ -262,13 +148,7 @@ impl<'a> From<(AbiGate<'a>, &'a GitCommit<'a>)> for PromoteCtx<'a> {
 /// compose its flash line so the operator sees each side effect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromoteOutcome {
-    /// Name of the promoted target. The caller uses this to fire
-    /// the post-promotion *landing dispatch* (a registry build
-    /// against the canonical registry that publishes the signed
-    /// binary into the stage repo). promote_proposal only
-    /// surfaces the name; the network submit happens at the call
-    /// site (see review.rs) so a transient dispatcher hiccup
-    /// can't undo the promotion.
+    /// The caller fires the landing dispatch, so a dispatcher hiccup cannot undo the promotion.
     pub promoted_name: String,
     pub dest_dir: PathBuf,
     pub files_copied: usize,
@@ -278,43 +158,18 @@ pub struct PromoteOutcome {
     pub proposal_approved: bool,
     /// Always true on success.
     pub target_promoted: bool,
-    /// True when acceptance only *staged* the target (its ABI cascade
-    /// set isn't complete): the proposal is approved and the target is
-    /// `Accepted`, but nothing was written to canonical. `target_promoted`
-    /// is false; the caller skips the landing dispatch. See
-    /// docs/design/abi-rebuild.md.
+    /// Acceptance only staged the target; nothing reached canonical and no landing dispatch is due.
     pub staged: bool,
-    /// Why nothing was written, when `staged`. The operator needs to tell a
-    /// stage-mode hold from an ABI-cascade hold from a plan hold: only the
-    /// first is waiting on them alone.
+    /// Only a stage-mode hold waits on the operator alone, so the reason is surfaced.
     pub staged_reason: Option<String>,
-    /// Other cascade members flushed to canonical in the same atomic
-    /// step as `promoted_name` -- the dependency's consumers, when
-    /// accepting the dependency completes the set. Convergence rebuilds
-    /// these into the stage repo in build-dep order, so the caller need
-    /// not landing-dispatch each. Empty for a standalone promotion.
+    /// Cascade members flushed with `promoted_name`; convergence rebuilds them, so no landing dispatch each.
     pub also_flushed: Vec<String>,
-    /// The commit this promotion landed as, when the registry commits.
-    /// `None` for a staged accept (nothing was written) and for a
-    /// registry that does not commit.
+    /// `None` when staged or when the registry does not commit.
     pub commit: Option<registry_git::Sha>,
 }
 
-/// Accept a proposal into the canonical tree.
-///
-/// `canonical_root` is the registry directory -- e.g.
-/// `data/recipes/dev` -- containing `registry.toml` and a
-/// `recipes/` subtree. Relative paths are resolved against the
-/// caller's cwd, matching the rest of designer's config.
-///
-/// Two-phase by way of the ABI cascade: acceptance reviews + approves
-/// this one recipe, then *flushes* to canonical only when its cascade
-/// set is complete. A standalone recipe (the common case) has a set of
-/// itself, so it flushes immediately -- behaviour identical to the old
-/// single-phase promote. A soname-bumping dependency is refused until
-/// every one of its in-closure dependents is already `Accepted`; once
-/// it is accepted last, the whole set flushes atomically. See
-/// docs/design/abi-rebuild.md "Promotion model".
+/// Accept, then flush to canonical once the ABI cascade set is complete (a standalone recipe is its
+/// own set). See docs/design/abi-rebuild.md "Promotion model".
 pub fn promote_proposal<'a>(
     journal: &Journal,
     canonical_root: &Path,
@@ -326,12 +181,7 @@ pub fn promote_proposal<'a>(
     accept_or_flush(journal, canonical_root, proposal_id, decided_by, note, None, ctx)
 }
 
-/// Acceptance with an optional ABI-cascade override. `abi_override`
-/// (the operator's `--abi-override <reason>`) bypasses the
-/// "dependents must be accepted first" gate, deliberately promoting a
-/// soname-bumping dependency while some consumer stays on the old ABI
-/// (e.g. a consumer being removed, or one an operator vouches is
-/// compatible). The reason is recorded on the decision note.
+/// `abi_override` bypasses the dependents-first cascade gate; its reason is recorded on the note.
 pub fn accept_or_flush<'a>(
     journal: &Journal,
     canonical_root: &Path,
@@ -359,11 +209,7 @@ pub fn accept_or_flush<'a>(
         decision_note.as_deref(),
     )?;
 
-    // Phase two: flush the cascade set if it is now complete -- unless
-    // the closure is in stage mode, in which case the operator flushes
-    // the accumulated batch explicitly. Every gate above already ran,
-    // so staging is a fully reviewed decision; only the canonical write
-    // is deferred. See docs/design/staged-promotion.md.
+    // Stage mode defers only the canonical write; every gate above already ran. See docs/design/staged-promotion.md.
     if closure_stage_mode(journal, &target.closure_id)? {
         return Ok(PromoteOutcome {
             promoted_name: target.name.clone(),
@@ -386,9 +232,7 @@ pub fn accept_or_flush<'a>(
     }
     let flush = match try_flush(journal, canonical_root, &target, ctx.git) {
         Ok(f) => f,
-        // The flush rolled canonical back, so the approval must not stand
-        // alone: a target left accepted in a closure that is not staging
-        // offers no way forward but a hand-crafted flush.
+        // The flush rolled back, so the approval must not stand alone outside stage mode.
         Err(e) => {
             let outcome = match journal.undo_acceptance(proposal_id) {
                 Ok(true) => "nothing was promoted and the approval was not recorded; \
@@ -431,16 +275,8 @@ pub fn accept_or_flush<'a>(
     }
 }
 
-/// Every read-only refusal `accept_or_flush` applies before its first
-/// write, in the same order, returning the resolved target.
-///
-/// Split out so the review surface can ask "would accepting this be
-/// refused, and why?" without accepting. Sharing the chain rather than
-/// re-deriving it is the point: a preview that drifts from the gate is
-/// worse than no preview, because it greys the wrong buttons and green-
-/// lights the ones that will fail. Every gate here must stay free of
-/// side effects for the same reason -- this runs on page load, once per
-/// pending proposal.
+/// The read-only refusals of `accept_or_flush`, shared so the review preview cannot drift from the
+/// gate; every gate must stay side-effect free, since this runs on page load.
 pub fn check_promotion_gates(
     journal: &Journal,
     canonical_root: &Path,
@@ -486,36 +322,15 @@ pub fn check_promotion_gates(
             ),
         });
     }
-    // Content-drift gate: an in-place edit after the build (the web editor
-    // writes onto the candidate dir) would otherwise promote bytes that were
-    // never built, reproduced, or reviewed. See migration 0018.
+    // An in-place edit after the build would promote bytes never built or reviewed. See migration 0018.
     refuse_on_content_drift(journal, &attempt, &candidate_dir)?;
-    // Build-side guard: a recipe with no build_deps would
-    // build against the host and fabricate FHS directories the
-    // registry's baseline recipe owns, then collide at compose. The
-    // registry-load assertion (autobuilder-deps `required_in_closure`)
-    // catches this, but only once the recipe is already in the tree;
-    // refuse it at promotion so the stub never lands. See
-    // docs/design/rebuilds.md "Convergence".
+    // A recipe with no build_deps builds against the host and fabricates FHS dirs the baseline owns.
     check_required_closure_guard(&candidate_dir, canonical_root)?;
-    // Lint gate: refuse a candidate that trips an error-severity
-    // recipe_lint check (missing patch blob, unknown/mis-ordered stage
-    // pin, ...). Runs on the candidate -- which carries its own
-    // patches/ + upstream-key.asc sidecars -- so a bad recipe never
-    // lands in the canonical tree. Warnings advise, they don't block.
+    // Runs on the candidate with its own sidecars; warnings do not block.
     refuse_on_lint_errors(&candidate_dir)?;
-    // License scan gate: the journal must hold a license_scans row
-    // matching the candidate's (name, source sha-set). No row means
-    // the sources were never scanned through license-mcp, or were
-    // scanned at a different version -- a version bump goes stale
-    // automatically. See docs/components/designer.md.
+    // No row for (name, source sha-set) means never scanned or scanned at another version.
     refuse_without_license_scan(journal, &target.name, &candidate_dir)?;
-    // Malware scan gate: the fourth ingest criterion. Refuses a
-    // candidate whose scan is unresolved -- and refuses one that was
-    // never scanned, because a criterion that passes when it did not
-    // run is not a criterion. Inert until `<data-root>/malware` exists,
-    // so adopting it is a deployment step rather than a flag day.
-    // See docs/design/malware.md.
+    // A criterion that passes when it did not run is not a criterion. See docs/design/malware.md.
     refuse_without_malware_scan(
         gate.malware_journal_dir.filter(|_| gate.malware_enabled),
         &target.name,
@@ -524,47 +339,20 @@ pub fn check_promotion_gates(
     // CVE gate: a version change must land on a clean or reviewed CVE
     // group. A same-version rebuild passes; see crate::cve_gate.
     refuse_on_cve_version_change(gate.cve_journal, canonical_root, &target.name, &candidate_dir)?;
-    // Soname-abi floor gate: the candidate's built pkg-meta may carry
-    // `>=<interface>` floors on stable-major soname requires (a consumer
-    // linked a newer libtool interface). Refuse if `dev` does not yet
-    // provide an interface meeting the floor -- the operator must promote
-    // the provider first. Hard refuse, no override: unlike the soname-DROP
-    // cascade (a different soname key, handled below), a same-major
-    // interface gap is invisible to the capability graph until dev catches
-    // up. See docs/design/abi-rebuild.md.
+    // A same-major interface gap is invisible to the capability graph, so no override. See docs/design/abi-rebuild.md.
     let candidate = candidate_store(journal, &target, &gate)?;
     refuse_on_unreadable_manifests(&target.name, candidate.as_ref())?;
-    // Builder-identity gate: refuse a build produced by a tool tree nobody
-    // can reconstruct, so reproducibility-as-recovery stays available for
-    // what lands. See docs/design/buildroot-attestation.md.
+    // A build from a tree nobody can reconstruct defeats reproducibility-as-recovery.
     refuse_on_dirty_builder(gate.refuse_dirty_builder, &target.name, candidate.as_ref())?;
     refuse_on_unsatisfied_soname_abi(journal, &target, gate, candidate.as_ref())?;
-    // Resolution gate: every capability the candidate requires must have a
-    // provider once it lands. The soname gate above asks whether an existing
-    // provider is NEW ENOUGH; this asks the blunter question of whether one
-    // exists at all, across every namespace the resolver walks outside a
-    // build closure. Without it a package can build, pass repro and promote
-    // while demanding a capability nothing in the distro mints -- which is
-    // exactly how git and texinfo landed requiring their own private perl
-    // modules. See docs/design/autobuilder.md (autodep generators).
+    // Every require must have some provider once landed (git and texinfo once required private perl modules).
     refuse_on_unsatisfiable_requires(journal, &target, gate, candidate.as_ref())?;
-    // Rustlib stranding gate: the mirror image of the above -- not "does what
-    // this needs exist" but "what does promoting this break". A crate library
-    // republished at a new metadata hash leaves every consumer compiled
-    // against the old hash with no provider at all, and those consumers need
-    // not be in this closure for that to happen.
+    // Upward: a crate republished at a new hash strands every consumer of the old one, in this closure or not.
     refuse_on_stranded_rustlib_consumers(journal, &target, gate, abi_override, candidate.as_ref())?;
-    // Soname stranding gate: the same upward question for a dropped soname.
-    // The runner's cascade seeds same-registry consumers into the closure;
-    // this catches whatever it could not seed -- a consumer in a repo layered
-    // over this one, or a cascade that never ran.
+    // Upward for a dropped soname: catches consumers the runner's cascade could not seed.
     refuse_on_stranded_soname_consumers(journal, &target, gate, abi_override, candidate.as_ref())?;
 
-    // ABI-cascade gate: a soname-bumping dependency cannot be accepted
-    // while any of its in-closure dependents is still unaccepted. Each
-    // dependent's rebuild must clear its own human review first; the
-    // dependency lands last and flushes the set. The override bypasses
-    // this deliberately (recorded on the note).
+    // A soname-bumping dependency lands last, after every in-closure dependent passed its own review.
     let consumers = cascade_consumers(journal, &target.closure_id, &target.name)?;
     if abi_override.is_none() {
         let pending: Vec<String> = consumers
@@ -592,10 +380,7 @@ pub fn check_promotion_gates(
     Ok(target)
 }
 
-/// Whether the target's closure defers canonical writes to an explicit
-/// operator flush. A missing closure row is treated as "not staging" --
-/// the caller is mid-promote and every earlier gate already resolved
-/// the target, so refusing here would strand an approved proposal.
+/// A missing closure row is "not staging": refusing mid-promote would strand an approved proposal.
 fn closure_stage_mode(journal: &Journal, closure_id: &ClosureId) -> Result<bool, Error> {
     Ok(journal.get_closure(closure_id)?.is_some_and(|c| c.stage_mode))
 }
@@ -622,20 +407,8 @@ pub struct FlushOutcome {
     pub commit: Option<registry_git::Sha>,
 }
 
-/// Flush every `Accepted` target in a stage-mode closure to canonical
-/// as one all-or-nothing operation.
-///
-/// The other gates are not re-run: each member cleared them at accept
-/// time. The content-drift gate is, because a candidate can be edited
-/// while it waits: a drifted member is held, and so is anything that
-/// depends on it.
-///
-/// Atomicity spans a filesystem and a database, so it is built rather
-/// than borrowed: snapshot `registry.toml` and move aside every
-/// destination directory that already exists, write all members, then
-/// advance them all in a single journal transaction. Any failure in
-/// either half restores the tree and leaves the journal untouched. See
-/// docs/design/staged-promotion.md.
+/// All-or-nothing flush of a stage-mode closure; only the content-drift gate re-runs, since a
+/// waiting candidate can be edited. See docs/design/staged-promotion.md.
 pub fn flush_closure(
     journal: &Journal,
     canonical_root: &Path,
@@ -703,13 +476,8 @@ struct OpenCommit<'a> {
     git: &'a GitCommit<'a>,
 }
 
-/// Decide whether this promotion commits, and if so get the repository
-/// into a state where it can.
-///
-/// Returns `None` when the registry does not commit -- mode `off`, or
-/// `auto` with no repository under the root. `required` with no
-/// repository is an error, because a registry whose history must have
-/// no gaps cannot silently skip one.
+/// `None` when the registry does not commit; `required` with no repository is an error, since its
+/// history may have no gaps.
 fn open_commit<'a>(
     journal: &Journal,
     canonical_root: &Path,
@@ -744,9 +512,7 @@ fn open_commit<'a>(
     paths.sort();
     paths.push(PathBuf::from("registry.toml"));
 
-    // A baseline recipe with no upstream tarball builds in place, in
-    // the canonical tree, so its destination is dirty by construction:
-    // that dirt is the content being promoted, not someone else's edit.
+    // An in-tree baseline builds in place, so its dirty destination is the content being promoted.
     let exempt: Vec<PathBuf> = members
         .iter()
         .filter(|t| {
@@ -762,10 +528,7 @@ fn open_commit<'a>(
         .preflight(&as_refs(&paths), &as_refs(&exempt))
         .map_err(git_err)?;
 
-    // The intent row goes in before the commit, so a crash between the
-    // commit and the journal advance leaves evidence that a human
-    // decision was behind it. A commit's own trailer cannot carry that
-    // proof: anyone who can write to the repository can write one.
+    // Written before the commit: a trailer cannot prove a human decision, anyone can write one.
     let intents = members
         .iter()
         .map(|t| {
@@ -787,9 +550,7 @@ fn open_commit<'a>(
 }
 
 impl OpenCommit<'_> {
-    /// Commit the written paths, then read the blobs back out and
-    /// compare them to what is on disk. A commit that fails the check
-    /// is taken back off the branch.
+    /// A commit whose blobs do not read back as the disk content is taken back off the branch.
     fn commit(
         &self,
         journal: &Journal,
@@ -807,9 +568,7 @@ impl OpenCommit<'_> {
         );
         let message = commit_msg::message(&facts, &approver, self.git.approver_sub);
 
-        // The commit's date is the decision's, not the clock's, so
-        // replaying a promotion from the same journal state reproduces
-        // the same commit object.
+        // The decision's date, not the clock's, so a replay reproduces the same commit object.
         let when = registry_git::Timestamp::new(decided_at(journal, members))
             .map_err(|e| CommitFailure::NotLanded(git_err(e)))?;
         let paths = as_refs(&self.paths);
@@ -852,9 +611,7 @@ enum CommitFailure {
     Landed { sha: registry_git::Sha, reason: String },
 }
 
-/// When the decision behind this promotion was taken. The latest of the
-/// members' approvals: a batch lands at the moment its last member was
-/// decided, which is the instant the operator asked for the flush.
+/// The latest member approval: a batch lands when its last member was decided.
 fn decided_at(journal: &Journal, members: &[Target]) -> String {
     members
         .iter()
@@ -889,28 +646,8 @@ struct Written {
     commit: Option<registry_git::Sha>,
 }
 
-/// Write every member to canonical and advance them all to `Promoted`,
-/// as one all-or-nothing operation.
-///
-/// The single canonical-write path: a lone accept, an ABI-cascade set,
-/// and a staged flush differ only in how their member list is chosen.
-/// They used to differ in more than that -- the cascade wrote its
-/// members one at a time with a per-member state advance and no
-/// rollback record, so a failure on the third consumer of five left
-/// canonical half-written against a journal that was half-advanced.
-/// That is the same half-landed set `try_flush` already refuses to risk
-/// for a plan.
-///
-/// No promotion gate runs here. Each member cleared every gate at
-/// accept time; callers re-check content drift (`member_drift`) first,
-/// since a candidate can be edited while it waits.
-///
-/// Atomicity spans a filesystem and a database, so it is built rather
-/// than borrowed: snapshot `registry.toml` and move aside every
-/// destination directory that already exists, write all members, then
-/// advance them in a single journal transaction. Any failure in either
-/// half restores the tree and leaves the journal untouched. See
-/// docs/design/staged-promotion.md.
+/// The single all-or-nothing canonical write for a lone accept, a cascade set and a staged flush.
+/// No gate runs here; callers re-check `member_drift`. See docs/design/staged-promotion.md.
 fn write_and_promote(
     journal: &Journal,
     canonical_root: &Path,
@@ -927,10 +664,7 @@ fn write_and_promote(
         });
     }
 
-    // Everything git, resolved before a byte is written: whether this
-    // registry commits, whether its working tree is in a state to take
-    // a commit, and the head the commit will be guarded against. A
-    // refusal here costs nothing, because nothing has happened yet.
+    // Every git refusal happens here, before a byte is written.
     let commit = open_commit(journal, canonical_root, members, git)?;
     // A failure before any commit exists leaves no commit to wait for, so
     // the intent rows go too and the acceptance can be taken back.
@@ -1009,10 +743,7 @@ fn write_and_promote(
 
     let ids: Vec<TargetId> = members.iter().map(|t| t.id.clone()).collect();
     if let Err(e) = journal.finish_promotions(&ids, sha.as_ref().map(|s| s.as_str())) {
-        // A commit exists and the journal will not record it. Move the
-        // branch back -- guarded, so an operator commit that landed in
-        // between is reported instead of clobbered -- then restore the
-        // worktree from the ledger, which holds what git cannot.
+        // Move the branch back, guarded so an operator commit in between is reported, not clobbered.
         if let (Some(open), Some(sha)) = (commit.as_ref(), sha.as_ref()) {
             if let Err(undo) = open.undo(sha) {
                 ledger.discard();
@@ -1039,17 +770,8 @@ fn write_and_promote(
     })
 }
 
-/// Split the staged set into what this flush writes and what it holds,
-/// and order the writable members so an ABI-cascade dependency lands
-/// before the consumers seeded against it (convergence then rebuilds
-/// the set in dependency order). Members are otherwise ordered by name
-/// so two flushes over the same set produce comparable logs.
-///
-/// A consumer whose cascade dependency is in this closure but is
-/// neither `Promoted` nor part of this batch is held, matching the
-/// per-proposal path: it waits for the dependency's acceptance to drive
-/// the atomic flush rather than landing against a dependency that is
-/// still absent from canonical.
+/// Dependencies before the consumers seeded against them, otherwise by name; a consumer whose
+/// in-closure dependency is neither promoted nor in this batch is held.
 fn partition_flushable(staged: &[Target], all: &[Target]) -> (Vec<Target>, Vec<HeldMember>) {
     let staged_names: Vec<&str> = staged.iter().map(|t| t.name.as_str()).collect();
     let incomplete = incomplete_plans(all);
@@ -1090,19 +812,8 @@ fn partition_flushable(staged: &[Target], all: &[Target]) -> (Vec<Target>, Vec<H
     (members, held)
 }
 
-/// Plans in this closure that are not fully decided yet, mapped to the
-/// hold reason naming what is outstanding.
-///
-/// A plan is a lock closure: every crate in it is compiled against the exact
-/// metadata hashes of the others, so landing a subset publishes a set whose
-/// own `rustlib:` requires nothing satisfies. The set is therefore
-/// all-or-none, and "all" means every member is decided -- `Accepted` (in
-/// this batch) or already `Promoted`. Anything else, including a member that
-/// is still building or blocked, holds the whole plan.
-///
-/// Members the operator has explicitly dropped -- `Abandoned` -- do not hold
-/// the plan: a crate the plan filed and the operator then withdrew is a
-/// decision, not an omission.
+/// Undecided plans mapped to their hold reason: a lock closure is all-or-none, since a subset publishes
+/// rustlib requires nothing satisfies. Abandoned members are decisions and do not hold the plan.
 fn incomplete_plans(all: &[Target]) -> std::collections::BTreeMap<String, String> {
     let mut total: std::collections::BTreeMap<&str, usize> = Default::default();
     let mut decided: std::collections::BTreeMap<&str, usize> = Default::default();
@@ -1161,12 +872,7 @@ fn write_member(
             ),
         })?;
     let dest_dir = canonical_root.join("recipes").join(&target.name);
-    // A baseline like `filesystem` has no upstream tarball, so its
-    // attempt builds the recipe in place, in the canonical tree: the
-    // candidate IS the destination. Moving that aside for rollback
-    // would move the source, and the copy would then find nothing to
-    // copy. There is also nothing to restore -- the promotion replaces
-    // no prior content -- so the ledger simply has no business here.
+    // An in-place baseline's candidate IS the destination: moving it aside would move the source.
     if !same_dir(&candidate_dir, &dest_dir) {
         ledger.stash(&dest_dir, &target.name)?;
     }
@@ -1176,9 +882,7 @@ fn write_member(
     Ok((files_copied, registry_updated))
 }
 
-/// Whether two paths name the same directory, or the first is inside
-/// the second -- the two shapes `copy_recipe_tree` treats as an
-/// in-place candidate.
+/// Same directory, or `candidate` inside `dest`: an in-place candidate.
 fn same_dir(candidate: &Path, dest: &Path) -> bool {
     let (Ok(c), Ok(d)) = (fs::canonicalize(candidate), fs::canonicalize(dest)) else {
         return false;
@@ -1186,13 +890,8 @@ fn same_dir(candidate: &Path, dest: &Path) -> bool {
     c == d || c.starts_with(&d)
 }
 
-/// Undo record for an in-progress flush. Holds the pre-flush
-/// `registry.toml` bytes plus, for each destination directory touched,
-/// either the path it was moved aside to or a note that the flush
-/// created it. `roll_back` is best-effort by necessity -- it is already
-/// running on a failure path -- but it leaves the rollback directory in
-/// place when it cannot finish, so a double failure is recoverable by
-/// hand rather than silently lossy.
+/// Pre-flush registry.toml plus each touched destination; a roll_back that cannot finish leaves
+/// the rollback dir in place so a double failure is recoverable by hand.
 struct RollbackLedger {
     rollback_dir: PathBuf,
     registry_path: PathBuf,
@@ -1243,12 +942,8 @@ impl RollbackLedger {
 
 /// Whether accepting a target flushed a cascade set or merely staged it.
 enum FlushResult {
-    /// The set is incomplete; the target stays `Accepted` and nothing
-    /// reached canonical. Carries the reason so the operator can tell a
-    /// plan hold from an ABI-cascade one.
+    /// Nothing reached canonical; the reason tells a plan hold from an ABI-cascade one.
     Staged(String),
-    /// One or more members were written to canonical and promoted.
-    /// `primary` describes the just-accepted target's own promotion;
     /// `also` names the other members flushed in the same step.
     Flushed {
         primary: PromoteOutcome,
@@ -1264,12 +959,8 @@ fn try_flush(
     target: &Target,
     git: Option<&GitCommit>,
 ) -> Result<FlushResult, Error> {
-    // A planned set always defers to the explicit atomic flush, complete or
-    // not. Landing it here would mean writing members one at a time with no
-    // rollback: a failure partway through a 44-crate lock closure leaves
-    // canonical holding a set whose own rustlib requires nothing satisfies,
-    // which is the exact damage the set is meant to prevent. `flush_closure`
-    // is the path that has the ledger.
+    // A planned set always waits for flush_closure, the path with a ledger: a partial lock closure
+    // publishes rustlib requires nothing satisfies.
     if let Some(plan) = target.plan_id.as_deref() {
         let all = journal.all_targets_in_closure(&target.closure_id)?;
         return Ok(FlushResult::Staged(
@@ -1280,9 +971,7 @@ fn try_flush(
     }
     let consumers = cascade_consumers(journal, &target.closure_id, &target.name)?;
     if !consumers.is_empty() {
-        // `target` is a soname-bumping dependency. The accept gate
-        // guaranteed every consumer is Accepted/Promoted, so the set is
-        // ready: flush the dependency, then each still-Accepted consumer.
+        // The accept gate guaranteed every consumer is Accepted or Promoted.
         let mut members = vec![target.clone()];
         members.extend(
             consumers
@@ -1297,9 +986,7 @@ fn try_flush(
     if let Some(dep_name) = cascade_dep_of(&target.upstream) {
         if let Some(dep) = journal.target_by_name_in_closure(&target.closure_id, &dep_name)? {
             if !matches!(dep.state, TargetState::Promoted) {
-                // The dependency is still in this closure and not yet
-                // promoted: hold this consumer staged until the
-                // dependency's acceptance drives the atomic flush.
+                // Held until the dependency's acceptance drives the atomic flush.
                 return Ok(FlushResult::Staged(format!(
                     "ABI dependency '{dep_name}' is in this closure and still {}; it lands \
                      first and flushes this consumer with it",
@@ -1359,14 +1046,7 @@ fn flushed(
     })
 }
 
-/// The candidate's own copy in its closure store, read once.
-///
-/// Four gates ask about it -- its soname floors, whether its manifests parse
-/// at all, what capabilities it requires and satisfies, and what rustlib
-/// hashes it provides -- and each used to walk the package dir for itself,
-/// re-parsing the store's pins on every visit. Five reads of the same tree
-/// per candidate is the per-candidate half of what a closure-wide sweep
-/// costs; this is one.
+/// The candidate's closure-store copy, read once for every store-reading gate.
 struct CandidateStore {
     root: PathBuf,
     manifests: Vec<pkg_format::Manifest>,
@@ -1374,27 +1054,8 @@ struct CandidateStore {
     unreadable: bool,
 }
 
-/// Builder-identity gate: refuse a candidate whose build names a tool tree
-/// nobody can reconstruct.
-///
-/// `builder_version` on the provenance record is `version_stamp::VERSION` --
-/// a `git describe` of the workspace that produced the package. A `-dirty`
-/// suffix means that tree carried uncommitted changes, so the record names a
-/// builder no one can check out and the package cannot be reproduced by any
-/// third party, whatever else the record pins. Recording the version exists
-/// to make replay possible; a dirty one records a version that is not a
-/// version.
-///
-/// This is not hypothetical: 201 of the 386 packages published in the week to
-/// 2026-09-15 named a `-dirty` builder. A scratch build from a dirty tree is
-/// ordinary development; a *promoted* one is the artifact somebody will later
-/// try to verify, which is why the gate sits here rather than at build time.
-///
-/// Refuses only on a record it actually read. A store with no provenance stub
-/// takes the same no-op the other store-reading gates take on
-/// `data_dirs: None` -- the gap is real, and closes when every build path
-/// writes a record. An empty `builder_version` on a record that *was* read is
-/// a pre-schema-6 build and equally unidentifiable, so it refuses too.
+/// A `-dirty` builder_version names a tree nobody can check out, so the package cannot be reproduced;
+/// an empty one (pre-schema-6) refuses too, a missing record is a no-op.
 fn refuse_on_dirty_builder(
     refuse: bool,
     name: &str,
@@ -1429,11 +1090,7 @@ fn refuse_on_dirty_builder(
     })
 }
 
-/// The `builder_version` on the provenance record of any built output of
-/// `recipe` in this closure store. Every output of one build shares a record,
-/// so the first readable one answers for the build. `None` when there is no
-/// stub, no record, or nothing parses -- the caller treats that as "cannot
-/// tell" rather than "clean".
+/// `None` (no stub, no record, nothing parses) means "cannot tell", not "clean".
 fn builder_version_of(store: &CandidateStore, recipe: &str) -> Option<String> {
     let dir = store.root.join("pkgs").join(recipe);
     for meta in repo_layout::pkg_meta_paths(&dir).filter_map(Result::ok) {
@@ -1461,9 +1118,7 @@ fn builder_version_of(store: &CandidateStore, recipe: &str) -> Option<String> {
     None
 }
 
-/// Resolve and read the candidate's store, or `None` when there is none: an
-/// unconfigured data dir or a target whose closure row is gone. Both are the
-/// no-op the store-reading gates already took.
+/// `None` (no data dir, closure row gone) is the no-op the store-reading gates take.
 fn candidate_store(
     journal: &Journal,
     target: &Target,
@@ -1504,11 +1159,7 @@ fn refuse_on_unreadable_manifests(
     }
 }
 
-/// Soname interfaces provided by the targets already `Accepted` in this
-/// target's closure, read from the closure store where their built
-/// pkg-meta lives. These are the batch members that will flush to
-/// canonical alongside `target`, so for floor purposes they count as
-/// present even though nothing has reached the stage repo yet.
+/// Accepted siblings flush with `target`, so their provides count as present.
 fn accepted_sibling_provides(
     journal: &Journal,
     target: &Target,
@@ -1548,10 +1199,7 @@ fn cascade_dep_of(upstream: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// Replace `dest` with the contents of `src`. The destination is
-/// removed first so stale files from a prior promotion never
-/// outlive a fresh one. Returns the number of regular files
-/// written (directories don't count).
+/// Replaces `dest` wholesale so stale files never outlive a promotion; returns files written.
 fn copy_recipe_tree(src: &Path, dest: &Path) -> Result<usize, Error> {
     // Reasonable safeguard: the candidate directory's recipe.toml
     // must exist. Empty dirs aren't a recipe.
@@ -1564,15 +1212,7 @@ fn copy_recipe_tree(src: &Path, dest: &Path) -> Result<usize, Error> {
             ),
         });
     }
-    // The winning attempt's recipe_path can already BE the canonical
-    // destination: a baseline like `filesystem` has no upstream tarball,
-    // so begin_target resolves its bare seed straight to
-    // <canonical>/recipes/<name> and the attempt builds the recipe in
-    // place. Promotion is then a metadata-only step. Deleting dest here
-    // would also delete the source (same directory), leaving an empty
-    // recipe dir that still appears in registry.toml -- breaking
-    // registry load. Detect the overlap via canonical paths and treat
-    // the copy as a no-op, counting the files already in place.
+    // An in-place baseline's recipe_path IS dest: deleting dest would delete the source.
     if same_dir(src, dest) {
         let mut count = 0;
         count_files(src, &mut count)?;
@@ -1589,14 +1229,7 @@ fn copy_recipe_tree(src: &Path, dest: &Path) -> Result<usize, Error> {
     Ok(count)
 }
 
-/// Rewrite the promoted `recipe.toml` into canonical F1-F6 form
-/// (`recipe_fmt`) via an atomic temp + rename. A no-op when the recipe
-/// is already canonical (including a designer-written candidate, which
-/// is canonical by construction). Runs before the journal state
-/// transitions, so a parse failure aborts the promote with the
-/// proposal left pending -- same semantics as a copy or registry
-/// failure. A recipe that built successfully always parses, so this
-/// error path is effectively unreachable for real promotions.
+/// Atomic F1-F6 rewrite before any journal transition, so a parse failure leaves the proposal pending.
 fn canonicalize_recipe_in_place(dir: &Path) -> Result<(), Error> {
     let recipe = dir.join("recipe.toml");
     let src = fs::read_to_string(&recipe).map_err(io_err("read recipe.toml", &recipe))?;
@@ -1612,9 +1245,7 @@ fn canonicalize_recipe_in_place(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Promotion gate: refuse a candidate that trips an error-severity
-/// `recipe_lint` diagnostic. Warnings do not block. The error message
-/// lists every blocking finding so the operator sees them all at once.
+/// Lists every blocking finding at once; warnings do not block.
 fn refuse_on_lint_errors(candidate_dir: &Path) -> Result<(), Error> {
     // A missing recipe.toml is copy_recipe_tree's error to report (with
     // its canonical "no recipe.toml" message); don't pre-empt it here.
@@ -1640,10 +1271,7 @@ fn refuse_on_lint_errors(candidate_dir: &Path) -> Result<(), Error> {
     })
 }
 
-/// Promotion gate: refuse a candidate whose current on-disk content no
-/// longer matches the digest captured when the winning attempt passed, or
-/// whose digest could not be captured. NULL is accepted only on an attempt
-/// created before migration 0018 introduced the column.
+/// NULL is accepted only on an attempt created before migration 0018 stamped the schema version.
 fn refuse_on_content_drift(
     journal: &Journal,
     attempt: &crate::rows::Attempt,
@@ -1722,9 +1350,7 @@ pub(crate) fn pass_digest(dir: &Path, at_dispatch: Option<&str>) -> String {
     }
 }
 
-/// Why an accepted member may not be written as it stands: its candidate
-/// is not the dir its winning attempt built, or was edited since. `None`
-/// when it is unchanged or carries no approved proposal to check against.
+/// `None` when unchanged or when there is no approved proposal to check against.
 fn member_drift(journal: &Journal, target: &Target) -> Result<Option<String>, Error> {
     let Some(proposal) = journal.approved_proposal_for_target(&target.id)? else {
         return Ok(None);
@@ -1745,17 +1371,8 @@ fn member_drift(journal: &Journal, target: &Target) -> Result<Option<String>, Er
         .map(|e| e.to_string()))
 }
 
-/// The candidate's source sha-set: every `[[source]].sha256`, plus
-/// a `path:<sha256>` content digest per `path =` source (hashing
-/// the payload tree -- relative paths and bytes, sorted walk), all
-/// sorted and comma-joined. "" only for recipes with no sources at
-/// all. This is the key `license_scans` records are matched on --
-/// the gate and the promotion check share this computation, so the
-/// two can never disagree on staleness. The path digest is what
-/// makes in-tree edits behave like version bumps: change the
-/// payload and the old verdict stops matching, so the daemon
-/// re-scans the new bytes instead of letting a stale verdict vouch
-/// for content it never saw.
+/// The `license_scans` key shared by the gate and the scan; a path source's content digest makes
+/// an in-tree edit go stale like a version bump.
 pub fn source_sha_set(recipe_toml: &Path) -> Result<String, Error> {
     let text = fs::read_to_string(recipe_toml).map_err(io_err("read recipe.toml", recipe_toml))?;
     let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
@@ -1777,13 +1394,7 @@ pub fn source_sha_set(recipe_toml: &Path) -> Result<String, Error> {
     Ok(shas.join(","))
 }
 
-/// Every `[[source]]` carrying a remote `sha256`, as `(name, sha256)`
-/// in recipe order. In-tree `path =` sources are skipped: they are
-/// not upstream tarballs in the dispatcher's content-addressed cache,
-/// so there is nothing to source-diff. A source without an explicit
-/// `name` falls back to `source<index>` so two recipes still pair on
-/// a stable key. Used by the `source_diff` MCP tool to pair an old
-/// (canonical) tarball against a new (candidate) one.
+/// `(name, sha256)` of remote sources in recipe order; an unnamed one is `source<index>`, path sources skipped.
 pub fn remote_sources(recipe_toml: &Path) -> Result<Vec<(String, String)>, Error> {
     Ok(sources_with_url(recipe_toml)?.into_iter().map(|(name, _, sha)| (name, sha)).collect())
 }
@@ -1812,14 +1423,8 @@ pub(crate) fn sources_with_url(recipe_toml: &Path) -> Result<Vec<(String, Option
     Ok(out)
 }
 
-/// Deterministic sha256 over an entire candidate recipe directory, as
-/// `v2:<hex>`: every regular file's relative path, exec bit and bytes, in
-/// sorted-walk order, each field length-framed. Symlinks are skipped,
-/// matching `copy_recipe_tree`'s promote-time copy. Errors if `dir` is not
-/// a readable directory.
-///
-/// The promote gate compares this against the digest captured when the
-/// winning attempt earned its Pass, so never-built content cannot promote.
+/// `v2:<hex>` over each regular file's length-framed path, exec bit and bytes; symlinks skipped,
+/// as copy_recipe_tree does.
 pub fn recipe_dir_digest(dir: &Path) -> Result<String, Error> {
     Ok(format!("{DIGEST_V2}{}", tree_digest(dir, Framing::V2)?))
 }
@@ -1902,11 +1507,7 @@ fn hash_tree(
     Ok(())
 }
 
-/// Deterministic sha256 over a path-source payload: relative paths
-/// and file bytes in sorted-walk order. Missing payloads hash as
-/// the marker string `absent` rather than erroring -- a candidate
-/// mid-construction must still compute a key (and will simply not
-/// match any recorded scan).
+/// A missing payload hashes as `absent`, so a candidate mid-construction still has a key.
 fn path_payload_digest(payload: &Path) -> Result<String, Error> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -1977,15 +1578,7 @@ fn refuse_without_license_scan(
     })
 }
 
-/// Promotion gate: refuse a candidate whose malware scan is missing or
-/// unresolved.
-///
-/// Inert when the malware journal directory does not exist. That is a
-/// deliberate rollout affordance rather than a hole: without it, turning
-/// the criterion on would refuse every promotion in the workspace at
-/// once, since no recipe would have a scan yet. Once the directory
-/// exists the runner scans before the first build, so a missing row
-/// means something genuinely went wrong.
+/// CVE gate on a version change; see [`crate::cve_gate`].
 fn refuse_on_cve_version_change(
     journal: Option<&Path>,
     canonical_root: &Path,
@@ -2004,6 +1597,7 @@ fn refuse_on_cve_version_change(
     crate::cve_gate::refuse_on_cve_group(journal, name, &version, promoted.as_deref())
 }
 
+/// Inert until the malware journal dir exists, so arming the criterion is a deployment step.
 fn refuse_without_malware_scan(
     journal_dir: Option<&Path>,
     name: &str,
@@ -2058,18 +1652,8 @@ fn refuse_without_malware_scan(
     })
 }
 
-/// Refuse promotion when the candidate's built pkg-meta carries a
-/// `>=<interface>` floor on a (stable-major) soname require that the target
-/// registry's stage-repo overlay does not yet satisfy. The floor is the
-/// libtool interface the consumer linked; some provider in the overlay stack
-/// (the registry's own stage repo, then the ones it consumes) must advertise
-/// an interface >= it. This closes the stable-soname/bumped-interface blind
-/// spot the soname capability key alone cannot see. Reading the *overlay*
-/// rather than a single global stage repo is what lets a `common` target's
-/// floor on a `common`-provided library (glib's `libglib-2.0.so.0`) resolve
-/// against the Common stage repo instead of falsely reporting "no provider"
-/// from Base. Skipped when the gate's filesystem context is unconfigured (no
-/// data dirs / no stage roots), matching the cascade no-op.
+/// A `>=<interface>` soname floor must be met by some provider in the overlay stack, which is what
+/// lets a `common` target's floor resolve against Common instead of Base.
 fn refuse_on_unsatisfied_soname_abi(
     journal: &Journal,
     target: &Target,
@@ -2095,20 +1679,9 @@ fn refuse_on_unsatisfied_soname_abi(
     // Label the stack by its stage-repo basenames (e.g. "Common+Base") so
     // the refusal names the repos actually consulted rather than a fossil.
     let repo_label = stage_repo_label(gate.stage_roots);
-    // The candidate's own provides: a package always satisfies the sonames it
-    // ships itself, even when dev still has an older copy. A version-bumped
-    // library whose own tools link it (pcre2's bin -> its new libpcre2) would
-    // otherwise be refused against dev's previous build of the same library.
+    // A package always satisfies the sonames it ships itself, even when dev has an older copy.
     let own = crate::abi_index::soname_provides_of(&candidate.manifests);
-    // Siblings already accepted in this closure. They are held in the
-    // closure store rather than the stage repo -- staged by an operator
-    // (stage mode) or by the ABI cascade -- so a floor met by one is
-    // invisible to the overlay above even though the flush lands it in
-    // the same atomic step as this target. Without this, accepting a
-    // provider and then its consumer inside one staged batch is
-    // impossible: the provider never reaches the stage repo until the
-    // batch flushes, and the batch cannot flush until the consumer is
-    // accepted. See docs/design/staged-promotion.md.
+    // A provider staged in this closure lands with the consumer, so a batch can hold both.
     let owned_staged;
     let staged = match gate.accepted_sibling_sonames {
         Some(map) => map,
@@ -2119,12 +1692,7 @@ fn refuse_on_unsatisfied_soname_abi(
     };
     let mut unmet: Vec<String> = Vec::new();
     for (soname, floor) in &floors {
-        // A bare provider (Some(None): realname == soname, e.g. OpenSSL's
-        // libssl.so.3) carries no finer interface -- the soname is its whole
-        // ABI contract, so it satisfies any floor (this also keeps a floor
-        // derived from a foreign lineage's versioned realname, a Fedora seed,
-        // from wedging our bare from-source build). A token-bearing provider
-        // must meet the floor; a missing provider fails.
+        // A bare provider (realname == soname) satisfies any floor: the soname is its whole ABI contract.
         let sat = |entry: Option<&Option<String>>| match entry {
             Some(Some(abi)) => crate::abi_index::abi_ge(abi, floor),
             Some(None) => true,
@@ -2159,18 +1727,8 @@ fn refuse_on_unsatisfied_soname_abi(
     })
 }
 
-/// Resolution gate: refuse a candidate that requires a capability nothing
-/// will provide once it lands.
-///
-/// Satisfaction is checked against the same three sources the soname-abi gate
-/// uses, for the same reasons: the candidate's own build (a package always
-/// satisfies what it ships itself), siblings already accepted into this
-/// closure (they flush together, so they are as good as landed), and the
-/// stage-repo overlay stack.
-///
-/// Build-provenance namespaces are excluded, mirroring the resolver: a
-/// `pkgconfig:` or `rustlib:` require is a record of how the package was
-/// built, not something that must exist to install it.
+/// Satisfied by the candidate itself, accepted siblings or the overlay; build-provenance namespaces
+/// (`pkgconfig:`, `rustlib:`) are excluded, as in the resolver.
 fn refuse_on_unsatisfiable_requires(
     journal: &Journal,
     target: &Target,
@@ -2209,9 +1767,7 @@ fn refuse_on_unsatisfiable_requires(
     for m in &candidate.manifests {
         local.absorb_manifest(m);
     }
-    // Its accepted siblings: the same set for every candidate in the closure,
-    // so a caller checking more than one hands it in prebuilt rather than
-    // re-reading the store per candidate.
+    // The same set for every candidate in the closure, so it may come prebuilt.
     let owned_siblings;
     let siblings = match gate.accepted_siblings {
         Some(index) => index,
@@ -2241,10 +1797,7 @@ fn refuse_on_unsatisfiable_requires(
     if unmet.is_empty() {
         return Ok(());
     }
-    // A degraded stack is an infrastructure fault, not a recipe fault: without
-    // the floor chain the gate cannot see glibc or the shell, so the usual
-    // "fix the recipe" advice would send the operator to rewrite a correct
-    // recipe. Name the real cause and stop there.
+    // Without the floor chain the gate cannot see glibc; "fix the recipe" would be the wrong advice.
     if gate.topology_unavailable {
         return Err(Error::Refused {
             gate: "unsatisfiable-requires",
@@ -2280,27 +1833,8 @@ fn refuse_on_unsatisfiable_requires(
     })
 }
 
-/// Rustlib stranding gate: refuse to promote a crate library whose metadata
-/// hash differs from the one the stage-repo overlay's consumers were compiled
-/// against.
-///
-/// The soname gates above run *downward* -- does what this candidate needs
-/// exist? This one runs *upward*: what does promoting this candidate break?
-/// The two are separate problems, and for `rustlib:` the upward one has no
-/// slack. A soname consumer can survive a provider bump (the old `.so.N` often
-/// lingers, and a floor can be met by a newer interface); a rustlib require is
-/// an exact hash match on a `.rlib`, so the instant the provider republishes
-/// at a new hash every consumer of the old one has no provider at all.
-///
-/// [`cascade_consumers`] cannot cover this: it only sees dependents the runner
-/// already *seeded into this closure*, which for a single-crate bump is none
-/// of them. This reads the stage repo directly, so the consumers are found
-/// whether or not anything seeded them -- and when they are not in the
-/// closure, refusing is the correct answer. The repair is to re-plan the lock
-/// closure so the consumers come along, not to promote and strand them.
-///
-/// A consumer already `Accepted` in this closure is fine: staged promotion
-/// flushes the set atomically, so it lands rebuilt in the same step.
+/// A rustlib require is an exact hash match, so republishing strands every consumer of the old hash;
+/// the repair is to re-plan the lock closure. Consumers landing in the same step are fine.
 fn refuse_on_stranded_rustlib_consumers(
     journal: &Journal,
     target: &Target,
@@ -2322,20 +1856,11 @@ fn refuse_on_stranded_rustlib_consumers(
         return Ok(());
     }
 
-    // A sibling that rebuilds against the new hash and lands in the same atomic
-    // step is not stranded by this promotion. That covers two cases: one already
-    // accepted (any closure member), and one that shares this target's plan_id
-    // -- a plan is held until every member is decided and then flushes as a set,
-    // so its members land together whatever order they were accepted in.
-    // Abandoned is the exception: an abandoned member never lands, so a consumer
-    // that only it would have rebuilt really is left behind.
+    // Siblings landing in the same atomic step are rebuilt, not stranded; an abandoned one never lands.
     let handled = lands_with(journal, target)?;
 
     let bases: std::collections::BTreeSet<String> = provides.keys().cloned().collect();
-    // A `rustlib` base is the crate name, which coexisting semver lines share,
-    // so "publishes base X" is not the same as "replaces every provider of X".
-    // Only the recipe that actually supplied the consumer's exact token can
-    // strand it by moving.
+    // Coexisting semver lines share a base, so only the supplier of the consumer's exact token strands it.
     let (links, providers) = match gate.rustlib_overlay {
         Some(index) => crate::abi_index::filter_rustlib_scan(index, &bases),
         None => crate::abi_index::overlay_rustlib_scan(gate.stage_roots, &bases),
@@ -2382,10 +1907,7 @@ fn refuse_on_stranded_rustlib_consumers(
     })
 }
 
-/// Closure members that land in the same atomic step as `target`: any member
-/// already accepted, and every non-abandoned member sharing its plan_id (a
-/// plan is held until every member is decided and then flushes as a set). A
-/// consumer among them is rebuilt, not stranded.
+/// Members landing with `target`: any accepted one and every non-abandoned plan sibling.
 fn lands_with(
     journal: &Journal,
     target: &Target,
@@ -2404,17 +1926,8 @@ fn lands_with(
         .collect())
 }
 
-/// The soname half of the upward check: refuse a candidate that stops
-/// providing a soname some published package still links, when nothing else
-/// provides it and the consumer is not landing rebuilt alongside.
-///
-/// accountsservice 26.27.3 dropped libaccountsservice.so.0 and promoted alone;
-/// gdm and gnome-control-center still linked it and `pkg upgrade` failed to
-/// resolve on every GNOME install. The in-closure cascade gate saw nothing
-/// because the runner never seeded them.
-///
-/// Walks the stage repos only when the candidate actually drops a soname, so
-/// the common case costs one recipe directory read.
+/// accountsservice dropped libaccountsservice.so.0 alone and broke every GNOME upgrade; the stage
+/// repos are walked only when the candidate drops a soname.
 fn refuse_on_stranded_soname_consumers(
     journal: &Journal,
     target: &Target,
@@ -2483,11 +1996,7 @@ fn refuse_on_stranded_soname_consumers(
     })
 }
 
-/// Human label for a stage-repo overlay stack: each root's final path
-/// component joined with `+`, e.g. `/data/repo/Common` + `/data/repo/Base`
-/// -> `Common+Base`. Used in the soname-abi refusal so it names the repos it
-/// actually consulted. Falls back to `the stage repo` when a root has no file
-/// name (never happens for a real `/data/repo/<name>` root).
+/// e.g. `Common+Base`, so the refusal names the repos it consulted.
 fn stage_repo_label(roots: &[PathBuf]) -> String {
     let parts: Vec<String> = roots
         .iter()
@@ -2504,9 +2013,7 @@ fn stage_repo_label(roots: &[PathBuf]) -> String {
     }
 }
 
-/// Count regular files under `dir`, recursively. Used for the
-/// no-op (source-is-destination) promotion path where there is
-/// nothing to copy but the outcome still reports a file count.
+/// For the in-place promotion path, which copies nothing but still reports a count.
 fn count_files(dir: &Path, count: &mut usize) -> Result<(), Error> {
     for entry in fs::read_dir(dir).map_err(io_err("read_dir", dir))? {
         let entry = entry.map_err(io_err("read_dir entry", dir))?;
@@ -2533,26 +2040,19 @@ fn copy_dir_recursive(src: &Path, dest: &Path, count: &mut usize) -> Result<(), 
             fs::copy(&from, &to).map_err(io_err("copy", &from))?;
             *count += 1;
         }
-        // Symlinks under candidate dirs would be surprising; skip
-        // them silently rather than dereferencing a possibly
-        // out-of-tree target.
+        // Never dereference a possibly out-of-tree symlink.
     }
     Ok(())
 }
 
-/// Append a `[[recipe]] path = "recipes/<name>"` block to
-/// `registry.toml` if the recipe isn't already listed. Returns
-/// `true` when the registry was actually rewritten.
+/// `true` when registry.toml was rewritten.
 fn ensure_registry_entry(registry: &Path, name: &str) -> Result<bool, Error> {
     let existing = match fs::read_to_string(registry) {
         Ok(s) => s,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io_err("read registry.toml", registry)(e)),
     };
-    // Line-based, whitespace-insensitive match so a hand-edited entry
-    // written as `path="recipes/x"` (no spaces) is still recognized.
-    // The closing quote keeps `x` from matching a `path = "recipes/xyz"`
-    // prefix.
+    // Whitespace-insensitive, and the closing quote keeps `x` from matching `recipes/xyz`.
     let want: String = format!("path=\"recipes/{name}\"");
     let already = existing.lines().any(|l| {
         let compact: String = l.chars().filter(|c| !c.is_whitespace()).collect();
@@ -2570,9 +2070,7 @@ fn ensure_registry_entry(registry: &Path, name: &str) -> Result<bool, Error> {
     }
     updated.push_str("[[recipe]]\n");
     updated.push_str(&format!("path = \"recipes/{name}\"\n"));
-    // Atomic: a plain truncate+rewrite could leave a concurrent reader
-    // (autobuilder-deps' registry load) or a crash mid-write observing a
-    // torn or empty registry.toml. Write a tmp file, fsync it, rename.
+    // A concurrent registry load or a crash must never see a torn registry.toml.
     write_atomic(registry, updated.as_bytes())?;
     Ok(true)
 }
@@ -2590,17 +2088,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Refuse to promote a recipe that declares no build_deps.
-///
-/// The registry header names a baseline recipe (`required_in_closure`,
-/// e.g. `filesystem`) every recipe must reach in its
-/// build_deps closure. A `needed = []` stub reaches nothing, builds
-/// against the host, and ships pkg-meta that fabricates FHS dirs the
-/// baseline owns -- the failure `autobuilder-deps` asserts at
-/// registry-load. This moves the empty-`needed` catch to promotion so
-/// the stub never enters the canonical tree; the full transitive walk
-/// stays the registry-load backstop. A registry with no
-/// `required_in_closure` set (scratch / test) disables the guard.
+/// A `needed = []` stub reaches nothing and fabricates FHS dirs the baseline owns; a registry without
+/// `required_in_closure` disables the guard.
 fn check_required_closure_guard(candidate_dir: &Path, canonical_root: &Path) -> Result<(), Error> {
     let registry_path = canonical_root.join("registry.toml");
     let Some(required) = read_required_in_closure(&registry_path)? else {

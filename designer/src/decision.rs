@@ -207,11 +207,8 @@ fn floor_chain<'a>(view: &'a TopologyView, target_repo: &str) -> Vec<&'a Topolog
     out
 }
 
-/// A closure's registry stack: its target registry plus the transitive floor
-/// chain the dispatcher topology reports. Callers that hold a live topology
-/// snapshot pass it; `topology: None` degrades the stack to the target
-/// registry alone, which is what every path did between the consume graph's
-/// retirement and the floor chain being folded back in here.
+/// A closure's target registry plus the topology's transitive floor chain; `topology: None` leaves the
+/// target registry alone.
 #[derive(Clone, Copy)]
 pub struct RegistryStack<'a> {
     pub set: &'a RegistrySet,
