@@ -42,6 +42,12 @@ pub enum Error { InvalidSpdx(String), Io { path: PathBuf, source: io::Error } }
 pub use aggregate::{aggregate_spdx, find_conflicts};
 pub use corpus::CORPUS;
 pub use store::{Store, builtin_store};
+
+impl Store {
+    // Load every <spdx-id>.txt in dir; returns the count loaded.
+    pub fn extend_from_reference_dir(&mut self, dir: &Path) -> Result<usize, Error>;
+    pub fn extend_from_reference_dir_for_ranking(&mut self, dir: &Path) -> Result<usize, Error>;
+}
 pub use detect::{
     HIGH_CONFIDENCE, LOW_CONFIDENCE, MAX_FILE_BYTES, MatchOutcome, PreparedText,
     match_prepared, match_prepared_with_thresholds, match_text,
@@ -57,6 +63,14 @@ pub fn is_bundled(spdx: &str) -> bool;
 `per_file` is a `BTreeMap`, not a `HashMap`: iteration order has to be
 deterministic across runs and hosts, or serializing the report becomes a
 reproducibility hazard.
+
+`extend_from_reference_dir` skips `deprecated_*`, exception ids (the
+ranking variant keeps them), non-`.txt` names and texts byte-identical to
+one already loaded. A `read_dir` failure (including a missing dir) or a
+per-file read error is `Error::Io` with the path; only a file vanishing
+mid-scan is skipped. An existing empty dir is `Ok(0)`; the caller decides
+whether that is acceptable (autobuilder-core fails the build, license-api
+serves an unseeded node on the bundled corpus with a warning).
 
 `detect_with_store_filtered`'s `allow` set restricts the walk to paths that
 existed in the pristine source tree (post-unpack, post-patch, pre-build), so

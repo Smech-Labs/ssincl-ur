@@ -464,7 +464,9 @@ and unpinned. A schema-1 record says nothing about it, so a rebuild can
 diverge purely because the verifier's corpus differs from the builder's --
 observed first on `curl`, whose `curl` license text lives only in the
 operator corpus: without it, discovery drops the license id from every
-subpackage's `[license]` and the COPYING file from the anchor.
+subpackage's `[license]` and the COPYING file from the anchor. A configured
+`license_reference_dir` that is unreadable or loads no text therefore fails
+the build rather than silently falling back to the bundled templates.
 
 Schema 2 adds one row per operator reference text the build **used**,
 between `[[output]]` and `[signature]`:

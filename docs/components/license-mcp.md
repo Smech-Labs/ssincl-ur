@@ -321,7 +321,10 @@ the same dual-surface-over-one-journal split designer uses
 exposes a small RBAC-gated HTTP API over a Unix socket
 (`<data-dir>/license-api.sock`) that `dispatch-web` proxies at
 `/license/v1/*` for the corpus-review SPA. It is sync `tiny_http`, no
-async runtime, mirroring `designer-api`.
+async runtime, mirroring `designer-api`. At startup a missing
+`<data-dir>/reference` prints a warning and serves on the bundled
+templates (run `license-api seed-reference`); any other error reading it
+refuses to start.
 
 Authorization uses the shared `dispatch-token` crate (PASETO verify +
 role check). The corpus is **global**, not registry-scoped, so only the
