@@ -17,7 +17,7 @@ A probe identifies whether its build system applies to a given source tree and e
 | `autobuilder-probe-cmake` | CMake |
 | `autobuilder-probe-meson` | Meson + Ninja |
 | `autobuilder-probe-cargo` | Cargo (Rust binaries) |
-| `autobuilder-probe-rustcrate` | Rust library crates, compiled with `rustc` directly (see [rust-packaging](../design/rust-packaging.md)) |
+| `autobuilder-probe-rustcrate` | Rust library, bin and cdylib crates, compiled with `rustc` directly (see [rust-packaging](../design/rust-packaging.md)) |
 | `autobuilder-probe-go` | Go modules / `go build` |
 | `autobuilder-probe-setuptools` | Python setuptools (`setup.py`) |
 | `autobuilder-probe-pep517` | PEP 517 backend (modern Python) |
@@ -26,7 +26,7 @@ A probe identifies whether its build system applies to a given source tree and e
 | `autobuilder-probe-yarn` | Node / yarn |
 | `autobuilder-probe-maven` | Java / Maven |
 | `autobuilder-probe-gradle` | Java / Gradle |
-| `autobuilder-probe-make` | plain top-level `Makefile` (catch-all, lowest precedence) |
+| `autobuilder-probe-make` | plain top-level `GNUmakefile` / `makefile` / `Makefile` with an install rule (catch-all, lowest precedence) |
 
 ## Position in architecture
 
@@ -75,20 +75,20 @@ Each probe crate exports `pub fn probe() -> <Name>Probe` (a concrete unit struct
   decides the value. A probe that hardcodes `lib` or `lib64`
   breaks distros whose filesystem recipe disagrees.
 
-## Test requirements (per probe)
+## Test requirements
 
-- **Per-probe corpus:** >=10 real upstream projects that should match. Detection precision: should match all 10.
-- **False-positive corpus:** >=10 source trees that should NOT match. Detection: must reject all 10.
-- **End-to-end:** for >=3 of the matching projects, run probe -> build -> emit, verify a sensible manifest comes out.
-- **Reproducibility:** running the probe twice on the same source produces byte-identical build plans.
-
-Today each config-driven probe crate has `tests/applies.rs` and `tests/build_plan.rs` built on synthetic fixture trees (marker files in a tempdir), not a corpus of real upstream projects. rustcrate's tests are unit tests in `src/lib.rs`.
+- **Shared real-manifest corpus (all probes).** One corpus serves every probe: `autobuilder-core/tests/probe-corpus/`, driven by `autobuilder-core/tests/probe_corpus.rs` (`cargo test -p autobuilder-core --test probe_corpus`). Each tree is the build-system skeleton of a source tarball the live farm built: marker files a probe reads (makefiles and their literal includes, `Cargo.toml`, `pyproject.toml`, `package.json`, `go.mod`, gradle files) are kept verbatim, `yarn.lock` only its header lines; files a probe only tests for existence (`configure`, `CMakeLists.txt`, `meson.build`, `Cargo.lock`, `setup.py`, `Makefile.PL`, `src/lib.rs`, `vendor/`, ...) are empty placeholders. `index.toml` records each case's provenance (package, version, source URL and sha256), the farm's choice (`live_probe`, and `live_applying` from the build log's `probe selected:` line where one survives), the recipe's probe overrides, and the expectation.
+- **What the harness checks.** For every case: the set of default probes whose `applies()` is true at the build root; the winner through the real selection path (`autobuilder_core::detect`, with the recipe's `preferred` / `disabled` / `makefile` / `crate_type` / `subdir` replayed); that the winner's `build_plan()` is non-empty and byte-identical across two calls; and that the result agrees with the farm (a deliberate difference carries a `note`).
+- **>=10 positives and >=10 negatives per probe**, met by the shared corpus and enforced by its count test. go, gradle, maven, npm, setuptools and yarn are exempt from the positive minimum only: too few live packages build with them, so their positives remain the synthetic trees in each crate's `tests/applies.rs`.
+- **Adding a case.** Copy the marker files of a tarball the farm built into `probe-corpus/<package>-<version>/` (verbatim when a probe reads the content, empty when it only checks existence), add a `[[case]]` with provenance, `live_probe` and the recipe's overrides, and run the test: a case without `applying` / `winner` fails and prints what it observed. Check that against the farm before committing it. A probe change that moves a case lands with the index update; a change not landed yet is recorded as `pending = "<probe>"` and runs in the ignored `corpus_pending_<probe>` test.
+- **End-to-end:** the build farm is the end-to-end signal. A probe that claims a tree it cannot build shows up as FailCompile, a nondeterministic plan as FailRepro, on real packages; there is no per-probe e2e build test.
+- **Reproducibility:** running the probe twice on the same source produces byte-identical build plans (each probe crate's determinism test, and the corpus for every winner).
 
 ## Acceptance criteria for MVP (per probe)
 
-- [ ] `applies()` precision/recall >=99% on the corpus. (No real-upstream corpus exists; detection is tested against synthetic positive and negative trees.)
-- [x] Build plan is reproducible. (Each probe crate has a determinism test for its plan.)
-- [ ] At least 3 end-to-end builds succeed and produce sensible manifests. (Exercised by the live build farm, not by a per-probe test.)
+- [x] `applies()` and selection match the farm's choice on every case of the shared corpus.
+- [x] Build plan is reproducible. (Each probe crate has a determinism test for its plan; the corpus repeats it for every winning probe.)
+- [x] End-to-end builds: covered by the live build farm (FailCompile / FailRepro), not a per-probe test.
 - [ ] Coverage >=90%. (Unmeasured: the packaged rustc has no profiler runtime for `cargo llvm-cov`.)
 
 For the aggregator: [x] `default_probes()` returns 14 uniquely-named probes with `make` last (unit test in `autobuilder-probes/src/lib.rs`; the dispatcher's `tests/worker_pipeline.rs` pins the exact set).
@@ -121,7 +121,14 @@ A recipe's `[probes]` table overrides the global default for that one source tre
 
 A package that needs a second build system beside the winner runs it from `[build] post_install` snippets after the winning probe's install (see [`recipes.md`](../design/recipes.md)); the pipeline never runs two probes.
 
-The **make** probe is the lowest-precedence catch-all: plain top-level `Makefile` with no more-specific marker. Primary customers in the Ur Project dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (rare but real) also match. Because make ranks last among the ranked probes, any explicit back-off in its `applies()` is largely subsumed by precedence (harmless, but redundant).
+The **make** probe is the lowest-precedence catch-all. Its `applies()` needs all three of:
+
+- **A top-level makefile**, looked up in GNU make's own order -- `GNUmakefile`, then `makefile`, then `Makefile` -- and the first one found is the one scanned, because it is the one `make` reads.
+- **No more-specific marker** at the build root: `configure`, `configure.ac`, `configure.in`, `CMakeLists.txt`, `meson.build`, `Cargo.toml` or `go.mod`. A tree carrying one belongs to that probe even when it also ships a makefile.
+- **An install rule.** The probe scans the makefile for `install` as a rule target or a `.PHONY` prerequisite, and follows literal `include` / `-include` / `sinclude` lines (paths relative to the source root) up to depth 4. Tab-indented lines are recipe shell text, never rules or includes, so a recipe line that happens to read `include x` is not followed.
+
+The install scan is **fail-open**: it answers "no" only when every reachable makefile was read and none names `install`. Anything static analysis cannot settle -- a computed (`$`) or globbed include, a computed target, a pattern or `.DEFAULT` rule that could match `install`, an include that is missing or not a regular file, or the depth limit -- counts as applying, and `make install` itself decides at build time (a tree with no install rule after all fails as FailCompile on the farm). Primary customers in the Ur Project dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (`atop`, `iw`, `lz4`, `mdadm`, ... in the corpus) also match. A tree whose own makefile has no install rule, or one owned by another build system, reaches the make probe only through `[build] makefile` (below).
+
 
 ### Custom makefile (`[build] makefile`)
 
