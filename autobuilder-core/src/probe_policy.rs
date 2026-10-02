@@ -1,16 +1,4 @@
-//! Central, data-driven probe build-flag policy.
-//!
-//! Probes are template assemblers: they decide which phases run and
-//! own build-system quirks (out-of-tree builds, install-var
-//! propagation), but hold no flag strings. Every flag, FHS path, and
-//! environment variable comes from a `probes.toml` policy rendered
-//! here. The built-in reference policy ([`ProbePolicy::builtin`]) is
-//! compiled in from the factory `probes.toml`; the dispatcher loads
-//! `/etc/dispatcher/probes.toml` over it at startup.
-//!
-//! Spec: `docs/design/probe-config.md`. This module also subsumes the
-//! per-probe plan-env / BuildPlan-construction boilerplate the
-//! antipattern scan flagged (the `autobuilder-probe-common` extraction).
+//! The data-driven probe build-flag policy (`probes.toml`); spec: docs/design/probe-config.md.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -105,21 +93,7 @@ struct RawEnv {
     always: BTreeMap<String, String>,
     #[serde(default)]
     repro: RawRepro,
-    // The toolchain-flags.md floor, keyed by target arch (e.g.
-    // `x86_64`): `-march`, `-fcf-protection` etc. are arch-specific, so
-    // the floor is selected per build arch; an arch with no block gets
-    // none (graceful) rather than another arch's flags. Three tiers,
-    // two of which the recipe opt-out cannot reach:
-    //
-    //   baseline -- the ISA + optimization posture
-    //     (-march/-mtune/-fno-semantic-interposition).
-    //   contract -- flags whose ELF property the linker AND-merges
-    //     across every input object (-fcf-protection=full). Not
-    //     opt-outable because the opt-out would not be package-scoped:
-    //     one object without the property zeroes it for the whole link,
-    //     and glibc's crt files are inputs to every executable.
-    //   hardening -- the security set (FORTIFY, stack/clash protection,
-    //     relro/now), which `[build] hardening = false` drops.
+    // Per arch; contract is not opt-outable because the linker AND-merges it (toolchain-flags.md).
     #[serde(default)]
     baseline: BTreeMap<String, RawFlagSet>,
     #[serde(default)]
@@ -137,12 +111,7 @@ struct RawRepro {
     cflags_default: Vec<String>,
     #[serde(default)]
     ldflags_prepend: Vec<String>,
-    // The Rust half of the build-id prepend. rustc does not pass
-    // --build-id to the linker unless told, so nothing built by cargo or
-    // by the rustcrate probe carries a .note.gnu.build-id -- which is
-    // what the whole debuginfo scheme is keyed on
-    // (docs/design/debuginfo.md). Prepended, so a recipe RUSTFLAGS
-    // cannot drop it, exactly like ldflags_prepend.
+    // rustc omits --build-id unless told, and debuginfo is keyed on it.
     #[serde(default)]
     rustflags_prepend: Vec<String>,
 }
@@ -164,23 +133,11 @@ struct RawProbe {
     phases: Vec<String>,
     #[serde(default)]
     inject_repro: bool,
-    // Opt this probe into the toolchain-flags.md floor (baseline +
-    // hardening). autotools/cmake/meson -- the C/C++ configure-driven
-    // probes.
     #[serde(default)]
     inject_floor: bool,
-    // The link half of the floor only: the repro build-id prepend plus
-    // the hardening ldflags, with CFLAGS/CXXFLAGS left alone. For probes
-    // driving a hand-written Makefile, where exporting CFLAGS would
-    // replace the Makefile's own `CFLAGS ?=` default and silently drop
-    // upstream's flags -- but where LDFLAGS still has to carry the
-    // build-id that .build-id symlinks and ELF detection key off.
+    // Exporting CFLAGS would replace a hand-written Makefile's `CFLAGS ?=` default.
     #[serde(default)]
     inject_link: bool,
-    // Compose RUSTFLAGS for this probe: the repro rustflags_prepend, then
-    // the recipe's own value. For the probes that drive a Rust link
-    // (cargo). Independent of inject_repro, whose CFLAGS/LDFLAGS half
-    // says nothing to rustc.
     #[serde(default)]
     inject_rustflags: bool,
     // Ordered: emitted in declaration order, so probes whose env order
@@ -262,10 +219,7 @@ pub struct ProbePolicy {
 }
 
 impl ProbePolicy {
-    /// The compiled-in reference policy. Parsed once. This is also the
-    /// text tmpfiles seeds to `/etc/dispatcher/probes.toml`, so a
-    /// host without that file builds identically to a fresh install
-    /// of the default.
+    /// The compiled-in reference policy; the same text tmpfiles seeds into /etc.
     pub fn builtin() -> &'static ProbePolicy {
         static BUILTIN: OnceLock<ProbePolicy> = OnceLock::new();
         BUILTIN.get_or_init(|| {
@@ -283,9 +237,7 @@ impl ProbePolicy {
         })
     }
 
-    /// Install the per-distro policy, once per process and before any
-    /// `active()` read. Returns `false` when a policy (an earlier set, or the
-    /// default latched by `active()`) is already in place; it stays.
+    /// Set-once, before any `active()` read; `false` when a policy (or the latched default) is in place.
     pub fn set_active(policy: ProbePolicy) -> bool {
         ACTIVE.set(policy).is_ok()
     }
@@ -296,65 +248,32 @@ impl ProbePolicy {
         ProbePolicy::parse(&text)
     }
 
-    /// Global probe precedence, highest first. When more than one probe
-    /// applies to a single source tree, the highest-ranked one wins
-    /// (best-probe-wins). Guaranteed by [`parse`](Self::parse) to name
-    /// exactly the policy's `[probe.*]` tables.
+    /// Probe precedence, highest first; names exactly the `[probe.*]` tables.
     pub fn probe_order(&self) -> &[String] {
         &self.order
     }
 
-    /// SHA-256 (hex) of the policy's source text. The provenance stamp:
-    /// because the per-distro file is not in version control, the
-    /// manifest records this so an artifact names the flag contract it
-    /// was built under.
+    /// SHA-256 (hex) of the source text: the provenance stamp for an unversioned file.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
     }
 
-    /// The policy's own source text -- the bytes `fingerprint` hashes.
-    /// Retained so the dispatcher can publish the flag contract itself into
-    /// the repo's `policies/<sha>` store, which is what makes a record's
-    /// `probe_policy_sha256` resolvable rather than merely comparable. The
-    /// file is per-distro and not in version control, so nothing else can
-    /// reconstruct it after the fact.
+    /// The bytes `fingerprint` hashes, kept so `policies/<sha>` can be published.
     pub fn source_text(&self) -> &str {
         &self.source
     }
 
-    /// True when this policy is byte-identical to the compiled-in default.
-    ///
-    /// Comparing content rather than tracking where the policy was loaded from
-    /// is deliberate: a distro whose `probes.toml` happens to equal the default
-    /// is in exactly the same position as one with no file at all, and should
-    /// produce the same record.
-    ///
-    /// Schema 6 hung the provenance rule on this -- a builtin-equal policy
-    /// stored no blob and recorded no `probe_policy_sha256`. Schema 7 pins
-    /// every policy instead (see `docs/design/buildroot-attestation.md`), so
-    /// this is now diagnostic: the dispatcher says so in the build log, and the
-    /// verifier compares the pinned sha against `builtin().fingerprint()` to
-    /// decide whether it needs the blob at all.
+    /// Byte-identical to the compiled-in default; content, not load path, decides.
     pub fn is_builtin(&self) -> bool {
         self.fingerprint == ProbePolicy::builtin().fingerprint
     }
 
-    /// The Rust link-flag prepend (`[env.repro] rustflags_prepend`), as
-    /// literal rustc argv tokens.
-    ///
-    /// The cargo probe delivers these through a composed `RUSTFLAGS`; a probe
-    /// that drives `rustc` directly has to put them on the command line
-    /// itself, because rustc never reads `RUSTFLAGS` -- only cargo does. Both
-    /// routes read this one list so the flag contract stays in the policy
-    /// file. No `$var` substitution: these are fixed codegen options, unlike
-    /// the C flag lists that interpolate `$src`.
+    /// For probes that drive rustc directly, which never reads RUSTFLAGS.
     pub fn rustflags_prepend(&self) -> &[String] {
         &self.repro.rustflags_prepend
     }
 
-    /// The `make -j` budget for build phases. Payload compression
-    /// borrows this so packaging uses the same core budget the
-    /// compile ran under, never more.
+    /// The `make -j` budget; payload compression borrows it.
     pub fn jobs(&self) -> u32 {
         self.jobs
     }
@@ -477,12 +396,7 @@ impl ProbePolicy {
         Ok(())
     }
 
-    /// Render a probe's whole build plan: every phase command plus the
-    /// composed environment, wrapped in a `BuildPlan`. This is the
-    /// single owner of plan-env assembly and `BuildPlan` construction
-    /// for converted probes. Panics only on a policy bug (a probe name
-    /// absent from the policy, or a template the loader should have
-    /// rejected) -- both programmer errors, not input errors.
+    /// Panics only on a policy bug: an undefined probe or a template the loader should have refused.
     pub fn build_plan_for(
         &self,
         probe_name: &str,
@@ -512,17 +426,7 @@ impl ProbePolicy {
         }
     }
 
-    /// Render the probe's package-check command, if it declares one.
-    ///
-    /// Unlike [`build_plan_for`](Self::build_plan_for), this is NOT part
-    /// of the build plan: the autobuilder runs it as a separate non-fatal
-    /// stage after the reproducibility gate (see
-    /// docs/design/package-testing.md). Returns `None` for a probe with no
-    /// `[probe.<name>.check]` table (no autobuilder-runnable suite) and for
-    /// an undefined probe (callers already validated the name against the
-    /// active policy when they built the plan). The rendered `Command`
-    /// carries any working-directory shim itself (e.g. autotools' `make
-    /// check` runs in `$build_dir`), exactly like a phase command.
+    /// The probe's check command, never part of the build plan: it runs post-gate.
     pub fn check_phase_for(
         &self,
         probe_name: &str,
@@ -534,13 +438,7 @@ impl ProbePolicy {
         Some(self.render_phase(raw, &ctx))
     }
 
-    /// Render a recipe `[check]` override (command + args) into a sandbox
-    /// `Command`. The override replaces the probe's default check command
-    /// wholesale, but the working directory is resolved like a phase: an
-    /// explicit `cwd` wins, else the probe's own `[probe.<name>.check].cwd`
-    /// (typically `$build_dir`) is inherited, so the override runs where
-    /// the default check would. `$build_dir`/`$src`/... templates resolve
-    /// as in a phase. `command`/`args` are taken verbatim.
+    /// A recipe `[check]` override; an absent cwd inherits `[probe.<name>.check].cwd`.
     pub fn render_check_override(
         &self,
         probe_name: &str,
@@ -657,15 +555,7 @@ impl ProbePolicy {
             out.push((k.clone(), subst(vtpl, &ctx.vars).expect("validated template")));
         }
 
-        // The toolchain-flags.md floor applies when the probe opts in
-        // (inject_floor) and the policy defines a block for this build's
-        // arch (flags like -march/-fcf-protection are arch-specific; an
-        // arch with no block gets none). `baseline` and `contract` are
-        // always on; only the `hardening` security set is gated by the
-        // recipe opt-out (`[build] hardening = false`).
-        //
-        // Tier order is load-bearing only in that all three ride after
-        // the recipe's own flags; among themselves they are disjoint.
+        // An arch with no block gets no floor; only the hardening tier is opt-outable.
         let mut floor: Vec<&RawFlagSet> = Vec::new();
         for tier in [&self.baseline, &self.contract] {
             floor.extend(tier.get(&ctx.arch));
@@ -673,17 +563,13 @@ impl ProbePolicy {
         if ctx.hardening {
             floor.extend(self.hardening.get(&ctx.arch));
         }
-        // The floor splits by half: `inject_floor` takes both,
-        // `inject_link` takes only the ldflags side.
         let floor_c: &[&RawFlagSet] = if spec.inject_floor { &floor } else { &[] };
         let floor_ld: &[&RawFlagSet] = if spec.inject_floor || spec.inject_link {
             &floor
         } else {
             &[]
         };
-        // A flag override may arrive as a scalar (replace, via extra_env)
-        // or an ops table (edit, via env_ops). Per recipe a key uses one
-        // form or the other -- TOML cannot express both at once.
+        // TOML gives one key a scalar (replace) or an ops table (edit), never both.
         let flag_override = |key: &str| -> Option<EnvValue> {
             if let Some((_, v)) = extra_env.iter().find(|(k, _)| k == key) {
                 Some(EnvValue::Set(v.clone()))
@@ -699,9 +585,7 @@ impl ProbePolicy {
             let user_cflags = flag_override("CFLAGS");
             let user_cxxflags = flag_override("CXXFLAGS");
             let user_ldflags = flag_override("LDFLAGS");
-            // RUSTFLAGS is only folded into the composition for a probe that
-            // composes it; for any other probe it stays an ordinary key, or
-            // a recipe that sets it would have it swallowed.
+            // Folded only when composed, or a recipe RUSTFLAGS would be swallowed.
             let mut folded: Vec<&str> = FLAG_KEYS.to_vec();
             let user_rustflags = if spec.inject_rustflags {
                 folded.push(RUSTFLAGS_KEY);
@@ -709,19 +593,12 @@ impl ProbePolicy {
             } else {
                 None
             };
-            // Non-flag scalar overrides pass through after the composed
-            // flags; flag scalars are folded into the composition above.
             let other: Vec<(String, String)> = extra_env
                 .iter()
                 .filter(|(k, _)| !folded.contains(&k.as_str()))
                 .cloned()
                 .collect();
-            // An empty composition means the probe injects nothing for
-            // that variable and the recipe set none -- export nothing.
-            // Exporting a bare `CFLAGS=` would REPLACE a hand-written
-            // Makefile's own `CFLAGS ?=` default with the empty string,
-            // dropping upstream's flags; that is the whole hazard
-            // `inject_link` exists to avoid.
+            // An empty `CFLAGS=` would replace a Makefile's `CFLAGS ?=` default.
             for (key, value) in [
                 (
                     "CFLAGS",
@@ -737,18 +614,9 @@ impl ProbePolicy {
                 ),
             ] {
                 if !value.is_empty() {
-                    // Mirrored so a recipe can route the composed flags
-                    // into a build system that ignores the standard
-                    // variable -- `[probe_args] make =
-                    // ["EXTRA_CFLAGS=$(UR_CFLAGS)"]`. Referencing the
-                    // mirror keeps the floor in one place (this policy)
-                    // instead of hand-copied into every such recipe. A
-                    // Makefile has no reason to assign these names, so
-                    // unlike CFLAGS they survive to the command line.
+                    // For build systems that ignore CFLAGS: `make = ["OPT=$(UR_CFLAGS)"]`.
                     out.push((format!("UR_{key}"), value.clone()));
-                    // Deprecation window: recipes in the registry still
-                    // spell the mirror URLINUX_*. Emit both until they
-                    // have been swept, then drop this line.
+                    // Deprecated: 10 live common recipes still read URLINUX_* (2026-10-02).
                     out.push((format!("URLINUX_{key}"), value.clone()));
                     out.push((key.into(), value));
                 }
@@ -841,10 +709,7 @@ impl ProbePolicy {
         join_nonempty(&parts)
     }
 
-    /// RUSTFLAGS: the repro prepend, then the recipe value. Shaped like
-    /// `compose_ldflags` and for the same reason -- the prepend leads, so a
-    /// recipe that sets its own RUSTFLAGS extends the contract rather than
-    /// replacing it and silently dropping the build-id.
+    /// Prepend-first, so a recipe RUSTFLAGS extends the build-id contract instead of dropping it.
     fn compose_rustflags(&self, user: Option<EnvValue>, ctx: &Ctx) -> String {
         let mut parts = self.render_list(&self.repro.rustflags_prepend, ctx);
         match user {
@@ -892,12 +757,7 @@ fn expand_arg(token: &str, ctx: &Ctx) -> Vec<String> {
             .filter(|a| !a.starts_with('-') && a.contains('='))
             .cloned()
             .collect(),
-        // Makefile-selection flags only (`-f <name>` / `--file=<name>`
-        // / `--makefile=<name>`). The build phase carries the whole
-        // `$probe_args`; the install phase carries just the makefile so
-        // `make install` runs the same custom makefile, not the in-tree
-        // default. A bare `-f`/`--file`/`--makefile` consumes the token
-        // that follows it; the joined and `=` forms stand alone.
+        // Makefile selection only, so `make install` runs the same custom makefile.
         "$probe_args_files" => {
             let mut out = Vec::new();
             let mut take_next = false;
@@ -1026,11 +886,7 @@ fn check_vars(tpl: &str, known: &[&str]) -> Result<(), PolicyError> {
     })
 }
 
-/// The precedence `order` must name exactly the policy's `[probe.*]`
-/// tables: every entry non-empty and unique, every entry backed by a
-/// table, and every table ranked. A mismatch is a policy bug (adding a
-/// probe without ranking it, or ranking a probe that doesn't exist), so
-/// it fails loudly at load rather than yielding an undefined winner.
+/// `order` must name exactly the `[probe.*]` tables, or the winner is undefined.
 fn validate_order(
     order: &[String],
     probes: &BTreeMap<String, ProbeSpec>,
@@ -1062,21 +918,13 @@ fn sha256_hex(text: &str) -> String {
     hex::encode(h.finalize())
 }
 
-/// The three compiler-flag keys whose composition is owned by
-/// `compose_cflags`/`compose_ldflags` (repro + recipe + floor layering).
-/// Ops on these are folded into that composition, not the generic pass.
+/// Ops on these fold into compose_cflags/compose_ldflags, not the generic pass.
 const FLAG_KEYS: [&str; 3] = ["CFLAGS", "CXXFLAGS", "LDFLAGS"];
 
-/// The Rust counterpart, composed by `compose_rustflags` and folded into
-/// the same machinery -- but only for a probe that opts in, since every
-/// other probe has no business rewriting a recipe's RUSTFLAGS.
+/// Folded only for a probe that opts in via inject_rustflags.
 const RUSTFLAGS_KEY: &str = "RUSTFLAGS";
 
-/// Apply ops-table `[env]` edits over an already-composed env. Each op
-/// key edits its inherited value (the probe default already in `out`, or
-/// empty if absent), then replaces every prior entry for that key with
-/// the single composed result at the end. Keys in `skip` are left for a
-/// dedicated composer to handle.
+/// Each op edits its inherited value and replaces every prior entry for that key; `skip` keys are left alone.
 fn apply_env_ops(out: &mut Vec<(String, String)>, env_ops: &[(String, EnvOps)], skip: &[&str]) {
     for (key, ops) in env_ops {
         if skip.contains(&key.as_str()) {
