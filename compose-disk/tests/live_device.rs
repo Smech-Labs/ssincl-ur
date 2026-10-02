@@ -461,6 +461,7 @@ fn composing_onto_a_device_writes_it_in_place_at_the_device_s_own_size() {
     );
     std::fs::create_dir_all(root.join("usr/bin")).expect("usr/bin");
     std::fs::write(root.join("usr/bin/marker"), b"composed\n").expect("marker");
+    stage_sd_boot(&root);
     let out = composer.finalize().expect("finalize onto a device");
     assert!(
         !is_mountpoint(&root),
@@ -550,6 +551,7 @@ fn installs_into(shape: RootShape, mkfs: (&str, &str), fstype: &str, subvol: Opt
     std::fs::create_dir_all(root.join("usr/bin")).expect("usr/bin");
     std::fs::write(root.join("usr/bin/marker"), b"composed\n").expect("marker");
     std::fs::create_dir_all(root.join("home/someone")).expect("home");
+    stage_sd_boot(&root);
     composer.finalize().expect("finalize onto a device");
     assert!(
         !is_mountpoint(&root),
@@ -668,6 +670,7 @@ fn a_baked_seed_is_written_into_the_installed_root_with_no_partition() {
     .expect("fake instance-setup");
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    stage_sd_boot(&root);
     composer.finalize().expect("finalize onto a device");
     assert!(!is_mountpoint(&root), "nothing may stay mounted after the install");
 
@@ -706,6 +709,7 @@ fn each_install_gets_its_own_identifiers() {
         let repo = RepoIndex::new();
         let mut composer = compose_disk::open(spec, &root, &repo, &NoStore);
         composer.prepare().expect("partition, format and mount");
+        stage_sd_boot(&root);
         composer.finalize().expect("finalize onto a device");
 
         let disk = sgdisk_disk_guid(&lo.dev);
@@ -760,6 +764,14 @@ fn each_install_gets_its_own_identifiers() {
         seen.push((disk, esp, root_uuid, token));
     }
     assert_ne!(seen[0], seen[1], "two installs must not share identifiers");
+}
+
+/// An install refuses a closure with no systemd-boot to put on the ESP; these
+/// tests install no closure, so they place a stand-in where it would land.
+fn stage_sd_boot(root: &Path) {
+    let efi = root.join("usr/lib/systemd/boot/efi/systemd-bootx64.efi");
+    std::fs::create_dir_all(efi.parent().unwrap()).expect("efi dir");
+    std::fs::write(&efi, b"MZ stand-in\n").expect("sd-boot stand-in");
 }
 
 /// sgdisk prints GUIDs upper-cased; everything else here is lower-case.
