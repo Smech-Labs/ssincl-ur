@@ -1715,10 +1715,16 @@ fn reconcile_interrupted_jobs(
         } else {
             store.set_job_failure_kind(&job.id, JobFailureKind::Interrupted)?;
             store.update_job_state(&job.id, JobState::Failed)?;
-            if let Some(run) = store.get_run(&job.run_id)? {
-                let mut summary = run.summary;
-                summary.recipes_fail += 1;
-                store.update_run_summary(&job.run_id, &summary)?;
+            if store.get_run(&job.run_id)?.is_some() {
+                store.add_run_summary(
+                    &job.run_id,
+                    &autobuilder_api::RunSummary {
+                        recipes_total: 0,
+                        recipes_ok: 0,
+                        recipes_fail: 1,
+                        recipes_skip: 0,
+                    },
+                )?;
             }
             eprintln!(
                 "reconcile: job {} interrupted {count} times (> cap {cap}); marking failed",

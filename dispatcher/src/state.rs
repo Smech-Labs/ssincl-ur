@@ -178,6 +178,16 @@ pub trait StateStore: Send + Sync {
     /// returns `Ok(false)`; a successful transition returns
     /// `Ok(true)`. Unknown job ids return [`Error::JobNotFound`].
     fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error>;
+    /// Compare-and-set form of [`Self::update_job_state`]: applies only
+    /// while the job is still in `from`. `Ok(false)` when it has moved on.
+    /// The default is a non-atomic read-then-write for stub stores.
+    fn update_job_state_if(&self, id: &JobId, from: JobState, to: JobState) -> Result<bool, Error> {
+        match self.get_job(id)? {
+            Some(job) if job.state == from => self.update_job_state(id, to),
+            Some(_) => Ok(false),
+            None => Err(Error::JobNotFound(id.as_str().to_string())),
+        }
+    }
     /// Record the sub-classification of a failed job. Called by
     /// the worker subprocess right before exit so the executor's
     /// transition to `JobState::Failed` is followed by a row
@@ -292,6 +302,25 @@ pub trait StateStore: Send + Sync {
         Ok(None)
     }
     fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error>;
+    /// Add `delta` to each of the run's summary counters. Concurrent
+    /// writers (executor, cancel, reconcile) each add their own counts
+    /// instead of overwriting one another's snapshot. The default is a
+    /// non-atomic read-modify-write for stub stores.
+    fn add_run_summary(&self, id: &RunId, delta: &RunSummary) -> Result<(), Error> {
+        let run = self
+            .get_run(id)?
+            .ok_or_else(|| Error::RunNotFound(id.as_str().to_string()))?;
+        let s = run.summary;
+        self.update_run_summary(
+            id,
+            &RunSummary {
+                recipes_total: s.recipes_total.saturating_add(delta.recipes_total),
+                recipes_ok: s.recipes_ok.saturating_add(delta.recipes_ok),
+                recipes_fail: s.recipes_fail.saturating_add(delta.recipes_fail),
+                recipes_skip: s.recipes_skip.saturating_add(delta.recipes_skip),
+            },
+        )
+    }
     fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error>;
     /// Replay a job's persisted event log starting after `after_id`
     /// (inclusive of all id > after_id; `None` means from the

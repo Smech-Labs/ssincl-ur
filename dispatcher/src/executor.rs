@@ -20,7 +20,7 @@
 
 use std::sync::{Arc, Condvar, Mutex};
 
-use autobuilder_api::{BuildMode, JobEvent, JobFailureKind, JobId, JobState, RunId};
+use autobuilder_api::{BuildMode, JobEvent, JobFailureKind, JobId, JobState, RunId, RunSummary};
 
 use std::path::PathBuf;
 
@@ -187,14 +187,19 @@ impl RunExecutor {
         // retention window instead of being reaped the instant they
         // succeed. Only convergence (registry) runs reap eagerly.
         let scratch_run = is_scratch_class(&run);
-        let mut summary = run.summary;
+        let mut delta = RunSummary {
+            recipes_total: 0,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        };
         let mut aborted = run.mode == BuildMode::Release
             && jobs.iter().any(|j| j.state == JobState::Failed);
 
         for job in &jobs {
             if aborted {
                 if self.transition_logged(&job.id, JobState::Pending, JobState::Skipped) {
-                    summary.recipes_skip += 1;
+                    delta.recipes_skip += 1;
                 }
                 continue;
             }
@@ -206,18 +211,20 @@ impl RunExecutor {
             // at the end of this iteration (or on early return).
             let _permit = self.gate.acquire();
 
-            // Pending -> Running. Refused transitions mean the job
-            // was cancelled out-of-band (e.g., via DELETE /jobs/
-            // {id} between dispatch and execute). Skip silently;
-            // counters were already updated by the cancellation
-            // path.
+            // Refused: cancelled out-of-band, and the canceller counted it.
             if !self.transition_logged(&job.id, JobState::Pending, JobState::Running) {
                 continue;
             }
 
             let mut harness_failed = false;
             let waited = match self.harness.spawn(&job.id) {
-                Ok(handle) => self.harness.wait(handle),
+                Ok(handle) => {
+                    // Force-cancelled between the claim and the spawn: the canceller found no worker to kill.
+                    if matches!(self.state.get_job(&job.id), Ok(Some(j)) if j.state == JobState::Cancelled) {
+                        let _ = self.harness.cancel(&job.id);
+                    }
+                    self.harness.wait(handle)
+                }
                 Err(e) => Err(e),
             };
             let exit = match waited {
@@ -258,11 +265,15 @@ impl RunExecutor {
                     }
                 }
             };
-            self.transition_logged(&job.id, JobState::Running, new_state);
+            let landed = self.transition_logged(&job.id, JobState::Running, new_state);
             if harness_failed {
                 if let Err(e) = self.state.set_job_failure_kind(&job.id, JobFailureKind::Other) {
                     eprintln!("converge: set failure_kind for job {}: {e}", job.id.as_str());
                 }
+            }
+
+            if !landed {
+                continue;
             }
 
             if matches!(new_state, JobState::Succeeded) && !scratch_run {
@@ -282,9 +293,9 @@ impl RunExecutor {
             }
 
             match new_state {
-                JobState::Succeeded => summary.recipes_ok += 1,
+                JobState::Succeeded => delta.recipes_ok += 1,
                 JobState::Failed => {
-                    summary.recipes_fail += 1;
+                    delta.recipes_fail += 1;
                     // Bubble the failure to the daemon's stderr (-> service
                     // journal). Without this a build failure is silent
                     // outside the per-job log file: the operator sees
@@ -305,11 +316,11 @@ impl RunExecutor {
                         aborted = true;
                     }
                 }
-                JobState::Cancelled => summary.recipes_skip += 1,
+                JobState::Cancelled => delta.recipes_skip += 1,
                 _ => {}
             }
         }
-        self.state.update_run_summary(run_id, &summary)?;
+        self.state.add_run_summary(run_id, &delta)?;
 
         self.state
             .set_run_finished_at(run_id, &now_rfc3339())?;
@@ -373,12 +384,12 @@ impl RunExecutor {
     }
 
     /// Returns true if the transition was applied (state changed),
-    /// false if the job was already in a terminal state (refused).
+    /// false if the job had already left `from` (refused).
     /// The StateChange event is appended only on a successful
     /// transition, and the same event is broadcast over the
     /// [`EventBus`] for live-tail subscribers.
     fn transition(&self, id: &JobId, from: JobState, to: JobState) -> Result<bool, Error> {
-        let changed = self.state.update_job_state(id, to)?;
+        let changed = self.state.update_job_state_if(id, from, to)?;
         if changed {
             let event = JobEvent::StateChange {
                 ts: now_rfc3339(),

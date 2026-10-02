@@ -435,8 +435,8 @@ fn cancel_run_force_cancels_running_job_with_no_live_worker() {
     let harness = Arc::new(RecordingHarness { cancelled: Mutex::new(vec![]), found_live: false });
     let (_run_id, running) = dispatch_then_running(&fx, harness.clone());
 
-    // cancel was attempted...
-    assert_eq!(harness.cancelled.lock().unwrap().len(), 1);
+    // cancel was attempted, and again after the force in case a worker spawned meanwhile...
+    assert_eq!(harness.cancelled.lock().unwrap().len(), 2);
     // ...and with no worker to do it, cancel_run force-transitioned the
     // orphaned Running job to Cancelled so it does not dangle.
     let job = fx.state.get_job(&running).unwrap().unwrap();

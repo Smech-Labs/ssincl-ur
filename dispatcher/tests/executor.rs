@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use dispatcher::{
     ArtifactRef, BuildMode, Error, EventBus, FilesystemPublisher, GcConfig, Job, JobFilter, JobId,
+    Scheduler,
     JobKind, JobState, NoopWorkerHarness, RegistryName, Run, RunExecutor, RunId, RunSummary,
     SqliteStateStore, StageRepoName, StageRepoPublisher, StateStore, Trigger, WorkerExit,
     WorkerHandle, WorkerHarness,
@@ -134,13 +135,15 @@ impl WorkerHarness for ScriptedWorker {
 /// any run's jobs in recipe order, so its multi-job failure semantics are
 /// exercised on a hand-built run.
 fn dispatch(fx: &Fixture, mode: BuildMode) -> dispatcher::RunId {
+    dispatch_jobs(
+        fx,
+        mode,
+        &[("zlib", "1.3.1"), ("perl", "5.38.0"), ("make", "4.4.1"), ("m4", "1.4.21")],
+    )
+}
+
+fn dispatch_jobs(fx: &Fixture, mode: BuildMode, jobs: &[(&str, &str)]) -> dispatcher::RunId {
     let run_id = RunId::from(ulid::Ulid::new().to_string().as_str());
-    let jobs = [
-        ("zlib", "1.3.1"),
-        ("perl", "5.38.0"),
-        ("make", "4.4.1"),
-        ("m4", "1.4.21"),
-    ];
     fx.state
         .create_run(&Run {
             id: run_id.clone(),
@@ -161,7 +164,7 @@ fn dispatch(fx: &Fixture, mode: BuildMode) -> dispatcher::RunId {
             recipe_path: None,
         })
         .unwrap();
-    for (recipe, version) in jobs {
+    for &(recipe, version) in jobs {
         fx.state
             .create_job(&Job {
                 id: JobId::from(ulid::Ulid::new().to_string().as_str()),
@@ -954,4 +957,236 @@ fn release_resume_skips_pending_jobs_after_a_pre_restart_failure() {
     assert!(run.finished_at.is_some());
     assert_eq!(run.summary.recipes_skip, 3);
     assert_eq!(run.summary.recipes_ok, 0);
+}
+
+/// A worker that runs until `cancel` kills it.
+#[derive(Default)]
+struct KillableHarness {
+    live: Mutex<HashMap<String, bool>>,
+    cv: std::sync::Condvar,
+    cancels: Mutex<Vec<String>>,
+}
+
+impl KillableHarness {
+    fn wait_live(&self, id: &JobId) {
+        let live = self.live.lock().unwrap();
+        let (_live, t) = self
+            .cv
+            .wait_timeout_while(live, std::time::Duration::from_secs(10), |l| {
+                !l.contains_key(id.as_str())
+            })
+            .unwrap();
+        assert!(!t.timed_out(), "worker for {} never spawned", id.as_str());
+    }
+}
+
+impl WorkerHarness for KillableHarness {
+    fn spawn(&self, job_id: &JobId) -> Result<WorkerHandle, Error> {
+        self.live.lock().unwrap().insert(job_id.as_str().to_string(), false);
+        self.cv.notify_all();
+        Ok(WorkerHandle { job_id: job_id.clone(), pid: 0 })
+    }
+    fn wait(&self, handle: WorkerHandle) -> Result<WorkerExit, Error> {
+        let live = self.live.lock().unwrap();
+        let (_live, t) = self
+            .cv
+            .wait_timeout_while(live, std::time::Duration::from_secs(10), |l| {
+                l.get(handle.job_id.as_str()) != Some(&true)
+            })
+            .unwrap();
+        // A worker nobody kills "finishes", so a missed kill shows as a wrong count, not a hang.
+        Ok(if t.timed_out() { WorkerExit::Ok } else { WorkerExit::Killed { signal: 9 } })
+    }
+    fn cancel(&self, job_id: &JobId) -> Result<bool, Error> {
+        self.cancels.lock().unwrap().push(job_id.as_str().to_string());
+        let mut live = self.live.lock().unwrap();
+        match live.get_mut(job_id.as_str()) {
+            Some(killed @ false) => {
+                *killed = true;
+                self.cv.notify_all();
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+fn job_ids(fx: &Fixture, run_id: &RunId) -> Vec<JobId> {
+    fx.state
+        .list_jobs(&JobFilter { run_id: Some(run_id.clone()), ..Default::default() })
+        .unwrap()
+        .into_iter()
+        .map(|j| j.id)
+        .collect()
+}
+
+fn assert_counts_add_up(fx: &Fixture, run_id: &RunId, skip: u32) {
+    let s = fx.state.get_run(run_id).unwrap().unwrap().summary;
+    assert_eq!(s.recipes_skip, skip, "{s:?}");
+    assert_eq!(s.recipes_ok + s.recipes_fail + s.recipes_skip, s.recipes_total, "{s:?}");
+}
+
+#[test]
+fn cancel_while_a_job_runs_and_another_run_waits_on_the_gate_keeps_every_count() {
+    let fx = build_fixture();
+    let harness = Arc::new(KillableHarness::default());
+    let exec = Arc::new(RunExecutor::new(
+        fx.state.clone() as Arc<dyn StateStore>,
+        harness.clone(),
+        Arc::new(EventBus::default()),
+        1,
+    ));
+    let run_a = dispatch(&fx, BuildMode::Release);
+    let run_b = dispatch(&fx, BuildMode::Release);
+
+    let a = {
+        let (exec, id) = (exec.clone(), run_a.clone());
+        std::thread::spawn(move || exec.execute_run(&id).expect("execute a"))
+    };
+    harness.wait_live(&job_ids(&fx, &run_a)[0]);
+    let b = {
+        let (exec, id) = (exec.clone(), run_b.clone());
+        std::thread::spawn(move || exec.execute_run(&id).expect("execute b"))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+
+    let sched = dispatcher::LocalScheduler::new(vec![], vec![], fx.state.clone() as Arc<dyn StateStore>)
+        .with_harness(harness.clone());
+    sched.cancel_run(&run_b).expect("cancel b");
+    sched.cancel_run(&run_a).expect("cancel a");
+    a.join().unwrap();
+    b.join().unwrap();
+
+    assert_counts_add_up(&fx, &run_a, 4);
+    assert_counts_add_up(&fx, &run_b, 4);
+    let live = harness.live.lock().unwrap();
+    assert!(job_ids(&fx, &run_b).iter().all(|j| !live.contains_key(j.as_str())));
+    for id in job_ids(&fx, &run_a).into_iter().chain(job_ids(&fx, &run_b)) {
+        assert_eq!(fx.state.get_job(&id).unwrap().unwrap().state, JobState::Cancelled);
+    }
+}
+
+/// Delegates to the SQLite store, running `hook` just before the first
+/// Pending -> Cancelled compare-and-set, so a test can slip an executor
+/// claim between `cancel_run`'s list and its cancel.
+struct ClaimRaceStore {
+    inner: Arc<SqliteStateStore>,
+    hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+#[allow(clippy::result_large_err)]
+impl StateStore for ClaimRaceStore {
+    fn create_run(&self, run: &Run) -> Result<(), Error> {
+        self.inner.create_run(run)
+    }
+    fn create_job(&self, job: &Job) -> Result<(), Error> {
+        self.inner.create_job(job)
+    }
+    fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error> {
+        self.inner.update_job_state(id, new)
+    }
+    fn update_job_state_if(&self, id: &JobId, from: JobState, to: JobState) -> Result<bool, Error> {
+        if from == JobState::Pending && to == JobState::Cancelled {
+            if let Some(hook) = self.hook.lock().unwrap().take() {
+                hook();
+            }
+        }
+        self.inner.update_job_state_if(id, from, to)
+    }
+    fn set_job_failure_kind(&self, id: &JobId, kind: autobuilder_api::JobFailureKind) -> Result<(), Error> {
+        self.inner.set_job_failure_kind(id, kind)
+    }
+    fn set_job_check_result(&self, id: &JobId, check: &dispatcher::CheckCounts) -> Result<(), Error> {
+        self.inner.set_job_check_result(id, check)
+    }
+    fn bump_interrupt_count(&self, id: &JobId) -> Result<u32, Error> {
+        self.inner.bump_interrupt_count(id)
+    }
+    fn set_dep_fingerprint(&self, id: &JobId, fingerprint: &str) -> Result<(), Error> {
+        self.inner.set_dep_fingerprint(id, fingerprint)
+    }
+    fn update_job_artifacts(&self, id: &JobId, artifacts: &[ArtifactRef]) -> Result<(), Error> {
+        self.inner.update_job_artifacts(id, artifacts)
+    }
+    fn append_event(&self, id: &JobId, event: &dispatcher::JobEvent) -> Result<i64, Error> {
+        self.inner.append_event(id, event)
+    }
+    fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<Job>, Error> {
+        self.inner.list_jobs(filter)
+    }
+    fn list_backoff_rows(&self) -> Result<Vec<dispatcher::BackoffRow>, Error> {
+        self.inner.list_backoff_rows()
+    }
+    fn get_job(&self, id: &JobId) -> Result<Option<Job>, Error> {
+        self.inner.get_job(id)
+    }
+    fn list_runs(&self, stage_repo: &StageRepoName) -> Result<Vec<Run>, Error> {
+        self.inner.list_runs(stage_repo)
+    }
+    fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error> {
+        self.inner.get_run(id)
+    }
+    fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error> {
+        self.inner.update_run_summary(id, summary)
+    }
+    fn add_run_summary(&self, id: &RunId, delta: &RunSummary) -> Result<(), Error> {
+        self.inner.add_run_summary(id, delta)
+    }
+    fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error> {
+        self.inner.set_run_finished_at(id, finished_at)
+    }
+    fn list_events(
+        &self,
+        job_id: &JobId,
+        after_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(i64, dispatcher::JobEvent)>, Error> {
+        self.inner.list_events(job_id, after_id, limit)
+    }
+    fn events_after_global(
+        &self,
+        after_id: i64,
+        limit: usize,
+    ) -> Result<Vec<(JobId, i64, dispatcher::JobEvent)>, Error> {
+        self.inner.events_after_global(after_id, limit)
+    }
+    fn max_event_id(&self) -> Result<i64, Error> {
+        self.inner.max_event_id()
+    }
+    fn audit_append(&self, entry: &dispatcher::AuditEntry) -> Result<(), Error> {
+        self.inner.audit_append(entry)
+    }
+    fn audit_tail(&self, limit: usize) -> Result<Vec<dispatcher::AuditEntry>, Error> {
+        self.inner.audit_tail(limit)
+    }
+}
+
+#[test]
+fn a_job_claimed_between_cancel_list_and_cancel_is_killed_and_counted_once() {
+    let fx = build_fixture();
+    let run_id = dispatch_jobs(&fx, BuildMode::Release, &[("m4", "1.4.21")]);
+    let job = job_ids(&fx, &run_id).remove(0);
+    let harness = Arc::new(KillableHarness::default());
+    let exec = Arc::new(make_exec(fx.state.clone() as Arc<dyn StateStore>, harness.clone()));
+    let executor_thread = Arc::new(Mutex::new(None));
+
+    let store = Arc::new(ClaimRaceStore { inner: fx.state.clone(), hook: Mutex::new(None) });
+    *store.hook.lock().unwrap() = Some(Box::new({
+        let (exec, harness, run_id, job, slot) =
+            (exec.clone(), harness.clone(), run_id.clone(), job.clone(), executor_thread.clone());
+        move || {
+            let t = std::thread::spawn(move || exec.execute_run(&run_id).expect("execute"));
+            harness.wait_live(&job);
+            *slot.lock().unwrap() = Some(t);
+        }
+    }));
+
+    let sched = dispatcher::LocalScheduler::new(vec![], vec![], store as Arc<dyn StateStore>)
+        .with_harness(harness.clone());
+    sched.cancel_run(&run_id).expect("cancel");
+    executor_thread.lock().unwrap().take().expect("hook ran").join().unwrap();
+
+    assert_eq!(harness.cancels.lock().unwrap().as_slice(), &[job.as_str().to_string()]);
+    assert_eq!(fx.state.get_job(&job).unwrap().unwrap().state, JobState::Cancelled);
+    assert_counts_add_up(&fx, &run_id, 1);
 }

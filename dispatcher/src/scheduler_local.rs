@@ -130,18 +130,39 @@ impl LocalScheduler {
             })
     }
 
-    /// Transition a job to `Cancelled` and record the `StateChange`
-    /// event. Used by `cancel_run` for `Pending` jobs and for `Running`
-    /// jobs with no live worker to interrupt.
-    fn cancel_job_state(&self, id: &JobId, from: JobState, now: &str) -> Result<(), Error> {
-        self.state.update_job_state(id, JobState::Cancelled)?;
+    /// Cancel a job still in `from`, recording the `StateChange` event.
+    /// `false` when it had already moved on.
+    fn cancel_job_state(&self, id: &JobId, from: JobState, now: &str) -> Result<bool, Error> {
+        if !self.state.update_job_state_if(id, from, JobState::Cancelled)? {
+            return Ok(false);
+        }
         let event = JobEvent::StateChange {
             ts: now.to_string(),
             from,
             to: JobState::Cancelled,
         };
         self.state.append_event(id, &event)?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// Kill a `Running` job's worker; the executor counts the kill. With no
+    /// live worker, force it to `Cancelled` here. True when this call counted it.
+    fn cancel_running(&self, id: &JobId, now: &str) -> Result<bool, Error> {
+        let killed = match &self.harness {
+            Some(h) => h.cancel(id)?,
+            None => false,
+        };
+        if killed {
+            return Ok(false);
+        }
+        let counted = self.cancel_job_state(id, JobState::Running, now)?;
+        if counted {
+            // A worker spawned since the first try sees Cancelled after its spawn, or is killed here.
+            if let Some(h) = &self.harness {
+                h.cancel(id)?;
+            }
+        }
+        Ok(counted)
     }
 }
 
@@ -459,31 +480,36 @@ impl Scheduler for LocalScheduler {
         let now = now_rfc3339();
         let mut cancelled = 0u32;
         for job in &jobs {
-            match job.state {
+            let counted = match job.state {
                 JobState::Pending => {
-                    self.cancel_job_state(&job.id, JobState::Pending, &now)?;
-                    cancelled += 1;
-                }
-                JobState::Running => {
-                    // Signal the worker; the executor's wait() turns the
-                    // kill into Running -> Cancelled. Only force the
-                    // transition ourselves when there is no live worker
-                    // to do it for us.
-                    let killed = match &self.harness {
-                        Some(h) => h.cancel(&job.id)?,
-                        None => false,
-                    };
-                    if !killed {
-                        self.cancel_job_state(&job.id, JobState::Running, &now)?;
-                        cancelled += 1;
+                    if self.cancel_job_state(&job.id, JobState::Pending, &now)? {
+                        true
+                    } else {
+                        // The executor claimed it between the list and the cancel.
+                        match self.state.get_job(&job.id)? {
+                            Some(j) if j.state == JobState::Running => {
+                                self.cancel_running(&job.id, &now)?
+                            }
+                            _ => false,
+                        }
                     }
                 }
-                _ => {}
+                JobState::Running => self.cancel_running(&job.id, &now)?,
+                _ => false,
+            };
+            if counted {
+                cancelled += 1;
             }
         }
-        let mut summary = run.summary;
-        summary.recipes_skip = summary.recipes_skip.saturating_add(cancelled);
-        self.state.update_run_summary(id, &summary)?;
+        self.state.add_run_summary(
+            id,
+            &RunSummary {
+                recipes_total: 0,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: cancelled,
+            },
+        )?;
         self.state.set_run_finished_at(id, &now)?;
         Ok(())
     }

@@ -716,6 +716,92 @@ fn image_test_run_row(row: &Row) -> rusqlite::Result<crate::state::ImageTestRunR
     })
 }
 
+fn transition_job(
+    conn: &Connection,
+    id: &JobId,
+    from: Option<JobState>,
+    new: JobState,
+) -> Result<bool, Error> {
+    let from = from.map(job_state_str);
+    // Single wall-clock sample so the same value lands on both
+    // finished_at and duration_s (and so the test surface can
+    // assert duration_s = 0 when started_at and finished_at are
+    // stamped from the same call).
+    let now = now_rfc3339();
+    // pending -> running: stamp started_at (COALESCE so a
+    // pathological re-entry never overwrites the original).
+    // running -> terminal: stamp finished_at and compute
+    // duration_s from started_at. SQLite's strftime('%s', text)
+    // accepts RFC3339 strings; if started_at is somehow NULL
+    // (job that skipped Running -- e.g., aborted pending ->
+    // skipped) duration_s stays NULL. The terminal-guard NOT IN
+    // clause keeps the historical invariant that a terminal job
+    // is immutable.
+    let n = match new {
+        JobState::Running => conn.execute(
+            "UPDATE jobs SET
+                state = ?1,
+                started_at = COALESCE(started_at, ?2)
+             WHERE id = ?3
+               AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')
+               AND (?4 IS NULL OR state = ?4)",
+            params![job_state_str(new), now, id.as_str(), from],
+        )?,
+        JobState::Succeeded | JobState::Failed | JobState::Cancelled | JobState::Skipped => {
+            conn.execute(
+                "UPDATE jobs SET
+                    state = ?1,
+                    finished_at = ?2,
+                    duration_s = CASE
+                        WHEN started_at IS NOT NULL THEN
+                            CAST(strftime('%s', ?2) AS INTEGER)
+                            - CAST(strftime('%s', started_at) AS INTEGER)
+                        ELSE NULL
+                    END
+                 WHERE id = ?3
+                   AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')
+                   AND (?4 IS NULL OR state = ?4)",
+                params![job_state_str(new), now, id.as_str(), from],
+            )?
+        }
+        JobState::Pending => conn.execute(
+            "UPDATE jobs SET state = ?1
+             WHERE id = ?3
+               AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')
+               AND (?4 IS NULL OR state = ?4)",
+            params![job_state_str(new), now, id.as_str(), from],
+        )?,
+        // running -> interrupted: not terminal. Clear started_at
+        // so the resumed run (interrupted -> pending -> running)
+        // re-stamps a fresh start and duration_s reflects the
+        // attempt that actually finishes, not the wall-clock that
+        // spans the daemon's downtime.
+        JobState::Interrupted => conn.execute(
+            "UPDATE jobs SET state = ?1, started_at = NULL
+             WHERE id = ?3
+               AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')
+               AND (?4 IS NULL OR state = ?4)",
+            params![job_state_str(new), now, id.as_str(), from],
+        )?,
+    };
+    if n == 1 {
+        return Ok(true);
+    }
+    // Rowcount 0: either the job is in a terminal state, or it
+    // doesn't exist at all. Distinguish via a follow-up SELECT.
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT id FROM jobs WHERE id = ?1",
+            params![id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match exists {
+        Some(_) => Ok(false),
+        None => Err(Error::JobNotFound(id.as_str().to_string())),
+    }
+}
+
 impl StateStore for SqliteStateStore {
     fn create_run(&self, run: &Run) -> Result<(), Error> {
         let conn = self.lock_conn()?;
@@ -836,80 +922,11 @@ impl StateStore for SqliteStateStore {
     }
 
     fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error> {
-        let conn = self.lock_conn()?;
-        // Single wall-clock sample so the same value lands on both
-        // finished_at and duration_s (and so the test surface can
-        // assert duration_s = 0 when started_at and finished_at are
-        // stamped from the same call).
-        let now = now_rfc3339();
-        // pending -> running: stamp started_at (COALESCE so a
-        // pathological re-entry never overwrites the original).
-        // running -> terminal: stamp finished_at and compute
-        // duration_s from started_at. SQLite's strftime('%s', text)
-        // accepts RFC3339 strings; if started_at is somehow NULL
-        // (job that skipped Running -- e.g., aborted pending ->
-        // skipped) duration_s stays NULL. The terminal-guard NOT IN
-        // clause keeps the historical invariant that a terminal job
-        // is immutable.
-        let n = match new {
-            JobState::Running => conn.execute(
-                "UPDATE jobs SET
-                    state = ?1,
-                    started_at = COALESCE(started_at, ?2)
-                 WHERE id = ?3
-                   AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
-                params![job_state_str(new), now, id.as_str()],
-            )?,
-            JobState::Succeeded | JobState::Failed | JobState::Cancelled | JobState::Skipped => {
-                conn.execute(
-                    "UPDATE jobs SET
-                        state = ?1,
-                        finished_at = ?2,
-                        duration_s = CASE
-                            WHEN started_at IS NOT NULL THEN
-                                CAST(strftime('%s', ?2) AS INTEGER)
-                                - CAST(strftime('%s', started_at) AS INTEGER)
-                            ELSE NULL
-                        END
-                     WHERE id = ?3
-                       AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
-                    params![job_state_str(new), now, id.as_str()],
-                )?
-            }
-            JobState::Pending => conn.execute(
-                "UPDATE jobs SET state = ?1
-                 WHERE id = ?2
-                   AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
-                params![job_state_str(new), id.as_str()],
-            )?,
-            // running -> interrupted: not terminal. Clear started_at
-            // so the resumed run (interrupted -> pending -> running)
-            // re-stamps a fresh start and duration_s reflects the
-            // attempt that actually finishes, not the wall-clock that
-            // spans the daemon's downtime.
-            JobState::Interrupted => conn.execute(
-                "UPDATE jobs SET state = ?1, started_at = NULL
-                 WHERE id = ?2
-                   AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
-                params![job_state_str(new), id.as_str()],
-            )?,
-        };
-        if n == 1 {
-            return Ok(true);
-        }
-        // Rowcount 0: either the job is in a terminal state, or it
-        // doesn't exist at all. Distinguish via a follow-up SELECT.
-        let exists: Option<String> = conn
-            .query_row(
-                "SELECT id FROM jobs WHERE id = ?1",
-                params![id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match exists {
-            Some(_) => Ok(false),
-            None => Err(Error::JobNotFound(id.as_str().to_string())),
-        }
+        transition_job(&*self.lock_conn()?, id, None, new)
+    }
+
+    fn update_job_state_if(&self, id: &JobId, from: JobState, to: JobState) -> Result<bool, Error> {
+        transition_job(&*self.lock_conn()?, id, Some(from), to)
     }
 
     fn set_job_failure_kind(
@@ -1222,6 +1239,25 @@ impl StateStore for SqliteStateStore {
                 summary.recipes_ok,
                 summary.recipes_fail,
                 summary.recipes_skip,
+                id.as_str(),
+            ],
+        )?;
+        if n == 0 {
+            return Err(Error::RunNotFound(id.as_str().to_string()));
+        }
+        Ok(())
+    }
+
+    fn add_run_summary(&self, id: &RunId, delta: &RunSummary) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        let n = conn.execute(
+            "UPDATE runs SET recipes_total = recipes_total + ?1, recipes_ok = recipes_ok + ?2,
+                recipes_fail = recipes_fail + ?3, recipes_skip = recipes_skip + ?4 WHERE id = ?5",
+            params![
+                delta.recipes_total,
+                delta.recipes_ok,
+                delta.recipes_fail,
+                delta.recipes_skip,
                 id.as_str(),
             ],
         )?;
