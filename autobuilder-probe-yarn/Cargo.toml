@@ -12,6 +12,7 @@ description = "Node.js / yarn build-system probe for the Ur Project autobuilder.
 [dependencies]
 autobuilder-core = { path = "../autobuilder-core" }
 pkg-build = { path = "../pkg-build" }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
