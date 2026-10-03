@@ -127,8 +127,8 @@ The timestamp bounds a freeze attack: a client cannot be held on metadata more t
 
 **The alarm.** If the heartbeat stops, every client correctly concludes the repo is stale after 4 days, so silence has to be noticed, and a job cannot report its own death. Alerts go to the maintainer's ntfy server, topic `ur`, from two places:
 
-- The dispatcher sends what it sees go wrong: a refresh that fails, and the root-expiry warning.
-- `repo-freshness-check` (in `repo-server/contrib`) is the dead-man. A timer runs it on the mirror host against the files it serves, and on the build host against the public URL; it alerts when a published `timestamp.json` has under half its TTL left, or cannot be read. The mirror-host copy catches a dead build host, a stuck push or a dead heartbeat; the build-host copy catches a dead mirror. It is a shell script so the mirror host stays a dumb file server with no Ur binaries and no keys.
+- The dispatcher sends what it sees go wrong: a refresh that fails, the root-expiry warning, and an hourly probe of each public repo's published `timestamp.json` over its public URL, which catches a dead mirror host or a stuck push.
+- `repo-freshness-check` (in `repo-server/contrib/vps`) is the dead-man. A timer runs it on the mirror host against the files it serves; it alerts when a published `timestamp.json` has under half its TTL left, or cannot be read, which catches a dead build host, a dead daemon or a dead heartbeat. It is a shell script needing only `curl` and GNU `date`, so the mirror host stays a dumb file server with no Ur binaries and no keys.
 
 Both alert on a change into trouble, repeat while it lasts, and say so when it clears.
 

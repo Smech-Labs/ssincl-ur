@@ -601,6 +601,12 @@ the heartbeat -- uses the same TTLs, from an optional `[trust]` section:
 | `metadata_ttl_secs`       | 31536000 (365 d) | `targets.json` / `snapshot.json` lifetime on a public repo. |
 | `heartbeat_interval_secs` | 21600 (6 h) | Heartbeat cadence; `0` disables the loop. |
 | `root_expiry_warn_days`   | 90        | Warn when the newest root expires sooner. |
+| `probe_urls`              | `[]`      | Public repo base URLs whose `metadata/timestamp.json` the daemon probes. |
+| `probe_interval_secs`     | 3600      | Probe cadence. |
+
+The probe alerts when a published timestamp is unreachable or has under
+half of `timestamp_ttl_secs` left, repeats every 6 hours while that lasts,
+and says when it clears.
 
 Alerts go to ntfy when an optional `[alerts]` section names a topic:
 
