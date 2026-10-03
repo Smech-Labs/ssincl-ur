@@ -11,7 +11,7 @@
 # Run it once now: systemctl start repo-freshness-check; journalctl -u repo-freshness-check
 
 # The repo directories this host serves (or their public base URLs).
-REPOS="/srv/repo/Sandcastle/Base /srv/repo/Sandcastle/Common"
+REPOS="/srv/ur/repo/Sandcastle/Base /srv/ur/repo/Sandcastle/Common"
 NTFY_URL=https://cloud.foo-projects.org:444/ur
 # MIN_LEFT_SECS=172800
 # REPEAT_SECS=21600
