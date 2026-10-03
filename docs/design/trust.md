@@ -93,9 +93,13 @@ The v1 roots of Base and Common enroll one online key for all four roles. The cu
 
 1. On the build host, mint the new clerk for each repo.
 2. At the ceremony, generate the root key and build `2.root.json`: root role -> the offline root, other roles -> the new clerk. Sign it with the root key.
-3. Back on the build host, add the v1 key's signature (the old root must sign its successor), publish `2.root.json`, and switch the repo's seed to the new clerk.
-4. Rebuild the install images so they bake `2.root.json`.
-5. Shred the v1 seeds. Until then, whoever holds one can sign a competing `2.root.json` for any client or image still at v1.
+3. Back on the build host, add the v1 key's signature (`root-ceremony cosign --seed-file`; the old root must sign its successor), then shred the v1 seed. It has no use left, and while it exists it can sign a competing `2.root.json` for any client or image still at v1.
+4. Install the new clerk's seed, then install the root (below).
+5. Rebuild the install images so they bake `2.root.json`.
+
+### Installing a root
+
+A signed `N.root.json` goes into a repo through `POST /api/v1/layout/repos/{name}/install-root` (Admin). The endpoint is not a trust boundary: it accepts only a root that verifies against the repo's newest one, so only the offline key can make one it takes, and it never accepts key material. It re-signs the chain under the new root with the repo's current seed, so a clerk change installs the new seed first: `install -m 600` it into the trust-key directory, `POST /api/v1/layout/reload-trust`, then install the root. Publishes in between are refused, never wrongly signed.
 
 ### Frozen repos
 
