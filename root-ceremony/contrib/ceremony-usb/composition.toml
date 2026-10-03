@@ -1,0 +1,80 @@
+[composition]
+name        = "ceremony-usb"
+description = "Offline console-only live stick for the TUF root key ceremony"
+type        = "disk"
+arch        = "x86_64"
+version     = "2026.10"
+
+# docs/design/trust.md, "The ceremony": a laptop booted from this stick, no
+# network, nothing written that outlives the power-off. The root key exists
+# only in RAM and on the backups root-ceremony writes.
+#
+# Chain order is file order, lowest precedence first. Common shadows Base by
+# name, and each repo is trusted by its own key.
+[[repos]]
+name      = "Sandcastle-Base"
+url       = "http://ur-build.lan/Sandcastle/Base"
+tuf_root  = "/etc/pkg/sandcastle-base.root.json"
+trust_key = "9c8084eb4024ab2dc503a3d5b2098095a76fd2093df045dc20ca3073b16ef704"
+
+[[repos]]
+name      = "Sandcastle-Common"
+url       = "http://ur-build.lan/Sandcastle/Common"
+tuf_root  = "/etc/pkg/sandcastle-common.root.json"
+trust_key = "543df49455f62f44255d46c11c33a07f2ee5e61bdb5217bd66b9b21c74b79bb4"
+consumes  = ["Sandcastle-Base"]
+
+[packages]
+needed = [
+    "+sys",
+    "linux-kernel-stable/data",
+
+    # The ISO boot chain: the static live-init as the initramfs /init,
+    # isolinux for BIOS, systemd-boot for UEFI.
+    "live-init/bin-static",
+    "syslinux/data",
+    "systemd/boot",
+
+    # systemd-vconsole-setup execs loadkeys and setfont; without them the
+    # boot is degraded and the console stuck on the kernel's us layout.
+    "kbd",
+
+    # A shell to work in. shell-defaults supplies /etc/profile and the prompt.
+    "shell-defaults",
+    "procps-ng",
+    "grep",
+    "sed",
+    "gawk",
+    "findutils",
+    "which",
+    "less",
+    "vim/minimal",
+
+    # Preparing the backup sticks and the transfer stick: partition, FAT.
+    "parted",
+    "dosfstools",
+
+    # Deliberately absent: firmware (no wifi can come up without it), any
+    # network manager, pkg, openssh, and a desktop. dhcp is off below.
+]
+
+[disk]
+# A read-only medium: the overlay's upper is always tmpfs, so a shell
+# history, a mistyped share or a stray copy of the seed is gone at power-off.
+# The same file boots written to a stick with dd, under UEFI and BIOS, which
+# covers whatever old laptop does the ceremony.
+format          = "iso"
+filesystem_root = "erofs"
+firmware        = "hybrid"
+bootloader      = "systemd-boot"
+root_label      = "UR_CEREMONY"
+
+[guest]
+machine_id        = "ee857a21e1fbc0bed13797b8b2c0e222"
+# Root on the first console, no password: this stick is used at one table by
+# one person, and anyone holding it could boot their own medium anyway.
+autologin_console = "tty1"
+dhcp              = false
+seed_boot_entries = true
+boot_timeout      = 5
+boot_extra        = 0
