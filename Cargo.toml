@@ -70,6 +70,7 @@ members = [
     "repo-layout",
     "repo-search",
     "repo-server",
+    "root-ceremony",
     "sbom-core",
     "dispatcher",
     "test-coverage/gate",
