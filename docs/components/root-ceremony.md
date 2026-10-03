@@ -34,11 +34,12 @@ operator leaves the ceremony.
 
 ```text
 root-ceremony init   --usb DIR [--usb DIR]
-root-ceremony check  (--key FILE | --paper)
+root-ceremony check  (--key FILE | --paper | --seed-file FILE)
 root-ceremony sign   (--key FILE | --paper) --root FILE --out DIR
                      [--clerk PUBKEY] [--root-key PUBKEY|self] [--expires-days N]
 root-ceremony cosign (--key FILE | --paper | --seed-file FILE) --root FILE [--previous FILE]
 root-ceremony verify --root FILE [--previous FILE]
+root-ceremony clerk-new --out FILE
 root-ceremony --version
 ```
 
@@ -51,7 +52,8 @@ root-ceremony --version
     not read is found at the table, not in a disaster.
   - Prints the public key and keyid.
 - **`check`** restores the key from a stick or from both sheets and prints its
-  keyid. It is the two-yearly backup drill.
+  keyid. It is the two-yearly backup drill. With `--seed-file` it names the key
+  a dispatcher seed holds, before that seed co-signs or is shredded.
 - **`sign`** reads the repo's current root, builds version N+1, shows what
   changes and asks for `yes`, signs, and writes `<DIR>/<N+1>.root.json`
   (refusing to overwrite).
@@ -67,6 +69,10 @@ root-ceremony --version
   place by tmp + rename. `--seed-file` reads a 64-hex seed as the dispatcher
   stores it: the cutover's v1 key on the build host, where that key lives
   and must not travel.
+- **`clerk-new`** mints a clerk on the build host: a fresh seed written to
+  `--out` as 64 hex characters and a newline, the dispatcher's `<repo>.seed`
+  format, mode 0600, never over an existing file. It prints the keyid and the
+  public key, which is all the ceremony needs. The seed is never printed.
 - **`verify`** checks a root on its own (`verify_root_self`), and against the
   previous version when one is given (`verify_root`: both root-key sets, and
   N+1 succession). It names the keyids whose signature is still missing.
@@ -145,8 +151,8 @@ Crypto class ([`design/testing.md`](../design/testing.md)):
 
 ## Out of scope
 
-- Generating or holding clerk keys: a clerk is minted on the build host, and
-  only its public key reaches the ceremony.
+- Holding clerk keys: `clerk-new` runs on the build host, and only its public
+  key reaches the ceremony.
 - Publishing: copying roots into `metadata/` and rebuilding images happen on
   the build host.
 - Hardware tokens, QR codes, Shamir splits beyond the fixed two-of-two XOR.
