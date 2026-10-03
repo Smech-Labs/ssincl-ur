@@ -77,3 +77,38 @@ The ceremony uses three more, none of them this one:
 | Transfer | public files only: `N.root.json` in and out, clerk public keys |
 
 `parted` and `mkfs.vfat` are on the image to prepare them.
+
+## A clerk rotation (every six months)
+
+See `docs/design/trust.md`, "Rotation". The root key stays the same, so each new
+root is complete as soon as it is signed: there is no co-signing step. Needs a
+`root-ceremony` with `clerk-new`'s `.pub` files (0.0.61 or later).
+
+On the build host, per repo (`Sandcastle-Base` shown):
+
+```sh
+sudo install -d -m 700 -o dispatch -g dispatch /var/lib/dispatcher/keys/next
+sudo root-ceremony clerk-new --out /var/lib/dispatcher/keys/next/Sandcastle-Base.seed
+N=$(ls /var/lib/dispatcher/repos/Sandcastle/Base/metadata/ | grep -c '^[0-9]*\.root\.json$')
+mkdir -p /mnt/transfer/Base
+cp /var/lib/dispatcher/repos/Sandcastle/Base/metadata/$N.root.json /mnt/transfer/Base/
+cp /var/lib/dispatcher/keys/next/Sandcastle-Base.seed.pub /mnt/transfer/Base/clerk.pub
+```
+
+On the laptop, with a backup stick and the transfer stick mounted:
+
+```sh
+root-ceremony sign --key /mnt/a/root-key.enc --root /mnt/transfer/Base/$N.root.json \
+    --clerk /mnt/transfer/Base/clerk.pub
+root-ceremony check --key /mnt/b/root-key.enc      # exercise the other stick too
+```
+
+`sign` writes `<N+1>.root.json` beside the old one and should report VERIFIES as
+the successor of version N.
+
+Back on the build host, per repo: install the new seed over the live one
+(`install -m 600 -o dispatch -g dispatch keys/next/<repo>.seed keys/<repo>.seed`),
+`POST /api/v1/layout/reload-trust`, then `POST
+/api/v1/layout/repos/<repo>/install-root` with the new root. Then add the new
+clerk's `.pub` to every composition beside the older keys, and delete the
+`next/` copy.
