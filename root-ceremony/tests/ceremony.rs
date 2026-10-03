@@ -1,0 +1,415 @@
+//! Whole ceremonies through cli::run, with a terminal that copies each sheet
+//! back the way a careful human would.
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
+
+use pkg_sign::PrivateKey;
+use pkg_tuf::{RoleName, Root, Signer};
+use root_ceremony::cli::{run, Opts};
+use root_ceremony::keyfile::{self, KdfParams};
+use root_ceremony::term::Term;
+use root_ceremony::Error;
+use zeroize::Zeroizing;
+
+const CHEAP: KdfParams = KdfParams { m_kib: 64, t: 1, p: 1 };
+const PASS: &str = "correct horse battery";
+
+fn opts() -> Opts {
+    Opts { kdf: CHEAP, now: UNIX_EPOCH + Duration::from_secs(1_790_000_000) }
+}
+
+#[derive(Default)]
+struct Human {
+    said: String,
+    answers: VecDeque<String>,
+    /// Sheet lines as last shown, by "A3" style label.
+    sheets: std::collections::BTreeMap<String, String>,
+    /// Copy sheet lines from the screen when asked for them.
+    copy: bool,
+    /// Replace the answer to this sheet prompt.
+    typo: Option<(String, String)>,
+    interactive: bool,
+}
+
+impl Human {
+    fn answering(answers: &[&str]) -> Human {
+        Human { answers: answers.iter().map(|s| s.to_string()).collect(), ..Human::default() }
+    }
+}
+
+impl Term for Human {
+    fn say(&mut self, text: &str) -> Result<(), Error> {
+        let mut sheet = None;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("ROOT KEY -- SHEET ") {
+                sheet = rest.chars().next();
+            } else if let (Some(s), Some((n, body))) = (sheet, line.split_once(": ")) {
+                self.sheets.insert(format!("{s}{n}"), body.to_string());
+            }
+        }
+        self.said.push_str(text);
+        self.said.push('\n');
+        Ok(())
+    }
+
+    fn ask(&mut self, prompt: &str) -> Result<Zeroizing<String>, Error> {
+        self.said.push_str(prompt);
+        self.said.push('\n');
+        let label = prompt.trim_end_matches(": ").to_string();
+        if let Some((at, text)) = &self.typo {
+            if *at == label {
+                let text = text.clone();
+                self.typo = None;
+                return Ok(Zeroizing::new(text));
+            }
+        }
+        if self.copy && self.sheets.contains_key(&label) {
+            return Ok(Zeroizing::new(self.sheets[&label].clone()));
+        }
+        match self.answers.pop_front() {
+            Some(a) => Ok(Zeroizing::new(a)),
+            None => Err(Error::Usage(format!("test ran out of answers at {prompt:?}"))),
+        }
+    }
+
+    fn ask_secret(&mut self, prompt: &str) -> Result<Zeroizing<String>, Error> {
+        self.ask(prompt)
+    }
+
+    fn clear(&mut self) -> Result<(), Error> {
+        self.said.push_str("<clear>\n");
+        Ok(())
+    }
+
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+}
+
+fn args(s: &[&str]) -> Vec<String> {
+    s.iter().map(|a| a.to_string()).collect()
+}
+
+fn p(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+fn keyid_in(said: &str) -> String {
+    said.lines().find_map(|l| l.strip_prefix("keyid  ")).expect("a keyid line").to_string()
+}
+
+fn public_in(said: &str) -> String {
+    said.lines().find_map(|l| l.strip_prefix("public ")).expect("a public line").to_string()
+}
+
+/// Runs init into two stick dirs and returns the human who did it.
+fn init(sticks: &[&Path]) -> Human {
+    let mut h = Human::answering(&[PASS, PASS, "", ""]);
+    h.copy = true;
+    let mut a = vec!["init".to_string()];
+    for s in sticks {
+        a.extend(["--usb".to_string(), p(s).to_string()]);
+    }
+    run(&a, &mut h, &opts()).unwrap();
+    h
+}
+
+fn v1_root(dir: &Path, online: &Signer) -> std::path::PathBuf {
+    let mut r = Root::new(1, "2099-01-01T00:00:00Z".into());
+    for role in [RoleName::Root, RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut r, role, online).unwrap();
+    }
+    let path = dir.join("1.root.json");
+    std::fs::write(&path, online.sign_role(r).unwrap().to_json_bytes().unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn init_writes_both_sticks_and_both_sheets_restore_the_same_key() {
+    let (s1, s2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = init(&[s1.path(), s2.path()]);
+    let keyid = keyid_in(&h.said);
+    let f1 = std::fs::read(s1.path().join(keyfile::FILE_NAME)).unwrap();
+    assert_eq!(f1, std::fs::read(s2.path().join(keyfile::FILE_NAME)).unwrap());
+    assert!(h.said.matches("<clear>").count() >= 5, "{}", h.said);
+
+    let mut c = Human::answering(&[PASS]);
+    run(&args(&["check", "--key", p(&s2.path().join(keyfile::FILE_NAME))]), &mut c, &opts()).unwrap();
+    assert_eq!(keyid_in(&c.said), keyid);
+
+    let mut paper = Human { sheets: h.sheets.clone(), copy: true, ..Human::default() };
+    run(&args(&["check", "--paper"]), &mut paper, &opts()).unwrap();
+    assert_eq!(keyid_in(&paper.said), keyid);
+}
+
+#[test]
+fn the_seed_never_reaches_a_stick_in_plaintext() {
+    let s1 = tempfile::tempdir().unwrap();
+    let h = init(&[s1.path()]);
+    assert!(h.said.contains("note: one --usb only"));
+    let text = std::fs::read_to_string(s1.path().join(keyfile::FILE_NAME)).unwrap();
+    let mut paper = Human { sheets: h.sheets.clone(), copy: true, ..Human::default() };
+    run(&args(&["check", "--paper"]), &mut paper, &opts()).unwrap();
+    // Rebuild the seed from the sheets and look for it in the file.
+    let mut seed = [0u8; 32];
+    for letter in ['A', 'B'] {
+        for line in 1..=8 {
+            let body = &h.sheets[&format!("{letter}{line}")];
+            let digits: String = body.split_whitespace().take(2).collect();
+            let b = hex::decode(digits).unwrap();
+            for i in 0..4 {
+                seed[(line - 1) * 4 + i] ^= b[i];
+            }
+        }
+    }
+    assert!(!text.contains(&hex::encode(seed)));
+    assert_eq!(
+        keyfile::keyid_of(&PrivateKey::from_bytes(seed)).unwrap(),
+        keyid_in(&paper.said)
+    );
+}
+
+#[test]
+fn init_refuses_before_generating_anything() {
+    let s1 = tempfile::tempdir().unwrap();
+    std::fs::write(s1.path().join(keyfile::FILE_NAME), "old").unwrap();
+    let mut h = Human::answering(&[PASS, PASS]);
+    let e = run(&args(&["init", "--usb", p(s1.path())]), &mut h, &opts()).unwrap_err().to_string();
+    assert!(e.contains("never overwritten"), "{e}");
+    assert_eq!(h.answers.len(), 2, "asked for a passphrase before refusing");
+
+    let e = run(&args(&["init", "--usb", "/nonexistent/stick"]), &mut h, &opts()).unwrap_err().to_string();
+    assert!(e.contains("not a directory"), "{e}");
+    let e = run(&args(&["init"]), &mut h, &opts()).unwrap_err().to_string();
+    assert!(e.contains("at least one --usb"), "{e}");
+}
+
+#[test]
+fn init_refuses_a_bad_passphrase_from_a_script_and_reasks_a_human() {
+    let s1 = tempfile::tempdir().unwrap();
+    let a = args(&["init", "--usb", p(s1.path())]);
+    let mut h = Human::answering(&[PASS, "something else"]);
+    assert!(run(&a, &mut h, &opts()).unwrap_err().to_string().contains("differ"));
+    let mut h = Human::answering(&["short", "short"]);
+    assert!(run(&a, &mut h, &opts()).unwrap_err().to_string().contains("shorter than 12"));
+    assert!(!s1.path().join(keyfile::FILE_NAME).exists());
+
+    let mut h = Human::answering(&["short", "short", PASS, PASS, "", ""]);
+    h.copy = true;
+    h.interactive = true;
+    run(&a, &mut h, &opts()).unwrap();
+    assert!(h.said.contains("shorter than 12 characters; again."));
+}
+
+#[test]
+fn a_miscopied_sheet_line_is_caught_at_the_table() {
+    let s1 = tempfile::tempdir().unwrap();
+    let a = args(&["init", "--usb", p(s1.path())]);
+    let mut h = Human::answering(&[PASS, PASS, ""]);
+    h.copy = true;
+    h.typo = Some(("A4".into(), "0000 0000 00".into()));
+    let e = run(&a, &mut h, &opts()).unwrap_err().to_string();
+    assert!(e.contains("sheet A line 4"), "{e}");
+
+    // A human is asked again and finishes.
+    let s2 = tempfile::tempdir().unwrap();
+    let mut h = Human::answering(&[PASS, PASS, "", ""]);
+    h.copy = true;
+    h.interactive = true;
+    h.typo = Some(("B7".into(), "zz".into()));
+    run(&args(&["init", "--usb", p(s2.path())]), &mut h, &opts()).unwrap();
+    assert!(h.said.contains("check the copy and type it again"));
+}
+
+#[test]
+fn the_v1_cutover_then_a_clerk_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let stick = tempfile::tempdir().unwrap();
+    let h = init(&[stick.path()]);
+    let root_keyid = keyid_in(&h.said);
+    let key_file = stick.path().join(keyfile::FILE_NAME);
+
+    let online_seed = [11u8; 32];
+    let online = Signer::new(PrivateKey::from_bytes(online_seed)).unwrap();
+    let v1 = v1_root(dir.path(), &online);
+    let clerk = Signer::new(PrivateKey::from_bytes([12u8; 32])).unwrap();
+    let clerk_hex = clerk.key().keyval.public;
+
+    let mut s = Human::answering(&[PASS, "yes"]);
+    run(
+        &args(&["sign", "--key", p(&key_file), "--root", p(&v1), "--out", p(dir.path()),
+                "--clerk", &clerk_hex, "--root-key", "self"]),
+        &mut s,
+        &opts(),
+    )
+    .unwrap();
+    let v2 = dir.path().join("2.root.json");
+    assert!(s.said.contains("root      "), "{}", s.said);
+    assert!(s.said.contains("needs a signature from version 1's root key"), "{}", s.said);
+    assert!(s.said.contains("expires 2028-09-20T14:13:20Z"), "{}", s.said);
+
+    let verify = args(&["verify", "--root", p(&v2), "--previous", p(&v1)]);
+    assert!(run(&verify, &mut Human::default(), &opts()).is_err());
+    // On its own the new root is already whole: its own root key signed it.
+    run(&args(&["verify", "--root", p(&v2)]), &mut Human::default(), &opts()).unwrap();
+
+    let seed_file = dir.path().join("Sandcastle-Base.seed");
+    std::fs::write(&seed_file, format!("{}\n", hex::encode(online_seed))).unwrap();
+    let cosign = args(&["cosign", "--seed-file", p(&seed_file), "--root", p(&v2), "--previous", p(&v1)]);
+    let mut c = Human::answering(&["yes"]);
+    run(&cosign, &mut c, &opts()).unwrap();
+    assert!(c.said.contains("VERIFIES as the successor of version 1"), "{}", c.said);
+    run(&verify, &mut Human::default(), &opts()).unwrap();
+    let e = run(&cosign, &mut Human::answering(&["yes"]), &opts()).unwrap_err().to_string();
+    assert!(e.contains("already signed"), "{e}");
+
+    let v2_root = pkg_tuf::verify_root(&std::fs::read(&v2).unwrap(), None).unwrap();
+    assert_eq!(v2_root.role(RoleName::Root).unwrap().keyids, vec![root_keyid.clone()]);
+    assert_eq!(v2_root.role(RoleName::Timestamp).unwrap().keyids, vec![clerk.keyid().to_string()]);
+
+    let clerk2 = Signer::new(PrivateKey::from_bytes([13u8; 32])).unwrap();
+    let mut s = Human::answering(&[PASS, "yes"]);
+    run(
+        &args(&["sign", "--key", p(&key_file), "--root", p(&v2), "--out", p(dir.path()),
+                "--clerk", &clerk2.key().keyval.public, "--expires-days", "365"]),
+        &mut s,
+        &opts(),
+    )
+    .unwrap();
+    assert!(s.said.contains("VERIFIES as the successor of version 2"), "{}", s.said);
+    let v3 = dir.path().join("3.root.json");
+    run(&args(&["verify", "--root", p(&v3), "--previous", p(&v2)]), &mut Human::default(), &opts()).unwrap();
+}
+
+#[test]
+fn sign_refuses_the_wrong_key_an_existing_output_and_a_no() {
+    let dir = tempfile::tempdir().unwrap();
+    let stick = tempfile::tempdir().unwrap();
+    init(&[stick.path()]);
+    let key_file = stick.path().join(keyfile::FILE_NAME);
+    let online = Signer::new(PrivateKey::from_bytes([11u8; 32])).unwrap();
+    let v1 = v1_root(dir.path(), &online);
+    let base = ["sign", "--key", p(&key_file), "--root", p(&v1), "--out", p(dir.path())];
+
+    let e = run(&args(&base), &mut Human::answering(&[PASS, "yes"]), &opts()).unwrap_err().to_string();
+    assert!(e.contains("wrong stick?"), "{e}");
+    assert!(!dir.path().join("2.root.json").exists());
+
+    let mut with_self = base.to_vec();
+    with_self.extend(["--root-key", "self"]);
+    let e = run(&args(&with_self), &mut Human::answering(&[PASS, "no"]), &opts()).unwrap_err().to_string();
+    assert!(e.contains("not signed"), "{e}");
+    assert!(!dir.path().join("2.root.json").exists());
+
+    let e = run(&args(&with_self), &mut Human::answering(&["wrong passphrase"]), &opts()).unwrap_err();
+    assert!(matches!(e, Error::Decrypt), "{e}");
+
+    std::fs::write(dir.path().join("2.root.json"), "taken").unwrap();
+    let mut h = Human::answering(&[PASS, "yes"]);
+    let e = run(&args(&with_self), &mut h, &opts()).unwrap_err().to_string();
+    assert!(e.contains("already exists"), "{e}");
+    assert_eq!(h.answers.len(), 2, "unlocked a key before refusing");
+}
+
+#[test]
+fn cosign_refuses_a_key_whose_signature_counts_for_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let online = Signer::new(PrivateKey::from_bytes([11u8; 32])).unwrap();
+    let v1 = v1_root(dir.path(), &online);
+    let seed_file = dir.path().join("stranger.seed");
+    std::fs::write(&seed_file, hex::encode([99u8; 32])).unwrap();
+    let e = run(
+        &args(&["cosign", "--seed-file", p(&seed_file), "--root", p(&v1)]),
+        &mut Human::answering(&["yes"]),
+        &opts(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("would count for nothing") && e.contains("pass --previous"), "{e}");
+}
+
+#[test]
+fn a_root_key_rotation_needs_old_and_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old_stick, new_stick) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    init(&[old_stick.path()]);
+    let new_h = init(&[new_stick.path()]);
+    let new_public = public_in(&new_h.said);
+    let old_file = old_stick.path().join(keyfile::FILE_NAME);
+    let new_file = new_stick.path().join(keyfile::FILE_NAME);
+    let online = Signer::new(PrivateKey::from_bytes([11u8; 32])).unwrap();
+    let v1 = v1_root(dir.path(), &online);
+    let seed_file = dir.path().join("v1.seed");
+    std::fs::write(&seed_file, hex::encode([11u8; 32])).unwrap();
+
+    // v2 hands root to the old stick's key.
+    run(&args(&["sign", "--key", p(&old_file), "--root", p(&v1), "--out", p(dir.path()), "--root-key", "self"]),
+        &mut Human::answering(&[PASS, "yes"]), &opts()).unwrap();
+    let v2 = dir.path().join("2.root.json");
+    run(&args(&["cosign", "--seed-file", p(&seed_file), "--root", p(&v2), "--previous", p(&v1)]),
+        &mut Human::answering(&["yes"]), &opts()).unwrap();
+
+    // v3 moves root to the new stick: the old key signs, the new key cosigns.
+    run(&args(&["sign", "--key", p(&old_file), "--root", p(&v2), "--out", p(dir.path()), "--root-key", &new_public]),
+        &mut Human::answering(&[PASS, "yes"]), &opts()).unwrap();
+    let v3 = dir.path().join("3.root.json");
+    let verify = args(&["verify", "--root", p(&v3), "--previous", p(&v2)]);
+    let mut v = Human::default();
+    assert!(run(&verify, &mut v, &opts()).is_err());
+    assert!(v.said.contains("needs a signature from its own root key"), "{}", v.said);
+    run(&args(&["cosign", "--key", p(&new_file), "--root", p(&v3), "--previous", p(&v2)]),
+        &mut Human::answering(&[PASS, "yes"]), &opts()).unwrap();
+    run(&verify, &mut Human::default(), &opts()).unwrap();
+}
+
+#[test]
+fn arguments_are_checked_before_anything_runs() {
+    let o = opts();
+    let cases: &[(&[&str], &str)] = &[
+        (&[], "no command given"),
+        (&["frobnicate"], "unknown command frobnicate"),
+        (&["check", "--bogus"], "unknown argument --bogus"),
+        (&["check", "--key"], "--key needs a value"),
+        (&["check"], "exactly one of --key or --paper"),
+        (&["check", "--key", "x", "--paper"], "exactly one of"),
+        (&["check", "--root", "x"], "check does not take --root"),
+        (&["init", "--usb", "x", "--paper"], "init does not take --paper"),
+        (&["verify", "--key", "x"], "verify does not take --key"),
+        (&["verify"], "--root is required"),
+        (&["sign", "--paper", "--root", "x"], "x: "),
+        (&["sign", "--expires-days", "0"], "must be 1..=3650"),
+        (&["sign", "--expires-days", "lots"], "not a number"),
+        (&["cosign", "--root", "x", "--out", "y"], "cosign does not take --out"),
+    ];
+    for (a, want) in cases {
+        let e = run(&args(a), &mut Human::default(), &o).unwrap_err().to_string();
+        assert!(e.contains(want), "{a:?}: {e}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let online = Signer::new(PrivateKey::from_bytes([11u8; 32])).unwrap();
+    let v1 = v1_root(dir.path(), &online);
+    let e = run(&args(&["sign", "--paper", "--root", p(&v1)]), &mut Human::default(), &o).unwrap_err().to_string();
+    assert!(e.contains("--out is required"), "{e}");
+    let e = run(&args(&["sign", "--paper", "--root", p(&v1), "--out", p(dir.path()), "--clerk", "abcd"]),
+                &mut Human::default(), &o).unwrap_err().to_string();
+    assert!(e.contains("--clerk: not an Ed25519 public key"), "{e}");
+
+    let mut h = Human::default();
+    run(&args(&["--version"]), &mut h, &o).unwrap();
+    assert!(h.said.starts_with("root-ceremony "));
+    run(&args(&["--help"]), &mut h, &o).unwrap();
+    assert!(h.said.contains("usage: root-ceremony init"));
+}
+
+#[test]
+fn verify_rejects_what_is_not_a_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let junk = dir.path().join("1.root.json");
+    std::fs::write(&junk, "{}").unwrap();
+    assert!(run(&args(&["verify", "--root", p(&junk)]), &mut Human::default(), &opts()).is_err());
+    let missing = dir.path().join("nope.json");
+    let e = run(&args(&["verify", "--root", p(&missing)]), &mut Human::default(), &opts()).unwrap_err();
+    assert!(e.to_string().contains("nope.json"), "{e}");
+}

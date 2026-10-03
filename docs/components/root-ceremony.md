@@ -2,7 +2,7 @@
 
 **Layer:** Ops tooling (trust)
 **Sizing:** S (~1 week)
-**Status:** Not started
+**Status:** MVP (2026-10-02); bolero harnesses not yet written
 
 ## Purpose
 
@@ -100,10 +100,12 @@ mismatch with the header. `init` always writes the default cost; `check`,
 `sign` and `cosign` accept whatever cost the file declares.
 
 **Paper share**: 32 bytes as 8 lines of 8 lowercase hex characters in two
-groups of 4, each followed by a 2-hex checksum. The checksum is the first byte
-of SHA-256 over the sheet letter, the line number and the line's 4 bytes, so a
-misread character, a swapped line, or a line typed under the wrong sheet fails
-on that line. The header carries the keyid prefix (16 hex), to compare by eye
+groups of 4, each followed by a 2-hex checksum over the sheet, the line number and
+the line's 8 digits. Its first digit is a Luhn mod 16 check, which catches
+every single misread digit, and so also a line typed under the wrong number or
+the wrong sheet; its second digit comes from SHA-256 and catches most of what
+Luhn does not, such as some adjacent swaps. A mistake fails on the line where
+it is typed. The header carries the keyid prefix (16 hex), to compare by eye
 after a restore.
 
 ```text

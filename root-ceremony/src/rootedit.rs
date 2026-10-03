@@ -1,0 +1,330 @@
+//! Building version N+1 of a root, and saying whether a signed root verifies.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pkg_tuf::{Key, RoleName, Root, Signed};
+
+use crate::Error;
+
+const ONLINE_ROLES: [RoleName; 3] = [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp];
+const ALL_ROLES: [RoleName; 4] = [
+    RoleName::Root,
+    RoleName::Targets,
+    RoleName::Snapshot,
+    RoleName::Timestamp,
+];
+
+#[derive(Debug, Default)]
+pub struct Change {
+    pub clerk: Option<Key>,
+    pub root_key: Option<Key>,
+}
+
+pub fn next_root(prev: &Root, change: &Change, expires: String) -> Result<Root, Error> {
+    for role in ALL_ROLES {
+        let t = prev.role(role)?.threshold;
+        if t != 1 {
+            return Err(Error::Refused(format!(
+                "role {} has threshold {t}; this tool signs threshold-1 roots only",
+                role.as_str()
+            )));
+        }
+    }
+    let mut next = prev.clone();
+    next.version = prev
+        .version
+        .checked_add(1)
+        .ok_or_else(|| Error::Refused("root version is at its maximum".into()))?;
+    next.expires = expires;
+    if let Some(clerk) = &change.clerk {
+        for role in ONLINE_ROLES {
+            set_sole(&mut next, role, clerk)?;
+        }
+    }
+    if let Some(root_key) = &change.root_key {
+        set_sole(&mut next, RoleName::Root, root_key)?;
+    }
+    Ok(next)
+}
+
+/// Enroll first, then revoke the rest: at threshold 1 the reverse is refused.
+fn set_sole(root: &mut Root, role: RoleName, key: &Key) -> Result<(), Error> {
+    pkg_tuf::enroll_key(root, role, key)?;
+    let keep = pkg_tuf::keyid_for(key)?;
+    let others: Vec<String> = root
+        .role(role)?
+        .keyids
+        .iter()
+        .filter(|k| **k != keep)
+        .cloned()
+        .collect();
+    for other in others {
+        pkg_tuf::revoke(root, role, &other)?;
+    }
+    Ok(())
+}
+
+pub fn root_keyids(root: &Root) -> Result<Vec<String>, Error> {
+    Ok(root.role(RoleName::Root)?.keyids.clone())
+}
+
+/// RFC 3339 UTC, `days` from `now`, at second precision.
+pub fn expires_after(now: SystemTime, days: u32) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+        + u64::from(days) * 86_400;
+    let (day, rem) = (secs / 86_400, secs % 86_400);
+    let (y, m, d) = civil_from_days(day as i64);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Howard Hinnant's days-to-civil, for days since 1970-01-01.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+fn short(keyid: &str) -> &str {
+    &keyid[..16.min(keyid.len())]
+}
+
+fn role_line(root: &Root, role: RoleName) -> String {
+    match root.role(role) {
+        Ok(e) => e.keyids.iter().map(|k| short(k)).collect::<Vec<_>>().join(", "),
+        Err(_) => "(missing)".into(),
+    }
+}
+
+/// What `sign` shows before asking for `yes`.
+pub fn describe_change(prev: &Root, next: &Root) -> String {
+    let mut out = format!(
+        "version   {} -> {}\nexpires   {} -> {}\n",
+        prev.version, next.version, prev.expires, next.expires
+    );
+    for role in ALL_ROLES {
+        let (a, b) = (role_line(prev, role), role_line(next, role));
+        let mark = if a == b { "" } else { "   CHANGED" };
+        let _ = writeln!(out, "{:<9} {a} -> {b}{mark}", role.as_str());
+    }
+    out
+}
+
+/// Keyids whose signature over `env` verifies under a key `env` or `prev` lists.
+fn valid_signers(env: &Signed<Root>, prev: Option<&Root>) -> BTreeSet<String> {
+    let Ok(bytes) = env.signing_bytes() else {
+        return BTreeSet::new();
+    };
+    env.signatures
+        .iter()
+        .filter(|s| {
+            let key = env
+                .signed
+                .keys
+                .get(&s.keyid)
+                .or_else(|| prev.and_then(|p| p.keys.get(&s.keyid)));
+            let (Some(key), Ok(sig)) = (key, pkg_sign::Signature::from_hex(&s.sig)) else {
+                return false;
+            };
+            key.check_ed25519()
+                .is_ok_and(|pk| pkg_sign::verify_bytes(&pk, &bytes, &sig).is_ok())
+        })
+        .map(|s| s.keyid.clone())
+        .collect()
+}
+
+fn needs(signers: &BTreeSet<String>, wanted: &[String]) -> Option<String> {
+    if wanted.iter().any(|k| signers.contains(k)) {
+        return None;
+    }
+    Some(wanted.iter().map(|k| short(k)).collect::<Vec<_>>().join(" or "))
+}
+
+pub struct Report {
+    pub text: String,
+    pub verified: bool,
+}
+
+/// The verdict is `pkg_tuf::verify_root`, exactly what a client runs; the
+/// "needs" lines only explain a failure.
+pub fn report(bytes: &[u8], prev: Option<&Root>) -> Result<Report, Error> {
+    let env = Signed::<Root>::parse(bytes)?;
+    let root = &env.signed;
+    let mut text = format!("root version {}, expires {}\n", root.version, root.expires);
+    for role in ALL_ROLES {
+        let _ = writeln!(text, "  {:<9} {}", role.as_str(), role_line(root, role));
+    }
+    let signers = valid_signers(&env, prev);
+    let listed: Vec<&str> = env.signatures.iter().map(|s| short(&s.keyid)).collect();
+    let _ = writeln!(text, "  signed by {}", if listed.is_empty() { "nobody".into() } else { listed.join(", ") });
+    let verdict = pkg_tuf::verify_root(bytes, prev);
+    if verdict.is_err() {
+        if let Some(n) = needs(&signers, &root_keyids(root)?) {
+            let _ = writeln!(text, "  needs a signature from its own root key {n}");
+        }
+        if let Some(p) = prev {
+            if let Some(n) = needs(&signers, &root_keyids(p)?) {
+                let _ = writeln!(text, "  needs a signature from version {}'s root key {n}", p.version);
+            }
+        }
+    }
+    let verified = match (&verdict, prev) {
+        (Ok(_), Some(p)) => {
+            let _ = writeln!(text, "VERIFIES as the successor of version {}", p.version);
+            true
+        }
+        (Ok(_), None) => {
+            let _ = writeln!(text, "VERIFIES on its own (no previous version given)");
+            true
+        }
+        (Err(e), _) => {
+            let _ = writeln!(text, "DOES NOT VERIFY: {e}");
+            false
+        }
+    };
+    Ok(Report { text, verified })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pkg_sign::PrivateKey;
+    use pkg_tuf::Signer;
+    use std::time::Duration;
+
+    fn signer(b: u8) -> Signer {
+        Signer::new(PrivateKey::from_bytes([b; 32])).unwrap()
+    }
+
+    fn v1(online: &Signer) -> Root {
+        let mut r = Root::new(1, "2099-01-01T00:00:00Z".into());
+        for role in ALL_ROLES {
+            pkg_tuf::enroll(&mut r, role, online).unwrap();
+        }
+        r
+    }
+
+    #[test]
+    fn expiry_is_rfc3339_utc() {
+        let t = UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+        assert_eq!(expires_after(t, 0), "2026-09-21T14:13:20Z");
+        assert_eq!(expires_after(t, 730), "2028-09-20T14:13:20Z");
+        assert_eq!(expires_after(UNIX_EPOCH, 0), "1970-01-01T00:00:00Z");
+        assert_eq!(expires_after(UNIX_EPOCH + Duration::from_secs(951_782_400), 0), "2000-02-29T00:00:00Z");
+        assert!(pkg_tuf::parse_expires(&expires_after(t, 730)).is_ok());
+    }
+
+    #[test]
+    fn the_cutover_moves_root_and_clerk_and_needs_both_signatures() {
+        let (old, root_key, clerk) = (signer(1), signer(2), signer(3));
+        let prev = v1(&old);
+        let next = next_root(
+            &prev,
+            &Change { clerk: Some(clerk.key()), root_key: Some(root_key.key()) },
+            "2028-10-02T00:00:00Z".into(),
+        )
+        .unwrap();
+        assert_eq!(next.version, 2);
+        assert_eq!(root_keyids(&next).unwrap(), vec![root_key.keyid().to_string()]);
+        for role in ONLINE_ROLES {
+            assert_eq!(next.role(role).unwrap().keyids, vec![clerk.keyid().to_string()]);
+        }
+        assert!(!next.keys.contains_key(old.keyid()));
+
+        let one = root_key.sign_role(next).unwrap();
+        let r = report(&one.to_json_bytes().unwrap(), Some(&prev)).unwrap();
+        assert!(!r.verified);
+        assert!(r.text.contains("needs a signature from version 1's root key"), "{}", r.text);
+        let both = old.cosign(one).unwrap();
+        let r = report(&both.to_json_bytes().unwrap(), Some(&prev)).unwrap();
+        assert!(r.verified, "{}", r.text);
+    }
+
+    #[test]
+    fn a_clerk_rotation_verifies_with_the_root_signature_alone() {
+        let (root_key, c1, c2) = (signer(2), signer(3), signer(4));
+        let mut prev = Root::new(2, "2028-01-01T00:00:00Z".into());
+        pkg_tuf::enroll(&mut prev, RoleName::Root, &root_key).unwrap();
+        for role in ONLINE_ROLES {
+            pkg_tuf::enroll(&mut prev, role, &c1).unwrap();
+        }
+        let next = next_root(&prev, &Change { clerk: Some(c2.key()), root_key: None }, "x".into()).unwrap();
+        let text = describe_change(&prev, &next);
+        assert!(text.contains("version   2 -> 3"));
+        assert!(text.contains("targets") && text.contains("CHANGED"));
+        assert!(!text.lines().any(|l| l.starts_with("root") && l.contains("CHANGED")), "{text}");
+        let mut next = next;
+        next.expires = "2028-10-02T00:00:00Z".into();
+        let signed = root_key.sign_role(next).unwrap();
+        let r = report(&signed.to_json_bytes().unwrap(), Some(&prev)).unwrap();
+        assert!(r.verified, "{}", r.text);
+    }
+
+    #[test]
+    fn an_unsigned_or_self_unsigned_root_says_what_it_needs() {
+        let (old, new) = (signer(1), signer(2));
+        let prev = v1(&old);
+        let next = next_root(&prev, &Change { clerk: None, root_key: Some(new.key()) }, "2030-01-01T00:00:00Z".into()).unwrap();
+        let only_old = old.sign_role(next.clone()).unwrap();
+        let r = report(&only_old.to_json_bytes().unwrap(), Some(&prev)).unwrap();
+        assert!(!r.verified);
+        assert!(r.text.contains("needs a signature from its own root key"), "{}", r.text);
+        let none = Signed { signed: next, signatures: vec![] };
+        let r = report(&none.to_json_bytes().unwrap(), None).unwrap();
+        assert!(r.text.contains("signed by nobody"), "{}", r.text);
+        assert!(!r.verified);
+    }
+
+    #[test]
+    fn a_skipped_version_does_not_verify() {
+        let k = signer(5);
+        let prev = v1(&k);
+        let mut next = next_root(&prev, &Change::default(), "2030-01-01T00:00:00Z".into()).unwrap();
+        next.version = 3;
+        let r = report(&k.sign_role(next).unwrap().to_json_bytes().unwrap(), Some(&prev)).unwrap();
+        assert!(!r.verified);
+        assert!(r.text.contains("DOES NOT VERIFY"));
+    }
+
+    #[test]
+    fn a_threshold_above_one_is_refused() {
+        let k = signer(5);
+        let mut prev = v1(&k);
+        prev.roles.get_mut("targets").unwrap().threshold = 2;
+        let e = next_root(&prev, &Change::default(), "x".into()).unwrap_err().to_string();
+        assert!(e.contains("threshold 2"), "{e}");
+    }
+
+    #[test]
+    fn a_maximal_version_is_refused() {
+        let k = signer(5);
+        let mut prev = v1(&k);
+        prev.version = u64::MAX;
+        assert!(next_root(&prev, &Change::default(), "x".into()).is_err());
+    }
+
+    #[test]
+    fn a_forged_signature_does_not_count_as_a_signer() {
+        let (old, new) = (signer(1), signer(2));
+        let prev = v1(&old);
+        let next = next_root(&prev, &Change { clerk: None, root_key: Some(new.key()) }, "2030-01-01T00:00:00Z".into()).unwrap();
+        let mut env = new.sign_role(next).unwrap();
+        env.signatures.push(pkg_tuf::Sig { keyid: old.keyid().to_string(), sig: "00".repeat(64) });
+        let bytes = env.to_json_bytes().unwrap();
+        assert_eq!(valid_signers(&env, Some(&prev)), BTreeSet::from([new.keyid().to_string()]));
+        assert!(!report(&bytes, Some(&prev)).unwrap().verified);
+    }
+}

@@ -1,0 +1,384 @@
+//! The five commands of docs/components/root-ceremony.md.
+
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use pkg_sign::PrivateKey;
+use pkg_tuf::{Key, Root, Signed, Signer};
+use zeroize::Zeroizing;
+
+use crate::keyfile::{self, KdfParams, KeyFile};
+use crate::paper::{self, Sheet};
+use crate::rootedit::{self, Change};
+use crate::term::Term;
+use crate::Error;
+
+pub const USAGE: &str = "\
+usage: root-ceremony init   --usb DIR [--usb DIR]
+       root-ceremony check  (--key FILE | --paper)
+       root-ceremony sign   (--key FILE | --paper) --root FILE --out DIR
+                            [--clerk PUBKEY] [--root-key PUBKEY|self] [--expires-days N]
+       root-ceremony cosign (--key FILE | --paper | --seed-file FILE) --root FILE [--previous FILE]
+       root-ceremony verify --root FILE [--previous FILE]
+       root-ceremony --version";
+
+const MIN_PASSPHRASE: usize = 12;
+const DEFAULT_EXPIRES_DAYS: u32 = 730;
+const MAX_EXPIRES_DAYS: u32 = 3650;
+
+/// What a test changes: the KDF cost `init` writes, and the clock.
+pub struct Opts {
+    pub kdf: KdfParams,
+    pub now: SystemTime,
+}
+
+#[derive(Default)]
+struct Args {
+    usb: Vec<PathBuf>,
+    key: Option<PathBuf>,
+    paper: bool,
+    seed_file: Option<PathBuf>,
+    root: Option<PathBuf>,
+    previous: Option<PathBuf>,
+    out: Option<PathBuf>,
+    clerk: Option<String>,
+    root_key: Option<String>,
+    expires_days: Option<u32>,
+}
+
+fn usage(msg: impl std::fmt::Display) -> Error {
+    Error::Usage(format!("{msg}\n{USAGE}"))
+}
+
+fn parse(args: &[String]) -> Result<Args, Error> {
+    let mut a = Args::default();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let mut value = || it.next().cloned().ok_or_else(|| usage(format!("{flag} needs a value")));
+        match flag.as_str() {
+            "--usb" => a.usb.push(value()?.into()),
+            "--key" => a.key = Some(value()?.into()),
+            "--paper" => a.paper = true,
+            "--seed-file" => a.seed_file = Some(value()?.into()),
+            "--root" => a.root = Some(value()?.into()),
+            "--previous" => a.previous = Some(value()?.into()),
+            "--out" => a.out = Some(value()?.into()),
+            "--clerk" => a.clerk = Some(value()?),
+            "--root-key" => a.root_key = Some(value()?),
+            "--expires-days" => {
+                let v = value()?;
+                let days: u32 = v.parse().map_err(|_| usage(format!("--expires-days {v}: not a number")))?;
+                if !(1..=MAX_EXPIRES_DAYS).contains(&days) {
+                    return Err(usage(format!("--expires-days must be 1..={MAX_EXPIRES_DAYS}")));
+                }
+                a.expires_days = Some(days);
+            }
+            other => return Err(usage(format!("unknown argument {other}"))),
+        }
+    }
+    Ok(a)
+}
+
+/// Refuses every flag `command` does not take, so a misplaced one is never ignored.
+fn only(a: &Args, command: &str, allowed: &[&str]) -> Result<(), Error> {
+    let given = [
+        ("--usb", !a.usb.is_empty()),
+        ("--key", a.key.is_some()),
+        ("--paper", a.paper),
+        ("--seed-file", a.seed_file.is_some()),
+        ("--root", a.root.is_some()),
+        ("--previous", a.previous.is_some()),
+        ("--out", a.out.is_some()),
+        ("--clerk", a.clerk.is_some()),
+        ("--root-key", a.root_key.is_some()),
+        ("--expires-days", a.expires_days.is_some()),
+    ];
+    match given.iter().find(|(f, set)| *set && !allowed.contains(f)) {
+        Some((f, _)) => Err(usage(format!("{command} does not take {f}"))),
+        None => Ok(()),
+    }
+}
+
+fn required<'a>(v: &'a Option<PathBuf>, flag: &str) -> Result<&'a Path, Error> {
+    v.as_deref().ok_or_else(|| usage(format!("{flag} is required")))
+}
+
+pub fn run(args: &[String], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
+    let Some((command, rest)) = args.split_first() else {
+        return Err(usage("no command given"));
+    };
+    if command == "--version" || command == "-V" {
+        return term.say(&format!("root-ceremony {}", version_stamp::VERSION));
+    }
+    if command == "--help" || command == "-h" {
+        return term.say(USAGE);
+    }
+    let a = parse(rest)?;
+    match command.as_str() {
+        "init" => {
+            only(&a, "init", &["--usb"])?;
+            init(&a.usb, term, opts)
+        }
+        "check" => {
+            only(&a, "check", &["--key", "--paper"])?;
+            let key = unlock(&a, term, false)?;
+            term.say(&format!(
+                "keyid  {}\npublic {}",
+                keyfile::keyid_of(&key)?,
+                pkg_sign::encode_pubkey(&key.public_key())
+            ))
+        }
+        "sign" => {
+            only(&a, "sign", &["--key", "--paper", "--root", "--out", "--clerk", "--root-key", "--expires-days"])?;
+            sign(&a, term, opts)
+        }
+        "cosign" => {
+            only(&a, "cosign", &["--key", "--paper", "--seed-file", "--root", "--previous"])?;
+            cosign(&a, term)
+        }
+        "verify" => {
+            only(&a, "verify", &["--root", "--previous"])?;
+            let bytes = read(required(&a.root, "--root")?)?;
+            let prev = load_previous(a.previous.as_deref())?;
+            let r = rootedit::report(&bytes, prev.as_ref())?;
+            term.say(&r.text)?;
+            if r.verified { Ok(()) } else { Err(Error::Refused("root does not verify".into())) }
+        }
+        other => Err(usage(format!("unknown command {other}"))),
+    }
+}
+
+fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
+    if usb.is_empty() {
+        return Err(usage("init needs at least one --usb DIR"));
+    }
+    let targets: Vec<PathBuf> = usb.iter().map(|d| d.join(keyfile::FILE_NAME)).collect();
+    for (dir, file) in usb.iter().zip(&targets) {
+        if !dir.is_dir() {
+            return Err(Error::Refused(format!("{}: not a directory", dir.display())));
+        }
+        if file.exists() {
+            return Err(Error::Refused(format!(
+                "{} already exists; a root key is never overwritten",
+                file.display()
+            )));
+        }
+    }
+    if usb.len() < 2 {
+        term.say("note: one --usb only; the design keeps one stick in each of two places")?;
+    }
+    let passphrase = loop {
+        let p1 = term.ask_secret("Passphrase for the USB copies: ")?;
+        let p2 = term.ask_secret("Same passphrase again: ")?;
+        let problem = if p1.as_str() != p2.as_str() {
+            "the two passphrases differ"
+        } else if p1.chars().count() < MIN_PASSPHRASE {
+            "the passphrase is shorter than 12 characters"
+        } else {
+            break p1;
+        };
+        if !term.interactive() {
+            return Err(Error::Refused(problem.into()));
+        }
+        term.say(&format!("{problem}; again."))?;
+    };
+
+    let (_, key) = pkg_sign::generate();
+    let keyid = keyfile::keyid_of(&key)?;
+    term.say("Deriving the passphrase key; this takes a few seconds.")?;
+    let text = keyfile::seal(&key, passphrase.as_bytes(), opts.kdf)?.to_text();
+    for file in &targets {
+        write_new(file, text.as_bytes())?;
+        if read(file)? != text.as_bytes() {
+            return Err(Error::Refused(format!("{}: reads back different bytes", file.display())));
+        }
+    }
+    let reopened = KeyFile::parse(&String::from_utf8_lossy(&read(&targets[0])?))?.open(passphrase.as_bytes())?;
+    if reopened.as_bytes() != key.as_bytes() {
+        return Err(Error::Refused("the written key file does not decrypt to the key".into()));
+    }
+    term.say(&format!("Wrote and re-read {} key file(s).", targets.len()))?;
+
+    let (a, b) = paper::split(key.as_bytes());
+    for (sheet, share) in [(Sheet::A, &a), (Sheet::B, &b)] {
+        term.clear()?;
+        term.say(&paper::render(sheet, share, &keyid))?;
+        term.ask(&format!("Copy sheet {} by hand, then press Enter. ", sheet.letter()))?;
+        term.clear()?;
+        term.say(&format!("Type sheet {} back from your copy, one line per prompt.", sheet.letter()))?;
+        for line in 1..=paper::LINES {
+            loop {
+                let typed = term.ask(&format!("{}{line}: ", sheet.letter()))?;
+                let problem = match paper::parse_line(sheet, line, &typed) {
+                    Ok(bytes) if bytes == paper::line_bytes(share, line) => break,
+                    Ok(_) => format!("sheet {} line {line} is not what was shown", sheet.letter()),
+                    Err(e) => e.to_string(),
+                };
+                if !term.interactive() {
+                    return Err(Error::Share(problem));
+                }
+                term.say(&format!("{problem}; check the copy and type it again."))?;
+            }
+        }
+    }
+    term.clear()?;
+    term.say(&format!(
+        "Root key created.\nkeyid  {keyid}\npublic {}\nBoth sheets read back. Store one stick and one sheet in each place.",
+        pkg_sign::encode_pubkey(&key.public_key())
+    ))
+}
+
+fn unlock(a: &Args, term: &mut dyn Term, seed_file_ok: bool) -> Result<PrivateKey, Error> {
+    let sources = usize::from(a.key.is_some()) + usize::from(a.paper) + usize::from(a.seed_file.is_some());
+    if sources != 1 {
+        let which = if seed_file_ok { "--key, --paper or --seed-file" } else { "--key or --paper" };
+        return Err(usage(format!("give exactly one of {which}")));
+    }
+    if let Some(path) = &a.key {
+        let file = KeyFile::parse(&String::from_utf8_lossy(&read(path)?))?;
+        term.say(&format!("Key file for keyid {}.", file.keyid))?;
+        let passphrase = term.ask_secret("Passphrase: ")?;
+        return file.open(passphrase.as_bytes());
+    }
+    if let Some(path) = &a.seed_file {
+        let text = Zeroizing::new(String::from_utf8_lossy(&read(path)?).trim().to_string());
+        return Ok(PrivateKey::from_seed_hex(&text)?);
+    }
+    let a_share = read_sheet(term, Sheet::A)?;
+    let b_share = read_sheet(term, Sheet::B)?;
+    let seed = paper::join(&a_share, &b_share);
+    Ok(PrivateKey::from_bytes(*seed))
+}
+
+fn read_sheet(term: &mut dyn Term, sheet: Sheet) -> Result<Zeroizing<[u8; 32]>, Error> {
+    term.say(&format!("Type sheet {}, one line per prompt.", sheet.letter()))?;
+    let mut share = Zeroizing::new([0u8; 32]);
+    for line in 1..=paper::LINES {
+        let bytes = loop {
+            let typed = term.ask(&format!("{}{line}: ", sheet.letter()))?;
+            match paper::parse_line(sheet, line, &typed) {
+                Ok(bytes) => break bytes,
+                Err(e) if term.interactive() => term.say(&format!("{e}; type it again."))?,
+                Err(e) => return Err(e),
+            }
+        };
+        share[(line - 1) * 4..line * 4].copy_from_slice(&bytes);
+    }
+    Ok(share)
+}
+
+fn load_root(path: &Path) -> Result<(Vec<u8>, Root), Error> {
+    let bytes = read(path)?;
+    let root = pkg_tuf::verify_root(&bytes, None)?;
+    Ok((bytes, root))
+}
+
+fn load_previous(path: Option<&Path>) -> Result<Option<Root>, Error> {
+    path.map(|p| load_root(p).map(|(_, r)| r)).transpose()
+}
+
+fn parse_key(flag: &str, hex: &str) -> Result<Key, Error> {
+    let key = Key::ed25519(hex.trim().to_ascii_lowercase());
+    key.check_ed25519()
+        .map_err(|e| usage(format!("{flag}: not an Ed25519 public key: {e}")))?;
+    Ok(key)
+}
+
+fn confirm(term: &mut dyn Term, question: &str) -> Result<(), Error> {
+    let answer = term.ask(&format!("{question} Type yes to sign: "))?;
+    if answer.trim() == "yes" {
+        Ok(())
+    } else {
+        Err(Error::Refused("not signed".into()))
+    }
+}
+
+fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
+    let (_, prev) = load_root(required(&a.root, "--root")?)?;
+    let out_dir = required(&a.out, "--out")?;
+    let out = out_dir.join(format!("{}.root.json", prev.version.saturating_add(1)));
+    if out.exists() {
+        return Err(Error::Refused(format!("{} already exists", out.display())));
+    }
+    let clerk = a.clerk.as_deref().map(|h| parse_key("--clerk", h)).transpose()?;
+    let root_key_arg = a.root_key.as_deref().filter(|h| *h != "self").map(|h| parse_key("--root-key", h)).transpose()?;
+    let signer = Signer::new(unlock(a, term, false)?)?;
+    let root_key = match a.root_key.as_deref() {
+        Some("self") => Some(signer.key()),
+        _ => root_key_arg,
+    };
+    let is_root_now = rootedit::root_keyids(&prev)?.iter().any(|k| k == signer.keyid());
+    let becomes_root = root_key.as_ref().is_some_and(|k| pkg_tuf::keyid_for(k).is_ok_and(|id| id == signer.keyid()));
+    if !is_root_now && !becomes_root {
+        return Err(Error::Refused(format!(
+            "key {} is not a root key of version {} and is not being made one; wrong stick?",
+            signer.keyid(),
+            prev.version
+        )));
+    }
+    let expires = rootedit::expires_after(opts.now, a.expires_days.unwrap_or(DEFAULT_EXPIRES_DAYS));
+    let next = rootedit::next_root(&prev, &Change { clerk, root_key }, expires)?;
+    term.say(&rootedit::describe_change(&prev, &next))?;
+    confirm(term, &format!("Sign version {} with key {}?", next.version, &signer.keyid()[..16]))?;
+    let bytes = signer.sign_role(next)?.to_json_bytes()?;
+    write_new(&out, &bytes)?;
+    let report = rootedit::report(&read(&out)?, Some(&prev))?;
+    term.say(&format!("Wrote {}.\n{}", out.display(), report.text))
+}
+
+fn cosign(a: &Args, term: &mut dyn Term) -> Result<(), Error> {
+    let path = required(&a.root, "--root")?;
+    let env = Signed::<Root>::parse(&read(path)?)?;
+    let prev = load_previous(a.previous.as_deref())?;
+    let signer = Signer::new(unlock(a, term, true)?)?;
+    if env.signatures.iter().any(|s| s.keyid == signer.keyid()) {
+        return Err(Error::Refused(format!("{} is already signed by {}", path.display(), signer.keyid())));
+    }
+    let mut useful = rootedit::root_keyids(&env.signed)?;
+    if let Some(p) = &prev {
+        useful.extend(rootedit::root_keyids(p)?);
+    }
+    if !useful.iter().any(|k| k == signer.keyid()) {
+        return Err(Error::Refused(format!(
+            "key {} is not a root key of {}{}; its signature would count for nothing",
+            signer.keyid(),
+            path.display(),
+            if prev.is_some() { " or of --previous" } else { " (pass --previous for the version it succeeds)" }
+        )));
+    }
+    term.say(&rootedit::report(&env.to_json_bytes()?, prev.as_ref())?.text)?;
+    confirm(term, &format!("Add a signature by key {}?", &signer.keyid()[..16]))?;
+    let bytes = signer.cosign(env)?.to_json_bytes()?;
+    replace(path, &bytes)?;
+    let report = rootedit::report(&read(path)?, prev.as_ref())?;
+    term.say(&format!("Wrote {}.\n{}", path.display(), report.text))
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, Error> {
+    std::fs::read(path).map_err(Error::io(path))
+}
+
+/// tmp + fsync + rename + directory fsync; unless `may_exist`, an existing target is refused.
+fn write_atomic(path: &Path, bytes: &[u8], may_exist: bool) -> Result<(), Error> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let tmp = path.with_extension("tmp");
+    let mut f = File::options().write(true).create_new(true).open(&tmp).map_err(Error::io(&tmp))?;
+    f.write_all(bytes).and_then(|_| f.sync_all()).map_err(Error::io(&tmp))?;
+    drop(f);
+    if !may_exist && path.exists() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::Refused(format!("{} already exists", path.display())));
+    }
+    std::fs::rename(&tmp, path).map_err(Error::io(path))?;
+    File::open(dir).and_then(|d| d.sync_all()).map_err(Error::io(dir))
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    write_atomic(path, bytes, false)
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    write_atomic(path, bytes, true)
+}
