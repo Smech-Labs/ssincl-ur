@@ -23,7 +23,7 @@ What the client (`pkg-fetch-blob`, `pkg-cli`) enforces:
 
 - **Mix-and-match:** every role is signature-checked against the newest root, and each parent's meta entry binds the child's version and hash.
 - **Rollback:** a persisted per-repo version floor; a set whose versions went backwards is refused.
-- **Freeze:** all four roles are checked against the wall clock. This bites only as far as the producer's TTLs do, and today the producer still stamps every role to expire in 2099. Real TTLs, plus a job that re-signs `timestamp.json` on that cadence, are still to land.
+- **Freeze:** all four roles are checked against the wall clock, so a mirror or network that replays old metadata is caught once it expires. The producer's TTLs and the re-signing heartbeat are under "Freshness" below.
 - **Key compromise:** keys rotate by publishing a new root that the old root key signs. When a rotation replaces a role's keys, the client drops its version floor for that role (TUF 5.3.11 fast-forward recovery), so metadata a stolen key signed at a huge version cannot wedge it.
 - **Ambiguous input:** duplicate JSON keys, non-canonical key encodings and small-order Ed25519 keys are refused; signatures are verified with `verify_strict`.
 
@@ -33,11 +33,85 @@ BDFL phase: threshold = 1 (the BDFL signs everything). Designed to scale to mult
 
 ## Key custody
 
-- **Root key** lives offline: generated and used on a machine with no network, kept on two encrypted USB sticks in separate physical locations, with a paper backup. Brought out only to sign a new `N.root.json`, which rotates root or clerk keys. `pkg-sign` reads a plain seed file; there is no hardware-token support.
-- **Clerk key** is online and signs targets, snapshot and timestamp routinely. Rotating it is a root ceremony: the offline root signs a new root that enrolls the replacement and revokes the old key.
-- **Per-stage hot keys** sign stage repos (see [`stage-repo.md`](stage-repo.md)). Short-lived, automatically rotated build-farm keys are the `signing-farm-controller` design and are not built.
+Three kinds of repo, three custody shapes. The split is by who can reach the repo and whether it still changes.
 
-**Current state (2026-09-24):** the published repos still use one key for all four roles, held on the build host, at root version 1. Splitting root from clerk, emitting `N.root.json` from the offline machine, and the ceremony itself have not happened yet. Until then a build-host compromise is a root compromise.
+| Repo | Root role | Targets, snapshot, timestamp | Expiry |
+| --- | --- | --- | --- |
+| **Public** (Sandcastle Base, Common, any repo served off the build host) | the one offline root key | that repo's online clerk key | real; see "Freshness" |
+| **Internal** (stage and buildroot repos still being built, LAN only) | that repo's online key | the same key | far future |
+| **Frozen** (a finished buildroot published for federation) | a throwaway key, destroyed at freeze | the same key | far future |
+
+- **Root key** -- one Ed25519 key for every public repo. Each public repo keeps its own `N.root.json` chain, and the same key fills the root role in all of them, so there is one secret, one paper copy and one ceremony. It is generated and used only on a machine with no network, and kept on two encrypted USB sticks in separate physical locations plus a printed copy. It signs `N.root.json` and nothing else. `pkg-sign` reads a plain seed file; there is no hardware-token support and none is planned.
+- **Clerk key** -- one per public repo, online under the gated trust-key directory (`<trust_key_dir>/<repo>.seed`, see [`topology-store.md`](topology-store.md)). It signs targets, snapshot, timestamp and the `.pkg-meta` manifests published into its repo. It is what older docs call the release target key. A stolen clerk can sign packages until it is revoked, but it cannot name another key, so recovery never needs a visit to a machine.
+- **Image key** -- the dispatcher's `images.seed`, online, signs `image.json` ([`image-store.md`](image-store.md)). It sits outside the TUF chain; publishing its fingerprint is still open.
+
+### Rotation
+
+A clerk is replaced only by a root ceremony: the offline root signs `N+1.root.json`, which enrolls the new clerk's public key and revokes the old one (`pkg_tuf::enroll_key`, then `revoke`; at threshold 1 the order matters). The clerk's private half never travels to the offline machine; only its public key does.
+
+Cadence: every 6 to 12 months, and at once on any suspicion of build-host compromise. The ceremony also re-signs the root with a fresh expiry when no key changes, because a root that expires stops every client (see "Freshness").
+
+There is no automatic clerk rotation. Rotating without a human would need an online key allowed to name clerks, which puts the root's power back on the build host.
+
+What a rotation costs:
+
+- **Online clients** follow it on their own: they walk to the new root, and fast-forward recovery drops the floors of the role whose keys changed.
+- **Published manifests** stay installable. An online install trusts a `.pkg-meta` through its hash in `current.json`, not through the key that signed it, so manifests signed by a retired clerk remain valid until rebuilt.
+- **Air-gapped machines** are asked once: `pkg offline upgrade` trusts the keys that signed what is installed ([`offline-update.md`](offline-update.md), "Trust"), so the first bundle signed by the new clerk needs `--trust-key`.
+
+`metadata/*.root.json` is append-only on the build host and on every mirror. A client pinned to version 3 reaches version 10 only by walking every hop; deleting one strands it.
+
+### Rotating the root key itself
+
+Rare: once a decade, or when a USB stick or the paper copy may have been exposed. The new root is signed by both the old root key and the new one (`verify_root` requires both: the previous root's root keys and its own). Rewrite the sticks and paper with the new secret, keep the old key until the new chain is published and backed up, then destroy it. A retired root key that still exists can sign a competing version for any client that has not yet walked past it.
+
+### The ceremony
+
+On a laptop booted from a live USB, wifi off, no persistent disk written:
+
+1. **First time only:** generate the root key. Write it to both USB sticks and print it: hex in short lines, each with a checksum, so a mistyped restore fails on the bad line rather than producing a different key.
+2. Bring in, on a separate transfer stick: each public repo's newest `N.root.json` and the public key of any new clerk.
+3. Build `N+1.root.json` for each repo (enroll, revoke, fresh expiry) and sign it with the root key.
+4. Carry the signed roots back. Only public files cross; the root key never leaves the laptop's RAM and the USB sticks.
+5. Power off.
+
+The build host publishes each `N+1.root.json` before any metadata the new clerk signs. A new install image bakes only the newest root, and its release notes carry that root's fingerprint.
+
+### Cutover from the v1 roots
+
+The v1 roots of Base and Common enroll one online key for all four roles. The cutover is a single hop per repo:
+
+1. On the build host, mint the new clerk for each repo.
+2. At the ceremony, generate the root key and build `2.root.json`: root role -> the offline root, other roles -> the new clerk. Sign it with the root key.
+3. Back on the build host, add the v1 key's signature (the old root must sign its successor), publish `2.root.json`, and switch the repo's seed to the new clerk.
+4. Rebuild the install images so they bake `2.root.json`.
+5. Shred the v1 seeds. Until then, whoever holds one can sign a competing `2.root.json` for any client or image still at v1.
+
+### Frozen repos
+
+A buildroot is published once and never changes, which removes both reasons for an offline root: there is no newer state to withhold (no freeze, no rollback) and nothing will ever be signed for it again (no rotation). So it skips the ceremony entirely:
+
+1. Build it with its own online seed, as every internal repo is. That seed adds no exposure while the build runs: whoever owns the build host could change the builds anyway.
+2. **Freeze:** sign the final metadata with a far-future expiry, publish, and shred the seed. Nobody can sign for that repo again.
+3. **Vouch:** append the repo's name and the sha256 of its `1.root.json` to `buildroots.json`, a hash-pinned target in Common. Common's clerk signs it under the offline root, so a frozen repo is anchored by the paper key without a ceremony of its own.
+
+A federating dispatcher pins a frozen repo by that sha256, read from a fresh, verified `buildroots.json`, instead of trusting whatever root the first fetch returns. Withdrawing a frozen repo is removing its line: the index carries Common's 4-day timestamp, so the removal reaches every peer within that window.
+
+## Freshness
+
+Public repos only; internal and frozen repos keep a far-future expiry.
+
+| Role | Expires | Re-signed |
+| --- | --- | --- |
+| `timestamp.json` | 4 days | every 6 hours by the heartbeat, and on every roll |
+| `snapshot.json`, `targets.json` | 1 year | on every roll, and by the heartbeat once under half their TTL remains |
+| `N.root.json` | 2 years | at each ceremony |
+
+The timestamp bounds a freeze attack: a client cannot be held on metadata more than 4 days old. 4 days instead of [`stage-repo.md`](stage-repo.md)'s original 1 hour leaves a one-person project room to notice a dead heartbeat before every client stops updating. Snapshot and targets share the clerk's key, so a shorter TTL on them would add work without adding protection.
+
+**The heartbeat** is a dispatcher job that re-signs `timestamp.json` with the clerk (a version bump over an unchanged snapshot) and pushes it to the mirror. It covers every repo whose newest root names a root key other than its clerk: that split is what makes a repo public, so there is no separate flag to drift from it. The TTLs and the interval are `dispatch.toml` settings with these defaults, not repo metadata. It needs a dead-man alarm, not just a timer: if it stops, every client correctly concludes the repo is stale after 4 days. The same job warns when the newest root expires within 90 days, which is the reminder to hold the next ceremony.
+
+**Current state (2026-10-02):** none of this is live. Base and Common are at root version 1 with one online key for all four roles and everything expires in 2099, so a build-host compromise is still a root compromise. The client side (root walk, expiry, rollback floor, fingerprint pin) has landed; the producer split, the ceremony tool, real TTLs, the heartbeat and the frozen-repo index have not.
 
 ## Reproducibility as recovery
 

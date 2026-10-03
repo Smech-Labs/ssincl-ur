@@ -34,7 +34,7 @@ What's shipped (in-tree, end-to-end-tested):
 
 What's deferred to MVP:
 
-- Multi-key TUF root (offline-held root delegates to hot signer). v0 self-bootstraps single-key Root.
+- Root/clerk split for public repos, the timestamp heartbeat with its dead-man alarm, and freezing a buildroot into `buildroots.json` ([`design/trust.md`](../design/trust.md), "Key custody" and "Freshness"). v0 self-bootstraps a single-key root.
 - inotify-based live tail for `/log` (currently 200ms file-poll).
 
 What's deferred to post-MVP (catalog-driven reframing):

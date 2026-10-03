@@ -51,7 +51,7 @@ are inherited from `pkg-tuf`.
 | --------------- | --------------------------------- | ----------------------------- |
 | On-disk shape   | `pkgs/`, `data/`, `metadata/`     | `pkgs/`, `data/`, `metadata/` |
 | TUF trust root  | per-stage hot key                 | offline release root          |
-| Signing target  | per-stage hot key (rotated)       | release target key            |
+| Signing target  | per-stage hot key                 | per-repo clerk key            |
 | Retention       | bounded (last N runs / M weeks)   | indefinite (with GC of unreferenced data) |
 | Atomicity unit  | build publish                     | release publish               |
 | Writers         | orchestrator (`dispatch` daemon)  | promotion tool + signing service |
@@ -132,8 +132,9 @@ Multiple stage repos can coexist on one orchestrator host. Each has:
   `release-candidate`.
 - A **TUF root** (its own `1.root.json`). Stage repos do not share trust
   roots; a token authorising "write to repo X" does not authorise repo Y.
-- A **signing key** (Ed25519, hot, rotated weekly). The key is delegated
-  by the stage repo's TUF root and used for `targets.json`,
+- A **signing key** (Ed25519, hot, not rotated; see [`trust.md`](trust.md),
+  "Key custody"). The key fills every role of the stage repo's TUF root and
+  is used for `targets.json`,
   `snapshot.json`, `timestamp.json`, and the per-manifest signatures of
   artifacts published into it.
 - A **retention policy** (configurable; see [Retention](#retention)).
@@ -308,17 +309,17 @@ The stage repo's TUF metadata is a thin profile of full TUF:
   and freshness from the signed `targets.json` (see [`repo.md`](repo.md),
   "`targets.json` (current) vs `archive.json` (history)").
 - **`snapshot.json`** -- pins `targets.json` hash.
-- **`timestamp.json`** -- pins `snapshot.json` hash, short TTL (1 hour
-  in v0; tightenable).
+- **`timestamp.json`** -- pins `snapshot.json` hash. A stage repo is
+  internal and keeps a far-future expiry; a repo served publicly gets the
+  TTLs in [`trust.md`](trust.md), "Freshness".
 
 Stage repos do *not* use delegations in v0 (one delegated target role
 per stage, signed by one key). Delegation hierarchies are a release-repo
 concern.
 
-Rotation: weekly. New root.json signed by old root (via offline-held
-delegation key for the stage's root tier; design TBD when rotation
-ceremony lands) introduces the new hot key; old hot key continues
-verifying for a grace period until the next rotation.
+Rotation: none for a stage repo. Its key lives as long as the repo, and a
+finished buildroot destroys it at freeze. Rotation belongs to public repos,
+whose root is offline; see [`trust.md`](trust.md).
 
 Verification on the read side uses the same `pkg-tuf` codepath as
 release-repo consumption. There is no stage-specific verification.
@@ -503,8 +504,6 @@ in such an overlay is independently verifiable.
 - Stage repos backed by S3-shaped object stores.
 - HTTP-served via `repo-server` with the same TUF read flow.
 - Mirror replication via `rsync` (release-repo pattern).
-- Stage hot keys rotated automatically; rotation orchestrated by a
-  signing service (related to the airgap signing retrofit).
 
 The on-disk shape and TUF schema are identical across both; only
 backends and exposure change.
@@ -552,9 +551,6 @@ backends and exposure change.
   `[provenance]` block pointing back at the stage's run-id (preserving
   the audit trail), or the release repo carries a parallel run-record
   store. Lean toward the former; defer.
-- **Stage hot key delegation ceremony.** Rotating the per-stage hot
-  key needs an offline-held delegation parent; that parent's custody
-  story isn't fully specified.
 - **Per-host vs per-cluster stage repos.** Single-machine v0 ducks
   this; a multi-builder future has to decide whether each builder owns
   its own stage repo or all builders publish to one shared repo.

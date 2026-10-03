@@ -207,7 +207,7 @@ Slice format: **erofs**. Stackable but conservative -- base + N additive slices,
 
 - **Per-package Ed25519** signatures over canonical-form manifest bytes.
 - **TUF** for repo metadata: root, targets, snapshot, timestamp. Threshold = 1 in BDFL phase, designed for multi-key migration without redesign.
-- **Offline root keys** (hardware token + paper backup); brought out only for delegation rotation. Day-job key (online) for routine signing.
+- **One offline root key** for every public repo (two encrypted USB sticks plus a printed copy, used only on a machine with no network); brought out only to sign a new `N.root.json` that rotates a repo's online clerk key. Finished buildroots are frozen under a destroyed throwaway key and vouched for by a signed index. See [`design/trust.md`](design/trust.md).
 - **Reproducible builds** are the recovery path: anyone can rebuild from source and verify the published bytes.
 
 ## Repository layout
