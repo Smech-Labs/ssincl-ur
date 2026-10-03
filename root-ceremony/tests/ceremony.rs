@@ -392,9 +392,10 @@ fn arguments_are_checked_before_anything_runs() {
     let dir = tempfile::tempdir().unwrap();
     let online = Signer::new(PrivateKey::from_bytes([11u8; 32])).unwrap();
     let v1 = v1_root(dir.path(), &online);
-    let e = run(&args(&["sign", "--paper", "--root", p(&v1)]), &mut Human::default(), &o).unwrap_err().to_string();
-    assert!(e.contains("--out is required"), "{e}");
-    let e = run(&args(&["sign", "--paper", "--root", p(&v1), "--out", p(dir.path()), "--clerk", "abcd"]),
+    let e = run(&args(&["sign", "--paper", "--root", p(&v1), "--clerk", "abcd"]),
+                &mut Human::default(), &o).unwrap_err().to_string();
+    assert!(e.contains("abcd"), "a non-hex --clerk is read as a file: {e}");
+    let e = run(&args(&["sign", "--paper", "--root", p(&v1), "--clerk", &"00".repeat(32)]),
                 &mut Human::default(), &o).unwrap_err().to_string();
     assert!(e.contains("--clerk: not an Ed25519 public key"), "{e}");
 
@@ -428,6 +429,60 @@ fn clerk_new_writes_a_dispatcher_seed_and_prints_only_the_public_key() {
     let mut c = Human::default();
     run(&args(&["check", "--seed-file", p(&seed)]), &mut c, &opts()).unwrap();
     assert_eq!(keyid_in(&c.said), keyid_in(&h.said));
+}
+
+#[test]
+fn a_ceremony_with_clerk_pub_files_and_no_out_or_awk() {
+    // The transfer-stick layout: one directory per repo, the clerk's .pub
+    // beside the root, nothing to retype.
+    let dir = tempfile::tempdir().unwrap();
+    let stick = tempfile::tempdir().unwrap();
+    let h = init(&[stick.path()]);
+    let key_file = stick.path().join(keyfile::FILE_NAME);
+    let base = dir.path().join("Base");
+    std::fs::create_dir_all(&base).unwrap();
+    let online = Signer::new(PrivateKey::from_bytes([11u8; 32])).unwrap();
+    let v1 = v1_root(&base, &online);
+
+    let seed = dir.path().join("Sandcastle-Base.seed");
+    let mut c = Human::default();
+    run(&args(&["clerk-new", "--out", p(&seed)]), &mut c, &opts()).unwrap();
+    let pub_file = dir.path().join("Sandcastle-Base.seed.pub");
+    let public = std::fs::read_to_string(&pub_file).unwrap();
+    assert_eq!(public.trim(), public_in(&c.said));
+    std::fs::copy(&pub_file, base.join("clerk.pub")).unwrap();
+
+    let mut s = Human::answering(&[PASS, "yes"]);
+    run(
+        &args(&["sign", "--key", p(&key_file), "--root", p(&v1),
+                "--clerk", p(&base.join("clerk.pub")), "--root-key", "self"]),
+        &mut s,
+        &opts(),
+    )
+    .unwrap();
+    let v2 = base.join("2.root.json");
+    assert!(v2.exists(), "--out did not default to the root's directory");
+    assert!(s.said.contains("SIGNED, WAITING"), "{}", s.said);
+    assert!(!s.said.contains("DOES NOT VERIFY"), "{}", s.said);
+    let root = pkg_tuf::verify_root(&std::fs::read(&v2).unwrap(), None).unwrap();
+    let clerk_kid = root.role(RoleName::Timestamp).unwrap().keyids[0].clone();
+    assert_eq!(root.keys[&clerk_kid].keyval.public, public.trim());
+    assert_eq!(root.role(RoleName::Root).unwrap().keyids, vec![keyid_in(&h.said)]);
+
+    // verify still fails the incomplete root, but says what it is waiting for.
+    let mut v = Human::default();
+    assert!(run(&args(&["verify", "--root", p(&v2), "--previous", p(&v1)]), &mut v, &opts()).is_err());
+    assert!(v.said.contains("SIGNED, WAITING"), "{}", v.said);
+}
+
+#[test]
+fn clerk_new_refuses_when_the_pub_file_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("x.seed");
+    std::fs::write(dir.path().join("x.seed.pub"), "old").unwrap();
+    let e = run(&args(&["clerk-new", "--out", p(&seed)]), &mut Human::default(), &opts()).unwrap_err();
+    assert!(e.to_string().contains("x.seed.pub already exists"), "{e}");
+    assert!(!seed.exists(), "a seed was written before refusing");
 }
 
 #[test]

@@ -18,8 +18,8 @@ use crate::Error;
 pub const USAGE: &str = "\
 usage: root-ceremony init   --usb DIR [--usb DIR]
        root-ceremony check  (--key FILE | --paper | --seed-file FILE)
-       root-ceremony sign   (--key FILE | --paper) --root FILE --out DIR
-                            [--clerk PUBKEY] [--root-key PUBKEY|self] [--expires-days N]
+       root-ceremony sign   (--key FILE | --paper) --root FILE [--out DIR]
+                            [--clerk PUBKEY|FILE] [--root-key PUBKEY|FILE|self] [--expires-days N]
        root-ceremony cosign (--key FILE | --paper | --seed-file FILE) --root FILE [--previous FILE]
        root-ceremony verify --root FILE [--previous FILE]
        root-ceremony clerk-new --out FILE
@@ -237,16 +237,23 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
 
 /// The seed goes to the file only, in the dispatcher's `<repo>.seed` format.
 fn clerk_new(out: &Path, term: &mut dyn Term) -> Result<(), Error> {
-    if out.exists() {
-        return Err(Error::Refused(format!("{} already exists; a key is never overwritten", out.display())));
+    let mut pub_path = out.as_os_str().to_owned();
+    pub_path.push(".pub");
+    let pub_path = PathBuf::from(pub_path);
+    for p in [out, pub_path.as_path()] {
+        if p.exists() {
+            return Err(Error::Refused(format!("{} already exists; a key is never overwritten", p.display())));
+        }
     }
     let (public, key) = pkg_sign::generate();
     let mut seed = Zeroizing::new(hex::encode(key.as_bytes()));
     seed.push('\n');
     write_atomic(out, seed.as_bytes(), false, 0o600)?;
+    write_atomic(&pub_path, format!("{}\n", pkg_sign::encode_pubkey(&public)).as_bytes(), false, 0o644)?;
     term.say(&format!(
-        "Wrote a clerk seed to {}.\nkeyid  {}\npublic {}",
+        "Wrote a clerk seed to {} and its public key to {}.\nkeyid  {}\npublic {}",
         out.display(),
+        pub_path.display(),
         keyfile::keyid_of(&key)?,
         pkg_sign::encode_pubkey(&public)
     ))
@@ -301,7 +308,15 @@ fn load_previous(path: Option<&Path>) -> Result<Option<Root>, Error> {
     path.map(|p| load_root(p).map(|(_, r)| r)).transpose()
 }
 
-fn parse_key(flag: &str, hex: &str) -> Result<Key, Error> {
+/// 64 hex characters, or a file holding them (`clerk-new`'s `.pub`).
+fn parse_key(flag: &str, value: &str) -> Result<Key, Error> {
+    let looks_hex = value.trim().len() == 64 && value.trim().bytes().all(|b| b.is_ascii_hexdigit());
+    let hex = if looks_hex {
+        value.to_string()
+    } else {
+        String::from_utf8(read(Path::new(value))?)
+            .map_err(|_| usage(format!("{flag}: {value} is not a text file holding a key")))?
+    };
     let key = Key::ed25519(hex.trim().to_ascii_lowercase());
     key.check_ed25519()
         .map_err(|e| usage(format!("{flag}: not an Ed25519 public key: {e}")))?;
@@ -318,8 +333,12 @@ fn confirm(term: &mut dyn Term, question: &str) -> Result<(), Error> {
 }
 
 fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
-    let (_, prev) = load_root(required(&a.root, "--root")?)?;
-    let out_dir = required(&a.out, "--out")?;
+    let root_path = required(&a.root, "--root")?;
+    let (_, prev) = load_root(root_path)?;
+    let out_dir = match &a.out {
+        Some(dir) => dir.as_path(),
+        None => root_path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")),
+    };
     let out = out_dir.join(format!("{}.root.json", prev.version.saturating_add(1)));
     if out.exists() {
         return Err(Error::Refused(format!("{} already exists", out.display())));

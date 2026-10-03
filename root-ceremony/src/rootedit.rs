@@ -130,6 +130,19 @@ fn needs(signers: &BTreeSet<String>, wanted: &[String]) -> Option<String> {
     Some(wanted.iter().map(|k| short(k)).collect::<Vec<_>>().join(" or "))
 }
 
+/// The state `sign` leaves a root in when its old root key co-signs elsewhere:
+/// whole on its own, the next version, short only of the previous root key.
+fn waiting_on_predecessor(
+    bytes: &[u8],
+    root: &Root,
+    prev: &Root,
+    signers: &BTreeSet<String>,
+) -> Result<bool, Error> {
+    Ok(pkg_tuf::verify_root(bytes, None).is_ok()
+        && prev.version.checked_add(1) == Some(root.version)
+        && needs(signers, &root_keyids(prev)?).is_some())
+}
+
 pub struct Report {
     pub text: String,
     pub verified: bool,
@@ -166,6 +179,15 @@ pub fn report(bytes: &[u8], prev: Option<&Root>) -> Result<Report, Error> {
         (Ok(_), None) => {
             let _ = writeln!(text, "VERIFIES on its own (no previous version given)");
             true
+        }
+        (Err(_), Some(p)) if waiting_on_predecessor(bytes, root, p, &signers)? => {
+            let _ = writeln!(
+                text,
+                "SIGNED, WAITING: verifies on its own; it succeeds version {} once \
+                 that version's root key signs it too",
+                p.version
+            );
+            false
         }
         (Err(e), _) => {
             let _ = writeln!(text, "DOES NOT VERIFY: {e}");
@@ -225,6 +247,7 @@ mod tests {
         let r = report(&one.to_json_bytes().unwrap(), Some(&prev)).unwrap();
         assert!(!r.verified);
         assert!(r.text.contains("needs a signature from version 1's root key"), "{}", r.text);
+        assert!(r.text.contains("SIGNED, WAITING"), "{}", r.text);
         let both = old.cosign(one).unwrap();
         let r = report(&both.to_json_bytes().unwrap(), Some(&prev)).unwrap();
         assert!(r.verified, "{}", r.text);
