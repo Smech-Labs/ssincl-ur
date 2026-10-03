@@ -123,7 +123,14 @@ Public repos only; internal and frozen repos keep a far-future expiry.
 
 The timestamp bounds a freeze attack: a client cannot be held on metadata more than 4 days old. 4 days instead of [`stage-repo.md`](stage-repo.md)'s original 1 hour leaves a one-person project room to notice a dead heartbeat before every client stops updating. Snapshot and targets share the clerk's key, so a shorter TTL on them would add work without adding protection.
 
-**The heartbeat** is a dispatcher job that re-signs `timestamp.json` with the clerk (a version bump over an unchanged snapshot) and pushes it to the mirror. It covers every repo whose newest root names a root key other than its clerk: that split is what makes a repo public, so there is no separate flag to drift from it. The TTLs and the interval are `dispatch.toml` settings with these defaults, not repo metadata. It needs a dead-man alarm, not just a timer: if it stops, every client correctly concludes the repo is stale after 4 days. The same job warns when the newest root expires within 90 days, which is the reminder to hold the next ceremony.
+**The heartbeat** is a dispatcher job that re-signs `timestamp.json` with the clerk (a version bump over an unchanged snapshot); the mirror timer pushes it like any other roll. It covers every repo whose newest root names a root key other than its clerk: that split is what makes a repo public, so there is no separate flag to drift from it. The TTLs and the interval are `dispatch.toml` settings with these defaults (the `[trust]` section, [`dispatcher.md`](../components/dispatcher.md)), not repo metadata. The same job warns when the newest root expires within 90 days, which is the reminder to hold the next ceremony.
+
+**The alarm.** If the heartbeat stops, every client correctly concludes the repo is stale after 4 days, so silence has to be noticed, and a job cannot report its own death. Alerts go to the maintainer's ntfy server, topic `ur`, from two places:
+
+- The dispatcher sends what it sees go wrong: a refresh that fails, and the root-expiry warning.
+- `repo-freshness-check` (in `repo-server/contrib`) is the dead-man. A timer runs it on the mirror host against the files it serves, and on the build host against the public URL; it alerts when a published `timestamp.json` has under half its TTL left, or cannot be read. The mirror-host copy catches a dead build host, a stuck push or a dead heartbeat; the build-host copy catches a dead mirror. It is a shell script so the mirror host stays a dumb file server with no Ur binaries and no keys.
+
+Both alert on a change into trouble, repeat while it lasts, and say so when it clears.
 
 **Current state (2026-10-02):** none of this is live. Base and Common are at root version 1 with one online key for all four roles and everything expires in 2099, so a build-host compromise is still a root compromise. The client side (root walk, expiry, rollback floor, fingerprint pin) has landed; the producer split, the ceremony tool, real TTLs, the heartbeat and the frozen-repo index have not.
 

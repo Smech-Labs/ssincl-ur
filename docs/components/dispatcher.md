@@ -582,6 +582,37 @@ content-addressed fetch cache (`<state_dir>/cache/`, shared across
 jobs and cheap to keep) or any stage repo. Orphan stage-repo blob
 collection is the separate, still-deferred `stage-repo gc`.
 
+## Trust heartbeat
+
+Keeps every public repo's `timestamp.json` fresh, and raises the alarms
+of [`design/trust.md`](../design/trust.md), "Freshness". A loop (first
+tick immediate) calls `repo_server::Repo::refresh` on every local stage
+repo that has a seed and signed metadata. An internal repo answers
+`Internal` and nothing is written; a public one is re-signed. The loop
+alerts on a refresh that fails, and on a root that expires within the
+warning window (at most once a day per repo while it lasts).
+
+Every repo the dispatcher signs -- publishes, reconciles, root installs,
+the heartbeat -- uses the same TTLs, from an optional `[trust]` section:
+
+| Field                     | Default   | Meaning |
+| ------------------------- | --------- | ------- |
+| `timestamp_ttl_secs`      | 345600 (4 d)  | `timestamp.json` lifetime on a public repo. |
+| `metadata_ttl_secs`       | 31536000 (365 d) | `targets.json` / `snapshot.json` lifetime on a public repo. |
+| `heartbeat_interval_secs` | 21600 (6 h) | Heartbeat cadence; `0` disables the loop. |
+| `root_expiry_warn_days`   | 90        | Warn when the newest root expires sooner. |
+
+Alerts go to ntfy when an optional `[alerts]` section names a topic:
+
+| Field             | Default | Meaning |
+| ----------------- | ------- | ------- |
+| `ntfy_url`        | none    | Topic URL, e.g. `https://cloud.foo-projects.org:444/ur`. Unset: alerts are logged only. |
+| `ntfy_token_file` | none    | File holding a bearer token, for a topic that needs one. |
+
+A failed send is logged and never fails the caller. The dead-man for the
+heartbeat itself is `repo-freshness-check` (`repo-server/contrib`), which
+runs off this daemon.
+
 ## Event fanout
 
 Persisted job events are the system of record; the in-process `EventBus`
