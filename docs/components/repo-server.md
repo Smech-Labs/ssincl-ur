@@ -68,10 +68,12 @@ the difference.
 ## Public API surface
 
 ```rust
-pub struct Repo { /* root: PathBuf; no cached FS state */ }
+pub struct Repo { /* root: PathBuf, freshness; no cached FS state */ }
 
 impl Repo {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, Error>;
+    /// The TTLs a public repo's rolls sign with; open() uses the default.
+    pub fn with_freshness(self, freshness: Freshness) -> Self;
     pub fn root(&self) -> &Path;
 
     /// Publish items and roll TUF. `signer = None` writes data/ and
@@ -99,7 +101,33 @@ impl Repo {
     /// Write metadata/sets.json and re-roll; Ok(false) if unchanged.
     pub fn publish_sets(&self, sets: &pkg_set::SetsJson,
                         signer: &pkg_tuf::Signer) -> Result<bool, Error>;
+
+    /// Install a ceremony-signed `N+1.root.json` (or `1.root.json` on a
+    /// repo with none) and re-sign the chain under it with `signer`, which
+    /// the new root must enroll for targets, snapshot and timestamp.
+    /// Refused, with nothing written, otherwise.
+    pub fn install_root(&self, bytes: &[u8], signer: &pkg_tuf::Signer)
+        -> Result<u64, Error>;
+
+    /// The heartbeat: re-sign timestamp.json, or roll everything when
+    /// targets or snapshot have under half their TTL left. A no-op on an
+    /// internal repo.
+    pub fn refresh(&self, signer: &pkg_tuf::Signer) -> Result<Refreshed, Error>;
 }
+
+/// docs/design/trust.md, "Freshness". Default: timestamp 4 days,
+/// targets and snapshot 365 days.
+pub struct Freshness { pub timestamp_ttl: Duration, pub metadata_ttl: Duration }
+
+pub struct Refreshed {
+    pub kind: RefreshKind,          // Internal | Timestamp | Full
+    pub timestamp_expires: String,  // as now signed
+    pub root_expires: String,       // the newest root's, for the ceremony warning
+}
+
+/// Whether `signer` signs `root`'s repo as a clerk under a separate root
+/// key: the definition of a public repo.
+pub fn is_public(root: &pkg_tuf::Root, signer: &pkg_tuf::Signer) -> bool;
 
 /// The newest root, walked 1..N.root.json as a client walks it.
 pub fn latest_trusted_root(meta_dir: &Path) -> Result<pkg_tuf::Root, Error>;
@@ -147,7 +175,7 @@ pub enum Error { Io, Manifest, RootMissing,
                  DataBlobShaMismatch, PayloadShaMismatch,
                  UnsafePathComponent, TufMetadataMissing,
                  RetractNoMatch, Tuf, SignerNotEnrolled, GcRefused,
-                 TufFormat }
+                 TufFormat, RootRefused }
 ```
 
 `pub mod mirror` implements the push procedure: `Mirror { src, dst,
@@ -162,8 +190,14 @@ Binary: `dispatch-repo-mirror` (the mirror CLI and timer entry;
 `repo-backfill-custom` and `repo-backfill-archive` migrations were
 retired on 2026-09-27, once every repo had been migrated.
 
-Not implemented: `TrustConfig` (the signer is a per-call argument and
-`1.root.json` is always self-signed on first roll), `promote_from`,
+Expiry: a roll signs with real TTLs only on a public repo -- one whose
+newest root names a root key other than the signer. Every other repo keeps
+`2099-01-01T00:00:00Z`, so an internal repo never goes stale for want of a
+heartbeat.
+
+Not implemented: `TrustConfig` (the signer is a per-call argument; a repo
+with no root bootstraps a self-signed single-key `1.root.json` on its first
+roll unless `install_root` gave it one), `promote_from`,
 and the curated release-key `pins.json`. `retract_package` became
 `retract_package_nvra`; `validate` returns a report rather than
 failing on dangling references. `PublishItem` carries its own
