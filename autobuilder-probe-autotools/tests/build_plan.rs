@@ -76,7 +76,7 @@ fn build_plan_injects_macro_prefix_map_into_cflags_by_default() {
         .iter()
         .find(|(k, _)| k == "CFLAGS")
         .expect("CFLAGS must be set");
-    assert_eq!(cflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
+    assert_eq!(cflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn build_plan_injects_macro_prefix_map_into_cxxflags_by_default() {
         .iter()
         .find(|(k, _)| k == "CXXFLAGS")
         .expect("CXXFLAGS must be set");
-    assert_eq!(cxxflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
+    assert_eq!(cxxflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn build_plan_injects_build_id_sha1_into_ldflags_by_default() {
         .iter()
         .find(|(k, _)| k == "LDFLAGS")
         .expect("LDFLAGS must be set");
-    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,-z,relro -Wl,-z,now");
+    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,relro -Wl,-z,now");
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn build_plan_user_cflags_are_appended_to_probe_default() {
     // user value second.
     assert_eq!(
         cflags.1,
-        "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -Werror -fno-omit-frame-pointer -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection"
+        "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -Werror -fno-omit-frame-pointer -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection"
     );
     // The probe must NOT also emit a duplicate verbatim CFLAGS entry.
     let n = p.env.iter().filter(|(k, _)| k == "CFLAGS").count();
@@ -134,7 +134,7 @@ fn build_plan_user_cxxflags_are_appended_to_probe_default() {
         .iter()
         .find(|(k, _)| k == "CXXFLAGS")
         .expect("CXXFLAGS must be set");
-    assert_eq!(cxxflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -Werror -std=c++20 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
+    assert_eq!(cxxflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -Werror -std=c++20 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
     // User CXXFLAGS is composed, not passed through as a duplicate.
     let n = p.env.iter().filter(|(k, _)| k == "CXXFLAGS").count();
     assert_eq!(n, 1, "CXXFLAGS appears once, composed");
@@ -151,7 +151,7 @@ fn build_plan_user_ldflags_are_appended_to_probe_default() {
         .iter()
         .find(|(k, _)| k == "LDFLAGS")
         .expect("LDFLAGS must be set");
-    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,-z,now -Wl,-z,relro -Wl,-z,now");
+    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,-z,now -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,relro -Wl,-z,now");
     let n = p.env.iter().filter(|(k, _)| k == "LDFLAGS").count();
     assert_eq!(n, 1);
 }
@@ -173,7 +173,7 @@ fn build_plan_hardening_opt_out_drops_security_keeps_baseline() {
     assert!(cflags.1.contains("-fcf-protection=full"));
     assert!(!cflags.1.contains("-fstack-protector-strong"));
     let ldflags = p.env.iter().find(|(k, _)| k == "LDFLAGS").expect("LDFLAGS");
-    assert_eq!(ldflags.1, "-Wl,--build-id=sha1");
+    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs");
 }
 
 #[test]

@@ -98,6 +98,12 @@ rustflags_prepend = ["-C", "link-arg=-Wl,--build-id=sha1"]
 # the distribution's CPU baseline.
 [env.baseline.x86_64]
 cflags = ["-march=x86-64-v2", "-mtune=generic", "-fno-semantic-interposition"]
+# Link posture, not a security control, so it sits in baseline and is not
+# subject to the hardening opt-out. --hash-style=gnu drops the sysv .hash
+# nothing reads; pack-relative-relocs packs relative relocations into
+# .relr.dyn at about a bit each. The RELR win scales with relocation
+# count, so it is tied to PIE.
+ldflags = ["-Wl,--hash-style=gnu", "-Wl,-z,pack-relative-relocs"]
 
 # contract = flags whose ELF property the linker AND-merges across every
 # input object, so one package opting out de-hardens every consumer.
@@ -112,7 +118,12 @@ cflags = ["-fcf-protection=full"]
 # the recipe sets [build] hardening = false (the bootstrap toolchain
 # escape hatch: glibc cannot FORTIFY itself).
 [env.hardening.x86_64]
+# The -U must stay immediately before the -D and last on the flag: the
+# floor is appended after the recipe's own CFLAGS, so a package that sets
+# -D_FORTIFY_SOURCE=2 itself would otherwise hit a redefinition warning,
+# fatal under -Werror.
 cflags = [
+    "-U_FORTIFY_SOURCE",
     "-D_FORTIFY_SOURCE=3",
     "-fstack-protector-strong",
     "-fstack-clash-protection",

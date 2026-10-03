@@ -107,7 +107,8 @@ migration), and otherwise stays out of the way.
 
 Four kinds of section: shared substitution `[vars]`, `[tuning]`, the
 shared env-injection sets (`[env.always]`, `[env.repro]`,
-`[env.baseline]`, `[env.hardening]`), and one `[probe.<name>]` block
+`[env.baseline]`, `[env.contract]`, `[env.hardening]`), and one
+`[probe.<name>]` block
 per probe.
 
 ```toml
@@ -160,7 +161,9 @@ rustflags_prepend = ["-C", "link-arg=-Wl,--build-id=sha1"]
 # probes -- not subject to the hardening opt-out (every package builds
 # for the CPU baseline).
 [env.baseline.x86_64]
-cflags = ["-march=x86-64-v2", "-mtune=generic", "-fno-semantic-interposition"]
+cflags  = ["-march=x86-64-v2", "-mtune=generic", "-fno-semantic-interposition"]
+# Link posture, not a security control: also exempt from the opt-out.
+ldflags = ["-Wl,--hash-style=gnu", "-Wl,-z,pack-relative-relocs"]
 
 # contract = flags whose ELF property the linker AND-merges across every
 # input object, so one package opting out de-hardens every consumer.
@@ -172,8 +175,11 @@ cflags = ["-fcf-protection=full"]
 # recipe sets [build] hardening = false (the bootstrap toolchain escape
 # hatch: glibc cannot FORTIFY itself).
 [env.hardening.x86_64]
-cflags  = ["-D_FORTIFY_SOURCE=3", "-fstack-protector-strong",
-           "-fstack-clash-protection"]
+# The -U stays immediately before the -D: the floor is appended after
+# the recipe's own CFLAGS, so a package setting =2 itself would hit a
+# redefinition warning, fatal under -Werror.
+cflags  = ["-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3",
+           "-fstack-protector-strong", "-fstack-clash-protection"]
 ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
 ```
 
@@ -184,15 +190,17 @@ each, a `command` plus an `args` template list. Optional `wrapper`
 handles a shell shim; optional `[[probe.<name>.env]]` entries hold
 ordered fixed env vars; `inject_repro`, `inject_floor` and
 `inject_link` (all default false) opt a probe into the shared
-`[env.repro]` injection and the `[env.baseline]` + `[env.hardening]`
-floor. autotools, cmake, meson, make and perl are the `inject_repro` +
+`[env.repro]` injection and the `[env.baseline]` + `[env.contract]` +
+`[env.hardening]` floor. autotools, cmake, meson, make and perl are the `inject_repro` +
 `inject_floor` set -- every probe that drives a C/C++ compile. (perl is
 in that set for XS modules, which compile C against the interpreter; a
 pure-perl distribution has no compile step and ignores the flags.)
 
 `inject_link` is the **link half on its own**: the `[env.repro]`
-`ldflags_prepend` (the build-id) plus `[env.hardening].ldflags`
-(relro/now), with CFLAGS/CXXFLAGS left untouched. It exists for a probe
+`ldflags_prepend` (the build-id) plus the floor's ldflags --
+`[env.baseline]` (gnu hash, RELR), `[env.contract]`, and
+`[env.hardening]` (relro/now) unless the recipe opted out -- with
+CFLAGS/CXXFLAGS left untouched. It exists for a probe
 driving a build system whose CC step the autobuilder does not control,
 where exporting CFLAGS would *replace* the build system's own default
 rather than extend it -- but where the link line must still carry a

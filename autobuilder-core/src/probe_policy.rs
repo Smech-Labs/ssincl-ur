@@ -1779,20 +1779,27 @@ command = "/usr/bin/make"
         base.hardening = false;
         let env = make_env(&base);
         let ldflags = lookup(&env, "LDFLAGS").expect("build-id survives the hardening opt-out");
-        assert_eq!(ldflags, "-Wl,--build-id=sha1", "env: {env:?}");
+        assert_eq!(
+            ldflags,
+            "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs",
+            "env: {env:?}"
+        );
     }
 
     #[test]
     fn make_probe_appends_link_floor_after_recipe_ldflags() {
         // A recipe LDFLAGS sits between the repro prepend and the
-        // hardening floor, exactly as it does for the inject_floor
-        // probes -- the recipe extends the floor, never relaxes it.
+        // floor, exactly as it does for the inject_floor probes -- the
+        // recipe extends the floor, never relaxes it. Baseline link
+        // posture (gnu hash, RELR) lands with the rest of the floor,
+        // after the recipe's own tokens.
         let mut base = base_env();
         base.extra_env = vec![("LDFLAGS".into(), "-L/opt/lib".into())];
         let env = make_env(&base);
         let ldflags = lookup(&env, "LDFLAGS").expect("LDFLAGS present");
         assert_eq!(
-            ldflags, "-Wl,--build-id=sha1 -L/opt/lib -Wl,-z,relro -Wl,-z,now",
+            ldflags,
+            "-Wl,--build-id=sha1 -L/opt/lib -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,relro -Wl,-z,now",
             "env: {env:?}"
         );
     }
@@ -1947,6 +1954,90 @@ args = []
         assert_eq!(flags(false, "CFLAGS"), "-march=x86-64-v2 -fcf-protection=full");
         assert_eq!(flags(true, "LDFLAGS"), "-Wl,-z,cet-report=error -Wl,-z,now");
         assert_eq!(flags(false, "LDFLAGS"), "-Wl,-z,cet-report=error");
+    }
+
+    #[test]
+    fn baseline_ldflags_survive_the_hardening_opt_out() {
+        let policy = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = ["autotools"]
+[tuning]
+jobs = 4
+[env.baseline.x86_64]
+cflags = ["-march=x86-64-v2"]
+ldflags = ["-Wl,--hash-style=gnu", "-Wl,-z,pack-relative-relocs"]
+[env.hardening.x86_64]
+ldflags = ["-Wl,-z,relro"]
+[probe.autotools]
+phases = ["build"]
+inject_floor = true
+[probe.autotools.build]
+command = "make"
+args = []
+"#,
+        )
+        .expect("policy parses");
+        let ldflags = |hardening: bool| -> String {
+            let mut env = base_env();
+            env.hardening = hardening;
+            policy
+                .build_plan_for("autotools", &std::path::PathBuf::from("/src"), &env)
+                .env
+                .into_iter()
+                .find(|(k, _)| k == "LDFLAGS")
+                .map(|(_, v)| v)
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            ldflags(true),
+            "-Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,relro"
+        );
+        assert_eq!(
+            ldflags(false),
+            "-Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs"
+        );
+    }
+
+    // The unset is only worth anything while it is adjacent to the define
+    // and nothing re-defines the level after the pair.
+    #[test]
+    fn fortify_unset_stays_adjacent_and_last() {
+        let policy = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = ["autotools"]
+[tuning]
+jobs = 4
+[env.hardening.x86_64]
+cflags = ["-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3", "-fstack-protector-strong"]
+[probe.autotools]
+phases = ["build"]
+inject_floor = true
+[probe.autotools.build]
+command = "make"
+args = []
+"#,
+        )
+        .expect("policy parses");
+        let mut env = base_env();
+        env.extra_env = vec![("CFLAGS".into(), "-D_FORTIFY_SOURCE=2".into())];
+        let cflags = policy
+            .build_plan_for("autotools", &std::path::PathBuf::from("/src"), &env)
+            .env
+            .into_iter()
+            .find(|(k, _)| k == "CFLAGS")
+            .map(|(_, v)| v)
+            .expect("CFLAGS present");
+        let u = cflags.find("-U_FORTIFY_SOURCE").expect("unset present");
+        let d = cflags
+            .find("-D_FORTIFY_SOURCE=3")
+            .expect("define present");
+        assert_eq!(&cflags[u..d], "-U_FORTIFY_SOURCE ", "{cflags}");
+        assert!(
+            !cflags[d + "-D_FORTIFY_SOURCE=3".len()..].contains("_FORTIFY_SOURCE"),
+            "nothing may touch the level after the pair: {cflags}"
+        );
     }
 
     #[test]

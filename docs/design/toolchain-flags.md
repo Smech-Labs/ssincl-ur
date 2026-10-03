@@ -72,10 +72,37 @@ playbook applied selectively rather than blanket.
   not interposed at runtime, a real codegen win with no semantic change
   for the way the Ur Project links.
 
+### Link-level defaults
+
+```
+-Wl,--hash-style=gnu
+-Wl,-z,pack-relative-relocs
+```
+
+Both are baseline rather than hardening: they are link posture, not a
+security control, and are not subject to the `[build] hardening = false`
+opt-out.
+
+- The linker emits both a sysv `.hash` and a `.gnu.hash` by default.
+  glibc prefers `.gnu.hash`, and a greenfield distribution has no
+  sysv-only consumer to protect -- the same argument that retired the v1
+  ISA floor. Measured over 424 installed ELF files totalling 2.4 GiB,
+  `.hash` is 2092 KiB of table nothing reads.
+- RELR encodes a relative relocation in roughly one bit rather than 24
+  bytes, cutting both on-disk size and startup relocation processing.
+  Relative relocations dominate on reloc-heavy libraries
+  (`libcrypto.so.3`: 24904 of 25063 relocations relative, about 583 KiB
+  recovered). Requires glibc >= 2.36 and binutils >= 2.38, both long
+  satisfied by this toolchain.
+
+The RELR win scales with relocation count and is therefore tied to PIE:
+a non-PIE executable has almost no relative relocations to pack. The two
+land together.
+
 ### Hardening floor (non-negotiable, global)
 
 ```
--D_FORTIFY_SOURCE=3
+-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
 -fstack-protector-strong
 -fstack-clash-protection
 -fcf-protection=full
@@ -89,6 +116,24 @@ These match modern Fedora's hardening set. Recipe overrides may add to
 the flag set but may not remove a hardening flag; a recipe that needs to
 (e.g. a package that breaks under FORTIFY) records an explicit,
 reviewed exception rather than silently dropping the flag.
+
+#### The `-U_FORTIFY_SOURCE` half of the pair
+
+The floor is appended last, so a package that already sets
+`-D_FORTIFY_SOURCE=2` on its own compile line receives both definitions
+and gcc warns `'_FORTIFY_SOURCE' redefined`. Under `-Werror` that is a
+hard failure. The floor therefore emits the unset immediately before the
+define, as one adjacent pair.
+
+Adjacency is the contract: the two must stay in that order and must
+remain the last word on the flag, or an append from a later layer
+re-introduces the conflict. This strengthens the floor rather than
+relaxing it -- a package pinning `=2` previously won the warning but
+kept `=3` in effect, and now `=3` is unambiguous.
+
+The unset reaches the command line only. A package that sets the level
+in its own source or a header redefines it again, and that stays a
+per-recipe exception rather than driving any change to the floor.
 
 #### Package-scoped vs link-contract flags
 
