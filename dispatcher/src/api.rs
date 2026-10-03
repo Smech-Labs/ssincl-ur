@@ -139,6 +139,10 @@ pub fn routes(state: AppState) -> Router {
             axum::routing::patch(patch_repo).delete(delete_repo),
         )
         .route("/api/v1/layout/repos/{name}/trust-root", post(pin_trust_root))
+        .route(
+            "/api/v1/layout/repos/{name}/install-root",
+            post(install_root).layer(axum::extract::DefaultBodyLimit::max(ROOT_BODY_LIMIT)),
+        )
         .route("/api/v1/compositions", get(list_compositions))
         .route("/api/v1/compositions/{name}", get(get_composition))
         .route("/api/v1/compositions/{name}/compose", post(compose_now))
@@ -2507,6 +2511,72 @@ async fn pin_trust_root(
     view.written = true;
     audit_action(&app, &claims, "trust-root-pin", &format!("repo/{name}@sha256:{sha256}"));
     Ok(Json(view))
+}
+
+/// A TUF root is about a kilobyte; the cap only stops a body nobody signed.
+const ROOT_BODY_LIMIT: usize = 64 * 1024;
+
+#[derive(Debug, Serialize)]
+struct RootInstalled {
+    repo: String,
+    version: u64,
+    sha256: String,
+    expires: String,
+    /// Whether the repo now signs under an offline root (real expiry).
+    public: bool,
+}
+
+/// Install a ceremony-signed `N.root.json` and re-sign the repo under it
+/// (docs/design/trust.md, "Installing a root"). Not a trust boundary:
+/// [`repo_server::Repo::install_root`] takes only a root the repo's newest one
+/// verifies, so the caller's role gates when, never what. No key material in.
+async fn install_root(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Json<RootInstalled>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    require_scope(&app, &claims, None, Some(name.as_str()))?;
+    let conflict = |m: String| ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, m);
+    let (root, seed) = {
+        let topo = app.topology();
+        let repo = topo.stage_repos.iter().find(|s| s.name == name).ok_or_else(|| {
+            ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("stage repo {name}"))
+        })?;
+        if repo.url.is_some() {
+            return Err(conflict(format!(
+                "stage repo {name} is federated; its roots are its publisher's to sign"
+            )));
+        }
+        let seed = repo.signing_key_seed_hex.clone().ok_or_else(|| {
+            conflict(format!("stage repo {name} has no signing key to re-sign under the new root"))
+        })?;
+        (repo.root.clone(), seed)
+    };
+    let signer = crate::publisher_fs::signer_from_seed_hex(&seed).map_err(|e| {
+        ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string())
+    })?;
+    let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
+    let installed = tokio::task::spawn_blocking(move || {
+        let repo = repo_server::Repo::open(&root)?;
+        let version = repo.install_root(&body, &signer)?;
+        let newest = repo_server::latest_trusted_root(&root.join("metadata"))?;
+        let public = repo_server::is_public(&newest, &signer);
+        Ok::<_, repo_server::Error>((version, newest.expires, public))
+    })
+    .await
+    .map_err(|e| {
+        ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("install join: {e}"))
+    })?;
+    let (version, expires, public) = installed.map_err(|e| match e {
+        repo_server::Error::RootRefused { .. } | repo_server::Error::SignerNotEnrolled { .. } => {
+            conflict(format!("{name}: {e}; nothing written"))
+        }
+        other => ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("{name}: {other}")),
+    })?;
+    audit_action(&app, &claims, "root-install", &format!("repo/{name}@v{version}:sha256:{sha256}"));
+    Ok(Json(RootInstalled { repo: name, version, sha256, expires, public }))
 }
 
 /// Create a stage repo. Trust material is not accepted: the node is born a

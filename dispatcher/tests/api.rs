@@ -4276,6 +4276,95 @@ async fn trust_root_rejects_a_local_repo_and_an_unknown_one() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// A ceremony root for test-stage: `offline` as root, the fixture's own seed
+/// ("ab" x 32) as clerk, or `clerk` when given.
+fn ceremony_root(version: u64, offline: &pkg_tuf::Signer, clerk: Option<&pkg_tuf::Signer>, prev: Option<&pkg_tuf::Root>) -> Vec<u8> {
+    let fixture_clerk = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_seed_hex(&"ab".repeat(32)).unwrap()).unwrap();
+    let clerk = clerk.unwrap_or(&fixture_clerk);
+    let mut root = prev.cloned().unwrap_or_else(|| pkg_tuf::Root::new(version, String::new()));
+    root.version = version;
+    root.expires = "2099-01-01T00:00:00Z".into();
+    root.roles.clear();
+    root.keys.clear();
+    pkg_tuf::enroll(&mut root, pkg_tuf::RoleName::Root, offline).unwrap();
+    for role in [pkg_tuf::RoleName::Targets, pkg_tuf::RoleName::Snapshot, pkg_tuf::RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut root, role, clerk).unwrap();
+    }
+    offline.sign_role(root).unwrap().to_json_bytes().unwrap()
+}
+
+fn install_request(repo: &str, body: Vec<u8>, role: Role) -> Request<Body> {
+    let (name, value) = auth_header(role);
+    Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/layout/repos/{repo}/install-root"))
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn install_root_takes_a_ceremony_root_and_audits_it() {
+    let fx = build_fixture();
+    let stage = fx.state_dir.parent().unwrap().join("stage");
+    std::fs::create_dir_all(&stage).unwrap();
+    let offline = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes([9u8; 32])).unwrap();
+    let v1 = ceremony_root(1, &offline, None, None);
+
+    let (status, body) = send(fx.router.clone(), install_request("test-stage", v1.clone(), Role::Admin)).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["version"], 1);
+    assert_eq!(v["public"], true);
+    assert_eq!(v["sha256"], sha256_hex(&v1));
+    assert_eq!(std::fs::read(stage.join("metadata/1.root.json")).unwrap(), v1);
+    assert!(stage.join("metadata/timestamp.json").exists(), "chain not re-signed");
+
+    let (name, value) = auth_header(Role::Admin);
+    let req = Request::builder().uri("/api/v1/audit").header(name, value).body(Body::empty()).unwrap();
+    let (_, body) = send(fx.router.clone(), req).await;
+    let entries: Vec<dispatcher::AuditEntry> = serde_json::from_slice(&body).unwrap();
+    assert!(
+        entries.iter().any(|e| e.action == "root-install"
+            && e.target == format!("repo/test-stage@v1:sha256:{}", sha256_hex(&v1))),
+        "{entries:?}"
+    );
+
+    // A v2 that names a clerk the dispatcher does not hold yet: seed first.
+    let prev = pkg_tuf::verify_root(&v1, None).unwrap();
+    let next_clerk = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes([10u8; 32])).unwrap();
+    let v2 = ceremony_root(2, &offline, Some(&next_clerk), Some(&prev));
+    let (status, body) = send(fx.router.clone(), install_request("test-stage", v2, Role::Admin)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(String::from_utf8_lossy(&body).contains("nothing written"), "{}", String::from_utf8_lossy(&body));
+    assert!(!stage.join("metadata/2.root.json").exists());
+
+    // A v2 the offline root did not sign.
+    let stranger = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes([11u8; 32])).unwrap();
+    let forged = ceremony_root(2, &stranger, None, Some(&prev));
+    let (status, _) = send(fx.router.clone(), install_request("test-stage", forged, Role::Admin)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(!stage.join("metadata/2.root.json").exists());
+}
+
+#[tokio::test]
+async fn install_root_refuses_what_it_cannot_sign_for() {
+    let up = StubUpstream::new(signed_root_bytes());
+    let (fx, _) = federated_fixture(&up.base_url);
+    let offline = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes([9u8; 32])).unwrap();
+    let v1 = ceremony_root(1, &offline, None, None);
+    let (status, body) = send(fx.router.clone(), install_request("Remote", v1.clone(), Role::Admin)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(String::from_utf8_lossy(&body).contains("federated"));
+    let (status, _) = send(fx.router.clone(), install_request("nope", v1.clone(), Role::Admin)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(fx.router.clone(), install_request("test-stage", vec![b' '; 65 * 1024], Role::Admin)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let (status, _) = send(fx.router.clone(), install_request("test-stage", v1, Role::Operator)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
 #[tokio::test]
 async fn trust_root_pin_is_admin_gated() {
     let up = StubUpstream::new(signed_root_bytes());
@@ -5177,6 +5266,7 @@ const GATED_ROUTES: &[(&str, &str, Option<&str>, Role, Role)] = &[
     ("PATCH", "/api/v1/layout/repos/test", Some("{}"), Role::Admin, Role::Operator),
     ("DELETE", "/api/v1/layout/repos/test", None, Role::Admin, Role::Operator),
     ("POST", "/api/v1/layout/repos/test/trust-root", Some("{}"), Role::Admin, Role::Operator),
+    ("POST", "/api/v1/layout/repos/test/install-root", Some("{}"), Role::Admin, Role::Operator),
     ("GET", "/api/v1/compositions", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/compositions/c", None, Role::Viewer, Role::Signer),
     ("POST", "/api/v1/compositions/c/compose", None, Role::Operator, Role::Viewer),
