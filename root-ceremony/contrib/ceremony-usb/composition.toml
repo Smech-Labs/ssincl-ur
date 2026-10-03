@@ -50,6 +50,9 @@ needed = [
     "less",
     "vim/minimal",
 
+    # The reason this stick exists.
+    "root-ceremony",
+
     # Preparing the backup sticks and the transfer stick: partition, FAT.
     "parted",
     "dosfstools",

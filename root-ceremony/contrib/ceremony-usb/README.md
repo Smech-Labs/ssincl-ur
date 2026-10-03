@@ -77,8 +77,3 @@ The ceremony uses three more, none of them this one:
 | Transfer | public files only: `N.root.json` in and out, clerk public keys |
 
 `parted` and `mkfs.vfat` are on the image to prepare them.
-
-## Not on it yet
-
-`root-ceremony` itself has no package yet. Once it does, add `"root-ceremony"` to
-`[packages].needed` and rebuild.
