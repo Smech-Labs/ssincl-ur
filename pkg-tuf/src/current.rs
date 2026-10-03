@@ -12,9 +12,14 @@ use crate::role::{TargetFile, Targets};
 /// TUF target key of the bounded current set.
 pub const CURRENT_TARGET_KEY: &str = "metadata/current.json";
 
-/// Whether a targets key names a package manifest.
+/// Whether a targets key names a package manifest. Readers join the key onto
+/// a dir, and a signed key is still producer-chosen: every segment is plain.
 pub fn is_pkg_meta_key(key: &str) -> bool {
-    key.starts_with("pkgs/") && key.ends_with("/pkg-meta")
+    key.starts_with("pkgs/")
+        && key.ends_with("/pkg-meta")
+        && key
+            .split('/')
+            .all(|s| !s.is_empty() && s != "." && s != ".." && !s.contains('\0'))
 }
 
 #[derive(Deserialize)]
@@ -178,5 +183,21 @@ mod tests {
         assert!(!is_pkg_meta_key("data/aa/bb/aabb"));
         assert!(!is_pkg_meta_key("pkgs/acl/bin/2.4.0/1/x86_64/payload"));
         assert!(!is_pkg_meta_key("metadata/current.json"));
+    }
+
+    #[test]
+    fn a_key_that_leaves_its_segments_is_not_a_pkg_meta() {
+        for bad in [
+            "pkgs/../x/pkg-meta",
+            "pkgs/../../../home/x/pkg-meta",
+            "pkgs/./acl/pkg-meta",
+            "pkgs//acl/pkg-meta",
+            "pkgs/acl/bin/2.4.0/1/x86_64/../pkg-meta",
+            "pkgs/acl\0/pkg-meta",
+        ] {
+            assert!(!is_pkg_meta_key(bad), "{bad:?}");
+        }
+        assert!(is_pkg_meta_key("pkgs/gettext/lang/en\\x40boldquot/1.0/1/noarch/pkg-meta"));
+        assert!(is_pkg_meta_key("pkgs/a..b/bin/1/1/x86_64/pkg-meta"));
     }
 }
