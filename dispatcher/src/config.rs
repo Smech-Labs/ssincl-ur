@@ -661,6 +661,11 @@ pub struct TrustConfig {
     pub heartbeat_interval_secs: u64,
     #[serde(default = "default_root_expiry_warn_days")]
     pub root_expiry_warn_days: u64,
+    /// Public repo base URLs whose published `metadata/timestamp.json` is probed.
+    #[serde(default)]
+    pub probe_urls: Vec<String>,
+    #[serde(default = "default_probe_interval_secs")]
+    pub probe_interval_secs: u64,
 }
 
 impl Default for TrustConfig {
@@ -670,6 +675,8 @@ impl Default for TrustConfig {
             metadata_ttl_secs: default_metadata_ttl_secs(),
             heartbeat_interval_secs: default_heartbeat_interval_secs(),
             root_expiry_warn_days: default_root_expiry_warn_days(),
+            probe_urls: Vec::new(),
+            probe_interval_secs: default_probe_interval_secs(),
         }
     }
 }
@@ -697,6 +704,10 @@ fn default_heartbeat_interval_secs() -> u64 {
 
 fn default_root_expiry_warn_days() -> u64 {
     90
+}
+
+fn default_probe_interval_secs() -> u64 {
+    3600
 }
 
 /// Alert delivery. Unset `ntfy_url` means alerts are logged only.

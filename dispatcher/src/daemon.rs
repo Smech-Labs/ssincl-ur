@@ -341,6 +341,10 @@ impl Daemon {
             ));
         }
 
+        if !self.config.trust.probe_urls.is_empty() {
+            tokio::spawn(trust_probe_loop(self.config.clone()));
+        }
+
         if self.config.trust.heartbeat_interval_secs > 0 {
             tokio::spawn(trust_heartbeat_loop(
                 self.config.clone(),
@@ -646,6 +650,38 @@ async fn trust_heartbeat_loop(config: crate::config::Config, topology: crate::co
         match outcome {
             Ok(held) => warned = held,
             Err(e) => eprintln!("trust-heartbeat: task join error: {e}"),
+        }
+    }
+}
+
+/// Probes each `[trust].probe_urls` public timestamp, so a dead mirror host or
+/// a stuck push is noticed from the build host.
+async fn trust_probe_loop(config: crate::config::Config) {
+    let alerter = Arc::new(crate::alerts::Alerter::from_config(&config.alerts));
+    let period = std::time::Duration::from_secs(config.trust.probe_interval_secs.max(60));
+    let ttl = std::time::Duration::from_secs(config.trust.timestamp_ttl_secs);
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut memory = crate::heartbeat::ProbeMemory::new();
+    loop {
+        interval.tick().await;
+        let urls = config.trust.probe_urls.clone();
+        let alerter = alerter.clone();
+        let mut held = std::mem::take(&mut memory);
+        let outcome = tokio::task::spawn_blocking(move || {
+            for url in &urls {
+                let now = std::time::SystemTime::now();
+                let found = crate::heartbeat::probe(crate::heartbeat::fetch_timestamp(url), now, ttl);
+                if let Some(alert) = crate::heartbeat::probe_alert(url, &found, now, &mut held) {
+                    alerter.send(&alert);
+                }
+            }
+            held
+        })
+        .await;
+        match outcome {
+            Ok(held) => memory = held,
+            Err(e) => eprintln!("trust-probe: task join error: {e}"),
         }
     }
 }

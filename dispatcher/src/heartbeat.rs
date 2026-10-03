@@ -81,6 +81,82 @@ pub fn tick(
     out
 }
 
+/// What the published `timestamp.json` under one public URL says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    Fresh,
+    /// Under half its TTL left, or already expired.
+    Stale { expires: String },
+    Unreachable { error: String },
+}
+
+/// Freshness only: a client checks the signatures, this checks the clock.
+pub fn probe(fetched: Result<Vec<u8>, String>, now: SystemTime, timestamp_ttl: Duration) -> Probe {
+    let bytes = match fetched {
+        Ok(b) => b,
+        Err(error) => return Probe::Unreachable { error },
+    };
+    let t = match pkg_tuf::Signed::<pkg_tuf::Timestamp>::parse(&bytes) {
+        Ok(t) => t.signed,
+        Err(e) => return Probe::Unreachable { error: format!("not a timestamp.json: {e}") },
+    };
+    match pkg_tuf::parse_expires(&t.expires) {
+        Ok(at) if at >= now + timestamp_ttl / 2 => Probe::Fresh,
+        _ => Probe::Stale { expires: t.expires },
+    }
+}
+
+/// Per URL: whether it was last bad, and when it last alerted.
+pub type ProbeMemory = BTreeMap<String, (bool, SystemTime)>;
+
+/// Alert on a change into trouble, again every 6 hours while it lasts, and
+/// once when it clears.
+pub fn probe_alert(url: &str, found: &Probe, now: SystemTime, memory: &mut ProbeMemory) -> Option<Alert> {
+    let was = memory.get(url).copied();
+    let bad = *found != Probe::Fresh;
+    if !bad {
+        memory.insert(url.to_string(), (false, now));
+        return was.filter(|(b, _)| *b).map(|_| Alert {
+            title: format!("ur: {url} recovered"),
+            body: format!("{url}/metadata/timestamp.json is fresh again."),
+            priority: Priority::Default,
+        });
+    }
+    if was.is_some_and(|(b, last)| b && now < last + PROBE_REPEAT) {
+        return None;
+    }
+    memory.insert(url.to_string(), (true, now));
+    let body = match found {
+        Probe::Stale { expires } => format!(
+            "{url}/metadata/timestamp.json expires {expires}; clients refuse the repo after that. \
+             Check the heartbeat on the build host and the mirror push."
+        ),
+        Probe::Unreachable { error } => format!("{url}/metadata/timestamp.json: {error}"),
+        Probe::Fresh => unreachable!("handled above"),
+    };
+    Some(Alert {
+        title: format!("ur: {url} is going stale"),
+        body,
+        priority: Priority::High,
+    })
+}
+
+const PROBE_REPEAT: Duration = Duration::from_secs(6 * 3600);
+
+/// Blocking. Capped at 1 MiB; a timestamp.json is under a kilobyte.
+pub fn fetch_timestamp(base_url: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let url = format!("{}/metadata/timestamp.json", base_url.trim_end_matches('/'));
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
+    let resp = agent.get(&url).call().map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take(1 << 20)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
 fn current_expiry(timestamp: &std::path::Path) -> String {
     std::fs::read(timestamp)
         .ok()
@@ -163,6 +239,65 @@ mod tests {
         assert!(t.alerts.is_empty(), "repeated within a day: {:?}", t.alerts);
         let t = tick(std::slice::from_ref(&public), &TrustConfig::default(), now + Duration::from_secs(25 * 3600), &mut warned);
         assert_eq!(t.alerts.len(), 1);
+    }
+
+    fn ts_bytes(expires: &str) -> Vec<u8> {
+        let t = pkg_tuf::Timestamp::new(7, expires.into());
+        signer([1; 32]).sign_role(t).unwrap().to_json_bytes().unwrap()
+    }
+
+    #[test]
+    fn a_probe_reads_the_clock_off_the_published_timestamp() {
+        let now = SystemTime::now();
+        let ttl = Duration::from_secs(4 * 86_400);
+        let at = |d: u64| pkg_tuf::format_expires(now + Duration::from_secs(d * 3600));
+        assert_eq!(probe(Ok(ts_bytes(&at(96))), now, ttl), Probe::Fresh);
+        assert_eq!(probe(Ok(ts_bytes(FAR)), now, ttl), Probe::Fresh);
+        assert_eq!(probe(Ok(ts_bytes(&at(47))), now, ttl), Probe::Stale { expires: at(47) });
+        let past = pkg_tuf::format_expires(now - Duration::from_secs(3600));
+        assert_eq!(probe(Ok(ts_bytes(&past)), now, ttl), Probe::Stale { expires: past });
+        assert!(matches!(probe(Err("timeout".into()), now, ttl), Probe::Unreachable { .. }));
+        assert!(matches!(probe(Ok(b"<html>".to_vec()), now, ttl), Probe::Unreachable { .. }));
+    }
+
+    const FAR: &str = "2099-01-01T00:00:00Z";
+
+    #[test]
+    fn a_probe_alerts_on_change_repeats_and_says_when_it_clears() {
+        let now = SystemTime::now();
+        let mut m = ProbeMemory::new();
+        let url = "https://download.example/repo/Base";
+        let stale = Probe::Stale { expires: "x".into() };
+        assert!(probe_alert(url, &Probe::Fresh, now, &mut m).is_none());
+        let a = probe_alert(url, &stale, now, &mut m).unwrap();
+        assert!(a.title.contains("going stale") && a.priority == Priority::High, "{a:?}");
+        assert!(probe_alert(url, &stale, now + Duration::from_secs(3600), &mut m).is_none());
+        let down = Probe::Unreachable { error: "connection refused".into() };
+        let a = probe_alert(url, &down, now + Duration::from_secs(7 * 3600), &mut m).unwrap();
+        assert!(a.body.contains("connection refused"));
+        let a = probe_alert(url, &Probe::Fresh, now + Duration::from_secs(8 * 3600), &mut m).unwrap();
+        assert!(a.title.contains("recovered"));
+        assert!(probe_alert(url, &Probe::Fresh, now + Duration::from_secs(9 * 3600), &mut m).is_none());
+    }
+
+    #[test]
+    fn fetch_timestamp_reads_the_metadata_path() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let body = ts_bytes(FAR);
+        let served = body.clone();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests().take(2) {
+                let r = if req.url() == "/repo/Base/metadata/timestamp.json" {
+                    tiny_http::Response::from_data(served.clone()).with_status_code(200)
+                } else {
+                    tiny_http::Response::from_data(Vec::new()).with_status_code(404)
+                };
+                let _ = req.respond(r);
+            }
+        });
+        assert_eq!(fetch_timestamp(&format!("http://{addr}/repo/Base/")).unwrap(), body);
+        assert!(fetch_timestamp(&format!("http://{addr}/nope")).unwrap_err().contains("404"));
     }
 
     #[test]

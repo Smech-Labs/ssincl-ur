@@ -153,6 +153,11 @@ sweep_interval_secs = 3600
 # heartbeat_interval_secs = 21600
 # Warn when the newest root expires within this many days.
 # root_expiry_warn_days = 90
+# Public repo base URLs whose published metadata/timestamp.json is probed,
+# to catch a dead mirror host or a stuck push, for example
+# https://download.ur.foo-projects.org/repo/Sandcastle/Base
+# probe_urls = []
+# probe_interval_secs = 3600
 
 # Where the heartbeat's alerts go. Both keys are unset by default, and then
 # alerts are only logged. ntfy_url names the topic, for example
