@@ -41,7 +41,7 @@ Three kinds of repo, three custody shapes. The split is by who can reach the rep
 | **Internal** (stage and buildroot repos still being built, LAN only) | that repo's online key | the same key | far future |
 | **Frozen** (a finished buildroot published for federation) | a throwaway key, destroyed at freeze | the same key | far future |
 
-- **Root key** -- one Ed25519 key for every public repo. Each public repo keeps its own `N.root.json` chain, and the same key fills the root role in all of them, so there is one secret, one paper copy and one ceremony. It is generated and used only on a machine with no network, and kept on two encrypted USB sticks in separate physical locations plus a printed copy. It signs `N.root.json` and nothing else. `pkg-sign` reads a plain seed file; there is no hardware-token support and none is planned.
+- **Root key** -- one Ed25519 key for every public repo. Each public repo keeps its own `N.root.json` chain, and the same key fills the root role in all of them, so there is one secret and one ceremony. It is generated and used only on a machine with no network, and kept in two physical locations, each holding one USB stick and one paper share (see "Root key backup"). It signs `N.root.json` and nothing else. `pkg-sign` reads a plain seed file; there is no hardware-token support and none is planned.
 - **Clerk key** -- one per public repo, online under the gated trust-key directory (`<trust_key_dir>/<repo>.seed`, see [`topology-store.md`](topology-store.md)). It signs targets, snapshot, timestamp and the `.pkg-meta` manifests published into its repo. It is what older docs call the release target key. A stolen clerk can sign packages until it is revoked, but it cannot name another key, so recovery never needs a visit to a machine.
 - **Image key** -- the dispatcher's `images.seed`, online, signs `image.json` ([`image-store.md`](image-store.md)). It sits outside the TUF chain; publishing its fingerprint is still open.
 
@@ -63,19 +63,29 @@ What a rotation costs:
 
 ### Rotating the root key itself
 
-Rare: once a decade, or when a USB stick or the paper copy may have been exposed. The new root is signed by both the old root key and the new one (`verify_root` requires both: the previous root's root keys and its own). Rewrite the sticks and paper with the new secret, keep the old key until the new chain is published and backed up, then destroy it. A retired root key that still exists can sign a competing version for any client that has not yet walked past it.
+Rare: once a decade, or when a USB stick or the paper copy may have been exposed. The new root is signed by both the old root key and the new one (`verify_root` requires both: the previous root's root keys and its own). Rewrite the sticks and both paper shares with the new secret, keep the old key until the new chain is published and backed up, then destroy it. A retired root key that still exists can sign a competing version for any client that has not yet walked past it.
 
 ### The ceremony
 
 On a laptop booted from a live USB, wifi off, no persistent disk written:
 
-1. **First time only:** generate the root key. Write it to both USB sticks and print it: hex in short lines, each with a checksum, so a mistyped restore fails on the bad line rather than producing a different key.
+1. **First time only:** generate the root key and write its backups (below).
 2. Bring in, on a separate transfer stick: each public repo's newest `N.root.json` and the public key of any new clerk.
 3. Build `N+1.root.json` for each repo (enroll, revoke, fresh expiry) and sign it with the root key.
-4. Carry the signed roots back. Only public files cross; the root key never leaves the laptop's RAM and the USB sticks.
+4. Carry the signed roots back. Only public files cross; the root key exists only in the laptop's RAM and in its backups.
 5. Power off.
 
 The build host publishes each `N+1.root.json` before any metadata the new clerk signs. A new install image bakes only the newest root, and its release notes carry that root's fingerprint.
+
+### Root key backup
+
+Two locations, each holding one encrypted USB stick and one paper share. Robbing one location yields nothing usable; losing one loses nothing.
+
+- **USB stick:** the seed encrypted under a passphrase, by the ceremony tool itself: Argon2id derives the key, XChaCha20-Poly1305 encrypts. The kernel has no dm-crypt, and a file the tool decrypts restores on any machine with no kernel support. The file also records the root's public keyid, so a restore proves it produced the right key.
+- **Paper shares:** sheet A is 32 random bytes, sheet B is the seed XOR sheet A. Either sheet alone is uniformly random and says nothing about the seed; the two together restore it, passphrase-free. Each sheet is 64 hex characters in 8 lines of 8, each line followed by a checksum over its line number and contents, so a misread or swapped line fails on that line rather than producing a different key. The tool also prints the root's keyid on both sheets.
+- **Written by hand,** copied from the laptop's screen. A printer holds jobs in spool, memory or a disk, and printing both shares through one printer puts the whole key in it. There is no QR code: restoring would need a working camera and decoder on the offline machine, for a fallback that hand-typed hex already covers.
+
+Recovery: either stick plus the passphrase; or, with the passphrase lost or both sticks dead, both sheets. Every two years, restore from each stick and from the sheets on the offline machine and check the keyid, so a dead stick or an unreadable sheet is found while the other copies still work.
 
 ### Cutover from the v1 roots
 
