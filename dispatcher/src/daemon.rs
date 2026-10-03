@@ -557,19 +557,6 @@ async fn federation_gc_loop(config: Config) {
 /// Re-rolls each registry's primary repo's `provisional_pins.json` on the
 /// convergence interval when it differs from the registry's current pins.
 async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::config::SharedTopology) {
-    // Signers come from the startup set: a brand-new repo's signer needs a reload.
-    let publisher = match crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(
-        &config.stage_repos,
-    )
-    .with_floor_chain_edges(&config.stage_repos)
-    .with_tuf_signers_from_configs(&config.stage_repos)
-    {
-        Ok(p) => Arc::new(p),
-        Err(e) => {
-            eprintln!("pin-reconcile: signer setup failed, loop disabled: {e}");
-            return;
-        }
-    };
     let period = std::time::Duration::from_secs(config.converge.interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -578,12 +565,25 @@ async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::con
         // Splice the live topology so a layout swap (repoint/floor) is
         // followed on the next tick, not frozen at startup.
         let cfg = Arc::new(config_with_topology(&config, &topology));
-        let publisher = publisher.clone();
+        // Signers from the live topology too, so a reload-trust clerk swap
+        // signs the next tick instead of being refused until a restart.
+        let publisher = match crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(
+            &cfg.stage_repos,
+        )
+        .with_floor_chain_edges(&cfg.stage_repos)
+        .with_tuf_signers_from_configs(&cfg.stage_repos)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("pin-reconcile: signer setup failed, tick skipped: {e}");
+                continue;
+            }
+        };
         let outcome = tokio::task::spawn_blocking(move || {
             // Both registry-derived repo pointers, on one tick: pins (gated to
             // built) and sets (ungated). Each is level-triggered and idempotent.
-            let pins = crate::pin_reconcile::reconcile_all(&cfg, publisher.as_ref());
-            let sets = crate::sets_reconcile::reconcile_all(&cfg, publisher.as_ref());
+            let pins = crate::pin_reconcile::reconcile_all(&cfg, &publisher);
+            let sets = crate::sets_reconcile::reconcile_all(&cfg, &publisher);
             (pins, sets)
         })
         .await;
