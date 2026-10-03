@@ -71,9 +71,10 @@ root_label      = "UR_CEREMONY"
 
 [guest]
 machine_id        = "ee857a21e1fbc0bed13797b8b2c0e222"
-# Root on the first console, no password: this stick is used at one table by
-# one person, and anyone holding it could boot their own medium anyway.
-autologin_console = "tty1"
+# Root logs in on tty1; there is no other account. The hash is filled in at
+# build time from a private file (README.md) and never committed here.
+# (autologin_console only writes a serial-getty drop-in, never run for a VT.)
+# root_password_hash = "<from openssl passwd -6>"
 dhcp              = false
 seed_boot_entries = true
 boot_timeout      = 5

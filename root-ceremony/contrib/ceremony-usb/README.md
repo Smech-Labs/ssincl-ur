@@ -1,0 +1,84 @@
+# ceremony-usb
+
+The stick the root key ceremony runs on ([`docs/design/trust.md`](../../../docs/design/trust.md),
+"The ceremony"): an offline, console-only hybrid ISO. The medium is read-only and the
+overlay's writable layer is RAM, so nothing typed at the ceremony survives a power-off.
+There is no network stack configured, no firmware (so no wifi), no `pkg` and no ssh.
+
+## The root password
+
+The image's only account is root, and its password hash is never committed. Keep it in
+a private file, made once:
+
+```sh
+umask 077; openssl passwd -6 > ~/.config/ceremony-usb.hash
+```
+
+## Build
+
+From the top of the ur-project checkout, as an ordinary user (`pkg compose` sets up its
+own user namespace). The first step writes a copy of the descriptor with the hash filled
+in, outside the tree:
+
+```sh
+umask 077
+sed "s|^# root_password_hash = .*|root_password_hash = \"$(cat ~/.config/ceremony-usb.hash)\"|" \
+    root-ceremony/contrib/ceremony-usb/composition.toml > ~/ceremony-usb.toml
+pkg compose --composition ~/ceremony-usb.toml --output ~/ceremony-usb.iso
+rm -r ~/ceremony-usb.toml ~/ceremony-usb.staging ~/ceremony-usb.staging.iso
+```
+
+- Never put the hash in the tracked `composition.toml`. Built from that file unchanged,
+  the image has a locked root and cannot be logged into.
+- Without `--output` the ISO lands beside the descriptor.
+- The build leaves a staging tree and a raw intermediate beside the ISO; the `rm`
+  removes them with the filled-in copy. The staging tree's files are owned by the
+  build's user namespace, so it may need `sudo rm -r`.
+- Packages come from `ur-build.lan`, verified against
+  `/etc/pkg/sandcastle-{base,common}.root.json`.
+- It needs `mkfs.fat`, `mkfs.erofs`, `xorriso` and `mtools`. `mkfs.fat` is in
+  `/usr/sbin`, which must be on `PATH`.
+- About 30 seconds; the ISO is about 270 MiB.
+- `--dry-run` resolves the package list without building anything.
+
+## Try it in a VM
+
+Boots it as the laptop will, UEFI from a USB stick. `-cpu host` matters: QEMU's default
+CPU lacks x86-64-v2 and the image will not start on it.
+
+```sh
+qemu-system-x86_64 -enable-kvm -cpu host -m 2048 -machine q35 \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/qemu/edk2-x86_64-code.fd \
+    -drive file=$HOME/ceremony-usb.iso,format=raw,if=none,id=stick,readonly=on \
+    -device qemu-xhci -device usb-storage,drive=stick -nic none
+```
+
+## Write it to a stick
+
+Find the stick, then write the whole device (not a partition):
+
+```sh
+lsblk
+sudo dd if=$HOME/ceremony-usb.iso of=/dev/sdX bs=4M conv=fsync status=progress
+```
+
+## Log in
+
+At the `login:` prompt on tty1, `root` with the password whose hash is in
+`~/.config/ceremony-usb.hash`. Change it by rewriting that file and rebuilding.
+
+## The other sticks
+
+The ceremony uses three more, none of them this one:
+
+| Stick | Holds |
+| --- | --- |
+| Backup A, Backup B | one FAT partition each; `root-ceremony init --usb` writes `root-key.enc` |
+| Transfer | public files only: `N.root.json` in and out, clerk public keys |
+
+`parted` and `mkfs.vfat` are on the image to prepare them.
+
+## Not on it yet
+
+`root-ceremony` itself has no package yet. Once it does, add `"root-ceremony"` to
+`[packages].needed` and rebuild.
