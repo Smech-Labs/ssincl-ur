@@ -52,7 +52,7 @@ pub use meta_cache::{CachedTarget, MetadataCache};
 pub use tuf_client::{
     ARCHIVE_TARGET_KEY, ArchiveView, CURRENT_TARGET_KEY, CachedFetch, TargetMapView, TargetSource,
     TrustedVersions, TufClient, parse_target_map,
-    TufView, fetch_trust_root,
+    TufView, fetch_root_chain, fetch_trust_root, walk_root_chain,
 };
 
 use std::io::Read;

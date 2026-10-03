@@ -456,3 +456,89 @@ fn retries_wait_out_the_backoff() {
     store.open(&sha).expect("open should succeed after retries");
     assert!(started.elapsed() >= Duration::from_millis(150), "{:?}", started.elapsed());
 }
+
+mod root_chain {
+    use super::StubServer;
+    use pkg_tuf::{RoleName, Root, Signer};
+
+    fn signer(b: u8) -> Signer {
+        Signer::new(pkg_sign::PrivateKey::from_bytes([b; 32])).unwrap()
+    }
+
+    /// `version` with `root_key` as root and `clerk` for the online roles,
+    /// signed by every key in `signers`.
+    fn root(version: u64, root_key: &Signer, clerk: &Signer, signers: &[&Signer]) -> Vec<u8> {
+        let mut r = Root::new(version, "2099-01-01T00:00:00Z".into());
+        pkg_tuf::enroll(&mut r, RoleName::Root, root_key).unwrap();
+        for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+            pkg_tuf::enroll(&mut r, role, clerk).unwrap();
+        }
+        let mut env = signers[0].sign_role(r).unwrap();
+        for s in &signers[1..] {
+            env = s.cosign(env).unwrap();
+        }
+        env.to_json_bytes().unwrap()
+    }
+
+    /// v1 single online key, v2 the cutover to an offline root, v3 a clerk swap.
+    fn rotated() -> Vec<Vec<u8>> {
+        let (online, offline, c1, c2) = (signer(1), signer(2), signer(3), signer(4));
+        vec![
+            root(1, &online, &online, &[&online]),
+            root(2, &offline, &c1, &[&offline, &online]),
+            root(3, &offline, &c2, &[&offline]),
+        ]
+    }
+
+    fn serve(roots: &[Vec<u8>]) -> StubServer {
+        StubServer::new(
+            roots
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (format!("/metadata/{}.root.json", i + 1), 200u16, b.clone())),
+        )
+    }
+
+    #[test]
+    fn the_walk_returns_every_root_verbatim_oldest_first() {
+        let roots = rotated();
+        let server = serve(&roots);
+        assert_eq!(pkg_fetch_blob::fetch_root_chain(&server.base_url).unwrap(), roots);
+        let slash = format!("{}/", server.base_url);
+        assert_eq!(pkg_fetch_blob::fetch_root_chain(&slash).unwrap(), roots);
+    }
+
+    #[test]
+    fn an_unrotated_repo_is_a_chain_of_one() {
+        let roots = rotated();
+        let server = serve(&roots[..1]);
+        assert_eq!(pkg_fetch_blob::fetch_root_chain(&server.base_url).unwrap(), roots[..1]);
+    }
+
+    #[test]
+    fn a_walk_from_a_held_anchor_starts_there() {
+        let roots = rotated();
+        let server = serve(&roots);
+        let got = pkg_fetch_blob::walk_root_chain(&server.base_url, roots[1].clone()).unwrap();
+        assert_eq!(got, roots[1..]);
+    }
+
+    #[test]
+    fn a_hop_the_previous_root_did_not_sign_ends_in_an_error() {
+        let (online, offline, c1) = (signer(1), signer(2), signer(3));
+        let roots = vec![
+            root(1, &online, &online, &[&online]),
+            root(2, &offline, &c1, &[&offline]),
+        ];
+        let server = serve(&roots);
+        let e = pkg_fetch_blob::fetch_root_chain(&server.base_url).unwrap_err().to_string();
+        assert!(e.contains("2.root.json does not continue the chain"), "{e}");
+    }
+
+    #[test]
+    fn a_starting_root_that_does_not_verify_is_refused() {
+        let server = serve(&[]);
+        let e = pkg_fetch_blob::walk_root_chain(&server.base_url, b"{}".to_vec()).unwrap_err();
+        assert!(e.to_string().contains("starting root does not verify"), "{e}");
+    }
+}

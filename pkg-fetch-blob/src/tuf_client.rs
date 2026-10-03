@@ -1111,6 +1111,58 @@ pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error> {
     read_capped(reader, url, DEFAULT_METADATA_MAX_BYTES)
 }
 
+/// Every root from `1.root.json` to the newest, raw bytes oldest first.
+///
+/// Walked with the same rules a client refresh applies: each hop must be
+/// exactly one version newer and verify against the previous root, the first
+/// absent version ends the chain, and the walk is bounded. Like
+/// [`fetch_trust_root`] this proves consistency, never identity: the caller
+/// still compares a fingerprint, against any root in the chain.
+pub fn fetch_root_chain(base_url: &str) -> Result<Vec<Vec<u8>>, Error> {
+    walk_root_chain(base_url, fetch_trust_root(base_url)?)
+}
+
+/// [`fetch_root_chain`] from a root already held (an anchor), which leads.
+pub fn walk_root_chain(base_url: &str, start: Vec<u8>) -> Result<Vec<Vec<u8>>, Error> {
+    let base = crate::normalize_base_url(base_url)?;
+    let mut trusted = pkg_tuf::verify_root(&start, None)
+        .map_err(|e| Error::TufChain(format!("starting root does not verify against itself: {e}")))?;
+    let first = trusted.version;
+    let mut chain = vec![start];
+    let agent = crate::build_agent();
+    loop {
+        let next = trusted
+            .version
+            .checked_add(1)
+            .ok_or_else(|| Error::TufChain("root version overflow".to_string()))?;
+        if next.saturating_sub(first) > MAX_ROOT_ROTATIONS {
+            return Err(Error::TufChain(format!(
+                "root chain from version {first} exceeds {MAX_ROOT_ROTATIONS} rotations; \
+                 refusing to keep walking"
+            )));
+        }
+        let url = format!("{base}/metadata/{next}.root.json");
+        let bytes = match http_get_streaming(&agent, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF) {
+            Ok(reader) => read_capped(reader, url, DEFAULT_METADATA_MAX_BYTES)?,
+            Err(Error::NotFound { .. }) => break,
+            Err(e) => return Err(e),
+        };
+        let root = pkg_tuf::verify_root(&bytes, Some(&trusted)).map_err(|e| {
+            Error::TufChain(format!("{next}.root.json does not continue the chain: {e}"))
+        })?;
+        if root.version != next {
+            return Err(Error::TufChain(format!(
+                "{next}.root.json declares version {}; a root file must be named \
+                 for the version it carries",
+                root.version
+            )));
+        }
+        chain.push(bytes);
+        trusted = root;
+    }
+    Ok(chain)
+}
+
 /// Read a body the server has not been authenticated for yet, refusing it
 /// past `limit` rather than buffering whatever it sends.
 fn read_capped(reader: impl Read, url: String, limit: u64) -> Result<Vec<u8>, Error> {
