@@ -637,12 +637,7 @@ impl CompositionToml {
                 out.push(hex.trim().to_string());
             }
             if let Some(file) = &r.trust_key_file {
-                let path = resolve_rel(dir, file);
-                let hex = std::fs::read_to_string(&path).map_err(|source| Error::Io {
-                    path: path.clone(),
-                    source,
-                })?;
-                out.push(hex.trim().to_string());
+                out.extend(crate::common::signers::read_key_file(&resolve_rel(dir, file))?);
             }
         }
         out.sort();
@@ -1258,6 +1253,19 @@ needed = ["bash"]
         let d = parse(CHAINED).expect("parse");
         let keys = d.trust_keys(Path::new("/img/composition.toml")).expect("keys");
         assert_eq!(keys, vec!["aa".to_string(), "bb".to_string()]);
+    }
+
+    #[test]
+    fn a_trust_key_file_contributes_every_key_it_lists() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("Base.keys"), "aa  # v1\ncc  # clerk 1\n").unwrap();
+        let d = parse(&CHAINED.replace(
+            "trust_key = \"aa\"",
+            "trust_key_file = \"Base.keys\"",
+        ))
+        .expect("parse");
+        let keys = d.trust_keys(&tmp.path().join("composition.toml")).expect("keys");
+        assert_eq!(keys, vec!["aa".to_string(), "bb".to_string(), "cc".to_string()]);
     }
 
     #[test]

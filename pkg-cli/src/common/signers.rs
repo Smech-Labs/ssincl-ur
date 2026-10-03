@@ -29,6 +29,24 @@ fn with_installed<T: Default>(ctx: &Ctx, f: impl FnOnce(&pkg_state::State) -> T)
     }
 }
 
+/// The keys a trust key file holds: one per line, blank lines and `#`
+/// comments skipped. A rotated repo's file lists every key that still signs a
+/// published package. A file with no key is refused, never read as "trust none".
+pub fn read_key_file(path: &std::path::Path) -> Result<Vec<String>, Error> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|source| Error::Io { path: path.to_path_buf(), source })?;
+    let keys: Vec<String> = text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    if keys.is_empty() {
+        return Err(Error::InvalidArg(format!("{}: holds no key", path.display())));
+    }
+    Ok(keys)
+}
+
 /// Decode hex public keys, naming the one that is not a key.
 pub fn decode_keys<'a>(
     keys: impl IntoIterator<Item = &'a String>,
@@ -42,6 +60,28 @@ pub fn decode_keys<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_file_holds_one_key_per_line_with_comments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("Sandcastle-Base.keys");
+        std::fs::write(
+            &f,
+            "# Sandcastle-Base manifest keys\n\naa11  # v1, until 2026-10-03\n  bb22\n#cc33 retired\ndd44\n",
+        )
+        .unwrap();
+        assert_eq!(read_key_file(&f).unwrap(), vec!["aa11", "bb22", "dd44"]);
+
+        std::fs::write(&f, "ee55").unwrap();
+        assert_eq!(read_key_file(&f).unwrap(), vec!["ee55"], "a bare key with no newline");
+
+        std::fs::write(&f, "# nothing here\n\n").unwrap();
+        let e = read_key_file(&f).unwrap_err().to_string();
+        assert!(e.contains("holds no key"), "{e}");
+
+        let e = read_key_file(&tmp.path().join("absent")).unwrap_err().to_string();
+        assert!(e.contains("absent"), "{e}");
+    }
 
     #[test]
     fn no_state_trusts_nobody_and_a_bad_key_is_named() {

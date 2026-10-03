@@ -546,11 +546,7 @@ pub(crate) fn bundle_trust_keys(
 ) -> Result<BundleTrust, Error> {
     let mut hex_keys = args.trust_key.clone();
     for path in &args.trust_key_file {
-        let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
-            path: path.clone(),
-            source,
-        })?;
-        hex_keys.push(text.trim().to_string());
+        hex_keys.extend(crate::common::signers::read_key_file(path)?);
     }
     if args.no_verify {
         if !hex_keys.is_empty() {
