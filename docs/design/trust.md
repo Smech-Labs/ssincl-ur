@@ -49,7 +49,7 @@ Three kinds of repo, three custody shapes. The split is by who can reach the rep
 
 A clerk is replaced only by a root ceremony: the offline root signs `N+1.root.json`, which enrolls the new clerk's public key and revokes the old one (`pkg_tuf::enroll_key`, then `revoke`; at threshold 1 the order matters). The clerk's private half never travels to the offline machine; only its public key does.
 
-Cadence: every 6 to 12 months, and at once on any suspicion of build-host compromise. The ceremony also re-signs the root with a fresh expiry when no key changes, because a root that expires stops every client (see "Freshness").
+Cadence: every 6 months, and at once on any suspicion of build-host compromise. Six months bounds how long an unnoticed stolen clerk keeps signing, keeps the procedure, the laptop and the stick in practice, and unlocks a backup often enough to notice one going bad. After a few uneventful rotations it may stretch to 12 months. The first after the 2026-10-03 cutover is due around 2027-04-03. The ceremony also re-signs the root with a fresh expiry when no key changes, because a root that expires stops every client (see "Freshness").
 
 There is no automatic clerk rotation. Rotating without a human would need an online key allowed to name clerks, which puts the root's power back on the build host.
 
@@ -58,6 +58,7 @@ What a rotation costs:
 - **Online clients** follow it on their own: they walk to the new root, and fast-forward recovery drops the floors of the role whose keys changed.
 - **Published manifests** stay installable. An online install trusts a `.pkg-meta` through its hash in `current.json`, not through the key that signed it, so manifests signed by a retired clerk remain valid until rebuilt.
 - **Air-gapped machines** are asked once: `pkg offline upgrade` trusts the keys that signed what is installed ([`offline-update.md`](offline-update.md), "Trust"), so the first bundle signed by the new clerk needs `--trust-key`.
+- **Compositions** trust manifest keys by list, and a repo holds packages from every clerk that built one still published. Each rotation adds the new clerk to every descriptor; a retired clerk's key stays until nothing it signed is published.
 
 `metadata/*.root.json` is append-only on the build host and on every mirror. A client pinned to version 3 reaches version 10 only by walking every hop; deleting one strands it.
 
