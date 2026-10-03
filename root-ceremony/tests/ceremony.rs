@@ -372,7 +372,7 @@ fn arguments_are_checked_before_anything_runs() {
         (&["frobnicate"], "unknown command frobnicate"),
         (&["check", "--bogus"], "unknown argument --bogus"),
         (&["check", "--key"], "--key needs a value"),
-        (&["check"], "exactly one of --key or --paper"),
+        (&["check"], "exactly one of --key, --paper or --seed-file"),
         (&["check", "--key", "x", "--paper"], "exactly one of"),
         (&["check", "--root", "x"], "check does not take --root"),
         (&["init", "--usb", "x", "--paper"], "init does not take --paper"),
@@ -382,6 +382,8 @@ fn arguments_are_checked_before_anything_runs() {
         (&["sign", "--expires-days", "0"], "must be 1..=3650"),
         (&["sign", "--expires-days", "lots"], "not a number"),
         (&["cosign", "--root", "x", "--out", "y"], "cosign does not take --out"),
+        (&["clerk-new"], "--out is required"),
+        (&["clerk-new", "--out", "x", "--paper"], "clerk-new does not take --paper"),
     ];
     for (a, want) in cases {
         let e = run(&args(a), &mut Human::default(), &o).unwrap_err().to_string();
@@ -401,6 +403,40 @@ fn arguments_are_checked_before_anything_runs() {
     assert!(h.said.starts_with("root-ceremony "));
     run(&args(&["--help"]), &mut h, &o).unwrap();
     assert!(h.said.contains("usage: root-ceremony init"));
+}
+
+#[test]
+fn clerk_new_writes_a_dispatcher_seed_and_prints_only_the_public_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("Sandcastle-Base.seed.new");
+    let mut h = Human::default();
+    run(&args(&["clerk-new", "--out", p(&seed)]), &mut h, &opts()).unwrap();
+    let text = std::fs::read_to_string(&seed).unwrap();
+    assert_eq!(text.len(), 65, "{text:?}");
+    assert!(text.ends_with('\n'));
+    assert_eq!(std::fs::metadata(&seed).unwrap().permissions().mode() & 0o777, 0o600);
+    let key = PrivateKey::from_seed_hex(text.trim()).unwrap();
+    assert_eq!(public_in(&h.said), pkg_sign::encode_pubkey(&key.public_key()));
+    assert_eq!(keyid_in(&h.said), keyfile::keyid_of(&key).unwrap());
+    assert!(!h.said.contains(text.trim()), "the seed was printed");
+
+    let e = run(&args(&["clerk-new", "--out", p(&seed)]), &mut Human::default(), &opts()).unwrap_err();
+    assert!(e.to_string().contains("never overwritten"), "{e}");
+    assert_eq!(std::fs::read_to_string(&seed).unwrap(), text);
+
+    let mut c = Human::default();
+    run(&args(&["check", "--seed-file", p(&seed)]), &mut c, &opts()).unwrap();
+    assert_eq!(keyid_in(&c.said), keyid_in(&h.said));
+}
+
+#[test]
+fn init_writes_the_key_files_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let stick = tempfile::tempdir().unwrap();
+    init(&[stick.path()]);
+    let mode = std::fs::metadata(stick.path().join(keyfile::FILE_NAME)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[test]

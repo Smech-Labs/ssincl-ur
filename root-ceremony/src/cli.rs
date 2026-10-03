@@ -17,11 +17,12 @@ use crate::Error;
 
 pub const USAGE: &str = "\
 usage: root-ceremony init   --usb DIR [--usb DIR]
-       root-ceremony check  (--key FILE | --paper)
+       root-ceremony check  (--key FILE | --paper | --seed-file FILE)
        root-ceremony sign   (--key FILE | --paper) --root FILE --out DIR
                             [--clerk PUBKEY] [--root-key PUBKEY|self] [--expires-days N]
        root-ceremony cosign (--key FILE | --paper | --seed-file FILE) --root FILE [--previous FILE]
        root-ceremony verify --root FILE [--previous FILE]
+       root-ceremony clerk-new --out FILE
        root-ceremony --version";
 
 const MIN_PASSPHRASE: usize = 12;
@@ -122,8 +123,8 @@ pub fn run(args: &[String], term: &mut dyn Term, opts: &Opts) -> Result<(), Erro
             init(&a.usb, term, opts)
         }
         "check" => {
-            only(&a, "check", &["--key", "--paper"])?;
-            let key = unlock(&a, term, false)?;
+            only(&a, "check", &["--key", "--paper", "--seed-file"])?;
+            let key = unlock(&a, term, true)?;
             term.say(&format!(
                 "keyid  {}\npublic {}",
                 keyfile::keyid_of(&key)?,
@@ -137,6 +138,10 @@ pub fn run(args: &[String], term: &mut dyn Term, opts: &Opts) -> Result<(), Erro
         "cosign" => {
             only(&a, "cosign", &["--key", "--paper", "--seed-file", "--root", "--previous"])?;
             cosign(&a, term)
+        }
+        "clerk-new" => {
+            only(&a, "clerk-new", &["--out"])?;
+            clerk_new(required(&a.out, "--out")?, term)
         }
         "verify" => {
             only(&a, "verify", &["--root", "--previous"])?;
@@ -190,7 +195,7 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
     term.say("Deriving the passphrase key; this takes a few seconds.")?;
     let text = keyfile::seal(&key, passphrase.as_bytes(), opts.kdf)?.to_text();
     for file in &targets {
-        write_new(file, text.as_bytes())?;
+        write_atomic(file, text.as_bytes(), false, 0o600)?;
         if read(file)? != text.as_bytes() {
             return Err(Error::Refused(format!("{}: reads back different bytes", file.display())));
         }
@@ -227,6 +232,23 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
     term.say(&format!(
         "Root key created.\nkeyid  {keyid}\npublic {}\nBoth sheets read back. Store one stick and one sheet in each place.",
         pkg_sign::encode_pubkey(&key.public_key())
+    ))
+}
+
+/// The seed goes to the file only, in the dispatcher's `<repo>.seed` format.
+fn clerk_new(out: &Path, term: &mut dyn Term) -> Result<(), Error> {
+    if out.exists() {
+        return Err(Error::Refused(format!("{} already exists; a key is never overwritten", out.display())));
+    }
+    let (public, key) = pkg_sign::generate();
+    let mut seed = Zeroizing::new(hex::encode(key.as_bytes()));
+    seed.push('\n');
+    write_atomic(out, seed.as_bytes(), false, 0o600)?;
+    term.say(&format!(
+        "Wrote a clerk seed to {}.\nkeyid  {}\npublic {}",
+        out.display(),
+        keyfile::keyid_of(&key)?,
+        pkg_sign::encode_pubkey(&public)
     ))
 }
 
@@ -361,10 +383,16 @@ fn read(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 /// tmp + fsync + rename + directory fsync; unless `may_exist`, an existing target is refused.
-fn write_atomic(path: &Path, bytes: &[u8], may_exist: bool) -> Result<(), Error> {
+fn write_atomic(path: &Path, bytes: &[u8], may_exist: bool, mode: u32) -> Result<(), Error> {
+    use std::os::unix::fs::OpenOptionsExt;
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let tmp = path.with_extension("tmp");
-    let mut f = File::options().write(true).create_new(true).open(&tmp).map_err(Error::io(&tmp))?;
+    let mut f = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)
+        .map_err(Error::io(&tmp))?;
     f.write_all(bytes).and_then(|_| f.sync_all()).map_err(Error::io(&tmp))?;
     drop(f);
     if !may_exist && path.exists() {
@@ -376,9 +404,9 @@ fn write_atomic(path: &Path, bytes: &[u8], may_exist: bool) -> Result<(), Error>
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    write_atomic(path, bytes, false)
+    write_atomic(path, bytes, false, 0o644)
 }
 
 fn replace(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    write_atomic(path, bytes, true)
+    write_atomic(path, bytes, true, 0o644)
 }
