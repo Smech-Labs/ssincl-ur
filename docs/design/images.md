@@ -82,6 +82,8 @@ trust_key_file = "/data/keys/stage-dev.pub.hex"
 name      = "Common"
 path      = "/data/repo/Common"
 trust_key = "543df494..."          # hex, or trust_key_file = "..."
+# A trust_key_file holds one key per line (# comments allowed): after a
+# signing-key rotation it lists every key that signed a package still published.
 
 [packages]
 # Names match the `name` field of pkg-meta manifests. Subpackage

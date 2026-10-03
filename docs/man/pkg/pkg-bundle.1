@@ -243,7 +243,10 @@ signed what this system already runs. For a rotated key, a repository this
 system has never installed from, or a first bundle onto a bare machine.
 .TP
 .BI \-\-trust\-key\-file " FILE"
-Repeatable. A file holding such a key.
+Repeatable. A file holding such keys, one per line; blank lines and lines
+starting with
+.B #
+are ignored.
 .TP
 .B \-\-no\-verify
 Apply without checking manifest signatures. Discards the only trust on this

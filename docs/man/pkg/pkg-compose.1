@@ -252,6 +252,13 @@ and
 .B trust_key_file
 values resolve against the descriptor's own directory, so a composition and its
 repositories and keys move as a unit.
+A
+.B trust_key_file
+holds one hex key per line; blank lines and lines starting with
+.B #
+are ignored. A repository whose signing key has rotated holds packages signed by
+every key that built one still published, so its file lists them all, and a
+rotation appends one line. A file with no key in it is refused.
 .PP
 .B [packages].needed
 takes the same grammar as
