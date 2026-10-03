@@ -2334,24 +2334,32 @@ async fn reload_trust(
 #[derive(Debug, Deserialize)]
 struct TrustRootPin {
     /// The sha256 the operator obtained through a channel INDEPENDENT of this
-    /// fetch. Omit to preview: the anchor is fetched and described, nothing is
-    /// written. Present and matching is the only way bytes reach disk.
+    /// fetch, of any root in the upstream's chain. Omit to preview: the chain
+    /// is walked and described, nothing is written. Present and matching is
+    /// the only way bytes reach disk.
     #[serde(default)]
     expect_sha256: Option<String>,
 }
 
-/// What the upstream anchor turned out to be, plus whether it was pinned.
+/// One root walked from `1.root.json`, oldest first.
+#[derive(Debug, Serialize)]
+struct ChainRoot {
+    version: u64,
+    sha256: String,
+}
+
+/// What the upstream's newest root turned out to be, plus whether it was pinned.
 #[derive(Debug, Serialize)]
 struct TrustRootView {
     repo: String,
     url: String,
     /// Where a pin would land (the repo's own configured `trust_root_path`).
     path: String,
-    /// sha256 of the fetched bytes. THE value to compare out of band.
+    /// sha256 of the newest root's bytes -- what a pin writes.
     sha256: String,
     size: usize,
-    /// Root metadata, for a human eyeballing what they are about to trust.
-    /// Absent when the blob does not parse as a TUF root.
+    /// Root metadata of the newest root, for a human eyeballing what they are
+    /// about to trust. Absent when `1.root.json` does not parse as a TUF root.
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2360,10 +2368,16 @@ struct TrustRootView {
     key_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     threshold: Option<u32>,
-    /// Whether the blob is a well-formed root signed by its OWN listed keys
-    /// at threshold. Necessary, never sufficient: a forged root is trivially
-    /// self-consistent. Identity comes only from `sha256` matching a
-    /// fingerprint you got elsewhere.
+    /// Every root walked, oldest first. Compare a fingerprint you got
+    /// elsewhere against ANY of these: each hop is signed by the one before.
+    chain: Vec<ChainRoot>,
+    /// The chain version the caller's `expect_sha256` matched, on a pin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matched_version: Option<u64>,
+    /// Whether `1.root.json` is a well-formed root signed by its OWN listed
+    /// keys at threshold (and so the walk could start). Necessary, never
+    /// sufficient: a forged root is trivially self-consistent. Identity comes
+    /// only from a chain sha256 matching a fingerprint you got elsewhere.
     self_consistent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     parse_error: Option<String>,
@@ -2373,9 +2387,10 @@ struct TrustRootView {
     hint: String,
 }
 
-/// POST /api/v1/layout/repos/{name}/trust-root -- fetch a federated base's
-/// `metadata/1.root.json` and, only when the caller supplies a matching
-/// `expect_sha256`, pin it at the repo's configured `trust_root_path`.
+/// POST /api/v1/layout/repos/{name}/trust-root -- walk a federated base's
+/// root chain from `metadata/1.root.json` to the newest root and, only when
+/// the caller supplies an `expect_sha256` matching some root in that chain,
+/// pin the NEWEST root at the repo's configured `trust_root_path`.
 /// role = Admin, scoped to the stage repo.
 ///
 /// This does NOT authenticate the upstream and cannot: the anchor arrives
@@ -2421,22 +2436,41 @@ async fn pin_trust_root(
         (url, repo.trust_root_path.clone())
     };
 
+    // The newest root is pinned, never 1.root.json: a machine anchored at an
+    // old root trusts whatever a retired root key signs as its successor.
     let fetch_url = url.clone();
-    let bytes = tokio::task::spawn_blocking(move || pkg_fetch_blob::fetch_trust_root(&fetch_url))
-        .await
-        .map_err(|e| {
-            ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("fetch join: {e}"))
-        })?
-        .map_err(|e| {
-            ApiErr::new(
+    let fetched = tokio::task::spawn_blocking(move || {
+        let first = pkg_fetch_blob::fetch_trust_root(&fetch_url)?;
+        if pkg_tuf::verify_root(&first, None).is_err() {
+            return Ok(vec![first]);
+        }
+        pkg_fetch_blob::walk_root_chain(&fetch_url, first)
+    })
+    .await
+    .map_err(|e| {
+        ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("fetch join: {e}"))
+    })?;
+    let chain = match fetched {
+        Ok(chain) => chain,
+        Err(e @ pkg_fetch_blob::Error::TufChain(_)) => {
+            return Err(ApiErr::new(
+                StatusCode::CONFLICT,
+                ERR_CONFLICT,
+                format!("{name}: root chain of {url} does not verify ({e}); refusing it, nothing written"),
+            ));
+        }
+        Err(e) => {
+            return Err(ApiErr::new(
                 StatusCode::BAD_GATEWAY,
                 ERR_CONFLICT,
-                format!("fetch {url}metadata/1.root.json: {e}"),
-            )
-        })?;
+                format!("walk the root chain of {url}: {e}"),
+            ));
+        }
+    };
+    let bytes = chain.last().expect("a chain holds at least 1.root.json");
 
-    let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
-    let parsed = pkg_tuf::verify_root(&bytes, None);
+    let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes));
+    let parsed = pkg_tuf::verify_root(bytes, None);
     let mut view = TrustRootView {
         repo: name.clone(),
         url: url.clone(),
@@ -2447,14 +2481,12 @@ async fn pin_trust_root(
         expires: None,
         key_ids: Vec::new(),
         threshold: None,
+        chain: Vec::new(),
+        matched_version: None,
         self_consistent: parsed.is_ok(),
         parse_error: parsed.as_ref().err().map(|e| e.to_string()),
         written: false,
-        hint: format!(
-            "curl -o {} {}metadata/1.root.json",
-            path.display(),
-            url,
-        ),
+        hint: String::new(),
     };
     if let Ok(root) = &parsed {
         view.version = Some(root.version);
@@ -2463,7 +2495,18 @@ async fn pin_trust_root(
             view.key_ids = entry.keyids.clone();
             view.threshold = Some(entry.threshold);
         }
+        // walk_root_chain checked every hop is one version newer than the last.
+        let first = root.version - (chain.len() as u64 - 1);
+        view.chain = (first..)
+            .zip(&chain)
+            .map(|(version, b)| ChainRoot {
+                version,
+                sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b)),
+            })
+            .collect();
     }
+    let newest = view.version.unwrap_or(1);
+    view.hint = format!("curl -o {} {}metadata/{newest}.root.json", path.display(), url);
 
     let Some(expect) = body.expect_sha256.as_deref().map(str::trim).filter(|e| !e.is_empty())
     else {
@@ -2479,18 +2522,20 @@ async fn pin_trust_root(
             format!("{name}: upstream anchor is not a valid self-signed TUF root ({e}); refusing to pin"),
         ));
     }
-    if !expect.eq_ignore_ascii_case(&sha256) {
+    let Some(matched) = view.chain.iter().find(|r| expect.eq_ignore_ascii_case(&r.sha256)) else {
         return Err(ApiErr::new(
             StatusCode::CONFLICT,
             ERR_CONFLICT,
             format!(
-                "{name}: anchor fingerprint mismatch -- upstream served {sha256}, you expected {}. \
-                 Nothing written. Either the fingerprint is stale (upstream rotated root) or the \
-                 fetch was tampered with; re-check it through your trusted channel.",
+                "{name}: anchor fingerprint mismatch -- upstream's newest root is version {newest} \
+                 with sha256 {sha256}, and no root in its chain hashes to {}, the one you expected. \
+                 Nothing written. Either the fingerprint is not this repo's or the fetch was \
+                 tampered with; re-check it through your trusted channel.",
                 expect.to_ascii_lowercase(),
             ),
         ));
-    }
+    };
+    view.matched_version = Some(matched.version);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
             ApiErr::new(
@@ -2501,9 +2546,9 @@ async fn pin_trust_root(
         })?;
     }
     // Verbatim bytes, atomically: the pinned file must hash to exactly the
-    // sha the operator vouched for, and a half-written anchor must never be
+    // sha the chain reported, and a half-written anchor must never be
     // readable by a concurrent sync.
-    repo_layout::atomic_write(&path, &bytes).map_err(|e| {
+    repo_layout::atomic_write(&path, bytes).map_err(|e| {
         ApiErr::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             ERR_INTERNAL,
@@ -2511,7 +2556,7 @@ async fn pin_trust_root(
         )
     })?;
     view.written = true;
-    audit_action(&app, &claims, "trust-root-pin", &format!("repo/{name}@sha256:{sha256}"));
+    audit_action(&app, &claims, "trust-root-pin", &format!("repo/{name}@v{newest}:sha256:{sha256}"));
     Ok(Json(view))
 }
 

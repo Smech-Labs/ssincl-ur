@@ -4102,7 +4102,7 @@ async fn source_diff_file_happy_path_and_missing_path() {
 // tests pin down that the endpoint cannot be talked into skipping it.
 // ---------------------------------------------------------------------------
 
-/// Serve one fixed body at `/metadata/1.root.json`; dies on drop.
+/// Serve `roots[i]` at `/metadata/<i+1>.root.json`, 404 otherwise; dies on drop.
 struct StubUpstream {
     base_url: String,
     _shutdown: std::sync::mpsc::Sender<()>,
@@ -4110,6 +4110,10 @@ struct StubUpstream {
 
 impl StubUpstream {
     fn new(root_json: Vec<u8>) -> Self {
+        Self::chain(vec![root_json])
+    }
+
+    fn chain(roots: Vec<Vec<u8>>) -> Self {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
         let addr = server.server_addr().to_ip().expect("ip");
         let base_url = format!("http://{}:{}/", addr.ip(), addr.port());
@@ -4121,9 +4125,14 @@ impl StubUpstream {
                 }
                 match server.recv_timeout(std::time::Duration::from_millis(50)) {
                     Ok(Some(req)) => {
-                        let hit = req.url() == "/metadata/1.root.json";
-                        let _ = if hit {
-                            req.respond(tiny_http::Response::from_data(root_json.clone()))
+                        let hit = req
+                            .url()
+                            .strip_prefix("/metadata/")
+                            .and_then(|f| f.strip_suffix(".root.json"))
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .and_then(|v| roots.get(v.checked_sub(1)?));
+                        let _ = if let Some(bytes) = hit {
+                            req.respond(tiny_http::Response::from_data(bytes.clone()))
                         } else {
                             req.respond(tiny_http::Response::empty(tiny_http::StatusCode(404)))
                         };
@@ -4289,6 +4298,160 @@ async fn trust_root_rejects_a_local_repo_and_an_unknown_one() {
     let (status, _) =
         send(fx.router.clone(), pin_request("/api/v1/layout/repos/nope/trust-root", "{}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+fn tuf_signer(b: u8) -> pkg_tuf::Signer {
+    pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes([b; 32])).unwrap()
+}
+
+/// `version` with `root_key` as root and `clerk` for the online roles, signed
+/// by every key in `signers`.
+fn chain_root(version: u64, root_key: &pkg_tuf::Signer, clerk: &pkg_tuf::Signer, signers: &[&pkg_tuf::Signer]) -> Vec<u8> {
+    let mut r = pkg_tuf::Root::new(version, "2099-01-01T00:00:00Z".into());
+    pkg_tuf::enroll(&mut r, pkg_tuf::RoleName::Root, root_key).unwrap();
+    for role in [pkg_tuf::RoleName::Targets, pkg_tuf::RoleName::Snapshot, pkg_tuf::RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut r, role, clerk).unwrap();
+    }
+    let mut env = signers[0].sign_role(r).unwrap();
+    for s in &signers[1..] {
+        env = s.cosign(env).unwrap();
+    }
+    env.to_json_bytes().unwrap()
+}
+
+/// The Sandcastle cutover shape: v1 one online key, v2 an offline root
+/// co-signed by v1's key, v3 a clerk swap.
+fn rotated_chain() -> Vec<Vec<u8>> {
+    let (online, offline, c1, c2) = (tuf_signer(1), tuf_signer(2), tuf_signer(3), tuf_signer(4));
+    vec![
+        chain_root(1, &online, &online, &[&online]),
+        chain_root(2, &offline, &c1, &[&offline, &online]),
+        chain_root(3, &offline, &c2, &[&offline]),
+    ]
+}
+
+async fn pin_with(fx: &Fixture, expect: Option<&str>) -> (StatusCode, serde_json::Value, String) {
+    let body = match expect {
+        Some(sha) => format!(r#"{{"expect_sha256":"{sha}"}}"#),
+        None => "{}".to_string(),
+    };
+    let (status, bytes) =
+        send(fx.router.clone(), pin_request("/api/v1/layout/repos/Remote/trust-root", &body)).await;
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null), text)
+}
+
+#[tokio::test]
+async fn trust_root_preview_of_a_rotated_chain_lists_every_root_and_describes_the_newest() {
+    let roots = rotated_chain();
+    let up = StubUpstream::chain(roots.clone());
+    let (fx, anchor) = federated_fixture(&up.base_url);
+
+    let (status, v, text) = pin_with(&fx, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(v["version"], 3);
+    assert_eq!(v["sha256"], sha256_hex(&roots[2]));
+    assert_eq!(v["size"], roots[2].len());
+    assert_eq!(v["self_consistent"], true);
+    let newest = pkg_tuf::verify_root(&roots[2], None).unwrap();
+    assert_eq!(v["key_ids"], serde_json::json!(newest.roles["root"].keyids));
+    let chain: Vec<(u64, String)> = v["chain"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["version"].as_u64().unwrap(), r["sha256"].as_str().unwrap().to_string()))
+        .collect();
+    let want: Vec<(u64, String)> = (1..).zip(&roots).map(|(n, b)| (n, sha256_hex(b))).collect();
+    assert_eq!(chain, want);
+    assert!(v.get("matched_version").is_none(), "{v}");
+    assert_eq!(v["written"], false);
+    assert!(v["hint"].as_str().unwrap().ends_with("metadata/3.root.json"), "{v}");
+    assert!(!anchor.exists(), "a preview must not pin");
+}
+
+#[tokio::test]
+async fn trust_root_pin_with_the_newest_fingerprint_writes_the_newest_root() {
+    let roots = rotated_chain();
+    let up = StubUpstream::chain(roots.clone());
+    let (fx, anchor) = federated_fixture(&up.base_url);
+
+    let (status, v, text) = pin_with(&fx, Some(&sha256_hex(&roots[2]))).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(v["written"], true);
+    assert_eq!(v["matched_version"], 3);
+    assert_eq!(fs::read(&anchor).unwrap(), roots[2]);
+}
+
+#[tokio::test]
+async fn trust_root_pin_with_an_older_roots_fingerprint_still_writes_the_newest() {
+    // A fingerprint published before the rotation authenticates v1, and every
+    // later hop is signed by the one before, so it vouches for v3 too.
+    let roots = rotated_chain();
+    let up = StubUpstream::chain(roots.clone());
+    let (fx, anchor) = federated_fixture(&up.base_url);
+
+    let sha = format!("  {}  ", sha256_hex(&roots[0]).to_uppercase());
+    let (status, v, text) = pin_with(&fx, Some(&sha)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(v["matched_version"], 1);
+    assert_eq!(v["sha256"], sha256_hex(&roots[2]));
+    assert_eq!(fs::read(&anchor).unwrap(), roots[2], "never pin the old root");
+
+    let (name, value) = auth_header(Role::Admin);
+    let req = Request::builder().uri("/api/v1/audit").header(name, value).body(Body::empty()).unwrap();
+    let (_, body) = send(fx.router.clone(), req).await;
+    let entries: Vec<dispatcher::AuditEntry> = serde_json::from_slice(&body).unwrap();
+    let target = format!("repo/Remote@v3:sha256:{}", sha256_hex(&roots[2]));
+    assert!(entries.iter().any(|e| e.action == "trust-root-pin" && e.target == target), "{entries:?}");
+}
+
+#[tokio::test]
+async fn trust_root_refuses_a_fingerprint_matching_no_root_in_the_chain() {
+    let roots = rotated_chain();
+    let up = StubUpstream::chain(roots.clone());
+    let (fx, anchor) = federated_fixture(&up.base_url);
+
+    let (status, _, text) = pin_with(&fx, Some(&"aa".repeat(32))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(text.contains("mismatch"), "{text}");
+    assert!(text.contains(&sha256_hex(&roots[2])) && text.contains("version 3"), "{text}");
+    assert!(!anchor.exists(), "a mismatch must write nothing");
+}
+
+#[tokio::test]
+async fn trust_root_refuses_a_chain_with_a_hop_the_previous_root_did_not_sign() {
+    let (online, offline, c1) = (tuf_signer(1), tuf_signer(2), tuf_signer(3));
+    let roots = vec![
+        chain_root(1, &online, &online, &[&online]),
+        chain_root(2, &offline, &c1, &[&offline]),
+    ];
+    let up = StubUpstream::chain(roots.clone());
+    let (fx, anchor) = federated_fixture(&up.base_url);
+
+    for expect in [None, Some(sha256_hex(&roots[0])), Some(sha256_hex(&roots[1]))] {
+        let (status, _, text) = pin_with(&fx, expect.as_deref()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{expect:?}: {text}");
+        assert!(text.contains("2.root.json does not continue the chain"), "{text}");
+        assert!(!anchor.exists(), "a broken chain must write nothing");
+    }
+}
+
+#[tokio::test]
+async fn trust_root_on_an_unrotated_repo_is_a_chain_of_one() {
+    let bytes = signed_root_bytes();
+    let up = StubUpstream::new(bytes.clone());
+    let (fx, anchor) = federated_fixture(&up.base_url);
+    let sha = sha256_hex(&bytes);
+
+    let (status, v, text) = pin_with(&fx, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(v["chain"], serde_json::json!([{"version": 1, "sha256": sha}]));
+    assert!(v["hint"].as_str().unwrap().ends_with("metadata/1.root.json"), "{v}");
+
+    let (status, v, text) = pin_with(&fx, Some(&sha)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(v["matched_version"], 1);
+    assert_eq!(fs::read(&anchor).unwrap(), bytes);
 }
 
 /// A ceremony root for test-stage: `offline` as root, the fixture's own seed
