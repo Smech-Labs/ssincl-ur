@@ -77,6 +77,8 @@ On a laptop booted from a live USB, wifi off, no persistent disk written:
 
 The build host publishes each `N+1.root.json` before any metadata the new clerk signs. A new install image bakes only the newest root, and its release notes carry that root's fingerprint.
 
+A clerk change leaves a short window on the mirror: the push uploads `N+1.root.json` with the write-once files, then flips `timestamp.json`. A client that refreshes in between walks to the new root and refuses the timestamp the old clerk signed. It fails closed and succeeds on its next refresh; the 2026-10-03 cutover measured about nine seconds on Common. Closing it would need the outgoing clerk to co-sign the first timestamp under the new root.
+
 ### Root key backup
 
 Two locations, each holding one encrypted USB stick and one paper share. Robbing one location yields nothing usable; losing one loses nothing.
@@ -132,7 +134,7 @@ The timestamp bounds a freeze attack: a client cannot be held on metadata more t
 
 Both alert on a change into trouble, repeat while it lasts, and say so when it clears.
 
-**Current state (2026-10-02):** none of this is live. Base and Common are at root version 1 with one online key for all four roles and everything expires in 2099, so a build-host compromise is still a root compromise. The client side (root walk, expiry, rollback floor, fingerprint pin) has landed; the producer split, the ceremony tool, real TTLs, the heartbeat and the frozen-repo index have not.
+**Current state (2026-10-03):** live. Sandcastle Base and Common cut over to root version 2 on 2026-10-03: one offline root key (keyid `bf94c2341aafa084...`) holds the root role of both, each repo signs with its own clerk, and their timestamps carry the 4-day TTL the heartbeat keeps fresh. The v1 keys were destroyed after co-signing their successors. Still open: install images ship `1.root.json` until `pkg-repo-sandcastle` carries the v2 anchors, and frozen buildroots and `buildroots.json` are not built. Internal repos (stage, buildroot) remain single-key with a far-future expiry, as designed.
 
 ## Reproducibility as recovery
 
