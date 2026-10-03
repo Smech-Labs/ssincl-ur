@@ -835,3 +835,134 @@ fn fs_extra_copy(from: &Path, to: &Path) {
         }
     }
 }
+
+/// A served repo that has rotated once, the 2026-10-03 cutover shape: v1 one
+/// online key, v2 an offline root key and a clerk, co-signed by the v1 key.
+/// Returns the fixture and the sha256 of 1.root.json and 2.root.json.
+fn rotated(name: &str) -> (Fixture, String, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let serve_root = tmp.path().join("srv");
+    let repo_root = serve_root.join(name);
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let online = fresh_signer();
+    let content = b"#!/bin/sh\necho hi\n";
+    let m = support::manifest_with_one_file("hi", "1.0.0", "/usr/bin/hi", content);
+    let (m, bytes) = support::build_payload(m, "/usr/bin/hi", content);
+    let items = [support::publish_item(&m, &bytes)];
+    let pins = PinSet { current: support::current_of(&items), ..Default::default() };
+    support::publish_pinned(&repo_root, &items, pins, &online);
+    let v1 = rotate_to(&repo_root, &online, 2);
+    let fx = serve(tmp, serve_root);
+    let v2 = sha256_hex(&std::fs::read(repo_root.join("metadata/2.root.json")).unwrap());
+    (fx, v1, v2)
+}
+
+/// Install `version` naming a fresh offline root and clerk, signed by them and
+/// by `old_root`; returns the sha256 of the root it replaces.
+fn rotate_to(repo_root: &Path, old_root: &pkg_tuf::Signer, version: u64) -> String {
+    use pkg_tuf::RoleName;
+    let meta = repo_root.join("metadata");
+    let prev_path = meta.join(format!("{}.root.json", version - 1));
+    let prev_bytes = std::fs::read(&prev_path).unwrap();
+    let (offline, clerk) = (fresh_signer(), fresh_signer());
+    let mut r = pkg_tuf::verify_root(&prev_bytes, None).unwrap();
+    r.version = version;
+    r.keys.clear();
+    r.roles.clear();
+    pkg_tuf::enroll(&mut r, RoleName::Root, &offline).unwrap();
+    for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut r, role, &clerk).unwrap();
+    }
+    let env = old_root.cosign(offline.sign_role(r).unwrap()).unwrap();
+    let bytes = env.to_json_bytes().unwrap();
+    repo_server::Repo::open(repo_root).unwrap().install_root(&bytes, &clerk).unwrap();
+    sha256_hex(&prev_bytes)
+}
+
+fn json(out: &std::process::Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", stdout(out)))
+}
+
+#[test]
+fn add_pins_the_newest_root_not_1_root_json() {
+    let (fx, v1, v2) = rotated("Common");
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &v2]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let anchor = fx.repos_dir.parent().unwrap().join("common.root.json");
+    assert_eq!(sha256_hex(&std::fs::read(&anchor).unwrap()), v2, "pinned something other than 2.root.json");
+    assert_ne!(v1, v2);
+}
+
+#[test]
+fn a_fingerprint_of_the_older_root_still_authenticates_and_says_which() {
+    let (fx, v1, v2) = rotated("Common");
+    let out = fx.pkg(&["--json", "repo", "add", &fx.url("Common"), "--fingerprint", &v1, "--dry-run"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let v = json(&out);
+    assert_eq!(v["root_version"], 2);
+    assert_eq!(v["matched_version"], 1);
+    assert_eq!(v["authenticated"], true);
+    assert_eq!(v["fingerprint"], v2);
+
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &v1, "--dry-run"]);
+    assert!(stdout(&out).contains("matches root version 1"), "{}", stdout(&out));
+    assert!(stdout(&out).contains("metadata/2.root.json (newest"), "{}", stdout(&out));
+}
+
+#[test]
+fn a_fingerprint_of_no_root_in_the_chain_refuses() {
+    let (fx, _, v2) = rotated("Common");
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &"ab".repeat(32)]);
+    assert!(!out.status.success());
+    let e = stderr(&out);
+    assert!(e.contains("fingerprint mismatch") && e.contains(&v2) && e.contains("root version 2"), "{e}");
+    assert!(!fx.repos_dir.parent().unwrap().join("common.root.json").exists());
+}
+
+#[test]
+fn list_trust_shows_the_anchor_and_the_current_root() {
+    let fx = Fixture::with_repos(&["Common"]);
+    let before = fx.anchor_sha("Common");
+    assert!(fx.add("Common").status.success());
+
+    // Offline by default: no trust rows without the flag.
+    let out = fx.pkg(&["repo", "list"]);
+    assert!(!stdout(&out).contains("anchor   "), "{}", stdout(&out));
+
+    let out = fx.pkg(&["repo", "list", "--trust"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.contains(&format!("anchor   root v1 sha256 {before}")), "{s}");
+    assert!(s.contains(&format!("current  root v1 sha256 {before}")), "{s}");
+    assert!(s.contains("seen     nothing recorded yet"), "{s}");
+
+    let v = json(&fx.pkg(&["--json", "repo", "list", "--trust"]));
+    let t = &v["repos"][0]["trust"];
+    assert_eq!(t["anchor"]["root_version"], 1);
+    assert_eq!(t["current"]["sha256"], before);
+}
+
+#[test]
+fn list_trust_walks_past_an_old_anchor_to_the_rotated_root() {
+    // Pinned at v1 before the repo rotated: the machine-side picture after a
+    // cutover, until the anchor package catches up.
+    let tmp = tempfile::tempdir().unwrap();
+    let serve_root = tmp.path().join("srv");
+    let repo_root = serve_root.join("Common");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let online = fresh_signer();
+    let content = b"#!/bin/sh\necho hi\n";
+    let m = support::manifest_with_one_file("hi", "1.0.0", "/usr/bin/hi", content);
+    let (m, bytes) = support::build_payload(m, "/usr/bin/hi", content);
+    let items = [support::publish_item(&m, &bytes)];
+    let pins = PinSet { current: support::current_of(&items), ..Default::default() };
+    support::publish_pinned(&repo_root, &items, pins, &online);
+    let fx = serve(tmp, serve_root);
+    assert!(fx.add("Common").status.success());
+    rotate_to(&repo_root, &online, 2);
+    let v2 = sha256_hex(&std::fs::read(repo_root.join("metadata/2.root.json")).unwrap());
+
+    let s = stdout(&fx.pkg(&["repo", "list", "--trust"]));
+    assert!(s.contains("anchor   root v1"), "{s}");
+    assert!(s.contains(&format!("current  root v2 sha256 {v2}")), "{s}");
+}

@@ -13,6 +13,9 @@ Options:
       --json
           Emit JSON output instead of human text
 
+      --trust
+          Also show what this machine trusts per repo: the anchor's root version and sha256, the newest root version recorded here, and the repo's current root walked from the anchor over the network, with its sha256 to compare against the published fingerprint
+
   -y, --yes
           Assume yes: skip the confirmation prompt for system-modifying operations. The prompt is governed by the top-level `confirm` setting in /etc/pkg.toml (none | dangerous | destructive | all; default destructive). --yes is also how a script or --json run proceeds non-interactively, since a prompt cannot be answered without a terminal.
 

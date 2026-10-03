@@ -18,7 +18,7 @@ Options:
           Repo name, overriding the last path segment of the URL. Must be a safe filename component -- it names the drop-in and the anchor.
 
       --fingerprint <FINGERPRINT>
-          The trust anchor's expected sha256, obtained through a channel independent of this fetch. This is the only way to actually authenticate the anchor: without it, add is trust-on-first-use and requires an interactive confirmation. A mismatch writes nothing. Passing it is also how a script, a --json run, or CI adds a repo non-interactively -- --yes does not substitute.
+          The expected sha256 of one of the repo's roots -- the newest, or any older one in its chain -- obtained through a channel independent of this fetch. The newest root is what gets pinned. This is the only way to actually authenticate the anchor: without it, add is trust-on-first-use and requires an interactive confirmation. A mismatch writes nothing. Passing it is also how a script, a --json run, or CI adds a repo non-interactively -- --yes does not substitute.
 
   -y, --yes
           Assume yes: skip the confirmation prompt for system-modifying operations. The prompt is governed by the top-level `confirm` setting in /etc/pkg.toml (none | dangerous | destructive | all; default destructive). --yes is also how a script or --json run proceeds non-interactively, since a prompt cannot be answered without a terminal.

@@ -28,9 +28,11 @@ struct LiveCheck {
 }
 
 /// How the anchor came to be trusted.
+#[derive(Debug)]
 enum Pin {
-    /// The operator supplied a matching sha256 from an independent channel.
-    Fingerprint,
+    /// The operator supplied a sha256, from an independent channel, matching
+    /// this version of the walked root chain.
+    Fingerprint { version: u64 },
     /// Nothing authenticated it; the operator was warned and said yes anyway.
     FirstUse,
 }
@@ -48,10 +50,13 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         name_from_url(&url)?;
     }
 
-    let p = verbose::phase(format!("fetch trust anchor from {url}/metadata/1.root.json"));
-    let root_bytes = pkg_fetch_blob::fetch_trust_root(&url)
-        .map_err(|e| Error::Repo(format!("fetch {url}/metadata/1.root.json: {e}")))?;
-    p.done_with(format!("{} bytes", root_bytes.len()));
+    // The newest root is pinned, never 1.root.json: a machine anchored at an
+    // old root trusts whatever a retired root key signs as its successor.
+    let p = verbose::phase(format!("walk the root chain from {url}/metadata/1.root.json"));
+    let chain = pkg_fetch_blob::fetch_root_chain(&url)
+        .map_err(|e| Error::Repo(format!("walk the root chain of {url}: {e}")))?;
+    p.done_with(format!("{} root(s)", chain.len()));
+    let root_bytes = chain.last().expect("a chain holds at least 1.root.json").clone();
 
     // Self-verification proves the envelope is internally consistent. It says
     // nothing about identity -- an attacker's anchor self-verifies happily.
@@ -59,6 +64,10 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         Error::Repo(format!("trust anchor does not verify against itself: {e}"))
     })?;
     let fingerprint = hex::encode(Sha256::digest(&root_bytes));
+    let walked: Vec<(u64, String)> = (1u64..)
+        .zip(&chain)
+        .map(|(v, b)| (v, hex::encode(Sha256::digest(b))))
+        .collect();
 
     // Check the anchor against the live repo before asking the operator
     // anything: a confirmation spent on a repo that could not have worked is a
@@ -158,7 +167,7 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     };
     let body = repos::render(&cfg).map_err(|e| Error::Repo(e.to_string()))?;
 
-    let pin = pin_decision(args.fingerprint.as_deref(), &fingerprint)?;
+    let pin = pin_decision(args.fingerprint.as_deref(), &walked)?;
 
     if !ctx.json {
         print_add_plan(&cfg, &url, &root, &fingerprint, &live, &pin, &config_path);
@@ -166,7 +175,7 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
 
     if args.dry_run {
         if ctx.json {
-            emit_add_json(&cfg, &fingerprint, &pin, &live, &config_path, false);
+            emit_add_json(&cfg, &root, &fingerprint, &pin, &live, &config_path, false);
         } else {
             println!("\nDry run -- nothing written.");
         }
@@ -194,7 +203,7 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
 
     verbose::log(1, format!("wrote {} and {}", config_path.display(), anchor_path.display()));
     if ctx.json {
-        emit_add_json(&cfg, &fingerprint, &pin, &live, &config_path, true);
+        emit_add_json(&cfg, &root, &fingerprint, &pin, &live, &config_path, true);
     } else {
         println!("\nAdded repo {name} at priority {priority}.");
     }
@@ -467,12 +476,15 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
         rows.extend(disabled.iter().cloned());
     }
 
+    let trust: Vec<Option<Trust>> =
+        rows.iter().map(|(r, _)| args.trust.then(|| trust_of(r))).collect();
+
     if ctx.json {
         let v = serde_json::json!({
             "ok": true,
             "kind": "repo-list",
             "repos_dir": ctx.repos_dir.display().to_string(),
-            "repos": rows.iter().map(|(r, path)| serde_json::json!({
+            "repos": rows.iter().zip(&trust).map(|((r, path), t)| serde_json::json!({
                 "name": r.name,
                 "priority": r.priority,
                 "enabled": r.enabled,
@@ -482,6 +494,7 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
                 "consumes": r.consumes,
                 "stream": r.stream,
                 "config_path": path,
+                "trust": t.as_ref().map(Trust::to_json),
             })).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
@@ -499,7 +512,7 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
 
     let w = rows.iter().map(|(r, _)| r.name.len()).max().unwrap_or(4).max(4);
     println!("{:<w$}  {:>4}  {:<7}  SOURCE", "NAME", "PRI", "ENABLED", w = w);
-    for (r, _) in &rows {
+    for ((r, _), t) in rows.iter().zip(&trust) {
         let source = match (&r.url, &r.path) {
             (Some(u), _) => u.clone(),
             (None, Some(p)) => p.display().to_string(),
@@ -519,6 +532,9 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
         if !r.consumes.is_empty() {
             println!("{:<w$}  {:>4}  {:<7}  consumes {}", "", "", "", r.consumes.join(", "), w = w);
         }
+        for line in t.iter().flat_map(Trust::lines) {
+            println!("{:<w$}  {:>4}  {:<7}  {line}", "", "", "", w = w);
+        }
     }
     if !args.all && !disabled.is_empty() {
         println!("\n{} disabled repo(s) not shown; pass --all.", disabled.len());
@@ -531,6 +547,85 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
     Ok(())
 }
 
+/// What one repo's machine-side trust looks like, for `list --trust`.
+struct Trust {
+    /// The anchor file's root version and sha256, or why it could not be read.
+    anchor: Result<(u64, String), String>,
+    /// The newest root version this machine has recorded for the repo.
+    seen: Option<u64>,
+    /// The newest root walked from the anchor, or why the walk failed.
+    current: Result<(u64, String), String>,
+}
+
+fn version_and_sha(bytes: &[u8]) -> Result<(u64, String), String> {
+    let root = pkg_tuf::verify_root(bytes, None).map_err(|e| e.to_string())?;
+    Ok((root.version, hex::encode(Sha256::digest(bytes))))
+}
+
+fn trust_of(r: &repos::RepoConfig) -> Trust {
+    let none = |why: &str| Trust {
+        anchor: Err(why.to_string()),
+        seen: None,
+        current: Err(why.to_string()),
+    };
+    let Some(path) = &r.tuf_root else {
+        return none("no tuf_root configured");
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => return none(&format!("{}: {e}", path.display())),
+    };
+    let anchor = version_and_sha(&bytes);
+    let seen = r.url.as_deref().and_then(|url| {
+        crate::common::trust_state::load(url, &crate::common::trust_state::Anchor::new(path, &bytes))
+            .map(|t| t.root)
+    });
+    let current = match r.url.as_deref() {
+        None => Err("local repo, nothing to walk".to_string()),
+        Some(url) => {
+            let p = verbose::phase(format!("walk {}'s root chain from its anchor", r.name));
+            let walked = pkg_fetch_blob::walk_root_chain(url, bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|chain| version_and_sha(chain.last().expect("the walk keeps the anchor")));
+            p.done_with(match &walked {
+                Ok((v, _)) => format!("root version {v}"),
+                Err(_) => "failed".to_string(),
+            });
+            walked
+        }
+    };
+    Trust { anchor, seen, current }
+}
+
+impl Trust {
+    fn lines(&self) -> Vec<String> {
+        let shown = |r: &Result<(u64, String), String>| match r {
+            Ok((v, sha)) => format!("root v{v} sha256 {sha}"),
+            Err(e) => format!("unavailable: {e}"),
+        };
+        vec![
+            format!("anchor   {}", shown(&self.anchor)),
+            format!(
+                "seen     {}",
+                self.seen.map_or("nothing recorded yet".to_string(), |v| format!("root v{v}"))
+            ),
+            format!("current  {}", shown(&self.current)),
+        ]
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        let part = |r: &Result<(u64, String), String>| match r {
+            Ok((v, sha)) => serde_json::json!({ "root_version": v, "sha256": sha }),
+            Err(e) => serde_json::json!({ "error": e }),
+        };
+        serde_json::json!({
+            "anchor": part(&self.anchor),
+            "seen_root_version": self.seen,
+            "current": part(&self.current),
+        })
+    }
+}
+
 /// Decide whether the anchor may be pinned, and on what basis.
 ///
 /// A fingerprint supplied out-of-band is the only thing that authenticates
@@ -538,19 +633,25 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
 /// over a URL that is routinely plain http. With one, the comparison has
 /// already happened and no prompt is owed. Without one, this is
 /// trust-on-first-use; the caller must say so and ask.
-fn pin_decision(want: Option<&str>, got: &str) -> Result<Pin, Error> {
+///
+/// It may match any root in `walked` (version, sha256), oldest first: each
+/// later root is signed by the one before, so authenticating version k
+/// authenticates the newest, and a published fingerprint survives a rotation.
+fn pin_decision(want: Option<&str>, walked: &[(u64, String)]) -> Result<Pin, Error> {
     let Some(want) = want else {
         return Ok(Pin::FirstUse);
     };
     let want = want.trim().to_lowercase();
-    if want != got {
-        return Err(Error::Repo(format!(
-            "trust anchor fingerprint mismatch -- nothing written.\n  expected {want}\n  \
-             got      {got}\nEither the URL serves a different repo than you meant, or \
-             the anchor was substituted in transit."
-        )));
+    if let Some((version, _)) = walked.iter().find(|(_, sha)| *sha == want) {
+        return Ok(Pin::Fingerprint { version: *version });
     }
-    Ok(Pin::Fingerprint)
+    let (newest, got) = walked.last().map_or((0, ""), |(v, s)| (*v, s.as_str()));
+    Err(Error::Repo(format!(
+        "trust anchor fingerprint mismatch -- nothing written.\n  expected {want}\n  \
+         got      {got} (root version {newest}; no earlier root matches either)\n\
+         Either the URL serves a different repo than you meant, or the anchor was \
+         substituted in transit."
+    )))
 }
 
 /// Point the candidate anchor at the repo it claims to anchor and run a full
@@ -562,8 +663,8 @@ fn live_check(url: &str, root_bytes: &[u8]) -> Result<LiveCheck, Error> {
         .map_err(|e| Error::Repo(format!("build tuf client: {e}")))?;
     let view = client.refresh().map_err(|e| {
         Error::Repo(format!(
-            "the anchor served at {url}/metadata/1.root.json does not verify that \
-             repo's own metadata chain: {e}"
+            "the newest root served at {url} does not verify that repo's own \
+             metadata chain: {e}"
         ))
     })?;
     // The current set is current.json's once the repo has rolled under the
@@ -738,7 +839,7 @@ fn print_add_plan(
         println!("Attests:   {}", attests.join("; "));
     }
 
-    println!("\nTrust anchor  {url}/metadata/1.root.json");
+    println!("\nTrust anchor  {url}/metadata/{}.root.json (newest, walked from 1.root.json)", root.version);
     println!("  sha256    {fingerprint}");
     println!("  version   {}", root.version);
     println!("  expires   {}", root.expires);
@@ -753,9 +854,15 @@ fn print_add_plan(
     println!("  roles     {} (threshold/keys)", roles.join(", "));
 
     match pin {
-        Pin::Fingerprint => println!(
+        Pin::Fingerprint { version } if *version == root.version => println!(
             "\nThe sha256 above matches the fingerprint you supplied, so this \
              anchor is\nauthenticated against a channel independent of the fetch."
+        ),
+        Pin::Fingerprint { version } => println!(
+            "\nThe fingerprint you supplied matches root version {version}. Each \
+             later version is\nsigned by the one before it, so the newest root \
+             above is authenticated\nthrough them against a channel independent of \
+             the fetch."
         ),
         Pin::FirstUse => println!(
             "\nWARNING: this anchor was fetched from the same server it would \
@@ -786,6 +893,7 @@ fn print_add_plan(
 
 fn emit_add_json(
     cfg: &repos::RepoConfig,
+    root: &pkg_tuf::Root,
     fingerprint: &str,
     pin: &Pin,
     live: &LiveCheck,
@@ -806,7 +914,12 @@ fn emit_add_json(
         "config_path": config_path.display().to_string(),
         "tuf_root": cfg.tuf_root.as_ref().map(|p| p.display().to_string()),
         "fingerprint": fingerprint,
-        "authenticated": matches!(pin, Pin::Fingerprint),
+        "root_version": root.version,
+        "authenticated": matches!(pin, Pin::Fingerprint { .. }),
+        "matched_version": match pin {
+            Pin::Fingerprint { version } => Some(*version),
+            Pin::FirstUse => None,
+        },
         "packages": live.packages,
         "pins": live.pins,
         "sets": live.sets,
@@ -924,23 +1037,40 @@ mod tests {
     #[test]
     fn fingerprint_mismatch_refuses_and_match_authenticates() {
         let got = "ab".repeat(32);
+        let walked = vec![(1, got.clone())];
         assert!(matches!(
-            pin_decision(Some(&got), &got).unwrap(),
-            Pin::Fingerprint
+            pin_decision(Some(&got), &walked).unwrap(),
+            Pin::Fingerprint { version: 1 }
         ));
         // Case and surrounding whitespace are transcription noise, not a
         // different fingerprint.
         assert!(matches!(
-            pin_decision(Some(&format!("  {}  ", got.to_uppercase())), &got).unwrap(),
-            Pin::Fingerprint
+            pin_decision(Some(&format!("  {}  ", got.to_uppercase())), &walked).unwrap(),
+            Pin::Fingerprint { version: 1 }
         ));
-        assert!(pin_decision(Some(&"cd".repeat(32)), &got).is_err());
+        let e = pin_decision(Some(&"cd".repeat(32)), &walked).unwrap_err().to_string();
+        assert!(e.contains("root version 1"), "{e}");
+    }
+
+    #[test]
+    fn a_fingerprint_of_an_older_root_in_the_chain_authenticates() {
+        let walked = vec![(1, "aa".repeat(32)), (2, "bb".repeat(32)), (3, "cc".repeat(32))];
+        assert!(matches!(
+            pin_decision(Some(&"bb".repeat(32)), &walked).unwrap(),
+            Pin::Fingerprint { version: 2 }
+        ));
+        assert!(matches!(
+            pin_decision(Some(&"cc".repeat(32)), &walked).unwrap(),
+            Pin::Fingerprint { version: 3 }
+        ));
+        let e = pin_decision(Some(&"dd".repeat(32)), &walked).unwrap_err().to_string();
+        assert!(e.contains(&format!("got      {} (root version 3", "cc".repeat(32))), "{e}");
     }
 
     #[test]
     fn no_fingerprint_is_first_use_never_silent_success() {
         assert!(matches!(
-            pin_decision(None, &"ab".repeat(32)).unwrap(),
+            pin_decision(None, &[(1, "ab".repeat(32))]).unwrap(),
             Pin::FirstUse
         ));
     }

@@ -351,6 +351,14 @@ pub struct RepoToggleArgs {
 pub struct RepoListArgs {
     #[arg(long, help = "Include repos whose drop-in sets enabled = false")]
     pub all: bool,
+    #[arg(
+        long,
+        help = "Also show what this machine trusts per repo: the anchor's root version and \
+                sha256, the newest root version recorded here, and the repo's current root \
+                walked from the anchor over the network, with its sha256 to compare against \
+                the published fingerprint"
+    )]
+    pub trust: bool,
 }
 
 #[derive(Args, Debug)]
@@ -372,8 +380,10 @@ pub struct RepoAddArgs {
 
     #[arg(
         long,
-        help = "The trust anchor's expected sha256, obtained through a channel \
-                independent of this fetch. This is the only way to actually \
+        help = "The expected sha256 of one of the repo's roots -- the newest, or \
+                any older one in its chain -- obtained through a channel \
+                independent of this fetch. The newest root is what gets pinned. \
+                This is the only way to actually \
                 authenticate the anchor: without it, add is trust-on-first-use \
                 and requires an interactive confirmation. A mismatch writes \
                 nothing. Passing it is also how a script, a --json run, or CI \
