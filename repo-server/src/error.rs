@@ -68,6 +68,9 @@ pub enum Error {
 
     #[error("malformed TUF metadata at {path}: {message}")]
     TufFormat { path: PathBuf, message: String },
+
+    #[error("root refused: {message}")]
+    RootRefused { message: String },
 }
 
 impl Error {

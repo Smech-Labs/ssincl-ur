@@ -81,6 +81,40 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Clone)]
 pub struct Repo {
     root: PathBuf,
+    freshness: Freshness,
+}
+
+/// The TTLs a public repo's metadata is signed with; docs/design/trust.md,
+/// "Freshness". An internal repo ignores them and keeps a far-future expiry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Freshness {
+    pub timestamp_ttl: Duration,
+    pub metadata_ttl: Duration,
+}
+
+impl Default for Freshness {
+    fn default() -> Self {
+        Freshness {
+            timestamp_ttl: Duration::from_secs(4 * 86_400),
+            metadata_ttl: Duration::from_secs(365 * 86_400),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshKind {
+    /// The repo's root key signs online too: nothing expires, nothing written.
+    Internal,
+    Timestamp,
+    /// Targets or snapshot had under half their TTL left, so all three rolled.
+    Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refreshed {
+    pub kind: RefreshKind,
+    pub timestamp_expires: String,
+    pub root_expires: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -366,7 +400,15 @@ impl Repo {
         if !root.exists() {
             return Err(Error::RootMissing { path: root });
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            freshness: Freshness::default(),
+        })
+    }
+
+    pub fn with_freshness(mut self, freshness: Freshness) -> Self {
+        self.freshness = freshness;
+        self
     }
 
     /// Walk the layout and report on its health.
@@ -787,7 +829,7 @@ impl Repo {
         }
 
         if let Some(signer) = signer {
-            roll_tuf_metadata(root, signer, items, pins)?;
+            roll_tuf_metadata(root, signer, items, pins, self.freshness)?;
         }
 
         Ok(PublishOutcome::Committed {
@@ -862,7 +904,7 @@ impl Repo {
         }
 
         write_pinned(root, &mut targets, ARCHIVE_FILE, &archive_bytes(&archive)?)?;
-        commit_targets(root, signer, targets, &current, &previous_current)?;
+        commit_targets(root, signer, targets, &current, &previous_current, self.freshness)?;
 
         // After the commit: a failed roll must leave the live chain's pkg-meta
         // in place, or it pins files that 404.
@@ -1065,8 +1107,136 @@ impl Repo {
             path: sets_path.clone(),
             source,
         })?;
-        roll_tuf_metadata(root, signer, &[], None)?;
+        roll_tuf_metadata(root, signer, &[], None, self.freshness)?;
         Ok(true)
+    }
+
+    /// Install a ceremony-signed root and re-sign the chain under it, so no
+    /// client ever sees the new root beside metadata only the old clerk
+    /// signed. Returns the installed version.
+    pub fn install_root(&self, bytes: &[u8], signer: &pkg_tuf::Signer) -> Result<u64, Error> {
+        let root = self.root.as_path();
+        let _lock = lock_repo(root)?;
+        let meta_dir = root.join("metadata");
+        std::fs::create_dir_all(&meta_dir).map_err(|source| Error::Io {
+            path: meta_dir.clone(),
+            source,
+        })?;
+        let newest = match latest_trusted_root(&meta_dir) {
+            Ok(r) => Some(r),
+            Err(Error::TufMetadataMissing { .. }) => None,
+            Err(e) => return Err(e),
+        };
+        let refused = |message: String| Error::RootRefused { message };
+        let new = pkg_tuf::verify_root(bytes, newest.as_ref()).map_err(|e| refused(e.to_string()))?;
+        let want = newest.as_ref().map_or(1, |r| r.version + 1);
+        if new.version != want {
+            return Err(refused(format!("declares version {}, the next is {want}", new.version)));
+        }
+        check_enrolled(&new, signer)?;
+        write_once(&meta_dir.join(format!("{want}.root.json")), bytes)?;
+        roll_tuf_metadata(root, signer, &[], None, self.freshness)?;
+        Ok(want)
+    }
+
+    /// The heartbeat (docs/design/trust.md, "Freshness").
+    pub fn refresh(&self, signer: &pkg_tuf::Signer) -> Result<Refreshed, Error> {
+        let root = self.root.as_path();
+        let _lock = lock_repo(root)?;
+        let meta_dir = root.join("metadata");
+        let trusted = latest_trusted_root(&meta_dir)?;
+        check_enrolled(&trusted, signer)?;
+        let timestamp_path = meta_dir.join("timestamp.json");
+        let mut timestamp: Timestamp = read_signed(&timestamp_path)?;
+        if !is_public(&trusted, signer) {
+            return Ok(Refreshed {
+                kind: RefreshKind::Internal,
+                timestamp_expires: timestamp.expires,
+                root_expires: trusted.expires,
+            });
+        }
+        let now = SystemTime::now();
+        let kind = if pinned_metadata_is_fresh(&meta_dir, &timestamp, now, self.freshness) {
+            let expiry = Expiry::for_roll(&meta_dir, signer, self.freshness, now)?;
+            timestamp.version += 1;
+            timestamp.expires = expiry.timestamp;
+            let signed = signer.sign_role(timestamp).map_err(Error::tuf)?;
+            let bytes = signed.to_json_bytes().map_err(Error::tuf)?;
+            repo_layout::atomic_write(&timestamp_path, &bytes).map_err(|source| Error::Io {
+                path: timestamp_path.clone(),
+                source,
+            })?;
+            RefreshKind::Timestamp
+        } else {
+            roll_tuf_metadata(root, signer, &[], None, self.freshness)?;
+            RefreshKind::Full
+        };
+        let timestamp: Timestamp = read_signed(&timestamp_path)?;
+        Ok(Refreshed {
+            kind,
+            timestamp_expires: timestamp.expires,
+            root_expires: trusted.expires,
+        })
+    }
+}
+
+/// Whether the snapshot and targets `timestamp` pins both have at least half
+/// their TTL left. False for anything unreadable, so the caller rolls instead.
+fn pinned_metadata_is_fresh(
+    meta_dir: &Path,
+    timestamp: &Timestamp,
+    now: SystemTime,
+    freshness: Freshness,
+) -> bool {
+    let floor = now + freshness.metadata_ttl / 2;
+    let fresh = |expires: &str| pkg_tuf::parse_expires(expires).is_ok_and(|t| t >= floor);
+    let Some(snap_meta) = timestamp.meta.get("snapshot.json") else {
+        return false;
+    };
+    let Ok(snapshot) = read_signed::<Snapshot>(&meta_dir.join(format!("{}.snapshot.json", snap_meta.version)))
+    else {
+        return false;
+    };
+    let Some(targets_meta) = snapshot.meta.get("targets.json") else {
+        return false;
+    };
+    let Ok(targets) = read_signed::<Targets>(&meta_dir.join(format!("{}.targets.json", targets_meta.version)))
+    else {
+        return false;
+    };
+    fresh(&snapshot.expires) && fresh(&targets.expires)
+}
+
+/// A repo whose newest root names a root key other than its signer: the root
+/// is offline and the signer is a clerk. Only these get real TTLs.
+pub fn is_public(root: &Root, signer: &pkg_tuf::Signer) -> bool {
+    root.role(RoleName::Root)
+        .is_ok_and(|r| !r.keyids.iter().any(|k| k == signer.keyid()))
+}
+
+/// The `expires` a roll signs with.
+struct Expiry {
+    metadata: String,
+    timestamp: String,
+}
+
+impl Expiry {
+    fn for_roll(
+        meta_dir: &Path,
+        signer: &pkg_tuf::Signer,
+        freshness: Freshness,
+        now: SystemTime,
+    ) -> Result<Expiry, Error> {
+        if !is_public(&latest_trusted_root(meta_dir)?, signer) {
+            return Ok(Expiry {
+                metadata: far_future_expires(),
+                timestamp: far_future_expires(),
+            });
+        }
+        Ok(Expiry {
+            metadata: pkg_tuf::format_expires(now + freshness.metadata_ttl),
+            timestamp: pkg_tuf::format_expires(now + freshness.timestamp_ttl),
+        })
     }
 }
 
@@ -1103,7 +1273,10 @@ pub fn latest_trusted_root(meta_dir: &Path) -> Result<Root, Error> {
 /// Refuse a signer the newest trusted root does not enroll for every role a
 /// roll re-signs: signing under it would leave the repo unverifiable.
 fn ensure_signer_enrolled(meta_dir: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
-    let root = latest_trusted_root(meta_dir)?;
+    check_enrolled(&latest_trusted_root(meta_dir)?, signer)
+}
+
+fn check_enrolled(root: &Root, signer: &pkg_tuf::Signer) -> Result<(), Error> {
     for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
         let enrolled = root
             .role(role)
@@ -1589,11 +1762,13 @@ fn commit_targets(
     mut targets: Targets,
     current: &BTreeMap<String, TargetFile>,
     previous_current: &BTreeMap<String, String>,
+    freshness: Freshness,
 ) -> Result<(), Error> {
     let meta_dir = root.join("metadata");
     let targets_path = meta_dir.join("targets.json");
+    let expiry = Expiry::for_roll(&meta_dir, signer, freshness, SystemTime::now())?;
     targets.version += 1;
-    targets.expires = far_future_expires();
+    targets.expires = expiry.metadata.clone();
     sync_current_index(root, &mut targets, current)?;
     sync_resolve_index(root, &mut targets, current, previous_current)?;
     let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
@@ -1602,7 +1777,7 @@ fn commit_targets(
         path: targets_path.clone(),
         source,
     })?;
-    roll_snapshot_and_timestamp(&meta_dir, signer, &signed_targets.signed, &targets_bytes)
+    roll_snapshot_and_timestamp(&meta_dir, signer, &signed_targets.signed, &targets_bytes, &expiry)
 }
 
 fn current_hashes(current: &BTreeMap<String, TargetFile>) -> BTreeMap<String, String> {
@@ -1954,6 +2129,7 @@ fn roll_tuf_metadata(
     signer: &pkg_tuf::Signer,
     items: &[PublishItem],
     pins: Option<&PinSet>,
+    freshness: Freshness,
 ) -> Result<(), Error> {
     let meta_dir = root.join("metadata");
     std::fs::create_dir_all(&meta_dir).map_err(|source| Error::Io {
@@ -2048,7 +2224,7 @@ fn roll_tuf_metadata(
         pin_target(&mut targets, SETS_FILE, &bytes);
     }
 
-    commit_targets(root, signer, targets, &current, &previous_current)
+    commit_targets(root, signer, targets, &current, &previous_current, freshness)
 }
 
 /// Ensure `metadata/1.root.json` exists. If missing, write a
@@ -2091,6 +2267,7 @@ fn roll_snapshot_and_timestamp(
     signer: &pkg_tuf::Signer,
     targets: &Targets,
     targets_bytes: &[u8],
+    expiry: &Expiry,
 ) -> Result<(), Error> {
     let targets_version = targets.version;
     let superseded = chain_files(meta_dir);
@@ -2108,7 +2285,7 @@ fn roll_snapshot_and_timestamp(
     let mut snapshot =
         read_signed_or_init::<Snapshot>(&snapshot_path, || Snapshot::new(0, far_future_expires()))?;
     snapshot.version += 1;
-    snapshot.expires = far_future_expires();
+    snapshot.expires = expiry.metadata.clone();
     let mut targets_hashes = BTreeMap::new();
     targets_hashes.insert("sha256".to_string(), sha256_hex(targets_bytes));
     snapshot.meta.insert(
@@ -2137,7 +2314,7 @@ fn roll_snapshot_and_timestamp(
         Timestamp::new(0, far_future_expires())
     })?;
     timestamp.version += 1;
-    timestamp.expires = far_future_expires();
+    timestamp.expires = expiry.timestamp.clone();
     let mut snapshot_hashes = BTreeMap::new();
     snapshot_hashes.insert("sha256".to_string(), sha256_hex(&snapshot_bytes));
     timestamp.meta.insert(
@@ -2345,7 +2522,7 @@ fn read_targets_or_init(path: &Path) -> Result<Targets, Error> {
     read_signed_or_init(path, || Targets::new(0, far_future_expires()))
 }
 
-/// Fixed 2099-01-01; see docs/design/stage-repo.md for the intended TTLs.
+/// What an internal repo's metadata, and a bootstrapped root, expire at.
 fn far_future_expires() -> String {
     "2099-01-01T00:00:00Z".to_string()
 }
