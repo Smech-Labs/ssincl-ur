@@ -12,6 +12,10 @@ Type=oneshot
 # Read by systemd before privileges drop, so it may be 0600 root.
 EnvironmentFile=/etc/repo-freshness-check.conf
 Environment=STATE_DIR=/var/lib/repo-freshness-check
+# The ntfy token, root-only on disk, handed to the dynamic user as a
+# credential. With no token, delete this line: the unit will not start
+# while the file it names is missing.
+LoadCredential=ntfy-token:/etc/repo-freshness-check.token
 ExecStart=/usr/local/bin/repo-freshness-check
 # A stale repo is the result being reported, not a failed check.
 SuccessExitStatus=1

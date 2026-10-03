@@ -92,10 +92,10 @@ fn garbage_and_empty_config() {
     assert_eq!(code, 2, "{out}");
 }
 
-#[test]
-fn an_alert_reaches_ntfy_with_its_token_off_the_command_line() {
-    let dir = tempfile::tempdir().unwrap();
-    let stale = repo_with(dir.path(), "Base", Some(&in_hours(30)));
+type Posted = (Vec<(String, String)>, String);
+
+/// Serves one ntfy POST and hands back its headers and body.
+fn ntfy_stub() -> (String, std::sync::mpsc::Receiver<Posted>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let addr = server.server_addr().to_ip().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -112,15 +112,49 @@ fn an_alert_reaches_ntfy_with_its_token_off_the_command_line() {
             tx.send((headers, body)).unwrap();
         }
     });
-    let url = format!("http://{addr}/ur");
+    (format!("http://{addr}/ur"), rx)
+}
+
+fn header(headers: &[(String, String)], k: &str) -> Option<String> {
+    headers.iter().find(|(h, _)| h == k).map(|(_, v)| v.clone())
+}
+
+#[test]
+fn an_alert_reaches_ntfy_with_its_token_off_the_command_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let stale = repo_with(dir.path(), "Base", Some(&in_hours(30)));
+    let (url, rx) = ntfy_stub();
     let (code, out) = run(&dir.path().join("state"), &[&stale], &[("NTFY_URL", &url), ("NTFY_TOKEN", "tk_x")]);
     assert_eq!(code, 1, "{out}");
     let (headers, body) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    let get = |k: &str| headers.iter().find(|(h, _)| h == k).map(|(_, v)| v.clone());
-    assert_eq!(get("priority").as_deref(), Some("urgent"));
-    assert_eq!(get("authorization").as_deref(), Some("Bearer tk_x"));
-    assert!(get("title").unwrap().ends_with("Base is going stale"));
+    assert_eq!(header(&headers, "priority").as_deref(), Some("urgent"));
+    assert_eq!(header(&headers, "authorization").as_deref(), Some("Bearer tk_x"));
+    assert!(header(&headers, "title").unwrap().ends_with("Base is going stale"));
     assert!(body.contains("expires"), "{body}");
+}
+
+#[test]
+fn the_token_comes_from_a_file_or_the_unit_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let stale = repo_with(dir.path(), "Base", Some(&in_hours(30)));
+    let file = dir.path().join("token");
+    std::fs::write(&file, "tk_file\n").unwrap();
+    let (url, rx) = ntfy_stub();
+    run(&dir.path().join("s1"), &[&stale], &[("NTFY_URL", &url), ("NTFY_TOKEN_FILE", file.to_str().unwrap())]);
+    let (headers, _) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(header(&headers, "authorization").as_deref(), Some("Bearer tk_file"));
+
+    let creds = dir.path().join("creds");
+    std::fs::create_dir_all(&creds).unwrap();
+    std::fs::write(creds.join("ntfy-token"), "tk_cred").unwrap();
+    let (url, rx) = ntfy_stub();
+    run(&dir.path().join("s2"), &[&stale], &[("NTFY_URL", &url), ("CREDENTIALS_DIRECTORY", creds.to_str().unwrap())]);
+    let (headers, _) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(header(&headers, "authorization").as_deref(), Some("Bearer tk_cred"));
+
+    let (code, out) = run(&dir.path().join("s3"), &[&stale], &[("NTFY_TOKEN_FILE", "/nonexistent/token")]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("cannot read NTFY_TOKEN_FILE"), "{out}");
 }
 
 #[test]

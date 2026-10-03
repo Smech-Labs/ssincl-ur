@@ -10,7 +10,9 @@
 # /etc/repo-freshness-check.conf):
 #   REPOS          space-separated repo directories, or http(s) base URLs
 #   NTFY_URL       ntfy topic URL; unset prints alerts only
-#   NTFY_TOKEN     bearer token, for a topic that needs one
+#   NTFY_TOKEN_FILE  file holding a bearer token, for a topic that needs one;
+#                  defaults to the ntfy-token credential the unit loads
+#   NTFY_TOKEN     the token itself, when there is no file
 #   MIN_LEFT_SECS  alert below this much time left (default 172800, half of 4 days)
 #   REPEAT_SECS    repeat an ongoing alert this often (default 21600)
 #   STATE_DIR      where the last state per repo is kept
@@ -29,6 +31,15 @@ if [ -z "${REPOS:-}" ]; then
     exit 2
 fi
 mkdir -p "$STATE_DIR" || exit 2
+if [ -z "${NTFY_TOKEN_FILE:-}" ] && [ -r "${CREDENTIALS_DIRECTORY:-/nonexistent}/ntfy-token" ]; then
+    NTFY_TOKEN_FILE="$CREDENTIALS_DIRECTORY/ntfy-token"
+fi
+if [ -n "${NTFY_TOKEN_FILE:-}" ]; then
+    if ! NTFY_TOKEN=$(tr -d ' \n\r' < "$NTFY_TOKEN_FILE"); then
+        echo "repo-freshness-check: cannot read NTFY_TOKEN_FILE $NTFY_TOKEN_FILE" >&2
+        exit 2
+    fi
+fi
 
 notify() {
     prio=$1 title=$2 body=$3
