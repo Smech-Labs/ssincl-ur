@@ -99,9 +99,10 @@ fn the_field_dispatching_recognizers_name_the_gates_designer_raises() {
 
 #[test]
 fn refusal_gate_names_are_the_ones_the_explainer_expects() {
-    // The `field` of the typed error is what tells the explainer a
-    // refusal is worth resolving names for. These are designer's own
-    // constants; a rename lands here before it lands in a dialog.
+    // The gate label on the typed error is what tells the explainer a
+    // refusal is worth resolving names for. Two variants carry one:
+    // `ConfigInvalid { field }` and `Refused { gate }`, which render
+    // identically, so either spelling satisfies the SPA.
     let promote = read("../designer/src/promote.rs");
     for gate in [
         "soname-abi",
@@ -111,8 +112,35 @@ fn refusal_gate_names_are_the_ones_the_explainer_expects() {
         "malware_scans",
     ] {
         assert!(
-            promote.contains(&format!("field: \"{gate}\"")),
-            "designer no longer raises ConfigInvalid {{ field: {gate:?} }}"
+            promote.contains(&format!("gate: \"{gate}\""))
+                || promote.contains(&format!("field: \"{gate}\"")),
+            "designer no longer raises a refusal labelled {gate:?}"
         );
     }
+}
+
+/// What actually reaches the SPA is the rendered message: designer has
+/// no typed error on the wire, so `parseActionError` recovers the gate
+/// label by regex out of the `config field "..." is missing or invalid:`
+/// wrapper. Rename a variant's field and the test above catches it;
+/// reword that `#[error(...)]` and nothing else would.
+#[test]
+fn the_refusal_display_still_carries_the_wrapper_the_spa_parses() {
+    let error_rs = read("../designer/src/error.rs");
+    let bundle = read("static/bundle.js");
+    for wrapper in [
+        "config field {field:?} is missing or invalid: {reason}",
+        "config field {gate:?} is missing or invalid: {reason}",
+    ] {
+        assert!(
+            error_rs.contains(wrapper),
+            "designer/src/error.rs no longer renders {wrapper:?} -- parseActionError in \
+             dispatch-web/static/bundle.js recovers the gate label from that wrapper by regex, \
+             so every refusal dialog would lose its field and fall back to raw prose"
+        );
+    }
+    assert!(
+        bundle.contains(r#"config field "([^"]+)" is (?:missing or invalid|invalid):"#),
+        "bundle.js lost the parseActionError wrapper regex"
+    );
 }
