@@ -116,7 +116,7 @@ A consumed repo can never outrank its consumer, regardless of priority. Dangling
 Hand-writing a drop-in means knowing the repo's name, inventing a priority, picking a path for the trust anchor, and fetching that anchor by hand. `pkg repo` does all four from the base URL alone, and refuses to do the one part that cannot be automated.
 
 ```
-pkg repo list [--all]
+pkg repo list [--all] [--trust]
 pkg repo add <base-url> [--name <n>] [--fingerprint <sha256>] [--priority <n>]
                         [--consumes <repo>]... [--disabled] [--dry-run]
 pkg repo remove <name> [--keep-anchor] [--force]
@@ -129,7 +129,7 @@ pkg repo disable <name> [--force]
 `pkg repo add http://host:8082/Common/` derives everything it can and verifies before it writes anything:
 
 1. **Name** is the last path segment of the base URL (`Common`), overridable with `--name`. A URL with no segment, or a segment that is not a safe filename component, is refused. A name already configured is refused -- rename or `remove` first.
-2. **Anchor** comes from `<base>/metadata/1.root.json`, and is parsed and self-verified (`pkg_tuf::verify_root`). Self-verification proves internal consistency, never identity.
+2. **Anchor** is the repo's newest root. `add` fetches `<base>/metadata/1.root.json` and walks `2.root.json`, `3.root.json`... the way a client refreshes (`pkg_fetch_blob::fetch_root_chain`): each hop must be exactly one version newer and signed by the previous root's root keys, and the first absent version ends the chain. The newest root is what gets pinned, so a new machine never starts from a root that a retired key could still sign a successor to. Self-verification and the hop checks prove consistency, never identity.
 3. **The anchor is checked against the live repo** by building a TUF client on it and running a full `refresh()` -- timestamp -> snapshot -> targets. An anchor that does not verify the repo's own metadata chain is refused before the operator is asked anything, so the confirmation is never spent on a repo that could not work anyway.
 4. **`consumes` is taken from the repo's own attested edge** (`metadata/provisional_pins.json`), filtered to repos that are actually configured on this machine -- writing an edge to an absent repo would make every later `pkg` command fail with a dangling-consume error. `--consumes` overrides, and is validated against the configured set the same way.
 5. **`priority`** defaults to the highest configured priority plus 10, so a repo added later sits above the ones already present. The drop-in is named `<priority>-<lowercase-name>.toml` and the anchor `<repos-dir>/../<lowercase-name>.root.json`, matching what the image bake writes.
@@ -137,9 +137,19 @@ pkg repo disable <name> [--force]
 
 **The trust anchor cannot be authenticated by fetching it.** The bytes arrive from the very server they would authenticate; these base URLs are routinely plain `http://`, so a MITM hands back its own root and every later check verifies happily against it. `docs/design/trust.md` requires the root to arrive "already trusted", and `docs/design/federation.md` puts the handoff in a human's hands. So:
 
-- **`--fingerprint <sha256>` is the authenticated path.** The operator supplies the anchor's sha256 from a channel independent of this fetch; a mismatch is a hard refusal that writes nothing. No prompt -- the comparison already happened.
+- **`--fingerprint <sha256>` is the authenticated path.** The operator supplies a root's sha256 from a channel independent of this fetch; a mismatch is a hard refusal that writes nothing. No prompt -- the comparison already happened. It may match any root in the walked chain, not only the newest: matching version k authenticates k, and every later hop is signed by the one before it, so a fingerprint published for one root version keeps working after the next rotation. The plan says which version it matched.
 - **Without it, `add` is trust-on-first-use and says so.** It prints the anchor's sha256, key ids, threshold, roles and expiry under an explicit warning, and requires an interactive `y/N`. **`--yes` does not bypass this** -- a script pinning whatever the network returned is exactly the failure mode the doctrine names. Non-interactive add (`--json`, no TTY, CI) requires `--fingerprint`.
 - **`--dry-run` previews.** It runs every check and prints the fingerprint without writing, which is also how an operator gets the sha256 to compare out-of-band.
+
+### `list --trust`
+
+Adds, per repo with a `tuf_root`, what the machine actually trusts, to compare against the published fingerprint:
+
+- **anchor**: the anchor file's root version and sha256, read locally.
+- **seen**: the newest root version this machine has recorded for the repo (`trust_state`), also local.
+- **current**: the repo's newest root, walked from the anchor over the network with the same hop checks as a refresh, with its version and sha256. A walk that fails is reported on that row, never hidden; the rest of the listing still prints.
+
+`--json` carries the same fields. Without `--trust` the listing stays offline.
 
 ### `remove`
 

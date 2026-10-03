@@ -1,9 +1,10 @@
-.TH PKG\-REPO 1 "2026-08-02" "Ur Project" "Ur Project Manual"
+.TH PKG\-REPO 1 "2026-10-03" "Ur Project" "Ur Project Manual"
 .SH NAME
 pkg-repo \- add, remove, enable, disable and list configured repositories
 .SH SYNOPSIS
 .B pkg repo list
 .RB [ \-\-all ]
+.RB [ \-\-trust ]
 .br
 .B pkg repo add
 .I base-url
@@ -72,6 +73,15 @@ fetched from the repositories themselves outrank the configuration.
 Include repositories whose drop-in sets
 .BR "enabled = false" .
 Without it, a count of hidden disabled repositories is printed.
+.TP
+.B \-\-trust
+Also show, for each repository, what this machine trusts: the anchor file's
+root version and sha256, the newest root version this machine has recorded,
+and the repository's current root, walked from the anchor over the network,
+with its version and sha256. Compare that sha256 with the fingerprint the
+project publishes. This is the one form of
+.B list
+that uses the network.
 .PP
 This is also the cheapest way to validate the whole directory: a dangling
 edge, a cycle, a duplicate name, a missing
@@ -88,10 +98,11 @@ A URL with no segment, a segment that is not a safe filename component, or a
 name already configured is refused.
 .IP 2. 3
 .B Anchor
-comes from
-.IR <base>/metadata/1.root.json ,
-and is parsed and self-verified. Self-verification proves internal
-consistency, never identity.
+is the repository's newest root:
+.I 1.root.json
+is fetched and the chain walked to the newest version, each hop exactly one
+version newer and signed by the root before it. The newest root is pinned.
+These checks prove consistency, never identity.
 .IP 3. 3
 .B "The anchor is checked against the live repository"
 by building a TUF client on it and running a full refresh: timestamp, then
@@ -128,7 +139,10 @@ and every later check verifies happily against it.
 .TP
 .BI \-\-fingerprint " SHA256"
 .B The authenticated path.
-Supply the anchor's sha256 from a channel independent of this fetch. A mismatch
+Supply a root's sha256 from a channel independent of this fetch. It may match
+any root in the walked chain: matching version k authenticates k, and each
+later version is signed by the one before it, so a fingerprint published for
+one root keeps working after the next rotation. A mismatch
 is a hard refusal that writes nothing. No prompt -- the comparison already
 happened. This is also how a script, a
 .B \-\-json
