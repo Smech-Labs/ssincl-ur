@@ -1,0 +1,150 @@
+# root-ceremony
+
+**Layer:** Ops tooling (trust)
+**Sizing:** S (~1 week)
+**Status:** Not started
+
+## Purpose
+
+The offline half of [`design/trust.md`](../design/trust.md): generate the one
+root key, write its backups, restore it, and sign the `N.root.json` that
+rotates a public repo's clerk or the root key itself. It also adds the second
+signature a cutover or a root-key rotation needs, on whichever machine holds
+that key.
+
+It runs on a laptop booted from a live USB with no network, roughly once a
+year. Nothing in it talks to a network, a daemon or a repo directory; its
+inputs and outputs are files on a transfer stick and lines typed at a
+terminal.
+
+## Position in architecture
+
+- **Depends on:** `pkg-sign` (seed, keypair, signing), `pkg-tuf` (`Root`,
+  `Signed`, `enroll_key`, `revoke`, `Signer::cosign`, `verify_root`,
+  `keyid_for`), `version-stamp`; `argon2`, `chacha20poly1305`.
+- **Depended on by:** nothing. Its outputs are published by hand onto the
+  build host, where `repo-server` and every client treat them as any other
+  `N.root.json`.
+
+Keeping the signing and verification code in `pkg-tuf` is the point: a root
+the tool writes is checked by the same `verify_root` a client runs before the
+operator leaves the ceremony.
+
+## Command surface
+
+```text
+root-ceremony init   --usb DIR [--usb DIR]
+root-ceremony check  (--key FILE | --paper)
+root-ceremony sign   (--key FILE | --paper) --root FILE --out DIR
+                     [--clerk PUBKEY] [--root-key PUBKEY|self] [--expires-days N]
+root-ceremony cosign (--key FILE | --paper | --seed-file FILE) --root FILE [--previous FILE]
+root-ceremony verify --root FILE [--previous FILE]
+root-ceremony --version
+```
+
+- **`init`** generates the root key and writes every backup:
+  - `<DIR>/root-key.enc` on each stick, under a passphrase asked twice
+    (12 characters at least). Each file is read back and decrypted before
+    the command moves on.
+  - The two paper shares, shown one at a time. Each is typed back in from
+    the hand-written copy before the next is shown, so a sheet that does
+    not read is found at the table, not in a disaster.
+  - Prints the public key and keyid.
+- **`check`** restores the key from a stick or from both sheets and prints its
+  keyid. It is the two-yearly backup drill.
+- **`sign`** reads the repo's current root, builds version N+1, shows what
+  changes and asks for `yes`, signs, and writes `<DIR>/<N+1>.root.json`
+  (refusing to overwrite).
+  - `--clerk` makes that key the only key for targets, snapshot and timestamp.
+  - `--root-key` makes that key, or this one (`self`), the only root key.
+  - With neither flag, the root is re-signed with a fresh expiry and no key
+    change.
+  - Expiry defaults to 730 days.
+  - Refuses a key that is neither a root key of the current root nor being
+    made one, which catches the wrong stick.
+  - Refuses a role whose threshold is not 1. Multi-signer is not built.
+- **`cosign`** adds this key's signature to an existing root, rewritten in
+  place by tmp + rename. `--seed-file` reads a 64-hex seed as the dispatcher
+  stores it: the cutover's v1 key on the build host, where that key lives
+  and must not travel.
+- **`verify`** checks a root on its own (`verify_root_self`), and against the
+  previous version when one is given (`verify_root`: both root-key sets, and
+  N+1 succession). It names the keyids whose signature is still missing.
+  `sign` and `cosign` print the same report after writing.
+
+Prompts, passphrases and share lines go through `/dev/tty`, with echo off for
+the passphrase. When stdin is not a terminal, every prompt reads a line from
+stdin instead, which is what tests use.
+
+## Formats
+
+**Key file** (`root-key.enc`), TOML:
+
+```toml
+format = 1
+keyid = "<64 hex>"
+kdf = "argon2id"
+m_kib = 1048576
+t = 3
+p = 4
+salt = "<32 hex>"
+nonce = "<48 hex>"
+ciphertext = "<96 hex>"
+```
+
+Argon2id (v0x13) derives a 32-byte key from the passphrase and salt;
+XChaCha20-Poly1305 seals the 32-byte seed. The associated data binds every
+header field, so editing the keyid or the cost parameters fails decryption.
+After decrypting, the tool derives the keyid from the seed and refuses a
+mismatch with the header. `init` always writes the default cost; `check`,
+`sign` and `cosign` accept whatever cost the file declares.
+
+**Paper share**: 32 bytes as 8 lines of 8 lowercase hex characters in two
+groups of 4, each followed by a 2-hex checksum. The checksum is the first byte
+of SHA-256 over the sheet letter, the line number and the line's 4 bytes, so a
+misread character, a swapped line, or a line typed under the wrong sheet fails
+on that line. The header carries the keyid prefix (16 hex), to compare by eye
+after a restore.
+
+```text
+ROOT KEY -- SHEET A OF 2 -- keyid 98e3fedb932a1c4f
+1: 3f9a 01bc e7
+...
+8: 0c41 99de 2a
+```
+
+Sheet A is 32 random bytes; sheet B is the seed XOR sheet A.
+
+## Key invariants
+
+- The seed is never written in plaintext: not to a file, and not to stdout
+  outside the terminal session that displays a share.
+- Seed, shares, passphrase and derived key live in `Zeroizing` buffers.
+- Every file written goes down by tmp + fsync + rename.
+- Every root `sign` or `cosign` writes is re-read and passed through
+  `pkg_tuf::verify_root` before the command reports success.
+
+## Test requirements
+
+Crypto class ([`design/testing.md`](../design/testing.md)):
+
+- Key file: round-trip, a wrong passphrase, and a flipped bit in each header
+  field and in the ciphertext all refuse; a keyid that does not match the seed
+  refuses; RFC 9106 Argon2id and XChaCha20-Poly1305 vectors pin the
+  primitives.
+- Shares: split/join round-trip (proptest), every single-character
+  substitution and every line swap is caught, a line typed under the wrong
+  sheet is caught.
+- `sign`/`cosign`/`verify`: clerk rotation verifies against the previous root
+  with one signature; the v1 cutover verifies only after the old key
+  cosigns; a root-key rotation needs both; the wrong key is refused before
+  anything is written; an existing output is never overwritten.
+- `bolero` harnesses on the key-file and share-line parsers.
+
+## Out of scope
+
+- Generating or holding clerk keys: a clerk is minted on the build host, and
+  only its public key reaches the ceremony.
+- Publishing: copying roots into `metadata/` and rebuilding images happen on
+  the build host.
+- Hardware tokens, QR codes, Shamir splits beyond the fixed two-of-two XOR.
