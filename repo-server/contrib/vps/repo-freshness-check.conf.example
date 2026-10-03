@@ -1,0 +1,16 @@
+# /etc/repo-freshness-check.conf for repo-freshness-check on the mirror host.
+# Keep it 0600 root when it carries NTFY_TOKEN.
+#
+# Install:
+#   install -m 755 repo-freshness-check /usr/local/bin/
+#   install -m 644 repo-freshness-check.service repo-freshness-check.timer /etc/systemd/system/
+#   install -m 600 repo-freshness-check.conf.example /etc/repo-freshness-check.conf  (then edit)
+#   systemctl enable --now repo-freshness-check.timer
+# Run it once now: systemctl start repo-freshness-check; journalctl -u repo-freshness-check
+
+# The repo directories this host serves (or their public base URLs).
+REPOS="/srv/repo/Sandcastle/Base /srv/repo/Sandcastle/Common"
+NTFY_URL=https://cloud.foo-projects.org:444/ur
+# NTFY_TOKEN=
+# MIN_LEFT_SECS=172800
+# REPEAT_SECS=21600

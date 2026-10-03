@@ -1,0 +1,142 @@
+//! contrib/vps/repo-freshness-check, run as the mirror host runs it.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+fn script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("contrib/vps/repo-freshness-check")
+}
+
+fn repo_with(dir: &Path, name: &str, expires: Option<&str>) -> PathBuf {
+    let repo = dir.join(name);
+    std::fs::create_dir_all(repo.join("metadata")).unwrap();
+    if let Some(e) = expires {
+        let json = format!(r#"{{"signed":{{"_type":"timestamp","expires":"{e}","meta":{{}},"spec_version":"1.0.30","version":9}},"signatures":[]}}"#);
+        std::fs::write(repo.join("metadata/timestamp.json"), json).unwrap();
+    }
+    repo
+}
+
+fn in_hours(h: i64) -> String {
+    let now = SystemTime::now();
+    let t = if h >= 0 { now + Duration::from_secs(h as u64 * 3600) } else { now - Duration::from_secs((-h) as u64 * 3600) };
+    pkg_tuf::format_expires(t)
+}
+
+fn run(state: &Path, repos: &[&Path], extra: &[(&str, &str)]) -> (i32, String) {
+    let list: Vec<&str> = repos.iter().map(|p| p.to_str().unwrap()).collect();
+    let mut cmd = Command::new("sh");
+    cmd.arg(script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("REPOS", list.join(" "))
+        .env("STATE_DIR", state);
+    for (k, v) in extra {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.code().unwrap(), text)
+}
+
+#[test]
+fn fresh_repos_are_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = repo_with(dir.path(), "Base", Some(&in_hours(96)));
+    let b = repo_with(dir.path(), "Common", Some("2099-01-01T00:00:00Z"));
+    let (code, out) = run(&dir.path().join("state"), &[&a, &b], &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("ALERT"), "{out}");
+}
+
+#[test]
+fn stale_expired_and_unreadable_repos_alert_once_then_recover() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let stale = repo_with(dir.path(), "Base", Some(&in_hours(30)));
+    let expired = repo_with(dir.path(), "Common", Some(&in_hours(-1)));
+    let missing = repo_with(dir.path(), "Gone", None);
+
+    let (code, out) = run(&state, &[&stale, &expired, &missing], &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("ALERT [urgent] ur: ") && out.contains("Base is going stale"), "{out}");
+    assert!(out.contains("EXPIRED at"), "{out}");
+    assert!(out.contains("ALERT [high]") && out.contains("cannot read timestamp.json"), "{out}");
+    assert_eq!(out.matches("ALERT").count(), 3, "{out}");
+
+    let (code, out) = run(&state, &[&stale, &expired, &missing], &[]);
+    assert_eq!(code, 1);
+    assert!(!out.contains("ALERT"), "repeated inside REPEAT_SECS: {out}");
+    let (_, out) = run(&state, &[&stale], &[("REPEAT_SECS", "0")]);
+    assert!(out.contains("ALERT [urgent]"), "{out}");
+
+    repo_with(dir.path(), "Base", Some(&in_hours(96)));
+    let (code, out) = run(&state, &[&stale], &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("ALERT [default]") && out.contains("recovered"), "{out}");
+    let (_, out) = run(&state, &[&stale], &[]);
+    assert!(!out.contains("ALERT"), "{out}");
+}
+
+#[test]
+fn garbage_and_empty_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path().join("Odd");
+    std::fs::create_dir_all(r.join("metadata")).unwrap();
+    std::fs::write(r.join("metadata/timestamp.json"), "<html>not json</html>").unwrap();
+    let (code, out) = run(&dir.path().join("state"), &[&r], &[]);
+    assert_eq!(code, 1);
+    assert!(out.contains("no expires field"), "{out}");
+    let (code, out) = run(&dir.path().join("state"), &[], &[]);
+    assert_eq!(code, 2, "{out}");
+}
+
+#[test]
+fn an_alert_reaches_ntfy_with_its_token_off_the_command_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let stale = repo_with(dir.path(), "Base", Some(&in_hours(30)));
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let addr = server.server_addr().to_ip().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok(mut req) = server.recv() {
+            let headers: Vec<(String, String)> = req
+                .headers()
+                .iter()
+                .map(|h| (h.field.to_string().to_ascii_lowercase(), h.value.to_string()))
+                .collect();
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body).unwrap();
+            let _ = req.respond(tiny_http::Response::empty(200));
+            tx.send((headers, body)).unwrap();
+        }
+    });
+    let url = format!("http://{addr}/ur");
+    let (code, out) = run(&dir.path().join("state"), &[&stale], &[("NTFY_URL", &url), ("NTFY_TOKEN", "tk_x")]);
+    assert_eq!(code, 1, "{out}");
+    let (headers, body) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let get = |k: &str| headers.iter().find(|(h, _)| h == k).map(|(_, v)| v.clone());
+    assert_eq!(get("priority").as_deref(), Some("urgent"));
+    assert_eq!(get("authorization").as_deref(), Some("Bearer tk_x"));
+    assert!(get("title").unwrap().ends_with("Base is going stale"));
+    assert!(body.contains("expires"), "{body}");
+}
+
+#[test]
+fn a_url_repo_is_read_over_http() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let addr = server.server_addr().to_ip().unwrap();
+    let json = format!(r#"{{"signed":{{"expires":"{}"}}}}"#, in_hours(96));
+    std::thread::spawn(move || {
+        if let Ok(req) = server.recv() {
+            let ok = req.url() == "/repo/Base/metadata/timestamp.json";
+            let resp = tiny_http::Response::from_string(json).with_status_code(if ok { 200 } else { 404 });
+            let _ = req.respond(resp);
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let url = PathBuf::from(format!("http://{addr}/repo/Base/"));
+    let (code, out) = run(&dir.path().join("state"), &[&url], &[]);
+    assert_eq!(code, 0, "{out}");
+}

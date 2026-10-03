@@ -30,3 +30,4 @@ version-stamp = { path = "../version-stamp" }
 tempfile = { workspace = true }
 pkg-sign = { path = "../pkg-sign" }
 filetime = "0.2"
+tiny_http = { workspace = true }

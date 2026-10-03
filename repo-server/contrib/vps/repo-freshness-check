@@ -1,0 +1,93 @@
+#!/bin/sh
+# repo-freshness-check: the dead-man for the Ur trust heartbeat
+# (docs/design/trust.md, "Freshness"). Runs on the mirror host from a
+# systemd timer, reads each served repo's metadata/timestamp.json, and sends
+# an ntfy alert when one has under MIN_LEFT_SECS left or cannot be read. A
+# dead build host, a dead daemon and a stuck push all end that way.
+# Needs sh, curl, sed and GNU date; no Ur binaries, no keys.
+#
+# Configuration comes from the environment (the service reads
+# /etc/repo-freshness-check.conf):
+#   REPOS          space-separated repo directories, or http(s) base URLs
+#   NTFY_URL       ntfy topic URL; unset prints alerts only
+#   NTFY_TOKEN     bearer token, for a topic that needs one
+#   MIN_LEFT_SECS  alert below this much time left (default 172800, half of 4 days)
+#   REPEAT_SECS    repeat an ongoing alert this often (default 21600)
+#   STATE_DIR      where the last state per repo is kept
+#                  (default /var/lib/repo-freshness-check)
+#
+# Alerts on a change into trouble, again every REPEAT_SECS while it lasts,
+# and once when it clears. Exit status: 0 all fresh, 1 not, 2 bad config.
+
+set -u
+: "${MIN_LEFT_SECS:=172800}"
+: "${REPEAT_SECS:=21600}"
+: "${STATE_DIR:=/var/lib/repo-freshness-check}"
+
+if [ -z "${REPOS:-}" ]; then
+    echo "repo-freshness-check: REPOS is empty" >&2
+    exit 2
+fi
+mkdir -p "$STATE_DIR" || exit 2
+
+notify() {
+    prio=$1 title=$2 body=$3
+    printf 'ALERT [%s] %s: %s\n' "$prio" "$title" "$body"
+    [ -n "${NTFY_URL:-}" ] || return 0
+    # The token goes to curl on stdin, never on its command line.
+    if [ -n "${NTFY_TOKEN:-}" ]; then
+        printf 'header = "Authorization: Bearer %s"\n' "$NTFY_TOKEN"
+    fi |
+        curl -fsS --max-time 30 -K - \
+            -H "Title: $title" -H "Priority: $prio" -H "Tags: warning" \
+            --data-binary "$body" "$NTFY_URL" >/dev/null ||
+        echo "repo-freshness-check: ntfy send to $NTFY_URL failed" >&2
+}
+
+fetch() {
+    case $1 in
+        http://* | https://*) curl -fsS --max-time 30 "${1%/}/metadata/timestamp.json" ;;
+        *) cat "$1/metadata/timestamp.json" ;;
+    esac
+}
+
+now=$(date -u +%s)
+status=0
+for repo in $REPOS; do
+    state_file="$STATE_DIR/$(printf '%s' "$repo" | tr -c 'A-Za-z0-9' '_')"
+    prio="" problem=""
+    if json=$(fetch "$repo" 2>&1); then
+        expires=$(printf '%s' "$json" |
+            sed -n 's/.*"expires"[[:space:]]*:[[:space:]]*"\([0-9TZ:-]*\)".*/\1/p' | head -n 1)
+        if [ -z "$expires" ]; then
+            prio=high problem="no expires field in timestamp.json"
+        elif ! at=$(date -u -d "$expires" +%s 2>/dev/null); then
+            prio=high problem="unreadable expires $expires"
+        elif [ $((at - now)) -le 0 ]; then
+            prio=urgent problem="timestamp.json EXPIRED at $expires; clients refuse the repo"
+        elif [ $((at - now)) -lt "$MIN_LEFT_SECS" ]; then
+            prio=urgent problem="timestamp.json expires $expires; clients refuse the repo after that"
+        fi
+    else
+        prio=high problem="cannot read timestamp.json: $(printf '%s' "$json" | head -n 1)"
+    fi
+
+    last_state=ok last_alert=0
+    if [ -r "$state_file" ]; then
+        read -r last_state last_alert < "$state_file" || true
+    fi
+    if [ -z "$problem" ]; then
+        if [ "$last_state" = bad ]; then
+            notify default "ur: $repo recovered" "$repo/metadata/timestamp.json is fresh again."
+        fi
+        echo "ok 0" > "$state_file"
+        continue
+    fi
+    status=1
+    if [ "$last_state" != bad ] || [ $((now - ${last_alert:-0})) -ge "$REPEAT_SECS" ]; then
+        notify "$prio" "ur: $repo is going stale" \
+            "$repo: $problem. Check the heartbeat on the build host and the mirror push."
+        echo "bad $now" > "$state_file"
+    fi
+done
+exit "$status"

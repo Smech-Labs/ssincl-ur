@@ -1,0 +1,23 @@
+[Unit]
+Description=Ur repo freshness dead-man check (published timestamp.json)
+Documentation=https://ur.foo-projects.org/
+Wants=network-online.target
+After=network-online.target
+# Opt-in: install repo-freshness-check to /usr/local/bin and write
+# /etc/repo-freshness-check.conf from repo-freshness-check.conf.example.
+ConditionPathExists=/etc/repo-freshness-check.conf
+
+[Service]
+Type=oneshot
+# Read by systemd before privileges drop, so it may be 0600 root.
+EnvironmentFile=/etc/repo-freshness-check.conf
+Environment=STATE_DIR=/var/lib/repo-freshness-check
+ExecStart=/usr/local/bin/repo-freshness-check
+# A stale repo is the result being reported, not a failed check.
+SuccessExitStatus=1
+DynamicUser=yes
+StateDirectory=repo-freshness-check
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
