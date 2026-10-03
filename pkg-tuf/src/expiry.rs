@@ -63,6 +63,37 @@ pub fn parse_expires(s: &str) -> Result<SystemTime, Error> {
     Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
 }
 
+/// The `expires` string for `t`, truncated to the second; the inverse of
+/// [`parse_expires`], clamped to the range it accepts.
+pub fn format_expires(t: SystemTime) -> String {
+    const MAX: u64 = 253_402_300_799; // 9999-12-31T23:59:59Z
+    let secs = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        .min(MAX);
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    let rem = secs % 86_400;
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Inverse of [`days_since_epoch`]. Howard Hinnant's algorithm.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
 /// Return Ok if the role is still valid at `now`; Err(Expired) otherwise.
 /// Boundary: `now == expires` is treated as expired (the canonical TUF
 /// reading is "the metadata expires AT the listed instant", so it is no
@@ -121,4 +152,27 @@ fn days_since_epoch(year: u32, month: u32, day: u32) -> i64 {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe as i64 - 719468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_expires_writes_what_parse_expires_reads() {
+        let at = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        assert_eq!(format_expires(at(0)), "1970-01-01T00:00:00Z");
+        assert_eq!(format_expires(at(951_782_400)), "2000-02-29T00:00:00Z");
+        assert_eq!(format_expires(at(1_790_000_000)), "2026-09-21T14:13:20Z");
+        assert_eq!(format_expires(at(4_070_908_800)), "2099-01-01T00:00:00Z");
+        assert_eq!(format_expires(at(u64::MAX / 2)), "9999-12-31T23:59:59Z");
+        assert_eq!(format_expires(SystemTime::UNIX_EPOCH - Duration::from_secs(5)), "1970-01-01T00:00:00Z");
+        let mut s = 0u64;
+        while s < 253_402_300_799 {
+            assert_eq!(parse_expires(&format_expires(at(s))).unwrap(), at(s), "{s}");
+            s += 7_777_777;
+        }
+        let sub = SystemTime::UNIX_EPOCH + Duration::from_millis(1_500);
+        assert_eq!(format_expires(sub), "1970-01-01T00:00:01Z");
+    }
 }

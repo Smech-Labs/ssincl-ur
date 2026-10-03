@@ -46,7 +46,7 @@ pub use chain::{Verified, verify_chain};
 pub use current::{CURRENT_TARGET_KEY, current_set, is_pkg_meta_key, parse_target_map};
 pub use envelope::{Sig, Signed};
 pub use error::Error;
-pub use expiry::{check_not_expired, parse_expires};
+pub use expiry::{check_not_expired, format_expires, parse_expires};
 pub use keyid::keyid_for;
 pub use role::{
     KEYTYPE_ED25519, Key, KeyVal, MetaFile, Role, RoleEntry, RoleName, Root, SCHEME_ED25519,
