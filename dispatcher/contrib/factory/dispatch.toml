@@ -142,3 +142,20 @@ sweep_interval_secs = 3600
 # Below this many free bytes on the cache filesystem, unreferenced blobs
 # are reaped ahead of that grace, oldest first. 0 disables.
 # min_free_bytes = 21474836480
+
+# Public-repo freshness (docs/design/trust.md, "Freshness"). A repo is
+# public once its root key is offline; internal repos ignore these and keep
+# a far-future expiry. Every repo this daemon signs uses the same TTLs.
+[trust]
+# timestamp_ttl_secs = 345600
+# metadata_ttl_secs = 31536000
+# Re-sign every public repo's timestamp this often. 0 disables.
+# heartbeat_interval_secs = 21600
+# Warn when the newest root expires within this many days.
+# root_expiry_warn_days = 90
+
+# Where the heartbeat's alerts go. Both keys are unset by default, and then
+# alerts are only logged. ntfy_url names the topic, for example
+# https://cloud.foo-projects.org:444/ur; ntfy_token_file names a file
+# holding a bearer token, for a topic that needs one.
+[alerts]

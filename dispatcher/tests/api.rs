@@ -260,6 +260,7 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: Some(tmp.path().join("etc")),
+        freshness: Default::default(),
         state_dir: state_dir.clone(),
     };
     let topology = app_state.topology.clone();
@@ -857,6 +858,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -967,6 +969,7 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -1106,6 +1109,7 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -1295,6 +1299,7 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -1391,6 +1396,7 @@ async fn patch_repo_persists_to_the_worker_facing_config_file() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -1465,6 +1471,7 @@ async fn reload_trust_installs_and_revokes_a_key_without_ever_persisting_it() {
         search_index: None,
         trust_key_dir: Some(key_dir.clone()),
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -1596,6 +1603,7 @@ async fn create_registry_standalone_then_realize_it() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -1742,6 +1750,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -1854,6 +1863,7 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -2064,6 +2074,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
     let router = routes(app_state);
@@ -2147,6 +2158,7 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -2231,6 +2243,7 @@ async fn converge_status_flags_an_unrealized_registry_rather_than_erroring() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
 
@@ -2323,6 +2336,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
     let router = routes(app_state);
@@ -2437,6 +2451,7 @@ async fn converge_realizes_two_repos_independently() {
         search_index: None,
         trust_key_dir: None,
         sysconf_dir: None,
+        freshness: Default::default(),
         state_dir,
     };
     let router = routes(app_state);

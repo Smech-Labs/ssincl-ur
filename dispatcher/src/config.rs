@@ -171,6 +171,13 @@ pub struct Config {
     /// default; the section may be omitted entirely. See [`ComposeConfig`].
     #[serde(default)]
     pub compose: ComposeConfig,
+    /// Public-repo TTLs and the heartbeat that keeps them fresh. The section
+    /// may be omitted. See [`TrustConfig`].
+    #[serde(default)]
+    pub trust: TrustConfig,
+    /// Where alerts go. The section may be omitted. See [`AlertsConfig`].
+    #[serde(default)]
+    pub alerts: AlertsConfig,
     /// Gated directory holding one `<repo-name>.seed` file per publishing
     /// stage repo -- the hex Ed25519 seed that repo signs with.
     ///
@@ -210,6 +217,8 @@ impl std::fmt::Debug for Config {
             converge,
             federation,
             compose,
+            trust,
+            alerts,
             trust_key_dir,
         } = self;
         f.debug_struct("Config")
@@ -232,6 +241,8 @@ impl std::fmt::Debug for Config {
             .field("converge", converge)
             .field("federation", federation)
             .field("compose", compose)
+            .field("trust", trust)
+            .field("alerts", alerts)
             .field("trust_key_dir", trust_key_dir)
             .finish()
     }
@@ -635,6 +646,67 @@ fn default_federation_retention_days() -> u32 {
 
 fn default_federation_min_free_bytes() -> u64 {
     20 * 1024 * 1024 * 1024
+}
+
+/// docs/design/trust.md, "Freshness". The TTLs apply to every repo the
+/// dispatcher signs, so a publish and the heartbeat never disagree.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TrustConfig {
+    #[serde(default = "default_timestamp_ttl_secs")]
+    pub timestamp_ttl_secs: u64,
+    #[serde(default = "default_metadata_ttl_secs")]
+    pub metadata_ttl_secs: u64,
+    /// `0` disables the heartbeat loop.
+    #[serde(default = "default_heartbeat_interval_secs")]
+    pub heartbeat_interval_secs: u64,
+    #[serde(default = "default_root_expiry_warn_days")]
+    pub root_expiry_warn_days: u64,
+}
+
+impl Default for TrustConfig {
+    fn default() -> Self {
+        TrustConfig {
+            timestamp_ttl_secs: default_timestamp_ttl_secs(),
+            metadata_ttl_secs: default_metadata_ttl_secs(),
+            heartbeat_interval_secs: default_heartbeat_interval_secs(),
+            root_expiry_warn_days: default_root_expiry_warn_days(),
+        }
+    }
+}
+
+impl TrustConfig {
+    pub fn freshness(&self) -> repo_server::Freshness {
+        repo_server::Freshness {
+            timestamp_ttl: std::time::Duration::from_secs(self.timestamp_ttl_secs),
+            metadata_ttl: std::time::Duration::from_secs(self.metadata_ttl_secs),
+        }
+    }
+}
+
+fn default_timestamp_ttl_secs() -> u64 {
+    4 * 86_400
+}
+
+fn default_metadata_ttl_secs() -> u64 {
+    365 * 86_400
+}
+
+fn default_heartbeat_interval_secs() -> u64 {
+    6 * 3600
+}
+
+fn default_root_expiry_warn_days() -> u64 {
+    90
+}
+
+/// Alert delivery. Unset `ntfy_url` means alerts are logged only.
+#[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AlertsConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ntfy_url: Option<String>,
+    /// A file holding a bearer token, kept out of this TOML like every secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ntfy_token_file: Option<PathBuf>,
 }
 
 /// Reclamation policy for per-job builder work directories and logs.
@@ -1617,6 +1689,8 @@ mod tests {
             seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
             gc: GcConfig::default(),
             interrupt_retry_cap: default_interrupt_retry_cap(),
+            trust: Default::default(),
+            alerts: Default::default(),
             converge: ConvergeConfig::default(),
             compose: crate::config::ComposeConfig::default(),
             federation: FederationConfig::default(),
@@ -2272,6 +2346,29 @@ mod tests {
             c.seccomp_deny_action,
             pkg_build::SeccompDenyAction::Fatal
         );
+    }
+
+    #[test]
+    fn trust_and_alerts_default_and_parse() {
+        let base = "socket_path = \"/x/api.sock\"\nstate_dir = \"/x/state\"\nauth_verify_key_hex = \"00\"\n";
+        let c: Config = toml::from_str(base).expect("parse");
+        assert_eq!(c.trust, TrustConfig::default());
+        assert_eq!(c.trust.freshness(), repo_server::Freshness::default());
+        assert_eq!(c.trust.heartbeat_interval_secs, 21_600);
+        assert_eq!(c.trust.root_expiry_warn_days, 90);
+        assert_eq!(c.alerts, AlertsConfig::default());
+        let src = format!(
+            "{base}[trust]\ntimestamp_ttl_secs = 3600\nheartbeat_interval_secs = 0\n\
+             [alerts]\nntfy_url = \"https://cloud.foo-projects.org:444/ur\"\n"
+        );
+        let c: Config = toml::from_str(&src).expect("parse");
+        assert_eq!(c.trust.freshness().timestamp_ttl, std::time::Duration::from_secs(3600));
+        assert_eq!(c.trust.metadata_ttl_secs, 365 * 86_400);
+        assert_eq!(c.trust.heartbeat_interval_secs, 0);
+        assert_eq!(c.alerts.ntfy_url.as_deref(), Some("https://cloud.foo-projects.org:444/ur"));
+        let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.trust, c.trust);
+        assert_eq!(back.alerts, c.alerts);
     }
 
     #[test]

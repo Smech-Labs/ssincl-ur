@@ -59,6 +59,8 @@ pkg-set = { path = "../pkg-set" }
 recipe-bundle = { path = "../recipe-bundle" }
 repo-search = { path = "../repo-search" }
 repo-server = { path = "../repo-server" }
+# ntfy delivery for the trust alarms (alerts.rs).
+ureq = { workspace = true }
 autobuilder-probes = { path = "../autobuilder-probes" }
 
 [dev-dependencies]

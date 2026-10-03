@@ -547,6 +547,8 @@ mod tests {
             seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
             gc: Default::default(),
             interrupt_retry_cap: 3,
+            trust: Default::default(),
+            alerts: Default::default(),
             converge: Default::default(),
             federation: Default::default(),
             compose: Default::default(),

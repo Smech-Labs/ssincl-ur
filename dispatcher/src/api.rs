@@ -89,6 +89,8 @@ pub struct AppState {
     /// request like the worker does per job. `None` -> `/buildroot/floor`
     /// answers "not configured".
     pub sysconf_dir: Option<std::path::PathBuf>,
+    /// `[trust]` TTLs, for the rolls an API call signs (install-root).
+    pub freshness: repo_server::Freshness,
 }
 
 impl AppState {
@@ -2558,8 +2560,9 @@ async fn install_root(
         ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string())
     })?;
     let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
+    let freshness = app.freshness;
     let installed = tokio::task::spawn_blocking(move || {
-        let repo = repo_server::Repo::open(&root)?;
+        let repo = repo_server::Repo::open(&root)?.with_freshness(freshness);
         let version = repo.install_root(&body, &signer)?;
         let newest = repo_server::latest_trusted_root(&root.join("metadata"))?;
         let public = repo_server::is_public(&newest, &signer);

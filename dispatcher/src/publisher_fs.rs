@@ -37,6 +37,8 @@ pub struct FilesystemPublisher {
     /// absent, the on-disk layout is just data + pkg-meta + runs
     /// (no TUF metadata).
     tuf_signers: BTreeMap<String, Arc<pkg_tuf::Signer>>,
+    /// The TTLs a public repo's rolls sign with: `[trust]` in the config.
+    freshness: repo_server::Freshness,
     /// Per-stage-repo transitive floor chain, as repo names, nearest floor
     /// first, published under the legacy `consumes` wire name. Published into
     /// the repo's own pins pointer so a client can order its chain from the
@@ -70,10 +72,16 @@ impl FilesystemPublisher {
         FilesystemPublisher {
             roots: roots.into_iter().collect(),
             tuf_signers: BTreeMap::new(),
+            freshness: repo_server::Freshness::default(),
             consumes: BTreeMap::new(),
             streams: BTreeMap::new(),
             write_lock: Mutex::new(()),
         }
+    }
+
+    pub fn with_freshness(mut self, freshness: repo_server::Freshness) -> Self {
+        self.freshness = freshness;
+        self
     }
 
     /// Record each repo's floor chain (nearest-first, filtered to its own
@@ -361,7 +369,7 @@ impl StageRepoPublisher for FilesystemPublisher {
             })
             .collect();
 
-        let repo = Repo::open(root).map_err(repo_server_err)?;
+        let repo = Repo::open(root).map_err(repo_server_err)?.with_freshness(self.freshness);
         let outcome = repo
             .publish_layer(&repo_items, None, signer)
             .map_err(repo_server_err)?;
@@ -422,7 +430,7 @@ impl StageRepoPublisher for FilesystemPublisher {
                 .unwrap_or_default(),
         );
         pinset.name = Some(stage_repo.as_str().to_string());
-        let repo = Repo::open(root).map_err(repo_server_err)?;
+        let repo = Repo::open(root).map_err(repo_server_err)?.with_freshness(self.freshness);
         // Empty-layer publish: writes provisional_pins.json + rolls TUF to
         // hash-pin it, without touching pkgs/ or data/ (the reconcile path).
         repo.publish_layer(&[], Some(&pinset), Some(signer))
@@ -451,7 +459,7 @@ impl StageRepoPublisher for FilesystemPublisher {
         // Write an empty pins map: retracts every stale name while keeping the
         // pointer a valid, hash-pinned target ("current set is empty").
         let empty = repo_server::PinSet::default();
-        let repo = Repo::open(root).map_err(repo_server_err)?;
+        let repo = Repo::open(root).map_err(repo_server_err)?.with_freshness(self.freshness);
         repo.publish_layer(&[], Some(&empty), Some(signer))
             .map_err(repo_server_err)?;
         Ok(())
@@ -470,7 +478,7 @@ impl StageRepoPublisher for FilesystemPublisher {
         let Some(signer) = self.tuf_signers.get(stage_repo.as_str()).map(|s| s.as_ref()) else {
             return Ok(false);
         };
-        let repo = Repo::open(root).map_err(repo_server_err)?;
+        let repo = Repo::open(root).map_err(repo_server_err)?.with_freshness(self.freshness);
         repo.publish_sets(sets, signer).map_err(repo_server_err)
     }
 
@@ -533,13 +541,14 @@ impl StageRepoPublisher for LiveRunRecordSink {
 /// [`repo_server::Repo::retract_package_nvra`].
 pub fn retract_package_nvra(
     stage_root: &Path,
+    freshness: repo_server::Freshness,
     signer: &pkg_tuf::Signer,
     name: &str,
     version: &str,
     release: u64,
     arch: &str,
 ) -> Result<RetractOutcome, Error> {
-    let repo = Repo::open(stage_root).map_err(repo_server_err)?;
+    let repo = Repo::open(stage_root).map_err(repo_server_err)?.with_freshness(freshness);
     repo.retract_package_nvra(signer, name, version, release, arch)
         .map_err(repo_server_err)
 }

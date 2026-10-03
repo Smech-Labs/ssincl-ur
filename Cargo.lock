@@ -1523,6 +1523,7 @@ dependencies = [
  "tower",
  "uds-http",
  "ulid",
+ "ureq",
  "version-stamp",
  "zstd",
 ]

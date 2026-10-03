@@ -214,6 +214,7 @@ impl Daemon {
             search_index,
             trust_key_dir: config.trust_key_dir.clone(),
             sysconf_dir: None,
+            freshness: config.trust.freshness(),
         };
 
         Ok(Daemon { config, app_state })
@@ -335,6 +336,13 @@ impl Daemon {
             tokio::spawn(converge_loop(self.app_state.clone()));
             // A pin can move with no new build (a re-pin or downgrade).
             tokio::spawn(pins_reconcile_loop(
+                self.config.clone(),
+                self.app_state.topology.clone(),
+            ));
+        }
+
+        if self.config.trust.heartbeat_interval_secs > 0 {
+            tokio::spawn(trust_heartbeat_loop(
                 self.config.clone(),
                 self.app_state.topology.clone(),
             ));
@@ -571,6 +579,7 @@ async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::con
             &cfg.stage_repos,
         )
         .with_floor_chain_edges(&cfg.stage_repos)
+        .with_freshness(cfg.trust.freshness())
         .with_tuf_signers_from_configs(&cfg.stage_repos)
         {
             Ok(p) => p,
@@ -606,6 +615,37 @@ async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::con
                 }
             }
             Err(e) => eprintln!("reconcile: task join error: {e}"),
+        }
+    }
+}
+
+/// Re-signs every public repo's timestamp on `[trust].heartbeat_interval_secs`
+/// (first tick immediate) and sends what goes wrong to `[alerts]`.
+async fn trust_heartbeat_loop(config: crate::config::Config, topology: crate::config::SharedTopology) {
+    let alerter = Arc::new(crate::alerts::Alerter::from_config(&config.alerts));
+    let period = std::time::Duration::from_secs(config.trust.heartbeat_interval_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut warned = std::collections::BTreeMap::new();
+    loop {
+        interval.tick().await;
+        let cfg = config_with_topology(&config, &topology);
+        let alerter = alerter.clone();
+        let mut held = std::mem::take(&mut warned);
+        let outcome = tokio::task::spawn_blocking(move || {
+            let t = crate::heartbeat::tick(&cfg.stage_repos, &cfg.trust, std::time::SystemTime::now(), &mut held);
+            for (name, kind, expires) in &t.refreshed {
+                eprintln!("trust-heartbeat: {name} re-signed ({kind:?}), timestamp expires {expires}");
+            }
+            for alert in &t.alerts {
+                alerter.send(alert);
+            }
+            held
+        })
+        .await;
+        match outcome {
+            Ok(held) => warned = held,
+            Err(e) => eprintln!("trust-heartbeat: task join error: {e}"),
         }
     }
 }

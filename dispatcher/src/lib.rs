@@ -25,6 +25,7 @@
 //! Authoritative spec: `docs/components/dispatcher.md`.
 //! Orchestration design: `docs/design/autobuilder-pipeline.md`.
 
+mod alerts;
 mod api;
 mod attestation;
 mod auth;
@@ -47,6 +48,7 @@ mod first_run;
 mod floor_cache;
 mod floor_fetch;
 mod gc;
+mod heartbeat;
 mod image_tests;
 mod layout;
 mod pin_reconcile;

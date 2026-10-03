@@ -482,6 +482,8 @@ fn sample_config() -> Config {
         seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
         gc: Default::default(),
         interrupt_retry_cap: 3,
+        trust: Default::default(),
+        alerts: Default::default(),
         converge: Default::default(),
         federation: Default::default(),
         trust_key_dir: None,

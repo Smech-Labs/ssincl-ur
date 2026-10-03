@@ -852,7 +852,7 @@ fn retract_drops_every_subpkg_at_nvra_and_re_rolls_tuf() {
     assert!(foo_lang_p.exists());
     assert!(bar_main_p.exists());
 
-    let outcome = retract_package_nvra(&root, &signer, "foo", "1.0", 1, "x86_64")
+    let outcome = retract_package_nvra(&root, repo_server::Freshness::default(), &signer, "foo", "1.0", 1, "x86_64")
         .expect("retract");
     assert_eq!(outcome.removed_target_keys.len(), 3);
     assert_eq!(outcome.removed_files.len(), 3);
@@ -892,7 +892,7 @@ fn retract_errors_when_targets_json_missing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let signer = make_signer(13);
-    let err = retract_package_nvra(&root, &signer, "foo", "1.0", 1, "x86_64")
+    let err = retract_package_nvra(&root, repo_server::Freshness::default(), &signer, "foo", "1.0", 1, "x86_64")
         .expect_err("no targets.json -> error");
     let msg = format!("{err}");
     assert!(msg.contains("targets.json"), "got: {msg}");
@@ -912,7 +912,7 @@ fn retract_errors_when_no_matching_targets() {
     )
     .unwrap();
     // Wrong version -> nothing matches.
-    let err = retract_package_nvra(&root, &signer, "foo", "9.9", 1, "x86_64")
+    let err = retract_package_nvra(&root, repo_server::Freshness::default(), &signer, "foo", "9.9", 1, "x86_64")
         .expect_err("no matches -> error");
     let msg = format!("{err}");
     assert!(msg.contains("no targets matching"), "got: {msg}");
@@ -936,7 +936,7 @@ fn retract_then_republish_same_nvra_succeeds() {
         &RunId::from("R1"),
     )
     .unwrap();
-    retract_package_nvra(&root, &signer, "foo", "1.0", 1, "x86_64")
+    retract_package_nvra(&root, repo_server::Freshness::default(), &signer, "foo", "1.0", 1, "x86_64")
         .expect("retract");
     let outcome = p
         .publish_layer(

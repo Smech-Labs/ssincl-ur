@@ -407,6 +407,7 @@ fn make_publish_target(
     }
     let publisher = FilesystemPublisher::from_stage_repo_configs(&cfg.stage_repos)
         .with_floor_chain_edges(&cfg.stage_repos)
+        .with_freshness(cfg.trust.freshness())
         .with_tuf_signers_from_configs(&cfg.stage_repos)?;
     Ok((publisher, canonical_stage_repo.clone()))
 }
@@ -3732,6 +3733,8 @@ mod tests {
             seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
             gc: Default::default(),
             interrupt_retry_cap: 3,
+            trust: Default::default(),
+            alerts: Default::default(),
             converge: Default::default(),
             federation: Default::default(),
             compose: Default::default(),

@@ -931,6 +931,7 @@ fn reconcile_pins(args: &[String]) -> Result<(), Error> {
     // target that needs a stage key.
     let publisher = FilesystemPublisher::from_stage_repo_configs(&cfg.stage_repos)
         .with_floor_chain_edges(&cfg.stage_repos)
+        .with_freshness(cfg.trust.freshness())
         .with_tuf_signers_from_configs(&cfg.stage_repos)?;
     let stats = reconcile_all(&cfg, &publisher);
     println!(
@@ -1194,6 +1195,7 @@ fn stage_repo_retract(args: &[String]) -> Result<(), Error> {
 
     let outcome = retract_package_nvra(
         &stage_cfg.root,
+        cfg.trust.freshness(),
         &signer,
         &name,
         &version,

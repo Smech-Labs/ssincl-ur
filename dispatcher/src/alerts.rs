@@ -1,0 +1,138 @@
+//! ntfy delivery for the trust alarms (docs/components/dispatcher.md, "Trust
+//! heartbeat"). Every alert is logged; a send that fails is logged too and
+//! never fails the caller.
+
+use std::time::Duration;
+
+use crate::config::AlertsConfig;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    Default,
+    High,
+}
+
+impl Priority {
+    fn header(self) -> &'static str {
+        match self {
+            Priority::Default => "default",
+            Priority::High => "high",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alert {
+    pub title: String,
+    pub body: String,
+    pub priority: Priority,
+}
+
+pub struct Alerter {
+    url: Option<String>,
+    token: Option<String>,
+}
+
+impl Alerter {
+    pub fn from_config(cfg: &AlertsConfig) -> Alerter {
+        let token = cfg.ntfy_token_file.as_ref().and_then(|p| match std::fs::read_to_string(p) {
+            Ok(t) => Some(t.trim().to_string()),
+            Err(e) => {
+                eprintln!("alerts: ntfy token {}: {e}; sending without one", p.display());
+                None
+            }
+        });
+        Alerter {
+            url: cfg.ntfy_url.clone(),
+            token,
+        }
+    }
+
+    /// Blocking: call from a blocking thread.
+    pub fn send(&self, alert: &Alert) {
+        eprintln!("ALERT [{}] {}: {}", alert.priority.header(), alert.title, alert.body);
+        let Some(url) = &self.url else {
+            return;
+        };
+        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
+        let mut req = agent
+            .post(url)
+            .set("Title", &header_safe(&alert.title))
+            .set("Priority", alert.priority.header())
+            .set("Tags", "warning");
+        if let Some(token) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {token}"));
+        }
+        if let Err(e) = req.send_string(&alert.body) {
+            eprintln!("alerts: ntfy send to {url} failed: {e}");
+        }
+    }
+}
+
+/// HTTP header values are visible ASCII; a repo name never needs more.
+fn header_safe(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '?' })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Received = (Vec<(String, String)>, String);
+
+    fn stub() -> (String, std::sync::mpsc::Receiver<Received>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok(mut req) = server.recv() {
+                let headers = req
+                    .headers()
+                    .iter()
+                    .map(|h| (h.field.to_string().to_ascii_lowercase(), h.value.to_string()))
+                    .collect();
+                let mut body = String::new();
+                req.as_reader().read_to_string(&mut body).unwrap();
+                let _ = req.respond(tiny_http::Response::empty(200));
+                tx.send((headers, body)).unwrap();
+            }
+        });
+        (format!("http://{addr}/ur"), rx)
+    }
+
+    #[test]
+    fn an_alert_reaches_ntfy_with_title_priority_and_token() {
+        let (url, rx) = stub();
+        let token = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(token.path(), "tk_secret\n").unwrap();
+        let a = Alerter::from_config(&AlertsConfig {
+            ntfy_url: Some(url),
+            ntfy_token_file: Some(token.path().to_path_buf()),
+        });
+        a.send(&Alert {
+            title: "ur: Sandcastle-Base heartbeat failed\n".into(),
+            body: "refresh failed: io".into(),
+            priority: Priority::High,
+        });
+        let (headers, body) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let get = |k: &str| headers.iter().find(|(h, _)| h == k).map(|(_, v)| v.clone());
+        assert_eq!(get("title").as_deref(), Some("ur: Sandcastle-Base heartbeat failed?"));
+        assert_eq!(get("priority").as_deref(), Some("high"));
+        assert_eq!(get("authorization").as_deref(), Some("Bearer tk_secret"));
+        assert_eq!(body, "refresh failed: io");
+    }
+
+    #[test]
+    fn no_url_or_a_dead_server_only_logs() {
+        let a = Alerter::from_config(&AlertsConfig::default());
+        a.send(&Alert { title: "t".into(), body: "b".into(), priority: Priority::Default });
+        let dead = Alerter::from_config(&AlertsConfig {
+            ntfy_url: Some("http://127.0.0.1:1/ur".into()),
+            ntfy_token_file: Some("/nonexistent/token".into()),
+        });
+        assert!(dead.token.is_none());
+        dead.send(&Alert { title: "t".into(), body: "b".into(), priority: Priority::High });
+    }
+}
