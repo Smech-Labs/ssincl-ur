@@ -82,7 +82,7 @@ The ceremony uses three more, none of them this one:
 
 See `docs/design/trust.md`, "Rotation". The root key stays the same, so each new
 root is complete as soon as it is signed: there is no co-signing step. Needs a
-`root-ceremony` with `clerk-new`'s `.pub` files (0.0.61 or later).
+`root-ceremony` with `clerk-new`'s `.pub` files (0.0.62 or later; 0.0.61 predates them).
 
 On the build host, per repo (`Sandcastle-Base` shown):
 
