@@ -152,7 +152,7 @@ pub fn fetch_verified(
 
 /// Compression container detected from magic bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Container {
+pub(crate) enum Container {
     Gzip,
     Xz,
     Bzip2,
@@ -161,7 +161,7 @@ enum Container {
     PlainTar,
 }
 
-fn detect_container(path: &Path) -> Result<Container, Error> {
+pub(crate) fn detect_container(path: &Path) -> Result<Container, Error> {
     let mut head = [0u8; 6];
     let n = File::open(path)?.read(&mut head)?;
     let head = &head[..n];
