@@ -17,8 +17,8 @@ use std::io::Write;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    Maint,
     Services,
+    Maint,
     Signing,
     Verify,
     Compare,
@@ -67,10 +67,7 @@ impl<'a> App<'a> {
     pub fn new(api: &'a dyn MaintApi, socket: String, layout: deploy_env::Layout) -> App<'a> {
         App {
             api,
-            // Maintenance lands first: it is the tab an operator opens this
-            // tool for when something is wrong, and the other two are things
-            // they come to deliberately.
-            tab: Tab::Maint,
+            tab: Tab::Services,
             verify: verify::Verify::new(layout.clone()),
             compare: compare::Compare::new(layout.clone()),
             bless: bless::Bless::new(layout.clone()),
@@ -149,24 +146,24 @@ impl<'a> App<'a> {
             match k {
                 Key::Char('\t') => {
                     self.tab = match self.tab {
-                        Tab::Maint => Tab::Services,
-                        Tab::Services => Tab::Signing,
+                        Tab::Services => Tab::Maint,
+                        Tab::Maint => Tab::Signing,
                         Tab::Signing => Tab::Verify,
                         Tab::Verify => Tab::Compare,
                         Tab::Compare => Tab::Bless,
                         Tab::Bless => Tab::Tokens,
-                        Tab::Tokens => Tab::Maint,
+                        Tab::Tokens => Tab::Services,
                     };
                     self.enter_tab();
                     continue;
                 }
                 Key::Char('1') => {
-                    self.tab = Tab::Maint;
+                    self.tab = Tab::Services;
                     self.enter_tab();
                     continue;
                 }
                 Key::Char('2') => {
-                    self.tab = Tab::Services;
+                    self.tab = Tab::Maint;
                     self.enter_tab();
                     continue;
                 }
@@ -503,8 +500,8 @@ impl<'a> App<'a> {
     /// matches "where you are" everywhere else in the console.
     fn header(&self, w: usize) -> String {
         let tabs: Vec<(&str, bool)> = [
-            (Tab::Maint, "1 maintenance"),
-            (Tab::Services, "2 services"),
+            (Tab::Services, "1 services"),
+            (Tab::Maint, "2 maintenance"),
             (Tab::Signing, "3 signing"),
             (Tab::Verify, "4 verify"),
             (Tab::Compare, "5 compare"),
@@ -910,17 +907,15 @@ mod tests {
         assert_eq!(maint.find("Buildroot-4.5"), signing.find("Buildroot-4.5"));
     }
 
-    /// Maintenance is what an operator opens this tool for when something
-    /// is wrong; signing and verify are things they come to deliberately.
     #[test]
-    fn the_console_opens_on_the_maintenance_tab() {
+    fn the_console_opens_on_the_services_tab() {
         let d = tempfile::tempdir().unwrap();
         let api = Fake::new(d.path(), "Buildroot-5.1", false);
         let a = App::new(&api, "/s".to_string(), deploy_env::Layout::default());
-        assert_eq!(a.tab, Tab::Maint);
+        assert_eq!(a.tab, Tab::Services);
         let plain = strip_ansi(&a.frame(100, 40));
-        assert!(plain.contains("1 maintenance"), "{plain}");
-        assert!(plain.contains("2 services"), "{plain}");
+        assert!(plain.contains("1 services"), "{plain}");
+        assert!(plain.contains("2 maintenance"), "{plain}");
         assert!(plain.contains("3 signing"), "{plain}");
         assert!(plain.contains("4 verify"), "{plain}");
         assert!(plain.contains("5 compare"), "{plain}");
