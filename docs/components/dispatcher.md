@@ -820,6 +820,17 @@ The daemon therefore parses only *identity* out of a descriptor. Repos,
 trust keys, closure resolution and backend config are the subprocess's
 business.
 
+One exception: whether the descriptor *names* a repo (`repos = ["Dev"]`).
+If it does, the daemon passes `--repos-dir` pointing at the topology
+rendered as `repos.d` drop-ins: each native repo as a `path` repo, each
+federated one as `url` plus its pinned trust root, each consuming its
+`buildroot_repo` when that repo is in the topology. `load_config` renders
+them without writing anything; the compose writes them under
+`state/compose-repos.d/<sha256 of the set>/`, so concurrent composes
+share one directory and a topology change never rewrites files a running
+`pkg` reads. A descriptor of tables, or of no repos, composes against
+`/etc/pkg/repos.d` as before. See [`design/images.md`](../design/images.md).
+
 The cost is version skew between the daemon and the `pkg` on `PATH`.
 That is why `image.json` records the composing binary's version string:
 a skewed artifact stays identifiable after the fact. `Config.pkg_binary`

@@ -135,8 +135,11 @@ the record of what was actually shipped, which is the thing
 [`image-store.md`](image-store.md) exists to keep.
 
 `compositions/` is durable and is also the one tree here the daemon does not
-own. It holds hand-written `composition.toml` descriptors, archived in git
-outside this layout; the daemon scans it and never writes it. That is the
+own. It holds hand-written `composition.toml` descriptors, one directory
+each, archived in git outside this layout; the daemon scans it and never
+writes it. `man pkg-compose` documents the format (COMPOSITION DESCRIPTORS).
+A descriptor names its repos from the topology with `repos = ["Dev"]` and
+needs no URL or key in the file. That is the
 same relationship `recipes/` has to a registry checkout, and the reason
 neither is `0755`: only the outputs are published, not the inputs.
 
