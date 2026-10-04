@@ -1099,6 +1099,12 @@ fn is_reserved_env_key(key: &str) -> bool {
         // N-V-R. A recipe that could set these could make its own build
         // claim an identity it is not published under.
         || matches!(key, "DISTRO_PKG_NAME" | "DISTRO_PKG_VERSION" | "DISTRO_PKG_RELEASE")
+        // The ISA floor for Go, exported by [env.always]. Reserved for
+        // the same reason [env.baseline].cflags is appended last: a
+        // recipe may add to the floor but not relax it. A package that
+        // needs a higher level sets GOAMD64 inside its own build
+        // invocation, where it is not the distro making the claim.
+        || key == "GOAMD64"
 }
 
 fn validate_env_key(key: &str) -> Result<(), Error> {
@@ -1828,6 +1834,8 @@ value = "-O2"
             // Package identity: a recipe that could set these could make
             // its own build claim an identity it is not published under.
             "DISTRO_PKG_NAME", "DISTRO_PKG_VERSION", "DISTRO_PKG_RELEASE",
+            // The ISA floor for Go: not relaxable, same as the C floor.
+            "GOAMD64",
         ] {
             let (_td, root) = minimal_recipe_dir();
             write(

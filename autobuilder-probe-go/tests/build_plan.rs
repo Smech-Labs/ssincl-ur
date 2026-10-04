@@ -68,6 +68,28 @@ fn install_phase_invokes_go_install_with_trimpath_and_vendor() {
 }
 
 #[test]
+fn install_phase_builds_pie() {
+    // Go defaults to ET_EXEC, which would make a stock-probe package the
+    // only non-PIE binary in the distribution. CGO_ENABLED = 0 keeps
+    // this on internal linking, so it costs a PT_INTERP and no
+    // DT_NEEDED.
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cmd = match &p.phases[0] {
+        Phase::Install(c) => c,
+        _ => unreachable!(),
+    };
+    assert!(cmd.args.iter().any(|a| a == "-buildmode=pie"));
+}
+
+#[test]
+fn plan_env_pins_the_isa_baseline() {
+    // Go ignores CFLAGS, so -march=x86-64-v2 never reaches it; GOAMD64
+    // is the only way the floor's ISA posture lands in a Go binary.
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    assert!(p.env.iter().any(|(k, v)| k == "GOAMD64" && v == "v2"));
+}
+
+#[test]
 fn plan_is_deterministic() {
     let a = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let b = probe().build_plan(&PathBuf::from("/src/foo"), &env());

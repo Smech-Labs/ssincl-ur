@@ -1661,6 +1661,28 @@ command = "/usr/bin/make"
     }
 
     #[test]
+    fn goamd64_reaches_every_probe_not_just_the_go_one() {
+        // Go reads no CFLAGS, so the ISA floor can only reach it through
+        // the environment. [probe.go.env] would be the obvious home and
+        // is the wrong one: podman drives `go build` from a Makefile
+        // under the make probe and would stay at v1.
+        assert_eq!(
+            lookup(&make_env(&base_env()), "GOAMD64").as_deref(),
+            Some("v2")
+        );
+        for probe in ["go", "cargo", "cmake", "meson"] {
+            let out = ProbePolicy::builtin()
+                .build_plan_for(probe, &std::path::PathBuf::from("/src"), &base_env())
+                .env;
+            assert_eq!(
+                lookup(&out, "GOAMD64").as_deref(),
+                Some("v2"),
+                "probe {probe} lost GOAMD64"
+            );
+        }
+    }
+
+    #[test]
     fn composed_flags_are_mirrored_under_ur_names() {
         // The mirror is what lets a recipe hand the floor to a build
         // system that ignores CFLAGS, without restating the floor.

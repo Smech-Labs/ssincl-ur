@@ -135,6 +135,11 @@ SOURCE_DATE_EPOCH = "$source_date_epoch"
 DISTRO_PKG_NAME    = "$pkg_name"
 DISTRO_PKG_VERSION = "$pkg_version"
 DISTRO_PKG_RELEASE = "$pkg_release"
+# The ISA floor for Go, which reads neither CFLAGS nor [env.baseline].
+# Set here and not in [probe.go.env] because not every Go package
+# builds through the go probe. Unkeyed by arch: Go consults GOAMD64
+# only when GOARCH is amd64. Reserved in recipe [env].
+GOAMD64 = "v2"
 
 # Reproducibility CFLAGS/CXXFLAGS/LDFLAGS for probes with inject_repro =
 # true. cflags_prepend is always prepended; cflags_default is the tail
@@ -407,7 +412,8 @@ inject_repro = false
 
 [probe.go.install]
 command = "/usr/bin/go"
-args    = ["install", "-mod=vendor", "-trimpath", "-buildvcs=false", "./..."]
+args    = ["install", "-mod=vendor", "-trimpath", "-buildvcs=false",
+           "-buildmode=pie", "./..."]
 
 [probe.go.env]
 GOBIN       = "$staging/usr/bin"
@@ -563,7 +569,11 @@ A probe's final `BuildPlan::env` is composed in this fixed order
 (later entries shadow earlier ones for the same key, except the
 CFLAGS-family special case):
 
-1. `[env.always]` -- `SOURCE_DATE_EPOCH`. Always.
+1. `[env.always]` -- `SOURCE_DATE_EPOCH`, `DISTRO_PKG_*`, `GOAMD64`.
+   Always, every probe. Every key here is reserved in recipe `[env]`:
+   a duplicate would fail plan validation, and `GOAMD64` is the ISA
+   floor for Go, which a recipe may raise in its own build invocation
+   but not relax.
 2. **CFLAGS/CXXFLAGS/LDFLAGS composition**, when the probe sets
    `inject_repro`, `inject_floor` and/or `inject_link`. A variable
    composing to empty is skipped entirely rather than exported blank.

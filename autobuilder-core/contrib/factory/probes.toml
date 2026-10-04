@@ -65,6 +65,14 @@ DISTRO_PKG_NAME = "$pkg_name"
 DISTRO_PKG_VERSION = "$pkg_version"
 DISTRO_PKG_RELEASE = "$pkg_release"
 
+# Go reads neither CFLAGS nor the [env.baseline] floor, so without this
+# every Go binary is x86-64-v1 regardless of what the floor says. Set
+# here rather than in [probe.go.env] because the Go cohort does not all
+# build through the go probe -- podman drives `go build` from a
+# hand-written Makefile under the make probe, and would not see it.
+# Unkeyed by arch: Go only consults GOAMD64 when GOARCH is amd64.
+GOAMD64 = "v2"
+
 # Reproducibility compiler-flag injection. Applied only to probes with
 # inject_repro = true. cflags_prepend is always prepended; cflags_default
 # is the tail used only when the recipe sets no CFLAGS (a recipe CFLAGS
@@ -413,7 +421,12 @@ value = "0"
 
 [probe.go.install]
 command = "/usr/bin/go"
-args = ["install", "-mod=vendor", "-trimpath", "-buildvcs=false", "./..."]
+# -buildmode=pie: Go defaults to ET_EXEC, so a stock-probe package would
+# ship the one non-PIE binary in the distribution. Internal linking
+# covers it with CGO_ENABLED = 0 above; the cost is a PT_INTERP on the
+# glibc loader (no DT_NEEDED) and ~7% size, because Go's linker emits
+# R_X86_64_RELATIVE rather than RELR.
+args = ["install", "-mod=vendor", "-trimpath", "-buildvcs=false", "-buildmode=pie", "./..."]
 
 # ---- npm -------------------------------------------------------------
 [probe.npm]
