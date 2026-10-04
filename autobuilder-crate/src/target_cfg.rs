@@ -12,8 +12,9 @@
 
 use std::collections::BTreeSet;
 
-/// `rustc 1.98.1 --print cfg --target x86_64-unknown-linux-gnu -C opt-level=2`;
+/// `rustc 1.99.0 --print cfg --target x86_64-unknown-linux-gnu -C opt-level=2`;
 /// the opt-level is [`crate::plan::OPT_LEVEL`], so `debug_assertions` is off.
+/// 1.98.1 printed these same 23 facts, so that epoch moved no cfg fact.
 const X86_64_LINUX_GNU: &[&str] = &[
     "panic=\"unwind\"",
     "target_abi=\"\"",
