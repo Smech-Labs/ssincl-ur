@@ -344,6 +344,11 @@ pub fn run_with_progress(
         &identity.version,
         &identity.release.to_string(),
     );
+    // Which staged rustlib artifact each declared build-dep package owns: the
+    // build plan binds its `--extern`s to these, and the rustlib autodep below
+    // records the requires from the same decision.
+    let rust_declared_deps =
+        declared_rustlib_deps(&tree.recipe.build_deps, &config.closure_manifests);
     let mut plans = collect_build_plans(
         &selected,
         tree,
@@ -352,6 +357,7 @@ pub fn run_with_progress(
         source_date_epoch,
         &identity,
         rust_toolchain_version(&config.closure_manifests),
+        &rust_declared_deps,
     );
     append_post_install_phases(&mut plans, &tree.overrides.build.post_install);
 
@@ -685,6 +691,7 @@ pub fn run_with_progress(
         &identity.arch,
         &tree.recipe.rust.features,
         tree.recipe.rust.default_features,
+        &rust_declared_deps,
     );
 
     // pkgconfig autodep: stamp pkgconfig: provides/requires onto whichever
@@ -3265,6 +3272,72 @@ fn rust_toolchain_version(closure_manifests: &[Manifest]) -> String {
         .unwrap_or_default()
 }
 
+/// The rustlib artifact each `[build_deps]`-declared package provides, keyed
+/// by crate ident: the recipe's own answer to which semver line of a crate a
+/// `--extern` must bind.
+///
+/// Two lines of one crate coexist in a sysroot whenever a staged consumer was
+/// compiled against the older one (rust-mozim declares nix 0.30, while
+/// rtnetlink's `rustlib:nix` require drags in nix 0.29), and the artifact
+/// filename carries only the ident and the ABI token -- so the scan alone
+/// cannot tell the lines apart and bound whichever filename sorted first. The
+/// declared package's `rustlib:` provide names its token exactly.
+///
+/// Two rules keep the map to things it can actually decide. A subpackage
+/// providing more than one `rustlib:` ident is not a crate package but a
+/// toolchain shipping its own private std-build copies (the `rust` package's
+/// libc, object, memchr stubs), so it names nothing; and an ident two declared
+/// packages both provide is left out, there being nothing to decide between
+/// them. Either way binding falls back to the artifact ranking, which already
+/// prefers a linkable artifact over a stub.
+fn declared_rustlib_deps(
+    build_deps: &crate::recipe::BuildDeps,
+    closure_manifests: &[Manifest],
+) -> BTreeMap<String, autobuilder_crate::DeclaredDep> {
+    let declared: BTreeSet<&str> = build_deps
+        .needed
+        .iter()
+        .chain(build_deps.host_only.iter())
+        .map(|n| n.split('/').next().unwrap_or(n))
+        .collect();
+    let mut found: BTreeMap<String, Vec<autobuilder_crate::DeclaredDep>> = BTreeMap::new();
+    for m in closure_manifests {
+        if !declared.contains(m.package.name.as_str()) {
+            continue;
+        }
+        let mut provides = m
+            .deps
+            .provides
+            .iter()
+            .filter(|(cap, _)| cap.namespace == pkg_format::Namespace::rustlib());
+        let (Some((cap, attrs)), None) = (provides.next(), provides.next()) else {
+            continue;
+        };
+        let Some(token) = attrs.abi.clone() else {
+            continue;
+        };
+        found
+            .entry(cap.name.clone())
+            .or_default()
+            .push(autobuilder_crate::DeclaredDep {
+                token,
+                package: m.package.name.clone(),
+                version: m.package.version.clone(),
+            });
+    }
+    found
+        .into_iter()
+        .filter_map(|(ident, mut cands)| {
+            cands.sort_by(|a, b| a.token.cmp(&b.token));
+            cands.dedup_by(|a, b| a.token == b.token);
+            match cands.len() {
+                1 => Some((ident, cands.remove(0))),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// Append recipe `[build] post_install` snippets to the winning probe's
 /// plan as extra `Phase::Install` steps. Each runs `sh -c <snippet>` at the
 /// source root with `DESTDIR` set, letting a recipe orchestrate a second
@@ -3295,6 +3368,7 @@ fn append_post_install_phases(plans: &mut [ProbePlan], snippets: &[String]) {
 /// in -- a non-zero, host-invariant, NVR-recoverable value; see
 /// `docs/design/build.md`. `arch` still uses the `"x86_64"` placeholder
 /// (arch selection -- RunConfig field or host detection -- is punted).
+#[allow(clippy::too_many_arguments)]
 fn collect_build_plans(
     applying: &[&dyn Probe],
     tree: &UpstreamTree,
@@ -3303,6 +3377,7 @@ fn collect_build_plans(
     source_date_epoch: u64,
     pkg: &PackageIdentity,
     rustc_version: String,
+    rust_declared_deps: &BTreeMap<String, autobuilder_crate::DeclaredDep>,
 ) -> Vec<ProbePlan> {
     // pkg-sandbox surfaces `work_root` (host) at `/build` inside
     // the sandbox via pivot_root. Every probe-visible path is
@@ -3354,6 +3429,7 @@ fn collect_build_plans(
                 rust_crate_type: tree.recipe.rust.crate_type,
                 rust_cdylib: tree.recipe.rust.cdylib.clone(),
                 rust_dep_externs: tree.recipe.rust.dep_externs.clone(),
+                rust_declared_deps: rust_declared_deps.clone(),
             };
             // Probes default to `work_dir: None`; the pipeline
             // owns the mapping (work_root host -> /build in-ns),
@@ -4956,6 +5032,59 @@ mod skeleton_prune_tests {
         rust.package.version = "1.96.1".into();
         rust.package.release = 3;
         assert_eq!(rust_toolchain_version(&[rust]), "1.96.1-3");
+    }
+
+    #[test]
+    fn declared_rustlib_deps_picks_the_declared_line_and_decides_nothing_else() {
+        let rustlib = |name: &str, version: &str, provides: &[(&str, &str)]| {
+            let mut m = closure_manifest(name, &[]);
+            m.package.subpkg = "rustlib".into();
+            m.package.version = version.into();
+            for (ident, token) in provides {
+                m.deps.provides.insert(
+                    Capability::rustlib(*ident),
+                    ProvideAttrs { abi: Some((*token).into()) },
+                );
+            }
+            m
+        };
+        let deps = crate::recipe::BuildDeps {
+            needed: Vec::new(),
+            host_only: vec![
+                "rust-nix-0_30".into(),
+                "rust".into(),
+                "rust-rtnetlink".into(),
+                "rust-bitflags".into(),
+                "rust-bitflags-1_3".into(),
+            ],
+        };
+        let closure = vec![
+            rustlib("rust-nix-0_30", "0.30.1", &[("nix", "b7e0f5c1a2d34e60")]),
+            // The 0.29 line is staged, but nothing declares it -- it rides in
+            // on rtnetlink's rustlib require.
+            rustlib("rust-nix", "0.29.0", &[("nix", "209876a8bc3ae8fe")]),
+            // The toolchain stages its own std-build copies of several crates;
+            // being several, they name nothing.
+            rustlib(
+                "rust",
+                "1.99.0",
+                &[("libc", "f477184450659c12"), ("object", "110445ef6c41ac6e")],
+            ),
+            // Two declared packages, one ident: contested, so undecided.
+            rustlib("rust-bitflags", "2.11.1", &[("bitflags", "aaaa1111aaaa1111")]),
+            rustlib("rust-bitflags-1_3", "1.3.2", &[("bitflags", "bbbb2222bbbb2222")]),
+        ];
+        let got = declared_rustlib_deps(&deps, &closure);
+        assert_eq!(
+            got.keys().collect::<Vec<_>>(),
+            vec!["nix"],
+            "only an ident one declared crate package owns: {got:?}"
+        );
+        assert_eq!(got["nix"].token, "b7e0f5c1a2d34e60");
+        assert_eq!(got["nix"].package, "rust-nix-0_30");
+        assert_eq!(got["nix"].version, "0.30.1");
+        // An undeclared package never constrains, however it was staged.
+        assert!(declared_rustlib_deps(&crate::recipe::BuildDeps::default(), &closure).is_empty());
     }
 
     #[test]

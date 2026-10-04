@@ -31,5 +31,6 @@ pub fn build_env() -> BuildEnv {
         rust_crate_type: None,
         rust_cdylib: None,
         rust_dep_externs: std::collections::BTreeMap::new(),
+        rust_declared_deps: std::collections::BTreeMap::new(),
     }
 }

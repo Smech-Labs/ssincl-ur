@@ -22,6 +22,7 @@ use crate::features::{ResolvedFeatures, resolve_features};
 
 use crate::error::Error;
 use crate::plan::{CrateType, PlanOptions};
+use crate::sysroot::{StagedDeps, Unbound};
 use crate::token::compute_token;
 
 /// A dependency crate already built and staged in the sysroot. `ident` is the
@@ -285,7 +286,7 @@ fn dep_extern(d: &LinkedDep, lib_dir: &str) -> String {
 fn link_deps(
     of: &str,
     deps: &[CargoDep],
-    available: &BTreeMap<String, DepArtifact>,
+    available: &StagedDeps,
     enabled: &BTreeSet<String>,
     extern_names: &BTreeMap<String, String>,
 ) -> Result<Vec<LinkedDep>, Error> {
@@ -295,16 +296,31 @@ fn link_deps(
             continue;
         }
         let pkg_ident = crate_ident(&dep.crate_name);
-        match available.get(&pkg_ident) {
-            Some(art) => {
+        match available.bind(&pkg_ident) {
+            Ok(art) => {
                 let local_ident =
                     extern_names.get(&pkg_ident).cloned().unwrap_or_else(|| crate_ident(&dep.key));
                 linked.push(LinkedDep { local_ident, artifact: art.clone() })
             }
-            None => {
+            Err(Unbound::Missing) => {
                 return Err(Error::NotStaged {
                     of: of.to_string(),
                     dep: dep.crate_name.clone(),
+                });
+            }
+            Err(Unbound::Mismatch { declared, staged }) => {
+                return Err(Error::DeclaredNotStaged {
+                    of: of.to_string(),
+                    dep: dep.crate_name.clone(),
+                    staged: staged
+                        .iter()
+                        .map(|a| a.token.clone())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    declared: format!(
+                        "{} {} (rustlib:{pkg_ident} token {})",
+                        declared.package, declared.version, declared.token
+                    ),
                 });
             }
         }
@@ -363,19 +379,21 @@ fn rustlib_requires(linked: &[LinkedDep]) -> Vec<(Capability, String)> {
 
 /// Plan a single crate package build.
 ///
-/// `available` is every dependency crate staged in the sysroot (keyed by crate
-/// name -> token). `requested` is the recipe's explicit feature selection and
-/// `default_features` seeds the crate's `default` feature; together they expand
+/// `available` is every dependency crate staged in the sysroot. `requested` is
+/// the recipe's explicit feature selection and `default_features` seeds the
+/// crate's `default` feature; together they expand
 /// (via `resolve_features`) over the manifest's `[features]` into the enabled
 /// feature set. `source_checksum` is the pinned `.crate` sha256, folded into
 /// the token.
 ///
 /// A `Cargo.toml` dependency is linked when it is non-optional, or when a
 /// resolved feature enabled it. A dependency that must link but is absent from
-/// `available` is a hard error -- its `rustlib` package was not staged.
+/// `available` is a hard error -- its `rustlib` package was not staged. So is
+/// one whose ident is staged only at an artifact the recipe did not declare
+/// (two coexisting semver lines; see [`StagedDeps`]).
 pub fn plan_single_crate(
     manifest: &CargoManifest,
-    available: &BTreeMap<String, DepArtifact>,
+    available: &StagedDeps,
     rustc_version: &str,
     source_checksum: Option<&str>,
     requested: &[String],
@@ -400,7 +418,7 @@ pub fn plan_single_crate(
 #[allow(clippy::too_many_arguments)]
 pub fn plan_single_crate_with_externs(
     manifest: &CargoManifest,
-    available: &BTreeMap<String, DepArtifact>,
+    available: &StagedDeps,
     rustc_version: &str,
     source_checksum: Option<&str>,
     requested: &[String],
@@ -580,7 +598,7 @@ pub struct PlannedBin {
 /// invocation (no `--emit`/`-C metadata`) and no provide.
 pub fn plan_bin_crate(
     manifest: &CargoManifest,
-    available: &BTreeMap<String, DepArtifact>,
+    available: &StagedDeps,
     requested: &[String],
     default_features: bool,
     opts: &PlanOptions,
@@ -592,7 +610,7 @@ pub fn plan_bin_crate(
 /// overrides (`[rust] dep_externs`; see [`link_deps`]).
 pub fn plan_bin_crate_with_externs(
     manifest: &CargoManifest,
-    available: &BTreeMap<String, DepArtifact>,
+    available: &StagedDeps,
     requested: &[String],
     default_features: bool,
     opts: &PlanOptions,
@@ -933,8 +951,9 @@ mod tests {
         assert_eq!(format!("{:?}", bin.bins), r#"[PlannedBin { name: "my-crate", path: None }]"#);
     }
 
-    /// Build an availability map of library crates (`.rlib`), keyed by ident.
-    fn avail(pairs: &[(&str, &str)]) -> BTreeMap<String, DepArtifact> {
+    /// Build a staged-dep view of library crates (`.rlib`), one artifact per
+    /// ident.
+    fn avail(pairs: &[(&str, &str)]) -> StagedDeps {
         pairs
             .iter()
             .map(|(ident, t)| {
@@ -947,7 +966,8 @@ mod tests {
                     },
                 )
             })
-            .collect()
+            .collect::<BTreeMap<String, DepArtifact>>()
+            .into()
     }
 
     #[test]
@@ -1278,7 +1298,8 @@ new_debug_unreachable = "1"
             "paste".to_string(),
             DepArtifact { ident: "paste".into(), token: "cafe1234".into(), proc_macro: true },
         );
-        let plan = plan_single_crate(&m, &available, "1.90.0", None, &[], true, &opts()).unwrap();
+        let staged: StagedDeps = available.into();
+        let plan = plan_single_crate(&m, &staged, "1.90.0", None, &[], true, &opts()).unwrap();
         assert!(
             plan.args.iter().any(|a| a
                 == "paste=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libpaste-cafe1234.so"),

@@ -58,24 +58,123 @@ pub fn parse_rlib_filename(fname: &str) -> Option<DepArtifact> {
     })
 }
 
+/// The rustlib artifact a recipe's **declared** build-dep package provides for
+/// one crate ident: the ABI token its `rustlib:<ident>` provide carries, plus
+/// the package coordinates a mismatch should name. Two semver lines of one
+/// crate coexist in a build sysroot whenever a consumer compiled against the
+/// older line (nix 0.29 arrives through rtnetlink's rustlib requires while the
+/// recipe declared nix 0.30), and an ident-keyed filename scan cannot tell them
+/// apart -- so the recipe's own declaration decides which one binds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeclaredDep {
+    pub token: String,
+    pub package: String,
+    pub version: String,
+}
+
+/// The dependency crates staged in a sysroot's rustlib dir: every link
+/// artifact, ranked per crate ident, plus the declared-package tokens that
+/// pick between same-ident lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StagedDeps {
+    by_ident: BTreeMap<String, Vec<DepArtifact>>,
+    declared: BTreeMap<String, DeclaredDep>,
+}
+
+/// Why no staged artifact could be bound for an ident.
+pub(crate) enum Unbound<'a> {
+    /// The ident has no staged artifact at all.
+    Missing,
+    /// The ident is staged, but no candidate carries the declared token.
+    Mismatch {
+        declared: &'a DeclaredDep,
+        staged: &'a [DepArtifact],
+    },
+}
+
+impl StagedDeps {
+    /// Attach the recipe-declared artifact per ident (`[build_deps]` resolved
+    /// to the packages' `rustlib:` provides).
+    pub fn with_declared(mut self, declared: BTreeMap<String, DeclaredDep>) -> Self {
+        self.declared = declared;
+        self
+    }
+
+    /// How many distinct crate idents are staged.
+    pub fn len(&self) -> usize {
+        self.by_ident.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_ident.is_empty()
+    }
+
+    /// Every staged artifact for `ident`, best-ranked first.
+    pub fn candidates(&self, ident: &str) -> &[DepArtifact] {
+        self.by_ident.get(ident).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The artifact to link for `ident`, or `None` when nothing binds.
+    pub fn get(&self, ident: &str) -> Option<&DepArtifact> {
+        self.bind(ident).ok()
+    }
+
+    pub(crate) fn bind(&self, ident: &str) -> Result<&DepArtifact, Unbound<'_>> {
+        let staged = self.by_ident.get(ident).map(Vec::as_slice).unwrap_or(&[]);
+        let Some(first) = staged.first() else {
+            return Err(Unbound::Missing);
+        };
+        let Some(declared) = self.declared.get(ident) else {
+            return Ok(first);
+        };
+        staged
+            .iter()
+            .find(|a| a.token == declared.token)
+            .ok_or(Unbound::Mismatch { declared, staged })
+    }
+}
+
+impl From<BTreeMap<String, DepArtifact>> for StagedDeps {
+    fn from(map: BTreeMap<String, DepArtifact>) -> Self {
+        StagedDeps {
+            by_ident: map.into_iter().map(|(k, v)| (k, vec![v])).collect(),
+            declared: BTreeMap::new(),
+        }
+    }
+}
+
+impl std::ops::Index<&str> for StagedDeps {
+    type Output = DepArtifact;
+
+    fn index(&self, ident: &str) -> &DepArtifact {
+        self.get(ident).expect("ident staged")
+    }
+}
+
 /// Scan a rustlib lib directory for staged dependency crates, keyed by ident.
 /// Missing/unreadable directory -> empty (a leaf crate with no deps, or a
 /// stage without a rustlib tree). Only the LINK artifacts are considered --
 /// `.rlib` (library) and `.so` (proc-macro); the `.rmeta` is skipped, since it
 /// rides alongside and would otherwise mis-set the proc-macro flag (a
 /// proc-macro ships `.so` + `.rmeta`).
-pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> BTreeMap<String, DepArtifact> {
-    let mut out: BTreeMap<String, (DepArtifact, bool)> = BTreeMap::new();
+///
+/// Every artifact an ident has is kept, ranked: a linkable one outranks a
+/// metadata stub, and filename order breaks the remaining ties. The top of the
+/// ranking is what binds unless a declared dep names another token -- so a
+/// single-artifact ident, which is almost every ident, is decided exactly as
+/// it was before same-ident lines were addressable.
+pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> StagedDeps {
     let Ok(entries) = std::fs::read_dir(rustlib_lib_dir) else {
-        return BTreeMap::new();
+        return StagedDeps::default();
     };
-    // Sorted, so which artifact wins never depends on readdir order.
+    // Sorted, so the ranking never depends on readdir order.
     let mut names: Vec<String> = entries
         .flatten()
         .filter_map(|e| e.file_name().to_str().map(str::to_string))
         .collect();
     names.sort();
 
+    let mut ranked: BTreeMap<String, Vec<(bool, DepArtifact)>> = BTreeMap::new();
     for name in names {
         if name.ends_with(".rmeta") {
             continue;
@@ -84,15 +183,22 @@ pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> BTreeMap<String, DepArtifact>
             continue;
         };
         let linkable = rlib_is_linkable(&rustlib_lib_dir.join(&name));
-        // A linkable artifact displaces a metadata stub; nothing displaces a linkable one.
-        match out.get(&art.ident) {
-            Some((_, prev_linkable)) if *prev_linkable || !linkable => {}
-            _ => {
-                out.insert(art.ident.clone(), (art, linkable));
-            }
-        }
+        ranked
+            .entry(art.ident.clone())
+            .or_default()
+            .push((linkable, art));
     }
-    out.into_iter().map(|(k, (art, _))| (k, art)).collect()
+    let by_ident = ranked
+        .into_iter()
+        .map(|(ident, mut cands)| {
+            cands.sort_by_key(|(linkable, _)| !*linkable);
+            (ident, cands.into_iter().map(|(_, art)| art).collect())
+        })
+        .collect();
+    StagedDeps {
+        by_ident,
+        declared: BTreeMap::new(),
+    }
 }
 
 /// Not one of the toolchain's `-Zembed-metadata=no` stubs (larger sibling
@@ -559,5 +665,109 @@ mod tests {
     #[test]
     fn missing_dir_is_empty_not_error() {
         assert!(scan_staged_deps(Path::new("/no/such/dir/at/all")).is_empty());
+    }
+
+    /// Two linkable artifacts of one ident, both real crates: nix 0.30.1 (the
+    /// line rust-mozim declared, the only one with the `time` feature) and nix
+    /// 0.29.0, which rtnetlink and the netlink-* crates were compiled against
+    /// and which their rustlib requires therefore drag in. Before the declared
+    /// artifact decided, the lexicographically first filename won -- 209876a8
+    /// over b7e0f5c1 -- so mozim compiled against 0.29 and failed with "the
+    /// item is gated behind the `time` feature".
+    fn two_nix_lines() -> (TempDir, String) {
+        let td = TempDir::new().unwrap();
+        let full = ar_with_members(&[("nix.o", b"objects")]);
+        for token in ["209876a8bc3ae8fe", "b7e0f5c1a2d34e60"] {
+            fs::write(td.path().join(format!("libnix-{token}.rlib")), &full).unwrap();
+        }
+        let src = "[package]\nname = \"mozim\"\nversion = \"0.3.1\"\n\n[dependencies]\nnix = \"0.30\"\n";
+        (td, src.to_string())
+    }
+
+    fn nix_0_30() -> BTreeMap<String, DeclaredDep> {
+        [(
+            "nix".to_string(),
+            DeclaredDep {
+                token: "b7e0f5c1a2d34e60".to_string(),
+                package: "rust-nix-0_30".to_string(),
+                version: "0.30.1".to_string(),
+            },
+        )]
+        .into()
+    }
+
+    fn plan_externs(staged: &StagedDeps, manifest_src: &str) -> Vec<String> {
+        let m = crate::single::parse_manifest(manifest_src).unwrap();
+        let opts = crate::plan::PlanOptions {
+            lib_dir: "/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib".into(),
+            remap_prefix: "/build=.".into(),
+        };
+        crate::single::plan_single_crate(&m, staged, "1.99.0-1", None, &[], true, &opts)
+            .map(|p| p.args)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_declared_line_binds_when_two_coexist() {
+        let (td, src) = two_nix_lines();
+        let staged = scan_staged_deps(td.path());
+        assert_eq!(staged.candidates("nix").len(), 2, "both lines are staged");
+        // Unconstrained, the ranking's top -- the first sorted filename, which
+        // is what every build bound before this.
+        assert_eq!(staged["nix"].token, "209876a8bc3ae8fe");
+        let staged = staged.with_declared(nix_0_30());
+        assert_eq!(staged["nix"].token, "b7e0f5c1a2d34e60");
+        assert!(
+            plan_externs(&staged, &src).contains(
+                &"nix=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libnix-b7e0f5c1a2d34e60.rlib"
+                    .to_string()
+            ),
+            "the extern binds the declared package's artifact"
+        );
+    }
+
+    #[test]
+    fn one_staged_line_binds_the_same_either_way() {
+        let td = TempDir::new().unwrap();
+        let full = ar_with_members(&[("nix.o", b"objects")]);
+        fs::write(td.path().join("libnix-b7e0f5c1a2d34e60.rlib"), &full).unwrap();
+        let src = "[package]\nname = \"mozim\"\nversion = \"0.3.1\"\n\n[dependencies]\nnix = \"0.30\"\n";
+        let bare = scan_staged_deps(td.path());
+        let declared = scan_staged_deps(td.path()).with_declared(nix_0_30());
+        assert_eq!(bare["nix"], declared["nix"]);
+        assert_eq!(plan_externs(&bare, src), plan_externs(&declared, src));
+    }
+
+    #[test]
+    fn a_declared_line_that_is_not_staged_names_the_package() {
+        let td = TempDir::new().unwrap();
+        let full = ar_with_members(&[("nix.o", b"objects")]);
+        fs::write(td.path().join("libnix-209876a8bc3ae8fe.rlib"), &full).unwrap();
+        let staged = scan_staged_deps(td.path()).with_declared(nix_0_30());
+        let m = crate::single::parse_manifest(
+            "[package]\nname = \"mozim\"\nversion = \"0.3.1\"\n\n[dependencies]\nnix = \"0.30\"\n",
+        )
+        .unwrap();
+        let opts = crate::plan::PlanOptions {
+            lib_dir: "/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib".into(),
+            remap_prefix: "/build=.".into(),
+        };
+        let err =
+            crate::single::plan_single_crate(&m, &staged, "1.99.0-1", None, &[], true, &opts)
+                .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "dependency \"nix\" of crate \"mozim\" is staged in the sysroot at token(s) \
+             209876a8bc3ae8fe, but the recipe declared rust-nix-0_30 0.30.1 \
+             (rustlib:nix token b7e0f5c1a2d34e60) -- that artifact is not staged"
+        );
+        // A genuinely unstaged dep keeps the plain not-staged error.
+        let bare = StagedDeps::default().with_declared(nix_0_30());
+        let err = crate::single::plan_single_crate(&m, &bare, "1.99.0-1", None, &[], true, &opts)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "dependency \"nix\" of crate \"mozim\" is not staged in the sysroot"
+        );
     }
 }

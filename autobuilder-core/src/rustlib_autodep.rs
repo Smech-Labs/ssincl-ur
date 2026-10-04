@@ -17,8 +17,9 @@
 use std::path::Path;
 
 use autobuilder_crate::{
-    PlanOptions, find_workspace_package, insandbox_rustlib_lib_dir, parse_manifest_in_workspace,
-    parse_rlib_filename, plan_single_crate, rustlib_lib_dir, scan_staged_deps, target_triple,
+    DeclaredDep, PlanOptions, find_workspace_package, insandbox_rustlib_lib_dir,
+    parse_manifest_in_workspace, parse_rlib_filename, plan_single_crate, rustlib_lib_dir,
+    scan_staged_deps, target_triple,
 };
 use pkg_format::{Capability, Manifest, ProvideAttrs};
 
@@ -26,7 +27,9 @@ use pkg_format::{Capability, Manifest, ProvideAttrs};
 ///
 /// `requested`/`default_features` are the recipe's feature selection -- they
 /// must match the actual build so the derived requires cover exactly the
-/// optional deps that were linked.
+/// optional deps that were linked. `declared` must likewise be the map the
+/// build plan bound its `--extern`s with, or a crate with two staged semver
+/// lines of a dependency would record a require on the line it did not link.
 pub fn apply_rustlib_autodep(
     manifests: &mut [Manifest],
     source_root: &Path,
@@ -34,9 +37,11 @@ pub fn apply_rustlib_autodep(
     arch: &str,
     requested: &[String],
     default_features: bool,
+    declared: &std::collections::BTreeMap<String, DeclaredDep>,
 ) {
     let triple = target_triple(arch);
-    let requires = compute_requires(source_root, sysroot, &triple, arch, requested, default_features);
+    let requires =
+        compute_requires(source_root, sysroot, &triple, arch, requested, default_features, declared);
 
     let mut stamped_provide = false;
     for m in manifests.iter_mut() {
@@ -115,6 +120,7 @@ fn rustlib_provide_from_path(path: &str) -> Option<(Capability, ProvideAttrs)> {
 
 /// The crate's `rustlib:` requires: its `Cargo.toml` deps resolved to the
 /// tokens staged in the sysroot. Best-effort (empty on any failure).
+#[allow(clippy::too_many_arguments)]
 fn compute_requires(
     source_root: &Path,
     sysroot: Option<&Path>,
@@ -122,6 +128,7 @@ fn compute_requires(
     arch: &str,
     requested: &[String],
     default_features: bool,
+    declared: &std::collections::BTreeMap<String, DeclaredDep>,
 ) -> Vec<(Capability, String)> {
     let Ok(text) = std::fs::read_to_string(source_root.join("Cargo.toml")) else {
         return Vec::new();
@@ -133,7 +140,8 @@ fn compute_requires(
     let manifest = manifest.resolve_target(arch);
     let available = sysroot
         .map(|s| scan_staged_deps(&rustlib_lib_dir(s, triple)))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .with_declared(declared.clone());
     let opts = PlanOptions {
         lib_dir: insandbox_rustlib_lib_dir(triple),
         remap_prefix: "/build=.".to_string(),
@@ -204,7 +212,7 @@ mod tests {
             ),
             manifest("data", &["/usr/share/doc/serde/README"]),
         ];
-        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true);
+        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true, &Default::default());
 
         // rustlib subpkg: provide serde@its-token + require serde_derive@dep-token.
         let rustlib = &manifests[0];
@@ -230,7 +238,7 @@ mod tests {
             "rustlib",
             &["/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libpaste-2037430dc7c7660e.so"],
         )];
-        apply_rustlib_autodep(&mut manifests, src.path(), None, "x86_64", &[], true);
+        apply_rustlib_autodep(&mut manifests, src.path(), None, "x86_64", &[], true, &Default::default());
         assert_eq!(
             manifests[0].deps.provides.get(&Capability::rustlib("paste")).and_then(|a| a.abi.as_deref()),
             Some("2037430dc7c7660e")
@@ -256,7 +264,7 @@ mod tests {
         // The bin subpkg ships the executable; a data subpkg ships a doc.
         let mut manifests =
             vec![manifest("bin", &["/usr/bin/my-tool"]), manifest("data", &["/usr/share/doc/x"])];
-        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true);
+        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true, &Default::default());
 
         // No provides (it's a bin); the require lands on the bin subpkg only.
         assert!(manifests[0].deps.provides.is_empty());
@@ -286,7 +294,7 @@ mod tests {
 
         let mut manifests =
             vec![manifest("data", &["/usr/share/doc/x"]), manifest("bin", &["/usr/bin/pkg"])];
-        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true);
+        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true, &Default::default());
 
         assert!(manifests[0].deps.requires.is_empty());
         assert_eq!(
@@ -311,7 +319,7 @@ mod tests {
         std::fs::write(rl.join("libserde_derive-bbbb2222bbbb2222.rlib"), b"").unwrap();
 
         let mut manifests = vec![manifest("bin", &["/usr/bin/helper"])];
-        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true);
+        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true, &Default::default());
         assert_eq!(
             manifests[0].deps.requires.get(&Capability::rustlib("serde_derive")).map(String::as_str),
             Some("bbbb2222bbbb2222")
@@ -322,7 +330,7 @@ mod tests {
     fn no_rustlib_files_is_a_no_op() {
         let src = TempDir::new().unwrap();
         let mut manifests = vec![manifest("bin", &["/usr/bin/tool"])];
-        apply_rustlib_autodep(&mut manifests, src.path(), None, "x86_64", &[], true);
+        apply_rustlib_autodep(&mut manifests, src.path(), None, "x86_64", &[], true, &Default::default());
         assert!(manifests[0].deps.provides.is_empty());
         assert!(manifests[0].deps.requires.is_empty());
     }
@@ -336,7 +344,7 @@ mod tests {
             "rustlib",
             &["/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-deadbeefdeadbeef.rlib"],
         )];
-        apply_rustlib_autodep(&mut manifests, src.path(), None, "x86_64", &[], true);
+        apply_rustlib_autodep(&mut manifests, src.path(), None, "x86_64", &[], true, &Default::default());
         assert_eq!(
             manifests[0].deps.provides.get(&Capability::rustlib("cfg_if")).and_then(|a| a.abi.as_deref()),
             Some("deadbeefdeadbeef")

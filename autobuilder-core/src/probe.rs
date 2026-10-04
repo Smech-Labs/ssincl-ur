@@ -138,6 +138,14 @@ pub struct BuildEnv {
     /// the common case where every dependency's lib name matches its package
     /// name.
     pub rust_dep_externs: std::collections::BTreeMap<String, String>,
+
+    /// The rustlib artifact each `[build_deps]`-declared package provides,
+    /// keyed by crate ident (see [`autobuilder_crate::DeclaredDep`]). It
+    /// decides which `--extern` a crate ident binds when two semver lines of
+    /// that crate are staged in one sysroot -- the declared package's line,
+    /// never whichever rlib filename sorts first. Empty for non-Rust recipes
+    /// and whenever no declared package provides a `rustlib:` capability.
+    pub rust_declared_deps: std::collections::BTreeMap<String, autobuilder_crate::DeclaredDep>,
 }
 
 /// Decide the libdir name for the assembled sysroot, by reading the

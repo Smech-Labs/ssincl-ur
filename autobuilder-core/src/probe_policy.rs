@@ -1337,6 +1337,7 @@ args = ["check"]
             rust_crate_type: None,
             rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
+            rust_declared_deps: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1532,6 +1533,7 @@ command = "/usr/bin/make"
             rust_crate_type: None,
             rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
+            rust_declared_deps: std::collections::BTreeMap::new(),
         };
         let plan = policy.build_plan_for("floory", &PathBuf::from("/src"), &env);
         let cflags = plan.env.iter().find(|(k, _)| k == "CFLAGS");
@@ -1909,6 +1911,7 @@ command = "/usr/bin/make"
             rust_crate_type: None,
             rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
+            rust_declared_deps: std::collections::BTreeMap::new(),
         };
         let cflags = |env: &BuildEnv| {
             ProbePolicy::builtin()
@@ -2120,6 +2123,7 @@ args = []
             rust_crate_type: None,
             rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
+            rust_declared_deps: std::collections::BTreeMap::new(),
         };
         let plan = ProbePolicy::builtin().build_plan_for("autotools", &PathBuf::from("/src"), &env);
         let script = plan
@@ -2179,6 +2183,7 @@ args = []
             rust_crate_type: None,
             rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
+            rust_declared_deps: std::collections::BTreeMap::new(),
         };
         let plan = ProbePolicy::builtin().build_plan_for("autotools", &PathBuf::from("/src"), &env);
         let get = |key: &str| {
@@ -2235,6 +2240,7 @@ args = []
             rust_crate_type: None,
             rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
+            rust_declared_deps: std::collections::BTreeMap::new(),
         }
     }
 
@@ -2374,6 +2380,7 @@ args = []
             rust_crate_type: None,
             rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
+            rust_declared_deps: std::collections::BTreeMap::new(),
         };
         let cflags = ProbePolicy::builtin()
             .build_plan_for("autotools", &PathBuf::from("/src"), &env)
@@ -2447,6 +2454,7 @@ args = []
             rust_crate_type: None,
             rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
+            rust_declared_deps: std::collections::BTreeMap::new(),
         };
         let plan = ProbePolicy::builtin().build_plan_for("make", &PathBuf::from("/src"), &env);
         let args_of = |want: &str| -> Vec<String> {

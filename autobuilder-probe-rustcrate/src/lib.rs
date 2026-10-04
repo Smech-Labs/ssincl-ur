@@ -11,12 +11,11 @@ use autobuilder_core::{
     BuildEnv, Probe, ProbePolicy, RustCrateType, cargo_package_manifest, intree_content_digest,
 };
 use autobuilder_crate::{
-    CargoManifest, DepArtifact, PlanOptions, find_workspace_package, insandbox_rustlib_lib_dir,
+    CargoManifest, PlanOptions, StagedDeps, find_workspace_package, insandbox_rustlib_lib_dir,
     parse_manifest_in_workspace, plan_bin_crate_with_externs, plan_single_crate_with_externs,
     rustlib_lib_dir, scan_staged_deps, target_triple,
 };
 use pkg_build::{BuildPlan, Command, NetMode, Phase};
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RustcrateProbe;
@@ -500,7 +499,7 @@ impl RustcrateProbe {
         source_tree: &Path,
         env: &BuildEnv,
         manifest: &CargoManifest,
-        available: &BTreeMap<String, DepArtifact>,
+        available: &StagedDeps,
         triple: &str,
         opts: &PlanOptions,
         host_src: &Path,
@@ -635,8 +634,11 @@ impl Probe for RustcrateProbe {
         };
 
         let triple = target_triple(&env.arch);
+        // `rust_declared_deps` is what picks the right artifact when a crate
+        // ident has two staged semver lines; without it the ranking's top wins.
         let available = match &env.sysroot {
-            Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple)),
+            Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple))
+                .with_declared(env.rust_declared_deps.clone()),
             None => Default::default(),
         };
         let opts = PlanOptions {
@@ -799,8 +801,11 @@ impl Probe for RustcrateProbe {
             .ok()?
             .resolve_target(&env.arch);
         let triple = target_triple(&env.arch);
+        // `rust_declared_deps` is what picks the right artifact when a crate
+        // ident has two staged semver lines; without it the ranking's top wins.
         let available = match &env.sysroot {
-            Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple)),
+            Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple))
+                .with_declared(env.rust_declared_deps.clone()),
             None => Default::default(),
         };
         let identity = source_identity(host_src, &manifest).ok()?;
@@ -1488,6 +1493,45 @@ mod tests {
             metadata_token(&a.path().join("member"), staging.path()),
             metadata_token(&b.path().join("member"), staging.path()),
             "an inherited edition change must flip the metadata token"
+        );
+    }
+
+    #[test]
+    fn a_declared_dep_binds_its_own_line_not_the_first_sorted_rlib() {
+        // The rust-mozim shape: the recipe declared nix 0.30 (rust-nix-0_30),
+        // while rtnetlink's rustlib require staged nix 0.29 beside it. The
+        // 0.29 token sorts first, so before the recipe's declaration reached
+        // the probe the extern bound 0.29 and the compile failed on a feature
+        // only 0.30 enables.
+        let sysroot = TempDir::new().unwrap();
+        let rustlib = sysroot
+            .path()
+            .join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        fs::create_dir_all(&rustlib).unwrap();
+        for token in ["209876a8bc3ae8fe", "b7e0f5c1a2d34e60"] {
+            fs::write(rustlib.join(format!("libnix-{token}.rlib")), b"").unwrap();
+        }
+        let staging = TempDir::new().unwrap();
+        let crate_td = lib_crate("nix = \"0.30\"\n");
+        let mut env = env_with_sysroot(sysroot.path(), staging.path());
+        let unbound = first_build(&RustcrateProbe.build_plan(crate_td.path(), &env));
+        assert!(unbound.contains("libnix-209876a8bc3ae8fe.rlib"), "{unbound}");
+
+        env.rust_declared_deps = [(
+            "nix".to_string(),
+            autobuilder_crate::DeclaredDep {
+                token: "b7e0f5c1a2d34e60".to_string(),
+                package: "rust-nix-0_30".to_string(),
+                version: "0.30.1".to_string(),
+            },
+        )]
+        .into();
+        let bound = first_build(&RustcrateProbe.build_plan(crate_td.path(), &env));
+        assert!(
+            bound.contains(
+                "--extern nix=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libnix-b7e0f5c1a2d34e60.rlib"
+            ),
+            "{bound}"
         );
     }
 
