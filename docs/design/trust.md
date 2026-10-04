@@ -147,8 +147,9 @@ fast-forward recovery when a role's keys change. Two things are not TUF:
 - **Additions.** `current.json` and `archive.json` are TUF targets that index
   the `.pkg-meta` files, so a manifest is pinned one step removed rather than
   listed in `targets.json` directly. And every manifest carries its own
-  Ed25519 signature, which TUF has no notion of; composing images and
-  air-gapped upgrades check it where no TUF metadata is at hand.
+  Ed25519 signature, which TUF has no notion of. Image composes check it in
+  addition to TUF, against the keys the composition names; air-gapped
+  upgrades rely on it alone, since a bundle carries no live TUF metadata.
 - **One departure.** TUF recommends keeping the targets key offline with the
   root key, leaving only snapshot and timestamp online, so that stealing the
   online keys can freeze or mix metadata but never ship a package. Here the

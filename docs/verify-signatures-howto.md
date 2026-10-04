@@ -128,9 +128,10 @@ with this list.
 A normal `pkg install` needs none of this. Through TUF it accepts a manifest
 only if its hash appears in `current.json`, the repo's index of current
 packages, and `current.json` is in turn a TUF target whose hash the
-clerk-signed `targets.json` pins under the root you trust. The manifest
-signatures matter where there is no TUF metadata to lean on: composing
-images and air-gapped upgrades.
+clerk-signed `targets.json` pins under the root you trust. Image composes
+check the manifest signatures as well, against the keys a composition names,
+and air-gapped upgrades rely on them alone, since a bundle carries no live
+TUF metadata.
 
 ## Air-gapped systems
 
