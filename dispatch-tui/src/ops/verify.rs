@@ -261,7 +261,7 @@ fn verify_repo(
 
     // --- Stage 0: the root rotation, and the anchor that vouches for it.
     on(Event::Stage(Stage::Anchor));
-    let root = match verify_root_chain(&meta, &repo.name, &mut findings, &mut counts) {
+    let (root, trusted) = match verify_root_chain(&meta, &repo.name, &mut findings, &mut counts) {
         Some(r) => r,
         None => {
             flush!();
@@ -330,14 +330,13 @@ fn verify_repo(
 
     // --- Stage 2: pinned bytes, then signatures by an authorized key.
     on(Event::Stage(Stage::Manifests));
-    let trusted = authorized_keys(&root);
     if trusted.is_empty() {
         findings.push(Finding {
             repo: repo.name.clone(),
             stage: Stage::Manifests,
             subject: "root.json".to_string(),
-            detail: "the root authorizes no usable ed25519 key, so no manifest \
-                     signature here can be trusted"
+            detail: "no root in the chain enrolls a usable ed25519 targets key, so \
+                     no manifest signature here can be trusted"
                 .to_string(),
         });
     }
@@ -392,13 +391,17 @@ fn verify_repo(
 /// before it. That walk is the property that makes the files append-only:
 /// with the root key steady a client could jump to the newest, but a
 /// root-key change puts the only linking signature in the intermediate.
+///
+/// Also returns every targets key any verified root enrolled: a retired
+/// clerk's manifests stay published until rebuilt (docs/design/trust.md).
 fn verify_root_chain(
     meta: &Path,
     repo: &str,
     findings: &mut Vec<Finding>,
     counts: &mut Counts,
-) -> Option<pkg_tuf::Root> {
+) -> Option<(pkg_tuf::Root, BTreeSet<String>)> {
     let mut trusted: Option<pkg_tuf::Root> = None;
+    let mut keys = BTreeSet::new();
     let mut last = 0u64;
     for n in 1u64.. {
         let path = meta.join(format!("{n}.root.json"));
@@ -429,6 +432,7 @@ fn verify_root_chain(
             }
             Ok(r) => {
                 counts.roots += 1;
+                keys.extend(targets_keys(&r));
                 trusted = Some(r);
             }
             Err(e) => {
@@ -477,7 +481,7 @@ fn verify_root_chain(
     if let Some(r) = &trusted {
         expiry(repo, Stage::Anchor, "root.json", &r.expires, findings);
     }
-    trusted
+    trusted.map(|r| (r, keys))
 }
 
 /// The external reference point: what this machine's clients were told to
@@ -646,15 +650,16 @@ fn expiry(repo: &str, stage: Stage, subject: &str, expires: &str, findings: &mut
     }
 }
 
-/// Ed25519 public keys the root authorizes for any role. A manifest signed
-/// by a key outside this set is one a rotation should have retired.
-fn authorized_keys(root: &pkg_tuf::Root) -> BTreeSet<String> {
-    let named: BTreeSet<&String> = root.roles.values().flat_map(|r| r.keyids.iter()).collect();
-    root.keys
+/// Ed25519 public keys one root enrolls for the targets role.
+fn targets_keys(root: &pkg_tuf::Root) -> Vec<String> {
+    let Ok(role) = root.role(pkg_tuf::RoleName::Targets) else {
+        return Vec::new();
+    };
+    role.keyids
         .iter()
-        .filter(|(id, _)| named.contains(id))
-        .filter(|(_, k)| k.keytype == "ed25519")
-        .map(|(_, k)| k.keyval.public.to_ascii_lowercase())
+        .filter_map(|id| root.keys.get(id))
+        .filter(|k| k.keytype == "ed25519")
+        .map(|k| k.keyval.public.to_ascii_lowercase())
         .collect()
 }
 
@@ -780,7 +785,7 @@ fn check_signature(
             stage: Stage::Manifests,
             subject: key.to_string(),
             detail: format!(
-                "signed by {}..., a key the current root does not authorize",
+                "signed by {}..., a key no root in the chain enrolled for targets",
                 claimed.chars().take(16).collect::<String>()
             ),
         });

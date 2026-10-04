@@ -500,7 +500,39 @@ fn a_manifest_signed_by_a_foreign_key_is_not_authorized() {
     let d = details(&repo.verify(Options::quick()));
     assert_eq!(d.len(), 1, "{d:?}");
     assert!(d[0].starts_with("Manifests|pkgs/zstd/"), "{d:?}");
-    assert!(d[0].contains("a key the current root does not authorize"), "{d:?}");
+    assert!(d[0].contains("a key no root in the chain enrolled for targets"), "{d:?}");
+}
+
+#[test]
+fn a_manifest_signed_by_a_retired_clerk_still_verifies() {
+    let mut repo = deployment("Base");
+    repo.write_topology("Base");
+    let old = repo.publish("zstd", b"zstd binary", repo.seed);
+
+    let (_, private) = pkg_sign::generate();
+    let new_seed = *private.as_bytes();
+    let clerk = pkg_tuf::Signer::new(private).unwrap();
+    // The 2026-10-03 cutover: an offline root and a new clerk, so v2 names
+    // the v1 key in no role at all.
+    let offline = pkg_tuf::Signer::new(pkg_sign::generate().1).unwrap();
+    let mut r2 = pkg_tuf::Root::new(2, "2099-01-01T00:00:00Z".to_string());
+    pkg_tuf::enroll(&mut r2, RoleName::Root, &offline).unwrap();
+    for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut r2, role, &clerk).unwrap();
+    }
+    let env = repo.signer.cosign(offline.sign_role(r2).unwrap()).unwrap();
+    std::fs::write(
+        repo.root.join("metadata/2.root.json"),
+        env.to_json_bytes().unwrap(),
+    )
+    .unwrap();
+    repo.signer = clerk;
+    let new = repo.publish("xz", b"xz binary", new_seed);
+    repo.roll(vec![old, new]);
+
+    let report = repo.verify(Options::full());
+    assert!(report.clean(), "{:?}", details(&report));
+    assert_eq!(report.repos[0].counts.manifests, 2);
 }
 
 #[test]
