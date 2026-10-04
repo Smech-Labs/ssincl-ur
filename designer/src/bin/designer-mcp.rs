@@ -88,9 +88,12 @@ Roles (see docs/design/rbac.md):
 Not available over designer-api: attempt_replay (needs a dispatcher
 handle designer-api does not hold). Absent from tools/list.
 
-rust_plan reads its app_dir off the server's filesystem, which is the
-same one every client sees -- designer-api is reached over a unix
-socket. The endpoint confines app_dir to the deployment data root.
+rust_plan takes its source tree either way: app_dir reads it off the
+server's filesystem (confined to the deployment data root, which only
+the dispatch user can write), or app_url + app_sha256 with no app_dir
+has designer-api fetch and verify the release tarball itself. The
+fetch form also takes app_subdir (a workspace member to plan as the
+root) and app_lock (a Cargo.lock written over the workspace root's).
 
 See docs/components/designer.md for the full planned surface.
 ";
