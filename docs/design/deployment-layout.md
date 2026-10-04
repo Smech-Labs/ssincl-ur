@@ -222,6 +222,8 @@ case to "systemd / service first-run", and that is what happens.
 `dispatch init` as the `dispatch` user. It
 
 - generates Ed25519 keys into `/var/lib/dispatcher/keys/` at 0700,
+  and beside each native repo's seed its public half as `<repo>.pub.hex`, which a
+  composition names as `trust_key_file`,
 - writes a starting `topology.toml` from `/etc/pkg/repos.d/`: every repo the
   host installs from becomes a federated, `payloads = "on-demand"` floor, and a
   native `Dev` repo floors on the top of that chain,
