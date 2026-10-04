@@ -220,6 +220,7 @@ fn init(args: &[String]) -> Result<(), Error> {
 
     let pkg_repos = dispatcher::read_pkg_repos(&pkg_repos_dir(&layout))?;
     seed_topology(&layout, &pkg_repos)?;
+    derive_repo_pubkeys(&layout)?;
     seed_trust_roots(&layout, &pkg_repos)?;
     seed_registry_manifest(&layout)?;
     seed_registry_git(&layout)?;
@@ -334,6 +335,26 @@ fn seed_topology(
         dispatcher::DEV_REPO,
         federated.join(", "),
     );
+    Ok(())
+}
+
+/// `<repo>.pub.hex` beside each native repo's seed, rewritten every run like
+/// `auth.pub.hex`: a composition names it as `trust_key_file`, and reading
+/// the key out of a TUF root by hand is not a workable instruction.
+fn derive_repo_pubkeys(layout: &deploy_env::Layout) -> Result<(), Error> {
+    let Ok(text) = std::fs::read_to_string(layout.topology()) else {
+        return Ok(());
+    };
+    let parsed = toml::from_str::<Topology>(&text).map_err(|e| Error::ConfigInvalid {
+        message: format!("{}: {e}", layout.topology().display()),
+    })?;
+    let keys = layout.keys();
+    for repo in parsed.stage_repos.iter().filter(|r| r.url.is_none()) {
+        let seed = dispatcher::signing_key_path(&keys, &repo.name);
+        if seed.is_file() {
+            write_derived_pubkey(&seed, &keys.join(format!("{}.pub.hex", repo.name)))?;
+        }
+    }
     Ok(())
 }
 

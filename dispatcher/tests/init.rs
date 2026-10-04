@@ -438,3 +438,27 @@ fn check_config_is_read_only() {
         .expect("spawn dispatch check-config");
     assert!(!out.status.success(), "a broken topology must fail check-config");
 }
+
+#[test]
+fn init_derives_the_native_repo_public_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    sandcastle_host(tmp.path());
+    assert!(init(tmp.path()).status.success());
+    let keys = tmp.path().join("var/lib/dispatcher/keys");
+    let seed = std::fs::read_to_string(keys.join("Dev.seed")).unwrap();
+    let want = pkg_sign::encode_pubkey(
+        &pkg_sign::PrivateKey::from_seed_hex(seed.trim()).unwrap().public_key(),
+    );
+    assert_eq!(std::fs::read_to_string(keys.join("Dev.pub.hex")).unwrap(), want);
+    for federated in ["Sandcastle-Base", "Sandcastle-Common"] {
+        assert!(!keys.join(format!("{federated}.pub.hex")).exists(), "{federated} has no seed here");
+    }
+
+    std::fs::remove_file(keys.join("Dev.pub.hex")).unwrap();
+    assert!(init(tmp.path()).status.success());
+    assert_eq!(
+        std::fs::read_to_string(keys.join("Dev.pub.hex")).unwrap(),
+        want,
+        "a re-run must restore the public half on a node seeded before it existed"
+    );
+}
