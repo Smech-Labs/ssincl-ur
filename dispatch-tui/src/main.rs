@@ -5,6 +5,7 @@
 use dispatch_tui::client::{LayoutApi, MaintApi, Uds};
 use dispatch_tui::ops::bless;
 use dispatch_tui::ops::compare;
+use dispatch_tui::ops::gc;
 use dispatch_tui::ops::key::{self, Need};
 use dispatch_tui::ops::maint::{self, Action};
 use dispatch_tui::ops::retract::{self, Nvra, Scope};
@@ -55,6 +56,12 @@ usage: dispatch-tui [--root PATH] [<command>]
                         pkg-meta are all gone from disk. A build with any
                         subpackage still on disk is refused, not taken.
                         Prints the plans and stops unless --yes.
+  gc <repo> [--min-age <N>h|<N>d]
+                        delete the payload, source and record blobs nothing
+                        in <repo> references any more, such as what a
+                        retraction left behind, once older than the min-age
+                        (default 24h, floor 1h). Prints the plan and stops
+                        unless --yes.
   version
 
 Every maintenance verb prints its plan and stops. Add --yes to run it, and
@@ -89,6 +96,7 @@ fn main() -> ExitCode {
         Some("verify") => verify(&layout, &args[1..]),
         Some("retract") => retract_cmd(&api, &layout, &args[1..]),
         Some("retract-missing") => retract_missing(&api, &layout, &args[1..]),
+        Some("gc") => gc_cmd(&layout, &args[1..]),
         Some("compare") => compare_rounds(&layout, &args[1..]),
         Some("bless") => bless_generation(&api, &layout, &args[1..]),
         Some("maint") => maint_list(&api),
@@ -897,6 +905,93 @@ fn retract_missing(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[Str
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+fn gc_cmd(layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
+    let yes = rest.iter().any(|a| a == "--yes");
+    let mut min_age = gc::DEFAULT_MIN_AGE;
+    let mut pos = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--yes" => {}
+            "--min-age" => match it.next().map(|v| gc::parse_min_age(v)) {
+                Some(Ok(d)) => min_age = d,
+                Some(Err(e)) => {
+                    eprintln!("dispatch-tui: {e}");
+                    return ExitCode::FAILURE;
+                }
+                None => {
+                    eprintln!("dispatch-tui: --min-age needs a value");
+                    return ExitCode::FAILURE;
+                }
+            },
+            _ => pos.push(a.as_str()),
+        }
+    }
+    let [repo] = pos.as_slice() else {
+        eprintln!("dispatch-tui: gc needs <repo> [--min-age <N>h|<N>d]");
+        return ExitCode::FAILURE;
+    };
+    let plan = match dispatch_tui::ops::topology::read(layout)
+        .and_then(|topo| gc::plan(&topo, repo, min_age))
+    {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let hours = plan.min_age.as_secs() / 3600;
+    println!("gc {} (min-age {hours}h)", plan.repo);
+    for s in &plan.stores {
+        if s.reap + s.young == 0 {
+            continue;
+        }
+        println!(
+            "  - {:<13} {} orphan(s) to delete, {}{}",
+            format!("{}/", s.store),
+            s.reap,
+            human(s.reap_bytes),
+            if s.young > 0 {
+                format!("; {} younger than {hours}h kept", s.young)
+            } else {
+                String::new()
+            }
+        );
+    }
+    if plan.orphan_records > 0 {
+        println!(
+            "  - provenance/   {} stub-less record(s): each kept while a source it \
+             roots is inside its license window (2y copyleft, 6mo other), else deleted",
+            plan.orphan_records
+        );
+    }
+    if plan.is_empty() {
+        println!("  nothing to delete");
+        return ExitCode::SUCCESS;
+    }
+    println!("  - takes the repo lock every publish takes, so the daemon can stay up");
+    if !yes {
+        println!("\nnothing done. add --yes to run it.");
+        return ExitCode::SUCCESS;
+    }
+    match gc::apply(&plan) {
+        Ok(st) => {
+            println!(
+                "gc {}: deleted {} blob(s), {}; kept {}",
+                plan.repo,
+                st.deleted,
+                human(st.bytes_freed),
+                st.kept_recent
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("dispatch-tui: gc {}: {e}", plan.repo);
+            ExitCode::FAILURE
+        }
     }
 }
 

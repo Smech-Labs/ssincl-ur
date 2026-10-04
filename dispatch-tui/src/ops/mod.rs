@@ -1,5 +1,6 @@
 pub mod bless;
 pub mod compare;
+pub mod gc;
 pub mod key;
 pub mod maint;
 pub mod retract;
