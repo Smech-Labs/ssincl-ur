@@ -430,6 +430,17 @@ impl CrateNames {
         }
     }
 
+    /// The matched half of [`Self::features_for`], gated the same way: within
+    /// one version the crate's dependency table is fixed upstream, so a
+    /// canonical `host_only` entry this lock does not reach is a dep some
+    /// carried feature enables, not a dep that went away.
+    fn host_only_for(&self, recipe_name: &str, version: &str) -> Option<&[String]> {
+        match self.current.get(recipe_name) {
+            Some((v, _)) if v == version => Some(self.deps_of(recipe_name).0),
+            _ => None,
+        }
+    }
+
     /// A plain set difference, since canonical recipes carry cargo's fully expanded set; empty when the
     /// registry lacks this version or the recipe declares no `features`.
     fn feature_gap(&self, recipe_name: &str, version: &str, planned: &[String]) -> Vec<String> {
@@ -445,11 +456,13 @@ impl CrateNames {
         self.deps.get(recipe_name).map_or((&[], &[]), |(h, n)| (h.as_slice(), n.as_slice()))
     }
 
-    /// Only the feature union is version-gated; sections and description survive a bump.
+    /// Only the feature and host_only unions are version-gated; sections and
+    /// description survive a bump.
     pub fn carried(&self, recipe_name: &str, version: &str) -> Carried<'_> {
         Carried {
             build: self.build_table(recipe_name),
             features: self.features_for(recipe_name, version),
+            host_only: self.host_only_for(recipe_name, version),
             description: self.description.get(recipe_name).map(String::as_str),
             sections: self.sections.get(recipe_name),
         }
@@ -1213,6 +1226,12 @@ pub struct Carried<'a> {
     /// The canonical `[rust] features`, unioned in so a re-cut never narrows
     /// a published crate's feature set. Version-gated by the caller.
     pub features: Option<&'a [String]>,
+    /// The canonical `[build_deps] host_only`, unioned in for the same reason
+    /// and as the matched half of `features`: a carried feature can be the
+    /// implicit feature of an optional dependency, and enabling it without
+    /// declaring that dependency asks the probe to link a crate the sysroot
+    /// was never told to stage. Version-gated by the caller.
+    pub host_only: Option<&'a [String]>,
     /// The canonical `[recipe] description`, which may be a correction of
     /// upstream's.
     pub description: Option<&'a str>,
@@ -1227,7 +1246,8 @@ pub fn render_recipe(
     release: u32,
     carried: Carried<'_>,
 ) -> toml::Value {
-    let Carried { build, features: carry_features, description, sections } = carried;
+    let Carried { build, features: carry_features, host_only: carry_host_only, description, sections } =
+        carried;
     let s = |v: &str| toml::Value::String(v.to_string());
     let arr = |xs: &[String]| toml::Value::Array(xs.iter().map(|x| s(x)).collect());
 
@@ -1275,7 +1295,13 @@ pub fn render_recipe(
     let mut build_deps = toml::value::Table::new();
     // Empty for every non-sys crate.
     build_deps.insert("needed".into(), arr(&plan.pkgconfig));
-    build_deps.insert("host_only".into(), arr(&plan.host_only));
+    let mut host_only = plan.host_only.clone();
+    if let Some(carry) = carry_host_only {
+        host_only.extend(carry.iter().cloned());
+        host_only.sort();
+        host_only.dedup();
+    }
+    build_deps.insert("host_only".into(), arr(&host_only));
 
     let mut rust = toml::value::Table::new();
     // A member always states it: the whole app tarball does not tell the probe which half to build.
@@ -1971,6 +1997,35 @@ mod tests {
             .map(|v| v.as_str().unwrap())
             .collect();
         assert_eq!(feats, vec!["mount", "process", "std", "thread"]);
+    }
+
+    #[test]
+    fn a_re_cut_unions_the_canonical_host_only_set_alongside_the_features() {
+        // The futures-channel wedge. `sink = ["futures-sink"]` enables an
+        // OPTIONAL dep, so a lock that does not want `sink` gives cargo's
+        // resolve node no futures-sink edge at all and the plan's host_only
+        // loses it -- while the feature union above puts `futures-sink` and
+        // `sink` straight back into [rust] features. The rendered recipe then
+        // asks the rustcrate probe to link a crate the sysroot was never told
+        // to stage: `dependency "futures-sink" of crate "futures-channel" is
+        // not staged in the sysroot`. Features and deps are one carried pair.
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
+        assert_eq!(sha2.host_only, vec!["rust-cfg-if", "rust-derive_thing"]);
+
+        let carried: Vec<String> = ["rust-cfg-if", "rust-derive_thing", "rust-futures-sink"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let doc =
+            render_recipe(sha2, None, 1, Carried { host_only: Some(&carried), ..Carried::default() });
+        let deps: Vec<&str> = doc["build_deps"]["host_only"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(deps, vec!["rust-cfg-if", "rust-derive_thing", "rust-futures-sink"]);
     }
 
     /// A registry where sha2 0.10.9 was built without the `std` the META lock
