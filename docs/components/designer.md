@@ -648,6 +648,14 @@ Two intentional design choices:
 socket or SIGUSR1 + pidfile) it uses to wake `designer` when a
 decision lands.
 
+`designer-mcp call TOOL key=string key:=json ...` makes one tool call from a
+shell over the same route table and prints the JSON result. It runs as the
+person invoking it, so a path argument (`candidate_submit` `recipe_path`,
+`recipe_lint` `path`) is read with their permissions and sent as content: a
+recipe in a 0700 home files without being copied anywhere the dispatch user
+can read. The `call` front end lives in `mcp-api-client`, shared by every
+`*-mcp` binary.
+
 Three categories of tool:
 
 ```rust
