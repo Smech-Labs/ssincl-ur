@@ -135,8 +135,8 @@ under
 .B \-\-composition
 it
 .I adds
-to the keys the descriptor's repositories name, and is needed only when the
-descriptor names none.
+to the keys the descriptor's repositories name or their root chains enroll
+(below), and is never required.
 .TP
 .BI \-\-state\-dir " DIR"
 .RB ( root
@@ -259,6 +259,36 @@ holds one hex key per line; blank lines and lines starting with
 are ignored. A repository whose signing key has rotated holds packages signed by
 every key that built one still published, so its file lists them all, and a
 rotation appends one line. A file with no key in it is refused.
+.PP
+A repository that names neither
+.B trust_key
+nor
+.B trust_key_file
+trusts every key its verified root chain has enrolled for the targets role, in
+any version, walked forward from its anchor: the
+.B tuf_root
+of a
+.B url
+repository, or
+.I metadata/1.root.json
+of a
+.B path
+repository. A clerk rotation then needs no edit, and packages a retired clerk
+signed stay composable. A key revoked for compromise is trusted too; name the
+keys explicitly to refuse it. With no
+.B [[repos]]
+at all, the command line\(aqs chain is walked the same way.
+.PP
+A string entry names a repository instead of describing it:
+.B "repos = [\(dqDev\(dq]"
+takes the repository of that name from
+.BR \-\-repos\-dir ,
+with every repository it consumes, transitively, and walks their chains for
+trust. A name that is not configured is refused. Strings and tables may be
+mixed in one inline array. The dispatcher composes a descriptor that names a
+repository against a
+.I repos.d
+it writes from its topology.
 .PP
 .B [packages].needed
 takes the same grammar as
@@ -388,10 +418,13 @@ pkg compose \-\-composition generic\-cloud/composition.toml \e
 .EX
 pkg compose \-\-composition generic\-cloud/composition.toml \-\-dry\-run
 .EE
-.SS A descriptor whose repositories name no keys
+.SS A descriptor that names its repositories
 .PP
 .EX
-pkg compose \-\-composition minimal.toml \-\-trust\-key "$PUBKEY"
+printf 'repos = ["Sandcastle\-Common"]\n' > min.toml    # before any [table]
+printf '[composition]\nname = "min"\ntype = "fhs"\n' >> min.toml
+printf '[packages]\nneeded = ["+console"]\n' >> min.toml
+pkg compose \-\-composition min.toml \-\-dry\-run
 .EE
 .SS A minimal filesystem tree
 .PP

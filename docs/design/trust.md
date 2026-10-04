@@ -58,7 +58,7 @@ What a rotation costs:
 - **Online clients** follow it on their own: they walk to the new root, and fast-forward recovery drops the floors of the role whose keys changed.
 - **Published manifests** stay installable. An online install trusts a `.pkg-meta` through its hash in `current.json`, not through the key that signed it, so manifests signed by a retired clerk remain valid until rebuilt.
 - **Air-gapped machines** are asked once: `pkg offline upgrade` trusts the keys that signed what is installed ([`offline-update.md`](offline-update.md), "Trust"), so the first bundle signed by the new clerk needs `--trust-key`.
-- **Compositions** trust manifest keys by list, and a repo holds packages from every clerk that built one still published. Each rotation adds the new clerk to every descriptor; a retired clerk's key stays until nothing it signed is published.
+- **Compositions** trust, per repo, every key its verified root chain ever enrolled for the targets role, walked forward from the anchor ([`images.md`](images.md)). A repo holds packages from every clerk that built one still published, so a rotation needs no descriptor edit. The walk does not distinguish a clerk retired on schedule from one revoked for compromise: the revoked key stays trusted for manifest signatures. For a `url` repo TUF still pins every manifest hash under the current clerk; a `path` repo has only the signature, and its chain is read from the same directory as its packages. A descriptor that must refuse a key names its keys explicitly, which replaces the walk for that repo.
 
 `metadata/*.root.json` is append-only on the build host and on every mirror. A client pinned to version 3 reaches version 10 only by walking every hop; deleting one strands it.
 

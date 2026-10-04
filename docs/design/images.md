@@ -72,7 +72,12 @@ version     = "2026.05"
 # command line (--repo / --repos-dir / --repo-url).
 #
 # Trust is per repo because it is per repo in reality: Base and Common are
-# signed by different keys.
+# signed by different keys. An entry that names no key trusts every key its
+# repo's verified root chain ever enrolled for the targets role, walked
+# forward from the anchor (a url repo's tuf_root, a path repo's own
+# metadata/1.root.json). That covers a clerk rotation with no edit here, and
+# packages a retired clerk signed stay composable while they are published.
+# An explicit key replaces the walk for that repo.
 [[repos]]
 name           = "Base"
 path           = "/data/repo/Base"
@@ -84,7 +89,29 @@ path      = "/data/repo/Common"
 trust_key = "543df494..."          # hex, or trust_key_file = "..."
 # A trust_key_file holds one key per line (# comments allowed): after a
 # signing-key rotation it lists every key that signed a package still published.
+```
 
+A repo can also be named rather than spelled out. A string entry takes the
+repo of that name from the configured `repos.d` (`--repos-dir`), together
+with every repo it consumes, transitively, and trusts their root chains:
+
+```toml
+# A top-level key, so it goes above [composition]; after a table header it
+# would belong to that table.
+repos = ["Dev"]                      # Dev, and the floor it consumes
+```
+
+Under the dispatcher, a descriptor that names a repo composes against a
+`repos.d` the daemon writes from its topology: every native repo as a `path`
+repo, every federated one as `url` plus its pinned `tuf_root`, each consuming
+its `buildroot_repo`. So `repos = ["Dev"]` resolves Dev over Sandcastle-Common
+over Sandcastle-Base with no key or URL in the file. A descriptor with only
+tables, or no repos at all, resolves exactly as before. Without
+`[[repos]]` and without `--trust-key`, the keys come from walking the
+command line's configured chain the same way. Named and table entries may
+be mixed in one inline array.
+
+```toml
 [packages]
 # Names match the `name` field of pkg-meta manifests. Subpackage
 # selection is implicit; pkg-resolve expands the closure.
