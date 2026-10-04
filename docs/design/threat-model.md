@@ -63,7 +63,9 @@ July's B1-B8 stand; B6 and B7 changed shape; B9-B11 are new.
 - **B3 -- Untrusted parsed content.** Tarballs, ELF, diffs, build files,
   license texts, manifests before verification, parsed outside the sandbox.
 - **B4 -- Network-facing operator surface.** dispatch-web listens on
-  `0.0.0.0:8081` (the whole LAN); nginx serves the repos on `:80` and `:8080`.
+  `0.0.0.0:8081` (the whole LAN) by decision of 2026-10-01: LAN bind kept on
+  an isolated LAN, with a Host allowlist (f2cb57a0). nginx serves the repos on
+  `:80` and `:8080`.
 - **B5 -- Local IPC.** Dispatcher, designer, license, malware and cve APIs
   over UDS; MCP servers over stdio.
 - **B6 -- The client install path, now public.** Base, Common and the images
@@ -175,7 +177,7 @@ below: it is no longer the only path from hostile input to key material.
 | Component | Exposure | Severity | Change and dominant threats |
 |---|---|---|---|
 | dispatcher | E2 | Critical | still holds the online clerks in process next to code that orchestrates hostile builds; new: install-root endpoint, trust heartbeat, federation pin, layout and trust-key reload APIs |
-| dispatch-web | E2 | High | still LAN-wide on `0.0.0.0:8081`; unchanged July concerns (token storage, XSS -> admin actions) |
+| dispatch-web | E2 | High | LAN-wide on `0.0.0.0:8081` by decision (2026-10-01, Host allowlist f2cb57a0); July's token-storage and XSS -> admin-action concerns stand |
 | dispatch-tui *(new)* | E3 | High | operator console that mints seeds and tokens and retracts packages; runs with the operator's privileges |
 | registry-git *(new)* | E2 | High | the canonical recipe registry as git; integrity of asset 3 |
 | malware-mcp, mcp-api-client, cve-api, malware-api *(new)* | E3 | Low-Medium | local services and clients; robustness, plus audit identity on the MCP path *(verify)* |
@@ -306,7 +308,9 @@ July's list with today's status *(verify each in step 3)*, then new items.
    **unknown** *(verify)*.
 4. Patch and unpack as attack surface: covered by the September review
    sweep; open items remain *(verify)*.
-5. Loopback-only dispatch-web or WebAuthn: **open** (`0.0.0.0:8081`).
+5. Loopback-only dispatch-web or WebAuthn: **decided against for now**
+   (2026-10-01): LAN bind kept on the isolated LAN behind a Host allowlist.
+   Revisit when a second operator or network joins.
 
 New:
 
