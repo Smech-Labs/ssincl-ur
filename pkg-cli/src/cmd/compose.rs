@@ -755,21 +755,30 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
     // configured, so a composition is reproducible from the file alone rather
     // than depending on the invoking shell's --repo. An empty [[repos]] keeps
     // the command-line behaviour, so existing invocations are unaffected.
-    let repo_cfgs = doc.repo_configs(path);
-    // Trust keys the descriptor names, plus any given on the command line. A
-    // composition that names its repos should be able to name their signers
-    // too, or it is only half reproducible from the file.
+    let resolved = doc.resolve_repos(path, &ctx.configured, &ctx.repos_dir)?;
+    // Keys the descriptor names, those of the command line, and for every
+    // repo with no named key, the targets keys its own root chain enrolled.
     let mut trust_key = doc.trust_keys(path)?;
     trust_key.extend(args.trust_key.iter().cloned());
+    let walked: Vec<&crate::common::repos::RepoConfig> = if resolved.is_empty() {
+        ctx.configured.iter().collect()
+    } else {
+        resolved.iter().filter(|r| r.walk_chain).map(|r| &r.config).collect()
+    };
+    for cfg in walked {
+        trust_key.extend(crate::common::chain_keys::targets_keys(cfg)?);
+    }
     trust_key.sort();
     trust_key.dedup();
     if trust_key.is_empty() {
         return Err(Error::InvalidArg(format!(
-            "{}: no trust keys; give each [[repos]] entry a trust_key or \
-             trust_key_file, or pass --trust-key",
+            "{}: no trust keys; name the repos in the descriptor, give an entry \
+             a trust_key or trust_key_file, or pass --trust-key",
             path.display()
         )));
     }
+    let repo_cfgs: Vec<crate::common::repos::RepoConfig> =
+        resolved.into_iter().map(|r| r.config).collect();
     let owned_ctx;
     let ctx = if repo_cfgs.is_empty() {
         ctx

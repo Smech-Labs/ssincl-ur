@@ -307,7 +307,34 @@ pub struct CompositionToml {
     /// (`--repo` / `--repos-dir` / `--repo-url`), so an existing invocation
     /// keeps working and a descriptor can pin its own repos.
     #[serde(default, rename = "repos")]
-    pub repos: Vec<RepoEntry>,
+    pub repos: Vec<RepoSpec>,
+}
+
+/// One `repos` entry: a table describing a repo, or the name of a configured
+/// one (`repos = ["Dev"]`), which brings every repo it consumes.
+#[derive(Debug, Clone)]
+pub enum RepoSpec {
+    Named(String),
+    Entry(RepoEntry),
+}
+
+impl<'de> Deserialize<'de> for RepoSpec {
+    // By hand, not untagged: an untagged enum would bury "unknown field `prio`"
+    // under "did not match any variant".
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match toml::Value::deserialize(d)? {
+            toml::Value::String(name) => Ok(RepoSpec::Named(name)),
+            other => other.try_into().map(RepoSpec::Entry).map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+/// A descriptor repo resolved to a chain member, and whether its trust comes
+/// from walking its root chain because the descriptor named no key for it.
+#[derive(Debug, Clone)]
+pub struct ResolvedRepo {
+    pub config: crate::common::repos::RepoConfig,
+    pub walk_chain: bool,
 }
 
 impl CompositionToml {
@@ -370,7 +397,16 @@ impl CompositionToml {
             }
         }
 
-        for (i, r) in self.repos.iter().enumerate() {
+        for (i, spec) in self.repos.iter().enumerate() {
+            let r = match spec {
+                RepoSpec::Entry(r) => r,
+                RepoSpec::Named(n) if n.trim().is_empty() => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: repos #{i} is an empty name"
+                    )))
+                }
+                RepoSpec::Named(_) => continue,
+            };
             match (&r.path, &r.url) {
                 (Some(_), Some(_)) => {
                     return Err(Error::InvalidArg(format!(
@@ -603,26 +639,60 @@ impl CompositionToml {
     /// composition plus its repos can move as a unit. Chain order is file
     /// order, lowest precedence first, expressed as descending `priority`
     /// unless the entry states one.
-    pub fn repo_configs(&self, descriptor: &Path) -> Vec<crate::common::repos::RepoConfig> {
+    ///
+    /// A named entry is taken from `configured` (the `--repos-dir` set) with
+    /// every repo it consumes, transitively, keeping their own priorities. A
+    /// table entry of the same name wins over an expansion.
+    pub fn resolve_repos(
+        &self,
+        descriptor: &Path,
+        configured: &[crate::common::repos::RepoConfig],
+        repos_dir: &Path,
+    ) -> Result<Vec<ResolvedRepo>, Error> {
         let dir = descriptor.parent().unwrap_or(Path::new("."));
-        self.repos
-            .iter()
-            .enumerate()
-            .map(|(i, r)| crate::common::repos::RepoConfig {
-                name: r.name.clone(),
-                url: r.url.clone(),
-                tuf_root: r.tuf_root.as_ref().map(|p| resolve_rel(dir, p)),
-                path: r.path.as_ref().map(|p| resolve_rel(dir, p)),
-                // repos::order sorts by priority DESCENDING, so a later entry
-                // needs a higher number to outrank an earlier one. Common
-                // shadows Base, matching the chain convention that a list is
-                // written lowest-precedence first.
-                priority: r.priority.unwrap_or(i as i64),
-                enabled: true,
-                consumes: r.consumes.clone(),
-                stream: None,
-            })
-            .collect()
+        let mut out: Vec<ResolvedRepo> = Vec::new();
+        let mut queue: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
+        for (i, spec) in self.repos.iter().enumerate() {
+            let r = match spec {
+                RepoSpec::Named(n) => {
+                    queue.push_back(n.as_str());
+                    continue;
+                }
+                RepoSpec::Entry(r) => r,
+            };
+            out.push(ResolvedRepo {
+                config: crate::common::repos::RepoConfig {
+                    name: r.name.clone(),
+                    url: r.url.clone(),
+                    tuf_root: r.tuf_root.as_ref().map(|p| resolve_rel(dir, p)),
+                    path: r.path.as_ref().map(|p| resolve_rel(dir, p)),
+                    // repos::order sorts by priority DESCENDING, so a later entry
+                    // needs a higher number to outrank an earlier one. Common
+                    // shadows Base, matching the chain convention that a list is
+                    // written lowest-precedence first.
+                    priority: r.priority.unwrap_or(i as i64),
+                    enabled: true,
+                    consumes: r.consumes.clone(),
+                    stream: None,
+                },
+                walk_chain: r.trust_key.is_none() && r.trust_key_file.is_none(),
+            });
+        }
+        while let Some(name) = queue.pop_front() {
+            if out.iter().any(|r| r.config.name == name) {
+                continue;
+            }
+            let cfg = configured.iter().find(|c| c.name == name).ok_or_else(|| {
+                Error::InvalidArg(format!(
+                    "{}: repos names {name:?}, which is not configured in {}",
+                    descriptor.display(),
+                    repos_dir.display()
+                ))
+            })?;
+            queue.extend(cfg.consumes.iter().map(String::as_str));
+            out.push(ResolvedRepo { config: cfg.clone(), walk_chain: true });
+        }
+        Ok(out)
     }
 
     /// Every trust key the descriptor's repos name, hex-encoded.
@@ -632,7 +702,10 @@ impl CompositionToml {
     pub fn trust_keys(&self, descriptor: &Path) -> Result<Vec<String>, Error> {
         let dir = descriptor.parent().unwrap_or(Path::new("."));
         let mut out = Vec::new();
-        for r in &self.repos {
+        for r in self.repos.iter().filter_map(|s| match s {
+            RepoSpec::Entry(r) => Some(r),
+            RepoSpec::Named(_) => None,
+        }) {
             if let Some(hex) = &r.trust_key {
                 out.push(hex.trim().to_string());
             }
@@ -702,6 +775,92 @@ mod tests {
 
     fn parse(s: &str) -> Result<CompositionToml, Error> {
         CompositionToml::parse(s, Path::new("test.toml"))
+    }
+
+    fn configs(d: &CompositionToml, descriptor: &str) -> Vec<crate::common::repos::RepoConfig> {
+        d.resolve_repos(Path::new(descriptor), &[], Path::new("/etc/pkg/repos.d"))
+            .expect("resolve")
+            .into_iter()
+            .map(|r| r.config)
+            .collect()
+    }
+
+    fn configured(name: &str, consumes: &[&str]) -> crate::common::repos::RepoConfig {
+        crate::common::repos::RepoConfig {
+            name: name.into(),
+            url: None,
+            tuf_root: None,
+            path: Some(PathBuf::from(format!("/repos/{name}"))),
+            priority: 0,
+            enabled: true,
+            consumes: consumes.iter().map(|s| s.to_string()).collect(),
+            stream: None,
+        }
+    }
+
+    const NAMED: &str = "repos = [\"Dev\"]\n[composition]\nname = \"x\"\ntype = \"oci\"\n\
+                         [packages]\nneeded = [\"hello\"]\n";
+
+    #[test]
+    fn a_named_repo_brings_everything_it_consumes_and_walks_their_chains() {
+        let d = parse(NAMED).expect("parse");
+        let set = [
+            configured("Base", &[]),
+            configured("Common", &["Base"]),
+            configured("Dev", &["Common"]),
+            configured("Other", &[]),
+        ];
+        let got = d.resolve_repos(Path::new("/c/c.toml"), &set, Path::new("/d")).unwrap();
+        let names: Vec<&str> = got.iter().map(|r| r.config.name.as_str()).collect();
+        assert_eq!(names, ["Dev", "Common", "Base"]);
+        assert!(got.iter().all(|r| r.walk_chain));
+        assert_eq!(got[0].config.path.as_deref(), Some(Path::new("/repos/Dev")));
+        assert!(d.trust_keys(Path::new("/c/c.toml")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_that_is_not_configured_is_refused_naming_the_dir() {
+        let d = parse(NAMED).expect("parse");
+        let set = [configured("Dev", &["Gone"])];
+        let e = d.resolve_repos(Path::new("/c/c.toml"), &set, Path::new("/r.d")).unwrap_err();
+        let e = e.to_string();
+        assert!(e.contains("\"Gone\"") && e.contains("/r.d"), "{e}");
+        let e = d.resolve_repos(Path::new("/c/c.toml"), &[], Path::new("/r.d")).unwrap_err();
+        assert!(e.to_string().contains("\"Dev\""), "{e}");
+    }
+
+    #[test]
+    fn names_and_tables_mix_and_a_table_wins_over_an_expansion() {
+        let text = "repos = [\"Dev\", { name = \"Common\", path = \"/mine\", trust_key = \"cc\" }]\n\
+                    [composition]\nname = \"x\"\ntype = \"oci\"\n[packages]\nneeded = [\"h\"]\n";
+        let d = parse(text).expect("parse");
+        let set = [configured("Common", &[]), configured("Dev", &["Common"])];
+        let got = d.resolve_repos(Path::new("/c/c.toml"), &set, Path::new("/d")).unwrap();
+        let common = got.iter().find(|r| r.config.name == "Common").unwrap();
+        assert_eq!(common.config.path.as_deref(), Some(Path::new("/mine")));
+        assert!(!common.walk_chain, "an explicit key replaces the walk");
+        assert!(got.iter().find(|r| r.config.name == "Dev").unwrap().walk_chain);
+        assert_eq!(got.len(), 2);
+        assert_eq!(d.trust_keys(Path::new("/c/c.toml")).unwrap(), ["cc"]);
+    }
+
+    #[test]
+    fn an_empty_name_or_a_misspelled_table_key_is_refused() {
+        let e = parse(&NAMED.replace("[\"Dev\"]", "[\" \"]")).unwrap_err().to_string();
+        assert!(e.contains("empty name"), "{e}");
+        let e = parse(&NAMED.replace("[\"Dev\"]", "[{ name = \"D\", path = \"/d\", prio = 1 }]"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("prio"), "{e}");
+    }
+
+    #[test]
+    fn a_keyless_table_walks_its_chain() {
+        let text = "[composition]\nname = \"x\"\ntype = \"oci\"\n[[repos]]\nname = \"R\"\npath = \"/r\"\n\
+                    [packages]\nneeded = [\"h\"]\n";
+        let d = parse(text).expect("parse");
+        let got = d.resolve_repos(Path::new("/c/c.toml"), &[], Path::new("/d")).unwrap();
+        assert!(got[0].walk_chain);
     }
 
     const MINIMAL: &str = r#"
@@ -1226,7 +1385,7 @@ needed = ["bash"]
     #[test]
     fn repo_order_in_the_file_is_chain_order() {
         let d = parse(CHAINED).expect("parse");
-        let cfgs = d.repo_configs(Path::new("/img/composition.toml"));
+        let cfgs = configs(&d, "/img/composition.toml");
         assert_eq!(cfgs.len(), 2);
         assert_eq!(cfgs[0].name, "Base");
         assert_eq!(cfgs[1].name, "Common");
@@ -1241,7 +1400,7 @@ needed = ["bash"]
     #[test]
     fn relative_repo_paths_resolve_against_the_descriptor() {
         let d = parse(CHAINED).expect("parse");
-        let cfgs = d.repo_configs(Path::new("/img/composition.toml"));
+        let cfgs = configs(&d, "/img/composition.toml");
         assert_eq!(cfgs[0].path.as_deref(), Some(Path::new("/data/repo/Base")));
         assert_eq!(cfgs[1].path.as_deref(), Some(Path::new("/img/rel/Common")));
     }
@@ -1303,7 +1462,7 @@ needed = ["bash"]
     #[test]
     fn a_descriptor_without_repos_names_none() {
         let d = parse(MINIMAL).expect("parse");
-        assert!(d.repo_configs(Path::new("/img/c.toml")).is_empty());
+        assert!(configs(&d, "/img/c.toml").is_empty());
         assert!(d.trust_keys(Path::new("/img/c.toml")).expect("keys").is_empty());
     }
 

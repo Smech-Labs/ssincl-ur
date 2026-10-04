@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod chain;
+pub mod chain_keys;
 pub mod collapse;
 pub mod composition_toml;
 pub mod config;
