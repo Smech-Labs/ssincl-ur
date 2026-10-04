@@ -16,9 +16,10 @@ allowed to sign that repo:
   `timestamp.json`) and every package manifest (`.pkg-meta`) published since
   the clerk took over. Each repo has its own clerk.
 
-A new root is valid only if the previous root's key signed it, so a client
-that trusts any one root can follow the chain to the newest on its own.
-`pkg` does this on every refresh.
+A new root is valid only if it is signed by the previous root's root key and
+by its own, and is exactly one version newer. So a client that trusts any
+one root can follow the chain to the newest on its own; `pkg` does this on
+every refresh. This part is plain [TUF](https://theupdateframework.io/).
 
 The one thing `pkg` cannot check for you is the first root it trusts. That
 is what the fingerprints below are for.
@@ -99,7 +100,10 @@ systems installed before 2026-10-03 it is a version 1 root, which is fine.
 
 ## Checking one package
 
-Every package manifest carries an Ed25519 signature over its contents:
+On top of TUF, the Ur Project signs every package manifest itself: each
+`.pkg-meta` carries an Ed25519 signature over its contents, by the key that
+built it. This is not part of TUF, and an online install does not depend on
+it (see the end of this section).
 
 ```sh
 curl -sO https://download.ur.foo-projects.org/repo/Sandcastle/Common/pkgs/passt/bin/2026_10_02.cba3570/1/x86_64/pkg-meta
@@ -121,9 +125,12 @@ with this list.
 | Common | `543df49455f62f44255d46c11c33a07f2ee5e61bdb5217bd66b9b21c74b79bb4` | packages built before 2026-10-03 |
 | Common | `6ba4ca26d3aec2e6265ca592764c93c54ac1f34932cac9da257c986d53ab3c91` | packages built since (clerk) |
 
-A normal `pkg install` needs none of this: it accepts a manifest only if its
-hash is listed in the repo's signed metadata, which the clerk signs under the
-root you pinned.
+A normal `pkg install` needs none of this. Through TUF it accepts a manifest
+only if its hash appears in `current.json`, the repo's index of current
+packages, and `current.json` is in turn a TUF target whose hash the
+clerk-signed `targets.json` pins under the root you trust. The manifest
+signatures matter where there is no TUF metadata to lean on: composing
+images and air-gapped upgrades.
 
 ## Air-gapped systems
 

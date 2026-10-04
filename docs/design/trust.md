@@ -137,6 +137,33 @@ Both alert on a change into trouble, repeat while it lasts, and say so when it c
 
 **Current state (2026-10-03):** live. Sandcastle Base and Common cut over to root version 2 on 2026-10-03: one offline root key (keyid `bf94c2341aafa084...`) holds the root role of both, each repo signs with its own clerk, and their timestamps carry the 4-day TTL the heartbeat keeps fresh. The v1 keys were destroyed after co-signing their successors. Still open: install images ship `1.root.json` until `pkg-repo-sandcastle` carries the v2 anchors, and frozen buildroots and `buildroots.json` are not built. Internal repos (stage, buildroot) remain single-key with a far-future expiry, as designed.
 
+## Relation to TUF
+
+The repo metadata is TUF 1.0 and the client follows its update workflow: the
+root chain walked one version at a time, each root signed by a threshold of
+the previous root's root keys and of its own, rollback floors, expiry,
+fast-forward recovery when a role's keys change. Two things are not TUF:
+
+- **Additions.** `current.json` and `archive.json` are TUF targets that index
+  the `.pkg-meta` files, so a manifest is pinned one step removed rather than
+  listed in `targets.json` directly. And every manifest carries its own
+  Ed25519 signature, which TUF has no notion of; composing images and
+  air-gapped upgrades check it where no TUF metadata is at hand.
+- **One departure.** TUF recommends keeping the targets key offline with the
+  root key, leaving only snapshot and timestamp online, so that stealing the
+  online keys can freeze or mix metadata but never ship a package. Here the
+  clerk signs targets as well, online, because the build farm publishes
+  continuously and a human cannot sign each publish. A build-host compromise
+  therefore can sign packages until the clerk is revoked by a root ceremony.
+  That is what the six-month rotation, the emergency procedure, and
+  reproducible builds as a recovery path answer. PyPI's TUF design (PEP 458)
+  makes a comparable trade for the same reason. Moving targets offline, or
+  behind delegations a human signs, is the way back to the recommendation if
+  continuous publishing ever stops being the requirement.
+- **Bootstrap.** TUF leaves delivering the first root out of scope. The
+  published root fingerprints and `pkg repo add --fingerprint` fill it (see
+  [`../verify-signatures-howto.md`](../verify-signatures-howto.md)).
+
 ## Reproducibility as recovery
 
 Reproducible builds are the trust *recovery* path. Anyone with the source can rebuild and byte-compare against published artifacts. If the build farm is compromised, divergence is detected by independent rebuilders. This weakens the dependency on "trust the build farm" -- the farm is a convenience, not the trust root.
