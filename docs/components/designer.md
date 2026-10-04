@@ -223,9 +223,28 @@ directory on the *caller's* side, so the agent-facing spelling stays
 `candidate_submit(closure, name, recipe_path)` and works from a home
 directory.
 
-`rust_plan`'s `app_dir` has the same namespace constraint and no
-equivalent fix -- it is a whole Cargo workspace, not a handful of text
-files -- so it stays producer-side.
+`rust_plan`'s `app_dir` keeps the same namespace constraint, and there is
+no content form of it -- it is a whole Cargo workspace, not a handful of
+text files. It has a second mode instead: with `app_url` + `app_sha256` and
+no `app_dir`, designer-api fetches the tarball itself, refuses it unless the
+bytes hash to `app_sha256`, unpacks it into
+`data/designer/app-stage/<ulid>/` and plans from there, removing the tree on
+every path out. The only `app_dir` that form accepts is one designer-api
+just wrote, so it satisfies the fence by construction -- the same argument
+that exempts the candidates directory. `app_url` must be `http://` or
+`https://`; a `file://` URL would turn the planner into a reader for any
+path on the server, which is what the fence exists to deny.
+
+That mode is what makes the tool reachable from outside the data root at
+all: the root is `0750 dispatch:dispatch`, so a client that is not the
+`dispatch` user cannot stage a tree for the `app_dir` form, and before the
+fetch form every release wave needed a root command first. `app_subdir`
+names the workspace member to plan, relative to the single top-level
+directory the tarball unpacks to and fenced against it the same way.
+`app_lock` replaces the staged workspace's `Cargo.lock` before planning, so
+pinning a lock that drifted ahead of the registry is a request argument on
+the record rather than an unrecorded edit to a tree -- and the plan is then
+derived from the same bytes the generated `[[source]]` records a hash for.
 
 `rust_plan` reads the registry's `recipes/` to learn each crate's
 canonical N-V-R. A recipe it cannot use there -- an unreadable

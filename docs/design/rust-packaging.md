@@ -140,6 +140,11 @@ implementation.
 
 A rustc upgrade changes the rustc-version input to every metadata hash, so
 every crate `.rlib` in the distro is invalidated at once -- a new "epoch."
+The toolchain is not the only trigger: `autobuilder-crate`'s `TOKEN_FORMAT`
+is the token's first input, so bumping it invalidates every `.rlib` just as
+completely, and one wave can be both at once -- 1.98.1 -> 1.99.0 landed
+together with format 2.
+
 It is repaired by an epoch re-plan wave, not a consumer cascade: every Rust
 root is re-planned through `rust_plan` against the new toolchain, and each
 plan files its whole crate closure, ordered dependencies-first by the pinned
@@ -148,6 +153,18 @@ The `rustlib:` drift scan reports every crate the epoch left stale -- the
 signal that the wave is due -- but seeds nothing (see
 [`abi-rebuild.md`, "Rust: detect, do not auto-seed"](abi-rebuild.md#rust-detect-do-not-auto-seed)).
 There is no recipe-level force-rebuild knob on the `rust` recipe.
+
+**`rebuild_all` does not close an epoch on its own.** It re-files every crate
+in the lock it is planning, plus every registry package that links one of
+those. A *leaf* crate that lives only in another root's lock, and whose own
+dependencies are untouched, is reached by neither rule and keeps its stale
+`.rlib`; its consumers then fail `E0514` against a provider nothing re-filed.
+The complete set is "every registry package that provides a `rustlib`",
+diffed against wave membership -- on the 1.99.0 wave that was 90 of 730.
+File the remainder through `rust_plan` on the roots whose locks carry them,
+not with `candidate_submit`: a hand-filed candidate carries no `plan_id`, and
+the promotion gate refuses a provider whose consumers sit in a different plan
+(see [`staged-promotion.md`](staged-promotion.md)).
 
 ## Consumers: the Ur Project Rust tools
 

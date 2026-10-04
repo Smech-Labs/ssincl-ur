@@ -58,19 +58,26 @@ ripgrep, a CLI we ship.
 
    ```
    rust_plan
-     app_dir     = /abs/path/to/unpacked/tree     # has Cargo.toml + Cargo.lock;
-                                                  # must be under the data root
+     app_url     = <url>                          # designer-api fetches and
+     app_sha256  = <sha>                          # verifies this itself
      closure     = <tool>-<version>-common
      registry    = common
-     app_url     = <url>
-     app_sha256  = <sha>
    ```
 
-   `app_dir` is resolved inside designer-api's own hardened unit and is
-   fenced to the deployment data root: a path outside it is refused, and
-   `/home` and `/tmp` do not exist for the service. Unpack the source under
-   the data root (for example `/var/lib/dispatcher/state/scratch/rust-plan/`,
-   owned by `dispatch`), plan, then remove it.
+   There are two ways to give it the source. **Prefer the fetch form above:**
+   designer-api downloads `app_url`, refuses it unless the bytes hash to
+   `app_sha256`, unpacks it into its own staging area, plans, and deletes the
+   tree when the call returns. Nothing needs root, and the plan is derived
+   from the same bytes the generated `[[source]]` records a hash for.
+   `app_url` must be `http://` or `https://`.
+
+   The other way is `app_dir`, a tree already unpacked on the server. It is
+   resolved inside designer-api's own hardened unit and fenced to the
+   deployment data root: a path outside it is refused, and `/home` and `/tmp`
+   do not exist for the service. The data root is `0750 dispatch:dispatch`,
+   so that form belongs to a producer running as `dispatch` --
+   upstream-watcher, which stages the tree itself. An operator or an agent
+   cannot write such a path and should use the fetch form.
 
 3. **Read the `changes` list.** This is the whole point -- see
    [Reading the plan diff](#reading-the-plan-diff). Do not skip to apply
@@ -104,11 +111,13 @@ ripgrep, a CLI we ship.
 For our own tools -- `pkg` (from `pkg-cli`), `boot-manager`. These are
 workspace hubs: one member plus dozens of sibling path crates.
 
-Same as above with three differences:
+Same as above with four differences:
 
-- **`app_dir` points at the MEMBER**, not the workspace root. That is how
-  you choose which member to plan. `plan_app` reads `Cargo.lock` from the
-  workspace root itself.
+- **`app_subdir` names the MEMBER**, not the workspace root. That is how you
+  choose which member to plan: it is relative to the single top-level
+  directory the tarball unpacks to, and fenced against it. (On the `app_dir`
+  form, point the path at the member instead.) `plan_app` reads `Cargo.lock`
+  from the workspace root itself, which is also where `app_lock` is written.
 - **`app_url` / `app_sha256` are the Ur Project release tarball**, and every
   internal crate shares it. Each recipe selects its crate with
   `[build] subdir`.
@@ -123,20 +132,25 @@ Same as above with three differences:
 
 ```
 rust_plan
-  app_dir       = /var/lib/dispatcher/state/scratch/rust-plan/ur-project-<version>/pkg-cli
+  app_url       = http://ur-build.lan/dist/ur-project-<version>.tar.gz
+  app_sha256    = <sha>
+  app_subdir    = pkg-cli
   closure       = pkg-<version>-common
   registry      = common
-  app_url       = http://localhost:8082/dist/ur-project-<version>.tar.gz
-  app_sha256    = <sha>
   app_homepage  = https://ur.foo-projects.org/
   app_version   = <version>
 ```
 
-Plan from an **unpacked release tarball**, not the live working tree --
-the tree's dep set drifts ahead of the release. This does *not* fix the
+Plan from the **release tarball**, not the live working tree -- the tree's
+dep set drifts ahead of the release. This does *not* fix the
 version: `git archive`'s `export-subst` rewrites only
 `version-stamp/src/version.txt`, so the tarball's `Cargo.toml` says
 `0.0.0` exactly like the tree's. `app_version` is what fixes it.
+
+The tarball's own `Cargo.lock` can sit ahead of the registry on a few
+third-party crates, since cargo regenerates it at release time. Pass the
+corrected lock as `app_lock` rather than editing a staged tree, so the pin is
+a request argument on the record.
 
 A lib+bin root splits into two packages: the binary under its `[[bin]]`
 target name (`pkg-cli` ships `pkg`) plus `rust-<crate>` for the library
