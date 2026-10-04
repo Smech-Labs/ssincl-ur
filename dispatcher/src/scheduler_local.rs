@@ -277,12 +277,19 @@ impl LocalScheduler {
                 });
             }
         }
-        if !recipe_path.is_dir() {
+        let why = match std::fs::metadata(&recipe_path) {
+            Ok(m) if m.is_dir() => None,
+            Ok(_) => Some("is not a directory".to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Some(
+                "is not readable by the dispatch user; file it with `designer-mcp call \
+                 candidate_submit`, which sends the recipe as content"
+                    .to_string(),
+            ),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = why {
             return Err(Error::ConfigInvalid {
-                message: format!(
-                    "scratch dispatch: recipe_path {} is not a directory",
-                    recipe_path.display()
-                ),
+                message: format!("scratch dispatch: recipe_path {} {why}", recipe_path.display()),
             });
         }
         let recipe = autobuilder_deps::recipe_ref_from_dir(&recipe_path).map_err(|e| {
@@ -685,11 +692,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dispatch_scratch_rejects_a_recipe_path_that_is_not_a_directory() {
+    fn scratch_error(recipe_path: PathBuf) -> String {
         let err = scheduler()
             .dispatch_scratch(
-                PathBuf::from("/nonexistent/scratch/recipe/xyz"),
+                recipe_path,
                 StageRepoName::from("scratch"),
                 None,
                 BuildMode::Release,
@@ -697,10 +703,35 @@ mod tests {
                 &[],
             )
             .unwrap_err();
-        assert!(
-            matches!(err, Error::ConfigInvalid { ref message } if message.contains("is not a directory")),
-            "{err:?}"
-        );
+        match err {
+            Error::ConfigInvalid { message } => message,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn dispatch_scratch_says_why_a_recipe_path_is_unusable() {
+        let m = scratch_error(PathBuf::from("/nonexistent/scratch/recipe/xyz"));
+        assert!(m.contains("No such file or directory"), "{m}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("recipe.toml");
+        std::fs::write(&file, "").unwrap();
+        let m = scratch_error(file);
+        assert!(m.ends_with("is not a directory"), "{m}");
+
+        // A 0700 home seen by another user: the dir exists, its parent is shut.
+        use std::os::unix::fs::PermissionsExt;
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join("hello")).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let m = scratch_error(home.join("hello"));
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        assert!(m.contains("not readable by the dispatch user"), "{m}");
+        assert!(!m.contains("is not a directory"), "{m}");
     }
 
     fn scratch_recipe(dir: &std::path::Path, body: &str) {
