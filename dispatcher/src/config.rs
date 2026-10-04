@@ -510,6 +510,14 @@ pub struct ComposeConfig {
     /// Whether every image build emits a licence report beside its artifact.
     #[serde(default = "default_compose_licenses")]
     pub licenses: bool,
+    /// The topology as `/etc/pkg/repos.d` drop-ins, `(file name, body)`, for a
+    /// descriptor that names its repos. Filled by [`load_config`], never read
+    /// from dispatch.toml.
+    #[serde(skip)]
+    pub topology_drop_ins: Vec<(String, String)>,
+    /// Where those drop-ins are written, one directory per distinct set.
+    #[serde(skip)]
+    pub repos_dir_root: PathBuf,
 }
 
 impl Default for ComposeConfig {
@@ -527,6 +535,8 @@ impl Default for ComposeConfig {
             timeout_secs: default_compose_timeout_secs(),
             sbom: default_compose_sbom(),
             licenses: default_compose_licenses(),
+            topology_drop_ins: Vec::new(),
+            repos_dir_root: PathBuf::new(),
         }
     }
 }
@@ -1600,6 +1610,8 @@ pub fn load_config(layout: &deploy_env::Layout) -> Result<Config, Error> {
     normalize_federated_repos(&mut cfg.stage_repos);
     let scratch = cfg.scratch_buildroot_repo.clone();
     normalize_scratch_floor(&mut cfg.stage_repos, &scratch);
+    cfg.compose.topology_drop_ins = crate::worker_compose::render_drop_ins(&cfg.stage_repos);
+    cfg.compose.repos_dir_root = layout.state().join("compose-repos.d");
     cfg.validate()?;
     Ok(cfg)
 }

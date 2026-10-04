@@ -97,6 +97,48 @@ pub struct RepoRef {
     pub trust_key_file: Option<String>,
 }
 
+impl RepoRef {
+    /// A string entry (`repos = ["Dev"]`): resolved from the topology, not
+    /// described in the file.
+    pub fn is_named(&self) -> bool {
+        self.path.is_none() && self.url.is_none()
+    }
+}
+
+/// `repos` entries are tables or bare names; a name becomes a `RepoRef` with
+/// only `name` set.
+fn repo_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<RepoRef>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Named(String),
+        Table(RepoRef),
+    }
+    Ok(Vec::<Entry>::deserialize(d)?
+        .into_iter()
+        .map(|e| match e {
+            Entry::Named(name) => RepoRef {
+                name,
+                path: None,
+                url: None,
+                trust_key: None,
+                trust_key_file: None,
+            },
+            Entry::Table(r) => r,
+        })
+        .collect())
+}
+
+/// Whether the descriptor at `path` names a repo, so its compose needs the
+/// topology as `--repos-dir`. An unreadable descriptor names none here;
+/// `pkg compose` reports why it is unreadable.
+pub fn names_a_repo(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| toml::from_str::<DescriptorHead>(&t).ok())
+        .is_some_and(|h| h.repos.iter().any(RepoRef::is_named))
+}
+
 /// Just enough of `[composition]` to list and identify a descriptor.
 #[derive(Debug, Clone, Deserialize)]
 struct CompositionMeta {
@@ -120,7 +162,7 @@ struct DiskHead {
 #[derive(Debug, Clone, Deserialize)]
 struct DescriptorHead {
     composition: CompositionMeta,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "repo_refs")]
     repos: Vec<RepoRef>,
     /// The one backend table this module looks inside, and only for
     /// `format`. Everything else under `[disk]` -- sizes, firmware,
@@ -608,6 +650,31 @@ type = "disk"
         assert_eq!(c.description, "");
         assert_eq!(c.arch, None);
         assert_eq!(c.version, None);
+    }
+
+    #[test]
+    fn a_named_repo_is_listed_by_name_and_marks_the_descriptor() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "named",
+            "composition.toml",
+            "repos = [\"Dev\", { name = \"X\", path = \"/x\" }]\n[composition]\nname = \"named\"\ntype = \"oci\"\n",
+        );
+        write(
+            tmp.path(),
+            "tables",
+            "composition.toml",
+            "[composition]\nname = \"tables\"\ntype = \"oci\"\n[[repos]]\nname = \"X\"\nurl = \"https://x/\"\n",
+        );
+        let s = scan(tmp.path());
+        assert!(s.problems.is_empty(), "{:?}", s.problems);
+        let named = s.get("named").unwrap();
+        assert_eq!(named.repos[0].name, "Dev");
+        assert!(named.repos[0].is_named() && !named.repos[1].is_named());
+        assert!(names_a_repo(&named.path));
+        assert!(!names_a_repo(&s.get("tables").unwrap().path));
+        assert!(!names_a_repo(&tmp.path().join("absent.toml")));
     }
 
     #[test]

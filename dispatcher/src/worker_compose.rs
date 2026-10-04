@@ -119,15 +119,103 @@ fn kill_group(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// The topology as `/etc/pkg/repos.d` drop-ins: a native repo as a `path`
+/// repo, a federated one as `url` plus its pinned root, each consuming its
+/// `buildroot_repo` when that is in the topology too. See
+/// docs/design/images.md.
+pub fn render_drop_ins(repos: &[crate::config::StageRepoConfig]) -> Vec<(String, String)> {
+    #[derive(serde::Serialize)]
+    struct DropIn<'a> {
+        name: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tuf_root: Option<&'a Path>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<&'a Path>,
+        consumes: Vec<&'a str>,
+    }
+    repos
+        .iter()
+        .map(|r| {
+            let consumes = r
+                .buildroot_repo
+                .as_deref()
+                .filter(|b| *b != r.name && repos.iter().any(|o| o.name == *b))
+                .into_iter()
+                .collect();
+            let d = match r.url.as_deref() {
+                Some(url) => DropIn {
+                    name: &r.name,
+                    url: Some(url),
+                    tuf_root: Some(&r.trust_root_path),
+                    path: None,
+                    consumes,
+                },
+                None => DropIn {
+                    name: &r.name,
+                    url: None,
+                    tuf_root: None,
+                    path: Some(&r.root),
+                    consumes,
+                },
+            };
+            let body = toml::to_string(&d).expect("a drop-in of strings and paths serializes");
+            (format!("{}.toml", r.name), body)
+        })
+        .collect()
+}
+
+/// `--repos-dir` for a descriptor that names its repos, else `None` and the
+/// composer reads `/etc/pkg/repos.d` as before. The directory is named for
+/// its content, so concurrent composes share one and a topology change
+/// writes a new one instead of rewriting files a running `pkg` reads.
+fn repos_dir_for(cfg: &ComposeConfig, descriptor: &Path) -> Result<Option<PathBuf>, Error> {
+    use sha2::Digest as _;
+    if !crate::compositions::names_a_repo(descriptor) {
+        return Ok(None);
+    }
+    let mut h = sha2::Sha256::new();
+    for (name, body) in &cfg.topology_drop_ins {
+        h.update(name.as_bytes());
+        h.update([0]);
+        h.update(body.as_bytes());
+        h.update([0]);
+    }
+    let dir = cfg.repos_dir_root.join(hex::encode(h.finalize()));
+    if dir.is_dir() {
+        return Ok(Some(dir));
+    }
+    let io = |p: &Path, e: std::io::Error| Error::Publish {
+        message: format!("write topology repos.d {}: {e}", p.display()),
+    };
+    let tmp = cfg.repos_dir_root.join(format!(".tmp-{}-{}", std::process::id(), ulid::Ulid::new()));
+    std::fs::create_dir_all(&tmp).map_err(|e| io(&tmp, e))?;
+    for (name, body) in &cfg.topology_drop_ins {
+        let p = tmp.join(name);
+        std::fs::write(&p, body).map_err(|e| io(&p, e))?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dir) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        if !dir.is_dir() {
+            return Err(io(&dir, e));
+        }
+    }
+    Ok(Some(dir))
+}
+
 /// Resolve a descriptor's closure without composing it: the composer's own
 /// answer, so the drift check cannot disagree with what `pkg compose` installs.
 pub fn resolve_closure(
     cfg: &ComposeConfig,
     descriptor: &Path,
 ) -> Result<Vec<ClosureEntry>, Error> {
+    let mut cmd = Command::new(&cfg.pkg_binary);
+    if let Some(dir) = repos_dir_for(cfg, descriptor)? {
+        cmd.arg("--repos-dir").arg(dir);
+    }
     let out = run_bounded(
-        Command::new(&cfg.pkg_binary)
-            .arg("compose")
+        cmd.arg("compose")
             .arg(format!("--composition={}", descriptor.display()))
             .arg("--json")
             .arg("--dry-run"),
@@ -305,6 +393,9 @@ pub fn compose_descriptor(
     }
 
     let mut cmd = Command::new(&cfg.pkg_binary);
+    if let Some(dir) = repos_dir_for(cfg, &c.path)? {
+        cmd.arg("--repos-dir").arg(dir);
+    }
     cmd.arg("compose")
         .arg(format!("--composition={}", c.path.display()))
         .arg(format!("--output={}", output.display()))
@@ -570,10 +661,23 @@ mod tests {
         // file no fd refers to.
         let tmp = dir.join("pkg-stub.tmp");
         let p = dir.join("pkg-stub");
-        std::fs::write(&tmp, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let body = format!("#!/bin/sh\n[ -n \"$STUB_PROBE\" ] && exit 0\n{script}\n");
+        std::fs::write(&tmp, body).unwrap();
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::rename(&tmp, &p).unwrap();
-        p
+        // The rename does not cover a child a sibling forked while the write
+        // fd was open: it holds that fd until its own exec. One clean exec
+        // proves no writer is left, and none can appear after it.
+        for _ in 0..500 {
+            match Command::new(&p).env("STUB_PROBE", "1").status() {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                Err(e) => panic!("probe {}: {e}", p.display()),
+                Ok(_) => return p,
+            }
+        }
+        panic!("{} stayed busy", p.display())
     }
 
     fn cfg_with(pkg: PathBuf) -> ComposeConfig {
@@ -581,6 +685,85 @@ mod tests {
             pkg_binary: pkg,
             ..ComposeConfig::default()
         }
+    }
+
+    fn topology() -> Vec<crate::config::StageRepoConfig> {
+        let repo = |name: &str, url: Option<&str>, floor: Option<&str>| crate::config::StageRepoConfig {
+            name: name.into(),
+            root: PathBuf::from(format!("/var/lib/dispatcher/repos/{name}")),
+            url: url.map(str::to_string),
+            trust_root_path: PathBuf::from(format!("/var/lib/dispatcher/trust/{name}.root.json")),
+            buildroot_repo: floor.map(str::to_string),
+            ..Default::default()
+        };
+        vec![
+            repo("Sandcastle-Base", Some("https://d.example/Base/"), None),
+            repo("Sandcastle-Common", Some("https://d.example/Common/"), Some("Sandcastle-Base")),
+            repo("Dev", None, Some("Sandcastle-Common")),
+            repo("Orphan", None, Some("Gone")),
+        ]
+    }
+
+    #[test]
+    fn the_topology_renders_as_drop_ins_pkg_reads() {
+        let d: std::collections::BTreeMap<String, toml::Value> = render_drop_ins(&topology())
+            .into_iter()
+            .map(|(f, body)| (f, toml::from_str(&body).unwrap()))
+            .collect();
+        let common = &d["Sandcastle-Common.toml"];
+        assert_eq!(common["url"].as_str(), Some("https://d.example/Common/"));
+        assert_eq!(
+            common["tuf_root"].as_str(),
+            Some("/var/lib/dispatcher/trust/Sandcastle-Common.root.json")
+        );
+        assert_eq!(common["consumes"].as_array().unwrap()[0].as_str(), Some("Sandcastle-Base"));
+        assert!(common.get("path").is_none());
+        let dev = &d["Dev.toml"];
+        assert_eq!(dev["path"].as_str(), Some("/var/lib/dispatcher/repos/Dev"));
+        assert!(dev.get("url").is_none() && dev.get("tuf_root").is_none());
+        assert!(d["Sandcastle-Base.toml"]["consumes"].as_array().unwrap().is_empty());
+        // pkg refuses a dangling consume, so a floor outside the topology is dropped.
+        assert!(d["Orphan.toml"]["consumes"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_a_descriptor_that_names_a_repo_gets_the_topology_as_repos_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = tmp.path().join("args");
+        let pkg = stub_pkg(
+            tmp.path(),
+            &format!(
+                "echo \"$@\" >> {}\necho '{{\"install\":[{{\"name\":\"h\",\"subpkg\":\"bin\",\"digest\":\"a\"}}]}}'",
+                args.display()
+            ),
+        );
+        let cfg = ComposeConfig {
+            pkg_binary: pkg,
+            topology_drop_ins: render_drop_ins(&topology()),
+            repos_dir_root: tmp.path().join("compose-repos.d"),
+            ..ComposeConfig::default()
+        };
+        let named = tmp.path().join("named.toml");
+        std::fs::write(&named, "repos = [\"Dev\"]\n[composition]\nname = \"n\"\ntype = \"oci\"\n").unwrap();
+        let tables = tmp.path().join("tables.toml");
+        std::fs::write(
+            &tables,
+            "[composition]\nname = \"t\"\ntype = \"oci\"\n[[repos]]\nname = \"R\"\npath = \"/r\"\n",
+        )
+        .unwrap();
+
+        resolve_closure(&cfg, &named).unwrap();
+        resolve_closure(&cfg, &named).unwrap();
+        resolve_closure(&cfg, &tables).unwrap();
+        let lines: Vec<String> =
+            std::fs::read_to_string(&args).unwrap().lines().map(str::to_string).collect();
+        assert_eq!(lines.len(), 3);
+        let dir = lines[0].strip_prefix("--repos-dir ").unwrap().split(' ').next().unwrap();
+        assert_eq!(lines[0], lines[1], "one directory per distinct topology");
+        assert!(Path::new(dir).join("Dev.toml").is_file(), "{dir}");
+        assert!(lines[2].starts_with("compose "), "{}", lines[2]);
+        let entries: Vec<_> = std::fs::read_dir(&cfg.repos_dir_root).unwrap().collect();
+        assert_eq!(entries.len(), 1, "no temp dir left behind");
     }
 
     #[test]
