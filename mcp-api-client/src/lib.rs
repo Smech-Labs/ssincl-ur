@@ -172,26 +172,34 @@ fn tools_call(client: &ApiClient, s: &Surface, params: &Value) -> Result<Value, 
         .and_then(|v| v.as_str())
         .ok_or((INVALID_PARAMS, "missing 'name'".to_string()))?;
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-
-    if let Some(custom) = s.custom
-        && let Some(result) = custom(client, name, &args)
-    {
-        return Ok(wrap(result));
+    match run_tool(client, s, name, &args) {
+        None => Err((METHOD_NOT_FOUND, format!("unknown tool: {name:?}"))),
+        Some(payload) => Ok(wrap(payload)),
     }
+}
 
-    let payload = match (s.route)(name, &args) {
-        Ok(call) => client.call(&call),
-        Err(RouteError::Unknown) => {
-            return Err((METHOD_NOT_FOUND, format!("unknown tool: {name:?}")));
-        }
-        Err(RouteError::NoEndpoint) => Err(format!(
+/// One tool call, as `serve` and `call` both make it; `None` for a tool the
+/// surface does not know.
+pub fn run_tool(
+    client: &ApiClient,
+    s: &Surface,
+    name: &str,
+    args: &Value,
+) -> Option<Result<Value, String>> {
+    if let Some(custom) = s.custom
+        && let Some(result) = custom(client, name, args)
+    {
+        return Some(result);
+    }
+    match (s.route)(name, args) {
+        Ok(call) => Some(client.call(&call)),
+        Err(RouteError::Unknown) => None,
+        Err(RouteError::NoEndpoint) => Some(Err(format!(
             "{name} is not available over the API; it needs local state this \
              session does not have"
-        )),
-        Err(RouteError::Arg(m)) => Err(m),
-    };
-
-    Ok(wrap(payload))
+        ))),
+        Err(RouteError::Arg(m)) => Some(Err(m)),
+    }
 }
 
 /// One tool result in MCP's content envelope.

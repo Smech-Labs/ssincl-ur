@@ -24,6 +24,13 @@ fn main() -> ExitCode {
             TOKEN_NAME,
             USAGE,
         ),
+        Some("call") => mcp_api_client::cli::call(
+            args,
+            &designer::mcp_client::surface(),
+            DEFAULT_SOCKET,
+            TOKEN_NAME,
+            USAGE,
+        ),
         Some("version") | Some("--version") => {
             println!("designer-mcp {}", version_stamp::VERSION);
             ExitCode::SUCCESS
@@ -53,6 +60,13 @@ usage:
         --token-file  file holding one PASETO token
                       (default $XDG_CONFIG_HOME/dispatch/designer-token,
                       else ~/.config/dispatch/designer-token)
+    designer-mcp call [--socket PATH] [--token-file PATH] TOOL [KEY=STRING | KEY:=JSON]...
+                      one tool call from a shell, printed as JSON. Path
+                      arguments are read as the caller, so
+                        designer-mcp call candidate_submit closure=c name=hello \\
+                            recipe_path=~/recipes/hello
+                      files a recipe from a home directory designer-api
+                      cannot see.
     designer-mcp version
 
 An unreachable socket, a missing or empty token file, or a token the

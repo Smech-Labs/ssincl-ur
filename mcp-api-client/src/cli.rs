@@ -141,6 +141,98 @@ pub fn serve<I: Iterator<Item = String>>(
     ExitCode::SUCCESS
 }
 
+#[derive(Debug)]
+struct CallArgs {
+    flags: Flags,
+    tool: String,
+    args: serde_json::Map<String, serde_json::Value>,
+}
+
+/// `[--socket P] [--token-file P] <tool> [key=string | key:=json]...`, the
+/// httpie convention, so `release=1.0` stays a string and `paused:=true` is
+/// a bool.
+fn parse_call<I: Iterator<Item = String>>(
+    args: I,
+    default_socket: &str,
+) -> Result<CallArgs, String> {
+    let mut args = args.peekable();
+    let mut leading = Vec::new();
+    while let Some(a) = args.next_if(|a| a.starts_with("--")) {
+        leading.push(a);
+        if let Some(v) = args.next() {
+            leading.push(v);
+        }
+    }
+    let flags = parse_flags(leading.into_iter(), default_socket)?;
+    let tool = args.next().ok_or("needs a tool name")?;
+    let mut map = serde_json::Map::new();
+    for a in args {
+        let (key, value) = if let Some((k, json)) = a.split_once(":=") {
+            let v = serde_json::from_str(json)
+                .map_err(|e| format!("{k}:= takes JSON, got {json:?}: {e}"))?;
+            (k, v)
+        } else if let Some((k, s)) = a.split_once('=') {
+            (k, serde_json::Value::String(s.to_string()))
+        } else {
+            return Err(format!("argument {a:?} is not key=value or key:=json"));
+        };
+        if key.is_empty() {
+            return Err(format!("argument {a:?} has no key"));
+        }
+        if map.insert(key.to_string(), value).is_some() {
+            return Err(format!("argument {key:?} given twice"));
+        }
+    }
+    Ok(CallArgs { flags, tool, args: map })
+}
+
+/// One tool call from a shell, as the person running it: a path argument
+/// such as `candidate_submit`'s `recipe_path` is read here, with their
+/// permissions, and the result is printed as JSON.
+pub fn call<I: Iterator<Item = String>>(
+    args: I,
+    surface: &Surface,
+    default_socket: &str,
+    token_name: &str,
+    usage: &str,
+) -> ExitCode {
+    let bin = surface.server_name;
+    let c = match parse_call(args, default_socket) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{bin} call: {e}\n\n{usage}");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(token_file) = c.flags.token_file.or_else(|| default_token_file(token_name)) else {
+        eprintln!("{bin} call: no --token-file and neither XDG_CONFIG_HOME nor HOME is set");
+        return ExitCode::FAILURE;
+    };
+    let client = match read_token(&token_file)
+        .and_then(|t| ApiClient::connect(&c.flags.socket, t, surface.probe))
+    {
+        Ok(client) => client,
+        Err(e) => {
+            eprintln!("{bin} call: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match crate::run_tool(&client, surface, &c.tool, &serde_json::Value::Object(c.args)) {
+        None => {
+            eprintln!("{bin} call: unknown tool {:?}", c.tool);
+            ExitCode::from(2)
+        }
+        Some(Ok(v)) => {
+            println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            ExitCode::SUCCESS
+        }
+        Some(Err(e)) => {
+            eprintln!("{bin} call {}: {e}", c.tool);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,6 +376,77 @@ mod tests {
             }
         }
         assert_eq!(code, ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn call_args_are_strings_unless_given_as_json() {
+        let c = parse_call(
+            argv(&["--socket", "/s", "t_tool", "release=1.0", "paused:=true", "n:=3", "x="]),
+            "/d",
+        )
+        .unwrap();
+        assert_eq!(c.flags.socket, PathBuf::from("/s"));
+        assert_eq!(c.tool, "t_tool");
+        assert_eq!(
+            serde_json::Value::Object(c.args),
+            serde_json::json!({ "release": "1.0", "paused": true, "n": 3, "x": "" })
+        );
+        assert_eq!(parse_call(argv(&["t"]), "/d").unwrap().flags.socket, PathBuf::from("/d"));
+    }
+
+    #[test]
+    fn malformed_call_args_are_refused() {
+        for (args, want) in [
+            (&[][..], "needs a tool name"),
+            (&["--socket", "/s"][..], "needs a tool name"),
+            (&["t", "bare"][..], "not key=value"),
+            (&["t", "=v"][..], "has no key"),
+            (&["t", "a=1", "a:=2"][..], "given twice"),
+            (&["t", "a:=nope"][..], "takes JSON"),
+            (&["--root", "/x", "t"][..], "unknown flag"),
+        ] {
+            let e = parse_call(argv(args), "/d").unwrap_err();
+            assert!(e.contains(want), "{args:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn call_prints_the_routed_result_and_fails_on_an_api_error() {
+        fn route(name: &str, a: &serde_json::Value) -> Result<crate::Call, crate::RouteError> {
+            match name {
+                "t_post" => crate::post("/v1/t".into(), a),
+                "t_local" => Err(crate::RouteError::NoEndpoint),
+                _ => Err(crate::RouteError::Unknown),
+            }
+        }
+        let s = Surface { route, ..surface() };
+        let dir = crate::client_tests::temp_dir("call");
+        let tok = dir.join("tok");
+        std::fs::write(&tok, "v4.public.abc\n").unwrap();
+        set_mode(&tok, 0o600);
+        let t = tok.to_str().unwrap();
+        let run = |args: &[&str], stub: &crate::client_tests::Stub| {
+            let mut v = vec!["--socket", stub.socket.to_str().unwrap(), "--token-file", t];
+            v.extend_from_slice(args);
+            call(argv(&v), &s, "/d", "t-token", "usage")
+        };
+
+        let ok = crate::client_tests::stub(vec![(200, "{}"), (200, "{\"ok\":1}")]);
+        assert_eq!(run(&["t_post", "name=hello", "paused:=false"], &ok), ExitCode::SUCCESS);
+        let sent = ok.seen.lock().unwrap()[1].clone();
+        assert!(sent.starts_with("POST /v1/t"), "{sent}");
+        assert!(sent.contains(r#""name":"hello""#) && sent.contains(r#""paused":false"#), "{sent}");
+
+        let bad = crate::client_tests::stub(vec![(200, "{}"), (403, r#"{"error":"not yours"}"#)]);
+        assert_eq!(run(&["t_post"], &bad), ExitCode::FAILURE);
+        let unknown = crate::client_tests::stub(vec![(200, "{}")]);
+        assert_eq!(run(&["nope"], &unknown), ExitCode::from(2));
+        let local = crate::client_tests::stub(vec![(200, "{}")]);
+        assert_eq!(run(&["t_local"], &local), ExitCode::FAILURE);
+        let missing = argv(&["--token-file", "/nonexistent", "t_post"]);
+        assert_eq!(call(missing, &s, "/d", "t", "u"), ExitCode::FAILURE);
+        assert_eq!(call(argv(&[]), &s, "/d", "t", "u"), ExitCode::from(2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
