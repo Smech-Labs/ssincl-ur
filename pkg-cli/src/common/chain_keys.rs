@@ -10,7 +10,8 @@ use crate::common::repos::RepoConfig;
 /// Same bound a client refresh walks under.
 const MAX_ROOTS: u64 = 1024;
 
-/// Every targets-role key of every root from the anchor to the newest, hex,
+/// Every targets-role key of every root from `1.root.json` (a url repo's only
+/// when that chain holds its anchor, else from the anchor) to the newest, hex,
 /// sorted. A retired clerk's key is kept: the packages it signed are still
 /// published until rebuilt.
 pub fn targets_keys(cfg: &RepoConfig) -> Result<Vec<String>, Error> {
@@ -23,13 +24,26 @@ pub fn targets_keys(cfg: &RepoConfig) -> Result<Vec<String>, Error> {
                 path: anchor.to_path_buf(),
                 source,
             })?;
-            pkg_fetch_blob::walk_root_chain(url, start)
-                .map_err(|e| Error::Repo(format!("{}: walk root chain from {url}: {e}", cfg.name)))?
+            match full_chain_through(url, &start) {
+                Some(chain) => chain,
+                None => pkg_fetch_blob::walk_root_chain(url, start).map_err(|e| {
+                    Error::Repo(format!("{}: walk root chain from {url}: {e}", cfg.name))
+                })?,
+            }
         }
         (None, Some(dir)) => local_chain(&cfg.name, &dir.join("metadata"))?,
         (None, None) => return Ok(Vec::new()),
     };
     keys_of(&cfg.name, &roots)
+}
+
+/// The chain from `1.root.json`, if it passes through `anchor` byte for byte.
+/// An install pinned at the newest root still holds packages the clerks
+/// before it signed; each older root is vouched for by the root signature
+/// its successor carries.
+fn full_chain_through(url: &str, anchor: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let chain = pkg_fetch_blob::fetch_root_chain(url).ok()?;
+    chain.iter().any(|r| r.as_slice() == anchor).then_some(chain)
 }
 
 fn local_chain(name: &str, metadata: &Path) -> Result<Vec<Vec<u8>>, Error> {
@@ -167,6 +181,95 @@ mod tests {
         let (_tmp, cfg) = path_repo(&[]);
         let e = targets_keys(&cfg).unwrap_err().to_string();
         assert!(e.contains("1.root.json not found") && e.contains("trust_key"), "{e}");
+    }
+
+    /// A loopback mirror serving `metadata/<v>.root.json` for `roots` at
+    /// versions `first..`, 404 for anything else.
+    fn sorted(mut keys: Vec<String>) -> Vec<String> {
+        keys.sort();
+        keys
+    }
+
+    fn mirror(first: u64, roots: Vec<Vec<u8>>) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { return };
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut line = String::new();
+                let mut path = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                    if let Some(rest) = line.strip_prefix("GET ") {
+                        path = rest.split(' ').next().unwrap_or("").to_string();
+                    } else if line == "\r\n" {
+                        let body = path
+                            .strip_prefix("/metadata/")
+                            .and_then(|f| f.strip_suffix(".root.json"))
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .and_then(|v| v.checked_sub(first))
+                            .and_then(|i| roots.get(i as usize));
+                        let head = match body {
+                            Some(b) => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", b.len()),
+                            None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
+                        };
+                        let _ = conn.write_all(head.as_bytes());
+                        if let Some(b) = body {
+                            let _ = conn.write_all(b);
+                        }
+                    }
+                    line.clear();
+                }
+            }
+        });
+        url
+    }
+
+    fn url_repo(url: String, anchor: &[u8]) -> (tempfile::TempDir, RepoConfig) {
+        let (tmp, mut cfg) = path_repo(&[]);
+        let pin = tmp.path().join("anchor.json");
+        std::fs::write(&pin, anchor).unwrap();
+        cfg.path = None;
+        cfg.url = Some(url);
+        cfg.tuf_root = Some(pin);
+        (tmp, cfg)
+    }
+
+    /// The 2026-10-05 failure: an install pinned at v2 refused every package
+    /// the v1 clerk signed.
+    #[test]
+    fn a_url_repo_pinned_past_v1_still_trusts_the_clerks_before_its_anchor() {
+        let chain = rotated();
+        let (_tmp, cfg) = url_repo(mirror(1, chain.clone()), &chain[1]);
+        let mut want = vec![hex(1), hex(3), hex(4)];
+        want.sort();
+        assert_eq!(targets_keys(&cfg).unwrap(), want);
+    }
+
+    #[test]
+    fn a_mirror_without_the_older_roots_walks_from_the_anchor() {
+        let chain = rotated();
+        let (_tmp, cfg) = url_repo(mirror(2, chain[1..].to_vec()), &chain[1]);
+        assert_eq!(targets_keys(&cfg).unwrap(), sorted(vec![hex(3), hex(4)]));
+    }
+
+    #[test]
+    fn an_older_root_the_anchor_does_not_continue_brings_no_keys() {
+        let chain = rotated();
+        let rogue = signer(9);
+        let mut served = chain.clone();
+        served[0] = root(1, &rogue, &rogue, &[&rogue]);
+        let (_tmp, cfg) = url_repo(mirror(1, served), &chain[1]);
+        assert_eq!(targets_keys(&cfg).unwrap(), sorted(vec![hex(3), hex(4)]));
+    }
+
+    #[test]
+    fn a_consistent_chain_that_misses_the_anchor_brings_no_keys() {
+        let chain = rotated();
+        let rogue = signer(9);
+        let (_tmp, cfg) = url_repo(mirror(1, vec![root(1, &rogue, &rogue, &[&rogue])]), &chain[1]);
+        assert_eq!(targets_keys(&cfg).unwrap(), vec![hex(3)]);
     }
 
     #[test]
